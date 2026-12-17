@@ -38,6 +38,7 @@ struct Run {
 type End = (&'static str, Option<String>);
 
 const DELETED: &str = "The Bot was deleted.";
+const ARRIVES: &str = "Finish your turn now: don't wait or check on it. The result will arrive as a new message.";
 
 #[derive(Default)]
 struct BotState {
@@ -319,41 +320,54 @@ impl App {
         self.state().get(bot_id).and_then(|s| s.run.as_ref()).is_some_and(|r| r.role == "peer")
     }
 
-    /// Queues a task, or joins the same one if it's still open (then `false`).
-    fn add_task(self: &Arc<Self>, from: &Bot, to: &Bot, text: &str, waiter: Option<oneshot::Sender<String>>) -> Result<(Message, bool), String> {
+    /// Queues a task. If the same one is still open, its outcome goes where it was going:
+    /// then the second value says where, and `waiter` is dropped.
+    fn add_task(self: &Arc<Self>, from: &Bot, to: &Bot, text: &str, waiter: Option<oneshot::Sender<String>>) -> Result<(Message, Option<String>), String> {
         let origin = self.state().get(&from.id).and_then(|s| s.run.as_ref()).map(|r| r.message);
+        // Held until the waiter is in, so the task can't end in between. See `finish_task`.
+        let mut waiters = self.waiters.lock().unwrap();
         let (msg, new) = self.db.add_task(&to.id, &from.id, text, origin).map_err(|e| e.to_string())?;
-        if let Some(tx) = waiter {
-            self.waiters.lock().unwrap().insert(msg.id, tx); // before it can start, so before it can end
+        if !new {
+            let already = format!("Task #{} is already with {}.", msg.id, to.name);
+            match waiters.get(&msg.id) {
+                Some(tx) if !tx.is_closed() => {
+                    let there = "Another command is waiting for it and will print the result. It comes as a new message only if that command stops waiting.";
+                    return Ok((msg, Some(format!("{already} {there}"))));
+                }
+                Some(_) if waiter.is_some() => {} // that client hung up with no promise made: take its place
+                _ => {
+                    waiters.remove(&msg.id); // from here on a message is promised
+                    return Ok((msg, Some(format!("{already} {ARRIVES}"))));
+                }
+            }
         }
+        if let Some(tx) = waiter {
+            waiters.insert(msg.id, tx);
+        }
+        drop(waiters);
         if new {
             self.push_message(&msg);
             self.enqueue(msg.clone());
         }
-        Ok((msg, new))
+        Ok((msg, None))
     }
 
     /// Hands a task to another Bot without waiting. Returns what to tell the asker.
     pub fn delegate(self: &Arc<Self>, from: &Bot, to: &Bot, text: &str) -> Result<String, String> {
         let busy = self.is_running(&to.id);
-        let (msg, new) = self.add_task(from, to, text, None)?;
-        Ok(format!(
-            "Task #{} is {}with {}.{} Finish your turn now: don't wait or check on it. The result will arrive as a new message.",
-            msg.id,
-            if new { "" } else { "already " },
-            to.name,
-            if new && busy { " They're busy, so it's in their queue." } else { "" },
-        ))
+        let (msg, joined) = self.add_task(from, to, text, None)?;
+        let queued = if busy { " They're busy, so it's in their queue." } else { "" };
+        Ok(joined.unwrap_or_else(|| format!("Task #{} is with {}.{queued} {ARRIVES}", msg.id, to.name)))
     }
 
     /// Another Bot asks this one something. Resolves with the reply, or None if it
     /// takes longer than `wait`; then the reply is delivered to the asker later.
+    /// If the same task is already open and its result goes elsewhere, says so at once.
     pub async fn ask(self: &Arc<Self>, from: &Bot, to: &Bot, text: &str, wait: Duration) -> Result<Option<String>, String> {
         let (tx, mut rx) = oneshot::channel();
-        let (msg, new) = self.add_task(from, to, text, Some(tx))?;
-        if !new && self.db.message(msg.id).is_none_or(|m| m.status.as_deref() == Some("done")) {
-            // It ended while we were joining it, so nobody will answer this waiter.
-            self.waiters.lock().unwrap().remove(&msg.id);
+        let (msg, joined) = self.add_task(from, to, text, Some(tx))?;
+        if joined.is_some() {
+            return Ok(joined);
         }
         if let Ok(reply) = tokio::time::timeout(wait, &mut rx).await {
             return Ok(reply.ok());
@@ -390,12 +404,15 @@ impl App {
     /// Ends a task and hands its outcome to whoever asked: the waiting `botctl ask`,
     /// or, if nobody is waiting, as a new message in the asker's queue.
     fn finish_task(self: &Arc<Self>, id: i64, (status, error): End) {
-        let waiter = self.waiters.lock().unwrap().remove(&id).filter(|tx| !tx.is_closed());
+        // Held until the task has ended, so nobody joins it once its waiter is taken.
+        let mut waiters = self.waiters.lock().unwrap();
+        let waiter = waiters.remove(&id).filter(|tx| !tx.is_closed());
         let Some((text, reply)) = self.db.finish_task(id, status, error.as_deref(), waiter.is_none()).unwrap() else { return };
         let reply = match waiter.map(|tx| tx.send(text)) {
             Some(Err(unsent)) => self.db.add_reply(id, &unsent).unwrap(),
             _ => reply,
         };
+        drop(waiters);
         if let Some(m) = reply {
             self.push_message(&m);
             self.enqueue(m);

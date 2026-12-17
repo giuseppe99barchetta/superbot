@@ -15,6 +15,7 @@ One Rust binary, `botd`. It serves the web app, stores everything in SQLite, and
 - **Routines** are cron schedules. Bots create them with the `botctl` CLI, which works from any harness's shell.
 - **Bot to Bot**: a Bot runs `botctl delegate "<Bot>" "<task>"` and gets a task number at once, so it can finish its turn and stay free. The other Bot works in its own chat, and the result comes back as a new message that starts the asker's next turn.
   - Every task ends once, as `done`, `failed`, `cancelled`, or `interrupted`, and the asker always gets the outcome. Nothing is retried on its own.
+  - The same task asked again while it's open doesn't run twice, and its result still goes where the first command sent it. The second command says where.
   - `botctl tasks` lists a Bot's tasks, `botctl task <id>` shows one in full, and `botctl cancel <id>` stops one.
   - `botctl ask --wait` waits and prints the reply. After 9 minutes the reply arrives as a new message instead. Plain `botctl ask` waits too, except for the main Bot, which stays free for the user.
   - A Bot that is working on a task for another Bot can't delegate, only `ask --wait`: its own answer goes out when its turn ends.

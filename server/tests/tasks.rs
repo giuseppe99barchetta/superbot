@@ -264,7 +264,16 @@ fn handoff_card_links_to_the_running_message() {
 
 /// Asks like a client that hangs up: the outcome must come back as a "reply". Returns the task id.
 fn ask_and_leave(s: &Server, from: &str, to: &str, text: &str) -> i64 {
-    let mut ask = s.botctl(from, &["ask", to, text]).spawn().unwrap();
+    leave(s, from, to, text, &["ask", to, text])
+}
+
+/// The same from the primary Bot.
+fn ask_wait_and_leave(s: &Server, from: &str, to: &str, text: &str) -> i64 {
+    leave(s, from, to, text, &["ask", "--wait", to, text])
+}
+
+fn leave(s: &Server, from: &str, to: &str, text: &str, args: &[&str]) -> i64 {
+    let mut ask = s.botctl(from, args).spawn().unwrap();
     let mut id = 0;
     until("the peer message", || {
         id = s.role(to, "peer").iter().find(|m| m["text"] == text).and_then(|m| m["id"].as_i64()).unwrap_or(0);
@@ -679,6 +688,49 @@ fn delegate_returns_at_once_even_if_the_bot_is_busy() {
         assert_eq!(s.delivered(&a, id), "ok");
     }
     assert_eq!(s.runs(&b).len(), 2);
+}
+
+/// Repeating an open task never changes where its result goes, nor promises it twice.
+#[test]
+fn a_repeated_task_keeps_its_delivery() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&b, r#"T=$(printf %s "$PROMPT" | tail -n 1); mark "started-$T"; await "go-$T"; say fine"#);
+
+    // Promised as a message: a later wait doesn't take it.
+    let id = task_id(&s.ok(&a, &["delegate", "Ben", "first"]));
+    let out = s.ok(&a, &["ask", "--wait", "Ben", "first"]);
+    assert!(out.starts_with(&format!("Task #{id} is already with Ben.")) && out.contains("will arrive as a new message"), "{out}");
+    s.mark("go-first");
+    assert_eq!(s.delivered(&a, id), "fine");
+
+    // Somebody waits: the result is theirs, and nobody else is promised anything.
+    let waiting = s.botctl(&a, &["ask", "--wait", "Ben", "second"]).spawn().unwrap();
+    s.await_mark("started-second");
+    let id = s.role(&b, "peer")[1]["id"].as_i64().unwrap();
+    for args in [&["delegate", "Ben", "second"][..], &["ask", "--wait", "Ben", "second"]] {
+        let out = s.ok(&a, args);
+        assert!(out.starts_with(&format!("Task #{id} is already with Ben. Another command is waiting for it")), "{out}");
+    }
+    s.mark("go-second");
+    assert_eq!(stdout(&waiting.wait_with_output().unwrap()), "fine");
+    s.idle();
+    assert_eq!(s.role(&a, "reply").len(), 1);
+
+    // A wait that was cut off can be repeated; after a delegate it can't.
+    let id = ask_wait_and_leave(&s, &a, &b, "third");
+    let again = s.botctl(&a, &["ask", "--wait", "Ben", "third"]).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(300)); // it prints nothing while it waits
+    s.mark("go-third");
+    assert_eq!(stdout(&again.wait_with_output().unwrap()), "fine");
+    assert_eq!(s.task(id).0, "done");
+    let id = ask_wait_and_leave(&s, &a, &b, "fourth");
+    for args in [&["delegate", "Ben", "fourth"][..], &["ask", "--wait", "Ben", "fourth"]] {
+        assert!(s.ok(&a, args).contains("will arrive as a new message"));
+    }
+    s.mark("go-fourth");
+    assert_eq!(s.delivered(&a, id), "fine");
+    assert_eq!((s.runs(&b).len(), s.role(&a, "reply").len()), (4, 2));
 }
 
 #[test]
