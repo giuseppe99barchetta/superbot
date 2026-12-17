@@ -1269,3 +1269,116 @@ fn one_run_of_a_bot_has_the_screen() {
     assert_eq!(std::fs::read_dir(s.dir.join("data/tmp")).unwrap().count(), 0);
     let _ = std::fs::remove_file("/tmp/.X11-unix/X971");
 }
+
+/// The primary Bot runs each user message as a `botctl` command, so every task knows its request.
+const RUN_AS_TOLD: &str = r#"case "$PROMPT" in "(Result"*) say "$(printf %s "$PROMPT" | tr '\n"' '  ')";; *) eval "botctl $PROMPT" >> "$FAKE_DIR/told" 2>&1; say told;; esac"#;
+
+#[test]
+fn a_chain_never_mixes_requests() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&a, RUN_AS_TOLD);
+    s.script(&b, r#"await "go-$BOT_RUN"; case "$PROMPT" in *breaks) echo boom >&2; exit 1;; esac; say "$(printf %s "$PROMPT" | tail -n 1) done""#);
+    let tell = |text: &str| {
+        let before = s.role(&b, "peer").len();
+        s.user(&a, text);
+        until("the task", || s.role(&b, "peer").len() == before + 1);
+        s.role(&b, "peer")[before]["id"].as_i64().unwrap()
+    };
+    for (first, ends) in [("alpha", "done"), ("alpha breaks", "failed")] {
+        let one = tell(&format!("delegate --title ALPHA Ben '{first}'"));
+        let other = tell(&format!("delegate --after {one} --title SECRET Ben 'secret job'"));
+        let third = tell(&format!("delegate --after {other} --title ALSO Ben 'third job'"));
+        for id in [one, other, third] {
+            s.mark(&format!("go-{id}"));
+        }
+        // Each request hears about its own task, and only about that.
+        let replies = [one, other, third].map(|id| s.delivered(&a, id));
+        assert_eq!(s.task(one).0, ends);
+        assert!(replies[0].contains(if ends == "done" { "alpha done" } else { "boom" }), "{}", replies[0]);
+        assert!(!replies[0].contains("SECRET") && !replies[0].contains(&format!("#{other}")), "{}", replies[0]);
+        assert!(!replies[1].contains("ALSO") && !replies[1].contains("alpha"), "{}", replies[1]);
+        if ends == "failed" {
+            assert_eq!(replies[1], format!("Task cancelled: Task #{one}, which it was waiting for, is failed."));
+            assert_eq!(s.task(third).0, "cancelled");
+        } else {
+            let prompt = s.runs(&b).into_iter().find(|p| p.ends_with("secret job")).unwrap();
+            assert!(!prompt.contains("alpha") && prompt.contains("belongs to another request"), "{prompt}");
+        }
+    }
+}
+
+#[test]
+fn the_same_text_for_another_project_is_another_task() {
+    let s = Server::serial();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&b, "await go; say ok");
+    let (one, two) = (s.folder("one"), s.folder("two"));
+    let kinds: [&[&str]; 6] = [&[], &["--project", "Alpha"], &["--project", "Beta"], &["--dir", &one], &["--dir", &two], &["--dir", &one, "--project", "Beta"]];
+    let ask = |text: &str, k: &[&str]| s.delegate(&a, &[k, &["Ben", text]].concat());
+    for (text, order) in [("forward", [0, 1, 2, 3, 4, 5]), ("backward", [5, 4, 3, 2, 1, 0])] {
+        let ids = order.map(|k| ask(text, kinds[k]));
+        let again = order.map(|k| ask(text, kinds[k]));
+        assert_eq!(ids, again, "a repeated command joins its own task");
+        let mut all = ids.to_vec();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), 6, "{text}: {ids:?}");
+    }
+    // Its own folder, named outright, is still a different command.
+    let id = ask("folder", &[]);
+    let dir = s.folder(&format!("workspace/tasks/{id}"));
+    assert_ne!(ask("folder", &["--dir", &dir]), id);
+    s.mark("go");
+    s.idle();
+}
+
+#[test]
+fn a_task_has_one_open_question() {
+    let s = Server::with(new_dir(), &[("MAX_WORKERS", "1"), ("ASK_TIMEOUT_SECONDS", "1")]);
+    let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cat"));
+    s.script(&b, r#"for q in one two three; do botctl ask --wait Cat "$q" >> "$FAKE_DIR/out" 2>&1; done
+        botctl ask --wait Cat four 2>/dev/null & botctl ask --wait Cat five 2>/dev/null & wait
+        mark go; sleep 0.3; botctl ask --wait Cat one >> "$FAKE_DIR/out"; botctl ask --wait Cat two >> "$FAKE_DIR/out"; say ok"#);
+    s.script(&c, r#"await go; say "re $(printf %s "$PROMPT" | tail -n 1)""#);
+    let id = s.delegate(&a, &["Ben", "buy"]);
+    assert_eq!(s.delivered(&a, id), "ok");
+    let question = s.role(&c, "peer")[0]["id"].as_i64().unwrap();
+    let out = s.read("out");
+    let lines: Vec<_> = out.lines().collect();
+    assert_eq!((lines.len(), lines[0], lines[3], lines[4]), (5, "Still working. Run the same command again to keep waiting.", "re one", "re two"), "{out}");
+    assert!(lines[1..3].iter().all(|l| l.contains(&format!("question #{question} to Cat is still open"))), "{out}");
+    assert_eq!(s.starts(&c).len(), 2);
+    assert!(s.overlaps().iter().all(|now| now.len() <= 2), "{:?}", s.overlaps());
+}
+
+#[test]
+fn a_folder_that_changed_while_waiting_is_refused() {
+    let s = Server::with(new_dir(), &[("MAX_WORKERS", "2")]);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&b, WAIT_FOR_GO);
+    let (busy, mine) = (s.folder("busy"), s.folder("mine"));
+    let first = s.delegate(&a, &["--dir", &busy, "Ben", "1"]);
+    let second = s.delegate(&a, &["Ben", "2"]);
+    let third = s.delegate(&a, &["--dir", &mine, "Ben", "3"]);
+    s.await_mark(&format!("at-{second}"));
+    std::fs::rename(&mine, format!("{mine}-old")).unwrap();
+    std::os::unix::fs::symlink(&busy, &mine).unwrap();
+    s.ok(&a, &["cancel", &second.to_string()]);
+    let reply = s.delivered_later(&a, third);
+    assert!(reply.starts_with("Task failed: ") && reply.contains("moved or replaced"), "{reply}");
+    assert_eq!(s.task(first).0, "running");
+    s.mark(&format!("go-{first}"));
+    s.idle();
+
+    // The last look comes right before the start: here git itself swaps the new folder.
+    let repo = s.repo("shop");
+    let hook = Path::new(&repo).join(".git/hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, format!("#!/bin/sh\nd=$(pwd); cd /; mv \"$d\" \"$d-old\"; ln -s '{busy}' \"$d\"\n")).unwrap();
+    assert!(Command::new("chmod").arg("+x").arg(&hook).status().unwrap().success());
+    let swapped = s.delegate(&a, &["--repo", &repo, "Ben", "4"]);
+    let reply = s.delivered(&a, swapped);
+    assert!(reply.starts_with("Task failed: ") && reply.contains("moved or replaced"), "{reply}");
+    assert_eq!(s.starts(&b).iter().map(|x| x.0).collect::<Vec<_>>(), [first, second]);
+}

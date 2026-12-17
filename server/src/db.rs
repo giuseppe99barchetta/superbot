@@ -114,8 +114,9 @@ pub struct Options {
     pub urgent: bool,
 }
 
-/// A task's outcome: what to tell the asker, and the "reply" message if one was queued.
-pub type Outcome = (String, Option<Message>);
+/// A task's outcome: what to tell the asker, the "reply" message if one was queued, and those of
+/// the tasks that went down with it but belong to other requests.
+pub type Outcome = (String, Option<Message>, Vec<Message>);
 
 /// Prompts are one process argument, which Linux limits to 128 KB.
 const MAX_REPLY: usize = 20_000;
@@ -280,33 +281,50 @@ fn finish_task(c: &Connection, id: i64, status: &str, error: Option<&str>, reply
     let done = status == "done";
     let next = "WITH RECURSIVE next(id) AS (SELECT id FROM tasks WHERE after_id = ?1 AND status = 'queued'
           UNION SELECT t.id FROM tasks t JOIN next ON t.after_id = next.id WHERE t.status = 'queued' AND NOT ?2)
-        SELECT t.id, t.title, b.name FROM tasks t JOIN next USING (id) LEFT JOIN bots b ON b.id = t.bot_id ORDER BY t.id";
-    let next: Vec<(i64, String, Option<String>)> =
-        c.prepare(next)?.query_map(params![id, done], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
-    if !next.is_empty() {
-        text += if done { "\n\nNow it can start:" } else { "\n\nCancelled, because they were waiting for it:" };
-    }
-    for (n, title, bot) in next {
-        text += &format!("\n- Task #{n} ({}): {title}", bot.as_deref().unwrap_or("deleted Bot"));
+        SELECT t.id, t.title, b.name, t.origin_id FROM tasks t JOIN next USING (id) LEFT JOIN bots b ON b.id = t.bot_id ORDER BY t.id";
+    let next: Vec<(i64, String, Option<String>, Option<i64>)> =
+        c.prepare(next)?.query_map(params![id, done], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
+    let request = root(c, task.origin_id);
+    let (mut list, mut others) = (String::new(), Vec::new());
+    for (n, title, bot, origin) in next {
+        let same = root(c, origin) == request;
+        if same {
+            list += &format!("\n- Task #{n} ({}): {title}", bot.as_deref().unwrap_or("deleted Bot"));
+        }
         if !done {
             let why = format!("Task #{id}, which it was waiting for, is {status}.");
             c.execute("UPDATE tasks SET status = 'cancelled', error = ?, finished_at = ? WHERE id = ?", params![why, now(), n])?;
             c.execute("UPDATE messages SET status = 'done' WHERE id = ?", [n])?;
+            if !same {
+                others.extend(add_reply(c, n, &reply_text(n, "cancelled", "", Some(&why)))?); // this reply isn't theirs
+            }
         }
+    }
+    if !list.is_empty() {
+        text += if done { "\n\nNow it can start:" } else { "\n\nCancelled, because they were waiting for it:" };
+        text += &list;
     }
     let reply = if reply && !task.nested { add_reply(c, id, &text)? } else { None };
-    Ok(Some((text, reply)))
+    Ok(Some((text, reply, others)))
 }
 
-fn request(c: &Connection, mut id: Option<i64>) -> Option<Message> {
+fn request(c: &Connection, origin: Option<i64>) -> Option<Message> {
+    get_message(c, root(c, origin)?).ok().filter(|m| m.role != "reply")
+}
+
+/// The id of the message that started it all. What the server writes for one request must not tell
+/// about another: they may come from different places, and their answers go back there.
+/// If the way up is broken, the last message found: then it counts as a request of its own.
+fn root(c: &Connection, origin: Option<i64>) -> Option<i64> {
+    let up = "SELECT t.origin_id FROM messages m JOIN tasks t ON t.id = m.reply_to WHERE m.id = ? AND m.role = 'reply'";
+    let mut id = origin?;
     for _ in 0..50 {
-        let m = get_message(c, id?).ok()?;
-        if m.role != "reply" {
-            return Some(m);
+        match c.query_row(up, [id], |r| r.get::<_, Option<i64>>(0)) {
+            Ok(Some(above)) => id = above,
+            _ => break,
         }
-        id = c.query_row("SELECT origin_id FROM tasks WHERE id = ?", [m.reply_to?], |r| r.get(0)).ok()?;
     }
-    None
+    Some(id)
 }
 
 /// The first line, shortened.
@@ -504,7 +522,9 @@ impl Db {
 
     /// Queues a task for Bot `to`, by default in its own folder under `dirs`. If the same one is still
     /// open, returns that and `false`: a command repeated after a timeout must not repeat the work.
-    /// What tasks ask each other is their own business: only the same asking task can repeat it.
+    /// The same text for another project or folder is another task.
+    /// What tasks ask each other is their own business: only the same asking task can repeat it,
+    /// and it has one open question at a time, since that runs in its place.
     /// Fails if `to` was deleted, or if the task to wait for can't end well any more.
     pub fn add_task(&self, to: &str, from: &str, text: &str, origin: Option<i64>, dirs: &Path, o: &Options) -> Result<(Message, bool), Box<dyn std::error::Error>> {
         let mut c = self.c();
@@ -513,10 +533,18 @@ impl Db {
                     WHERE t.status IN ('queued', 'running') AND t.bot_id = ?1 AND t.asker_id = ?2 AND m.text = ?3
                     AND (CASE WHEN ?4 IN (SELECT id FROM tasks) THEN t.origin_id = ?4
                          ELSE t.origin_id IS NULL OR t.origin_id NOT IN (SELECT id FROM tasks) END)
-                    AND (?5 IS NULL OR t.dir = ?5) AND t.repo IS ?6 AND t.lock IS ?7 AND t.model IS ?8 AND t.after_id IS ?9 AND t.continues IS ?10";
-        let same = params![to, from, text, origin, o.dir, o.repo, o.lock, o.model, o.after, o.continues];
+                    AND (CASE WHEN ?5 IS NULL THEN coalesce(t.dir, (?12 || t.id)) = (?12 || t.id) ELSE t.dir = ?5 AND t.dir != (?12 || t.id) END)
+                    AND t.repo IS ?6 AND t.lock IS ?7 AND t.model IS ?8 AND t.after_id IS ?9 AND t.continues IS ?10 AND t.project IS ?11";
+        let own = format!("{}/", dirs.display()); // plus the id: the folder of a task that named none
+        let same = params![to, from, text, origin, o.dir, o.repo, o.lock, o.model, o.after, o.continues, o.project, own];
         if let Some(m) = tx.query_row(open, same, message_row).optional()? {
             return Ok((m, false));
+        }
+        let question = "SELECT t.id, b.name FROM tasks t JOIN tasks me ON me.id = t.origin_id LEFT JOIN bots b ON b.id = t.bot_id
+                        WHERE t.origin_id = ? AND t.status IN ('queued', 'running')";
+        if let Some((id, bot)) = tx.query_row(question, [origin], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))).optional()? {
+            let bot = bot.unwrap_or("a deleted Bot".into());
+            return Err(format!("Your question #{id} to {bot} is still open. Repeat that command to keep waiting, or drop it with: botctl cancel {id}").into());
         }
         if let Some(after) = o.after {
             let status: String = tx.query_row("SELECT status FROM tasks WHERE id = ?", [after], |r| r.get(0))?;
@@ -636,6 +664,12 @@ impl Db {
     /// Queues the outcome of a task for its asker. None if the asker was deleted.
     pub fn add_reply(&self, id: i64, text: &str) -> rusqlite::Result<Option<Message>> {
         add_reply(&self.c(), id, text)
+    }
+
+    /// Do two tasks serve the same request?
+    pub fn same_request(&self, a: &Task, b: &Task) -> bool {
+        let c = self.c();
+        root(&c, a.origin_id) == root(&c, b.origin_id)
     }
 
     /// The message that started it all: up from `id` through the results in between.
@@ -770,7 +804,7 @@ mod tests {
         db.add_bubble(&ben, Some(task.id), "", Some(&serde_json::json!({})), false);
         db.add_bubble(&ben, Some(task.id), "two", None, false);
         db.add_bubble(&ben, Some(task.id), "oops", None, true);
-        let (text, reply) = db.finish_task(task.id, "done", None, true, false).unwrap().unwrap();
+        let (text, reply, _) = db.finish_task(task.id, "done", None, true, false).unwrap().unwrap();
         let reply = reply.unwrap();
         assert_eq!((text.as_str(), reply.bot_id, reply.reply_to), ("one\n\ntwo", ann.clone(), Some(task.id)));
         assert!(db.finish_task(task.id, "failed", Some("late"), true, false).unwrap().is_none());

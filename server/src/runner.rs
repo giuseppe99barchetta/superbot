@@ -61,6 +61,7 @@ impl Run {
 type End = (&'static str, Option<String>);
 
 const DELETED: &str = "The Bot was deleted.";
+const CHANGED: &str = "Its folder was moved or replaced while it waited, so it didn't run.";
 const ARRIVES: &str = "Finish your turn now: don't wait or check on it. The result will arrive as a new message.";
 
 /// A Bot's conversation.
@@ -290,9 +291,17 @@ impl App {
     /// Starts the queued tasks that have room. One that doesn't never holds up the others.
     /// Called whenever something that could make room, or a new task, comes up.
     pub fn schedule(self: &Arc<Self>) {
+        for id in self.start_ready() {
+            self.finish_task(id, ("failed", Some(CHANGED.into())), true);
+        }
+    }
+
+    /// Returns the tasks whose folder isn't the one they were given any more.
+    fn start_ready(self: &Arc<Self>) -> Vec<i64> {
+        let mut changed = Vec::new();
         let mut st = self.state();
         if self.closing.load(Ordering::SeqCst) {
-            return;
+            return changed;
         }
         let primary = self.db.bots().into_iter().find(|b| b.primary).map(|b| b.id).unwrap_or_default();
         for task in self.db.ready() {
@@ -304,6 +313,10 @@ impl App {
             if !st.admits(&worker, &primary, &self.cfg.limits) {
                 continue;
             }
+            if !unchanged(&dir) {
+                changed.push(task.id);
+                continue;
+            }
             // In the map first, so whoever sees it running can stop it.
             st.workers.insert(task.id, worker);
             if !self.db.start_task(task.id, &bot.harness, &dir.to_string_lossy()).unwrap() {
@@ -312,13 +325,15 @@ impl App {
             }
             tokio::spawn(self.clone().run_task(msg, dir, abort));
         }
+        changed
     }
 
     async fn run_task(self: Arc<Self>, msg: Message, dir: PathBuf, abort: watch::Sender<AbortReason>) {
         self.push_bot(&msg.bot_id);
         let end = match self.make_dirs(msg.id, &dir).await {
-            Ok(()) => self.work(&msg.bot_id, &msg, Some(&dir), abort).await,
-            Err(e) => {
+            Ok(()) if unchanged(&dir) => self.work(&msg.bot_id, &msg, Some(&dir), abort).await,
+            made => {
+                let e = made.err().unwrap_or(CHANGED.into());
                 let _ = std::fs::remove_dir_all(self.run_tmp(msg.id));
                 ("failed", Some(e))
             }
@@ -368,7 +383,10 @@ impl App {
         let from = || msg.from_bot.as_deref().and_then(|id| self.db.bot(id)).map(|b| format!("{} (id {})", b.name, b.id)).unwrap_or("another Bot".into());
         let task = dir.and_then(|_| self.db.task(msg.id));
         let before = task.as_ref().and_then(|t| t.after_id).and_then(|id| self.db.task(id));
-        let before = before.map(|t| format!("Result of task #{}, which this one waited for:\n{}\n\nYour task:\n", t.id, reply_text(t.id, "done", t.result.as_deref().unwrap_or(""), None)));
+        let before = before.zip(task.as_ref()).map(|(t, me)| match self.db.same_request(&t, me) {
+            true => format!("Result of task #{}, which this one waited for:\n{}\n\nYour task:\n", t.id, reply_text(t.id, "done", t.result.as_deref().unwrap_or(""), None)),
+            false => format!("Task #{}, which this one waited for, is done. Its result belongs to another request, so it isn't here.\n\nYour task:\n", t.id),
+        });
         let prompt = match msg.role.as_str() {
             "routine" => format!("(Scheduled routine) {}", msg.text),
             "peer" => format!("(Task #{} from {}, another Bot. Your reply goes back to them, not the user.)\n\n{}{}", msg.id, from(), before.unwrap_or_default(), msg.text),
@@ -709,7 +727,7 @@ impl App {
         // Held until the task has ended, so nobody joins it once its waiter is taken.
         let mut waiters = self.waiters.lock().unwrap();
         let waiting = waiters.get(&id).is_some_and(|tx| !tx.is_closed());
-        let Some((text, reply)) = self.db.finish_task(id, status, error.as_deref(), !waiting, queued).unwrap() else { return false };
+        let Some((text, reply, others)) = self.db.finish_task(id, status, error.as_deref(), !waiting, queued).unwrap() else { return false };
         let unsent = match waiters.remove(&id).filter(|_| waiting) {
             Some(tx) => tx.send(text).err(),
             None => reply.is_none().then_some(text),
@@ -727,7 +745,7 @@ impl App {
             _ => reply,
         };
         drop(waiters);
-        if let Some(m) = reply {
+        for m in reply.into_iter().chain(others) {
             self.push_message(&m);
             self.enqueue(m);
         }
@@ -916,6 +934,16 @@ Current time: {now}."#,
     }
 }
 
+/// Is this still the real path it was when the task got it? Tasks are kept apart by path,
+/// so a link put there in the meantime would let two of them into one folder.
+fn unchanged(dir: &Path) -> bool {
+    let real = match dir.symlink_metadata() {
+        Ok(_) => dir.canonicalize().ok(),
+        Err(_) => dir.parent().and_then(|p| p.canonicalize().ok()).zip(dir.file_name()).map(|(p, n)| p.join(n)), // not made yet
+    };
+    real.as_deref() == Some(dir)
+}
+
 /// The user goes first, routines last. Same class: first come, first served.
 fn rank(m: &Message) -> u8 {
     match m.role.as_str() {
@@ -979,7 +1007,7 @@ fn delegate_prompt(botctl: &str, primary: bool) -> String {
     format!(
         r#"- To hand another Bot a task, run: {botctl} delegate "<Bot name or id>" "<task>". It returns at once. Then finish your turn: the result arrives later as a new message.{free}
 - The Bot does each task in a new session, next to its own chat: it sees its memory and your text, nothing else. Put all the context it needs in the text.
-- Options go before the Bot's name. `--repo PATH` gives the task its own git worktree and branch; `--dir PATH` runs it in an existing folder, e.g. to review what another task did there. `--after ID` starts it when that task is done, with its result. `--continue ID` sends more work to a finished task, in the same session and folder, e.g. corrections. `--lock NAME` is for something only one task may use at a time. Also `--model`, `--title`, `--project`, `--urgent`.
+- Options go before the Bot's name. `--repo PATH` gives the task its own git worktree and branch; `--dir PATH` runs it in an existing folder, e.g. to review what another task did there. `--after ID` starts it when that task is done, with its result if both serve the same request. `--continue ID` sends more work to a finished task, in the same session and folder, e.g. corrections. `--lock NAME` is for something only one task may use at a time. Also `--model`, `--title`, `--project`, `--urgent`.
 - Never wait for a task or check on it in a loop. `{botctl} tasks` lists what you handed out, `{botctl} task <id>` shows one in full, `{botctl} cancel <id>` stops it.
 - Only for a quick question you need answered right now: {botctl} ask --wait "<Bot name or id>" "<message>". It prints their reply. Give the command a long timeout (10 minutes). If they take longer, their reply arrives later as a new message."#
     )

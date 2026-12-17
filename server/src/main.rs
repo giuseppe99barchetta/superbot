@@ -74,7 +74,9 @@ async fn main() {
     let data_dir = abs(env("DATA_DIR", "data"));
     let workspace = abs(env("WORKSPACE_DIR", "workspace"));
     std::fs::create_dir_all(&data_dir).expect("create DATA_DIR");
-    std::fs::create_dir_all(&workspace).expect("create WORKSPACE_DIR");
+    // Tasks are kept apart by the real path of their folders.
+    std::fs::create_dir_all(workspace.join("tasks")).expect("create WORKSPACE_DIR");
+    let workspace = workspace.canonicalize().expect("resolve WORKSPACE_DIR");
     let db = Db::open(&data_dir.join("app.sqlite")).expect("open database");
 
     let limit = |k: &str, d: usize| env(k, "").parse().unwrap_or(d).max(1);
