@@ -793,17 +793,24 @@ fn a_repeated_task_keeps_its_delivery() {
     s.idle();
     assert_eq!(s.role(&a, "reply").len(), 1);
 
-    // A wait that was cut off can be repeated; after a delegate it can't.
+    // A wait that was cut off can be repeated; after a delegate it can't. The server notices a moment
+    // later that a client hung up: until then it says that another command is waiting.
     let id = ask_wait_and_leave(&s, &a, &b, "third");
-    let again = s.botctl(&a, &["ask", "--wait", "Ben", "third"]).spawn().unwrap();
-    std::thread::sleep(Duration::from_millis(300)); // it prints nothing while it waits
+    let mut again = s.botctl(&a, &["ask", "--wait", "Ben", "third"]).spawn().unwrap();
+    until("the second wait", || {
+        std::thread::sleep(Duration::from_millis(300)); // it prints nothing while it waits
+        let waits = again.try_wait().unwrap().is_none();
+        if !waits {
+            again = s.botctl(&a, &["ask", "--wait", "Ben", "third"]).spawn().unwrap();
+        }
+        waits
+    });
     s.mark("go-third");
     assert_eq!(stdout(&again.wait_with_output().unwrap()), "fine");
     assert_eq!(s.task(id).0, "done");
     let id = ask_wait_and_leave(&s, &a, &b, "fourth");
-    for args in [&["delegate", "Ben", "fourth"][..], &["ask", "--wait", "Ben", "fourth"]] {
-        assert!(s.ok(&a, args).contains("will arrive as a new message"));
-    }
+    until("the promise", || s.ok(&a, &["delegate", "Ben", "fourth"]).contains("will arrive as a new message"));
+    assert!(s.ok(&a, &["ask", "--wait", "Ben", "fourth"]).contains("will arrive as a new message"));
     s.mark("go-fourth");
     assert_eq!(s.delivered(&a, id), "fine");
     assert_eq!((s.runs(&b).len(), s.role(&a, "reply").len()), (4, 2));
