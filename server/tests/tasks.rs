@@ -1449,3 +1449,64 @@ fn another_request_never_joins_an_open_task() {
     let new = task_id(&tell(&s, &a, "delegate Ben report"));
     assert_eq!(s.delivered(&a, new), "ok");
 }
+
+/// Reads the live updates from now on, in the background.
+fn updates(s: &Server) -> std::sync::Arc<std::sync::Mutex<Vec<Value>>> {
+    use std::io::{BufRead, BufReader};
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut stream = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    write!(stream, "GET /api/events HTTP/1.0\r\n\r\n").unwrap();
+    let mut lines = BufReader::new(stream).lines().map_while(Result::ok);
+    lines.find(|l| l.is_empty()).unwrap(); // the headers went out: it listens
+    let out = seen.clone();
+    std::thread::spawn(move || {
+        for l in lines {
+            if let Some(v) = l.strip_prefix("data: ") {
+                out.lock().unwrap().push(serde_json::from_str(v).unwrap());
+            }
+        }
+    });
+    seen
+}
+
+#[test]
+fn the_last_update_is_the_truth() {
+    let s = Server::with(new_dir(), &[("MAX_WORKERS", "4"), ("MAX_WORKERS_PER_BOT", "4"), ("MAX_WORKERS_PER_HARNESS", "4")]);
+    let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cat"));
+    let seen = updates(&s);
+    std::thread::scope(|t| {
+        for n in 0..4 {
+            let (s, a, b, c) = (&s, &a, &b, &c);
+            t.spawn(move || for i in 0..12 {
+                let id = task_id(&s.ok(a, &["delegate", if i % 3 == 0 { "Cat" } else { "Ben" }, &format!("{n}-{i}")]));
+                match i % 4 {
+                    0 => drop(s.http("POST", &format!("/api/tasks/{id}/cancel"), json!({}))), // may be too late
+                    1 => drop(s.user(b, "hi")),
+                    2 => drop(s.json("POST", &format!("/api/bots/{c}/read"), Value::Null)),
+                    _ => {}
+                }
+            });
+        }
+    });
+    s.idle();
+    let state = s.json("GET", "/api/state", Value::Null);
+    for b in state["bots"].as_array().unwrap() {
+        // What a client that only follows the updates believes.
+        let believes = || {
+            let (mut active, mut working) = (json!(0), json!(false));
+            for e in seen.lock().unwrap().iter() {
+                let of = if e["type"] == "status" { e } else { &e["bot"] };
+                if e["botId"] == b["id"] || of["id"] == b["id"] {
+                    working = of["working"].clone();
+                    if let Some(n) = of.get("active") { active = n.clone(); }
+                }
+            }
+            (active, working)
+        };
+        until("the truth", || believes() == (b["active"].clone(), b["working"].clone()));
+        assert_eq!(b["active"], 0);
+    }
+    let seen = seen.lock().unwrap();
+    assert!(seen.iter().any(|e| e["bot"]["active"].as_i64() > Some(1)), "some ran together");
+    assert!(seen.iter().filter(|e| e["type"] == "status" && e["status"] == "Thinking").all(|e| e["active"].as_i64() >= Some(1)), "the start of a conversation counts");
+}

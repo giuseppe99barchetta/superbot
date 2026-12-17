@@ -133,6 +133,8 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 }
 .timestamp { align-self: center; max-width: 760px; width: 100%; text-align: center; color: var(--text-dim); font-size: 14.5px; margin: 6px 0 2px; }
 .msg-row { display: flex; align-items: center; gap: 12px; max-width: 1240px; width: 100%; margin: 0 auto; }
+.msg-row[hidden] { display: none; }
+#history { display: contents; }
 .msg-row.user { justify-content: flex-end; }
 .bubble {
   background: var(--bg-bubble); border: 1px solid #262626;

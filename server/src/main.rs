@@ -359,7 +359,6 @@ async fn delete_bot(State(app): State<AppState>, Path(id): Path<String>) -> Res 
     if let Some(screens) = &app.screens {
         screens.remove(&id).await;
     }
-    app.send(json!({ "type": "botDeleted", "botId": id }));
     Ok(Json(json!({ "ok": true })))
 }
 

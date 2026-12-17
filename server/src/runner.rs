@@ -182,6 +182,10 @@ impl App {
 
     /// What the web app sees for a Bot.
     pub fn bot_view(&self, b: &Bot) -> Value {
+        self.bot_view_in(&self.state(), b)
+    }
+
+    fn bot_view_in(&self, st: &State, b: &Bot) -> Value {
         let preview = self.db.last_message(&b.id).map(|m| {
             let t: String = m.text.chars().filter(|c| !"#*_`>[]".contains(*c)).collect();
             let t = adapters::short(&t);
@@ -191,7 +195,6 @@ impl App {
             "id": b.id, "name": b.name, "color": b.color, "shape": b.shape, "harness": b.harness, "model": b.model, "effort": b.effort,
             "primary": b.primary, "hidden": b.hidden, "unread": b.unread, "preview": preview.unwrap_or_default(), "working": false,
         });
-        let st = self.state();
         v["active"] = json!(st.active(&b.id));
         if let Some(run) = st.chats.get(&b.id).and_then(|c| c.run.as_ref()) {
             v["working"] = json!(true);
@@ -201,9 +204,13 @@ impl App {
         v
     }
 
+    // What goes out about a Bot or a task is read and sent under the state lock: the last update
+    // that arrives is always the newest.
+
     pub fn push_bot(&self, id: &str) {
+        let st = self.state();
         if let Some(b) = self.db.bot(id) {
-            self.send(json!({ "type": "bot", "bot": self.bot_view(&b) }));
+            self.send(json!({ "type": "bot", "bot": self.bot_view_in(&st, &b) }));
         }
     }
 
@@ -212,7 +219,8 @@ impl App {
         if !self.db.in_chat(m.id) {
             return;
         }
-        let bot = self.db.bot(&m.bot_id).map(|b| self.bot_view(&b));
+        let st = self.state();
+        let bot = self.db.bot(&m.bot_id).map(|b| self.bot_view_in(&st, &b));
         self.send(json!({ "type": "message", "message": m, "bot": bot }));
     }
 
@@ -269,7 +277,7 @@ impl App {
                 }
                 let Some(msg) = s.queue.pop_front() else {
                     st.chats.remove(&bot_id);
-                    self.send(json!({ "type": "status", "botId": bot_id, "working": false }));
+                    self.send(json!({ "type": "status", "botId": bot_id, "working": false, "active": st.active(&bot_id) }));
                     drop(st);
                     self.push_bot(&bot_id);
                     return self.schedule(); // it made room
@@ -277,7 +285,7 @@ impl App {
                 let run = Run::new(msg.id, screen);
                 let abort = run.abort.clone();
                 s.run = Some(run);
-                self.send(json!({ "type": "status", "botId": bot_id, "working": true, "status": "Thinking" }));
+                self.send(json!({ "type": "status", "botId": bot_id, "working": true, "status": "Thinking", "active": st.active(&bot_id) }));
                 (msg, abort)
             };
             self.db.set_status(msg.id, "running");
@@ -776,7 +784,11 @@ impl App {
 
     /// Deletes the Bot, then ends its work: once it's gone, nothing new can be queued for it.
     pub fn delete_bot(self: &Arc<Self>, bot_id: &str) {
-        self.db.delete_bot(bot_id);
+        {
+            let _st = self.state();
+            self.db.delete_bot(bot_id);
+            self.send(json!({ "type": "botDeleted", "botId": bot_id }));
+        }
         self.clear(bot_id, "deleted", |_| true);
         for id in self.db.open_tasks(bot_id) {
             let _ = self.end_task(id, "deleted", ("failed", Some(DELETED.into())));

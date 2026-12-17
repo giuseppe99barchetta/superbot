@@ -71,6 +71,23 @@ function md(src) {
   }).join("").replace(/\u0000(\d+)\u0000/g, (_, i) => `<pre><code>${blocks[i]}</code></pre>`);
 }
 
+// Writes only what changed, so the focus and clicks around it survive. A focus inside returns to the same control.
+const written = new WeakMap();
+function write(el, html) {
+  if (written.get(el) === html) return;
+  written.set(el, html);
+  const controls = () => [...el.querySelectorAll("button, input, select, summary")];
+  const at = controls().indexOf(document.activeElement);
+  el.innerHTML = html;
+  if (at >= 0) controls()[at]?.focus({ preventScroll: true });
+}
+
+// Gives a list these children. Those already in place aren't touched.
+function place(list, rows) {
+  for (const el of [...list.children]) if (!rows.includes(el)) el.remove();
+  rows.forEach((el, i) => { if (list.children[i] !== el) list.insertBefore(el, list.children[i] ?? null); });
+}
+
 async function api(method, path, body) {
   const res = await fetch(path, {
     method,
@@ -102,23 +119,31 @@ function upsertBot(b) {
 }
 
 // Sidebar
+const botRows = {}; // botId -> its button, which stays the same
+function botRow(b) {
+  const row = botRows[b.id] ??= document.createElement("button");
+  row.className = `bot-row ${b.id === activeId ? "active" : ""}`;
+  row.dataset.id = b.id;
+  write(row, `${avatar(b.color, b.shape, 52)}
+      <div class="meta"><div class="name">${esc(b.name)}</div>
+        <div class="preview">${b.working ? `<em>${esc(b.status || "Working")}…</em>` : esc(b.preview || "")}</div></div>
+      ${b.unread && b.id !== activeId ? '<span class="unread"></span>' : ""}`);
+  return row;
+}
+
 function renderSidebar() {
   const p = primary();
-  $("primary-bot").innerHTML = p ? `<div class="avatar-wrap">${avatar(p.color, p.shape, 82)}
+  write($("primary-bot"), p ? `<div class="avatar-wrap">${avatar(p.color, p.shape, 82)}
     <span class="badge"><svg viewBox="0 0 24 24"><path d="M12 2l3 7 7 .6-5.3 4.7 1.6 7.2L12 17.8 5.7 21.5l1.6-7.2L2 9.6 9 9z"/></svg></span>
     ${p.unread && p.id !== activeId ? '<span class="unread"></span>' : ""}</div>
-    <span>${esc(p.name)}</span>` : "";
+    <span>${esc(p.name)}</span>` : "");
   $("primary-bot").classList.toggle("active", p?.id === activeId);
 
   const q = filter.toLowerCase();
   const list = bots.filter((b) => !b.primary && b.hidden === showHidden)
     .filter((b) => !q || b.name.toLowerCase().includes(q) || (b.preview || "").toLowerCase().includes(q));
-  $("bot-list").innerHTML = list.map((b) => `<button class="bot-row ${b.id === activeId ? "active" : ""}" data-id="${b.id}">
-      ${avatar(b.color, b.shape, 52)}
-      <div class="meta"><div class="name">${esc(b.name)}</div>
-        <div class="preview">${b.working ? `<em>${esc(b.status || "Working")}…</em>` : esc(b.preview || "")}</div></div>
-      ${b.unread && b.id !== activeId ? '<span class="unread"></span>' : ""}
-    </button>`).join("") || (showHidden ? '<div class="empty">No hidden Bots.</div>' : "");
+  place($("bot-list"), list.map(botRow));
+  $("no-bots").hidden = !showHidden || list.length > 0;
 
   const hidden = bots.filter((b) => b.hidden).length;
   $("hidden-label").textContent = showHidden ? "Back to Bots" : "Hidden Bots";
@@ -169,20 +194,18 @@ function renderMessage(m, prev) {
 
 function renderChat(keepScroll) {
   const b = bot(activeId);
-  if (!b) { $("messages").innerHTML = ""; return; }
+  if (!b) return write($("history"), "");
   const el = $("messages");
   const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-  $("bot-pill").innerHTML = `${avatar(b.color, b.shape, 30)}<span>${esc(b.name)}</span><span class="harness">${esc(b.harness)}</span>`;
+  write($("bot-pill"), `${avatar(b.color, b.shape, 30)}<span>${esc(b.name)}</span><span class="harness">${esc(b.harness)}</span>`);
   $("input").placeholder = `Message ${b.name}`;
   const list = messages[b.id] || [];
-  let html = list.map((m, i) => renderMessage(m, list[i - 1])).join("");
-  if (b.working) {
-    const draft = drafts[b.id];
-    if (draft) html += `<div class="msg-row bot"><div class="bubble">${md(draft)}</div></div>`;
-    html += `<div class="msg-row bot"><div class="bubble typing"><span></span><span></span><span></span>
-      <em class="status">${esc(b.status || "Working")}</em><button class="stop" id="stop">Stop</button></div></div>`;
-  }
-  el.innerHTML = html;
+  write($("history"), list.map((m, i) => renderMessage(m, list[i - 1])).join(""));
+  const draft = b.working && drafts[b.id];
+  $("draft").hidden = !draft;
+  write($("draft-text"), draft ? md(draft) : "");
+  $("typing").hidden = !b.working;
+  $("typing-status").textContent = b.status || "Working";
   if (!keepScroll || atBottom) scrollToBottom(); else updateScrollBtn();
 }
 
@@ -202,7 +225,10 @@ async function open(id) {
   if (!id) return;
   activeId = id;
   localStorage.setItem("activeBot", id);
-  if (!messages[id]) messages[id] = await api("GET", `/api/bots/${id}/messages`);
+  if (!messages[id]) {
+    render();
+    await read(async () => { messages[id] ??= await api("GET", `/api/bots/${id}/messages`); }).catch(() => {}); // `load` tries again
+  }
   markRead();
   render();
   if (details.open) openDetails(); // load the new Bot's routines
@@ -324,45 +350,87 @@ $("screen-take").addEventListener("click", () => {
   if (on) $("screen-frame").focus();
 });
 
-// Live updates
-function connect() {
-  const es = new EventSource("/api/events");
-  es.onmessage = (ev) => {
-    const e = JSON.parse(ev.data);
-    if (e.type === "resync") return void load(true);
-    if (e.type === "message") {
-      const list = messages[e.message.botId];
-      if (list && !list.some((m) => m.id === e.message.id)) list.push(e.message);
-      if (e.message.role === "bot") delete drafts[e.message.botId];
-      if (e.bot) upsertBot(e.bot);
-      if (e.message.botId === activeId) markRead();
-    } else if (e.type === "bot") {
-      upsertBot(e.bot);
-    } else if (e.type === "botDeleted") {
-      bots = bots.filter((b) => b.id !== e.botId);
-      if (activeId === e.botId) return void open(primary()?.id);
-    } else if (e.type === "draft") {
-      drafts[e.botId] = e.text;
-    } else if (e.type === "status") {
-      const b = bot(e.botId);
-      if (b) { b.working = e.working; b.status = e.status; }
-      if (!e.working) delete drafts[e.botId];
-    }
+// Live updates. A read and the updates that cross it can arrive in any order, so reads go one at a time, and
+// the updates that come meanwhile wait and go on top. Every change sends an update: what was read ends up current.
+let reads = Promise.resolve();
+let reading = 0;
+const waiting = [];
+
+function read(fetchAndStore) {
+  reading++;
+  const done = reads.then(fetchAndStore).finally(() => {
+    if (--reading) return;
+    waiting.splice(0).forEach(apply);
     render(true);
-  };
-  // Resync after a reconnect, in case events were missed.
-  let opened = false;
-  es.onopen = () => { if (opened) load(true); opened = true; };
+  });
+  reads = done.catch(() => {});
+  return done;
 }
 
-async function load(refresh) {
-  const state = await api("GET", "/api/state");
-  me = state.me;
-  harnesses = state.harnesses;
-  defaultHarness = state.defaultHarness;
-  bots = state.bots;
-  if (refresh) for (const id of Object.keys(messages)) messages[id] = await api("GET", `/api/bots/${id}/messages`);
-  await open(activeId);
+function apply(e) {
+  if (e.type === "message") {
+    const list = messages[e.message.botId];
+    if (list && !list.some((m) => m.id === e.message.id)) list.push(e.message), list.sort((a, b) => a.id - b.id);
+    if (e.message.role === "bot") delete drafts[e.message.botId];
+    if (e.bot) upsertBot(e.bot);
+    if (e.message.botId === activeId) markRead();
+  } else if (e.type === "bot") {
+    upsertBot(e.bot);
+  } else if (e.type === "botDeleted") {
+    bots = bots.filter((b) => b.id !== e.botId);
+    delete messages[e.botId];
+    if (activeId === e.botId) open(primary()?.id);
+  } else if (e.type === "draft") {
+    drafts[e.botId] = e.text;
+  } else if (e.type === "status") {
+    const b = bot(e.botId);
+    if (b) Object.assign(b, { working: e.working, status: e.status, active: e.active ?? b.active });
+    if (!e.working) delete drafts[e.botId];
+  }
+}
+
+function connect() {
+  const es = new EventSource("/api/events");
+  es.onopen = load; // also after a reconnect, in case updates were missed
+  es.onmessage = (ev) => {
+    const e = JSON.parse(ev.data);
+    if (e.type === "resync") return void load();
+    if (reading) return void waiting.push(e);
+    apply(e);
+    render(true);
+  };
+  // The browser reconnects on its own, but not after an error page, e.g. from a proxy while the server restarts.
+  es.onerror = () => {
+    if (!bots.length) unreachable();
+    if (es.readyState === EventSource.CLOSED) setTimeout(connect, 2000);
+  };
+}
+
+const unreachable = (why = "trying again…") => write($("history"), `<div class="timestamp">Can't reach the server: ${esc(why)}</div>`);
+
+let loading = null; // the load that hasn't started yet: one is enough
+let loadRetry;
+async function load() {
+  clearTimeout(loadRetry);
+  waiting.length = 0; // older than what comes now
+  const first = !bots.length;
+  try {
+    await (loading ??= read(async () => {
+      loading = null;
+      const state = await api("GET", "/api/state");
+      const ids = state.bots.map((b) => b.id).filter((id) => messages[id]);
+      const lists = await Promise.all(ids.map((id) => api("GET", `/api/bots/${id}/messages`)));
+      ({ me, harnesses, defaultHarness, bots } = state);
+      ids.forEach((id, i) => { messages[id] = lists[i]; });
+      for (const b of bots) drafts[b.id] = b.draft;
+    }));
+  } catch (err) {
+    if (first) unreachable(err.message);
+    loadRetry = setTimeout(load, 2000);
+    return;
+  }
+  if (first || !bot(activeId)) await open(activeId);
+  else markRead();
 }
 
 // Events
@@ -566,4 +634,4 @@ $("messages").addEventListener("scroll", updateScrollBtn);
 $("scroll-down").addEventListener("click", () => $("messages").scrollTo({ top: $("messages").scrollHeight, behavior: "smooth" }));
 window.addEventListener("focus", () => { markRead(); renderSidebar(); });
 
-load().then(connect).catch((err) => { $("messages").innerHTML = `<div class="timestamp">Can't reach the server: ${esc(err.message)}</div>`; });
+connect();

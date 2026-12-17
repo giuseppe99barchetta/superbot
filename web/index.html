@@ -22,6 +22,7 @@
       <button class="primary-bot" id="primary-bot"></button>
 
       <nav class="bot-list" id="bot-list"></nav>
+      <div class="empty" id="no-bots" hidden>No hidden Bots.</div>
 
       <button class="hidden-bots" id="hidden-btn">
         <span id="hidden-label">Hidden Bots</span><span id="hidden-count"></span>
@@ -45,7 +46,12 @@
         <button class="share-btn">Share</button>
       </header>
 
-      <section class="messages" id="messages"></section>
+      <section class="messages" id="messages">
+        <div id="history"></div>
+        <div class="msg-row bot" id="draft" hidden><div class="bubble" id="draft-text"></div></div>
+        <div class="msg-row bot" id="typing" hidden><div class="bubble typing"><span></span><span></span><span></span>
+          <em class="status" id="typing-status"></em><button class="stop" id="stop">Stop</button></div></div>
+      </section>
 
       <button class="scroll-down" id="scroll-down" title="Scroll to bottom">
         <svg viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></svg>
