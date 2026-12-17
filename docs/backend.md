@@ -8,7 +8,8 @@ One Rust binary, `botd`. It serves the web app, stores everything in SQLite, and
 - **A message** is queued in the Bot's conversation, which handles one at a time; different Bots run in parallel. Your messages go first, then results from other Bots, then routines. Nothing interrupts the running one.
 - **A worker** does one task from another Bot, next to the conversation: same identity, model, and memory, but a session of its own. So a Bot can work on several tasks and still answer you. Its messages don't show in the chat.
 - **A run** spawns the harness CLI in the shared workspace, streams its JSON events, and saves each text block as a chat bubble.
-- **Live updates** go to the browser over one Server-Sent Events stream: new messages, streaming text, and what the Bot is doing ("Running: ls").
+- **Live updates** go to the browser over one Server-Sent Events stream: new messages, streaming text, tasks, and what the Bot is doing ("Running: ls"). Every change sends an update, and what the updates say about a Bot or a task is read and sent under one lock, so the last one is always right. After a reconnect the browser reads everything again, and updates that come meanwhile go on top.
+- **What you see of the workers**: a Bot's icon shows how many things it is doing, from two up. Its conversation counts, queued tasks don't. Click its name at the top for the list: active, queued, and the last five that ended, each with its own Stop.
 - **Memory** is plain files, re-sent in the system prompt every run. The Bot edits them itself:
   - `DATA_DIR/bots/<id>/MEMORY.md`: one Bot's job, rules, and work log.
   - `DATA_DIR/USER.md`: facts about the user, shared by all Bots.
@@ -29,7 +30,9 @@ One Rust binary, `botd`. It serves the web app, stores everything in SQLite, and
   - `--lock NAME`: never together with another task that names the same lock.
 - **Chains**: `--after <id>` starts a task once another is done, with its result. If that one doesn't end well, everything waiting for it is cancelled, and one message tells about all of them. If the two serve different requests from the user, the later one doesn't get the result, and each request only hears about its own tasks. `--continue <id>` gives a finished task more work in the same session and folder, within the same request and project. For example: a plan, then the code `--after` it, then a review `--after` that, then `--continue` on the code with the corrections.
 - **Memory from workers**: they add lines with `botctl remember "<line>"` and don't edit the file. If the conversation rewrites the file at that very moment, a line can get lost.
-- **Stop** ends the conversation's running message and drops its queue, except for results from other Bots. Tasks go on: `botctl cancel` stops those.
+- **Stop** in the chat ends the conversation's running message and drops its queue, except for results from other Bots. Tasks go on: the Stop next to each one, or `botctl cancel`, ends those.
+- **Main Bot**: there is one. If an older database has more, the oldest stays.
+- **Hidden Bots** don't show up in the other Bots' prompts.
 - **Model and effort** are saved per Bot. The web app shows a faint picker above the input. Unset means the harness default.
 - **Choice cards**: a reply ending in a ` ```question ` JSON block becomes a multiple-choice card.
 - **Restarts**: queued messages run after a restart. A task that was running is reported as interrupted, in the chat and to the Bot that asked for it. It is not re-run, so it can't repeat an action like sending an email.
@@ -75,7 +78,7 @@ Settings are in [.env.example](../.env.example). Keep `botctl` next to `botd`: t
 All JSON. Browser auth: HTTP Basic with `AUTH_PASSWORD`.
 
 - `GET /api/state`: user name, installed harnesses, all Bots. A Bot's `active` counts everything it is doing; `working`, `status`, and `draft` are about its conversation
-- `GET /api/events`: SSE stream (`message`, `draft`, `status`, `bot`, `botDeleted`, `resync`)
+- `GET /api/events`: SSE stream (`message`, `draft`, `status`, `bot`, `botDeleted`, `task`, `resync`). `task` comes when a task is created, starts, does something new, or ends, and looks like a row of `GET /api/tasks`
 - `POST /api/bots` `{name, harness?, model?, color?, shape?}`
 - `PATCH /api/bots/:id` `{name?, hidden?, harness?, model?, effort?}`, `DELETE /api/bots/:id`
 - `GET /api/harnesses/:name/models`: models and reasoning efforts the harness offers (Claude Code: aliases; Codex: `codex debug models`; Pi: `pi --list-models`)
@@ -86,7 +89,7 @@ All JSON. Browser auth: HTTP Basic with `AUTH_PASSWORD`.
 - `GET /api/bots/:id/screen`: starts the Bot's screen and returns its live view URL
 - `POST /api/bots/:id/memory` `{text}`: `botctl remember`
 - `POST /api/ask` `{from, to, text, wait?, run?}`: `botctl delegate` (`wait: false`) and `botctl ask`. Without `wait`, only the main Bot's conversation doesn't wait. `run` is the message the command belongs to (`BOT_RUN`); without it, the conversation's. With `wait: false` also `title`, `project`, `dir`, `repo`, `lock`, `model`, `after`, `continue`, `urgent`
-- `GET /api/tasks?from=<bot>` or `?bot=<bot>`: the tasks a Bot asked for, or was given: open ones plus the last 20 finished
+- `GET /api/tasks?from=<bot>` or `?bot=<bot>`: the tasks a Bot asked for, or was given: open ones plus the last 20 finished. Without the result, and with `text` and `error` cut. `phase` is what it's doing now, `updatedAt` when it last did something, `waitsFor` the open task it waits for
 - `GET /api/tasks/:id`: one task with its full text, result, and error
 - `POST /api/tasks/:id/cancel` `{from?}`: with `from`, only the asker can cancel
 - `POST /api/handoff` `{from, text, run?}`: `botctl handoff`; waits for the user's answer
