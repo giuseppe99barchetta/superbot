@@ -48,15 +48,31 @@ pub struct Message {
 }
 
 /// Work one Bot handed to another. Its id is the id of the "peer" message that carries it.
-#[derive(Clone)]
+#[derive(Clone, Serialize)]
 pub struct Task {
     pub id: i64,
+    /// Who does it.
+    #[serde(rename = "bot")]
+    pub bot_id: String,
+    /// Who gets the result.
+    #[serde(rename = "asker")]
+    pub asker_id: String,
     /// The message the asker was working on.
+    #[serde(rename = "origin")]
     pub origin_id: Option<i64>,
     /// "queued" | "running" | "done" | "failed" | "cancelled" | "interrupted"
     pub status: String,
     /// None once the Bot, and its messages, are deleted.
     pub text: Option<String>,
+    /// What the Bot answered, also partially.
+    pub result: Option<String>,
+    pub error: Option<String>,
+    #[serde(rename = "createdAt")]
+    pub created_at: i64,
+    #[serde(rename = "startedAt")]
+    pub started_at: Option<i64>,
+    #[serde(rename = "finishedAt")]
+    pub finished_at: Option<i64>,
 }
 
 /// A task's outcome: what to tell the asker, and the "reply" message if one was queued.
@@ -132,9 +148,16 @@ fn message_row(r: &Row) -> rusqlite::Result<Message> {
 fn task_row(r: &Row) -> rusqlite::Result<Task> {
     Ok(Task {
         id: r.get("id")?,
+        bot_id: r.get("bot_id")?,
+        asker_id: r.get("asker_id")?,
         origin_id: r.get("origin_id")?,
         status: r.get("status")?,
         text: r.get("text")?,
+        result: r.get("result")?,
+        error: r.get("error")?,
+        created_at: r.get("created_at")?,
+        started_at: r.get("started_at")?,
+        finished_at: r.get("finished_at")?,
     })
 }
 
@@ -252,7 +275,7 @@ impl Db {
             "INSERT INTO tasks (id, bot_id, asker_id, status, created_at)
               SELECT id, bot_id, from_bot, status, created_at FROM messages
               WHERE role = 'peer' AND status IN ('queued', 'running') AND from_bot IS NOT NULL AND id NOT IN (SELECT id FROM tasks);
-            UPDATE tasks SET status = 'interrupted', error = 'Finished by a version that does not track tasks.'
+            UPDATE tasks SET status = 'interrupted', error = 'Finished by a version that does not track tasks.', finished_at = 1000 * strftime('%s', 'now')
               WHERE status IN ('queued', 'running') AND id IN (SELECT id FROM messages WHERE status = 'done');",
         )?;
         Ok(Db(Mutex::new(c)))
@@ -375,6 +398,17 @@ impl Db {
 
     pub fn task(&self, id: i64) -> Option<Task> {
         self.c().query_row(&format!("{GET_TASK} WHERE t.id = ?"), [id], task_row).optional().ok().flatten()
+    }
+
+    /// What a Bot handed out: everything still open and the last 20 finished.
+    pub fn tasks(&self, asker: &str) -> Vec<Task> {
+        let c = self.c();
+        let sql = format!(
+            "{GET_TASK} WHERE t.asker_id = ?1 AND (t.finished_at IS NULL OR t.id IN
+              (SELECT id FROM tasks WHERE asker_id = ?1 AND finished_at IS NOT NULL ORDER BY finished_at DESC, id DESC LIMIT 20)) ORDER BY t.id"
+        );
+        let mut s = c.prepare(&sql).unwrap();
+        s.query_map([asker], task_row).unwrap().filter_map(Result::ok).collect()
     }
 
     /// Open tasks whose message went away with its Bot.
@@ -563,6 +597,19 @@ mod tests {
         assert!(db.finish_task(task.id, "failed", Some("late"), true).unwrap().is_none());
         assert_eq!((db.task(task.id).unwrap().status, db.messages(&ann, 9).len()), ("done".into(), 1));
         assert!(db.add_task(&ben, &ann, "tidy", None).unwrap().1, "a finished task can be asked again");
+    }
+
+    #[test]
+    fn lists_open_tasks_and_the_last_finished() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        let (ann, ben) = two_bots(&db);
+        let ids: Vec<i64> = (0..25).map(|i| db.add_task(&ben, &ann, &i.to_string(), None).unwrap().0.id).collect();
+        for id in &ids[1..24] {
+            db.finish_task(*id, "done", None, false).unwrap();
+        }
+        let listed: Vec<i64> = db.tasks(&ann).iter().map(|t| t.id).collect();
+        assert_eq!(listed, [&ids[..1], &ids[4..]].concat());
+        assert!(db.tasks(&ben).is_empty());
     }
 
     #[test]

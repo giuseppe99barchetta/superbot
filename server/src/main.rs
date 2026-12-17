@@ -7,7 +7,7 @@ mod db;
 mod runner;
 mod screen;
 
-use axum::extract::{Path, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -17,6 +17,7 @@ use axum::{Json, Router};
 use db::{BotPatch, Db};
 use runner::{App, Config};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -108,6 +109,9 @@ async fn main() {
         .route("/routines/{id}", patch(update_routine).delete(delete_routine))
         .route("/bots/{id}/screen", get(screen_info))
         .route("/ask", post(ask))
+        .route("/tasks", get(list_tasks))
+        .route("/tasks/{id}", get(show_task))
+        .route("/tasks/{id}/cancel", post(cancel_task))
         .route("/handoff", post(handoff));
     let router = Router::new()
         .nest("/api", api)
@@ -396,7 +400,8 @@ async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Json(
     Ok((StatusCode::ACCEPTED, Json(json!(msg))))
 }
 
-// Bot to Bot: `botctl ask`. Waits for the reply and returns it as plain text.
+// Bot to Bot: `botctl delegate` and `botctl ask`. Answers in plain text. With `wait`, the text is
+// the reply. Without it, only the primary Bot doesn't wait: it has to stay free for the user.
 
 async fn ask(State(app): State<AppState>, Json(v): Json<Value>) -> Result<String, ApiError> {
     let from = v["from"].as_str().and_then(|id| app.db.bot(id)).ok_or_else(|| bad("Unknown asking Bot (BOT_ID)"))?;
@@ -411,11 +416,46 @@ async fn ask(State(app): State<AppState>, Json(v): Json<Value>) -> Result<String
         return Err(bad("You can't ask yourself"));
     }
     let text = v["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("Message is required"))?;
+    let on_task = app.on_task(&from.id);
+    if !v["wait"].as_bool().unwrap_or(!from.primary || on_task) {
+        if on_task {
+            return Err(bad("You're working on a task for another Bot, and your answer goes out when you finish. Use botctl ask --wait."));
+        }
+        return app.delegate(&from, to, text).map_err(bad);
+    }
     let wait = Duration::from_secs(9 * 60); // under the 10 minute max most harnesses allow a command
     Ok(match app.ask(&from, to, text, wait).await.map_err(bad)? {
         Some(reply) => reply,
         None => format!("{} is still working on it. Their reply will arrive later as a new message.", to.name),
     })
+}
+
+// Tasks: what Bots handed to each other.
+
+async fn list_tasks(State(app): State<AppState>, Query(q): Query<HashMap<String, String>>) -> Res {
+    let from = q.get("from").ok_or_else(|| bad("from is required"))?;
+    let mut list = json!(app.db.tasks(from));
+    for t in list.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
+        t.remove("result");
+        t.remove("error");
+        if let Some(text) = t["text"].as_str().map(|s| s.chars().take(120).collect::<String>()) {
+            t["text"] = json!(text);
+        }
+    }
+    Ok(Json(list))
+}
+
+async fn show_task(State(app): State<AppState>, Path(id): Path<i64>) -> Res {
+    Ok(Json(json!(app.db.task(id).ok_or_else(|| not_found("Task"))?)))
+}
+
+async fn cancel_task(State(app): State<AppState>, Path(id): Path<i64>, body: Option<Json<Value>>) -> Res {
+    let task = app.db.task(id).ok_or_else(|| not_found("Task"))?;
+    if body.is_some_and(|Json(v)| v["from"].as_str().is_some_and(|from| from != task.asker_id)) {
+        return Err(bad("Only the Bot that asked for this task can cancel it"));
+    }
+    app.cancel(&task).map_err(bad)?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 // Screens: the live view of a Bot's screen. Opening it starts the screen.

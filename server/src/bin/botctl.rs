@@ -1,18 +1,23 @@
-//! `botctl`: the CLI Bots use for routines, other Bots, and handing their screen to the user. Works with any harness,
+//! `botctl`: the CLI Bots use for routines, tasks for other Bots, and handing their screen to the user. Works with any harness,
 //! because every harness can run a shell command. Talks to botd over local HTTP.
 //! No dependencies: a tiny HTTP/1.0 client over a TCP socket.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
 
-const HELP: &str = r#"botctl: manage your routines (scheduled tasks).
+const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with other Bots.
 
   botctl routines                                  List your routines
   botctl routine add "<name>" "<cron>" "<what to do>"
   botctl routine rm <id>                           Delete a routine
   botctl routine pause <id> | resume <id>
   botctl bots                                      List all Bots
-  botctl ask "<Bot name or id>" "<message>"        Ask another Bot; prints its reply
+  botctl delegate "<Bot name or id>" "<task>"      Hand another Bot a task and go on; the result arrives as a new message
+  botctl ask [--wait] "<Bot name or id>" "<message>"
+                                                   Ask another Bot; prints its reply. The primary Bot needs --wait for that
+  botctl tasks                                     List the tasks you handed out
+  botctl task <id>                                 Show one task with its full result
+  botctl cancel <id>                               Cancel a task you handed out
   botctl handoff "<what you need>"                 Ask the user to take over your screen; waits for "Done"
 
 Cron has 5 fields in the server's local time: minute hour day month weekday.
@@ -22,7 +27,8 @@ Cron has 5 fields in the server's local time: minute hour day month weekday.
 When a routine fires, you get "<what to do>" as a message and your reply goes to the user's chat.
 Confirm the schedule with the user in plain words.
 
-`ask` and `handoff` can take minutes: run them with a long command timeout (10 minutes).
+After `delegate`, finish your turn: don't wait for the task or check on it in a loop.
+`ask --wait` and `handoff` can take minutes: run them with a long command timeout (10 minutes).
 If the other Bot takes longer, its reply arrives later as a new message."#;
 
 fn api(method: &str, path: &str, body: Option<String>) -> Result<String, String> {
@@ -81,9 +87,20 @@ fn run(args: &[String]) -> Result<String, String> {
             api("PATCH", &format!("/api/routines/{id}"), Some(body)).map(|_| if *cmd == "pause" { "Paused." } else { "Resumed." }.into())
         }
         ["bots"] => api("GET", "/api/bots", None),
-        ["ask", to, message] => {
-            let body = format!("{{\"from\":{},\"to\":{},\"text\":{}}}", json_str(&bot), json_str(to), json_str(message));
+        [cmd @ ("ask" | "delegate"), to, message] | [cmd @ "ask", "--wait", to, message] => {
+            let wait = match (*cmd, a.len()) {
+                ("delegate", _) => ",\"wait\":false",
+                (_, 4) => ",\"wait\":true",
+                _ => "", // the server decides
+            };
+            let body = format!("{{\"from\":{},\"to\":{},\"text\":{}{wait}}}", json_str(&bot), json_str(to), json_str(message));
             api("POST", "/api/ask", Some(body))
+        }
+        ["tasks"] => api("GET", &format!("/api/tasks?from={bot}"), None),
+        ["task", id] => api("GET", &format!("/api/tasks/{}", id.trim_start_matches('#')), None),
+        ["cancel", id] => {
+            let (id, body) = (id.trim_start_matches('#'), format!("{{\"from\":{}}}", json_str(&bot)));
+            api("POST", &format!("/api/tasks/{id}/cancel"), Some(body)).map(|_| format!("Cancelling task #{id}. Its outcome arrives as a new message."))
         }
         ["handoff", text] => {
             let body = format!("{{\"from\":{},\"text\":{}}}", json_str(&bot), json_str(text));

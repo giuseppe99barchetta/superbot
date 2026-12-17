@@ -75,6 +75,11 @@ impl Server {
         serde_json::from_str(&text).unwrap()
     }
 
+    /// The primary Bot, created on first start.
+    fn primary(&self) -> String {
+        self.json("GET", "/api/bots", Value::Null)[0]["id"].as_str().unwrap().into()
+    }
+
     fn bot(&self, name: &str) -> String {
         self.json("POST", "/api/bots", json!({ "name": name, "harness": "claude" }))["id"].as_str().unwrap().into()
     }
@@ -565,4 +570,150 @@ fn restart_keeps_the_order() {
     let runs = s.runs("aaaa");
     assert_eq!((runs[0].as_str(), runs[2].as_str()), ("hi", "(Scheduled routine) late"));
     assert!(runs[1].starts_with("(Reply from Ben") && runs[1].ends_with("result"));
+}
+
+/// Runs `botctl` expecting an error; returns it.
+fn refused(s: &Server, bot: &str, args: &[&str]) -> String {
+    let o = s.botctl(bot, args).output().unwrap();
+    assert!(!o.status.success(), "{args:?} worked: {}", stdout(&o));
+    String::from_utf8_lossy(&o.stderr).trim().into()
+}
+
+/// The id in "Task #12 is with Ben...".
+fn task_id(out: &str) -> i64 {
+    out.strip_prefix("Task #").and_then(|r| r.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("no task id: {out}"))
+}
+
+#[test]
+fn coordinator_stays_free_while_tasks_run() {
+    let s = Server::start();
+    let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cat"));
+    s.script(&a, r#"case "$PROMPT" in
+        "plan a trip") botctl delegate Ben "find flights" > "$FAKE_DIR/out1"; botctl delegate Cat "find hotels" > "$FAKE_DIR/out2"; say "on it";;
+        *) say "heard";;
+    esac"#);
+    s.script(&b, "mark ben; await go-ben; say flights");
+    s.script(&c, "mark cat; await go-cat; say hotels");
+    let trip = s.user(&a, "plan a trip");
+    s.await_mark("ben");
+    s.await_mark("cat"); // both at work at the same time
+    let hello = s.user(&a, "hello");
+    until("the second turn", || s.role(&a, "bot").len() == 2);
+    assert_eq!((s.status(trip), s.status(hello)), ("done".into(), "done".into()));
+    assert!(s.role(&a, "reply").is_empty());
+
+    let (flights, hotels) = (task_id(&s.read("out1")), task_id(&s.read("out2")));
+    assert_eq!(
+        s.read("out1").trim(),
+        format!("Task #{flights} is with Ben. Finish your turn now: don't wait or check on it. The result will arrive as a new message.")
+    );
+    s.mark("go-cat"); // the last one asked answers first
+    until("the hotels", || s.runs(&a).len() == 3);
+    s.mark("go-ben");
+    assert_eq!(s.delivered(&a, hotels), "hotels");
+    assert_eq!(s.delivered(&a, flights), "flights");
+    assert_eq!(s.runs(&a).len(), 4);
+    assert!(s.runs(&a)[3].contains("You asked: \"find flights\". It belongs to this request: \"plan a trip\"."));
+    assert_eq!(s.json("GET", &format!("/api/tasks/{flights}"), Value::Null)["origin"], trip);
+}
+
+#[test]
+fn delegate_returns_at_once_even_if_the_bot_is_busy() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&b, "mark started; await go; say ok");
+    let first = task_id(&s.ok(&a, &["delegate", "Ben", "one"]));
+    s.await_mark("started");
+    let start = Instant::now();
+    let out = s.ok(&a, &["delegate", "Ben", "two"]);
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(out.contains("They're busy, so it's in their queue."), "{out}");
+    let second = task_id(&out);
+
+    // The same command again joins the open task.
+    for (text, id) in [("one", first), ("two", second)] {
+        let again = s.ok(&a, &["delegate", "Ben", text]);
+        assert!(again.starts_with(&format!("Task #{id} is already with Ben.")), "{again}");
+    }
+    let list = s.ok(&a, &["tasks"]);
+    let list: Value = serde_json::from_str(&list).unwrap();
+    let rows: Vec<_> = list.as_array().unwrap().iter().map(|t| (t["id"].as_i64().unwrap(), t["status"].as_str().unwrap(), t["text"].as_str().unwrap())).collect();
+    assert_eq!(rows, [(first, "running", "one"), (second, "queued", "two")]);
+    assert!(list[0].get("result").is_none() && list[0].get("error").is_none());
+    s.mark("go");
+    for id in [first, second] {
+        assert_eq!(s.delivered(&a, id), "ok");
+    }
+    assert_eq!(s.runs(&b).len(), 2);
+}
+
+#[test]
+fn ask_waits_only_when_it_should() {
+    let s = Server::start();
+    let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cat"));
+    s.script(&b, "say fine");
+    // The primary Bot: not by default, only with --wait.
+    let id = task_id(&s.ok(&a, &["ask", "Ben", "one"]));
+    assert_eq!(s.delivered(&a, id), "fine");
+    assert_eq!(s.ok(&a, &["ask", "--wait", "Ben", "two"]), "fine");
+    s.idle();
+    assert_eq!(s.role(&a, "reply").len(), 1);
+
+    // While doing a task for another Bot, `ask` waits and handing work over is refused.
+    s.script(&a, r#"case "$PROMPT" in "(Task"*)
+        botctl delegate Ben x 2> "$FAKE_DIR/refused"; botctl ask Ben nested > "$FAKE_DIR/nested"; say "all done";;
+    esac"#);
+    assert_eq!(s.ok(&c, &["ask", &a, "three"]), "all done");
+    assert_eq!(s.read("nested").trim(), "fine");
+    assert!(s.read("refused").contains("You're working on a task for another Bot, and your answer goes out when you finish. Use botctl ask --wait."));
+    assert_eq!(s.role(&b, "peer").len(), 3);
+}
+
+#[test]
+fn cancel_reaches_queued_and_running_tasks() {
+    let s = Server::start();
+    let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cat"));
+    s.script(&b, r#"mark started; case "$PROMPT" in *three) say ok;; *) say half; await never;; esac"#);
+    let [running, queued, last] = ["one", "two", "three"].map(|t| task_id(&s.ok(&a, &["delegate", "Ben", t])));
+    s.await_mark("started");
+    until("the first bubble", || s.role(&b, "bot").len() == 1);
+    assert!(refused(&s, &c, &["cancel", &queued.to_string()]).contains("Only the Bot that asked"));
+    for id in [queued, running] {
+        s.ok(&a, &["cancel", &id.to_string()]);
+    }
+    assert_eq!(s.delivered(&a, queued), "Task cancelled: Cancelled before it started.");
+    assert_eq!(s.delivered(&a, running), "Task cancelled: Stopped.\n\nPartial result:\nhalf");
+    assert_eq!(s.delivered(&a, last), "ok");
+    assert_eq!(s.runs(&b).len(), 2);
+    for id in [queued, running, last] {
+        assert!(refused(&s, &a, &["cancel", &id.to_string()]).contains("Task already finished"));
+    }
+    assert!(refused(&s, &a, &["cancel", "999"]).contains("404"));
+    assert!(refused(&s, &a, &["task", "999"]).contains("404"));
+}
+
+#[test]
+fn task_shows_everything() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&b, r#"say "$(head -c 25000 /dev/zero | tr '\0' x)"; echo broken >&2; exit 1"#);
+    let text = "long ".repeat(100);
+    let id = task_id(&s.ok(&a, &["delegate", "Ben", &text]));
+    s.delivered(&a, id);
+    let t: Value = serde_json::from_str(&s.ok(&a, &["task", &format!("#{id}")])).unwrap();
+    assert_eq!((&t["id"], &t["bot"], &t["asker"], &t["status"], &t["error"]), (&json!(id), &json!(b), &json!(a), &json!("failed"), &json!("broken")));
+    assert_eq!((t["text"].as_str().unwrap(), t["result"].as_str().unwrap().len()), (text.trim(), 25_000));
+    let time = |k: &str| t[k].as_i64().unwrap();
+    assert!(time("createdAt") <= time("startedAt") && time("startedAt") <= time("finishedAt"));
+    assert_eq!(s.json("GET", &format!("/api/tasks?from={a}"), Value::Null)[0]["text"].as_str().unwrap().len(), 120);
+    assert_eq!(s.json("GET", &format!("/api/tasks?from={b}"), Value::Null), json!([]));
+    assert_eq!(s.http("GET", "/api/tasks", Value::Null).0, 400);
+}
+
+#[test]
+fn tasks_need_a_login() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "secret")]);
+    for (method, path) in [("GET", "/api/tasks?from=x"), ("GET", "/api/tasks/1"), ("POST", "/api/tasks/1/cancel")] {
+        assert_eq!(s.http(method, path, Value::Null).0, 401);
+    }
 }

@@ -2,7 +2,7 @@
 //! (identity, rules, memory), streams harness events to the web app, and saves replies.
 
 use crate::adapters::{self, AbortReason, AgentEvent, RunInput};
-use crate::db::{Bot, BotPatch, Db, Message};
+use crate::db::{Bot, BotPatch, Db, Message, Task};
 use crate::screen::{self, Screens};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -27,6 +27,7 @@ pub struct Config {
 struct Run {
     /// The message being worked on.
     message: i64,
+    role: String,
     /// One per message: stays the same if the harness has to start twice.
     abort: watch::Sender<AbortReason>,
     status: String,
@@ -155,7 +156,7 @@ impl App {
                     return;
                 };
                 let abort = watch::channel(None).0;
-                s.run = Some(Run { message: msg.id, abort: abort.clone(), status: "Thinking".into(), draft: String::new() });
+                s.run = Some(Run { message: msg.id, role: msg.role.clone(), abort: abort.clone(), status: "Thinking".into(), draft: String::new() });
                 self.send(json!({ "type": "status", "botId": bot_id, "working": true, "status": "Thinking" }));
                 (msg, abort)
             };
@@ -312,17 +313,44 @@ impl App {
         self.state().get_mut(bot_id).and_then(|s| s.run.as_mut()).map(f).unwrap_or_default()
     }
 
-    /// Another Bot asks this one something. Resolves with the reply, or None if it
-    /// takes longer than `wait`; then the reply is delivered to the asker later.
-    pub async fn ask(self: &Arc<Self>, from: &Bot, to: &Bot, text: &str, wait: Duration) -> Result<Option<String>, String> {
+    /// Is this Bot working on a task for another Bot?
+    pub fn on_task(&self, bot_id: &str) -> bool {
+        self.state().get(bot_id).and_then(|s| s.run.as_ref()).is_some_and(|r| r.role == "peer")
+    }
+
+    /// Queues a task, or joins the same one if it's still open (then `false`).
+    fn add_task(self: &Arc<Self>, from: &Bot, to: &Bot, text: &str, waiter: Option<oneshot::Sender<String>>) -> Result<(Message, bool), String> {
         let origin = self.state().get(&from.id).and_then(|s| s.run.as_ref()).map(|r| r.message);
         let (msg, new) = self.db.add_task(&to.id, &from.id, text, origin).map_err(|e| e.to_string())?;
-        let (tx, mut rx) = oneshot::channel();
-        self.waiters.lock().unwrap().insert(msg.id, tx);
+        if let Some(tx) = waiter {
+            self.waiters.lock().unwrap().insert(msg.id, tx); // before it can start, so before it can end
+        }
         if new {
             self.push_message(&msg);
             self.enqueue(msg.clone());
-        } else if self.db.message(msg.id).is_none_or(|m| m.status.as_deref() == Some("done")) {
+        }
+        Ok((msg, new))
+    }
+
+    /// Hands a task to another Bot without waiting. Returns what to tell the asker.
+    pub fn delegate(self: &Arc<Self>, from: &Bot, to: &Bot, text: &str) -> Result<String, String> {
+        let busy = self.is_running(&to.id);
+        let (msg, new) = self.add_task(from, to, text, None)?;
+        Ok(format!(
+            "Task #{} is {}with {}.{} Finish your turn now: don't wait or check on it. The result will arrive as a new message.",
+            msg.id,
+            if new { "" } else { "already " },
+            to.name,
+            if new && busy { " They're busy, so it's in their queue." } else { "" },
+        ))
+    }
+
+    /// Another Bot asks this one something. Resolves with the reply, or None if it
+    /// takes longer than `wait`; then the reply is delivered to the asker later.
+    pub async fn ask(self: &Arc<Self>, from: &Bot, to: &Bot, text: &str, wait: Duration) -> Result<Option<String>, String> {
+        let (tx, mut rx) = oneshot::channel();
+        let (msg, new) = self.add_task(from, to, text, Some(tx))?;
+        if !new && self.db.message(msg.id).is_none_or(|m| m.status.as_deref() == Some("done")) {
             // It ended while we were joining it, so nobody will answer this waiter.
             self.waiters.lock().unwrap().remove(&msg.id);
         }
@@ -391,6 +419,22 @@ impl App {
     pub fn delete_bot(self: &Arc<Self>, bot_id: &str) {
         self.db.delete_bot(bot_id);
         self.clear(bot_id, "deleted", |_| true, ("failed", Some(DELETED.into())));
+    }
+
+    /// Cancels an open task. If it's running, its outcome is delivered once the harness has exited.
+    pub fn cancel(self: &Arc<Self>, task: &Task) -> Result<(), String> {
+        {
+            let mut st = self.state();
+            let s = st.get_mut(&task.bot_id).ok_or("Task already finished")?;
+            if let Some(r) = s.run.as_ref().filter(|r| r.message == task.id) {
+                r.abort.send_if_modified(|v| v.get_or_insert("stopped") == &"stopped");
+                return Ok(());
+            }
+            let at = s.queue.iter().position(|m| m.id == task.id).ok_or("Task already finished")?;
+            s.queue.remove(at);
+        }
+        self.finish_task(task.id, ("cancelled", Some("Cancelled before it started.".into())));
+        Ok(())
     }
 
     fn clear(self: &Arc<Self>, bot_id: &str, reason: &'static str, drop: impl Fn(&Message) -> bool, end: End) {
@@ -496,7 +540,9 @@ They talk to you in a chat app, like messaging a coworker. Finish work end to en
 
 ## Other Bots
 {others}
-- To ask another Bot something or hand it a task, run: {botctl} ask "<Bot name or id>" "<message>". It prints their reply. It can take minutes, so give the command a long timeout (10 minutes). If they take longer, their reply arrives later as a new message.
+- To hand another Bot a task, run: {botctl} delegate "<Bot name or id>" "<task>". It returns at once. Then finish your turn: the result arrives later as a new message.{delegate}
+- Never wait for a task or check on it in a loop. `{botctl} tasks` lists what you handed out, `{botctl} task <id>` shows one in full, `{botctl} cancel <id>` stops it.
+- Only for a quick question you need answered right now, or while you work on a task for another Bot: {botctl} ask --wait "<Bot name or id>" "<message>". It prints their reply. Give the command a long timeout (10 minutes). If they take longer, their reply arrives later as a new message.
 - Only loop in another Bot when the user asks or it clearly helps. Never ask the Bot that is asking you.
 
 Current time: {now}."#,
@@ -510,6 +556,7 @@ Current time: {now}."#,
             user_path = self.user_file().display(),
             mem = read(self.memory_file(&bot.id)),
             user_facts = read(self.user_file()),
+            delegate = if bot.primary { " Delegate long work, so you stay free for the user." } else { "" },
             others = if others.is_empty() { "None yet.".into() } else { others.join("\n") },
             now = chrono::Local::now().format("%A, %B %-d, %Y, %H:%M (UTC%:z)"),
         )
