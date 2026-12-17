@@ -25,6 +25,8 @@ pub struct Config {
 }
 
 struct Run {
+    /// The message being worked on.
+    message: i64,
     abort: watch::Sender<AbortReason>,
     status: String,
     draft: String,
@@ -145,7 +147,6 @@ impl App {
                 m
             };
             let Some(msg) = next else { break };
-            let before = self.db.last_id();
             if let Some(bot) = self.db.bot(&bot_id) {
                 self.run_one(bot, &msg).await;
             }
@@ -154,7 +155,7 @@ impl App {
             }
             self.db.set_status(msg.id, "done");
             if msg.role == "peer" {
-                self.answer_peer(&msg, before);
+                self.answer_peer(&msg);
             }
         }
         self.send(json!({ "type": "status", "botId": bot_id, "working": false }));
@@ -162,7 +163,7 @@ impl App {
 
     async fn run_one(self: &Arc<Self>, mut bot: Bot, msg: &Message) {
         if adapters::get(&bot.harness).is_none() {
-            return self.say(&bot.id, &format!("Unknown harness \"{}\".", bot.harness), true);
+            return self.say(&bot.id, msg.id, &format!("Unknown harness \"{}\".", bot.harness), true);
         }
         self.init_bot_files(&bot);
         self.db.set_status(msg.id, "running");
@@ -177,7 +178,7 @@ impl App {
         for attempt in 0..2 {
             let (abort_tx, abort_rx) = watch::channel(None);
             self.state().entry(bot.id.clone()).or_default().run =
-                Some(Run { abort: abort_tx.clone(), status: "Thinking".into(), draft: String::new() });
+                Some(Run { message: msg.id, abort: abort_tx.clone(), status: "Thinking".into(), draft: String::new() });
             self.send(json!({ "type": "status", "botId": bot.id, "working": true, "status": "Thinking" }));
             let timeout = self.cfg.run_timeout;
             let timer = tokio::spawn(async move {
@@ -224,7 +225,7 @@ impl App {
                 AgentEvent::Text(t) => {
                     self.with_run(&id, |r| r.draft.clear());
                     replies += 1;
-                    self.say(&id, &t, false);
+                    self.say(&id, msg.id, &t, false);
                 }
                 AgentEvent::Tool { name, detail } => {
                     let status = tool_label(&name, &detail);
@@ -239,7 +240,7 @@ impl App {
             let draft = self.state().get_mut(&id).and_then(|s| s.run.take()).map(|r| r.draft).unwrap_or_default();
             if !draft.trim().is_empty() {
                 replies += 1;
-                self.say(&id, &draft, false);
+                self.say(&id, msg.id, &draft, false);
             }
 
             // The harness lost its session (e.g. its files were wiped): start fresh once.
@@ -257,13 +258,13 @@ impl App {
 
             match *abort_rx.borrow() {
                 Some("shutdown") => {}
-                Some("stopped") => self.say(&id, "Stopped.", true),
+                Some("stopped") => self.say(&id, msg.id, "Stopped.", true),
                 Some("timeout") => {
                     let mins = self.cfg.run_timeout.as_secs() / 60;
-                    self.say(&id, &format!("I hit the {mins} minute limit for one task and stopped."), true)
+                    self.say(&id, msg.id, &format!("I hit the {mins} minute limit for one task and stopped."), true)
                 }
-                _ if !errors.is_empty() => self.say(&id, &errors.join("\n\n"), true),
-                _ if replies == 0 => self.say(&id, "Done.", false),
+                _ if !errors.is_empty() => self.say(&id, msg.id, &errors.join("\n\n"), true),
+                _ if replies == 0 => self.say(&id, msg.id, "Done.", false),
                 _ => {}
             }
             return;
@@ -277,7 +278,7 @@ impl App {
     /// Another Bot asks this one something. Resolves with the reply, or None if it
     /// takes longer than `wait`; then the reply is delivered to the asker later.
     pub async fn ask(self: &Arc<Self>, from: &Bot, to: &Bot, text: &str, wait: Duration) -> Option<String> {
-        let msg = self.db.add_message_from(&to.id, "peer", text, None, false, Some("queued"), Some(&from.id));
+        let msg = self.db.add_message_from(&to.id, "peer", text, &from.id, None);
         let (tx, rx) = oneshot::channel();
         self.waiters.lock().unwrap().insert(msg.id, tx);
         self.push_message(&msg);
@@ -294,7 +295,8 @@ impl App {
     /// reaches the Bot later as a normal message.
     pub async fn handoff(&self, bot: &Bot, text: &str, wait: Duration) -> Option<String> {
         let q = json!({ "title": text, "options": ["Done", "I can't right now"], "handoff": true });
-        let m = self.db.add_message(&bot.id, "bot", "", Some(&q), false, None);
+        let running = self.state().get(&bot.id).and_then(|s| s.run.as_ref()).map(|r| r.message);
+        let m = self.db.add_bubble(&bot.id, running, "", Some(&q), false)?;
         self.db.update_bot(&bot.id, BotPatch { unread: Some(true), ..Default::default() });
         let (tx, rx) = oneshot::channel();
         self.waiters.lock().unwrap().insert(m.id, tx);
@@ -314,8 +316,8 @@ impl App {
 
     /// Sends the asked Bot's reply to whoever asked: the waiting `botctl ask`,
     /// or, if it gave up waiting, as a new message in the asker's queue.
-    fn answer_peer(self: &Arc<Self>, msg: &Message, before: i64) {
-        let texts: Vec<String> = self.db.replies_after(&msg.bot_id, before).into_iter().map(|m| m.text).collect();
+    fn answer_peer(self: &Arc<Self>, msg: &Message) {
+        let texts: Vec<String> = self.db.bubbles(msg.id).into_iter().map(|m| m.text).collect();
         let reply = if texts.is_empty() { "(No reply.)".to_string() } else { texts.join("\n\n") };
         let waiter = self.waiters.lock().unwrap().remove(&msg.id);
         let unsent = match waiter {
@@ -324,16 +326,16 @@ impl App {
         };
         if let Some(reply) = unsent {
             let Some(asker) = msg.from_bot.as_deref().filter(|id| self.db.bot(id).is_some()) else { return };
-            let m = self.db.add_message_from(asker, "reply", &reply, None, false, Some("queued"), Some(&msg.bot_id));
+            let m = self.db.add_message_from(asker, "reply", &reply, &msg.bot_id, Some(msg.id));
             self.push_message(&m);
             self.enqueue(m);
         }
     }
 
     /// Saves one Bot chat bubble. A trailing ```question block becomes a choice card.
-    pub fn say(&self, bot_id: &str, text: &str, error: bool) {
+    pub fn say(&self, bot_id: &str, reply_to: i64, text: &str, error: bool) {
         let (text, question) = split_question(text);
-        let m = self.db.add_message(bot_id, "bot", text.trim(), question.as_ref(), error, None);
+        let Some(m) = self.db.add_bubble(bot_id, Some(reply_to), text.trim(), question.as_ref(), error) else { return };
         self.db.update_bot(bot_id, BotPatch { unread: Some(true), ..Default::default() });
         self.push_message(&m);
     }
@@ -374,7 +376,7 @@ impl App {
             }
             if m.status.as_deref() == Some("running") {
                 self.db.set_status(m.id, "done");
-                self.say(&m.bot_id, "A server restart interrupted me before I finished. Send it again if you still need it.", true);
+                self.say(&m.bot_id, m.id, "A server restart interrupted me before I finished. Send it again if you still need it.", true);
             } else {
                 self.enqueue(m);
             }

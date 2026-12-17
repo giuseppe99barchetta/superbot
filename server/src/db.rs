@@ -40,6 +40,9 @@ pub struct Message {
     /// For "peer" and "reply" messages: the other Bot's id.
     #[serde(rename = "fromBot")]
     pub from_bot: Option<String>,
+    /// For "bot": the message it answers. For "reply": the "peer" message that asked.
+    #[serde(rename = "replyTo")]
+    pub reply_to: Option<i64>,
     #[serde(rename = "at")]
     pub created_at: i64,
 }
@@ -103,6 +106,7 @@ fn message_row(r: &Row) -> rusqlite::Result<Message> {
         error: r.get("error")?,
         status: r.get("status")?,
         from_bot: r.get("from_bot")?,
+        reply_to: r.get("reply_to")?,
         created_at: r.get("created_at")?,
     })
 }
@@ -118,6 +122,10 @@ fn routine_row(r: &Row) -> rusqlite::Result<Routine> {
         last_run_at: r.get("last_run_at")?,
         created_at: r.get("created_at")?,
     })
+}
+
+fn get_message(c: &Connection, id: i64) -> rusqlite::Result<Message> {
+    c.query_row("SELECT * FROM messages WHERE id = ?", [id], message_row)
 }
 
 impl Db {
@@ -164,6 +172,8 @@ impl Db {
         // Added after the first release; fails harmlessly if it already exists.
         let _ = c.execute("ALTER TABLE messages ADD COLUMN from_bot TEXT", []);
         let _ = c.execute("ALTER TABLE bots ADD COLUMN effort TEXT", []);
+        let _ = c.execute("ALTER TABLE messages ADD COLUMN reply_to INTEGER", []);
+        c.prepare("SELECT reply_to FROM messages LIMIT 0")?; // a failed migration must stop the start
         Ok(Db(Mutex::new(c)))
     }
 
@@ -237,35 +247,46 @@ impl Db {
     }
 
     pub fn message(&self, id: i64) -> Option<Message> {
-        self.c().query_row("SELECT * FROM messages WHERE id = ?", [id], message_row).optional().ok().flatten()
+        get_message(&self.c(), id).ok()
     }
 
     pub fn add_message(&self, bot_id: &str, role: &str, text: &str, question: Option<&Value>, error: bool, status: Option<&str>) -> Message {
-        self.add_message_from(bot_id, role, text, question, error, status, None)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn add_message_from(&self, bot_id: &str, role: &str, text: &str, question: Option<&Value>, error: bool, status: Option<&str>, from_bot: Option<&str>) -> Message {
         let c = self.c();
         c.execute(
-            "INSERT INTO messages (bot_id, role, text, question, error, status, from_bot, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            params![bot_id, role, text, question.map(|q| q.to_string()), error, status, from_bot, now()],
+            "INSERT INTO messages (bot_id, role, text, question, error, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            params![bot_id, role, text, question.map(|q| q.to_string()), error, status, now()],
         )
         .unwrap();
-        let id = c.last_insert_rowid();
-        drop(c);
-        self.message(id).unwrap()
+        get_message(&c, c.last_insert_rowid()).unwrap()
     }
 
-    pub fn last_id(&self) -> i64 {
-        self.c().query_row("SELECT COALESCE(MAX(id), 0) FROM messages", [], |r| r.get(0)).unwrap_or(0)
-    }
-
-    /// The Bot's chat bubbles written after message `after`.
-    pub fn replies_after(&self, bot_id: &str, after: i64) -> Vec<Message> {
+    /// Saves a chat bubble of the Bot. None if the Bot no longer exists.
+    pub fn add_bubble(&self, bot_id: &str, reply_to: Option<i64>, text: &str, question: Option<&Value>, error: bool) -> Option<Message> {
         let c = self.c();
-        let mut s = c.prepare("SELECT * FROM messages WHERE bot_id = ? AND id > ? AND role = 'bot' ORDER BY id").unwrap();
-        s.query_map(params![bot_id, after], message_row).unwrap().filter_map(Result::ok).collect()
+        c.execute(
+            "INSERT INTO messages (bot_id, role, text, question, error, reply_to, created_at) VALUES (?, 'bot', ?, ?, ?, ?, ?)",
+            params![bot_id, text, question.map(|q| q.to_string()), error, reply_to, now()],
+        )
+        .ok()?;
+        get_message(&c, c.last_insert_rowid()).ok()
+    }
+
+    /// A queued message from another Bot: "peer" or "reply".
+    pub fn add_message_from(&self, bot_id: &str, role: &str, text: &str, from_bot: &str, reply_to: Option<i64>) -> Message {
+        let c = self.c();
+        c.execute(
+            "INSERT INTO messages (bot_id, role, text, status, from_bot, reply_to, created_at) VALUES (?, ?, ?, 'queued', ?, ?, ?)",
+            params![bot_id, role, text, from_bot, reply_to, now()],
+        )
+        .unwrap();
+        get_message(&c, c.last_insert_rowid()).unwrap()
+    }
+
+    /// The chat bubbles that answer message `id`.
+    pub fn bubbles(&self, id: i64) -> Vec<Message> {
+        let c = self.c();
+        let mut s = c.prepare("SELECT * FROM messages WHERE reply_to = ? AND role = 'bot' ORDER BY id").unwrap();
+        s.query_map([id], message_row).unwrap().filter_map(Result::ok).collect()
     }
 
     pub fn set_status(&self, id: i64, status: &str) {
