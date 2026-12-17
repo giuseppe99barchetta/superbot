@@ -88,9 +88,9 @@ function place(list, rows) {
   rows.forEach((el, i) => { if (list.children[i] !== el) list.insertBefore(el, list.children[i] ?? null); });
 }
 
-async function api(method, path, body) {
+async function api(method, path, body, signal) {
   const res = await fetch(path, {
-    method,
+    method, signal,
     headers: body ? { "content-type": "application/json" } : {},
     body: body ? JSON.stringify(body) : undefined,
   });
@@ -98,6 +98,8 @@ async function api(method, path, body) {
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
 }
+// For `read`: updates wait for it, so it can't take forever.
+const get = (path) => api("GET", path, undefined, AbortSignal.timeout(15000));
 
 // State
 let me = { name: "" };
@@ -242,8 +244,8 @@ function renderChat(keepScroll) {
   const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
   write($("bot-pill"), `${avatar(b.color, b.shape, 30)}<span>${esc(b.name)}</span><span class="harness">${esc(b.harness)}</span>${b.active ? `<span class="active-runs">${b.active} active</span>` : ""}`);
   $("input").placeholder = `Message ${b.name}`;
-  const list = messages[b.id] || [];
-  write($("history"), list.map((m, i) => renderMessage(m, list[i - 1])).join(""));
+  const list = messages[b.id];
+  write($("history"), list ? list.map((m, i) => renderMessage(m, list[i - 1])).join("") : '<div class="timestamp">Loading…</div>');
   const draft = b.working && drafts[b.id];
   $("draft").hidden = !draft;
   write($("draft-text"), draft ? md(draft) : "");
@@ -268,7 +270,7 @@ async function open(id) {
   if (!id) return;
   activeId = id;
   localStorage.setItem("activeBot", id);
-  const loaded = messages[id] || read(async () => { messages[id] ??= await api("GET", `/api/bots/${id}/messages`); }).catch(() => {}); // `load` tries again
+  const loaded = messages[id] || read(async () => { messages[id] ??= await get(`/api/bots/${id}/messages`); }).catch(loadLater);
   if (details.open && details.bot !== id) showDetails(); // the new Bot's
   render();
   await loaded;
@@ -431,6 +433,8 @@ function apply(e) {
     if ("active" in e) delete stops[`chat-${e.botId}`]; // that run is over: this is the next one, or none
   } else if (e.type === "task") {
     if (tasks && e.task.bot === details.bot) tasks[e.task.id] = e.task;
+  } else if (e.type === "routines") {
+    if (details.routines && e.botId === details.bot) setRoutines(e.routines);
   }
 }
 
@@ -455,6 +459,8 @@ const unreachable = (why = "trying again…") => write($("history"), `<div class
 
 let loading = null; // the load that hasn't started yet: one is enough
 let loadRetry;
+const loadLater = () => { clearTimeout(loadRetry); loadRetry = setTimeout(load, 2000); };
+let toOpen = null; // a new Bot, opened as soon as it's known
 async function load() {
   clearTimeout(loadRetry);
   waiting.length = 0; // older than what comes now
@@ -462,25 +468,25 @@ async function load() {
   try {
     await (loading ??= read(async () => {
       loading = null;
-      const state = await api("GET", "/api/state");
-      const ids = state.bots.map((b) => b.id).filter((id) => messages[id]);
-      if (details.open && state.bots.some((b) => b.id === details.bot)) await fetchTasks();
-      const lists = await Promise.all(ids.map((id) => api("GET", `/api/bots/${id}/messages`)));
+      const state = await get("/api/state");
+      const ids = state.bots.map((b) => b.id).filter((id) => messages[id] || id === activeId);
+      if (details.open && state.bots.some((b) => b.id === details.bot)) { await fetchTasks(); await fetchRoutines(); }
+      const lists = await Promise.all(ids.map((id) => get(`/api/bots/${id}/messages`)));
       ({ me, harnesses, defaultHarness, bots } = state);
       ids.forEach((id, i) => { messages[id] = lists[i]; delete stops[`chat-${id}`]; });
       for (const b of bots) drafts[b.id] = b.draft;
     }));
   } catch (err) {
     if (first) unreachable(err.message);
-    loadRetry = setTimeout(load, 2000);
-    return;
+    return loadLater();
   }
   if (first) {
     activeId = bot(activeId)?.id ?? primary()?.id;
     if (phone.matches) followHistory(); // a reload keeps its entry
     else if (depth()) history.go(-depth());
   }
-  if (first || !bot(activeId)) await open(activeId);
+  if (toOpen) openChat(toOpen);
+  else if (first || !bot(activeId)) await open(activeId);
   else markRead();
 }
 
@@ -493,6 +499,7 @@ $("primary-bot").addEventListener("click", () => openChat(primary()?.id));
 $("back-btn").addEventListener("click", () => history.back());
 
 function openChat(id) {
+  toOpen = null;
   goTo(1);
   open(id);
   if (phone.matches) $("back-btn").focus();
@@ -575,8 +582,9 @@ $("nb-form").addEventListener("submit", async (e) => {
   try {
     const { id } = await api("POST", "/api/bots", { name, color: nb.color, shape: nb.shape, harness: nb.harness });
     closeNewBot();
-    if (!bot(id)) await load(); // its update isn't here yet
-    openChat(id);
+    if (bot(id)) return openChat(id);
+    toOpen = id; // its update isn't here yet
+    load();
   } catch (err) {
     $("nb-error").textContent = err.message;
     $("nb-error").hidden = false;
@@ -586,13 +594,16 @@ $("nb-form").addEventListener("submit", async (e) => {
 
 // Bot details: a right-hand panel, opened by clicking the name at the top of the chat.
 const TRASH = '<svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>';
-const details = { open: false, tab: "activity", bot: null, routines: [] };
+const details = { open: false, tab: "activity", bot: null, routines: null }; // routines: null = not loaded
 let tasks = null; // id -> task, of the Bot in the panel. null = not loaded
 let tasksFailed = false;
+let routinesFailed = false;
+// Routines being switched: id -> { to, answered }. Until an update or a new read confirms it, nobody knows if one is on.
+const switching = {};
 
 function showDetails() {
   const id = activeId;
-  Object.assign(details, { open: true, bot: id, routines: [] });
+  Object.assign(details, { open: true, bot: id, routines: null });
   if (!$("screen").hidden) hideScreen(); // one right-hand panel at a time
   tasks = null;
   loadTasks();
@@ -606,21 +617,43 @@ function hideDetails() {
 }
 const closeDetails = () => closeOr(hideDetails);
 
-// Routines send no updates, so they are read again after each change. The last read to start wins.
-let routineReads = 0;
+function setRoutines(list, confirmed = []) {
+  details.routines = list;
+  for (const r of list) if (switching[r.id]?.to === r.enabled) delete switching[r.id];
+  for (const id of confirmed) delete switching[id];
+  if (!Object.values(switching).some((s) => s.answered)) routinesFailed = false;
+}
+async function fetchRoutines() {
+  const id = details.bot;
+  if (!id) return; // closed while this waited its turn
+  const answered = Object.keys(switching).filter((r) => switching[r].answered); // this read comes after them
+  const list = await get(`/api/bots/${id}/routines`);
+  if (details.bot === id) setRoutines(list, answered);
+}
 async function loadRoutines() {
-  const n = ++routineReads, id = details.bot;
-  try {
-    const list = await api("GET", `/api/bots/${id}/routines`);
-    if (n === routineReads && details.bot === id) details.routines = list;
-  } catch {}
+  routinesFailed = false;
   renderDetails();
+  try { await read(fetchRoutines); }
+  catch { routinesFailed = !details.routines || Object.values(switching).some((s) => s.answered); }
+  renderDetails();
+}
+async function switchRoutine(id) {
+  if (switching[id]) return;
+  const to = !details.routines.find((r) => r.id === id).enabled;
+  switching[id] = { to };
+  renderDetails();
+  try { await api("PATCH", `/api/routines/${id}`, { enabled: to }); } catch (err) { alert(err.message); }
+  if (!switching[id]) return; // an update confirmed it
+  switching[id].answered = true;
+  if (details.open) loadRoutines(); // never repeats the write
 }
 async function fetchTasks() {
   const id = details.bot;
   if (!id) return; // closed while this waited its turn
-  const list = await api("GET", `/api/tasks?bot=${id}`);
-  if (details.bot === id) tasks = Object.fromEntries(list.map((t) => [t.id, t]));
+  const list = await get(`/api/tasks?bot=${id}`);
+  if (details.bot !== id) return;
+  tasks = Object.fromEntries(list.map((t) => [t.id, t]));
+  tasksFailed = false;
 }
 async function loadTasks() {
   tasksFailed = false;
@@ -649,10 +682,13 @@ function renderDetails() {
   if (details.tab === "activity") renderTasks(b);
 
   const toggle = (on, attrs) => `<button type="button" class="switch ${on ? "on" : ""}" ${attrs}><span></span></button>`;
-  write($("d-routines"), details.routines.length
-    ? details.routines.map((r) => `<div class="d-item"><div class="d-text"><div>${esc(r.name)}</div><div class="d-sub">${esc(r.cron)}</div></div>
-        ${toggle(r.enabled, `data-routine="${r.id}" title="${r.enabled ? "Pause" : "Resume"}"`)}</div>`).join("")
-    : `<div class="d-item d-empty">No routines yet.</div>`);
+  const routine = (r) => switching[r.id]
+    ? `<button type="button" class="switch unknown" data-routine="${r.id}" title="Checking…" aria-disabled="true"><span></span></button>`
+    : toggle(r.enabled, `data-routine="${r.id}" title="${r.enabled ? "Pause" : "Resume"}"`);
+  write($("d-routines"), routinesFailed ? `<div class="d-item"><span class="d-text">Couldn't load routines.</span><button type="button" class="t-retry" data-load="routines">Try again</button></div>`
+    : !details.routines ? '<div class="d-item d-sub">Loading…</div>'
+    : details.routines.map((r) => `<div class="d-item"><div class="d-text"><div>${esc(r.name)}</div><div class="d-sub">${esc(r.cron)}</div></div>${routine(r)}</div>`).join("")
+      || '<div class="d-item d-empty">No routines yet.</div>');
   const awake = b.active > 0;
   write($("d-computer"), `<div class="d-item d-computer">
       <div class="d-text"><div>Bot's computer</div><div class="d-sub">${!awake ? "Asleep" : esc(b.working ? b.status || "Working" : activity(b))}</div></div>
@@ -796,6 +832,7 @@ $("details").addEventListener("click", async (e) => {
   if (t.id === "d-close") return closeDetails();
   if (t.dataset.run) return stopRun(t.dataset.run);
   if (t.dataset.result) return loadResult(t.dataset.result);
+  if (t.dataset.load) return loadRoutines();
   if (t.classList.contains("t-retry")) return loadTasks();
   if (t.dataset.tab) { details.tab = t.dataset.tab; return renderDetails(); }
   if (t.dataset.prefill) {
@@ -804,12 +841,7 @@ $("details").addEventListener("click", async (e) => {
     return $("input").focus();
   }
   if (t.id === "d-hide") return patchBot({ hidden: !bot(activeId).hidden });
-  if (t.dataset.routine) {
-    const r = details.routines.find((x) => x.id === t.dataset.routine);
-    try { await api("PATCH", `/api/routines/${r.id}`, { enabled: !r.enabled }); } catch (err) { return alert(err.message); }
-    if (details.open) loadRoutines();
-    return;
-  }
+  if (t.dataset.routine) return switchRoutine(t.dataset.routine);
   if (t.id === "d-delete") {
     const b = bot(activeId);
     if (confirm(`Delete ${b.name}? This erases its chat, memory, and routines. Files on the computer stay.`)) {

@@ -801,7 +801,9 @@ fn a_repeated_task_keeps_its_delivery() {
         std::thread::sleep(Duration::from_millis(300)); // it prints nothing while it waits
         let waits = again.try_wait().unwrap().is_none();
         if !waits {
-            again = s.botctl(&a, &["ask", "--wait", "Ben", "third"]).spawn().unwrap();
+            let next = s.botctl(&a, &["ask", "--wait", "Ben", "third"]).spawn().unwrap();
+            let early = stdout(&std::mem::replace(&mut again, next).wait_with_output().unwrap());
+            assert!(early.contains("Another command is waiting"), "{early}");
         }
         waits
     });
@@ -1575,6 +1577,28 @@ fn the_last_update_is_the_truth() {
     let seen = seen.lock().unwrap();
     assert!(seen.iter().any(|e| e["bot"]["active"].as_i64() > Some(1)), "some ran together");
     assert!(seen.iter().filter(|e| e["type"] == "status" && e["status"] == "Thinking").all(|e| e["active"].as_i64() >= Some(1)), "the start of a conversation counts");
+}
+
+#[test]
+fn every_change_of_a_routine_is_sent() {
+    let s = Server::start();
+    let a = s.primary();
+    let seen = updates(&s);
+    let sent = |n: usize, want: Value| {
+        let of = || seen.lock().unwrap().iter().filter(|e| e["type"] == "routines").cloned().collect::<Vec<_>>();
+        until("the update", || of().len() == n);
+        assert_eq!(of()[n - 1], json!({ "type": "routines", "botId": a, "routines": want }));
+    };
+    let mut r = s.json("POST", &format!("/api/bots/{a}/routines"), json!({ "name": "Yearly", "cron": "0 7 1 1 *", "instruction": "x" }));
+    sent(1, json!([r]));
+    let path = format!("/api/routines/{}", r["id"].as_str().unwrap());
+    for (n, on) in [(2, false), (3, true)] {
+        s.json("PATCH", &path, json!({ "enabled": on }));
+        r["enabled"] = json!(on);
+        sent(n, json!([r]));
+    }
+    s.json("DELETE", &path, Value::Null);
+    sent(4, json!([]));
 }
 
 #[test]

@@ -78,7 +78,7 @@ Settings are in [.env.example](../.env.example). Keep `botctl` next to `botd`: t
 All JSON. Browser auth: HTTP Basic with `AUTH_PASSWORD`.
 
 - `GET /api/state`: user name, installed harnesses, all Bots. A Bot's `active` counts everything it is doing; `working`, `status`, and `draft` are about its conversation
-- `GET /api/events`: SSE stream (`message`, `draft`, `status`, `bot`, `botDeleted`, `task`, `resync`). `task` comes when a task is created, starts, does something new, or ends, and looks like a row of `GET /api/tasks`
+- `GET /api/events`: SSE stream (`message`, `draft`, `status`, `bot`, `botDeleted`, `task`, `routines`, `resync`). `task` comes when a task is created, starts, does something new, or ends, and looks like a row of `GET /api/tasks`. `routines` comes with all the routines of a Bot when one of them changes
 - `POST /api/bots` `{name, harness?, model?, color?, shape?}`
 - `PATCH /api/bots/:id` `{name?, hidden?, harness?, model?, effort?}`, `DELETE /api/bots/:id`
 - `GET /api/harnesses/:name/models`: models and reasoning efforts the harness offers (Claude Code: aliases; Codex: `codex debug models`; Pi: `pi --list-models`)

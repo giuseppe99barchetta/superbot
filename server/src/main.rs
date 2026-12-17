@@ -518,21 +518,25 @@ async fn create_routine(State(app): State<AppState>, Path(id): Path<String>, Jso
         return Err(bad("name, cron, and instruction are required"));
     };
     cron::parse(cron_expr).map_err(bad)?;
-    Ok((StatusCode::CREATED, Json(json!(app.db.add_routine(&id, name, cron_expr, instruction)))))
+    let routine = app.db.add_routine(&id, name, cron_expr, instruction);
+    app.push_routines(&id);
+    Ok((StatusCode::CREATED, Json(json!(routine))))
 }
 
 async fn update_routine(State(app): State<AppState>, Path(id): Path<String>, Json(v): Json<Value>) -> Res {
-    app.db.routine(&id).ok_or_else(|| not_found("Routine"))?;
+    let bot_id = app.db.routine(&id).ok_or_else(|| not_found("Routine"))?.bot_id;
     let cron_expr = v["cron"].as_str();
     if let Some(c) = cron_expr {
         cron::parse(c).map_err(bad)?;
     }
     app.db.update_routine(&id, v["name"].as_str(), cron_expr, v["instruction"].as_str(), v["enabled"].as_bool());
+    app.push_routines(&bot_id);
     Ok(Json(json!(app.db.routine(&id))))
 }
 
 async fn delete_routine(State(app): State<AppState>, Path(id): Path<String>) -> Res {
-    app.db.routine(&id).ok_or_else(|| not_found("Routine"))?;
+    let bot_id = app.db.routine(&id).ok_or_else(|| not_found("Routine"))?.bot_id;
     app.db.delete_routine(&id);
+    app.push_routines(&bot_id);
     Ok(Json(json!({ "ok": true })))
 }

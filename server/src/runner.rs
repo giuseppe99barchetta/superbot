@@ -206,7 +206,7 @@ impl App {
         v
     }
 
-    // What goes out about a Bot or a task is read and sent under the state lock: the last update
+    // What goes out about a Bot, a task, or routines is read and sent under the state lock: the last update
     // that arrives is always the newest.
 
     pub fn push_bot(&self, id: &str) {
@@ -243,6 +243,11 @@ impl App {
         if let Some(t) = self.db.task(id) {
             self.send(json!({ "type": "task", "task": self.task_view(&st, &t) }));
         }
+    }
+
+    pub fn push_routines(&self, bot_id: &str) {
+        let _st = self.state();
+        self.send(json!({ "type": "routines", "botId": bot_id, "routines": self.db.routines(Some(bot_id)) }));
     }
 
     /// Shows a message in the chat, if it belongs there.
