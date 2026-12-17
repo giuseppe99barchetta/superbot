@@ -231,6 +231,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .empty { color: var(--text-faint); padding: 12px; font-size: 15px; }
 .bot-pill { cursor: pointer; }
 .bot-pill .active-runs { font-size: 13px; color: var(--text-dim); }
+.app:has(.details:not([hidden])) .active-runs { display: none; } /* the panel says it */
 .bot-pill .harness { font-size: 13px; color: var(--text-faint); }
 .bubble.error { border-color: #5a2a2a; color: #f1b5b5; }
 .bubble code { background: #2b2b2b; padding: 1px 5px; border-radius: 5px; font-size: .92em; }
@@ -306,10 +307,42 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .d-tabs button { padding: 7px 16px; border-radius: 999px; font-size: 16px; color: var(--text-dim); }
 .d-tabs button.on { background: #1e1e1e; color: var(--text); }
 .d-section { display: flex; justify-content: space-between; color: var(--text-dim); font-size: 15.5px; margin: 22px 8px 10px; }
+h3.d-section { font-weight: 400; }
 .d-card { background: #1a1a1a; border: 1px solid #242424; border-radius: 16px; padding: 6px 0; margin-bottom: 4px; }
 .d-card + .d-card { margin-top: 12px; }
 .d-item { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 16px; font-size: 16px; text-align: left; }
 .d-item svg { width: 20px; height: 20px; color: #bbb; flex-shrink: 0; }
+/* The Bot's runs. Stop sits over the corner of its row, not inside the part that opens it. */
+ul.d-card { list-style: none; margin: 0 0 4px; }
+.task { position: relative; font-size: 16px; }
+.task + .task { border-top: 1px solid #242424; }
+.t-main { display: block; position: relative; padding: 10px 16px 10px 36px; list-style: none; }
+.t-main::-webkit-details-marker { display: none; }
+summary.t-main { cursor: pointer; border-radius: 12px; }
+summary.t-main:hover { background: #202020; }
+summary.t-main::before {
+  content: ""; position: absolute; left: 16px; top: 19px; width: 6px; height: 6px;
+  border: solid var(--text-dim); border-width: 1.8px 1.8px 0 0; rotate: 45deg;
+}
+details[open] > summary.t-main::before { rotate: 135deg; top: 17px; }
+.task:has(.t-stop:not([hidden])) .t-main { padding-right: 84px; }
+.task:has(.t-stop[aria-disabled="true"]) .t-main { padding-right: 114px; }
+.t-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.t-meta { display: block; margin: 0; color: var(--text-dim); font-size: 14.5px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.t-project { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.t-state.failed, .t-state.interrupted, .t-error { color: #f1b5b5; }
+.t-stop, .t-retry { border: 1px solid #4a4a4a; border-radius: 999px; padding: 3px 14px; font-size: 14.5px; color: var(--text); }
+.t-stop { position: absolute; right: 14px; top: 12px; }
+.t-stop:hover, .t-retry:hover { background: #2a2a2a; }
+.t-stop[aria-disabled="true"] { color: var(--text-dim); cursor: default; background: none; }
+.t-error { margin: 0; padding: 0 16px 0 36px; font-size: 14.5px; overflow-wrap: anywhere; }
+.t-error:not(:empty) { padding-bottom: 10px; }
+.t-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 14px; margin: 2px 16px 10px 36px; font-size: 14.5px; }
+.t-facts dt { color: var(--text-dim); }
+.t-facts dd { margin: 0; overflow-wrap: anywhere; white-space: pre-line; font-variant-numeric: tabular-nums; }
+.t-result:not(:empty) { margin: 0 16px 14px 36px; }
+.t-result .bubble { margin-top: 4px; padding: 8px 12px; border-radius: 12px; font-size: 14.5px; max-height: 320px; overflow-y: auto; overflow-wrap: anywhere; }
+.t-result .t-retry { margin-top: 6px; }
 .d-link span { flex: 1; }
 .d-link:hover { background: #202020; }
 .d-link svg:last-child { width: 16px; height: 16px; color: #777; }

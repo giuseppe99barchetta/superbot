@@ -230,13 +230,12 @@ async function open(id) {
   if (!id) return;
   activeId = id;
   localStorage.setItem("activeBot", id);
-  if (!messages[id]) {
-    render();
-    await read(async () => { messages[id] ??= await api("GET", `/api/bots/${id}/messages`); }).catch(() => {}); // `load` tries again
-  }
+  const loaded = messages[id] || read(async () => { messages[id] ??= await api("GET", `/api/bots/${id}/messages`); }).catch(() => {}); // `load` tries again
+  if (details.open && details.bot !== id) openDetails(); // the new Bot's
+  render();
+  await loaded;
   markRead();
   render();
-  if (details.open) openDetails(); // load the new Bot's routines
   if (!$("screen").hidden) loadScreen();
 }
 
@@ -262,7 +261,7 @@ function render(keepScroll) {
   renderSidebar();
   renderChat(keepScroll);
   renderModelBar();
-  if (details.open && document.activeElement?.id !== "d-name") renderDetails();
+  renderDetails();
 }
 
 // Model and effort picker above the input. Saved on the Bot, so each Bot keeps its own.
@@ -391,6 +390,9 @@ function apply(e) {
     const b = bot(e.botId);
     if (b) Object.assign(b, { working: e.working, status: e.status, active: e.active ?? b.active });
     if (!e.working) delete drafts[e.botId];
+    if ("active" in e) delete stops[`chat-${e.botId}`]; // that run is over: this is the next one, or none
+  } else if (e.type === "task") {
+    if (tasks && e.task.bot === details.bot) tasks[e.task.id] = e.task;
   }
 }
 
@@ -424,9 +426,10 @@ async function load() {
       loading = null;
       const state = await api("GET", "/api/state");
       const ids = state.bots.map((b) => b.id).filter((id) => messages[id]);
+      if (details.open && state.bots.some((b) => b.id === details.bot)) await fetchTasks();
       const lists = await Promise.all(ids.map((id) => api("GET", `/api/bots/${id}/messages`)));
       ({ me, harnesses, defaultHarness, bots } = state);
-      ids.forEach((id, i) => { messages[id] = lists[i]; });
+      ids.forEach((id, i) => { messages[id] = lists[i]; delete stops[`chat-${id}`]; });
       for (const b of bots) drafts[b.id] = b.draft;
     }));
   } catch (err) {
@@ -532,77 +535,202 @@ $("nb-form").addEventListener("submit", async (e) => {
 });
 
 // Bot details: a right-hand panel, opened by clicking the name at the top of the chat.
-const ICONS = {
-  clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
-  job: '<svg viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="12" rx="2"/><path d="M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7"/></svg>',
-  chevron: '<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>',
-  trash: '<svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>',
-};
-const details = { open: false, tab: "activity", routines: [] };
+const TRASH = '<svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>';
+const details = { open: false, tab: "activity", bot: null, routines: [] };
+let tasks = null; // id -> task, of the Bot in the panel. null = not loaded
+let tasksFailed = false;
 
 async function openDetails() {
-  details.open = true;
+  const id = activeId;
+  Object.assign(details, { open: true, bot: id, routines: [] });
   if (!$("screen").hidden) closeScreen(); // one right-hand panel at a time
-  details.routines = [];
-  renderDetails();
-  try { details.routines = await api("GET", `/api/bots/${activeId}/routines`); } catch {}
+  tasks = null;
+  loadTasks();
+  let routines = [];
+  try { routines = await api("GET", `/api/bots/${id}/routines`); } catch {}
+  if (details.bot === id) details.routines = routines;
   renderDetails();
 }
-function closeDetails() { details.open = false; renderDetails(); }
+function closeDetails() {
+  const inside = $("details").contains(document.activeElement);
+  Object.assign(details, { open: false, bot: null });
+  renderDetails();
+  if (inside) $("bot-pill").focus();
+}
 
+async function fetchTasks() {
+  const id = details.bot;
+  const list = await api("GET", `/api/tasks?bot=${id}`);
+  if (details.bot === id) tasks = Object.fromEntries(list.map((t) => [t.id, t]));
+}
+async function loadTasks() {
+  tasksFailed = false;
+  renderDetails();
+  try { await read(fetchTasks); } catch { tasksFailed = !tasks; }
+  renderDetails();
+}
+
+// The panel stays in place: updates only change the parts that differ.
+let ticking = null;
 function renderDetails() {
-  const el = $("details");
-  const b = bot(activeId);
-  el.hidden = !details.open || !b;
-  if (el.hidden) return;
+  const b = bot(details.bot);
+  const open = details.open && !!b;
+  $("details").hidden = !open;
+  $("bot-pill").setAttribute("aria-expanded", open);
+  const live = open && details.tab === "activity" && (b.active > 0 || Object.values(tasks ?? {}).some((t) => !t.finishedAt));
+  if (!live) ticking = clearInterval(ticking);
+  else ticking ??= setInterval(renderDetails, 1000); // durations
+  if (!open) return;
+
+  if (document.activeElement?.id !== "d-name") write($("d-hero"), `${avatar(b.color, b.shape, 120)}
+      <input class="d-name" id="d-name" value="${esc(b.name)}" maxlength="60" title="Rename" spellcheck="false" />`);
+  for (const t of $("d-tabs").children) t.classList.toggle("on", t.dataset.tab === details.tab);
+  $("d-activity").hidden = details.tab !== "activity";
+  $("d-settings").hidden = details.tab !== "settings";
+  if (details.tab === "activity") renderTasks(b);
+
   const toggle = (on, attrs) => `<button type="button" class="switch ${on ? "on" : ""}" ${attrs}><span></span></button>`;
-  const routines = details.routines.length
+  write($("d-routines"), details.routines.length
     ? details.routines.map((r) => `<div class="d-item"><div class="d-text"><div>${esc(r.name)}</div><div class="d-sub">${esc(r.cron)}</div></div>
         ${toggle(r.enabled, `data-routine="${r.id}" title="${r.enabled ? "Pause" : "Resume"}"`)}</div>`).join("")
-    : `<div class="d-item d-empty">No routines yet.</div>`;
-  const activity = `
-    <div class="d-section"><span>Suggested</span></div>
-    <div class="d-card">
-      <button class="d-item d-link" data-prefill="Set up a routine to ">${ICONS.clock}<span>Create a routine</span>${ICONS.chevron}</button>
-      <button class="d-item d-link" data-prefill="Your job: ">${ICONS.job}<span>Give it a job</span>${ICONS.chevron}</button>
-    </div>
-    <div class="d-section"><span>Routines</span></div>
-    <div class="d-card">${routines}</div>
-    <div class="d-section"><span>Computer</span></div>
-    <div class="d-card"><div class="d-item d-computer">
-      <div class="d-text"><div>Bot's computer</div><div class="d-sub">${b.working ? esc(b.status || "Working") : "Asleep"}</div></div>
-      <div class="d-screen ${b.working ? "awake" : ""}">${avatar(b.color, b.shape, 40)}${b.working ? "" : "<i>z</i>"}</div>
-    </div></div>`;
+    : `<div class="d-item d-empty">No routines yet.</div>`);
+  const awake = b.active > 0;
+  write($("d-computer"), `<div class="d-item d-computer">
+      <div class="d-text"><div>Bot's computer</div><div class="d-sub">${!awake ? "Asleep" : esc(b.working ? b.status || "Working" : activity(b))}</div></div>
+      <div class="d-screen ${awake ? "awake" : ""}">${avatar(b.color, b.shape, 40)}${awake ? "" : "<i>z</i>"}</div>
+    </div>`);
   const list = harnesses.length ? harnesses : Object.keys(HARNESS_NAMES);
-  const settings = `
+  write($("d-settings"), `
     <div class="d-section"><span>Bot</span></div>
     <div class="d-card">
       <label class="d-item"><span class="d-text">Runs on</span>
         <select id="d-harness">${list.map((h) => `<option value="${h}" ${h === b.harness ? "selected" : ""}>${HARNESS_NAMES[h] || h}</option>`).join("")}</select></label>
       <div class="d-item"><span class="d-text">Hide from sidebar</span>${toggle(b.hidden, 'id="d-hide"')}</div>
     </div>
-    ${b.primary ? "" : `<div class="d-card"><button class="d-item d-link d-danger" id="d-delete">${ICONS.trash}<span>Delete Bot</span></button></div>`}`;
-  el.innerHTML = `
-    <button class="d-close" id="d-close" title="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-    <div class="d-hero">${avatar(b.color, b.shape, 120)}
-      <input class="d-name" id="d-name" value="${esc(b.name)}" maxlength="60" title="Rename" spellcheck="false" /></div>
-    <div class="d-tabs">
-      <button data-tab="activity" class="${details.tab === "activity" ? "on" : ""}">Activity</button>
-      <button data-tab="settings" class="${details.tab === "settings" ? "on" : ""}">Settings</button>
-    </div>
-    ${details.tab === "activity" ? activity : settings}`;
+    ${b.primary ? "" : `<div class="d-card"><button class="d-item d-link d-danger" id="d-delete">${TRASH}<span>Delete Bot</span></button></div>`}`);
+}
+
+// What the Bot is doing, what waits, and what it did last. Each row is one element for as long as the page is open:
+// it moves from list to list, and stays open and focused.
+const STATES = { queued: "Queued", running: "Running", done: "Done", failed: "Failed", cancelled: "Cancelled", interrupted: "Interrupted" };
+const STOP = '<button type="button" class="t-stop"></button><p class="t-error" role="status"></p>';
+const runRows = {}; // task id, or "chat-" and the Bot's id -> li
+const stops = {}; // the same -> true while stopping, or why it couldn't
+const results = {}; // task id -> the full task, "loading", or "failed"
+
+const durations = Intl.DurationFormat && new Intl.DurationFormat("en", { style: "narrow", secondsDisplay: "always" });
+function duration(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const parts = { hours: Math.floor(s / 3600), minutes: Math.floor(s / 60) % 60, seconds: s % 60 };
+  return durations ? durations.format(parts) : `${Math.floor(s / 60)}m`;
+}
+
+function runRow(key, html) {
+  return runRows[key] ??= Object.assign(document.createElement("li"), { className: "task", innerHTML: html + STOP });
+}
+
+function renderStop(li, key, title, running) {
+  const button = li.querySelector(".t-stop");
+  const stopping = stops[key] === true;
+  if (!running && button === document.activeElement) li.querySelector("summary")?.focus();
+  button.hidden = !running;
+  button.dataset.run = key;
+  button.setAttribute("aria-disabled", stopping); // not `disabled`, which would drop the focus
+  write(button, `${stopping ? "Stopping…" : "Stop"}<span class="sr-only"> ${esc(title)}</span>`);
+  write(li.querySelector(".t-error"), running && stops[key] && !stopping ? `Couldn't stop it: ${esc(stops[key])}` : "");
+}
+
+function chatRow(b) {
+  const key = `chat-${b.id}`;
+  const li = runRow(key, '<div class="t-main"><span class="t-title">Conversation</span><span class="t-meta"></span></div>');
+  write(li.querySelector(".t-meta"), esc(b.status || "Working"));
+  renderStop(li, key, "Conversation", true);
+  return li;
+}
+
+function taskRow(t, b) {
+  const li = runRow(t.id, '<details><summary class="t-main"><span class="t-title"></span><span class="t-meta"></span></summary><dl class="t-facts"></dl><div class="t-result"></div></details>');
+  const part = (name) => li.querySelector(`.${name}`);
+  const title = t.title || t.text || `Task #${t.id}`;
+  const state = t.status !== "queued" ? STATES[t.status] ?? t.status
+    : t.waitsFor ? `Waiting for task #${t.waitsFor}` : "Waiting for a free slot or folder";
+  const since = t.finishedAt && !t.startedAt ? "" : duration((t.finishedAt ?? Date.now()) - (t.startedAt ?? t.createdAt));
+  write(part("t-title"), esc(title));
+  write(part("t-meta"), [t.project && `<span class="t-project">${esc(t.project)}</span>`, `<span class="t-state ${t.status}">${esc(state)}</span>`, since].filter(Boolean).join(" · "));
+  renderStop(li, t.id, title, !t.finishedAt);
+
+  if (!li.firstChild.open) return li;
+  if (t.finishedAt && !results[t.id]) loadResult(t.id);
+  const full = results[t.id];
+  const facts = {
+    Task: `#${t.id}`,
+    From: bot(t.asker)?.name || "a deleted Bot",
+    Model: t.model || b.model || "Default model",
+    Phase: t.phase,
+    Updated: t.finishedAt ? when(t.updatedAt) : `${duration(Date.now() - t.updatedAt)} ago`,
+    Error: full?.error || t.error,
+  };
+  write(part("t-facts"), Object.entries(facts).filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join(""));
+  write(part("t-result"), !t.finishedAt ? ""
+    : full === "loading" ? '<p class="t-meta">Loading…</p>'
+    : full === "failed" ? `<p class="t-meta">Couldn't load the result.</p><button type="button" class="t-retry" data-result="${t.id}">Try again</button>`
+    : full?.result ? `<div class="t-meta">Result</div><div class="bubble">${md(full.result)}</div>` : t.status === "done" ? '<p class="t-meta">No result.</p>' : "");
+  return li;
+}
+
+async function loadResult(id) {
+  results[id] = "loading";
+  try { results[id] = await api("GET", `/api/tasks/${id}`); } catch { results[id] = "failed"; }
+  renderDetails();
+}
+
+function renderTasks(b) {
+  const all = Object.values(tasks ?? {});
+  const row = (t) => taskRow(t, b);
+  const active = all.filter((t) => t.status === "running").map(row);
+  if (b.working) active.unshift(chatRow(b));
+  const queued = all.filter((t) => t.status === "queued").sort((x, y) => y.priority - x.priority || x.id - y.id).map(row);
+  const recent = all.filter((t) => t.finishedAt).sort((x, y) => y.finishedAt - x.finishedAt || y.id - x.id).slice(0, 5).map(row);
+
+  const focused = document.activeElement;
+  $("d-active-title").textContent = `Active (${b.active})`;
+  $("d-queued-title").textContent = `Queued (${queued.length})`;
+  for (const [id, rows] of Object.entries({ "d-active": active, "d-queued": queued, "d-recent": recent })) {
+    $(id).hidden = !rows.length;
+    place($(id).querySelector("ul"), rows);
+  }
+  if (focused !== document.activeElement) (focused.isConnected ? focused : $("d-close")).focus({ preventScroll: true });
+  write($("d-no-tasks"), tasksFailed ? `<div class="d-section"><span>Tasks</span></div><div class="d-card"><div class="d-item"><span class="d-text">Couldn't load tasks.</span><button type="button" class="t-retry">Try again</button></div></div>`
+    : tasks && (active.length || queued.length || recent.length) ? ""
+    : `<div class="d-section"><span>Tasks</span></div><div class="d-card"><div class="d-item d-sub">${tasks ? "No tasks yet." : "Loading…"}</div></div>`);
+}
+
+async function stopRun(key) {
+  if (stops[key] === true) return;
+  stops[key] = true;
+  renderDetails();
+  try { await api("POST", key.startsWith("chat-") ? `/api/bots/${key.slice(5)}/stop` : `/api/tasks/${key}/cancel`); }
+  catch (err) { stops[key] = err.message; renderDetails(); }
 }
 
 async function patchBot(body) {
-  try { upsertBot(await api("PATCH", `/api/bots/${activeId}`, body)); render(true); renderDetails(); }
+  try { upsertBot(await api("PATCH", `/api/bots/${activeId}`, body)); render(true); }
   catch (err) { alert(err.message); }
 }
 
-$("bot-pill").addEventListener("click", () => (details.open ? closeDetails() : openDetails()));
+$("bot-pill").addEventListener("click", () => {
+  if (details.open) return closeDetails();
+  openDetails();
+  $("d-close").focus();
+});
+$("details").addEventListener("toggle", renderDetails, true); // fills the row that opened; `toggle` doesn't bubble
 $("details").addEventListener("click", async (e) => {
   const t = e.target.closest("button");
   if (!t) return;
   if (t.id === "d-close") return closeDetails();
+  if (t.dataset.run) return stopRun(t.dataset.run);
+  if (t.dataset.result) return loadResult(t.dataset.result);
+  if (t.classList.contains("t-retry")) return loadTasks();
   if (t.dataset.tab) { details.tab = t.dataset.tab; return renderDetails(); }
   if (t.dataset.prefill) { $("input").value = t.dataset.prefill; $("input").focus(); return; }
   if (t.id === "d-hide") return patchBot({ hidden: !bot(activeId).hidden });
