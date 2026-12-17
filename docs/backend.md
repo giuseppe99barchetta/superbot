@@ -5,7 +5,8 @@ One Rust binary, `botd`. It serves the web app, stores everything in SQLite, and
 ## How it works
 
 - **Bots** live in SQLite. Each Bot has a harness (`claude`, `codex`, or `pi`), an optional model, and a harness session id.
-- **A message** is queued. Each Bot runs one at a time; different Bots run in parallel. Your messages go first, then messages from other Bots, then routines. Nothing interrupts the running one.
+- **A message** is queued in the Bot's conversation, which handles one at a time; different Bots run in parallel. Your messages go first, then results from other Bots, then routines. Nothing interrupts the running one.
+- **A worker** does one task from another Bot, next to the conversation: same identity, model, and memory, but a session of its own. So a Bot can work on several tasks and still answer you. Its messages don't show in the chat.
 - **A run** spawns the harness CLI in the shared workspace, streams its JSON events, and saves each text block as a chat bubble.
 - **Live updates** go to the browser over one Server-Sent Events stream: new messages, streaming text, and what the Bot is doing ("Running: ls").
 - **Memory** is plain files, re-sent in the system prompt every run. The Bot edits them itself:
@@ -13,13 +14,21 @@ One Rust binary, `botd`. It serves the web app, stores everything in SQLite, and
   - `DATA_DIR/USER.md`: facts about the user, shared by all Bots.
 - **The computer** is `WORKSPACE_DIR`, shared by all Bots, like Grok Bot's shared VM.
 - **Routines** are cron schedules. Bots create them with the `botctl` CLI, which works from any harness's shell.
-- **Bot to Bot**: a Bot runs `botctl delegate "<Bot>" "<task>"` and gets a task number at once, so it can finish its turn and stay free. The other Bot works in its own chat, and the result comes back as a new message that starts the asker's next turn.
+- **Bot to Bot**: a Bot runs `botctl delegate "<Bot>" "<task>"` and gets a task number at once, so it can finish its turn and stay free. The other Bot starts a worker, and the result comes back as a new message that starts the asker's next turn.
   - Every task ends once, as `done`, `failed`, `cancelled`, or `interrupted`, and the asker always gets the outcome. Nothing is retried on its own.
   - The same task asked again while it's open doesn't run twice, and its result still goes where the first command sent it. The second command says where.
   - `botctl tasks` lists a Bot's tasks, `botctl task <id>` shows one in full, and `botctl cancel <id>` stops one.
   - `botctl ask --wait` waits and prints the reply. After 9 minutes the reply arrives as a new message instead. Plain `botctl ask` waits too, except for the main Bot, which stays free for the user.
-  - A Bot that is working on a task for another Bot can't delegate, only `ask --wait`: its own answer goes out when its turn ends.
-- **Stop** ends the running task and drops the queue, except for results from other Bots. Queued tasks are cancelled and their askers are told.
+  - A worker sees its Bot's memory and the task's text, not the chat. Put the context in the text, or use `--continue`.
+  - A worker can't delegate, only `ask --wait`, and whoever answers it can't ask further. If 9 minutes aren't enough, the same command keeps waiting. What it asked ends with it.
+- **Limits**: at most `MAX_WORKERS` tasks run at once, with lower caps per Bot and per harness. The rest wait, `--urgent` ones first and those from routines last. Conversations never wait for room, but they take a place, except the main Bot's.
+- **Folders**: a task runs in `WORKSPACE_DIR/tasks/<id>`, removed at the end if it's empty. Two tasks in the same folder, or in one inside the other, never run together.
+  - `--repo PATH`: that folder is a git worktree of the repository, on the new branch `task/<id>`. It's never removed for you, since it may hold work: `git worktree remove <folder>`.
+  - `--dir PATH`: an existing folder, e.g. the one of a task to review.
+  - `--lock NAME`: never together with another task that names the same lock.
+- **Chains**: `--after <id>` starts a task once another is done, with its result. If that one doesn't end well, everything waiting for it is cancelled, and one message tells about all of them. `--continue <id>` gives a finished task more work in the same session and folder. For example: a plan, then the code `--after` it, then a review `--after` that, then `--continue` on the code with the corrections.
+- **Memory from workers**: they add lines with `botctl remember "<line>"` and don't edit the file. If the conversation rewrites the file at that very moment, a line can get lost.
+- **Stop** ends the conversation's running message and drops its queue, except for results from other Bots. Tasks go on: `botctl cancel` stops those.
 - **Model and effort** are saved per Bot. The web app shows a faint picker above the input. Unset means the harness default.
 - **Choice cards**: a reply ending in a ` ```question ` JSON block becomes a multiple-choice card.
 - **Restarts**: queued messages run after a restart. A task that was running is reported as interrupted, in the chat and to the Bot that asked for it. It is not re-run, so it can't repeat an action like sending an email.
@@ -64,7 +73,7 @@ Settings are in [.env.example](../.env.example). Keep `botctl` next to `botd`: t
 
 All JSON. Browser auth: HTTP Basic with `AUTH_PASSWORD`.
 
-- `GET /api/state`: user name, installed harnesses, all Bots
+- `GET /api/state`: user name, installed harnesses, all Bots. A Bot's `active` counts everything it is doing; `working`, `status`, and `draft` are about its conversation
 - `GET /api/events`: SSE stream (`message`, `draft`, `status`, `bot`, `botDeleted`, `resync`)
 - `POST /api/bots` `{name, harness?, model?, color?, shape?}`
 - `PATCH /api/bots/:id` `{name?, hidden?, harness?, model?, effort?}`, `DELETE /api/bots/:id`
@@ -74,11 +83,12 @@ All JSON. Browser auth: HTTP Basic with `AUTH_PASSWORD`.
 - `GET|POST /api/bots/:id/routines` `{name, cron, instruction}`
 - `PATCH|DELETE /api/routines/:id` `{enabled?, name?, cron?, instruction?}`
 - `GET /api/bots/:id/screen`: starts the Bot's screen and returns its live view URL
-- `POST /api/ask` `{from, to, text, wait?}`: `botctl delegate` (`wait: false`) and `botctl ask`. Without `wait`, only the main Bot doesn't wait
-- `GET /api/tasks?from=<bot>`: the tasks a Bot asked for, open ones plus the last 20 finished
+- `POST /api/bots/:id/memory` `{text}`: `botctl remember`
+- `POST /api/ask` `{from, to, text, wait?, run?}`: `botctl delegate` (`wait: false`) and `botctl ask`. Without `wait`, only the main Bot's conversation doesn't wait. `run` is the message the command belongs to (`BOT_RUN`); without it, the conversation's. With `wait: false` also `title`, `project`, `dir`, `repo`, `lock`, `model`, `after`, `continue`, `urgent`
+- `GET /api/tasks?from=<bot>` or `?bot=<bot>`: the tasks a Bot asked for, or was given: open ones plus the last 20 finished
 - `GET /api/tasks/:id`: one task with its full text, result, and error
 - `POST /api/tasks/:id/cancel` `{from?}`: with `from`, only the asker can cancel
-- `POST /api/handoff` `{from, text}`: `botctl handoff`; waits for the user's answer
+- `POST /api/handoff` `{from, text, run?}`: `botctl handoff`; waits for the user's answer
 
 ## Not built yet
 

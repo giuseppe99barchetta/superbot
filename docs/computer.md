@@ -12,6 +12,8 @@ Each Bot gets its own screen on the server, with a real browser. You can watch i
 
 All tools are plain CLIs, so this works the same on every harness. The Bot's system prompt explains them.
 
+One run of a Bot uses its screen at a time. If the Bot is doing several things, or every screen is taken, the others get an invisible browser of their own (session `run-<id>`), without sign-ins and deleted at the end. They can't use `botctl handoff`.
+
 At most `MAX_SCREENS` run at once. When all are in use, the least recently used screen of an idle Bot is stopped.
 
 Screens are work surfaces, not security boundaries. All Bots run as one Linux user.
