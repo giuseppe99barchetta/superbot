@@ -246,6 +246,7 @@ impl App {
                     self.send(json!({ "type": "status", "botId": id, "working": true, "status": status }));
                 }
                 AgentEvent::Error(m) => errors.push(m),
+                AgentEvent::Recovered => errors.clear(),
             })
             .await;
             // The stream may have ended without a final block: keep what was streamed.

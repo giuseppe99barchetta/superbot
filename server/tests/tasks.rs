@@ -1,4 +1,4 @@
-//! Runs the real `botd` and `botctl` against a fake `claude`: a shell script that runs
+//! Runs the real `botd` and `botctl` against a fake harness: a shell script that runs
 //! `<bot id>.sh` from the test folder. No network, no quota. Scripts and tests signal
 //! each other through files, so nothing depends on fixed sleeps.
 
@@ -10,7 +10,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-const FAKE_CLAUDE: &str = r#"#!/bin/sh
+const FAKE_HARNESS: &str = r#"#!/bin/sh
 for PROMPT; do :; done
 echo "$BOT_ID $(printf %s "$PROMPT" | tr '\n' ' ')" >> "$FAKE_DIR/runs"
 say() { printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$1"; }
@@ -175,9 +175,11 @@ fn new_dir() -> PathBuf {
     static N: AtomicU32 = AtomicU32::new(0);
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
     std::fs::create_dir_all(dir.join("bin")).unwrap();
-    let claude = dir.join("bin/claude");
-    std::fs::write(&claude, FAKE_CLAUDE).unwrap();
-    assert!(Command::new("chmod").arg("+x").arg(&claude).status().unwrap().success());
+    for name in ["claude", "codex", "pi"] {
+        let bin = dir.join("bin").join(name);
+        std::fs::write(&bin, FAKE_HARNESS).unwrap();
+        assert!(Command::new("chmod").arg("+x").arg(&bin).status().unwrap().success());
+    }
     dir
 }
 
@@ -309,6 +311,38 @@ fn every_outcome_is_delivered_once() {
     assert_eq!(s.task(ids[1]), ("failed".into(), "half".into(), "no credit".into()));
     assert_eq!(s.delivered(&a, ids[2]), "Done.");
     assert_eq!(s.runs(&b).len(), 3);
+}
+
+/// Codex and Pi report an error, retry on their own, and may still succeed.
+#[test]
+fn errors_the_harness_recovered_from_do_not_fail_the_task() {
+    const RETRY: &str = r#"echo '{"type":"error","message":"Reconnecting... 1/5"}'"#;
+    const ANSWER: &str = r#"echo '{"type":"item.completed","item":{"type":"agent_message","text":"SUCCESS"}}'"#;
+    const COMPLETED: &str = r#"echo '{"type":"turn.completed"}'"#;
+    const FAILED: &str = r#"echo '{"type":"turn.failed","error":{"message":"no credit"}}'"#;
+    const PI_RETRY: &str = r#"echo '{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"overloaded"}}'"#;
+    const PI_ANSWER: &str = r#"echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"SUCCESS"}],"stopReason":"stop"}}'"#;
+    let s = Server::start();
+    let a = s.bot("Ann");
+    let cases: [(&str, &[&str], &str, &str); 7] = [
+        ("codex", &[RETRY, ANSWER, COMPLETED], "done", ""),
+        ("codex", &[RETRY, ANSWER, FAILED, "exit 1"], "failed", "Reconnecting... 1/5\n\nno credit"),
+        ("codex", &[RETRY, ANSWER], "failed", "Reconnecting... 1/5"), // the stream just ended
+        ("codex", &[RETRY, ANSWER, COMPLETED, "echo crash >&2", "exit 3"], "failed", "crash"),
+        ("codex", &[ANSWER, COMPLETED, RETRY], "failed", "Reconnecting... 1/5"), // came after the success
+        ("pi", &[PI_RETRY, PI_ANSWER], "done", ""),
+        ("pi", &[PI_ANSWER, PI_RETRY], "failed", "overloaded"),
+    ];
+    for (i, (harness, script, status, error)) in cases.iter().enumerate() {
+        let name = format!("Ben{i}");
+        let b = s.json("POST", "/api/bots", json!({ "name": name, "harness": harness }))["id"].as_str().unwrap().to_string();
+        s.script(&b, &script.join("\n"));
+        let out = s.ok(&a, &["ask", &name, "go"]);
+        let id = s.role(&b, "peer")[0]["id"].as_i64().unwrap();
+        assert_eq!(s.task(id), (status.to_string(), "SUCCESS".into(), error.to_string()), "case {i}");
+        assert_eq!(out == "SUCCESS", *status == "done", "case {i}: {out}");
+        assert_eq!(s.role(&b, "bot").iter().any(|m| m["error"] == true), *status != "done", "case {i}");
+    }
 }
 
 #[test]

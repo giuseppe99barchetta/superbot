@@ -24,6 +24,8 @@ pub enum AgentEvent {
     /// The agent started using a tool.
     Tool { name: String, detail: String },
     Error(String),
+    /// The harness got past its earlier errors, e.g. by retrying: they no longer count.
+    Recovered,
 }
 
 pub struct RunInput {
@@ -168,7 +170,11 @@ pub async fn run(
                     let Ok(v) = serde_json::from_slice::<Value>(&bytes) else { continue };
                     adapter.on_event(&v, &mut out);
                     for e in out.drain(..) {
-                        saw_error |= matches!(e, AgentEvent::Error(_));
+                        match e {
+                            AgentEvent::Error(_) => saw_error = true,
+                            AgentEvent::Recovered => saw_error = false,
+                            _ => {}
+                        }
                         emit(e);
                     }
                 }

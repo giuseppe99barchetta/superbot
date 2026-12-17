@@ -47,9 +47,11 @@ impl Adapter for Pi {
                         out.push(AgentEvent::Text(str_of(c, "text").into()));
                     }
                 }
-                if str_of(msg, "stopReason") == "error" {
-                    out.push(AgentEvent::Error(msg["errorMessage"].as_str().unwrap_or("Pi failed").into()));
-                }
+                // Pi retries on its own, so a later message that ends well settles the error.
+                out.push(match str_of(msg, "stopReason") {
+                    "error" => AgentEvent::Error(msg["errorMessage"].as_str().unwrap_or("Pi failed").into()),
+                    _ => AgentEvent::Recovered,
+                });
             }
             "tool_execution_start" => {
                 out.push(AgentEvent::Tool { name: str_of(e, "toolName").into(), detail: describe(&e["args"]) })

@@ -51,6 +51,8 @@ impl Adapter for Codex {
                 };
                 out.push(AgentEvent::Tool { name: kind.into(), detail })
             }
+            "turn.completed" => out.push(AgentEvent::Recovered),
+            // "error" may be temporary ("Reconnecting..."): only a completed turn tells.
             "turn.failed" | "error" => {
                 let msg = e["error"]["message"].as_str().or(e["message"].as_str()).unwrap_or("Codex failed");
                 out.push(AgentEvent::Error(msg.into()))
