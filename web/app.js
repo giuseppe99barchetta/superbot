@@ -332,22 +332,15 @@ async function renderModelBar() {
   $("model-bar").hidden = false;
 }
 
-async function saveModel(patch) {
-  const b = bot(activeId);
-  if (!b) return;
-  try { upsertBot(await api("PATCH", `/api/bots/${b.id}`, patch)); } catch (err) { alert(err.message); }
-  renderModelBar();
-}
-
 $("model-select").addEventListener("change", async (e) => {
   const b = bot(activeId);
   const list = await modelLists[b.harness];
   const m = list.find((x) => x.id === e.target.value);
   // Keep the effort only if the new model supports it.
   const effort = m && b.effort && !m.efforts.includes(b.effort) ? null : b.effort;
-  saveModel({ model: e.target.value || null, effort });
+  patchBot({ model: e.target.value || null, effort });
 });
-$("effort-select").addEventListener("change", (e) => saveModel({ effort: e.target.value || null }));
+$("effort-select").addEventListener("change", (e) => patchBot({ effort: e.target.value || null }));
 
 // Live screen: the Bot's own desktop, streamed by voxl. View only until you take over.
 let screenTimer = null;
@@ -400,6 +393,7 @@ $("screen-take").addEventListener("click", () => {
 
 // Live updates. A read and the updates that cross it can arrive in any order, so reads go one at a time, and
 // the updates that come meanwhile wait and go on top. Every change sends an update: what was read ends up current.
+// The answer to a write is never stored: it can come after newer updates. Only updates and `read` change the state.
 let reads = Promise.resolve();
 let reading = 0;
 const waiting = [];
@@ -579,10 +573,10 @@ $("nb-form").addEventListener("submit", async (e) => {
   if (!name) return;
   $("nb-create").disabled = true;
   try {
-    const b = await api("POST", "/api/bots", { name, color: nb.color, shape: nb.shape, harness: nb.harness });
-    upsertBot(b);
+    const { id } = await api("POST", "/api/bots", { name, color: nb.color, shape: nb.shape, harness: nb.harness });
     closeNewBot();
-    openChat(b.id);
+    if (!bot(id)) await load(); // its update isn't here yet
+    openChat(id);
   } catch (err) {
     $("nb-error").textContent = err.message;
     $("nb-error").hidden = false;
@@ -596,16 +590,13 @@ const details = { open: false, tab: "activity", bot: null, routines: [] };
 let tasks = null; // id -> task, of the Bot in the panel. null = not loaded
 let tasksFailed = false;
 
-async function showDetails() {
+function showDetails() {
   const id = activeId;
   Object.assign(details, { open: true, bot: id, routines: [] });
   if (!$("screen").hidden) hideScreen(); // one right-hand panel at a time
   tasks = null;
   loadTasks();
-  let routines = [];
-  try { routines = await api("GET", `/api/bots/${id}/routines`); } catch {}
-  if (details.bot === id) details.routines = routines;
-  renderDetails();
+  loadRoutines();
 }
 function hideDetails() {
   const inside = $("details").contains(document.activeElement);
@@ -615,8 +606,19 @@ function hideDetails() {
 }
 const closeDetails = () => closeOr(hideDetails);
 
+// Routines send no updates, so they are read again after each change. The last read to start wins.
+let routineReads = 0;
+async function loadRoutines() {
+  const n = ++routineReads, id = details.bot;
+  try {
+    const list = await api("GET", `/api/bots/${id}/routines`);
+    if (n === routineReads && details.bot === id) details.routines = list;
+  } catch {}
+  renderDetails();
+}
 async function fetchTasks() {
   const id = details.bot;
+  if (!id) return; // closed while this waited its turn
   const list = await api("GET", `/api/tasks?bot=${id}`);
   if (details.bot === id) tasks = Object.fromEntries(list.map((t) => [t.id, t]));
 }
@@ -767,12 +769,18 @@ async function stopRun(key) {
   stops[key] = true;
   renderDetails();
   try { await api("POST", key.startsWith("chat-") ? `/api/bots/${key.slice(5)}/stop` : `/api/tasks/${key}/cancel`); }
-  catch (err) { stops[key] = err.message; renderDetails(); }
+  catch (err) { if (stops[key]) stops[key] = err.message; renderDetails(); } // unless that run is already over
 }
 
 async function patchBot(body) {
-  try { upsertBot(await api("PATCH", `/api/bots/${activeId}`, body)); render(true); }
-  catch (err) { alert(err.message); }
+  try { await api("PATCH", `/api/bots/${activeId}`, body); } // what changed comes as an update
+  catch (err) {
+    alert(err.message);
+    modelBarKey = ""; // the controls show what was chosen: back to what is true
+    written.delete($("d-hero"));
+    written.delete($("d-settings"));
+    render(true);
+  }
 }
 
 $("bot-pill").addEventListener("click", () => {
@@ -798,8 +806,9 @@ $("details").addEventListener("click", async (e) => {
   if (t.id === "d-hide") return patchBot({ hidden: !bot(activeId).hidden });
   if (t.dataset.routine) {
     const r = details.routines.find((x) => x.id === t.dataset.routine);
-    try { Object.assign(r, await api("PATCH", `/api/routines/${r.id}`, { enabled: !r.enabled })); } catch (err) { alert(err.message); }
-    return renderDetails();
+    try { await api("PATCH", `/api/routines/${r.id}`, { enabled: !r.enabled }); } catch (err) { return alert(err.message); }
+    if (details.open) loadRoutines();
+    return;
   }
   if (t.id === "d-delete") {
     const b = bot(activeId);
