@@ -107,6 +107,7 @@ async fn main() {
         .route("/bots", get(list_bots).post(create_bot))
         .route("/bots/{id}", patch(update_bot).delete(delete_bot))
         .route("/bots/{id}/messages", get(list_messages).post(send_message))
+        .route("/bots/{id}/memory", post(remember))
         .route("/bots/{id}/read", post(mark_read))
         .route("/bots/{id}/stop", post(stop_bot))
         .route("/bots/{id}/routines", get(list_routines).post(create_routine))
@@ -131,7 +132,7 @@ async fn main() {
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(60)).await;
-                app.screens.as_ref().unwrap().reap(|id| app.is_running(id)).await;
+                app.screens.as_ref().unwrap().reap(|id| app.uses_screen(id)).await;
             }
         });
     }
@@ -360,6 +361,11 @@ async fn delete_bot(State(app): State<AppState>, Path(id): Path<String>) -> Res 
     Ok(Json(json!({ "ok": true })))
 }
 
+async fn remember(State(app): State<AppState>, Path(id): Path<String>, Json(v): Json<Value>) -> Res {
+    app.remember(&need_bot(&app, &id)?, v["text"].as_str().unwrap_or("")).map_err(bad)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 async fn mark_read(State(app): State<AppState>, Path(id): Path<String>) -> Res {
     need_bot(&app, &id)?;
     app.db.update_bot(&id, BotPatch { unread: Some(false), ..Default::default() });
@@ -482,7 +488,7 @@ async fn screen_info(State(app): State<AppState>, Path(id): Path<String>) -> Res
     need_bot(&app, &id)?;
     let off = || ApiError(StatusCode::NOT_FOUND, "Screens are off on this server. Install Xvfb, openbox, and voxl.".into());
     let screens = app.screens.as_ref().filter(|_| screen::on_path("voxl")).ok_or_else(off)?;
-    let info = screens.ensure(&id, |b| app.is_running(b)).await;
+    let info = screens.ensure(&id, |b| app.uses_screen(b)).await;
     let info = info.ok_or_else(|| ApiError(StatusCode::SERVICE_UNAVAILABLE, "All screens are in use. Try again when a Bot finishes.".into()))?;
     // The proxy in front serves /screen/<port>/ from that local voxl port.
     Ok(Json(json!({ "url": format!("/screen/{}/?token={}", info.port, info.token) })))
@@ -495,6 +501,9 @@ async fn handoff(State(app): State<AppState>, Json(v): Json<Value>) -> Result<St
     let text = v["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("Say what you need"))?;
     let text: String = text.chars().take(300).collect();
     let caller = app.caller(&bot.id, v["run"].as_i64()).map_err(bad)?;
+    if !app.can_hand_off(caller) {
+        return Err(bad("This run has no screen that the user can take over. Say in your answer what you need from them."));
+    }
     Ok(match app.handoff(&bot, caller, &text, app.cfg.ask_timeout).await {
         Some(answer) => format!("The user answered: {answer}"),
         None if caller.worker => "The user hasn't answered yet. Run the same command again to keep waiting, or finish and say what you need.".into(),

@@ -163,12 +163,29 @@ impl Screens {
     }
 }
 
-/// Closes the Bot's browser cleanly (so its profile saves), then kills the screen.
-async fn stop(bot_id: &str, s: Screen) {
+/// The agent-browser session of a run that doesn't use its Bot's screen.
+pub fn run_session(run: i64) -> String {
+    format!("run-{run}")
+}
+
+pub async fn close_browser(session: &str) {
     if on_path("agent-browser") {
-        let close = Command::new("agent-browser").args(["--session", &browser_session(bot_id), "close"]).stdin(Stdio::null()).output();
+        let close = Command::new("agent-browser").args(["--session", session, "close"]).stdin(Stdio::null()).output();
         let _ = tokio::time::timeout(Duration::from_secs(10), close).await;
     }
+}
+
+/// Environment for such a run: an invisible browser of its own, gone with its temporary files.
+pub fn own_browser(run: i64, tmp: &Path) -> HashMap<String, String> {
+    HashMap::from([
+        ("AGENT_BROWSER_SESSION".into(), run_session(run)),
+        ("AGENT_BROWSER_PROFILE".into(), tmp.join("browser").display().to_string()),
+    ])
+}
+
+/// Closes the Bot's browser cleanly (so its profile saves), then kills the screen.
+async fn stop(bot_id: &str, s: Screen) {
+    close_browser(&browser_session(bot_id)).await;
     drop(s); // kill_on_drop stops Xvfb, D-Bus, Openbox, and voxl
 }
 

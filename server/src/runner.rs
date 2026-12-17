@@ -42,11 +42,13 @@ struct Run {
     abort: watch::Sender<AbortReason>,
     status: String,
     draft: String,
+    /// Uses the Bot's screen and browser. One run at a time does; the others get a browser of their own.
+    screen: bool,
 }
 
 impl Run {
-    fn new(message: i64) -> Run {
-        Run { message, abort: watch::channel(None).0, status: "Thinking".into(), draft: String::new() }
+    fn new(message: i64, screen: bool) -> Run {
+        Run { message, screen, abort: watch::channel(None).0, status: "Thinking".into(), draft: String::new() }
     }
 
     /// The first reason stays.
@@ -94,6 +96,10 @@ impl State {
             return Some(&mut w.run);
         }
         self.chats.values_mut().filter_map(|c| c.run.as_mut()).find(|r| r.message == message)
+    }
+
+    fn uses_screen(&self, bot_id: &str) -> bool {
+        self.chats.get(bot_id).and_then(|c| c.run.as_ref()).is_some_and(|r| r.screen) || self.workers.values().any(|w| w.bot == bot_id && w.run.screen)
     }
 
     /// May this task start now? `primary` is the Bot whose chat must never wait, so it takes no place.
@@ -144,9 +150,9 @@ impl App {
         Arc::new(App { db, cfg, tx: broadcast::channel(1024).0, screens, state: Mutex::default(), waiters: Mutex::default(), git: Default::default(), closing: AtomicBool::new(false) })
     }
 
-    /// Is this Bot doing anything, in its chat or on a task?
-    pub fn is_running(&self, bot_id: &str) -> bool {
-        self.state().active(bot_id) > 0
+    /// Is something this Bot does using its screen?
+    pub fn uses_screen(&self, bot_id: &str) -> bool {
+        self.state().uses_screen(bot_id)
     }
 
     /// `run` is the message that the Bot's command belongs to. None = its conversation.
@@ -254,6 +260,7 @@ impl App {
             // and whoever looks for a message finds it either queued or running.
             let (msg, abort) = {
                 let mut st = self.state();
+                let screen = !st.workers.values().any(|w| w.bot == bot_id && w.run.screen);
                 let Some(s) = st.chats.get_mut(&bot_id) else { return };
                 s.run = None;
                 if self.closing.load(Ordering::SeqCst) {
@@ -266,7 +273,7 @@ impl App {
                     self.push_bot(&bot_id);
                     return self.schedule(); // it made room
                 };
-                let run = Run::new(msg.id);
+                let run = Run::new(msg.id, screen);
                 let abort = run.abort.clone();
                 s.run = Some(run);
                 self.send(json!({ "type": "status", "botId": bot_id, "working": true, "status": "Thinking" }));
@@ -291,7 +298,7 @@ impl App {
         for task in self.db.ready() {
             let (Some(bot), Some(msg)) = (self.db.bot(&task.bot_id), self.db.message(task.id)) else { continue };
             let dir = task.dir.clone().map(PathBuf::from).unwrap_or_else(|| self.task_dirs().join(task.id.to_string()));
-            let run = Run::new(task.id);
+            let run = Run::new(task.id, !st.uses_screen(&task.bot_id));
             let abort = run.abort.clone();
             let worker = Worker { bot: bot.id, harness: bot.harness.clone(), dir: dir.clone(), lock: task.lock, nested: task.nested, run, answers: HashMap::new() };
             if !st.admits(&worker, &primary, &self.cfg.limits) {
@@ -311,9 +318,11 @@ impl App {
         self.push_bot(&msg.bot_id);
         let end = match self.make_dirs(msg.id, &dir).await {
             Ok(()) => self.work(&msg.bot_id, &msg, Some(&dir), abort).await,
-            Err(e) => ("failed", Some(e)),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(self.run_tmp(msg.id));
+                ("failed", Some(e))
+            }
         };
-        let _ = std::fs::remove_dir_all(self.task_tmp(msg.id));
         if dir.starts_with(self.task_dirs()) {
             let _ = std::fs::remove_dir(&dir); // only if empty
         }
@@ -347,6 +356,7 @@ impl App {
             None => ("failed", Some(DELETED.into())),
         };
         timer.abort();
+        clean_tmp(&self.run_tmp(msg.id), msg.id).await;
         end
     }
 
@@ -385,16 +395,23 @@ impl App {
             let path = std::env::var("PATH").unwrap_or_default();
             env.insert("PATH".into(), format!("{}:{path}", self.cfg.bin_dir.display()));
             if dir.is_some() {
-                env.insert("TMPDIR".into(), self.task_tmp(msg.id).display().to_string());
+                env.insert("TMPDIR".into(), self.run_tmp(msg.id).display().to_string());
             }
+            let mut info = None;
             if let Some(screens) = &self.screens
-                && let Some(info) = screens.ensure(&bot.id, |id| self.is_running(id)).await
+                && self.with_run(msg.id, |r| r.screen)
             {
-                env.extend(screen::bot_env(&info, &bot.id, &self.bot_dir(&bot.id)));
+                info = screens.ensure(&bot.id, |id| self.uses_screen(id)).await;
+                self.with_run(msg.id, |r| r.screen = info.is_some());
+            }
+            match &info {
+                Some(info) => env.extend(screen::bot_env(info, &bot.id, &self.bot_dir(&bot.id))),
+                None if dir.is_some() || self.screens.is_some() => env.extend(screen::own_browser(msg.id, &self.run_tmp(msg.id))),
+                None => {}
             }
             let input = RunInput {
                 prompt: prompt.clone(),
-                system: self.system_prompt(&bot, dir),
+                system: self.system_prompt(&bot, dir, info.is_some()),
                 session_id: session.clone(),
                 cwd: dir.unwrap_or(&self.cfg.workspace).to_path_buf(),
                 model: model.clone(),
@@ -592,14 +609,15 @@ impl App {
         Ok(o)
     }
 
-    fn task_tmp(&self, id: i64) -> PathBuf {
+    /// Temporary files of one run.
+    fn run_tmp(&self, id: i64) -> PathBuf {
         self.cfg.data_dir.join("tmp").join(id.to_string())
     }
 
     /// Makes the folders of a task that is about to run.
     async fn make_dirs(&self, id: i64, dir: &Path) -> Result<(), String> {
         let failed = |p: &Path, e: &dyn std::fmt::Display| format!("Can't create {}: {e}", p.display());
-        let tmp = self.task_tmp(id);
+        let tmp = self.run_tmp(id);
         std::fs::create_dir_all(&tmp).map_err(|e| failed(&tmp, &e))?;
         if let Some(repo) = self.db.task(id).and_then(|t| t.repo) {
             let _one = self.git.lock().await; // git locks the repository, and fails if it's taken
@@ -638,6 +656,28 @@ impl App {
         rx.close();
         drop(waiters);
         Ok(rx.try_recv().ok()) // the answer may have come at the very last moment
+    }
+
+    /// Adds one dated line to the Bot's memory file, in one write: several runs may do it at once.
+    pub fn remember(&self, bot: &Bot, text: &str) -> Result<(), String> {
+        use std::io::Write;
+        static ONE: Mutex<()> = Mutex::new(());
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() || text.chars().count() > 500 {
+            return Err("Give one line of up to 500 characters".into());
+        }
+        self.init_bot_files(bot);
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let file = self.memory_file(&bot.id);
+        let start = if std::fs::read(&file).is_ok_and(|b| !b.is_empty() && !b.ends_with(b"\n")) { "\n" } else { "" };
+        let line = format!("{start}- {}: {text}\n", chrono::Local::now().format("%Y-%m-%d"));
+        let mut f = std::fs::OpenOptions::new().append(true).open(file).map_err(|e| e.to_string())?;
+        f.write_all(line.as_bytes()).map_err(|e| e.to_string())
+    }
+
+    /// Can the user take over the screen of this run? Without screens the card alone is still useful.
+    pub fn can_hand_off(&self, caller: Caller) -> bool {
+        self.screens.is_none() || caller.run.is_none_or(|id| self.with_run(id, |r| r.screen))
     }
 
     /// The Bot needs the user on its screen (a login, 2FA, a CAPTCHA). Posts a card
@@ -773,7 +813,11 @@ impl App {
     /// After a restart: queued work runs. Interrupted ones are reported, not
     /// re-run, because re-running could repeat actions like sending an email.
     pub fn recover(self: &Arc<Self>) {
-        let _ = std::fs::remove_dir_all(self.cfg.data_dir.join("tmp"));
+        for e in std::fs::read_dir(self.cfg.data_dir.join("tmp")).into_iter().flatten().flatten() {
+            if let Some(id) = e.file_name().to_str().and_then(|n| n.parse().ok()) {
+                tokio::spawn(async move { clean_tmp(&e.path(), id).await });
+            }
+        }
         for id in self.db.open_nested() {
             self.db.finish_task(id, "cancelled", Some("A server restart ended the task that asked for it."), false, false).unwrap();
         }
@@ -797,8 +841,8 @@ impl App {
         self.schedule();
     }
 
-    /// `dir` is the folder of a task.
-    fn system_prompt(&self, bot: &Bot, dir: Option<&Path>) -> String {
+    /// `dir` is the folder of a task. `screen`: this run uses the Bot's screen.
+    fn system_prompt(&self, bot: &Bot, dir: Option<&Path>, screen: bool) -> String {
         let read = |p: PathBuf| std::fs::read_to_string(p).unwrap_or_default().trim().to_string();
         let others: Vec<String> =
             self.db.bots().iter().filter(|b| b.id != bot.id).map(|b| format!("- {} (id {})", b.name, b.id)).collect();
@@ -819,7 +863,7 @@ They talk to you in a chat app, like messaging a coworker. Finish work end to en
 ## Memory
 - Your memory file: {mem_path}. It holds your job, the user's rules and preferences for you, and a short dated log of important work.
 - Shared facts about the user, used by every Bot: {user_path}. Name, time zone, and similar.
-- Update these files yourself when you learn something lasting, without asking. Keep them short. Never store passwords, keys, or card numbers.
+- {update} Keep them short. Never store passwords, keys, or card numbers.
 - Current contents:
 <memory>
 {mem}
@@ -849,9 +893,17 @@ Current time: {now}."#,
             name = bot.name,
             // Full path: some harnesses run commands in a login shell that resets PATH.
             botctl = botctl,
+            update = match dir {
+                Some(_) => format!("Don't edit these files now: you may be doing other things at the same time. When you learn something lasting, run: {botctl} remember \"<one line>\"."),
+                None => "Update these files yourself when you learn something lasting, without asking.".into(),
+            },
             task = dir.map(|d| task_prompt(d, &self.cfg.workspace)).unwrap_or_default(),
             bots = if dir.is_some() { ask_prompt(&botctl) } else { delegate_prompt(&botctl, bot.primary) },
-            screen = if self.screens.is_some() { screen_prompt(&botctl) } else { String::new() },
+            screen = match screen {
+                true => screen_prompt(&botctl),
+                false if self.screens.is_some() => OWN_BROWSER.into(),
+                false => String::new(),
+            },
             user = self.cfg.user_name,
             ws = dir.unwrap_or(&self.cfg.workspace).display(),
             mem_path = self.memory_file(&bot.id).display(),
@@ -941,6 +993,21 @@ fn ask_prompt(botctl: &str) -> String {
     )
 }
 
+/// When another run of the same Bot has the screen, or all screens are taken.
+const OWN_BROWSER: &str = r#"
+## Your browser
+- Prefer APIs and command-line tools. For sites without an API, use `agent-browser`. Before your first use, run `agent-browser skills get core` and follow it, with one exception: your session and profile are already set, so never pass `--session`, `--profile`, or `--headed`.
+- This browser is new, only for this run, and invisible to the user: it has no sign-ins. If you need one, or the user's hands, say so in your answer.
+"#;
+
+/// Closes the browser a run had for itself, or it stays in memory, and deletes its temporary files.
+async fn clean_tmp(tmp: &Path, run: i64) {
+    if tmp.join("browser").exists() {
+        screen::close_browser(&screen::run_session(run)).await;
+    }
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
 /// How to use the Bot's screen. Tools are plain CLIs, so this works on every harness.
 fn screen_prompt(botctl: &str) -> String {
     format!(
@@ -962,7 +1029,7 @@ mod tests {
     #[test]
     fn admission() {
         let worker = |bot: &str, harness: &str, dir: &str, lock: Option<&str>, nested| Worker {
-            bot: bot.into(), harness: harness.into(), dir: dir.into(), lock: lock.map(String::from), nested, run: Run::new(0), answers: HashMap::new(),
+            bot: bot.into(), harness: harness.into(), dir: dir.into(), lock: lock.map(String::from), nested, run: Run::new(0, false), answers: HashMap::new(),
         };
         let max = Limits { workers: 3, per_bot: 2, per_harness: 2 };
         let mut st = State::default();
@@ -978,7 +1045,7 @@ mod tests {
         assert!(ok(&st, "b", "pi", "/w/3", None, false));
         st.workers.insert(3, worker("c", "pi", "/w/3", None, true));
         assert!(ok(&st, "b", "pi", "/w/4", None, false), "a question uses the place of who asks");
-        let chat = || Chat { run: Some(Run::new(9)), ..Default::default() };
+        let chat = || Chat { run: Some(Run::new(9, false)), ..Default::default() };
         st.chats.insert("main".into(), chat());
         assert!(ok(&st, "b", "pi", "/w/4", None, false), "the primary Bot's chat takes no place");
         st.chats.insert("b".into(), chat());

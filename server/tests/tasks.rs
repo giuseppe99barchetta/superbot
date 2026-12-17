@@ -1117,6 +1117,7 @@ fn tasks_on_one_repository_get_their_own_worktrees() {
     let id = s.delegate(&a, &["--repo", &not_a_repo, "Ben", "3"]);
     assert!(s.delivered(&a, id).starts_with("Task failed: Can't create"));
     assert_eq!(s.starts(&b).len(), 2);
+    assert_eq!(std::fs::read_dir(s.dir.join("data/tmp")).unwrap().count(), 0);
 }
 
 #[test]
@@ -1206,4 +1207,63 @@ fn a_restart_keeps_chains_and_drops_questions() {
         assert_eq!((s.starts(&b).len(), s.starts(&c).len(), s.role(&a, "reply").len(), s.role(&b, "reply").len()), (4, 1, 4, 0));
         assert!(s.runs(&a).iter().any(|p| p.contains("interrupted. Part of it may already be done")));
     }
+}
+
+#[test]
+fn memory_lines_from_parallel_runs_all_survive() {
+    let s = Server::start();
+    let b = s.bot("Ben");
+    let file = s.dir.join(format!("data/bots/{b}/MEMORY.md"));
+    std::fs::write(&file, "# Ben\n\nno newline at the end").unwrap();
+    let all: Vec<_> = (0..10).map(|i| s.botctl(&b, &["remember", &format!("fact\n{i}  {}", "x".repeat(400))]).spawn().unwrap()).collect();
+    all.into_iter().for_each(|c| assert!(c.wait_with_output().unwrap().status.success()));
+    let text = std::fs::read_to_string(&file).unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!((lines.len(), lines[2]), (13, "no newline at the end"));
+    for i in 0..10 {
+        assert_eq!(lines.iter().filter(|l| l.starts_with("- 20") && l.ends_with(&format!(": fact {i} {}", "x".repeat(400)))).count(), 1);
+    }
+    for bad in ["", " ", &"x".repeat(501)] {
+        assert!(refused(&s, &b, &["remember", bad]).contains("one line"));
+    }
+}
+
+#[test]
+fn one_run_of_a_bot_has_the_screen() {
+    let dir = new_dir();
+    // A stand-in display: what matters is who gets it. The number is one nobody uses.
+    for (name, sh) in [
+        ("Xvfb", "mkdir -p /tmp/.X11-unix; : > /tmp/.X11-unix/X${1#:}; exec sleep 100"),
+        ("openbox", "exec sleep 100"),
+        ("dbus-daemon", "exec sleep 100"),
+        ("agent-browser", r#"echo "$*" >> "$FAKE_DIR/browser""#),
+    ] {
+        let bin = dir.join("bin").join(name);
+        std::fs::write(&bin, format!("#!/bin/sh\n{sh}\n")).unwrap();
+        assert!(Command::new("chmod").arg("+x").arg(&bin).status().unwrap().success());
+    }
+    let s = Server::with(dir, &[("SCREENS", "on"), ("SCREEN_BASE", "970"), ("MAX_SCREENS", "1")]);
+    let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cat"));
+    for bot in [&b, &c] {
+        s.script(bot, r#"mkdir -p "$AGENT_BROWSER_PROFILE"; echo "$AGENT_BROWSER_SESSION $DISPLAY" > "$FAKE_DIR/env-$BOT_RUN"; mark "at-$BOT_RUN"
+            await "go-$BOT_RUN"; say "$(botctl handoff "Log in" 2>&1)""#);
+    }
+    let one = s.delegate(&a, &["Ben", "1"]);
+    s.await_mark(&format!("at-{one}"));
+    let two = s.delegate(&a, &["Ben", "2"]);
+    let other = s.delegate(&a, &["Cat", "3"]); // the only screen is in use
+    for id in [two, other] {
+        s.await_mark(&format!("at-{id}"));
+        assert_eq!(s.read(&format!("env-{id}")).trim(), format!("run-{id}"));
+        s.mark(&format!("go-{id}"));
+        assert!(s.delivered_later(&a, id).contains("has no screen that the user can take over"));
+        assert_eq!(s.read("browser").lines().filter(|l| **l == format!("--session run-{id} close")).count(), 1);
+    }
+    assert_eq!(s.read(&format!("env-{one}")).trim(), format!("bot-{b} :971"));
+    s.mark(&format!("go-{one}"));
+    until("the card", || s.messages(&b).len() == 1);
+    s.ok(&a, &["cancel", &one.to_string()]);
+    s.idle();
+    assert_eq!(std::fs::read_dir(s.dir.join("data/tmp")).unwrap().count(), 0);
+    let _ = std::fs::remove_file("/tmp/.X11-unix/X971");
 }

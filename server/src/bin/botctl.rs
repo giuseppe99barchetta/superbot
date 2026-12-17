@@ -25,6 +25,7 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
   botctl tasks                                     List the tasks you handed out
   botctl task <id>                                 Show one task with its full result
   botctl cancel <id>                               Cancel a task you handed out
+  botctl remember "<one line>"                     Add a dated line to your memory file
   botctl handoff "<what you need>"                 Ask the user to take over your screen; waits for "Done"
 
 Cron has 5 fields in the server's local time: minute hour day month weekday.
@@ -144,6 +145,9 @@ fn run(args: &[String]) -> Result<String, String> {
         ["cancel", id] => {
             let (id, body) = (id.trim_start_matches('#'), format!("{{\"from\":{}}}", json_str(&bot)));
             api("POST", &format!("/api/tasks/{id}/cancel"), Some(body)).map(|_| format!("Cancelling task #{id}. Its outcome arrives as a new message."))
+        }
+        ["remember", text] => {
+            api("POST", &format!("/api/bots/{bot}/memory"), Some(format!("{{\"text\":{}}}", json_str(text)))).map(|_| "Saved.".into())
         }
         ["handoff", text] => {
             let body = format!("{{\"from\":{},\"text\":{}{}}}", json_str(&bot), json_str(text), run_field());
