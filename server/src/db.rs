@@ -413,6 +413,12 @@ impl Db {
         }
         c.prepare("SELECT reply_to FROM messages LIMIT 0")?;
         c.prepare("SELECT title, project, dir, repo, lock, model, harness, session_id, after_id, continues, priority FROM tasks LIMIT 0")?; // a failed migration must stop the start
+        // One primary Bot: the oldest stays.
+        c.execute_batch(
+            "UPDATE bots SET primary_bot = 0 WHERE primary_bot = 1
+              AND id != (SELECT id FROM bots WHERE primary_bot = 1 ORDER BY created_at, rowid LIMIT 1);
+            CREATE UNIQUE INDEX IF NOT EXISTS one_primary_bot ON bots(primary_bot) WHERE primary_bot = 1;",
+        )?;
         // Work that a version without tasks left open, or closed on its own after a rollback.
         c.execute_batch(
             "INSERT INTO tasks (id, bot_id, asker_id, status, created_at)
@@ -783,6 +789,25 @@ mod tests {
             assert_eq!(tasks(&path), [row(2, "interrupted"), row(3, "queued"), row(4, "queued")]);
             assert!(db.messages("aaaa", 9).iter().all(|m| m.role != "reply"));
         }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn one_primary_bot() {
+        let path = file("primary");
+        Db::open(&path).unwrap();
+        let c = Connection::open(&path).unwrap();
+        c.execute_batch("DROP INDEX one_primary_bot").unwrap(); // as before this version
+        let add = "INSERT INTO bots (id, name, color, shape, harness, primary_bot, hidden, created_at)
+            VALUES ('new', 'New', '#f5f5f5', 'drop', 'pi', 1, 0, 2), ('old', 'Old', '#e5484d', 'gem', 'codex', 1, 1, 1), ('plain', 'Plain', '#f5f5f5', 'drop', 'claude', 0, 0, 0)";
+        c.execute_batch(add).unwrap();
+        for _ in 0..2 {
+            let db = Db::open(&path).unwrap();
+            let bots: Vec<_> = db.bots().into_iter().map(|b| (b.id, b.name, b.harness, b.primary, b.hidden)).collect();
+            let row = |id: &str, name: &str, harness: &str, primary, hidden| (id.into(), name.into(), harness.into(), primary, hidden);
+            assert_eq!(bots, [row("old", "Old", "codex", true, true), row("plain", "Plain", "claude", false, false), row("new", "New", "pi", false, false)]);
+        }
+        assert!(c.execute("UPDATE bots SET primary_bot = 1 WHERE id = 'new'", []).is_err());
         let _ = std::fs::remove_file(&path);
     }
 

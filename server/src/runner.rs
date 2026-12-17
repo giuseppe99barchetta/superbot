@@ -926,7 +926,7 @@ impl App {
     fn system_prompt(&self, bot: &Bot, dir: Option<&Path>, screen: bool) -> String {
         let read = |p: PathBuf| std::fs::read_to_string(p).unwrap_or_default().trim().to_string();
         let others: Vec<String> =
-            self.db.bots().iter().filter(|b| b.id != bot.id).map(|b| format!("- {} (id {})", b.name, b.id)).collect();
+            self.db.bots().iter().filter(|b| b.id != bot.id && !b.hidden).map(|b| format!("- {} (id {})", b.name, b.id)).collect();
         let primary = if bot.primary {
             " You are their primary Bot: their main point of contact. You help them decide which Bot should own which job."
         } else {

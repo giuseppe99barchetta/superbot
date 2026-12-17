@@ -1569,3 +1569,22 @@ fn the_last_update_is_the_truth() {
     assert!(seen.iter().any(|e| e["bot"]["active"].as_i64() > Some(1)), "some ran together");
     assert!(seen.iter().filter(|e| e["type"] == "status" && e["status"] == "Thinking").all(|e| e["active"].as_i64() >= Some(1)), "the start of a conversation counts");
 }
+
+#[test]
+fn hidden_bots_stay_out_of_prompts() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.bot("Cat");
+    // The prompt of the Bot is the argument after --append-system-prompt.
+    let fake = s.dir.join("bin/claude");
+    let sh = std::fs::read_to_string(&fake).unwrap();
+    std::fs::write(&fake, sh.replacen('\n', "\nprintf '%s ' \"$@\" > \"$FAKE_DIR/args-$BOT_ID\"\n", 1)).unwrap();
+    let listed = |name: &str| s.read(&format!("args-{a}")).contains(&format!("- {name} (id "));
+    s.user(&a, "hi");
+    s.idle();
+    assert!(listed("Ben") && listed("Cat"));
+    s.json("PATCH", &format!("/api/bots/{b}"), json!({ "hidden": true }));
+    s.user(&a, "hi again");
+    s.idle();
+    assert!(!listed("Ben") && listed("Cat"));
+}
