@@ -123,6 +123,44 @@ const activity = (b) => b.working ? `${b.status || "Working"}…` : b.active > 1
 const count = (b) => b.active > 1 ? `<span class="count" aria-hidden="true">${b.active}</span>` : "";
 const countText = (b) => b.active > 1 ? `<span class="sr-only">${b.active} active runs</span>` : "";
 
+// On a phone the list and the chat take turns, and the panel or the screen covers the chat. Each step in is a history
+// entry, so the system's Back does what the buttons do. Wide windows show everything and add no entries.
+const phone = matchMedia("(max-width: 720px)");
+const depth = () => history.state?.depth ?? 0; // 0 the list, 1 a chat, 2 the panel or the screen over it
+const chatVisible = () => !phone.matches || (depth() === 1 && $("app").dataset.view === "chat");
+const isRead = (b) => !b.unread || (b.id === activeId && chatVisible());
+
+function goTo(level, panel) {
+  if (level) $("app").dataset.view = "chat";
+  if (phone.matches) history[depth() < level ? "pushState" : "replaceState"]({ depth: level, panel }, "");
+}
+
+/** Phone: shows what the history entry says. */
+function followHistory() {
+  const { depth: level = 0, panel } = history.state ?? {};
+  const was = $("app").dataset.view;
+  const view = $("app").dataset.view = level ? "chat" : "list";
+  if (panel !== "details" && details.open) hideDetails();
+  if (panel !== "screen" && !$("screen").hidden) hideScreen();
+  if (panel === "details" && !details.open) showDetails();
+  if (panel === "screen" && $("screen").hidden) showScreen();
+  markRead();
+  render(was === view);
+  return was !== view;
+}
+window.addEventListener("popstate", () => {
+  if (!phone.matches || !followHistory()) return;
+  if (depth()) $("back-btn").focus();
+  else (activeId === primary()?.id ? $("primary-bot") : botRows[activeId])?.focus();
+});
+phone.addEventListener("change", () => {
+  if (!phone.matches) return depth() && history.go(-depth()); // or Back would first walk through views that aren't there
+  const panel = details.open ? "details" : $("screen").hidden ? null : "screen";
+  if (panel || $("app").dataset.view === "chat") goTo(1);
+  if (panel) goTo(2, panel);
+  render(true);
+});
+
 // Sidebar
 const botRows = {}; // botId -> its button, which stays the same
 function botRow(b) {
@@ -132,7 +170,7 @@ function botRow(b) {
   write(row, `<span class="avatar-wrap">${avatar(b.color, b.shape, 52)}${count(b)}</span>
       <div class="meta"><div class="name">${esc(b.name)}</div>${countText(b)}
         <div class="preview">${activity(b) ? `<em>${esc(activity(b))}</em>` : esc(b.preview || "")}</div></div>
-      ${b.unread && b.id !== activeId ? '<span class="unread"></span>' : ""}`);
+      ${!isRead(b) ? '<span class="unread"></span>' : ""}`);
   return row;
 }
 
@@ -140,7 +178,7 @@ function renderSidebar() {
   const p = primary();
   write($("primary-bot"), p ? `<div class="avatar-wrap">${avatar(p.color, p.shape, 82)}
     <span class="badge"><svg viewBox="0 0 24 24"><path d="M12 2l3 7 7 .6-5.3 4.7 1.6 7.2L12 17.8 5.7 21.5l1.6-7.2L2 9.6 9 9z"/></svg></span>
-    ${p.unread && p.id !== activeId ? '<span class="unread"></span>' : ""}${count(p)}</div>
+    ${!isRead(p) ? '<span class="unread"></span>' : ""}${count(p)}</div>
     <span>${esc(p.name)}</span>${countText(p)}${activity(p) ? `<em>${esc(activity(p))}</em>` : ""}` : "");
   $("primary-bot").classList.toggle("active", p?.id === activeId);
 
@@ -231,7 +269,7 @@ async function open(id) {
   activeId = id;
   localStorage.setItem("activeBot", id);
   const loaded = messages[id] || read(async () => { messages[id] ??= await api("GET", `/api/bots/${id}/messages`); }).catch(() => {}); // `load` tries again
-  if (details.open && details.bot !== id) openDetails(); // the new Bot's
+  if (details.open && details.bot !== id) showDetails(); // the new Bot's
   render();
   await loaded;
   markRead();
@@ -241,7 +279,7 @@ async function open(id) {
 
 function markRead() {
   const b = bot(activeId);
-  if (b?.unread && document.hasFocus()) {
+  if (b?.unread && document.hasFocus() && chatVisible()) {
     b.unread = false;
     api("POST", `/api/bots/${b.id}/read`).catch(() => {});
   }
@@ -333,19 +371,25 @@ async function loadScreen() {
     $("screen-msg").hidden = false;
   }
 }
-function openScreen() {
-  if (details.open) closeDetails(); // one right-hand panel at a time
+function showScreen() {
+  if (details.open) hideDetails(); // one right-hand panel at a time
   $("screen").hidden = false;
   loadScreen();
   clearInterval(screenTimer);
   screenTimer = setInterval(loadScreen, 60000);
 }
-function closeScreen() {
+function hideScreen() {
+  const inside = $("screen").contains(document.activeElement);
   $("screen").hidden = true;
   clearInterval(screenTimer);
   $("screen-frame").removeAttribute("src");
   delete $("screen-frame").dataset.url;
+  if (inside) $("screen-btn").focus();
 }
+function openScreen() { showScreen(); goTo(2, "screen"); if (phone.matches) $("screen-close").focus(); }
+// On a phone, Back closes what covers the chat.
+const closeOr = (hide) => (phone.matches && depth() === 2 ? history.back() : hide());
+const closeScreen = () => closeOr(hideScreen);
 $("screen-btn").addEventListener("click", () => ($("screen").hidden ? openScreen() : closeScreen()));
 $("screen-close").addEventListener("click", closeScreen);
 $("screen-take").addEventListener("click", () => {
@@ -437,6 +481,11 @@ async function load() {
     loadRetry = setTimeout(load, 2000);
     return;
   }
+  if (first) {
+    activeId = bot(activeId)?.id ?? primary()?.id;
+    if (phone.matches) followHistory(); // a reload keeps its entry
+    else if (depth()) history.go(-depth());
+  }
   if (first || !bot(activeId)) await open(activeId);
   else markRead();
 }
@@ -444,9 +493,16 @@ async function load() {
 // Events
 $("bot-list").addEventListener("click", (e) => {
   const row = e.target.closest(".bot-row");
-  if (row) open(row.dataset.id);
+  if (row) openChat(row.dataset.id);
 });
-$("primary-bot").addEventListener("click", () => open(primary()?.id));
+$("primary-bot").addEventListener("click", () => openChat(primary()?.id));
+$("back-btn").addEventListener("click", () => history.back());
+
+function openChat(id) {
+  goTo(1);
+  open(id);
+  if (phone.matches) $("back-btn").focus();
+}
 
 $("messages").addEventListener("click", (e) => {
   if (e.target.closest("#stop")) return void api("POST", `/api/bots/${activeId}/stop`).catch(() => {});
@@ -526,7 +582,7 @@ $("nb-form").addEventListener("submit", async (e) => {
     const b = await api("POST", "/api/bots", { name, color: nb.color, shape: nb.shape, harness: nb.harness });
     upsertBot(b);
     closeNewBot();
-    open(b.id);
+    openChat(b.id);
   } catch (err) {
     $("nb-error").textContent = err.message;
     $("nb-error").hidden = false;
@@ -540,10 +596,10 @@ const details = { open: false, tab: "activity", bot: null, routines: [] };
 let tasks = null; // id -> task, of the Bot in the panel. null = not loaded
 let tasksFailed = false;
 
-async function openDetails() {
+async function showDetails() {
   const id = activeId;
   Object.assign(details, { open: true, bot: id, routines: [] });
-  if (!$("screen").hidden) closeScreen(); // one right-hand panel at a time
+  if (!$("screen").hidden) hideScreen(); // one right-hand panel at a time
   tasks = null;
   loadTasks();
   let routines = [];
@@ -551,12 +607,13 @@ async function openDetails() {
   if (details.bot === id) details.routines = routines;
   renderDetails();
 }
-function closeDetails() {
+function hideDetails() {
   const inside = $("details").contains(document.activeElement);
   Object.assign(details, { open: false, bot: null });
   renderDetails();
   if (inside) $("bot-pill").focus();
 }
+const closeDetails = () => closeOr(hideDetails);
 
 async function fetchTasks() {
   const id = details.bot;
@@ -720,7 +777,8 @@ async function patchBot(body) {
 
 $("bot-pill").addEventListener("click", () => {
   if (details.open) return closeDetails();
-  openDetails();
+  showDetails();
+  goTo(2, "details");
   $("d-close").focus();
 });
 $("details").addEventListener("toggle", renderDetails, true); // fills the row that opened; `toggle` doesn't bubble
@@ -732,7 +790,11 @@ $("details").addEventListener("click", async (e) => {
   if (t.dataset.result) return loadResult(t.dataset.result);
   if (t.classList.contains("t-retry")) return loadTasks();
   if (t.dataset.tab) { details.tab = t.dataset.tab; return renderDetails(); }
-  if (t.dataset.prefill) { $("input").value = t.dataset.prefill; $("input").focus(); return; }
+  if (t.dataset.prefill) {
+    $("input").value = t.dataset.prefill;
+    if (phone.matches) return closeDetails(); // the input is behind the panel
+    return $("input").focus();
+  }
   if (t.id === "d-hide") return patchBot({ hidden: !bot(activeId).hidden });
   if (t.dataset.routine) {
     const r = details.routines.find((x) => x.id === t.dataset.routine);
@@ -767,4 +829,5 @@ $("messages").addEventListener("scroll", updateScrollBtn);
 $("scroll-down").addEventListener("click", () => $("messages").scrollTo({ top: $("messages").scrollHeight, behavior: "smooth" }));
 window.addEventListener("focus", () => { markRead(); renderSidebar(); });
 
+if (phone.matches && depth()) $("app").dataset.view = "chat"; // a reload starts where it was
 connect();

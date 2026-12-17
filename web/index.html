@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div class="app">
+  <div class="app" id="app" data-view="list">
     <aside class="sidebar">
       <div class="sidebar-top">
         <button class="icon-btn" id="search-btn" title="Search">
@@ -41,9 +41,10 @@
 
     <main class="chat">
       <header class="chat-header">
+        <button class="icon-btn back-btn" id="back-btn" title="Back to Bots"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
         <button class="bot-pill" id="bot-pill" aria-expanded="false" aria-controls="details"></button>
         <button class="share-btn screen-btn" id="screen-btn" title="Watch this Bot's screen">Screen</button>
-        <button class="share-btn">Share</button>
+        <button class="share-btn" id="share-btn">Share</button>
       </header>
 
       <section class="messages" id="messages">

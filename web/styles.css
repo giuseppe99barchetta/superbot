@@ -23,7 +23,7 @@ body {
 button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
 svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
-.app { display: flex; height: 100vh; }
+.app { display: flex; height: 100vh; height: 100dvh; }
 
 /* Sidebar */
 .sidebar {
@@ -118,6 +118,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   display: flex; align-items: center; gap: 10px;
   background: #1f1f1f; padding: 7px 16px 7px 10px; border-radius: 999px; font-size: 17px;
 }
+.back-btn { display: none; }
 .share-btn {
   position: absolute; right: 16px;
   background: #1f1f1f; padding: 9px 18px; border-radius: 999px; font-size: 16px;
@@ -157,6 +158,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   padding: 10px 16px; border-radius: 18px; max-width: 760px;
   font-size: 16.5px; line-height: 1.6;
 }
+.bubble { min-width: 0; overflow-wrap: anywhere; }
 .bubble p { margin: 0 0 6px; }
 .bubble p:last-child { margin-bottom: 0; }
 .bubble ul { margin: 4px 0 2px; padding-left: 22px; }
@@ -207,8 +209,9 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   border-radius: 999px; padding: 7px 8px 7px 10px;
   box-shadow: 0 -16px 32px rgba(23,23,23,.9);
 }
+.composer button { flex-shrink: 0; }
 .composer input {
-  flex: 1; background: none; border: 0; outline: none; color: var(--text);
+  flex: 1; min-width: 0; background: none; border: 0; outline: none; color: var(--text);
   font: inherit; font-size: 17px;
 }
 .composer input::placeholder { color: var(--text-faint); }
@@ -360,3 +363,35 @@ details[open] > summary.t-main::before { rotate: 135deg; top: 17px; }
 .switch span { position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: transform .15s; }
 .switch.on { background: var(--blue); }
 .switch.on span { transform: translateX(16px); }
+
+/* Too narrow for three columns: the panel goes over the chat */
+@media (max-width: 1000px) {
+  .details, .screen { position: fixed; inset: 0 0 0 auto; z-index: 2; }
+}
+
+/* Phone: the list or a chat, and the panel or the screen over it */
+@media (max-width: 720px) {
+  .app[data-view="list"] .chat, .app[data-view="chat"] .sidebar { display: none; }
+  .sidebar { width: 100%; }
+  .app:has(.details:not([hidden]), .screen:not([hidden])) .chat { visibility: hidden; } /* keeps its scroll position */
+  .details, .screen { left: 0; width: auto; min-width: 0; border: 0; }
+  .screen-view { margin: 0 12px 12px; }
+
+  .chat-header { justify-content: space-between; gap: 8px; padding: 0 12px; }
+  .back-btn { display: grid; width: 44px; height: 44px; flex-shrink: 0; }
+  .bot-pill { min-width: 0; min-height: 44px; }
+  .bot-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bot-pill .active-runs { flex-shrink: 0; }
+  .bot-pill .harness, #share-btn { display: none; }
+  .share-btn { position: static; flex-shrink: 0; min-height: 44px; padding: 9px 14px; }
+
+  .messages { padding-inline: 12px; }
+  .composer, .model-bar { left: 12px; right: 12px; }
+  .model-bar { padding-left: 4px; }
+  .model-bar select { min-width: 0; max-width: 50%; text-overflow: ellipsis; }
+  .typing .status { min-width: 0; }
+
+  .d-close, .screen-bar .icon-btn { width: 44px; height: 44px; }
+  .t-stop, .t-retry, .typing .stop, .screen-take { min-height: 44px; padding-inline: 14px; }
+  .t-stop { top: 8px; }
+}
