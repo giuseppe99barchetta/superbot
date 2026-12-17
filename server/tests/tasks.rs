@@ -333,7 +333,8 @@ fn errors_the_harness_recovered_from_do_not_fail_the_task() {
     const PI_ANSWER: &str = r#"echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"SUCCESS"}],"stopReason":"stop"}}'"#;
     let s = Server::start();
     let a = s.bot("Ann");
-    let cases: [(&str, &[&str], &str, &str); 7] = [
+    const PI_ABORTED: &str = r#"echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"SUCCESS"}],"stopReason":"aborted"}}'"#;
+    let cases: [(&str, &[&str], &str, &str); 8] = [
         ("codex", &[RETRY, ANSWER, COMPLETED], "done", ""),
         ("codex", &[RETRY, ANSWER, FAILED, "exit 1"], "failed", "Reconnecting... 1/5\n\nno credit"),
         ("codex", &[RETRY, ANSWER], "failed", "Reconnecting... 1/5"), // the stream just ended
@@ -341,6 +342,7 @@ fn errors_the_harness_recovered_from_do_not_fail_the_task() {
         ("codex", &[ANSWER, COMPLETED, RETRY], "failed", "Reconnecting... 1/5"), // came after the success
         ("pi", &[PI_RETRY, PI_ANSWER], "done", ""),
         ("pi", &[PI_ANSWER, PI_RETRY], "failed", "overloaded"),
+        ("pi", &[PI_RETRY, PI_ABORTED], "failed", "overloaded"),
     ];
     for (i, (harness, script, status, error)) in cases.iter().enumerate() {
         let name = format!("Ben{i}");
