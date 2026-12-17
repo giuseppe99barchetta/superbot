@@ -12,7 +12,14 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
   botctl routine rm <id>                           Delete a routine
   botctl routine pause <id> | resume <id>
   botctl bots                                      List all Bots
-  botctl delegate "<Bot name or id>" "<task>"      Hand another Bot a task and go on; the result arrives as a new message
+  botctl delegate [options] "<Bot name or id>" "<task>"
+                                                   Hand another Bot a task and go on; the result arrives as a new message
+      --repo PATH      In its own git worktree and branch (task/<id>) of this repository
+      --dir PATH       In this existing folder. Default: a new folder for the task
+      --lock NAME      Never together with another task that uses the same name
+      --after ID       Once that task is done, and with its result
+      --continue ID    More work for a finished task: same session and folder
+      --model M, --title T, --project P, --urgent
   botctl ask [--wait] "<Bot name or id>" "<message>"
                                                    Ask another Bot; prints its reply. The primary Bot needs --wait for that
   botctl tasks                                     List the tasks you handed out
@@ -78,6 +85,32 @@ fn run_field() -> String {
     run.map(|r| format!(",\"run\":{r}")).unwrap_or_default()
 }
 
+/// The options as JSON fields, then the Bot and the task.
+fn delegate_options<'a>(args: &[&'a str]) -> Result<(String, [&'a str; 2]), String> {
+    let (mut fields, mut rest, mut it) = (String::new(), Vec::new(), args.iter());
+    while let Some(arg) = it.next() {
+        let value = match *arg {
+            "--urgent" => "true".to_string(),
+            "--title" | "--project" | "--dir" | "--repo" | "--lock" | "--model" | "--after" | "--continue" => {
+                let v = it.next().ok_or(format!("{arg} needs a value"))?;
+                if matches!(*arg, "--after" | "--continue") {
+                    v.trim_start_matches('#').parse::<i64>().map_err(|_| format!("{arg} needs a task number"))?.to_string()
+                } else {
+                    json_str(v)
+                }
+            }
+            a if a.starts_with("--") && !a.contains(char::is_whitespace) => return Err(format!("Unknown option {a}. See `botctl help`.")),
+            a => {
+                rest.push(a);
+                continue;
+            }
+        };
+        fields += &format!(",\"{}\":{value}", &arg[2..]);
+    }
+    let rest = rest.try_into().map_err(|_| "Usage: botctl delegate [options] \"<Bot>\" \"<task>\"")?;
+    Ok((fields, rest))
+}
+
 fn run(args: &[String]) -> Result<String, String> {
     let bot = std::env::var("BOT_ID").unwrap_or_default();
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -93,12 +126,16 @@ fn run(args: &[String]) -> Result<String, String> {
             api("PATCH", &format!("/api/routines/{id}"), Some(body)).map(|_| if *cmd == "pause" { "Paused." } else { "Resumed." }.into())
         }
         ["bots"] => api("GET", "/api/bots", None),
-        [cmd @ ("ask" | "delegate"), to, message] | [cmd @ "ask", "--wait", to, message] => {
-            let wait = match (*cmd, a.len()) {
-                ("delegate", _) => ",\"wait\":false",
-                (_, 4) => ",\"wait\":true",
-                _ => "", // the server decides
-            };
+        ["delegate", rest @ ..] => {
+            let (options, [to, message]) = delegate_options(rest)?;
+            let body = format!(
+                "{{\"from\":{},\"to\":{},\"text\":{},\"wait\":false{options}{}}}",
+                json_str(&bot), json_str(to), json_str(message), run_field()
+            );
+            api("POST", "/api/ask", Some(body))
+        }
+        ["ask", to, message] | ["ask", "--wait", to, message] => {
+            let wait = if a.len() == 4 { ",\"wait\":true" } else { "" }; // without: the server decides
             let body = format!("{{\"from\":{},\"to\":{},\"text\":{}{wait}{}}}", json_str(&bot), json_str(to), json_str(message), run_field());
             api("POST", "/api/ask", Some(body))
         }

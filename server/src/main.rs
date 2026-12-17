@@ -16,6 +16,7 @@ use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use db::{BotPatch, Db};
 use runner::{App, Config, Limits};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -403,6 +404,9 @@ async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Json(
     Ok((StatusCode::ACCEPTED, Json(json!(msg))))
 }
 
+/// Options of `botctl delegate`, see `db::Options`.
+const OPTIONS: [&str; 9] = ["title", "project", "dir", "repo", "lock", "model", "after", "continue", "urgent"];
+
 // Bot to Bot: `botctl delegate` and `botctl ask`. Answers in plain text. With `wait`, the text is
 // the reply. Without it, only the primary Bot doesn't wait: it has to stay free for the user.
 
@@ -424,10 +428,14 @@ async fn ask(State(app): State<AppState>, Json(v): Json<Value>) -> Result<String
         return Err(bad("You're answering a question from another task, so you can't ask other Bots. Answer with what you have."));
     }
     if !v["wait"].as_bool().unwrap_or(!from.primary || caller.worker) {
+        let options = db::Options::deserialize(&v).map_err(|e| bad(format!("Bad option: {e}")))?;
         if caller.worker {
             return Err(bad("You're working on a task for another Bot, and your answer goes out when you finish. Use botctl ask --wait."));
         }
-        return app.delegate(&from, caller, to, text).map_err(bad);
+        return app.delegate(&from, caller, to, text, options).map_err(bad);
+    }
+    if OPTIONS.iter().any(|o| v.get(*o).is_some()) {
+        return Err(bad("Task options only work with botctl delegate"));
     }
     Ok(match app.ask(&from, caller, to, text, app.cfg.ask_timeout).await.map_err(bad)? {
         Some(reply) => reply,
@@ -439,8 +447,12 @@ async fn ask(State(app): State<AppState>, Json(v): Json<Value>) -> Result<String
 // Tasks: what Bots handed to each other.
 
 async fn list_tasks(State(app): State<AppState>, Query(q): Query<HashMap<String, String>>) -> Res {
-    let from = q.get("from").ok_or_else(|| bad("from is required"))?;
-    let mut list = json!(app.db.tasks(from));
+    let (bot, does) = match (q.get("from"), q.get("bot")) {
+        (Some(from), _) => (from, false),
+        (_, Some(bot)) => (bot, true),
+        _ => return Err(bad("from or bot is required")),
+    };
+    let mut list = json!(app.db.tasks(bot, does));
     for t in list.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
         t.remove("result");
         t.remove("error");

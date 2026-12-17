@@ -324,6 +324,14 @@ impl Server {
         self.db().query_row(sql, [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap()
     }
 
+    /// The outcome of a task, while others may still be running.
+    #[track_caller]
+    fn delivered_later(&self, asker: &str, id: i64) -> String {
+        let find = || self.role(asker, "reply").into_iter().find(|m| m["replyTo"] == id);
+        until("the result", || find().is_some());
+        find().unwrap()["text"].as_str().unwrap().into()
+    }
+
     /// Waits for the outcome of a task and checks that it was delivered exactly once.
     #[track_caller]
     fn delivered(&self, asker: &str, id: i64) -> String {
@@ -716,7 +724,7 @@ fn coordinator_stays_free_while_tasks_run() {
     let (flights, hotels) = (task_id(&s.read("out1")), task_id(&s.read("out2")));
     assert_eq!(
         s.read("out1").trim(),
-        format!("Task #{flights} is with Ben. Finish your turn now: don't wait or check on it. The result will arrive as a new message.")
+        format!("Task #{flights} is with Ben, in {}. Finish your turn now: don't wait or check on it. The result will arrive as a new message.", s.dir.join(format!("workspace/tasks/{flights}")).display())
     );
     s.mark("go-cat"); // the last one asked answers first
     until("the hotels", || s.runs(&a).len() == 3);
@@ -1014,4 +1022,188 @@ fn a_cancelled_task_never_runs() {
     }
     s.idle();
     assert_eq!(s.role(&a, "reply").len(), 40);
+}
+
+impl Server {
+    /// `botctl delegate` with options; returns the task id.
+    fn delegate(&self, from: &str, args: &[&str]) -> i64 {
+        task_id(&self.ok(from, &[&["delegate"], args].concat()))
+    }
+
+    /// A folder next to the server's own.
+    fn folder(&self, name: &str) -> String {
+        let dir = self.dir.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.canonicalize().unwrap().to_str().unwrap().into()
+    }
+
+    fn repo(&self, name: &str) -> String {
+        let dir = self.folder(name);
+        for args in [&["init", "-q"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "start"]] {
+            assert!(Command::new("git").arg("-C").arg(&dir).args(args).status().unwrap().success());
+        }
+        dir
+    }
+}
+
+const WAIT_FOR_GO: &str = r#"mark "at-$BOT_RUN"; [ -n "$TMPDIR" ] && touch "$TMPDIR/x"; await "go-$BOT_RUN"; say ok"#;
+
+#[test]
+fn tasks_that_share_something_never_overlap() {
+    let s = Server::start();
+    let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cat"));
+    s.script(&b, WAIT_FOR_GO);
+    s.script(&c, WAIT_FOR_GO);
+    let (dir, inner) = (s.folder("site"), s.folder("site/docs"));
+    let first = s.delegate(&a, &["--dir", &dir, "Ben", "1"]);
+    let below = s.delegate(&a, &["--dir", &inner, "Cat", "2"]);
+    let locked = s.delegate(&a, &["--lock", "phone", "Ben", "3"]);
+    let same_lock = s.delegate(&a, &["Cat", "4", "--lock", "phone"]);
+    let free = s.delegate(&a, &["--urgent", "Cat", "5"]); // the only one that can start
+    for id in [first, locked, free] {
+        s.await_mark(&format!("at-{id}"));
+    }
+    assert_eq!((s.task(below).0, s.task(same_lock).0), ("queued".into(), "queued".into()));
+    for id in [first, below, locked, same_lock, free] {
+        s.mark(&format!("go-{id}"));
+        assert_eq!(s.delivered_later(&a, id), "ok");
+    }
+    s.idle();
+    for now in s.overlaps() {
+        assert!(!(now.contains(&first) && now.contains(&below)) && !(now.contains(&locked) && now.contains(&same_lock)), "{now:?}");
+    }
+    assert!(Path::new(&inner).exists(), "removed a folder that isn't ours");
+    assert_eq!(std::fs::read_dir(s.dir.join("data/tmp")).unwrap().count(), 0);
+    for (args, why) in [
+        (&["--dir", "site", "Ben", "x"][..], "full path"),
+        (&["--dir", "/nope", "Ben", "x"], "full path"),
+        (&["--dir", &dir, "--repo", &dir, "Ben", "x"], "only one"),
+        (&["--dri", &dir, "Ben", "x"], "Unknown option"),
+        (&["--after", "999", "Ben", "x"], "no task #999"),
+    ] {
+        let e = refused(&s, &a, &[&["delegate"], args].concat());
+        assert!(e.contains(why), "{e}");
+    }
+}
+
+#[test]
+fn urgent_tasks_go_first() {
+    let s = Server::serial();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&b, WAIT_FOR_GO);
+    let ids = [&["Ben", "1"][..], &["Ben", "2"], &["--urgent", "Ben", "3"]].map(|args| s.delegate(&a, args));
+    ids.iter().for_each(|id| s.mark(&format!("go-{id}")));
+    s.idle();
+    assert_eq!(s.starts(&b).iter().map(|x| x.0).collect::<Vec<_>>(), [ids[0], ids[2], ids[1]]);
+}
+
+#[test]
+fn tasks_on_one_repository_get_their_own_worktrees() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&b, r#"echo "$BOT_RUN" > mine; mark "at-$BOT_RUN"; await go; say "$(git branch --show-current) $(cat mine)""#);
+    let repo = s.repo("shop");
+    let ids = ["1", "2"].map(|t| s.delegate(&a, &["--repo", &repo, "Ben", t]));
+    ids.iter().for_each(|id| s.await_mark(&format!("at-{id}")));
+    s.mark("go");
+    for id in ids {
+        assert_eq!(s.delivered(&a, id), format!("task/{id} {id}"));
+        let t = s.json("GET", &format!("/api/tasks/{id}"), Value::Null);
+        assert_eq!((&t["project"], &t["repo"]), (&json!("shop"), &json!(repo)));
+        assert!(Path::new(t["dir"].as_str().unwrap()).join("mine").exists(), "work is kept");
+    }
+    let not_a_repo = s.folder("plain");
+    std::fs::write(Path::new(&not_a_repo).join(".git"), "broken").unwrap(); // or git finds the repository around this test
+    let id = s.delegate(&a, &["--repo", &not_a_repo, "Ben", "3"]);
+    assert!(s.delivered(&a, id).starts_with("Task failed: Can't create"));
+    assert_eq!(s.starts(&b).len(), 2);
+}
+
+#[test]
+fn a_chain_runs_on_its_own_and_breaks_alone() {
+    let s = Server::start();
+    let (a, plan, dev, check) = (s.primary(), s.bot("Plan"), s.bot("Dev"), s.bot("Check"));
+    for bot in [&plan, &dev, &check] {
+        s.script(bot, r#"T=$(printf %s "$PROMPT" | tail -n 1); await "go-${T%% *}"; case "$T" in "bad code") echo boom >&2; exit 1;; esac; say "did $T""#);
+    }
+    let chain = |p: &str| {
+        let one = s.delegate(&a, &["Plan", &format!("{p} plan")]);
+        let two = s.delegate(&a, &["--after", &one.to_string(), "Dev", &format!("{p} code")]);
+        [one, two, s.delegate(&a, &["--after", &format!("#{two}"), "Check", &format!("{p} check")])]
+    };
+    let (good, bad) = (chain("good"), chain("bad"));
+    assert_eq!(s.task(good[1]).0, "queued");
+    s.mark("go-good");
+    s.mark("go-bad");
+    assert_eq!(s.delivered(&a, good[0]), format!("did good plan\n\nNow it can start:\n- Task #{} (Dev): good code", good[1]));
+    assert_eq!(s.delivered(&a, good[2]), "did good check");
+    assert_eq!(s.delivered(&a, bad[1]), format!("Task failed: boom\n\nCancelled, because they were waiting for it:\n- Task #{} (Check): bad check", bad[2]));
+    assert_eq!(s.task(bad[2]).0, "cancelled");
+    assert!(s.role(&a, "reply").iter().all(|m| m["replyTo"] != bad[2]));
+    assert_eq!((s.starts(&check).len(), s.role(&a, "reply").len()), (1, 5));
+    let prompt = &s.runs(&check)[0];
+    assert!(prompt.contains(&format!("Result of task #{}, which this one waited for: did good code  Your task: good check", good[1])), "{prompt}");
+    assert!(refused(&s, &a, &["delegate", "--after", &bad[1].to_string(), "Check", "x"]).contains("is failed"));
+
+    // Cancelling the first one takes the rest with it, and tells once.
+    let late = chain("late");
+    s.ok(&a, &["cancel", &late[0].to_string()]);
+    assert!(s.delivered(&a, late[0]).contains(&format!("- Task #{} (Dev): late code\n- Task #{} (Check): late check", late[1], late[2])));
+    assert_eq!((s.task(late[1]).0, s.role(&a, "reply").len()), ("cancelled".into(), 6));
+}
+
+#[test]
+fn a_finished_task_can_go_on() {
+    let s = Server::start();
+    let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cat"));
+    s.script(&b, "echo x >> file; say ok");
+    let first = s.delegate(&a, &["--model", "small", "--lock", "l", "--project", "shop", "Ben", "write"]);
+    s.delivered(&a, first);
+    let id = first.to_string();
+    let second = s.delegate(&a, &["--continue", &id, "Ben", "fix"]);
+    s.delivered(&a, second);
+    let fresh = s.delegate(&a, &["Ben", "write"]);
+    s.delivered(&a, fresh);
+    let starts = s.starts(&b);
+    assert_eq!((&starts[0].1, &starts[0].2), (&starts[1].1, &starts[1].2));
+    assert!(starts[2].1 != starts[0].1 && starts[2].2 != starts[0].2);
+    let t = s.json("GET", &format!("/api/tasks/{second}"), Value::Null);
+    assert_eq!((&t["model"], &t["lock"], &t["project"], &t["continues"]), (&json!("small"), &json!("l"), &json!("shop"), &json!(first)));
+    assert_eq!(s.json("GET", &format!("/api/tasks?bot={b}"), Value::Null).as_array().unwrap().len(), 3);
+
+    // Another harness can't open that session, but the folder is still good.
+    s.json("PATCH", &format!("/api/bots/{b}"), json!({ "harness": "codex" }));
+    s.script(&b, r#"echo '{"type":"item.completed","item":{"type":"agent_message","text":"hi"}}'; echo '{"type":"turn.completed"}'"#);
+    let third = s.delegate(&a, &["--continue", &id, "Ben", "more"]);
+    assert_eq!(s.delivered(&a, third), "hi");
+    assert_eq!((s.starts(&b)[3].1.as_str(), &s.starts(&b)[3].2), ("", &starts[0].2));
+    for (args, why) in [(["--continue", &id, "Cat", "x"], "isn't Cat's"), (["--continue", "999", "Ben", "x"], "no task")] {
+        assert!(refused(&s, &a, &[&["delegate"], &args[..]].concat()).contains(why));
+    }
+    assert!(refused(&s, &c, &["delegate", "--continue", &id, "Ben", "x"]).contains("no task"));
+}
+
+#[test]
+fn a_restart_keeps_chains_and_drops_questions() {
+    for signal in ["TERM", "KILL"] {
+        let mut s = Server::serial();
+        let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cat"));
+        s.script(&b, r#"case "$PROMPT" in *first) botctl ask --wait Cat q;; esac; say ok"#);
+        s.script(&c, "mark asked; await never");
+        let first = s.delegate(&a, &["Ben", "first"]);
+        let after = s.delegate(&a, &["--after", &first.to_string(), "Ben", "after"]);
+        let [other, last] = [s.delegate(&a, &["Ben", "other"]), s.delegate(&a, &["Ben", "last"])];
+        let last_after = s.delegate(&a, &["--after", &last.to_string(), "Ben", "end"]);
+        s.await_mark("asked");
+        s.restart(signal);
+        assert!(s.delivered(&a, first).starts_with("Task interrupted: A server restart interrupted this task."));
+        for id in [other, last, last_after] {
+            assert!(s.delivered(&a, id).starts_with("ok"));
+        }
+        assert_eq!((s.task(first).0, s.task(after).0), ("interrupted".into(), "cancelled".into()));
+        let question = s.role(&c, "peer")[0]["id"].as_i64().unwrap();
+        assert_eq!(s.task(question).0, "cancelled");
+        assert_eq!((s.starts(&b).len(), s.starts(&c).len(), s.role(&a, "reply").len(), s.role(&b, "reply").len()), (4, 1, 4, 0));
+        assert!(s.runs(&a).iter().any(|p| p.contains("interrupted. Part of it may already be done")));
+    }
 }

@@ -2,7 +2,7 @@
 //! every call is short.
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
 use std::sync::Mutex;
@@ -96,6 +96,22 @@ pub struct Task {
     pub started_at: Option<i64>,
     #[serde(rename = "finishedAt")]
     pub finished_at: Option<i64>,
+}
+
+/// How a task runs, as `botctl delegate` says it.
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Options {
+    pub title: Option<String>,
+    pub project: Option<String>,
+    pub dir: Option<String>,
+    pub repo: Option<String>,
+    pub lock: Option<String>,
+    pub model: Option<String>,
+    pub after: Option<i64>,
+    #[serde(rename = "continue")]
+    pub continues: Option<i64>,
+    pub urgent: bool,
 }
 
 /// A task's outcome: what to tell the asker, and the "reply" message if one was queued.
@@ -259,7 +275,25 @@ fn finish_task(c: &Connection, id: i64, status: &str, error: Option<&str>, reply
     };
     c.execute("UPDATE tasks SET status = ?, result = ?, error = ?, finished_at = ? WHERE id = ?", params![status, result, error, now(), id])?;
     c.execute("UPDATE messages SET status = 'done' WHERE id = ?", [id])?;
-    let text = reply_text(id, status, &result, error);
+    let mut text = reply_text(id, status, &result, error);
+    // The tasks that wait for this one start, or go down with it.
+    let done = status == "done";
+    let next = "WITH RECURSIVE next(id) AS (SELECT id FROM tasks WHERE after_id = ?1 AND status = 'queued'
+          UNION SELECT t.id FROM tasks t JOIN next ON t.after_id = next.id WHERE t.status = 'queued' AND NOT ?2)
+        SELECT t.id, t.title, b.name FROM tasks t JOIN next USING (id) LEFT JOIN bots b ON b.id = t.bot_id ORDER BY t.id";
+    let next: Vec<(i64, String, Option<String>)> =
+        c.prepare(next)?.query_map(params![id, done], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+    if !next.is_empty() {
+        text += if done { "\n\nNow it can start:" } else { "\n\nCancelled, because they were waiting for it:" };
+    }
+    for (n, title, bot) in next {
+        text += &format!("\n- Task #{n} ({}): {title}", bot.as_deref().unwrap_or("deleted Bot"));
+        if !done {
+            let why = format!("Task #{id}, which it was waiting for, is {status}.");
+            c.execute("UPDATE tasks SET status = 'cancelled', error = ?, finished_at = ? WHERE id = ?", params![why, now(), n])?;
+            c.execute("UPDATE messages SET status = 'done' WHERE id = ?", [n])?;
+        }
+    }
     let reply = if reply && !task.nested { add_reply(c, id, &text)? } else { None };
     Ok(Some((text, reply)))
 }
@@ -281,7 +315,7 @@ fn title(text: &str) -> String {
 }
 
 /// What the asker reads: the result, or how the task ended and what it had produced.
-fn reply_text(id: i64, status: &str, result: &str, error: Option<&str>) -> String {
+pub fn reply_text(id: i64, status: &str, result: &str, error: Option<&str>) -> String {
     let text = match (status, result) {
         ("done", "") => "(No reply.)".into(),
         ("done", r) => r.to_string(),
@@ -468,28 +502,40 @@ impl Db {
 
     // Tasks
 
-    /// Queues a task for Bot `to`, to run in its own folder under `dirs`. If the same one is still
+    /// Queues a task for Bot `to`, by default in its own folder under `dirs`. If the same one is still
     /// open, returns that and `false`: a command repeated after a timeout must not repeat the work.
     /// What tasks ask each other is their own business: only the same asking task can repeat it.
-    /// Fails if `to` was deleted.
-    pub fn add_task(&self, to: &str, from: &str, text: &str, origin: Option<i64>, dirs: &Path) -> rusqlite::Result<(Message, bool)> {
+    /// Fails if `to` was deleted, or if the task to wait for can't end well any more.
+    pub fn add_task(&self, to: &str, from: &str, text: &str, origin: Option<i64>, dirs: &Path, o: &Options) -> Result<(Message, bool), Box<dyn std::error::Error>> {
         let mut c = self.c();
         let tx = c.transaction()?;
         let open = "SELECT m.* FROM tasks t JOIN messages m ON m.id = t.id
                     WHERE t.status IN ('queued', 'running') AND t.bot_id = ?1 AND t.asker_id = ?2 AND m.text = ?3
                     AND (CASE WHEN ?4 IN (SELECT id FROM tasks) THEN t.origin_id = ?4
-                         ELSE t.origin_id IS NULL OR t.origin_id NOT IN (SELECT id FROM tasks) END)";
-        if let Some(m) = tx.query_row(open, params![to, from, text, origin], message_row).optional()? {
+                         ELSE t.origin_id IS NULL OR t.origin_id NOT IN (SELECT id FROM tasks) END)
+                    AND (?5 IS NULL OR t.dir = ?5) AND t.repo IS ?6 AND t.lock IS ?7 AND t.model IS ?8 AND t.after_id IS ?9 AND t.continues IS ?10";
+        let same = params![to, from, text, origin, o.dir, o.repo, o.lock, o.model, o.after, o.continues];
+        if let Some(m) = tx.query_row(open, same, message_row).optional()? {
             return Ok((m, false));
         }
+        if let Some(after) = o.after {
+            let status: String = tx.query_row("SELECT status FROM tasks WHERE id = ?", [after], |r| r.get(0))?;
+            if !["queued", "running", "done"].contains(&status.as_str()) {
+                return Err(format!("Task #{after} is {status}, so nothing can start after it").into());
+            }
+        }
         let m = add_queued(&tx, to, "peer", text, from, None)?;
-        tx.execute(
-            "INSERT INTO tasks (id, bot_id, asker_id, origin_id, status, title, dir, created_at) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)",
-            params![m.id, to, from, origin, title(text), dirs.join(m.id.to_string()).to_string_lossy(), m.created_at],
-        )?;
+        let dir = o.dir.clone().unwrap_or_else(|| dirs.join(m.id.to_string()).to_string_lossy().into());
         // What a routine asks for can wait.
-        if request(&tx, origin).is_some_and(|m| m.role == "routine") {
-            tx.execute("UPDATE tasks SET priority = -1 WHERE id = ?", [m.id])?;
+        let routine = request(&tx, origin).is_some_and(|m| m.role == "routine");
+        let priority = if o.urgent { 1 } else { -i64::from(routine) };
+        tx.execute(
+            "INSERT INTO tasks (id, bot_id, asker_id, origin_id, status, title, project, dir, repo, lock, model, after_id, continues, priority, created_at)
+              VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![m.id, to, from, origin, title(o.title.as_deref().unwrap_or(text)), o.project, dir, o.repo, o.lock, o.model, o.after, o.continues, priority, m.created_at],
+        )?;
+        if let Some(id) = o.continues {
+            tx.execute("UPDATE tasks SET (session_id, harness) = (SELECT session_id, harness FROM tasks WHERE id = ?) WHERE id = ?", [id, m.id])?;
         }
         tx.commit()?;
         Ok((m, true))
@@ -499,15 +545,16 @@ impl Db {
         self.c().query_row(&format!("{GET_TASK} WHERE t.id = ?"), [id], task_row).optional().ok().flatten()
     }
 
-    /// What a Bot handed out: everything still open and the last 20 finished.
-    pub fn tasks(&self, asker: &str) -> Vec<Task> {
+    /// What a Bot handed out, or with `does` what it was given: everything still open and the last 20 finished.
+    pub fn tasks(&self, bot: &str, does: bool) -> Vec<Task> {
         let c = self.c();
+        let who = if does { "bot_id" } else { "asker_id" };
         let sql = format!(
-            "{GET_TASK} WHERE t.asker_id = ?1 AND (t.finished_at IS NULL OR t.id IN
-              (SELECT id FROM tasks WHERE asker_id = ?1 AND finished_at IS NOT NULL ORDER BY finished_at DESC, id DESC LIMIT 20)) ORDER BY t.id"
+            "{GET_TASK} WHERE t.{who} = ?1 AND (t.finished_at IS NULL OR t.id IN
+              (SELECT id FROM tasks WHERE {who} = ?1 AND finished_at IS NOT NULL ORDER BY finished_at DESC, id DESC LIMIT 20)) ORDER BY t.id"
         );
         let mut s = c.prepare(&sql).unwrap();
-        s.query_map([asker], task_row).unwrap().filter_map(Result::ok).collect()
+        s.query_map([bot], task_row).unwrap().filter_map(Result::ok).collect()
     }
 
     /// Open tasks of a Bot.
@@ -534,7 +581,8 @@ impl Db {
     /// Queued tasks that may start, the next one first.
     pub fn ready(&self) -> Vec<Task> {
         let c = self.c();
-        let mut s = c.prepare(&format!("{GET_TASK} WHERE t.status = 'queued' AND m.id IS NOT NULL ORDER BY t.priority DESC, t.id")).unwrap();
+        let mut s = c.prepare(&format!("{GET_TASK} WHERE t.status = 'queued' AND m.id IS NOT NULL
+            AND (t.after_id IS NULL OR t.after_id IN (SELECT id FROM tasks WHERE status = 'done')) ORDER BY t.priority DESC, t.id")).unwrap();
         s.query_map([], task_row).unwrap().filter_map(Result::ok).collect()
     }
 
@@ -547,8 +595,9 @@ impl Db {
     pub fn start_task(&self, id: i64, harness: &str, dir: &str) -> rusqlite::Result<bool> {
         let mut c = self.c();
         let tx = c.transaction()?;
-        let sql = "UPDATE tasks SET status = 'running', started_at = ?, harness = ?, dir = ? WHERE id = ? AND status = 'queued'";
-        if tx.execute(sql, params![now(), harness, dir, id])? == 0 {
+        let sql = "UPDATE tasks SET status = 'running', started_at = ?, dir = ?, harness = ?3,
+                     session_id = CASE WHEN harness = ?3 THEN session_id END WHERE id = ?4 AND status = 'queued'";
+        if tx.execute(sql, params![now(), dir, harness, id])? == 0 {
             return Ok(false);
         }
         tx.execute("UPDATE messages SET status = 'running' WHERE id = ?", [id])?;
@@ -710,11 +759,11 @@ mod tests {
     fn a_task_ends_once() {
         let db = Db::open(std::path::Path::new(":memory:")).unwrap();
         let (ann, ben) = two_bots(&db);
-        let (task, new) = db.add_task(&ben, &ann, "tidy", None, Path::new("/t")).unwrap();
-        let (again, new_again) = db.add_task(&ben, &ann, "tidy", None, Path::new("/t")).unwrap();
+        let (task, new) = db.add_task(&ben, &ann, "tidy", None, Path::new("/t"), &Options::default()).unwrap();
+        let (again, new_again) = db.add_task(&ben, &ann, "tidy", None, Path::new("/t"), &Options::default()).unwrap();
         assert_eq!((new, new_again, again.id), (true, false, task.id));
-        assert!(db.add_task(&ben, &ann, "other", None, Path::new("/t")).unwrap().1);
-        assert!(db.add_task("gone", &ann, "tidy", None, Path::new("/t")).is_err());
+        assert!(db.add_task(&ben, &ann, "other", None, Path::new("/t"), &Options::default()).unwrap().1);
+        assert!(db.add_task("gone", &ann, "tidy", None, Path::new("/t"), &Options::default()).is_err());
 
         db.start_task(task.id, "claude", "/t").unwrap();
         db.add_bubble(&ben, Some(task.id), "one", None, false);
@@ -726,7 +775,7 @@ mod tests {
         assert_eq!((text.as_str(), reply.bot_id, reply.reply_to), ("one\n\ntwo", ann.clone(), Some(task.id)));
         assert!(db.finish_task(task.id, "failed", Some("late"), true, false).unwrap().is_none());
         assert_eq!((db.task(task.id).unwrap().status, db.messages(&ann, 9).len()), ("done".into(), 1));
-        assert!(db.add_task(&ben, &ann, "tidy", None, Path::new("/t")).unwrap().1, "a finished task can be asked again");
+        assert!(db.add_task(&ben, &ann, "tidy", None, Path::new("/t"), &Options::default()).unwrap().1, "a finished task can be asked again");
     }
 
     #[test]
@@ -734,7 +783,7 @@ mod tests {
         let db = Db::open(&file("interrupt")).unwrap();
         let (ann, ben) = two_bots(&db);
         let user = db.add_message(&ann, "user", "hi", None, false, Some("running"));
-        let (task, _) = db.add_task(&ben, &ann, "dig", None, Path::new("/t")).unwrap();
+        let (task, _) = db.add_task(&ben, &ann, "dig", None, Path::new("/t"), &Options::default()).unwrap();
         db.start_task(task.id, "claude", "/t").unwrap();
         let count = || db.ids("SELECT id FROM messages", []).len();
         db.c().execute_batch("CREATE TRIGGER crash BEFORE UPDATE OF status ON messages BEGIN SELECT RAISE(ABORT, 'crash'); END").unwrap();
@@ -755,21 +804,21 @@ mod tests {
     fn lists_open_tasks_and_the_last_finished() {
         let db = Db::open(std::path::Path::new(":memory:")).unwrap();
         let (ann, ben) = two_bots(&db);
-        let ids: Vec<i64> = (0..25).map(|i| db.add_task(&ben, &ann, &i.to_string(), None, Path::new("/t")).unwrap().0.id).collect();
+        let ids: Vec<i64> = (0..25).map(|i| db.add_task(&ben, &ann, &i.to_string(), None, Path::new("/t"), &Options::default()).unwrap().0.id).collect();
         for id in &ids[1..24] {
             db.finish_task(*id, "done", None, false, false).unwrap();
         }
-        let listed: Vec<i64> = db.tasks(&ann).iter().map(|t| t.id).collect();
+        let listed: Vec<i64> = db.tasks(&ann, false).iter().map(|t| t.id).collect();
         assert_eq!(listed, [&ids[..1], &ids[4..]].concat());
-        assert!(db.tasks(&ben).is_empty());
+        assert!(db.tasks(&ben, false).is_empty());
     }
 
     #[test]
     fn outcome_survives_deleted_bots() {
         let db = Db::open(std::path::Path::new(":memory:")).unwrap();
         let (ann, ben) = two_bots(&db);
-        let one = db.add_task(&ben, &ann, "one", None, Path::new("/t")).unwrap().0.id;
-        let two = db.add_task(&ann, &ben, "two", None, Path::new("/t")).unwrap().0.id;
+        let one = db.add_task(&ben, &ann, "one", None, Path::new("/t"), &Options::default()).unwrap().0.id;
+        let two = db.add_task(&ann, &ben, "two", None, Path::new("/t"), &Options::default()).unwrap().0.id;
         db.delete_bot(&ben);
         assert_eq!(db.lost_tasks(), [one]);
         assert!(db.finish_task(one, "failed", Some("gone"), true, false).unwrap().unwrap().1.is_some());
@@ -784,12 +833,12 @@ mod tests {
         let user = db.add_message(&ann, "user", "the request", None, false, Some("done")).id;
         let mut origin = user;
         for i in 0..3 {
-            let task = db.add_task(&ben, &ann, &i.to_string(), Some(origin), Path::new("/t")).unwrap().0.id;
+            let task = db.add_task(&ben, &ann, &i.to_string(), Some(origin), Path::new("/t"), &Options::default()).unwrap().0.id;
             origin = db.finish_task(task, "done", None, true, false).unwrap().unwrap().1.unwrap().id;
         }
         assert_eq!(db.request(Some(origin)).unwrap().id, user);
         assert!(db.request(None).is_none());
-        let task = db.add_task(&ben, &ann, "from nowhere", None, Path::new("/t")).unwrap().0.id;
+        let task = db.add_task(&ben, &ann, "from nowhere", None, Path::new("/t"), &Options::default()).unwrap().0.id;
         let reply = db.finish_task(task, "done", None, true, false).unwrap().unwrap().1.unwrap().id;
         assert!(db.request(Some(reply)).is_none());
     }

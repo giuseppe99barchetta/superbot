@@ -3,7 +3,7 @@
 //! prompt (identity, rules, memory), streams harness events to the web app, and saves replies.
 
 use crate::adapters::{self, AbortReason, AgentEvent, RunInput};
-use crate::db::{Bot, BotPatch, Db, Message};
+use crate::db::{reply_text, Bot, BotPatch, Db, Message, Options};
 use crate::screen::{self, Screens};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -134,12 +134,14 @@ pub struct App {
     state: Mutex<State>,
     /// Bots waiting on `botctl ask` or `botctl handoff`, by the message's id.
     waiters: Mutex<HashMap<i64, oneshot::Sender<String>>>,
+    /// One worktree is made at a time.
+    git: tokio::sync::Mutex<()>,
     closing: AtomicBool,
 }
 
 impl App {
     pub fn new(db: Db, cfg: Config, screens: Option<Screens>) -> Arc<App> {
-        Arc::new(App { db, cfg, tx: broadcast::channel(1024).0, screens, state: Mutex::default(), waiters: Mutex::default(), closing: AtomicBool::new(false) })
+        Arc::new(App { db, cfg, tx: broadcast::channel(1024).0, screens, state: Mutex::default(), waiters: Mutex::default(), git: Default::default(), closing: AtomicBool::new(false) })
     }
 
     /// Is this Bot doing anything, in its chat or on a task?
@@ -307,11 +309,14 @@ impl App {
 
     async fn run_task(self: Arc<Self>, msg: Message, dir: PathBuf, abort: watch::Sender<AbortReason>) {
         self.push_bot(&msg.bot_id);
-        let end = match std::fs::create_dir_all(&dir) {
+        let end = match self.make_dirs(msg.id, &dir).await {
             Ok(()) => self.work(&msg.bot_id, &msg, Some(&dir), abort).await,
-            Err(e) => ("failed", Some(format!("Can't create {}: {e}", dir.display()))),
+            Err(e) => ("failed", Some(e)),
         };
-        let _ = std::fs::remove_dir(&dir); // only if empty
+        let _ = std::fs::remove_dir_all(self.task_tmp(msg.id));
+        if dir.starts_with(self.task_dirs()) {
+            let _ = std::fs::remove_dir(&dir); // only if empty
+        }
         let closing = self.closing.load(Ordering::SeqCst); // then it's left "running": the next start reports it
         if !closing {
             self.finish_task(msg.id, end, false);
@@ -351,9 +356,12 @@ impl App {
         }
         self.init_bot_files(&bot);
         let from = || msg.from_bot.as_deref().and_then(|id| self.db.bot(id)).map(|b| format!("{} (id {})", b.name, b.id)).unwrap_or("another Bot".into());
+        let task = dir.and_then(|_| self.db.task(msg.id));
+        let before = task.as_ref().and_then(|t| t.after_id).and_then(|id| self.db.task(id));
+        let before = before.map(|t| format!("Result of task #{}, which this one waited for:\n{}\n\nYour task:\n", t.id, reply_text(t.id, "done", t.result.as_deref().unwrap_or(""), None)));
         let prompt = match msg.role.as_str() {
             "routine" => format!("(Scheduled routine) {}", msg.text),
-            "peer" => format!("(Task #{} from {}, another Bot. Your reply goes back to them, not the user.)\n\n{}", msg.id, from(), msg.text),
+            "peer" => format!("(Task #{} from {}, another Bot. Your reply goes back to them, not the user.)\n\n{}{}", msg.id, from(), before.unwrap_or_default(), msg.text),
             "reply" => format!("{}\n\n{}", self.result_header(msg, &from()), msg.text),
             _ => msg.text.clone(),
         };
@@ -363,9 +371,9 @@ impl App {
             Some(_) => self.db.set_task_session(msg.id, s.as_deref()),
             None => drop(self.db.update_bot(&bot.id, BotPatch { session_id: Some(s), ..Default::default() })),
         };
-        let mut session = match dir {
-            Some(_) => self.db.task(msg.id).and_then(|t| t.session_id),
-            None => bot.session_id.clone(),
+        let (mut session, model) = match task {
+            Some(t) => (t.session_id, t.model.or(bot.model.clone())),
+            None => (bot.session_id.clone(), bot.model.clone()),
         };
         for attempt in 0..2 {
             let mut env = HashMap::from([
@@ -376,6 +384,9 @@ impl App {
             ]);
             let path = std::env::var("PATH").unwrap_or_default();
             env.insert("PATH".into(), format!("{}:{path}", self.cfg.bin_dir.display()));
+            if dir.is_some() {
+                env.insert("TMPDIR".into(), self.task_tmp(msg.id).display().to_string());
+            }
             if let Some(screens) = &self.screens
                 && let Some(info) = screens.ensure(&bot.id, |id| self.is_running(id)).await
             {
@@ -386,7 +397,7 @@ impl App {
                 system: self.system_prompt(&bot, dir),
                 session_id: session.clone(),
                 cwd: dir.unwrap_or(&self.cfg.workspace).to_path_buf(),
-                model: bot.model.clone(),
+                model: model.clone(),
                 effort: bot.effort.clone(),
                 env,
                 state_dir: self.bot_dir(&bot.id),
@@ -492,7 +503,7 @@ impl App {
 
     /// Queues a task. If the same one is still open, its outcome goes where it was going:
     /// then the second value says where, and `waiter` is dropped.
-    fn add_task(self: &Arc<Self>, from: &Bot, caller: Caller, to: &Bot, text: &str, waiter: Option<oneshot::Sender<String>>) -> Result<(i64, Option<String>), String> {
+    fn add_task(self: &Arc<Self>, from: &Bot, caller: Caller, to: &Bot, text: &str, o: &Options, waiter: Option<oneshot::Sender<String>>) -> Result<(i64, Option<String>), String> {
         // Held until the waiter is in, so the task can't end in between. See `finish_task`.
         let mut waiters = self.waiters.lock().unwrap();
         let (msg, new) = {
@@ -504,7 +515,7 @@ impl App {
                     return Ok((0, Some(answer)));
                 }
             }
-            self.db.add_task(&to.id, &from.id, text, caller.run, &self.task_dirs()).map_err(|e| e.to_string())?
+            self.db.add_task(&to.id, &from.id, text, caller.run, &self.task_dirs(), o).map_err(|e| e.to_string())?
         };
         if !new {
             let already = format!("Task #{} is already with {}.", msg.id, to.name);
@@ -532,11 +543,79 @@ impl App {
     }
 
     /// Hands a task to another Bot without waiting. Returns what to tell the asker.
-    pub fn delegate(self: &Arc<Self>, from: &Bot, caller: Caller, to: &Bot, text: &str) -> Result<String, String> {
-        let (id, joined) = self.add_task(from, caller, to, text, None)?;
-        let queued = self.db.task(id).is_some_and(|t| t.status == "queued");
-        let queued = if queued { " It's queued until there's room." } else { "" };
-        Ok(joined.unwrap_or_else(|| format!("Task #{id} is with {}.{queued} {ARRIVES}", to.name)))
+    pub fn delegate(self: &Arc<Self>, from: &Bot, caller: Caller, to: &Bot, text: &str, o: Options) -> Result<String, String> {
+        let o = self.check(from, to, o)?;
+        let (id, joined) = self.add_task(from, caller, to, text, &o, None)?;
+        let task = self.db.task(id).ok_or("The task is gone")?;
+        let queued = match task.after_id {
+            _ if task.status != "queued" => String::new(),
+            Some(after) if self.db.task(after).is_some_and(|t| t.status != "done") => format!(" It starts when task #{after} is done."),
+            _ => " It's queued until there's room.".into(),
+        };
+        let dir = task.dir.unwrap_or_default();
+        Ok(joined.unwrap_or_else(|| format!("Task #{id} is with {}, in {dir}.{queued} {ARRIVES}", to.name)))
+    }
+
+    /// Checks the options of a new task and fills in what follows from them.
+    fn check(&self, from: &Bot, to: &Bot, mut o: Options) -> Result<Options, String> {
+        for s in [&mut o.title, &mut o.project, &mut o.dir, &mut o.repo, &mut o.lock, &mut o.model] {
+            *s = s.take().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        }
+        if [o.dir.is_some(), o.repo.is_some(), o.continues.is_some()].iter().filter(|x| **x).count() > 1 {
+            return Err("Use only one of --dir, --repo, and --continue".into());
+        }
+        for path in [&mut o.dir, &mut o.repo].into_iter().flatten() {
+            let real = Path::new(path).canonicalize().ok().filter(|p| p.is_dir() && Path::new(path).is_absolute());
+            *path = real.and_then(|p| p.to_str().map(String::from)).ok_or(format!("{path} isn't an existing folder. Give its full path."))?;
+        }
+        let mine = |id: i64| self.db.task(id).filter(|t| t.asker_id == from.id).ok_or(format!("You have no task #{id}"));
+        if let Some(id) = o.after {
+            mine(id)?;
+        }
+        if let Some(id) = o.continues {
+            let t = mine(id)?;
+            if t.bot_id != to.id {
+                return Err(format!("Task #{id} isn't {}'s", to.name));
+            }
+            if t.finished_at.is_none() {
+                return Err(format!("Task #{id} hasn't finished. Use --after to add work that follows it."));
+            }
+            o.dir = Some(t.dir.ok_or(format!("Task #{id} is from an older version and can't be continued"))?);
+            o.lock = o.lock.or(t.lock);
+            o.project = o.project.or(t.project);
+            o.model = o.model.or(t.model.filter(|_| t.harness.as_ref() == Some(&to.harness)));
+        }
+        if o.project.is_none() {
+            let folder = o.repo.as_ref().or(o.dir.as_ref()).and_then(|p| Path::new(p).file_name());
+            o.project = folder.map(|n| n.to_string_lossy().into());
+        }
+        Ok(o)
+    }
+
+    fn task_tmp(&self, id: i64) -> PathBuf {
+        self.cfg.data_dir.join("tmp").join(id.to_string())
+    }
+
+    /// Makes the folders of a task that is about to run.
+    async fn make_dirs(&self, id: i64, dir: &Path) -> Result<(), String> {
+        let failed = |p: &Path, e: &dyn std::fmt::Display| format!("Can't create {}: {e}", p.display());
+        let tmp = self.task_tmp(id);
+        std::fs::create_dir_all(&tmp).map_err(|e| failed(&tmp, &e))?;
+        if let Some(repo) = self.db.task(id).and_then(|t| t.repo) {
+            let _one = self.git.lock().await; // git locks the repository, and fails if it's taken
+            let branch = format!("task/{id}");
+            let mut git = tokio::process::Command::new("git");
+            git.args(["-C", &repo, "worktree", "add", "-b", &branch]).arg(dir).stdin(std::process::Stdio::null());
+            let out = git.output().await.map_err(|e| failed(dir, &e))?;
+            return if out.status.success() { Ok(()) } else { Err(failed(dir, &String::from_utf8_lossy(&out.stderr).trim())) };
+        }
+        if dir.is_dir() {
+            return Ok(());
+        }
+        if !dir.starts_with(self.task_dirs()) {
+            return Err(format!("{} is gone", dir.display()));
+        }
+        std::fs::create_dir_all(dir).map_err(|e| failed(dir, &e))
     }
 
     /// Another Bot asks this one something. Resolves with the reply, or None if it
@@ -545,7 +624,7 @@ impl App {
     /// If the same task is already open and its result goes elsewhere, says so at once.
     pub async fn ask(self: &Arc<Self>, from: &Bot, caller: Caller, to: &Bot, text: &str, wait: Duration) -> Result<Option<String>, String> {
         let (tx, mut rx) = oneshot::channel();
-        let (id, joined) = self.add_task(from, caller, to, text, Some(tx))?;
+        let (id, joined) = self.add_task(from, caller, to, text, &Options::default(), Some(tx))?;
         if joined.is_some() {
             return Ok(joined);
         }
@@ -694,6 +773,7 @@ impl App {
     /// After a restart: queued work runs. Interrupted ones are reported, not
     /// re-run, because re-running could repeat actions like sending an email.
     pub fn recover(self: &Arc<Self>) {
+        let _ = std::fs::remove_dir_all(self.cfg.data_dir.join("tmp"));
         for id in self.db.open_nested() {
             self.db.finish_task(id, "cancelled", Some("A server restart ended the task that asked for it."), false, false).unwrap();
         }
@@ -847,6 +927,7 @@ fn delegate_prompt(botctl: &str, primary: bool) -> String {
     format!(
         r#"- To hand another Bot a task, run: {botctl} delegate "<Bot name or id>" "<task>". It returns at once. Then finish your turn: the result arrives later as a new message.{free}
 - The Bot does each task in a new session, next to its own chat: it sees its memory and your text, nothing else. Put all the context it needs in the text.
+- Options go before the Bot's name. `--repo PATH` gives the task its own git worktree and branch; `--dir PATH` runs it in an existing folder, e.g. to review what another task did there. `--after ID` starts it when that task is done, with its result. `--continue ID` sends more work to a finished task, in the same session and folder, e.g. corrections. `--lock NAME` is for something only one task may use at a time. Also `--model`, `--title`, `--project`, `--urgent`.
 - Never wait for a task or check on it in a loop. `{botctl} tasks` lists what you handed out, `{botctl} task <id>` shows one in full, `{botctl} cancel <id>` stops it.
 - Only for a quick question you need answered right now: {botctl} ask --wait "<Bot name or id>" "<message>". It prints their reply. Give the command a long timeout (10 minutes). If they take longer, their reply arrives later as a new message."#
     )
@@ -877,6 +958,32 @@ fn screen_prompt(botctl: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admission() {
+        let worker = |bot: &str, harness: &str, dir: &str, lock: Option<&str>, nested| Worker {
+            bot: bot.into(), harness: harness.into(), dir: dir.into(), lock: lock.map(String::from), nested, run: Run::new(0), answers: HashMap::new(),
+        };
+        let max = Limits { workers: 3, per_bot: 2, per_harness: 2 };
+        let mut st = State::default();
+        let ok = |st: &State, bot, harness, dir, lock, nested| st.admits(&worker(bot, harness, dir, lock, nested), "main", &max);
+        st.workers.insert(1, worker("a", "claude", "/w/1", Some("x"), false));
+        assert!(ok(&st, "a", "claude", "/w/10", None, false), "only a name that starts the same");
+        for (dir, lock) in [("/w/1", None), ("/w/1/in", None), ("/w", None), ("/w/2", Some("x"))] {
+            assert!(!ok(&st, "b", "pi", dir, lock, false) && !ok(&st, "b", "pi", dir, lock, true), "{dir}");
+        }
+        st.workers.insert(2, worker("a", "claude", "/w/2", None, false));
+        assert!(!ok(&st, "a", "pi", "/w/3", None, false), "per Bot");
+        assert!(!ok(&st, "b", "claude", "/w/3", None, false), "per harness");
+        assert!(ok(&st, "b", "pi", "/w/3", None, false));
+        st.workers.insert(3, worker("c", "pi", "/w/3", None, true));
+        assert!(ok(&st, "b", "pi", "/w/4", None, false), "a question uses the place of who asks");
+        let chat = || Chat { run: Some(Run::new(9)), ..Default::default() };
+        st.chats.insert("main".into(), chat());
+        assert!(ok(&st, "b", "pi", "/w/4", None, false), "the primary Bot's chat takes no place");
+        st.chats.insert("b".into(), chat());
+        assert!(!ok(&st, "b", "pi", "/w/4", None, false) && ok(&st, "a", "claude", "/w/4", None, true), "in all");
+    }
 
     #[test]
     fn queue_order() {
