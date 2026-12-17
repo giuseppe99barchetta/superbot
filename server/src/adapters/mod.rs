@@ -127,6 +127,9 @@ pub async fn run(
     mut abort: watch::Receiver<AbortReason>,
     mut emit: impl FnMut(AgentEvent),
 ) {
+    if abort.borrow().is_some() {
+        return; // stopped before it began
+    }
     let mut out = Vec::new();
     let args = adapter.args(&input, &mut out);
     out.drain(..).for_each(&mut emit);

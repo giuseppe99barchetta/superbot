@@ -344,11 +344,10 @@ async fn delete_bot(State(app): State<AppState>, Path(id): Path<String>) -> Res 
     if need_bot(&app, &id)?.primary {
         return Err(bad("The primary Bot can't be deleted"));
     }
-    app.stop(&id);
+    app.delete_bot(&id);
     if let Some(screens) = &app.screens {
         screens.remove(&id).await;
     }
-    app.db.delete_bot(&id);
     app.send(json!({ "type": "botDeleted", "botId": id }));
     Ok(Json(json!({ "ok": true })))
 }
@@ -413,7 +412,7 @@ async fn ask(State(app): State<AppState>, Json(v): Json<Value>) -> Result<String
     }
     let text = v["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("Message is required"))?;
     let wait = Duration::from_secs(9 * 60); // under the 10 minute max most harnesses allow a command
-    Ok(match app.ask(&from, to, text, wait).await {
+    Ok(match app.ask(&from, to, text, wait).await.map_err(bad)? {
         Some(reply) => reply,
         None => format!("{} is still working on it. Their reply will arrive later as a new message.", to.name),
     })

@@ -47,6 +47,24 @@ pub struct Message {
     pub created_at: i64,
 }
 
+/// Work one Bot handed to another. Its id is the id of the "peer" message that carries it.
+#[derive(Clone)]
+pub struct Task {
+    pub id: i64,
+    /// The message the asker was working on.
+    pub origin_id: Option<i64>,
+    /// "queued" | "running" | "done" | "failed" | "cancelled" | "interrupted"
+    pub status: String,
+    /// None once the Bot, and its messages, are deleted.
+    pub text: Option<String>,
+}
+
+/// A task's outcome: what to tell the asker, and the "reply" message if one was queued.
+pub type Outcome = (String, Option<Message>);
+
+/// Prompts are one process argument, which Linux limits to 128 KB.
+const MAX_REPLY: usize = 20_000;
+
 #[derive(Clone, Serialize)]
 pub struct Routine {
     pub id: String,
@@ -111,6 +129,15 @@ fn message_row(r: &Row) -> rusqlite::Result<Message> {
     })
 }
 
+fn task_row(r: &Row) -> rusqlite::Result<Task> {
+    Ok(Task {
+        id: r.get("id")?,
+        origin_id: r.get("origin_id")?,
+        status: r.get("status")?,
+        text: r.get("text")?,
+    })
+}
+
 fn routine_row(r: &Row) -> rusqlite::Result<Routine> {
     Ok(Routine {
         id: r.get("id")?,
@@ -126,6 +153,39 @@ fn routine_row(r: &Row) -> rusqlite::Result<Routine> {
 
 fn get_message(c: &Connection, id: i64) -> rusqlite::Result<Message> {
     c.query_row("SELECT * FROM messages WHERE id = ?", [id], message_row)
+}
+
+const GET_TASK: &str = "SELECT t.*, m.text FROM tasks t LEFT JOIN messages m ON m.id = t.id";
+
+/// A queued message from another Bot: "peer" or "reply".
+fn add_queued(c: &Connection, bot_id: &str, role: &str, text: &str, from_bot: &str, reply_to: Option<i64>) -> rusqlite::Result<Message> {
+    c.execute(
+        "INSERT INTO messages (bot_id, role, text, status, from_bot, reply_to, created_at) VALUES (?, ?, ?, 'queued', ?, ?, ?)",
+        params![bot_id, role, text, from_bot, reply_to, now()],
+    )?;
+    get_message(c, c.last_insert_rowid())
+}
+
+fn add_reply(c: &Connection, id: i64, text: &str) -> rusqlite::Result<Option<Message>> {
+    let of = "SELECT t.asker_id, t.bot_id FROM tasks t JOIN bots b ON b.id = t.asker_id WHERE t.id = ?";
+    let ids: Option<(String, String)> = c.query_row(of, [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    ids.map(|(asker, bot)| add_queued(c, &asker, "reply", text, &bot, Some(id))).transpose()
+}
+
+/// What the asker reads: the result, or how the task ended and what it had produced.
+fn reply_text(id: i64, status: &str, result: &str, error: Option<&str>) -> String {
+    let text = match (status, result) {
+        ("done", "") => "(No reply.)".into(),
+        ("done", r) => r.to_string(),
+        (s, r) => {
+            let partial = if r.is_empty() { String::new() } else { format!("\n\nPartial result:\n{r}") };
+            format!("Task {s}: {}{partial}", error.unwrap_or("no details."))
+        }
+    };
+    match text.char_indices().nth(MAX_REPLY) {
+        Some((end, _)) => format!("{}\n\n[Cut. Full result: botctl task {id}]", &text[..end]),
+        None => text,
+    }
 }
 
 impl Db {
@@ -167,6 +227,19 @@ impl Db {
               enabled INTEGER NOT NULL DEFAULT 1,
               last_run_at INTEGER,
               created_at INTEGER NOT NULL
+            );
+            -- No foreign keys: the history outlives a deleted Bot.
+            CREATE TABLE IF NOT EXISTS tasks (
+              id INTEGER PRIMARY KEY,
+              bot_id TEXT NOT NULL,
+              asker_id TEXT NOT NULL,
+              origin_id INTEGER,
+              status TEXT NOT NULL,
+              result TEXT,
+              error TEXT,
+              created_at INTEGER NOT NULL,
+              started_at INTEGER,
+              finished_at INTEGER
             );",
         )?;
         // Added after the first release; fails harmlessly if it already exists.
@@ -174,6 +247,14 @@ impl Db {
         let _ = c.execute("ALTER TABLE bots ADD COLUMN effort TEXT", []);
         let _ = c.execute("ALTER TABLE messages ADD COLUMN reply_to INTEGER", []);
         c.prepare("SELECT reply_to FROM messages LIMIT 0")?; // a failed migration must stop the start
+        // Work that a version without tasks left open, or closed on its own after a rollback.
+        c.execute_batch(
+            "INSERT INTO tasks (id, bot_id, asker_id, status, created_at)
+              SELECT id, bot_id, from_bot, status, created_at FROM messages
+              WHERE role = 'peer' AND status IN ('queued', 'running') AND from_bot IS NOT NULL AND id NOT IN (SELECT id FROM tasks);
+            UPDATE tasks SET status = 'interrupted', error = 'Finished by a version that does not track tasks.'
+              WHERE status IN ('queued', 'running') AND id IN (SELECT id FROM messages WHERE status = 'done');",
+        )?;
         Ok(Db(Mutex::new(c)))
     }
 
@@ -271,22 +352,82 @@ impl Db {
         get_message(&c, c.last_insert_rowid()).ok()
     }
 
-    /// A queued message from another Bot: "peer" or "reply".
-    pub fn add_message_from(&self, bot_id: &str, role: &str, text: &str, from_bot: &str, reply_to: Option<i64>) -> Message {
-        let c = self.c();
-        c.execute(
-            "INSERT INTO messages (bot_id, role, text, status, from_bot, reply_to, created_at) VALUES (?, ?, ?, 'queued', ?, ?, ?)",
-            params![bot_id, role, text, from_bot, reply_to, now()],
-        )
-        .unwrap();
-        get_message(&c, c.last_insert_rowid()).unwrap()
+    // Tasks
+
+    /// Queues a task for Bot `to`. If the same one is still open, returns that and `false`:
+    /// a command repeated after a timeout must not repeat the work. Fails if `to` was deleted.
+    pub fn add_task(&self, to: &str, from: &str, text: &str, origin: Option<i64>) -> rusqlite::Result<(Message, bool)> {
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        let open = "SELECT m.* FROM tasks t JOIN messages m ON m.id = t.id
+                    WHERE t.status IN ('queued', 'running') AND t.bot_id = ? AND t.asker_id = ? AND m.text = ?";
+        if let Some(m) = tx.query_row(open, [to, from, text], message_row).optional()? {
+            return Ok((m, false));
+        }
+        let m = add_queued(&tx, to, "peer", text, from, None)?;
+        tx.execute(
+            "INSERT INTO tasks (id, bot_id, asker_id, origin_id, status, created_at) VALUES (?, ?, ?, ?, 'queued', ?)",
+            params![m.id, to, from, origin, m.created_at],
+        )?;
+        tx.commit()?;
+        Ok((m, true))
     }
 
-    /// The chat bubbles that answer message `id`.
-    pub fn bubbles(&self, id: i64) -> Vec<Message> {
+    pub fn task(&self, id: i64) -> Option<Task> {
+        self.c().query_row(&format!("{GET_TASK} WHERE t.id = ?"), [id], task_row).optional().ok().flatten()
+    }
+
+    /// Open tasks whose message went away with its Bot.
+    pub fn lost_tasks(&self) -> Vec<i64> {
         let c = self.c();
-        let mut s = c.prepare("SELECT * FROM messages WHERE reply_to = ? AND role = 'bot' ORDER BY id").unwrap();
-        s.query_map([id], message_row).unwrap().filter_map(Result::ok).collect()
+        let mut s = c.prepare("SELECT id FROM tasks WHERE status IN ('queued', 'running') AND id NOT IN (SELECT id FROM messages)").unwrap();
+        s.query_map([], |r| r.get(0)).unwrap().filter_map(Result::ok).collect()
+    }
+
+    /// Marks a message, and the task it carries, as running.
+    pub fn start(&self, id: i64) -> rusqlite::Result<()> {
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        tx.execute("UPDATE messages SET status = 'running' WHERE id = ?", [id])?;
+        tx.execute("UPDATE tasks SET status = 'running', started_at = ? WHERE id = ? AND status = 'queued'", params![now(), id])?;
+        tx.commit()
+    }
+
+    /// Ends a task, once: None if it had already ended. With `reply`, the outcome is queued for
+    /// the asker in the same transaction, so it can't get lost.
+    pub fn finish_task(&self, id: i64, status: &str, error: Option<&str>, reply: bool) -> rusqlite::Result<Option<Outcome>> {
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        let open = "SELECT bot_id FROM tasks WHERE id = ? AND status IN ('queued', 'running')";
+        let Some(bot_id) = tx.query_row(open, [id], |r| r.get::<_, String>(0)).optional()? else { return Ok(None) };
+        let result = {
+            let bubbles = "SELECT text FROM messages WHERE bot_id = ? AND id > ?2 AND reply_to = ?2 AND role = 'bot' AND NOT error AND text != '' ORDER BY id";
+            let mut s = tx.prepare(bubbles)?;
+            s.query_map(params![bot_id, id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?.join("\n\n")
+        };
+        tx.execute("UPDATE tasks SET status = ?, result = ?, error = ?, finished_at = ? WHERE id = ?", params![status, result, error, now(), id])?;
+        tx.execute("UPDATE messages SET status = 'done' WHERE id = ?", [id])?;
+        let text = reply_text(id, status, &result, error);
+        let reply = if reply { add_reply(&tx, id, &text)? } else { None };
+        tx.commit()?;
+        Ok(Some((text, reply)))
+    }
+
+    /// Queues the outcome of a task for its asker. None if the asker was deleted.
+    pub fn add_reply(&self, id: i64, text: &str) -> rusqlite::Result<Option<Message>> {
+        add_reply(&self.c(), id, text)
+    }
+
+    /// The message that started it all: up from `id` through the results in between.
+    pub fn request(&self, mut id: Option<i64>) -> Option<Message> {
+        for _ in 0..50 {
+            let m = self.message(id?)?;
+            if m.role != "reply" {
+                return Some(m);
+            }
+            id = self.task(m.reply_to?)?.origin_id;
+        }
+        None
     }
 
     pub fn set_status(&self, id: i64, status: &str) {
@@ -345,5 +486,112 @@ impl Db {
 
     pub fn delete_routine(&self, id: &str) {
         self.c().execute("DELETE FROM routines WHERE id = ?", [id]).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(name: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("botd-{}-{name}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    /// (id, status, bot, asker) of every task.
+    fn tasks(path: &std::path::Path) -> Vec<(i64, String, String, String)> {
+        let c = Connection::open(path).unwrap();
+        let mut s = c.prepare("SELECT id, status, bot_id, asker_id FROM tasks ORDER BY id").unwrap();
+        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(Result::unwrap).collect()
+    }
+
+    fn two_bots(db: &Db) -> (String, String) {
+        let bot = |name| db.create_bot(name, "#f5f5f5", "drop", "claude", None, false).id;
+        (bot("Ann"), bot("Ben"))
+    }
+
+    #[test]
+    fn migrates_old_data_once() {
+        let path = file("migrate");
+        Connection::open(&path).unwrap().execute_batch(include_str!("../tests/old_schema.sql")).unwrap();
+        let row = |id, status: &str| (id, status.to_string(), "bbbb".to_string(), "aaaa".to_string());
+        for _ in 0..3 {
+            let db = Db::open(&path).unwrap();
+            assert_eq!((db.bots().len(), db.messages("aaaa", 9).len(), db.messages("bbbb", 9).len()), (2, 1, 2));
+            assert_eq!(tasks(&path), [row(2, "running"), row(3, "queued")]);
+        }
+        // Rolled back: the old version finished one, and a new one came in.
+        Connection::open(&path).unwrap().execute_batch(
+            "UPDATE messages SET status = 'done' WHERE id = 2;
+            INSERT INTO messages (id, bot_id, role, text, status, from_bot, created_at) VALUES (4, 'bbbb', 'peer', 'new', 'queued', 'aaaa', 4);",
+        ).unwrap();
+        for _ in 0..2 {
+            let db = Db::open(&path).unwrap();
+            assert_eq!(tasks(&path), [row(2, "interrupted"), row(3, "queued"), row(4, "queued")]);
+            assert!(db.messages("aaaa", 9).iter().all(|m| m.role != "reply"));
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn failed_migration_stops_the_start() {
+        let path = file("broken");
+        Connection::open(&path).unwrap().execute_batch("CREATE VIEW messages AS SELECT 1 AS id, 'x' AS bot_id").unwrap();
+        assert!(Db::open(&path).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_task_ends_once() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        let (ann, ben) = two_bots(&db);
+        let (task, new) = db.add_task(&ben, &ann, "tidy", None).unwrap();
+        let (again, new_again) = db.add_task(&ben, &ann, "tidy", None).unwrap();
+        assert_eq!((new, new_again, again.id), (true, false, task.id));
+        assert!(db.add_task(&ben, &ann, "other", None).unwrap().1);
+        assert!(db.add_task("gone", &ann, "tidy", None).is_err());
+
+        db.start(task.id).unwrap();
+        db.add_bubble(&ben, Some(task.id), "one", None, false);
+        db.add_bubble(&ben, Some(task.id), "", Some(&serde_json::json!({})), false);
+        db.add_bubble(&ben, Some(task.id), "two", None, false);
+        db.add_bubble(&ben, Some(task.id), "oops", None, true);
+        let (text, reply) = db.finish_task(task.id, "done", None, true).unwrap().unwrap();
+        let reply = reply.unwrap();
+        assert_eq!((text.as_str(), reply.bot_id, reply.reply_to), ("one\n\ntwo", ann.clone(), Some(task.id)));
+        assert!(db.finish_task(task.id, "failed", Some("late"), true).unwrap().is_none());
+        assert_eq!((db.task(task.id).unwrap().status, db.messages(&ann, 9).len()), ("done".into(), 1));
+        assert!(db.add_task(&ben, &ann, "tidy", None).unwrap().1, "a finished task can be asked again");
+    }
+
+    #[test]
+    fn outcome_survives_deleted_bots() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        let (ann, ben) = two_bots(&db);
+        let one = db.add_task(&ben, &ann, "one", None).unwrap().0.id;
+        let two = db.add_task(&ann, &ben, "two", None).unwrap().0.id;
+        db.delete_bot(&ben);
+        assert_eq!(db.lost_tasks(), [one]);
+        assert!(db.finish_task(one, "failed", Some("gone"), true).unwrap().unwrap().1.is_some());
+        assert!(db.finish_task(two, "done", None, true).unwrap().unwrap().1.is_none(), "nobody left to tell");
+        assert!(db.task(one).unwrap().text.is_none());
+    }
+
+    #[test]
+    fn request_is_found_through_results() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        let (ann, ben) = two_bots(&db);
+        let user = db.add_message(&ann, "user", "the request", None, false, Some("done")).id;
+        let mut origin = user;
+        for i in 0..3 {
+            let task = db.add_task(&ben, &ann, &i.to_string(), Some(origin)).unwrap().0.id;
+            origin = db.finish_task(task, "done", None, true).unwrap().unwrap().1.unwrap().id;
+        }
+        assert_eq!(db.request(Some(origin)).unwrap().id, user);
+        assert!(db.request(None).is_none());
+        let task = db.add_task(&ben, &ann, "from nowhere", None).unwrap().0.id;
+        let reply = db.finish_task(task, "done", None, true).unwrap().unwrap().1.unwrap().id;
+        assert!(db.request(Some(reply)).is_none());
     }
 }

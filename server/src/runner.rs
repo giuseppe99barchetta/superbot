@@ -27,10 +27,16 @@ pub struct Config {
 struct Run {
     /// The message being worked on.
     message: i64,
+    /// One per message: stays the same if the harness has to start twice.
     abort: watch::Sender<AbortReason>,
     status: String,
     draft: String,
 }
+
+/// How a message ended: a task status and, unless "done", why.
+type End = (&'static str, Option<String>);
+
+const DELETED: &str = "The Bot was deleted.";
 
 #[derive(Default)]
 struct BotState {
@@ -134,58 +140,64 @@ impl App {
 
     async fn drain(self: Arc<Self>, bot_id: String) {
         loop {
-            if self.closing.load(Ordering::SeqCst) {
-                return; // left as is: the next start picks it up
-            }
-            // Pop and "queue is empty, stop draining" happen under one lock, so nothing is dropped.
-            let next = {
+            // The previous run ends and the next one begins under one lock: nothing is dropped,
+            // and whoever looks for a message finds it either queued or running.
+            let (msg, abort) = {
                 let mut st = self.state();
-                let m = st.get_mut(&bot_id).and_then(|s| s.queue.pop_front());
-                if m.is_none() {
-                    st.remove(&bot_id);
+                let Some(s) = st.get_mut(&bot_id) else { return };
+                s.run = None;
+                if self.closing.load(Ordering::SeqCst) {
+                    return; // left as is: the next start picks it up
                 }
-                m
+                let Some(msg) = s.queue.pop_front() else {
+                    st.remove(&bot_id);
+                    self.send(json!({ "type": "status", "botId": bot_id, "working": false }));
+                    return;
+                };
+                let abort = watch::channel(None).0;
+                s.run = Some(Run { message: msg.id, abort: abort.clone(), status: "Thinking".into(), draft: String::new() });
+                self.send(json!({ "type": "status", "botId": bot_id, "working": true, "status": "Thinking" }));
+                (msg, abort)
             };
-            let Some(msg) = next else { break };
+            let timeout = self.cfg.run_timeout;
+            let timer = tokio::spawn({
+                let abort = abort.clone();
+                async move {
+                    tokio::time::sleep(timeout).await;
+                    abort.send_if_modified(|r| r.get_or_insert("timeout") == &"timeout");
+                }
+            });
+            let mut end: End = ("failed", Some(DELETED.into()));
             if let Some(bot) = self.db.bot(&bot_id) {
-                self.run_one(bot, &msg).await;
+                end = self.run_one(bot, &msg, abort.subscribe()).await;
             }
+            timer.abort();
             if self.closing.load(Ordering::SeqCst) {
-                return; // left "running": the next start reports it
+                continue; // left "running": the next start reports it
             }
-            self.db.set_status(msg.id, "done");
             if msg.role == "peer" {
-                self.answer_peer(&msg);
+                self.finish_task(msg.id, end);
+            } else {
+                self.db.set_status(msg.id, "done");
             }
         }
-        self.send(json!({ "type": "status", "botId": bot_id, "working": false }));
     }
 
-    async fn run_one(self: &Arc<Self>, mut bot: Bot, msg: &Message) {
+    async fn run_one(self: &Arc<Self>, mut bot: Bot, msg: &Message, abort: watch::Receiver<AbortReason>) -> End {
+        self.db.start(msg.id).unwrap();
         if adapters::get(&bot.harness).is_none() {
-            return self.say(&bot.id, msg.id, &format!("Unknown harness \"{}\".", bot.harness), true);
+            return self.fail(&bot.id, msg.id, "failed", format!("Unknown harness \"{}\".", bot.harness));
         }
         self.init_bot_files(&bot);
-        self.db.set_status(msg.id, "running");
         let from = || msg.from_bot.as_deref().and_then(|id| self.db.bot(id)).map(|b| format!("{} (id {})", b.name, b.id)).unwrap_or("another Bot".into());
         let prompt = match msg.role.as_str() {
             "routine" => format!("(Scheduled routine) {}", msg.text),
-            "peer" => format!("(Message from {}, another Bot. Your reply goes back to them, not the user.)\n\n{}", from(), msg.text),
-            "reply" => format!("(Reply from {} to what you asked earlier. Tell the user what matters.)\n\n{}", from(), msg.text),
+            "peer" => format!("(Task #{} from {}, another Bot. Your reply goes back to them, not the user.)\n\n{}", msg.id, from(), msg.text),
+            "reply" => format!("{}\n\n{}", self.result_header(msg, &from()), msg.text),
             _ => msg.text.clone(),
         };
 
         for attempt in 0..2 {
-            let (abort_tx, abort_rx) = watch::channel(None);
-            self.state().entry(bot.id.clone()).or_default().run =
-                Some(Run { message: msg.id, abort: abort_tx.clone(), status: "Thinking".into(), draft: String::new() });
-            self.send(json!({ "type": "status", "botId": bot.id, "working": true, "status": "Thinking" }));
-            let timeout = self.cfg.run_timeout;
-            let timer = tokio::spawn(async move {
-                tokio::time::sleep(timeout).await;
-                abort_tx.send_if_modified(|r| r.get_or_insert("timeout") == &"timeout");
-            });
-
             let mut env = HashMap::from([
                 ("BOT_ID".to_string(), bot.id.clone()),
                 ("BOT_API".to_string(), self.cfg.api_url.clone()),
@@ -212,7 +224,7 @@ impl App {
             let mut errors: Vec<String> = Vec::new();
             let mut replies = 0;
             let id = bot.id.clone();
-            adapters::run(adapters::get(&bot.harness).unwrap(), input, abort_rx.clone(), |e| match e {
+            adapters::run(adapters::get(&bot.harness).unwrap(), input, abort.clone(), |e| match e {
                 AgentEvent::Session(s) => {
                     if self.db.bot(&id).and_then(|b| b.session_id).as_deref() != Some(&s) {
                         self.db.update_bot(&id, BotPatch { session_id: Some(Some(s)), ..Default::default() });
@@ -235,9 +247,8 @@ impl App {
                 AgentEvent::Error(m) => errors.push(m),
             })
             .await;
-            timer.abort();
-            // Done running. The stream may have ended without a final block: keep what was streamed.
-            let draft = self.state().get_mut(&id).and_then(|s| s.run.take()).map(|r| r.draft).unwrap_or_default();
+            // The stream may have ended without a final block: keep what was streamed.
+            let draft = self.with_run(&id, |r| std::mem::take(&mut r.draft));
             if !draft.trim().is_empty() {
                 replies += 1;
                 self.say(&id, msg.id, &draft, false);
@@ -256,19 +267,45 @@ impl App {
                 continue;
             }
 
-            match *abort_rx.borrow() {
-                Some("shutdown") => {}
-                Some("stopped") => self.say(&id, msg.id, "Stopped.", true),
+            return match *abort.borrow() {
+                Some("shutdown") => ("interrupted", None),
+                Some("deleted") => ("failed", Some(DELETED.into())),
+                Some("stopped") => self.fail(&id, msg.id, "cancelled", "Stopped.".into()),
                 Some("timeout") => {
                     let mins = self.cfg.run_timeout.as_secs() / 60;
-                    self.say(&id, msg.id, &format!("I hit the {mins} minute limit for one task and stopped."), true)
+                    self.fail(&id, msg.id, "failed", format!("I hit the {mins} minute limit for one task and stopped."))
                 }
-                _ if !errors.is_empty() => self.say(&id, msg.id, &errors.join("\n\n"), true),
-                _ if replies == 0 => self.say(&id, msg.id, "Done.", false),
-                _ => {}
-            }
-            return;
+                _ if !errors.is_empty() => self.fail(&id, msg.id, "failed", errors.join("\n\n")),
+                _ => {
+                    if replies == 0 {
+                        self.say(&id, msg.id, "Done.", false);
+                    }
+                    ("done", None)
+                }
+            };
         }
+        unreachable!("the second attempt always returns")
+    }
+
+    fn fail(&self, bot_id: &str, message: i64, status: &'static str, why: String) -> End {
+        self.say(bot_id, message, &why, true);
+        (status, Some(why))
+    }
+
+    /// Tells the asker what this result is about: their question, and the request it serves.
+    fn result_header(&self, msg: &Message, from: &str) -> String {
+        let Some(task) = msg.reply_to.and_then(|id| self.db.task(id)) else {
+            return format!("(Reply from {from} to what you asked earlier. Tell the user what matters.)");
+        };
+        let quote = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect::<String>();
+        let asked = task.text.map(|t| format!(" You asked: \"{}\".", quote(&t))).unwrap_or_default();
+        let request = self.db.request(task.origin_id).map(|m| format!(" It belongs to this request: \"{}\".", quote(&m.text)));
+        format!(
+            "(Result of task #{} from {from}: {}.{asked}{} Tell the user what matters, or delegate the next step.)",
+            task.id,
+            task.status,
+            request.unwrap_or_default()
+        )
     }
 
     fn with_run<T: Default>(&self, bot_id: &str, f: impl FnOnce(&mut Run) -> T) -> T {
@@ -277,17 +314,24 @@ impl App {
 
     /// Another Bot asks this one something. Resolves with the reply, or None if it
     /// takes longer than `wait`; then the reply is delivered to the asker later.
-    pub async fn ask(self: &Arc<Self>, from: &Bot, to: &Bot, text: &str, wait: Duration) -> Option<String> {
-        let msg = self.db.add_message_from(&to.id, "peer", text, &from.id, None);
-        let (tx, rx) = oneshot::channel();
+    pub async fn ask(self: &Arc<Self>, from: &Bot, to: &Bot, text: &str, wait: Duration) -> Result<Option<String>, String> {
+        let origin = self.state().get(&from.id).and_then(|s| s.run.as_ref()).map(|r| r.message);
+        let (msg, new) = self.db.add_task(&to.id, &from.id, text, origin).map_err(|e| e.to_string())?;
+        let (tx, mut rx) = oneshot::channel();
         self.waiters.lock().unwrap().insert(msg.id, tx);
-        self.push_message(&msg);
-        self.enqueue(msg.clone());
-        let reply = tokio::time::timeout(wait, rx).await.ok().and_then(Result::ok);
-        if reply.is_none() {
+        if new {
+            self.push_message(&msg);
+            self.enqueue(msg.clone());
+        } else if self.db.message(msg.id).is_none_or(|m| m.status.as_deref() == Some("done")) {
+            // It ended while we were joining it, so nobody will answer this waiter.
             self.waiters.lock().unwrap().remove(&msg.id);
         }
-        reply
+        if let Ok(reply) = tokio::time::timeout(wait, &mut rx).await {
+            return Ok(reply.ok());
+        }
+        self.waiters.lock().unwrap().remove(&msg.id);
+        rx.close();
+        Ok(rx.try_recv().ok()) // the answer may have come at the very last moment
     }
 
     /// The Bot needs the user on its screen (a login, 2FA, a CAPTCHA). Posts a card
@@ -314,19 +358,16 @@ impl App {
         if is_handoff { self.waiters.lock().unwrap().remove(&message_id) } else { None }
     }
 
-    /// Sends the asked Bot's reply to whoever asked: the waiting `botctl ask`,
-    /// or, if it gave up waiting, as a new message in the asker's queue.
-    fn answer_peer(self: &Arc<Self>, msg: &Message) {
-        let texts: Vec<String> = self.db.bubbles(msg.id).into_iter().map(|m| m.text).collect();
-        let reply = if texts.is_empty() { "(No reply.)".to_string() } else { texts.join("\n\n") };
-        let waiter = self.waiters.lock().unwrap().remove(&msg.id);
-        let unsent = match waiter {
-            Some(tx) => tx.send(reply).err(),
-            None => Some(reply),
+    /// Ends a task and hands its outcome to whoever asked: the waiting `botctl ask`,
+    /// or, if nobody is waiting, as a new message in the asker's queue.
+    fn finish_task(self: &Arc<Self>, id: i64, (status, error): End) {
+        let waiter = self.waiters.lock().unwrap().remove(&id).filter(|tx| !tx.is_closed());
+        let Some((text, reply)) = self.db.finish_task(id, status, error.as_deref(), waiter.is_none()).unwrap() else { return };
+        let reply = match waiter.map(|tx| tx.send(text)) {
+            Some(Err(unsent)) => self.db.add_reply(id, &unsent).unwrap(),
+            _ => reply,
         };
-        if let Some(reply) = unsent {
-            let Some(asker) = msg.from_bot.as_deref().filter(|id| self.db.bot(id).is_some()) else { return };
-            let m = self.db.add_message_from(asker, "reply", &reply, &msg.bot_id, Some(msg.id));
+        if let Some(m) = reply {
             self.push_message(&m);
             self.enqueue(m);
         }
@@ -340,15 +381,34 @@ impl App {
         self.push_message(&m);
     }
 
-    /// Stops the current task and drops queued ones.
-    pub fn stop(&self, bot_id: &str) {
-        let mut st = self.state();
-        if let Some(s) = st.get_mut(bot_id) {
-            for m in s.queue.drain(..) {
-                self.db.set_status(m.id, "done");
-            }
+    /// Stops the current work and drops what is queued. Results of delegated tasks stay queued,
+    /// and whoever asked for a dropped task is told.
+    pub fn stop(self: &Arc<Self>, bot_id: &str) {
+        self.clear(bot_id, "stopped", |m| m.role != "reply", ("cancelled", Some("Stopped before it started.".into())));
+    }
+
+    /// Deletes the Bot, then ends its work: once it's gone, nothing new can be queued for it.
+    pub fn delete_bot(self: &Arc<Self>, bot_id: &str) {
+        self.db.delete_bot(bot_id);
+        self.clear(bot_id, "deleted", |_| true, ("failed", Some(DELETED.into())));
+    }
+
+    fn clear(self: &Arc<Self>, bot_id: &str, reason: &'static str, drop: impl Fn(&Message) -> bool, end: End) {
+        let dropped = {
+            let mut st = self.state();
+            let Some(s) = st.get_mut(bot_id) else { return };
             if let Some(r) = &s.run {
-                r.abort.send_if_modified(|v| v.get_or_insert("stopped") == &"stopped");
+                r.abort.send_if_modified(|v| v.get_or_insert(reason) == &reason);
+            }
+            let (dropped, kept): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut s.queue).into_iter().partition(drop);
+            s.queue = kept;
+            dropped
+        };
+        for m in dropped {
+            if m.role == "peer" {
+                self.finish_task(m.id, end.clone());
+            } else {
+                self.db.set_status(m.id, "done");
             }
         }
     }
@@ -370,15 +430,24 @@ impl App {
     /// After a restart: queued messages run. Interrupted ones are reported, not
     /// re-run, because re-running could repeat actions like sending an email.
     pub fn recover(self: &Arc<Self>) {
-        for m in self.db.pending() {
-            if self.db.bot(&m.bot_id).is_none() {
-                continue;
-            }
-            if m.status.as_deref() == Some("running") {
-                self.db.set_status(m.id, "done");
-                self.say(&m.bot_id, m.id, "A server restart interrupted me before I finished. Send it again if you still need it.", true);
-            } else {
+        let pending = self.db.pending(); // before anything below queues more
+        for id in self.db.lost_tasks() {
+            self.finish_task(id, ("failed", Some(DELETED.into())));
+        }
+        for m in pending {
+            if m.status.as_deref() != Some("running") {
                 self.enqueue(m);
+            } else if m.role == "peer" {
+                let why = "A server restart interrupted this task. Part of it may already be done: check the real state before asking again.";
+                let end = self.fail(&m.bot_id, m.id, "interrupted", why.into());
+                self.finish_task(m.id, end);
+            } else {
+                self.db.set_status(m.id, "done");
+                let text = match m.reply_to {
+                    Some(task) => format!("A server restart interrupted me while I was handling the result of task #{task}. The result is saved: `botctl task {task}`."),
+                    None => "A server restart interrupted me before I finished. Send it again if you still need it.".into(),
+                };
+                self.say(&m.bot_id, m.id, &text, true);
             }
         }
     }
