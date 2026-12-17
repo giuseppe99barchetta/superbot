@@ -5,7 +5,7 @@ One Rust binary, `botd`. It serves the web app, stores everything in SQLite, and
 ## How it works
 
 - **Bots** live in SQLite. Each Bot has a harness (`claude`, `codex`, or `pi`), an optional model, and a harness session id.
-- **A message** is queued. Each Bot runs one task at a time, in order. Different Bots run in parallel.
+- **A message** is queued. Each Bot runs one at a time; different Bots run in parallel. Your messages go first, then messages from other Bots, then routines. Nothing interrupts the running one.
 - **A run** spawns the harness CLI in the shared workspace, streams its JSON events, and saves each text block as a chat bubble.
 - **Live updates** go to the browser over one Server-Sent Events stream: new messages, streaming text, and what the Bot is doing ("Running: ls").
 - **Memory** is plain files, re-sent in the system prompt every run. The Bot edits them itself:
@@ -13,10 +13,15 @@ One Rust binary, `botd`. It serves the web app, stores everything in SQLite, and
   - `DATA_DIR/USER.md`: facts about the user, shared by all Bots.
 - **The computer** is `WORKSPACE_DIR`, shared by all Bots, like Grok Bot's shared VM.
 - **Routines** are cron schedules. Bots create them with the `botctl` CLI, which works from any harness's shell.
-- **Bot to Bot**: a Bot runs `botctl ask "<Bot>" "<message>"`. The other Bot answers in its own chat and the reply prints back. If it takes over 9 minutes, the reply arrives later as a new message.
+- **Bot to Bot**: a Bot runs `botctl delegate "<Bot>" "<task>"` and gets a task number at once, so it can finish its turn and stay free. The other Bot works in its own chat, and the result comes back as a new message that starts the asker's next turn.
+  - Every task ends once, as `done`, `failed`, `cancelled`, or `interrupted`, and the asker always gets the outcome. Nothing is retried on its own.
+  - `botctl tasks` lists a Bot's tasks, `botctl task <id>` shows one in full, and `botctl cancel <id>` stops one.
+  - `botctl ask --wait` waits and prints the reply. After 9 minutes the reply arrives as a new message instead. Plain `botctl ask` waits too, except for the main Bot, which stays free for the user.
+  - A Bot that is working on a task for another Bot can't delegate, only `ask --wait`: its own answer goes out when its turn ends.
+- **Stop** ends the running task and drops the queue, except for results from other Bots. Queued tasks are cancelled and their askers are told.
 - **Model and effort** are saved per Bot. The web app shows a faint picker above the input. Unset means the harness default.
 - **Choice cards**: a reply ending in a ` ```question ` JSON block becomes a multiple-choice card.
-- **Restarts**: queued messages run after a restart. A task that was running is reported as interrupted, not re-run, so it can't repeat an action like sending an email.
+- **Restarts**: queued messages run after a restart. A task that was running is reported as interrupted, in the chat and to the Bot that asked for it. It is not re-run, so it can't repeat an action like sending an email.
 
 ## Harness adapters
 
@@ -68,6 +73,10 @@ All JSON. Browser auth: HTTP Basic with `AUTH_PASSWORD`.
 - `GET|POST /api/bots/:id/routines` `{name, cron, instruction}`
 - `PATCH|DELETE /api/routines/:id` `{enabled?, name?, cron?, instruction?}`
 - `GET /api/bots/:id/screen`: starts the Bot's screen and returns its live view URL
+- `POST /api/ask` `{from, to, text, wait?}`: `botctl delegate` (`wait: false`) and `botctl ask`. Without `wait`, only the main Bot doesn't wait
+- `GET /api/tasks?from=<bot>`: the tasks a Bot asked for, open ones plus the last 20 finished
+- `GET /api/tasks/:id`: one task with its full text, result, and error
+- `POST /api/tasks/:id/cancel` `{from?}`: with `from`, only the asker can cancel
 - `POST /api/handoff` `{from, text}`: `botctl handoff`; waits for the user's answer
 
 ## Not built yet
