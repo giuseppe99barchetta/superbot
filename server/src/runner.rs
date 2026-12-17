@@ -384,7 +384,6 @@ impl App {
         let q = json!({ "title": text, "options": ["Done", "I can't right now"], "handoff": true });
         let running = self.state().get(&bot.id).and_then(|s| s.run.as_ref()).map(|r| r.message);
         let m = self.db.add_bubble(&bot.id, running, "", Some(&q), false)?;
-        self.db.update_bot(&bot.id, BotPatch { unread: Some(true), ..Default::default() });
         let (tx, rx) = oneshot::channel();
         self.waiters.lock().unwrap().insert(m.id, tx);
         self.push_message(&m);
@@ -423,7 +422,6 @@ impl App {
     pub fn say(&self, bot_id: &str, reply_to: i64, text: &str, error: bool) {
         let (text, question) = split_question(text);
         let Some(m) = self.db.add_bubble(bot_id, Some(reply_to), text.trim(), question.as_ref(), error) else { return };
-        self.db.update_bot(bot_id, BotPatch { unread: Some(true), ..Default::default() });
         self.push_message(&m);
     }
 
@@ -492,26 +490,22 @@ impl App {
     /// After a restart: queued messages run. Interrupted ones are reported, not
     /// re-run, because re-running could repeat actions like sending an email.
     pub fn recover(self: &Arc<Self>) {
-        let mut pending = self.db.pending(); // before anything below queues more
-        pending.sort_by_key(rank); // the first one queued starts right away
         for id in self.db.lost_tasks() {
-            self.finish_task(id, ("failed", Some(DELETED.into())));
+            self.db.finish_task(id, "failed", Some(DELETED), true).unwrap();
         }
-        for m in pending {
-            if m.status.as_deref() != Some("running") {
-                self.enqueue(m);
-            } else if m.role == "peer" {
-                let why = "A server restart interrupted this task. Part of it may already be done: check the real state before asking again.";
-                let end = self.fail(&m.bot_id, m.id, "interrupted", why.into());
-                self.finish_task(m.id, end);
-            } else {
-                self.db.set_status(m.id, "done");
-                let text = match m.reply_to {
-                    Some(task) => format!("A server restart interrupted me while I was handling the result of task #{task}. The result is saved: `botctl task {task}`."),
-                    None => "A server restart interrupted me before I finished. Send it again if you still need it.".into(),
-                };
-                self.say(&m.bot_id, m.id, &text, true);
-            }
+        for m in self.db.pending().iter().filter(|m| m.status.as_deref() == Some("running")) {
+            let notice = match (m.role.as_str(), m.reply_to) {
+                ("peer", _) => "A server restart interrupted this task. Part of it may already be done: check the real state before asking again.".into(),
+                (_, Some(task)) => format!("A server restart interrupted me while I was handling the result of task #{task}. The result is saved: `botctl task {task}`."),
+                _ => "A server restart interrupted me before I finished. Send it again if you still need it.".to_string(),
+            };
+            self.db.interrupt(m, &notice).unwrap();
+        }
+        // Only now that every outcome is queued: the first message starts right away.
+        let mut queued = self.db.pending();
+        queued.sort_by_key(rank);
+        for m in queued {
+            self.enqueue(m);
         }
     }
 

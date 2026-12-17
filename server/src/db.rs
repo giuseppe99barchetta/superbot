@@ -195,6 +195,33 @@ fn add_reply(c: &Connection, id: i64, text: &str) -> rusqlite::Result<Option<Mes
     ids.map(|(asker, bot)| add_queued(c, &asker, "reply", text, &bot, Some(id))).transpose()
 }
 
+/// A chat bubble of the Bot, which the user hasn't read yet.
+fn add_bubble(c: &Connection, bot_id: &str, reply_to: Option<i64>, text: &str, question: Option<&Value>, error: bool) -> rusqlite::Result<Message> {
+    c.execute(
+        "INSERT INTO messages (bot_id, role, text, question, error, reply_to, created_at) VALUES (?, 'bot', ?, ?, ?, ?, ?)",
+        params![bot_id, text, question.map(|q| q.to_string()), error, reply_to, now()],
+    )?;
+    let id = c.last_insert_rowid();
+    c.execute("UPDATE bots SET unread = 1 WHERE id = ?", [bot_id])?;
+    get_message(c, id)
+}
+
+/// Ends a task, once: None if it had already ended. With `reply`, queues the outcome for the asker.
+fn finish_task(c: &Connection, id: i64, status: &str, error: Option<&str>, reply: bool) -> rusqlite::Result<Option<Outcome>> {
+    let open = "SELECT bot_id FROM tasks WHERE id = ? AND status IN ('queued', 'running')";
+    let Some(bot_id) = c.query_row(open, [id], |r| r.get::<_, String>(0)).optional()? else { return Ok(None) };
+    let result = {
+        let bubbles = "SELECT text FROM messages WHERE bot_id = ? AND id > ?2 AND reply_to = ?2 AND role = 'bot' AND NOT error AND text != '' ORDER BY id";
+        let mut s = c.prepare(bubbles)?;
+        s.query_map(params![bot_id, id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?.join("\n\n")
+    };
+    c.execute("UPDATE tasks SET status = ?, result = ?, error = ?, finished_at = ? WHERE id = ?", params![status, result, error, now(), id])?;
+    c.execute("UPDATE messages SET status = 'done' WHERE id = ?", [id])?;
+    let text = reply_text(id, status, &result, error);
+    let reply = if reply { add_reply(c, id, &text)? } else { None };
+    Ok(Some((text, reply)))
+}
+
 /// What the asker reads: the result, or how the task ended and what it had produced.
 fn reply_text(id: i64, status: &str, result: &str, error: Option<&str>) -> String {
     let text = match (status, result) {
@@ -366,13 +393,7 @@ impl Db {
 
     /// Saves a chat bubble of the Bot. None if the Bot no longer exists.
     pub fn add_bubble(&self, bot_id: &str, reply_to: Option<i64>, text: &str, question: Option<&Value>, error: bool) -> Option<Message> {
-        let c = self.c();
-        c.execute(
-            "INSERT INTO messages (bot_id, role, text, question, error, reply_to, created_at) VALUES (?, 'bot', ?, ?, ?, ?, ?)",
-            params![bot_id, text, question.map(|q| q.to_string()), error, reply_to, now()],
-        )
-        .ok()?;
-        get_message(&c, c.last_insert_rowid()).ok()
+        add_bubble(&self.c(), bot_id, reply_to, text, question, error).ok()
     }
 
     // Tasks
@@ -432,19 +453,20 @@ impl Db {
     pub fn finish_task(&self, id: i64, status: &str, error: Option<&str>, reply: bool) -> rusqlite::Result<Option<Outcome>> {
         let mut c = self.c();
         let tx = c.transaction()?;
-        let open = "SELECT bot_id FROM tasks WHERE id = ? AND status IN ('queued', 'running')";
-        let Some(bot_id) = tx.query_row(open, [id], |r| r.get::<_, String>(0)).optional()? else { return Ok(None) };
-        let result = {
-            let bubbles = "SELECT text FROM messages WHERE bot_id = ? AND id > ?2 AND reply_to = ?2 AND role = 'bot' AND NOT error AND text != '' ORDER BY id";
-            let mut s = tx.prepare(bubbles)?;
-            s.query_map(params![bot_id, id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?.join("\n\n")
-        };
-        tx.execute("UPDATE tasks SET status = ?, result = ?, error = ?, finished_at = ? WHERE id = ?", params![status, result, error, now(), id])?;
-        tx.execute("UPDATE messages SET status = 'done' WHERE id = ?", [id])?;
-        let text = reply_text(id, status, &result, error);
-        let reply = if reply { add_reply(&tx, id, &text)? } else { None };
+        let outcome = finish_task(&tx, id, status, error, reply)?;
         tx.commit()?;
-        Ok(Some((text, reply)))
+        Ok(outcome)
+    }
+
+    /// Ends a message that a restart cut off: the notice in the chat, its end, and the outcome
+    /// of the task it carries, all or nothing.
+    pub fn interrupt(&self, m: &Message, notice: &str) -> rusqlite::Result<()> {
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        add_bubble(&tx, &m.bot_id, Some(m.id), notice, None, true)?;
+        finish_task(&tx, m.id, "interrupted", Some(notice), true)?;
+        tx.execute("UPDATE messages SET status = 'done' WHERE id = ?", [m.id])?;
+        tx.commit()
     }
 
     /// Queues the outcome of a task for its asker. None if the asker was deleted.
@@ -597,6 +619,28 @@ mod tests {
         assert!(db.finish_task(task.id, "failed", Some("late"), true).unwrap().is_none());
         assert_eq!((db.task(task.id).unwrap().status, db.messages(&ann, 9).len()), ("done".into(), 1));
         assert!(db.add_task(&ben, &ann, "tidy", None).unwrap().1, "a finished task can be asked again");
+    }
+
+    #[test]
+    fn an_interruption_is_recorded_whole_or_not_at_all() {
+        let db = Db::open(&file("interrupt")).unwrap();
+        let (ann, ben) = two_bots(&db);
+        let user = db.add_message(&ann, "user", "hi", None, false, Some("running"));
+        let (task, _) = db.add_task(&ben, &ann, "dig", None).unwrap();
+        db.start(task.id).unwrap();
+        let count = || db.messages(&ann, 9).len() + db.messages(&ben, 9).len();
+        db.c().execute_batch("CREATE TRIGGER crash BEFORE UPDATE OF status ON messages BEGIN SELECT RAISE(ABORT, 'crash'); END").unwrap();
+        for m in [&user, &task] {
+            assert!(db.interrupt(m, "cut off").is_err());
+            assert_eq!(db.message(m.id).unwrap().status.as_deref(), Some("running"));
+        }
+        assert_eq!((count(), db.task(task.id).unwrap().status.as_str()), (2, "running"));
+        db.c().execute_batch("DROP TRIGGER crash").unwrap();
+        for m in [&user, &task] {
+            db.interrupt(m, "cut off").unwrap();
+            assert_eq!(db.message(m.id).unwrap().status.as_deref(), Some("done"));
+        }
+        assert_eq!((count(), db.task(task.id).unwrap().status.as_str()), (5, "interrupted")); // two notices, one outcome
     }
 
     #[test]

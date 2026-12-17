@@ -572,6 +572,38 @@ fn task_of_a_deleted_bot_ends_at_the_next_start() {
     assert_eq!(s.role(&a, "bot").len(), 1);
 }
 
+/// A restart finds an interrupted message, a result to deliver, and a waiting user.
+#[test]
+fn recovery_is_complete_before_anything_runs() {
+    let dir = new_dir();
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    let path = dir.join("data/app.sqlite");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(include_str!("old_schema.sql")).unwrap();
+    db.execute_batch("DELETE FROM messages").unwrap();
+    drop(db);
+    let mut s = Server::with(dir, &[]); // adds the tasks table
+    kill("KILL", &s.child.id().to_string());
+    s.child.wait().unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    // Like a reader of the database: no bubble may follow the end of its message.
+    db.execute_batch(
+        "INSERT INTO messages (id, bot_id, role, text, status, created_at) VALUES (51, 'aaaa', 'user', 'cut off', 'running', 1), (52, 'aaaa', 'user', 'waiting', 'queued', 2);
+        INSERT INTO tasks (id, bot_id, asker_id, status, created_at) VALUES (40, 'gone', 'aaaa', 'running', 1), (41, 'gone', 'aaaa', 'queued', 1);
+        CREATE TRIGGER late BEFORE INSERT ON messages WHEN NEW.role = 'bot' AND (SELECT status FROM messages WHERE id = NEW.reply_to) = 'done'
+          BEGIN SELECT RAISE(ABORT, 'bubble after the end'); END;",
+    ).unwrap();
+    drop(db);
+    s.restart("KILL");
+    s.idle();
+    let notice: Vec<_> = s.role("aaaa", "bot").into_iter().filter(|m| m["replyTo"] == 51).collect();
+    assert_eq!(notice.len(), 1);
+    assert!(notice[0]["error"] == true && notice[0]["text"].as_str().unwrap().contains("restart interrupted me"));
+    let runs = s.runs("aaaa");
+    assert_eq!((runs.len(), runs[0].as_str()), (3, "waiting"));
+    assert!(runs[1].starts_with("(Result of task #40 ") && runs[2].starts_with("(Result of task #41 "));
+}
+
 #[test]
 fn user_messages_go_before_results_and_routines() {
     let s = Server::start();
