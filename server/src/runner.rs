@@ -379,7 +379,7 @@ impl App {
         // A task never touches the session of the Bot's conversation.
         let save_session = |s: Option<String>| match dir {
             Some(_) => self.db.set_task_session(msg.id, s.as_deref()),
-            None => drop(self.db.update_bot(&bot.id, BotPatch { session_id: Some(s), ..Default::default() })),
+            None => self.db.update_bot(&bot.id, BotPatch { session_id: Some(s), ..Default::default() }),
         };
         let (mut session, model) = match task {
             Some(t) => (t.session_id, t.model.or(bot.model.clone())),
