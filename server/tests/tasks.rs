@@ -523,3 +523,46 @@ fn task_of_a_deleted_bot_ends_at_the_next_start() {
     assert_eq!(s.delivered(&a, id), "Task failed: The Bot was deleted.");
     assert_eq!(s.role(&a, "bot").len(), 1);
 }
+
+#[test]
+fn user_messages_go_before_results_and_routines() {
+    let s = Server::start();
+    let (a, b) = (s.bot("Ann"), s.bot("Ben"));
+    s.script(&a, r#"case "$PROMPT" in first) mark started; await go;; esac; say ok"#);
+    s.script(&b, "await ben; say sorted");
+    let id = ask_and_leave(&s, &a, &b, "sort");
+    s.user(&a, "first");
+    s.await_mark("started");
+    s.json("POST", &format!("/api/bots/{a}/routines"), json!({ "name": "Daily", "cron": "* * * * *", "instruction": "check" }));
+    until("the routine", || !s.role(&a, "routine").is_empty());
+    s.mark("ben");
+    until("the result", || !s.role(&a, "reply").is_empty());
+    s.user(&a, "second");
+    s.user(&a, "third");
+    s.mark("go");
+    s.idle();
+    let runs = s.runs(&a);
+    assert_eq!(runs[..3], ["first", "second", "third"]);
+    assert!(runs[3].starts_with(&format!("(Result of task #{id} ")));
+    assert!(runs[4].starts_with("(Scheduled routine) Daily"));
+}
+
+/// Same order when the queue is rebuilt from the database.
+#[test]
+fn restart_keeps_the_order() {
+    let dir = new_dir();
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    let db = rusqlite::Connection::open(dir.join("data/app.sqlite")).unwrap();
+    db.execute_batch(include_str!("old_schema.sql")).unwrap();
+    db.execute_batch(
+        "INSERT INTO messages (id, bot_id, role, text, status, from_bot, created_at) VALUES
+          (4, 'aaaa', 'routine', 'late', 'queued', NULL, 4), (5, 'aaaa', 'reply', 'result', 'queued', 'bbbb', 5), (6, 'aaaa', 'user', 'hi', 'queued', NULL, 6);
+        DELETE FROM messages WHERE role = 'peer';",
+    ).unwrap();
+    drop(db);
+    let s = Server::with(dir, &[]);
+    s.idle();
+    let runs = s.runs("aaaa");
+    assert_eq!((runs[0].as_str(), runs[2].as_str()), ("hi", "(Scheduled routine) late"));
+    assert!(runs[1].starts_with("(Reply from Ben") && runs[1].ends_with("result"));
+}

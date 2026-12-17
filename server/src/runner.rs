@@ -1,4 +1,4 @@
-//! Runs Bots: one task at a time per Bot, in order. Builds the system prompt
+//! Runs Bots: one message at a time per Bot, the user's first. Builds the system prompt
 //! (identity, rules, memory), streams harness events to the web app, and saves replies.
 
 use crate::adapters::{self, AbortReason, AgentEvent, RunInput};
@@ -131,7 +131,7 @@ impl App {
         let bot_id = msg.bot_id.clone();
         let mut st = self.state();
         let s = st.entry(bot_id.clone()).or_default();
-        s.queue.push_back(msg);
+        insert(&mut s.queue, msg);
         if !s.draining {
             s.draining = true;
             tokio::spawn(self.clone().drain(bot_id));
@@ -430,7 +430,8 @@ impl App {
     /// After a restart: queued messages run. Interrupted ones are reported, not
     /// re-run, because re-running could repeat actions like sending an email.
     pub fn recover(self: &Arc<Self>) {
-        let pending = self.db.pending(); // before anything below queues more
+        let mut pending = self.db.pending(); // before anything below queues more
+        pending.sort_by_key(rank); // the first one queued starts right away
         for id in self.db.lost_tasks() {
             self.finish_task(id, ("failed", Some(DELETED.into())));
         }
@@ -515,6 +516,20 @@ Current time: {now}."#,
     }
 }
 
+/// The user goes first, routines last. Same class: first come, first served.
+fn rank(m: &Message) -> u8 {
+    match m.role.as_str() {
+        "user" => 0,
+        "routine" => 2,
+        _ => 1,
+    }
+}
+
+fn insert(queue: &mut VecDeque<Message>, msg: Message) {
+    let at = queue.iter().position(|m| rank(m) > rank(&msg)).unwrap_or(queue.len());
+    queue.insert(at, msg);
+}
+
 /// Splits off a trailing ```question {json}``` block.
 fn split_question(text: &str) -> (&str, Option<Value>) {
     let t = text.trim_end();
@@ -557,4 +572,22 @@ fn screen_prompt(botctl: &str) -> String {
 - When you need the user on your screen (a login, 2FA code, CAPTCHA, or payment check), run: {botctl} handoff "<what you need, in one line>". It waits until they finish, so give the command a 10 minute timeout. Never ask for passwords in chat.
 "#
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_order() {
+        let msg = |id, role: &str| Message {
+            id, bot_id: "a".into(), role: role.into(), text: String::new(), question: None, error: false,
+            status: None, from_bot: None, reply_to: None, created_at: 0,
+        };
+        let mut q = VecDeque::new();
+        for (id, role) in [(1, "routine"), (2, "reply"), (3, "user"), (4, "peer"), (5, "routine"), (6, "user"), (7, "reply")] {
+            insert(&mut q, msg(id, role));
+        }
+        assert_eq!(q.iter().map(|m| m.id).collect::<Vec<_>>(), [3, 6, 2, 4, 7, 1, 5]);
+    }
 }
