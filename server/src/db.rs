@@ -312,17 +312,15 @@ fn request(c: &Connection, origin: Option<i64>) -> Option<Message> {
     get_message(c, root(c, origin)?).ok().filter(|m| m.role != "reply")
 }
 
-/// The id of the message that started it all. What the server writes for one request must not tell
-/// about another: they may come from different places, and their answers go back there.
+/// The id of the message that started it all: the request. It's the border between tasks. Results,
+/// sessions, and repeated commands stay within one, because requests may come from different places
+/// and their answers go back there.
 /// If the way up is broken, the last message found: then it counts as a request of its own.
 fn root(c: &Connection, origin: Option<i64>) -> Option<i64> {
     let up = "SELECT t.origin_id FROM messages m JOIN tasks t ON t.id = m.reply_to WHERE m.id = ? AND m.role = 'reply'";
     let mut id = origin?;
-    for _ in 0..50 {
-        match c.query_row(up, [id], |r| r.get::<_, Option<i64>>(0)) {
-            Ok(Some(above)) => id = above,
-            _ => break,
-        }
+    while let Ok(Some(above)) = c.query_row(up, [id], |r| r.get::<_, Option<i64>>(0)) {
+        id = above; // always an older message, so this ends
     }
     Some(id)
 }
@@ -522,14 +520,15 @@ impl Db {
 
     /// Queues a task for Bot `to`, by default in its own folder under `dirs`. If the same one is still
     /// open, returns that and `false`: a command repeated after a timeout must not repeat the work.
-    /// The same text for another project or folder is another task.
+    /// The same text for another project or folder is another task. From another request it's refused:
+    /// the result goes to the first one only, and doing it twice must be a choice.
     /// What tasks ask each other is their own business: only the same asking task can repeat it,
     /// and it has one open question at a time, since that runs in its place.
     /// Fails if `to` was deleted, or if the task to wait for can't end well any more.
     pub fn add_task(&self, to: &str, from: &str, text: &str, origin: Option<i64>, dirs: &Path, o: &Options) -> Result<(Message, bool), Box<dyn std::error::Error>> {
         let mut c = self.c();
         let tx = c.transaction()?;
-        let open = "SELECT m.* FROM tasks t JOIN messages m ON m.id = t.id
+        let open = "SELECT m.*, t.origin_id FROM tasks t JOIN messages m ON m.id = t.id
                     WHERE t.status IN ('queued', 'running') AND t.bot_id = ?1 AND t.asker_id = ?2 AND m.text = ?3
                     AND (CASE WHEN ?4 IN (SELECT id FROM tasks) THEN t.origin_id = ?4
                          ELSE t.origin_id IS NULL OR t.origin_id NOT IN (SELECT id FROM tasks) END)
@@ -537,8 +536,13 @@ impl Db {
                     AND t.repo IS ?6 AND t.lock IS ?7 AND t.model IS ?8 AND t.after_id IS ?9 AND t.continues IS ?10 AND t.project IS ?11";
         let own = format!("{}/", dirs.display()); // plus the id: the folder of a task that named none
         let same = params![to, from, text, origin, o.dir, o.repo, o.lock, o.model, o.after, o.continues, o.project, own];
-        if let Some(m) = tx.query_row(open, same, message_row).optional()? {
-            return Ok((m, false));
+        let same: Vec<(Message, Option<i64>)> = tx.prepare(open)?.query_map(same, |r| Ok((message_row(r)?, r.get("origin_id")?)))?.collect::<rusqlite::Result<_>>()?;
+        let mine = root(&tx, origin);
+        if let Some((m, _)) = same.iter().find(|(_, o)| root(&tx, *o) == mine) {
+            return Ok((m.clone(), false));
+        }
+        if let Some((m, _)) = same.first() {
+            return Err(format!("Task #{} is doing exactly this for another request, and its result won't come to this one. Say so, or word the task differently to have it done twice", m.id).into());
         }
         let question = "SELECT t.id, b.name FROM tasks t JOIN tasks me ON me.id = t.origin_id LEFT JOIN bots b ON b.id = t.bot_id
                         WHERE t.origin_id = ? AND t.status IN ('queued', 'running')";
@@ -666,10 +670,10 @@ impl Db {
         add_reply(&self.c(), id, text)
     }
 
-    /// Do two tasks serve the same request?
-    pub fn same_request(&self, a: &Task, b: &Task) -> bool {
+    /// Do two origins go back to the same request?
+    pub fn same_request(&self, a: Option<i64>, b: Option<i64>) -> bool {
         let c = self.c();
-        root(&c, a.origin_id) == root(&c, b.origin_id)
+        root(&c, a) == root(&c, b)
     }
 
     /// The message that started it all: up from `id` through the results in between.

@@ -1359,6 +1359,7 @@ fn a_folder_that_changed_while_waiting_is_refused() {
     s.script(&b, WAIT_FOR_GO);
     let (busy, mine) = (s.folder("busy"), s.folder("mine"));
     let first = s.delegate(&a, &["--dir", &busy, "Ben", "1"]);
+    s.await_mark(&format!("at-{first}"));
     let second = s.delegate(&a, &["Ben", "2"]);
     let third = s.delegate(&a, &["--dir", &mine, "Ben", "3"]);
     s.await_mark(&format!("at-{second}"));
@@ -1381,4 +1382,70 @@ fn a_folder_that_changed_while_waiting_is_refused() {
     let reply = s.delivered(&a, swapped);
     assert!(reply.starts_with("Task failed: ") && reply.contains("moved or replaced"), "{reply}");
     assert_eq!(s.starts(&b).iter().map(|x| x.0).collect::<Vec<_>>(), [first, second]);
+}
+
+/// Sends a user message that runs as a command and returns what `botctl` said.
+fn tell(s: &Server, bot: &str, text: &str) -> String {
+    let before = s.read("told").len();
+    let id = s.user(bot, text);
+    until("the command", || s.status(id) == "done");
+    s.read("told")[before..].trim().into()
+}
+
+#[test]
+fn a_session_stays_within_its_request_and_project() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&b, "echo x >> file; say ok"); // an empty folder would be removed
+    // Corrections come two rounds later, each time after a result.
+    s.script(&a, r#"case "$PROMPT" in
+        "(Result"*) N=${PROMPT#*#}; N=${N%% *}; case "$PROMPT" in
+            *"You asked: \"write"*) botctl delegate --continue $N Ben "fix once" >> "$FAKE_DIR/loop";;
+            *"You asked: \"fix once"*) botctl delegate --continue $N --project Alpha Ben "fix twice" >> "$FAKE_DIR/loop"
+                botctl delegate --continue $N --project Beta Ben "adapt" >> "$FAKE_DIR/loop" 2>&1;;
+            esac;;
+        *) eval "botctl $PROMPT" >> "$FAKE_DIR/told" 2>&1;; esac; say ok"#);
+    let first = task_id(&tell(&s, &a, "delegate --project Alpha Ben write"));
+    until("the second correction", || s.role(&b, "peer").len() == 3);
+    s.idle();
+    let starts = s.starts(&b);
+    assert_eq!(starts.len(), 3);
+    assert!(starts.iter().all(|x| (&x.1, &x.2) == (&starts[0].1, &starts[0].2)), "{starts:?}");
+    let loops = s.read("loop");
+    assert!(loops.lines().last().unwrap().contains("is for another project"), "{loops}");
+
+    // A later message is another request: its answer may go elsewhere.
+    for project in ["", "--project Alpha"] {
+        let out = tell(&s, &a, &format!("delegate --continue {first} {project} Ben more"));
+        assert!(out.contains("belongs to another request") && out.contains("--dir"), "{out}");
+    }
+    assert_eq!(s.role(&b, "peer").len(), 3);
+    // What the error suggests works: the same folder, a new session.
+    let id = task_id(&tell(&s, &a, &format!("delegate --dir {} --project Alpha Ben more", starts[0].2)));
+    s.delivered(&a, id);
+    let last = s.starts(&b).pop().unwrap();
+    assert!(last.2 == starts[0].2 && last.1 != starts[0].1);
+}
+
+#[test]
+fn another_request_never_joins_an_open_task() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&a, RUN_AS_TOLD);
+    s.script(&b, "await go; say ok");
+    // Within one request a repeated command joins.
+    let out = tell(&s, &a, "delegate Ben report; botctl delegate Ben report");
+    let id = task_id(&out);
+    assert!(out.lines().nth(1).unwrap().starts_with(&format!("Task #{id} is already with Ben.")), "{out}");
+    for command in ["delegate Ben report", "ask --wait Ben report"] {
+        let out = tell(&s, &a, command);
+        assert!(out.starts_with("Error: ") && out.contains(&format!("Task #{id}")) && out.contains("won't come to this one"), "{out}");
+    }
+    assert_eq!(s.role(&b, "peer").len(), 1);
+    let other = task_id(&tell(&s, &a, "delegate Ben 'report again'"));
+    s.mark("go");
+    assert_eq!((s.delivered(&a, id), s.delivered(&a, other)), ("ok".into(), "ok".into()));
+    // Once it has ended, the same text is a new task.
+    let new = task_id(&tell(&s, &a, "delegate Ben report"));
+    assert_eq!(s.delivered(&a, new), "ok");
 }

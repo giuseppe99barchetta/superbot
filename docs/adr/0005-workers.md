@@ -9,6 +9,7 @@ Date: 2026-12-17. Status: accepted.
 - The scheduler runs when something changes: a new task, or the end of a run. It has limits in all, per Bot, and per harness, and no timer.
 - Tasks get their own folder, or a git worktree with `--repo`. Shared folders and named locks are never used by two tasks at once.
 - `--after` and `--continue` are enough for plan, build, review, and correct. The coordinating Bot decides the steps. There is no workflow engine.
+- The request a task comes from is the border: results, sessions, and repeated commands stay within it.
 - One run of a Bot uses its screen. The others get an invisible browser without sign-ins.
 
 ## Why

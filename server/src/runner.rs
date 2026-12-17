@@ -383,7 +383,7 @@ impl App {
         let from = || msg.from_bot.as_deref().and_then(|id| self.db.bot(id)).map(|b| format!("{} (id {})", b.name, b.id)).unwrap_or("another Bot".into());
         let task = dir.and_then(|_| self.db.task(msg.id));
         let before = task.as_ref().and_then(|t| t.after_id).and_then(|id| self.db.task(id));
-        let before = before.zip(task.as_ref()).map(|(t, me)| match self.db.same_request(&t, me) {
+        let before = before.zip(task.as_ref()).map(|(t, me)| match self.db.same_request(t.origin_id, me.origin_id) {
             true => format!("Result of task #{}, which this one waited for:\n{}\n\nYour task:\n", t.id, reply_text(t.id, "done", t.result.as_deref().unwrap_or(""), None)),
             false => format!("Task #{}, which this one waited for, is done. Its result belongs to another request, so it isn't here.\n\nYour task:\n", t.id),
         });
@@ -579,7 +579,7 @@ impl App {
 
     /// Hands a task to another Bot without waiting. Returns what to tell the asker.
     pub fn delegate(self: &Arc<Self>, from: &Bot, caller: Caller, to: &Bot, text: &str, o: Options) -> Result<String, String> {
-        let o = self.check(from, to, o)?;
+        let o = self.check(from, caller, to, o)?;
         let (id, joined) = self.add_task(from, caller, to, text, &o, None)?;
         let task = self.db.task(id).ok_or("The task is gone")?;
         let queued = match task.after_id {
@@ -592,7 +592,7 @@ impl App {
     }
 
     /// Checks the options of a new task and fills in what follows from them.
-    fn check(&self, from: &Bot, to: &Bot, mut o: Options) -> Result<Options, String> {
+    fn check(&self, from: &Bot, caller: Caller, to: &Bot, mut o: Options) -> Result<Options, String> {
         for s in [&mut o.title, &mut o.project, &mut o.dir, &mut o.repo, &mut o.lock, &mut o.model] {
             *s = s.take().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
         }
@@ -615,9 +615,18 @@ impl App {
             if t.finished_at.is_none() {
                 return Err(format!("Task #{id} hasn't finished. Use --after to add work that follows it."));
             }
+            // The session remembers everything it was told, so it stays with what it was told for.
+            let border = match &o.project {
+                _ if !self.db.same_request(t.origin_id, caller.run) => Some("belongs to another request"),
+                Some(p) if t.project.as_ref() != Some(p) => Some("is for another project"),
+                _ => None,
+            };
+            if let Some(border) = border {
+                return Err(format!("Task #{id} {border}, so its session can't go on here. Give a new task, with the context it needs. If it may use the same files, add --dir with that task's folder."));
+            }
             o.dir = Some(t.dir.ok_or(format!("Task #{id} is from an older version and can't be continued"))?);
             o.lock = o.lock.or(t.lock);
-            o.project = o.project.or(t.project);
+            o.project = t.project;
             o.model = o.model.or(t.model.filter(|_| t.harness.as_ref() == Some(&to.harness)));
         }
         if o.project.is_none() {
@@ -1007,7 +1016,7 @@ fn delegate_prompt(botctl: &str, primary: bool) -> String {
     format!(
         r#"- To hand another Bot a task, run: {botctl} delegate "<Bot name or id>" "<task>". It returns at once. Then finish your turn: the result arrives later as a new message.{free}
 - The Bot does each task in a new session, next to its own chat: it sees its memory and your text, nothing else. Put all the context it needs in the text.
-- Options go before the Bot's name. `--repo PATH` gives the task its own git worktree and branch; `--dir PATH` runs it in an existing folder, e.g. to review what another task did there. `--after ID` starts it when that task is done, with its result if both serve the same request. `--continue ID` sends more work to a finished task, in the same session and folder, e.g. corrections. `--lock NAME` is for something only one task may use at a time. Also `--model`, `--title`, `--project`, `--urgent`.
+- Options go before the Bot's name. `--repo PATH` gives the task its own git worktree and branch; `--dir PATH` runs it in an existing folder, e.g. to review what another task did there. `--after ID` starts it when that task is done, with its result if both serve the same request. `--continue ID` sends more work to a finished task, in the same session and folder, e.g. corrections after a review. Only within the same request from the user and the same project; for a later request, give a new task with the context it needs, and `--dir` if it may use the same files. `--lock NAME` is for something only one task may use at a time. Also `--model`, `--title`, `--project`, `--urgent`.
 - Never wait for a task or check on it in a loop. `{botctl} tasks` lists what you handed out, `{botctl} task <id>` shows one in full, `{botctl} cancel <id>` stops it.
 - Only for a quick question you need answered right now: {botctl} ask --wait "<Bot name or id>" "<message>". It prints their reply. Give the command a long timeout (10 minutes). If they take longer, their reply arrives later as a new message."#
     )
