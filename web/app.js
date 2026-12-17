@@ -118,15 +118,20 @@ function upsertBot(b) {
   if (i >= 0) bots[i] = { ...bots[i], ...b }; else bots.push(b);
 }
 
+// What a Bot is doing, in a few words. Its tasks run next to its conversation, and `active` counts both.
+const activity = (b) => b.working ? `${b.status || "Working"}…` : b.active > 1 ? `${b.active} active…` : b.active ? "Working on a task…" : "";
+const count = (b) => b.active > 1 ? `<span class="count" aria-hidden="true">${b.active}</span>` : "";
+const countText = (b) => b.active > 1 ? `<span class="sr-only">${b.active} active runs</span>` : "";
+
 // Sidebar
 const botRows = {}; // botId -> its button, which stays the same
 function botRow(b) {
   const row = botRows[b.id] ??= document.createElement("button");
   row.className = `bot-row ${b.id === activeId ? "active" : ""}`;
   row.dataset.id = b.id;
-  write(row, `${avatar(b.color, b.shape, 52)}
-      <div class="meta"><div class="name">${esc(b.name)}</div>
-        <div class="preview">${b.working ? `<em>${esc(b.status || "Working")}…</em>` : esc(b.preview || "")}</div></div>
+  write(row, `<span class="avatar-wrap">${avatar(b.color, b.shape, 52)}${count(b)}</span>
+      <div class="meta"><div class="name">${esc(b.name)}</div>${countText(b)}
+        <div class="preview">${activity(b) ? `<em>${esc(activity(b))}</em>` : esc(b.preview || "")}</div></div>
       ${b.unread && b.id !== activeId ? '<span class="unread"></span>' : ""}`);
   return row;
 }
@@ -135,8 +140,8 @@ function renderSidebar() {
   const p = primary();
   write($("primary-bot"), p ? `<div class="avatar-wrap">${avatar(p.color, p.shape, 82)}
     <span class="badge"><svg viewBox="0 0 24 24"><path d="M12 2l3 7 7 .6-5.3 4.7 1.6 7.2L12 17.8 5.7 21.5l1.6-7.2L2 9.6 9 9z"/></svg></span>
-    ${p.unread && p.id !== activeId ? '<span class="unread"></span>' : ""}</div>
-    <span>${esc(p.name)}</span>` : "");
+    ${p.unread && p.id !== activeId ? '<span class="unread"></span>' : ""}${count(p)}</div>
+    <span>${esc(p.name)}</span>${countText(p)}${activity(p) ? `<em>${esc(activity(p))}</em>` : ""}` : "");
   $("primary-bot").classList.toggle("active", p?.id === activeId);
 
   const q = filter.toLowerCase();
@@ -197,7 +202,7 @@ function renderChat(keepScroll) {
   if (!b) return write($("history"), "");
   const el = $("messages");
   const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-  write($("bot-pill"), `${avatar(b.color, b.shape, 30)}<span>${esc(b.name)}</span><span class="harness">${esc(b.harness)}</span>`);
+  write($("bot-pill"), `${avatar(b.color, b.shape, 30)}<span>${esc(b.name)}</span><span class="harness">${esc(b.harness)}</span>${b.active ? `<span class="active-runs">${b.active} active</span>` : ""}`);
   $("input").placeholder = `Message ${b.name}`;
   const list = messages[b.id] || [];
   write($("history"), list.map((m, i) => renderMessage(m, list[i - 1])).join(""));
