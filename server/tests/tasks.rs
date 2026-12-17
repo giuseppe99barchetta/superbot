@@ -983,8 +983,8 @@ fn tasks_from_a_routine_go_last() {
     s.json("POST", &format!("/api/bots/{a}/routines"), json!({ "name": "Daily", "cron": "* * * * *", "instruction": "check" }));
     until("the routine", || s.dir.join("daily").exists());
     let daily = s.role(&b, "peer")[1]["id"].as_i64().unwrap();
-    let routine = s.role(&a, "routine")[0]["id"].as_i64().unwrap();
-    until("the end of the routine", || s.status(routine) == "done"); // or the next task would come from it too
+    // Not only its message: while the run is open, the next task would count as the routine's.
+    until("the end of the routine", || s.json("GET", "/api/bots", Value::Null)[0]["active"] == 0);
     let last = task_id(&s.ok(&a, &["delegate", "Ben", "last"]));
     s.mark("go");
     s.idle();
