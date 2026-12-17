@@ -72,6 +72,12 @@ fn json_str(s: &str) -> String {
     out + "\""
 }
 
+/// The message this command belongs to. A Bot may be doing several things at once.
+fn run_field() -> String {
+    let run = std::env::var("BOT_RUN").ok().and_then(|r| r.parse::<i64>().ok());
+    run.map(|r| format!(",\"run\":{r}")).unwrap_or_default()
+}
+
 fn run(args: &[String]) -> Result<String, String> {
     let bot = std::env::var("BOT_ID").unwrap_or_default();
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -93,7 +99,7 @@ fn run(args: &[String]) -> Result<String, String> {
                 (_, 4) => ",\"wait\":true",
                 _ => "", // the server decides
             };
-            let body = format!("{{\"from\":{},\"to\":{},\"text\":{}{wait}}}", json_str(&bot), json_str(to), json_str(message));
+            let body = format!("{{\"from\":{},\"to\":{},\"text\":{}{wait}{}}}", json_str(&bot), json_str(to), json_str(message), run_field());
             api("POST", "/api/ask", Some(body))
         }
         ["tasks"] => api("GET", &format!("/api/tasks?from={bot}"), None),
@@ -103,7 +109,7 @@ fn run(args: &[String]) -> Result<String, String> {
             api("POST", &format!("/api/tasks/{id}/cancel"), Some(body)).map(|_| format!("Cancelling task #{id}. Its outcome arrives as a new message."))
         }
         ["handoff", text] => {
-            let body = format!("{{\"from\":{},\"text\":{}}}", json_str(&bot), json_str(text));
+            let body = format!("{{\"from\":{},\"text\":{}{}}}", json_str(&bot), json_str(text), run_field());
             api("POST", "/api/handoff", Some(body))
         }
         _ => Ok(HELP.into()),

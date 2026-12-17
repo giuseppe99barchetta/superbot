@@ -4,6 +4,7 @@
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::Serialize;
 use serde_json::Value;
+use std::path::Path;
 use std::sync::Mutex;
 
 #[derive(Clone, Serialize)]
@@ -67,6 +68,28 @@ pub struct Task {
     /// What the Bot answered, also partially.
     pub result: Option<String>,
     pub error: Option<String>,
+    /// First line of the text, unless the asker gave one.
+    pub title: Option<String>,
+    pub project: Option<String>,
+    /// Where it runs. None = a task from before workers, which ran in the Bot's chat.
+    pub dir: Option<String>,
+    /// The repository its folder is a worktree of.
+    pub repo: Option<String>,
+    /// An outside resource that only one task may use at a time.
+    pub lock: Option<String>,
+    /// None = the Bot's model.
+    pub model: Option<String>,
+    pub harness: Option<String>,
+    #[serde(rename = "session")]
+    pub session_id: Option<String>,
+    /// Starts once that task is done.
+    #[serde(rename = "after")]
+    pub after_id: Option<i64>,
+    /// The finished task whose session it resumes.
+    pub continues: Option<i64>,
+    pub priority: i64,
+    /// Asked from inside another task, which waits for it.
+    pub nested: bool,
     #[serde(rename = "createdAt")]
     pub created_at: i64,
     #[serde(rename = "startedAt")]
@@ -155,6 +178,18 @@ fn task_row(r: &Row) -> rusqlite::Result<Task> {
         text: r.get("text")?,
         result: r.get("result")?,
         error: r.get("error")?,
+        title: r.get("title")?,
+        project: r.get("project")?,
+        dir: r.get("dir")?,
+        repo: r.get("repo")?,
+        lock: r.get("lock")?,
+        model: r.get("model")?,
+        harness: r.get("harness")?,
+        session_id: r.get("session_id")?,
+        after_id: r.get("after_id")?,
+        continues: r.get("continues")?,
+        priority: r.get("priority")?,
+        nested: r.get("nested")?,
         created_at: r.get("created_at")?,
         started_at: r.get("started_at")?,
         finished_at: r.get("finished_at")?,
@@ -178,7 +213,13 @@ fn get_message(c: &Connection, id: i64) -> rusqlite::Result<Message> {
     c.query_row("SELECT * FROM messages WHERE id = ?", [id], message_row)
 }
 
-const GET_TASK: &str = "SELECT t.*, m.text FROM tasks t LEFT JOIN messages m ON m.id = t.id";
+const GET_TASK: &str = "SELECT t.*, m.text, t.origin_id IS NOT NULL AND t.origin_id IN (SELECT id FROM tasks) AS nested
+    FROM tasks t LEFT JOIN messages m ON m.id = t.id";
+
+/// Messages the user sees in a Bot's chat. A task's own messages stay out of it, except the
+/// cards that need the user.
+const IN_CHAT: &str = "(role NOT IN ('peer', 'bot') OR coalesce(json_extract(question, '$.handoff'), 0)
+    OR coalesce(CASE role WHEN 'peer' THEN id ELSE reply_to END, 0) NOT IN (SELECT id FROM tasks WHERE dir IS NOT NULL))";
 
 /// A queued message from another Bot: "peer" or "reply".
 fn add_queued(c: &Connection, bot_id: &str, role: &str, text: &str, from_bot: &str, reply_to: Option<i64>) -> rusqlite::Result<Message> {
@@ -195,31 +236,48 @@ fn add_reply(c: &Connection, id: i64, text: &str) -> rusqlite::Result<Option<Mes
     ids.map(|(asker, bot)| add_queued(c, &asker, "reply", text, &bot, Some(id))).transpose()
 }
 
-/// A chat bubble of the Bot, which the user hasn't read yet.
+/// A chat bubble of the Bot. If it shows in the chat, the user hasn't read it yet.
 fn add_bubble(c: &Connection, bot_id: &str, reply_to: Option<i64>, text: &str, question: Option<&Value>, error: bool) -> rusqlite::Result<Message> {
     c.execute(
         "INSERT INTO messages (bot_id, role, text, question, error, reply_to, created_at) VALUES (?, 'bot', ?, ?, ?, ?, ?)",
         params![bot_id, text, question.map(|q| q.to_string()), error, reply_to, now()],
     )?;
     let id = c.last_insert_rowid();
-    c.execute("UPDATE bots SET unread = 1 WHERE id = ?", [bot_id])?;
+    c.execute(&format!("UPDATE bots SET unread = 1 WHERE id = ? AND (SELECT {IN_CHAT} FROM messages WHERE id = ?)"), params![bot_id, id])?;
     get_message(c, id)
 }
 
-/// Ends a task, once: None if it had already ended. With `reply`, queues the outcome for the asker.
+/// Ends a task, once: None if it had already ended. With `reply`, queues the outcome for the asker,
+/// unless the asker is itself a task: that one only gets it while it runs.
 fn finish_task(c: &Connection, id: i64, status: &str, error: Option<&str>, reply: bool) -> rusqlite::Result<Option<Outcome>> {
-    let open = "SELECT bot_id FROM tasks WHERE id = ? AND status IN ('queued', 'running')";
-    let Some(bot_id) = c.query_row(open, [id], |r| r.get::<_, String>(0)).optional()? else { return Ok(None) };
+    let open = format!("{GET_TASK} WHERE t.id = ? AND t.status IN ('queued', 'running')");
+    let Some(task) = c.query_row(&open, [id], task_row).optional()? else { return Ok(None) };
     let result = {
         let bubbles = "SELECT text FROM messages WHERE bot_id = ? AND id > ?2 AND reply_to = ?2 AND role = 'bot' AND NOT error AND text != '' ORDER BY id";
         let mut s = c.prepare(bubbles)?;
-        s.query_map(params![bot_id, id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?.join("\n\n")
+        s.query_map(params![task.bot_id, id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?.join("\n\n")
     };
     c.execute("UPDATE tasks SET status = ?, result = ?, error = ?, finished_at = ? WHERE id = ?", params![status, result, error, now(), id])?;
     c.execute("UPDATE messages SET status = 'done' WHERE id = ?", [id])?;
     let text = reply_text(id, status, &result, error);
-    let reply = if reply { add_reply(c, id, &text)? } else { None };
+    let reply = if reply && !task.nested { add_reply(c, id, &text)? } else { None };
     Ok(Some((text, reply)))
+}
+
+fn request(c: &Connection, mut id: Option<i64>) -> Option<Message> {
+    for _ in 0..50 {
+        let m = get_message(c, id?).ok()?;
+        if m.role != "reply" {
+            return Some(m);
+        }
+        id = c.query_row("SELECT origin_id FROM tasks WHERE id = ?", [m.reply_to?], |r| r.get(0)).ok()?;
+    }
+    None
+}
+
+/// The first line, shortened.
+fn title(text: &str) -> String {
+    text.trim().lines().next().unwrap_or("").chars().take(80).collect()
 }
 
 /// What the asker reads: the result, or how the task ended and what it had produced.
@@ -296,7 +354,14 @@ impl Db {
         let _ = c.execute("ALTER TABLE messages ADD COLUMN from_bot TEXT", []);
         let _ = c.execute("ALTER TABLE bots ADD COLUMN effort TEXT", []);
         let _ = c.execute("ALTER TABLE messages ADD COLUMN reply_to INTEGER", []);
-        c.prepare("SELECT reply_to FROM messages LIMIT 0")?; // a failed migration must stop the start
+        for col in [
+            "title TEXT", "project TEXT", "dir TEXT", "repo TEXT", "lock TEXT", "model TEXT", "harness TEXT", "session_id TEXT",
+            "after_id INTEGER", "continues INTEGER", "priority INTEGER NOT NULL DEFAULT 0",
+        ] {
+            let _ = c.execute(&format!("ALTER TABLE tasks ADD COLUMN {col}"), []);
+        }
+        c.prepare("SELECT reply_to FROM messages LIMIT 0")?;
+        c.prepare("SELECT title, project, dir, repo, lock, model, harness, session_id, after_id, continues, priority FROM tasks LIMIT 0")?; // a failed migration must stop the start
         // Work that a version without tasks left open, or closed on its own after a rollback.
         c.execute_batch(
             "INSERT INTO tasks (id, bot_id, asker_id, status, created_at)
@@ -360,7 +425,7 @@ impl Db {
     pub fn messages(&self, bot_id: &str, limit: i64) -> Vec<Message> {
         let c = self.c();
         let mut s = c
-            .prepare("SELECT * FROM (SELECT * FROM messages WHERE bot_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id")
+            .prepare(&format!("SELECT * FROM (SELECT * FROM messages WHERE bot_id = ? AND {IN_CHAT} ORDER BY id DESC LIMIT ?) ORDER BY id"))
             .unwrap();
         s.query_map(params![bot_id, limit], message_row).unwrap().filter_map(Result::ok).collect()
     }
@@ -368,7 +433,7 @@ impl Db {
     pub fn last_message(&self, bot_id: &str) -> Option<Message> {
         self.c()
             .query_row(
-                "SELECT * FROM messages WHERE bot_id = ? AND role != 'routine' ORDER BY id DESC LIMIT 1",
+                &format!("SELECT * FROM messages WHERE bot_id = ? AND role != 'routine' AND {IN_CHAT} ORDER BY id DESC LIMIT 1"),
                 [bot_id],
                 message_row,
             )
@@ -379,6 +444,11 @@ impl Db {
 
     pub fn message(&self, id: i64) -> Option<Message> {
         get_message(&self.c(), id).ok()
+    }
+
+    /// Does the user see this message in the Bot's chat?
+    pub fn in_chat(&self, id: i64) -> bool {
+        self.c().query_row(&format!("SELECT {IN_CHAT} FROM messages WHERE id = ?"), [id], |r| r.get(0)).unwrap_or(false)
     }
 
     pub fn add_message(&self, bot_id: &str, role: &str, text: &str, question: Option<&Value>, error: bool, status: Option<&str>) -> Message {
@@ -398,21 +468,29 @@ impl Db {
 
     // Tasks
 
-    /// Queues a task for Bot `to`. If the same one is still open, returns that and `false`:
-    /// a command repeated after a timeout must not repeat the work. Fails if `to` was deleted.
-    pub fn add_task(&self, to: &str, from: &str, text: &str, origin: Option<i64>) -> rusqlite::Result<(Message, bool)> {
+    /// Queues a task for Bot `to`, to run in its own folder under `dirs`. If the same one is still
+    /// open, returns that and `false`: a command repeated after a timeout must not repeat the work.
+    /// What tasks ask each other is their own business: only the same asking task can repeat it.
+    /// Fails if `to` was deleted.
+    pub fn add_task(&self, to: &str, from: &str, text: &str, origin: Option<i64>, dirs: &Path) -> rusqlite::Result<(Message, bool)> {
         let mut c = self.c();
         let tx = c.transaction()?;
         let open = "SELECT m.* FROM tasks t JOIN messages m ON m.id = t.id
-                    WHERE t.status IN ('queued', 'running') AND t.bot_id = ? AND t.asker_id = ? AND m.text = ?";
-        if let Some(m) = tx.query_row(open, [to, from, text], message_row).optional()? {
+                    WHERE t.status IN ('queued', 'running') AND t.bot_id = ?1 AND t.asker_id = ?2 AND m.text = ?3
+                    AND (CASE WHEN ?4 IN (SELECT id FROM tasks) THEN t.origin_id = ?4
+                         ELSE t.origin_id IS NULL OR t.origin_id NOT IN (SELECT id FROM tasks) END)";
+        if let Some(m) = tx.query_row(open, params![to, from, text, origin], message_row).optional()? {
             return Ok((m, false));
         }
         let m = add_queued(&tx, to, "peer", text, from, None)?;
         tx.execute(
-            "INSERT INTO tasks (id, bot_id, asker_id, origin_id, status, created_at) VALUES (?, ?, ?, ?, 'queued', ?)",
-            params![m.id, to, from, origin, m.created_at],
+            "INSERT INTO tasks (id, bot_id, asker_id, origin_id, status, title, dir, created_at) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)",
+            params![m.id, to, from, origin, title(text), dirs.join(m.id.to_string()).to_string_lossy(), m.created_at],
         )?;
+        // What a routine asks for can wait.
+        if request(&tx, origin).is_some_and(|m| m.role == "routine") {
+            tx.execute("UPDATE tasks SET priority = -1 WHERE id = ?", [m.id])?;
+        }
         tx.commit()?;
         Ok((m, true))
     }
@@ -432,27 +510,64 @@ impl Db {
         s.query_map([asker], task_row).unwrap().filter_map(Result::ok).collect()
     }
 
-    /// Open tasks whose message went away with its Bot.
-    pub fn lost_tasks(&self) -> Vec<i64> {
-        let c = self.c();
-        let mut s = c.prepare("SELECT id FROM tasks WHERE status IN ('queued', 'running') AND id NOT IN (SELECT id FROM messages)").unwrap();
-        s.query_map([], |r| r.get(0)).unwrap().filter_map(Result::ok).collect()
+    /// Open tasks of a Bot.
+    pub fn open_tasks(&self, bot_id: &str) -> Vec<i64> {
+        self.ids("SELECT id FROM tasks WHERE status IN ('queued', 'running') AND bot_id = ?", params![bot_id])
     }
 
-    /// Marks a message, and the task it carries, as running.
-    pub fn start(&self, id: i64) -> rusqlite::Result<()> {
+    /// Open tasks that this one asked for while working.
+    pub fn nested_tasks(&self, id: i64) -> Vec<i64> {
+        self.ids("SELECT id FROM tasks WHERE status IN ('queued', 'running') AND origin_id = ?", params![id])
+    }
+
+    /// Open tasks that another task asked for.
+    pub fn open_nested(&self) -> Vec<i64> {
+        self.ids("SELECT id FROM tasks WHERE status IN ('queued', 'running') AND origin_id IN (SELECT id FROM tasks)", [])
+    }
+
+    fn ids(&self, sql: &str, params: impl rusqlite::Params) -> Vec<i64> {
+        let c = self.c();
+        let mut s = c.prepare(sql).unwrap();
+        s.query_map(params, |r| r.get(0)).unwrap().filter_map(Result::ok).collect()
+    }
+
+    /// Queued tasks that may start, the next one first.
+    pub fn ready(&self) -> Vec<Task> {
+        let c = self.c();
+        let mut s = c.prepare(&format!("{GET_TASK} WHERE t.status = 'queued' AND m.id IS NOT NULL ORDER BY t.priority DESC, t.id")).unwrap();
+        s.query_map([], task_row).unwrap().filter_map(Result::ok).collect()
+    }
+
+    /// Open tasks whose message went away with its Bot.
+    pub fn lost_tasks(&self) -> Vec<i64> {
+        self.ids("SELECT id FROM tasks WHERE status IN ('queued', 'running') AND id NOT IN (SELECT id FROM messages)", [])
+    }
+
+    /// Marks a queued task, and its message, as running. False if it's no longer queued.
+    pub fn start_task(&self, id: i64, harness: &str, dir: &str) -> rusqlite::Result<bool> {
         let mut c = self.c();
         let tx = c.transaction()?;
+        let sql = "UPDATE tasks SET status = 'running', started_at = ?, harness = ?, dir = ? WHERE id = ? AND status = 'queued'";
+        if tx.execute(sql, params![now(), harness, dir, id])? == 0 {
+            return Ok(false);
+        }
         tx.execute("UPDATE messages SET status = 'running' WHERE id = ?", [id])?;
-        tx.execute("UPDATE tasks SET status = 'running', started_at = ? WHERE id = ? AND status = 'queued'", params![now(), id])?;
-        tx.commit()
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn set_task_session(&self, id: i64, session: Option<&str>) {
+        self.c().execute("UPDATE tasks SET session_id = ? WHERE id = ?", params![session, id]).unwrap();
     }
 
     /// Ends a task, once: None if it had already ended. With `reply`, the outcome is queued for
-    /// the asker in the same transaction, so it can't get lost.
-    pub fn finish_task(&self, id: i64, status: &str, error: Option<&str>, reply: bool) -> rusqlite::Result<Option<Outcome>> {
+    /// the asker in the same transaction, so it can't get lost. With `queued`, only if it hasn't started.
+    pub fn finish_task(&self, id: i64, status: &str, error: Option<&str>, reply: bool, queued: bool) -> rusqlite::Result<Option<Outcome>> {
         let mut c = self.c();
         let tx = c.transaction()?;
+        if queued && !tx.query_row("SELECT status = 'queued' FROM tasks WHERE id = ?", [id], |r| r.get::<_, bool>(0))? {
+            return Ok(None);
+        }
         let outcome = finish_task(&tx, id, status, error, reply)?;
         tx.commit()?;
         Ok(outcome)
@@ -475,15 +590,8 @@ impl Db {
     }
 
     /// The message that started it all: up from `id` through the results in between.
-    pub fn request(&self, mut id: Option<i64>) -> Option<Message> {
-        for _ in 0..50 {
-            let m = self.message(id?)?;
-            if m.role != "reply" {
-                return Some(m);
-            }
-            id = self.task(m.reply_to?)?.origin_id;
-        }
-        None
+    pub fn request(&self, id: Option<i64>) -> Option<Message> {
+        request(&self.c(), id)
     }
 
     pub fn set_status(&self, id: i64, status: &str) {
@@ -602,23 +710,23 @@ mod tests {
     fn a_task_ends_once() {
         let db = Db::open(std::path::Path::new(":memory:")).unwrap();
         let (ann, ben) = two_bots(&db);
-        let (task, new) = db.add_task(&ben, &ann, "tidy", None).unwrap();
-        let (again, new_again) = db.add_task(&ben, &ann, "tidy", None).unwrap();
+        let (task, new) = db.add_task(&ben, &ann, "tidy", None, Path::new("/t")).unwrap();
+        let (again, new_again) = db.add_task(&ben, &ann, "tidy", None, Path::new("/t")).unwrap();
         assert_eq!((new, new_again, again.id), (true, false, task.id));
-        assert!(db.add_task(&ben, &ann, "other", None).unwrap().1);
-        assert!(db.add_task("gone", &ann, "tidy", None).is_err());
+        assert!(db.add_task(&ben, &ann, "other", None, Path::new("/t")).unwrap().1);
+        assert!(db.add_task("gone", &ann, "tidy", None, Path::new("/t")).is_err());
 
-        db.start(task.id).unwrap();
+        db.start_task(task.id, "claude", "/t").unwrap();
         db.add_bubble(&ben, Some(task.id), "one", None, false);
         db.add_bubble(&ben, Some(task.id), "", Some(&serde_json::json!({})), false);
         db.add_bubble(&ben, Some(task.id), "two", None, false);
         db.add_bubble(&ben, Some(task.id), "oops", None, true);
-        let (text, reply) = db.finish_task(task.id, "done", None, true).unwrap().unwrap();
+        let (text, reply) = db.finish_task(task.id, "done", None, true, false).unwrap().unwrap();
         let reply = reply.unwrap();
         assert_eq!((text.as_str(), reply.bot_id, reply.reply_to), ("one\n\ntwo", ann.clone(), Some(task.id)));
-        assert!(db.finish_task(task.id, "failed", Some("late"), true).unwrap().is_none());
+        assert!(db.finish_task(task.id, "failed", Some("late"), true, false).unwrap().is_none());
         assert_eq!((db.task(task.id).unwrap().status, db.messages(&ann, 9).len()), ("done".into(), 1));
-        assert!(db.add_task(&ben, &ann, "tidy", None).unwrap().1, "a finished task can be asked again");
+        assert!(db.add_task(&ben, &ann, "tidy", None, Path::new("/t")).unwrap().1, "a finished task can be asked again");
     }
 
     #[test]
@@ -626,9 +734,9 @@ mod tests {
         let db = Db::open(&file("interrupt")).unwrap();
         let (ann, ben) = two_bots(&db);
         let user = db.add_message(&ann, "user", "hi", None, false, Some("running"));
-        let (task, _) = db.add_task(&ben, &ann, "dig", None).unwrap();
-        db.start(task.id).unwrap();
-        let count = || db.messages(&ann, 9).len() + db.messages(&ben, 9).len();
+        let (task, _) = db.add_task(&ben, &ann, "dig", None, Path::new("/t")).unwrap();
+        db.start_task(task.id, "claude", "/t").unwrap();
+        let count = || db.ids("SELECT id FROM messages", []).len();
         db.c().execute_batch("CREATE TRIGGER crash BEFORE UPDATE OF status ON messages BEGIN SELECT RAISE(ABORT, 'crash'); END").unwrap();
         for m in [&user, &task] {
             assert!(db.interrupt(m, "cut off").is_err());
@@ -647,9 +755,9 @@ mod tests {
     fn lists_open_tasks_and_the_last_finished() {
         let db = Db::open(std::path::Path::new(":memory:")).unwrap();
         let (ann, ben) = two_bots(&db);
-        let ids: Vec<i64> = (0..25).map(|i| db.add_task(&ben, &ann, &i.to_string(), None).unwrap().0.id).collect();
+        let ids: Vec<i64> = (0..25).map(|i| db.add_task(&ben, &ann, &i.to_string(), None, Path::new("/t")).unwrap().0.id).collect();
         for id in &ids[1..24] {
-            db.finish_task(*id, "done", None, false).unwrap();
+            db.finish_task(*id, "done", None, false, false).unwrap();
         }
         let listed: Vec<i64> = db.tasks(&ann).iter().map(|t| t.id).collect();
         assert_eq!(listed, [&ids[..1], &ids[4..]].concat());
@@ -660,12 +768,12 @@ mod tests {
     fn outcome_survives_deleted_bots() {
         let db = Db::open(std::path::Path::new(":memory:")).unwrap();
         let (ann, ben) = two_bots(&db);
-        let one = db.add_task(&ben, &ann, "one", None).unwrap().0.id;
-        let two = db.add_task(&ann, &ben, "two", None).unwrap().0.id;
+        let one = db.add_task(&ben, &ann, "one", None, Path::new("/t")).unwrap().0.id;
+        let two = db.add_task(&ann, &ben, "two", None, Path::new("/t")).unwrap().0.id;
         db.delete_bot(&ben);
         assert_eq!(db.lost_tasks(), [one]);
-        assert!(db.finish_task(one, "failed", Some("gone"), true).unwrap().unwrap().1.is_some());
-        assert!(db.finish_task(two, "done", None, true).unwrap().unwrap().1.is_none(), "nobody left to tell");
+        assert!(db.finish_task(one, "failed", Some("gone"), true, false).unwrap().unwrap().1.is_some());
+        assert!(db.finish_task(two, "done", None, true, false).unwrap().unwrap().1.is_none(), "nobody left to tell");
         assert!(db.task(one).unwrap().text.is_none());
     }
 
@@ -676,13 +784,13 @@ mod tests {
         let user = db.add_message(&ann, "user", "the request", None, false, Some("done")).id;
         let mut origin = user;
         for i in 0..3 {
-            let task = db.add_task(&ben, &ann, &i.to_string(), Some(origin)).unwrap().0.id;
-            origin = db.finish_task(task, "done", None, true).unwrap().unwrap().1.unwrap().id;
+            let task = db.add_task(&ben, &ann, &i.to_string(), Some(origin), Path::new("/t")).unwrap().0.id;
+            origin = db.finish_task(task, "done", None, true, false).unwrap().unwrap().1.unwrap().id;
         }
         assert_eq!(db.request(Some(origin)).unwrap().id, user);
         assert!(db.request(None).is_none());
-        let task = db.add_task(&ben, &ann, "from nowhere", None).unwrap().0.id;
-        let reply = db.finish_task(task, "done", None, true).unwrap().unwrap().1.unwrap().id;
+        let task = db.add_task(&ben, &ann, "from nowhere", None, Path::new("/t")).unwrap().0.id;
+        let reply = db.finish_task(task, "done", None, true, false).unwrap().unwrap().1.unwrap().id;
         assert!(db.request(Some(reply)).is_none());
     }
 }

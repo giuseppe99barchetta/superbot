@@ -15,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use db::{BotPatch, Db};
-use runner::{App, Config};
+use runner::{App, Config, Limits};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -76,6 +76,7 @@ async fn main() {
     std::fs::create_dir_all(&workspace).expect("create WORKSPACE_DIR");
     let db = Db::open(&data_dir.join("app.sqlite")).expect("open database");
 
+    let limit = |k: &str, d: usize| env(k, "").parse().unwrap_or(d).max(1);
     let screens = screen::Screens::from_env(data_dir.join("screens"));
     let app = App::new(db, Config {
         data_dir,
@@ -86,7 +87,9 @@ async fn main() {
         api_url: format!("http://127.0.0.1:{port}"),
         bot_token: random_bytes(24).iter().map(|x| format!("{x:02x}")).collect(),
         run_timeout: Duration::from_secs(60 * env("RUN_TIMEOUT_MINUTES", "60").parse::<u64>().unwrap_or(60)),
+        ask_timeout: Duration::from_secs(env("ASK_TIMEOUT_SECONDS", "540").parse().unwrap_or(540)),
         default_harness,
+        limits: Limits { workers: limit("MAX_WORKERS", 3), per_bot: limit("MAX_WORKERS_PER_BOT", 2), per_harness: limit("MAX_WORKERS_PER_HARNESS", 3) },
     }, screens);
 
     // First start: create the primary Bot.
@@ -416,16 +419,19 @@ async fn ask(State(app): State<AppState>, Json(v): Json<Value>) -> Result<String
         return Err(bad("You can't ask yourself"));
     }
     let text = v["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("Message is required"))?;
-    let on_task = app.on_task(&from.id);
-    if !v["wait"].as_bool().unwrap_or(!from.primary || on_task) {
-        if on_task {
+    let caller = app.caller(&from.id, v["run"].as_i64()).map_err(bad)?;
+    if app.is_nested(caller) {
+        return Err(bad("You're answering a question from another task, so you can't ask other Bots. Answer with what you have."));
+    }
+    if !v["wait"].as_bool().unwrap_or(!from.primary || caller.worker) {
+        if caller.worker {
             return Err(bad("You're working on a task for another Bot, and your answer goes out when you finish. Use botctl ask --wait."));
         }
-        return app.delegate(&from, to, text).map_err(bad);
+        return app.delegate(&from, caller, to, text).map_err(bad);
     }
-    let wait = Duration::from_secs(9 * 60); // under the 10 minute max most harnesses allow a command
-    Ok(match app.ask(&from, to, text, wait).await.map_err(bad)? {
+    Ok(match app.ask(&from, caller, to, text, app.cfg.ask_timeout).await.map_err(bad)? {
         Some(reply) => reply,
+        None if caller.worker => "Still working. Run the same command again to keep waiting.".into(),
         None => format!("{} is still working on it. Their reply will arrive later as a new message.", to.name),
     })
 }
@@ -454,7 +460,7 @@ async fn cancel_task(State(app): State<AppState>, Path(id): Path<i64>, body: Opt
     if body.is_some_and(|Json(v)| v["from"].as_str().is_some_and(|from| from != task.asker_id)) {
         return Err(bad("Only the Bot that asked for this task can cancel it"));
     }
-    app.cancel(&task).map_err(bad)?;
+    app.cancel(id).map_err(bad)?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -476,9 +482,10 @@ async fn handoff(State(app): State<AppState>, Json(v): Json<Value>) -> Result<St
     let bot = v["from"].as_str().and_then(|id| app.db.bot(id)).ok_or_else(|| bad("Unknown Bot (BOT_ID)"))?;
     let text = v["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("Say what you need"))?;
     let text: String = text.chars().take(300).collect();
-    let wait = Duration::from_secs(9 * 60); // under the 10 minute max most harnesses allow a command
-    Ok(match app.handoff(&bot, &text, wait).await {
+    let caller = app.caller(&bot.id, v["run"].as_i64()).map_err(bad)?;
+    Ok(match app.handoff(&bot, caller, &text, app.cfg.ask_timeout).await {
         Some(answer) => format!("The user answered: {answer}"),
+        None if caller.worker => "The user hasn't answered yet. Run the same command again to keep waiting, or finish and say what you need.".into(),
         None => "The user hasn't answered yet. Stop here and tell them in one line what you need. You'll get their answer as a new message.".into(),
     })
 }

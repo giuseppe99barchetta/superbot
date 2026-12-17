@@ -11,8 +11,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 const FAKE_HARNESS: &str = r#"#!/bin/sh
-for PROMPT; do :; done
+for PROMPT; do case "$LAST" in --session-id|--resume|resume) SESSION=$PROMPT;; esac; LAST=$PROMPT; done
 echo "$BOT_ID $(printf %s "$PROMPT" | tr '\n' ' ')" >> "$FAKE_DIR/runs"
+echo "start $BOT_RUN $BOT_ID $SESSION $PWD" >> "$FAKE_DIR/log"
+trap 'echo "end $BOT_RUN" >> "$FAKE_DIR/log"' EXIT
 say() { printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$1"; }
 mark() { : > "$FAKE_DIR/$1"; }
 await() { n=0; while [ ! -e "$FAKE_DIR/$1" ] && [ $n -lt 1000 ]; do sleep 0.02; n=$((n+1)); done; }
@@ -30,6 +32,11 @@ struct Server {
 impl Server {
     fn start() -> Server {
         Server::with(new_dir(), &[])
+    }
+
+    /// One task at a time.
+    fn serial() -> Server {
+        Server::with(new_dir(), &[("MAX_WORKERS", "1")])
     }
 
     fn with(dir: PathBuf, envs: &[(&'static str, &'static str)]) -> Server {
@@ -97,8 +104,34 @@ impl Server {
         self.json("GET", &format!("/api/bots/{bot}/messages"), Value::Null).as_array().unwrap().clone()
     }
 
+    /// Every stored message of this role, also those that the chat doesn't show.
     fn role(&self, bot: &str, role: &str) -> Vec<Value> {
-        self.messages(bot).into_iter().filter(|m| m["role"] == role).collect()
+        let db = self.db();
+        let mut s = db.prepare("SELECT id, text, reply_to, error FROM messages WHERE bot_id = ? AND role = ? ORDER BY id").unwrap();
+        let row = |r: &rusqlite::Row| Ok(json!({ "id": r.get::<_, i64>(0)?, "text": r.get::<_, String>(1)?, "replyTo": r.get::<_, Option<i64>>(2)?, "error": r.get::<_, bool>(3)? }));
+        s.query_map([bot, role], row).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// The starts of a Bot's harness: (message, session, folder).
+    fn starts(&self, bot: &str) -> Vec<(i64, String, String)> {
+        let log = self.read("log");
+        let starts = log.lines().map(|l| l.split(' ').collect::<Vec<_>>()).filter(|l| l[0] == "start" && l[2] == bot);
+        starts.map(|l| (l[1].parse().unwrap(), l[3].into(), l[4].into())).collect()
+    }
+
+    /// What was running at each start, the new one last: from the log, so it's what really happened.
+    fn overlaps(&self) -> Vec<Vec<i64>> {
+        let (mut now, mut seen) = (Vec::new(), Vec::new());
+        for l in self.read("log").lines() {
+            let id: i64 = l.split(' ').nth(1).unwrap().parse().unwrap();
+            if l.starts_with("start") {
+                now.push(id);
+                seen.push(now.clone());
+            } else {
+                now.retain(|n| *n != id);
+            }
+        }
+        seen
     }
 
     fn botctl(&self, bot: &str, args: &[&str]) -> Command {
@@ -135,7 +168,7 @@ impl Server {
         until("all Bots idle", || {
             let open = "SELECT count(*) FROM messages WHERE status IN ('queued', 'running')";
             self.db().query_row(open, [], |r| r.get::<_, i64>(0)).unwrap() == 0
-                && self.json("GET", "/api/bots", Value::Null).as_array().unwrap().iter().all(|b| b["working"] == false)
+                && self.json("GET", "/api/bots", Value::Null).as_array().unwrap().iter().all(|b| b["active"] == 0)
         });
     }
 
@@ -428,7 +461,7 @@ fn message_status_frames_its_bubbles() {
 }
 
 fn restart_keeps_tasks(signal: &str) {
-    let mut s = Server::start();
+    let mut s = Server::serial();
     let (a, b) = (s.bot("Ann"), s.bot("Ben"));
     s.script(&b, r#"case "$PROMPT" in *first) say half; mark started; await never;; *) say fine;; esac"#);
     let first = ask_and_leave(&s, &a, &b, "first");
@@ -473,30 +506,31 @@ fn restart_while_reading_a_result_points_to_it() {
 }
 
 #[test]
-fn stop_keeps_results_and_tells_askers() {
+fn stop_ends_the_conversation_only() {
     let s = Server::start();
     let (a, b, c) = (s.bot("Ann"), s.bot("Ben"), s.bot("Cat"));
-    s.script(&b, r#"case "$PROMPT" in "(Result"*) say read;; *) mark "started"; await never;; esac"#);
-    let running = ask_and_leave(&s, &a, &b, "one");
-    s.await_mark("started");
-    let queued = ask_and_leave(&s, &a, &b, "two");
-    let user = s.user(&b, "three");
+    s.script(&b, r#"case "$PROMPT" in "(Result"*) say read;; "(Task"*) mark working; await task; say fine;; *) mark started; await never;; esac"#);
     s.script(&c, "await go; say ok");
+    let task = ask_and_leave(&s, &a, &b, "one");
+    s.await_mark("working");
+    let talk = s.user(&b, "two");
+    s.await_mark("started");
+    let dropped = s.user(&b, "three");
     let result = ask_and_leave(&s, &b, &c, "for Ben");
     s.mark("go");
     until("Cat's result", || s.role(&b, "reply").len() == 1);
     s.json("POST", &format!("/api/bots/{b}/stop"), Value::Null);
-    assert!(s.delivered(&a, running).starts_with("Task cancelled: "));
-    assert!(s.delivered(&a, queued).starts_with("Task cancelled: "));
-    assert_eq!((s.task(running).0, s.task(queued).0), ("cancelled".into(), "cancelled".into()));
+    until("the stop", || s.status(talk) == "done" && s.status(dropped) == "done");
+    assert_eq!(s.task(task).0, "running");
+    s.mark("task");
+    assert_eq!(s.delivered(&a, task), "fine");
     assert_eq!(s.delivered(&b, result), "ok");
-    assert_eq!(s.status(user), "done");
-    assert_eq!(s.runs(&b).len(), 2); // the stopped task and the result
+    assert_eq!(s.runs(&b).len(), 3); // the task, the stopped message, and the result
 }
 
 #[test]
 fn deleting_a_working_bot_tells_the_asker() {
-    let s = Server::start();
+    let s = Server::serial();
     let (a, b) = (s.bot("Ann"), s.bot("Ben"));
     s.script(&b, "say half; mark started; trap 'say bye; exit' TERM; await never");
     let running = ask_and_leave(&s, &a, &b, "one");
@@ -696,7 +730,7 @@ fn coordinator_stays_free_while_tasks_run() {
 
 #[test]
 fn delegate_returns_at_once_even_if_the_bot_is_busy() {
-    let s = Server::start();
+    let s = Server::serial();
     let (a, b) = (s.primary(), s.bot("Ben"));
     s.script(&b, "mark started; await go; say ok");
     let first = task_id(&s.ok(&a, &["delegate", "Ben", "one"]));
@@ -704,7 +738,7 @@ fn delegate_returns_at_once_even_if_the_bot_is_busy() {
     let start = Instant::now();
     let out = s.ok(&a, &["delegate", "Ben", "two"]);
     assert!(start.elapsed() < Duration::from_secs(1));
-    assert!(out.contains("They're busy, so it's in their queue."), "{out}");
+    assert!(out.contains("It's queued until there's room."), "{out}");
     let second = task_id(&out);
 
     // The same command again joins the open task.
@@ -791,7 +825,7 @@ fn ask_waits_only_when_it_should() {
 
 #[test]
 fn cancel_reaches_queued_and_running_tasks() {
-    let s = Server::start();
+    let s = Server::serial();
     let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cat"));
     s.script(&b, r#"mark started; case "$PROMPT" in *three) say ok;; *) say half; await never;; esac"#);
     let [running, queued, last] = ["one", "two", "three"].map(|t| task_id(&s.ok(&a, &["delegate", "Ben", t])));
@@ -836,4 +870,148 @@ fn tasks_need_a_login() {
     for (method, path) in [("GET", "/api/tasks?from=x"), ("GET", "/api/tasks/1"), ("POST", "/api/tasks/1/cancel")] {
         assert_eq!(s.http(method, path, Value::Null).0, 401);
     }
+}
+
+// Workers: tasks run next to the Bot's chat, each in its own session.
+
+#[test]
+fn tasks_run_in_their_own_sessions() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    let session = |id: &str| s.db().query_row("SELECT session_id FROM bots WHERE id = ?", [id], |r| r.get::<_, Option<String>>(0)).unwrap();
+    s.user(&b, "hello");
+    s.idle();
+    let chat = session(&b);
+    s.script(&b, r#"T=$(printf %s "$PROMPT" | tail -n 1); mark "at-$T"; await "go-$T"; say "did $T""#);
+    let ids = ["one", "two"].map(|t| task_id(&s.ok(&a, &["delegate", "Ben", t])));
+    s.await_mark("at-one");
+    s.await_mark("at-two");
+    let bot = |s: &Server| s.json("GET", "/api/bots", Value::Null).as_array().unwrap().iter().find(|x| x["id"] == json!(b)).unwrap().clone();
+    assert_eq!((&bot(&s)["active"], &bot(&s)["working"]), (&json!(2), &json!(false)));
+
+    // The Bot still talks to its user.
+    s.script(&b, "say here");
+    let user = s.user(&b, "busy?");
+    until("the answer", || s.status(user) == "done");
+    s.mark("go-two");
+    assert_eq!({ until("two", || s.role(&a, "reply").len() == 1); s.task(ids[1]).1 }, "did two");
+    s.mark("go-one");
+    assert_eq!((s.delivered(&a, ids[0]), s.delivered(&a, ids[1])), ("did one".into(), "did two".into()));
+
+    let starts = s.starts(&b);
+    assert_eq!(starts.len(), 4);
+    let (hello, one, two, busy) = (&starts[0], starts.iter().find(|x| x.0 == ids[0]).unwrap(), starts.iter().find(|x| x.0 == ids[1]).unwrap(), &starts[3]);
+    assert_eq!((Some(&hello.1), Some(&busy.1), session(&b)), (chat.as_ref(), chat.as_ref(), chat.clone()));
+    assert!(one.1 != two.1 && one.1 != hello.1 && two.1 != hello.1);
+    for t in [one, two] {
+        assert!(t.2.ends_with(&format!("/workspace/tasks/{}", t.0)), "{}", t.2);
+        assert!(!Path::new(&t.2).exists(), "an empty folder stays behind");
+    }
+    // The chat shows the talk only, and isn't marked as unread by a task.
+    let texts: Vec<_> = s.messages(&b).iter().map(|m| m["text"].as_str().unwrap().to_string()).collect();
+    assert_eq!(texts, ["hello", "ok", "busy?", "here"]);
+    assert_eq!((&bot(&s)["active"], &bot(&s)["preview"]), (&json!(0), &json!("here")));
+}
+
+#[test]
+fn a_task_can_hand_the_screen_to_the_user() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&b, r#"case "$PROMPT" in "(Task"*) say "$(botctl handoff "Log in")";; esac"#);
+    let id = task_id(&s.ok(&a, &["delegate", "Ben", "order"]));
+    until("the card", || s.messages(&b).len() == 1);
+    let card = s.messages(&b)[0].clone();
+    assert_eq!((&card["replyTo"], &card["question"]["title"]), (&json!(id), &json!("Log in")));
+    s.json("POST", &format!("/api/bots/{b}/messages"), json!({ "text": "Done", "answer": { "messageId": card["id"], "option": 0 } }));
+    assert_eq!(s.delivered(&a, id), "The user answered: Done");
+}
+
+#[test]
+fn limits_hold_and_every_task_runs_once() {
+    let s = Server::start();
+    let (a, b, c, d) = (s.primary(), s.bot("Ben"), s.bot("Cat"), s.bot("Dan"));
+    for bot in [&b, &c, &d] {
+        s.script(bot, r#"case "$PROMPT" in "(Task"*) mark "at-$BOT_RUN"; await "go-$BOT_RUN";; esac; say ok"#);
+    }
+    let ids: Vec<i64> = ["Ben", "Ben", "Ben", "Cat", "Cat", "Dan"].iter().enumerate().map(|(i, to)| task_id(&s.ok(&a, &["delegate", to, &format!("t{i}")]))).collect();
+    let running = |want: &[usize]| {
+        for (i, id) in ids.iter().enumerate() {
+            assert_eq!(s.task(*id).0 == "running", want.contains(&i), "task {i}");
+        }
+    };
+    for i in [0, 1, 3] {
+        s.await_mark(&format!("at-{}", ids[i])); // Ben is full, so Cat goes before his third
+    }
+    running(&[0, 1, 3]);
+    // Chats don't wait for room.
+    let talks = [s.user(&a, "you there?"), s.user(&d, "and you?")];
+    until("the chats", || talks.iter().all(|t| s.status(*t) == "done"));
+    running(&[0, 1, 3]);
+    s.mark(&format!("go-{}", ids[0]));
+    s.await_mark(&format!("at-{}", ids[2]));
+    for id in &ids {
+        s.mark(&format!("go-{id}"));
+    }
+    for id in &ids {
+        assert_eq!(s.delivered(&a, *id), "ok");
+    }
+    for now in s.overlaps() {
+        let now: Vec<_> = now.iter().filter_map(|id| ids.iter().position(|x| x == id)).collect();
+        assert!(now.len() <= 3 && now.iter().filter(|i| **i < 3).count() <= 2, "{now:?}");
+    }
+    let mut runs: Vec<i64> = [&b, &c, &d].iter().flat_map(|x| s.starts(x)).map(|x| x.0).filter(|id| ids.contains(id)).collect();
+    runs.sort();
+    assert_eq!(runs, ids);
+}
+
+#[test]
+fn tasks_from_a_routine_go_last() {
+    let s = Server::serial();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&b, r#"mark started; await go; say ok"#);
+    let first = task_id(&s.ok(&a, &["delegate", "Ben", "first"]));
+    s.await_mark("started");
+    s.script(&a, r#"case "$PROMPT" in "(Scheduled"*) botctl delegate Ben daily; mark daily;; esac"#);
+    s.json("POST", &format!("/api/bots/{a}/routines"), json!({ "name": "Daily", "cron": "* * * * *", "instruction": "check" }));
+    until("the routine", || s.dir.join("daily").exists());
+    let daily = s.role(&b, "peer")[1]["id"].as_i64().unwrap();
+    let last = task_id(&s.ok(&a, &["delegate", "Ben", "last"]));
+    s.mark("go");
+    s.idle();
+    assert_eq!(s.starts(&b).iter().map(|x| x.0).collect::<Vec<_>>(), [first, last, daily]);
+}
+
+#[test]
+fn a_task_can_ask_when_everything_is_full() {
+    let s = Server::with(new_dir(), &[("MAX_WORKERS", "1"), ("ASK_TIMEOUT_SECONDS", "1")]);
+    let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cat"));
+    s.script(&b, r#"botctl ask --wait Cat "how much" > "$FAKE_DIR/first"; mark late; await answered
+        sleep 0.2; botctl ask --wait Cat "how much" > "$FAKE_DIR/second"; botctl ask Cat "leftover" > "$FAKE_DIR/third"; say "cost $(cat "$FAKE_DIR/second")""#);
+    s.script(&c, r#"botctl ask --wait Ben deeper 2> "$FAKE_DIR/refused"; case "$PROMPT" in *leftover) await never;; esac
+        await late; say 42; mark answered"#);
+    let id = task_id(&s.ok(&a, &["delegate", "Ben", "buy"]));
+    assert_eq!(s.delivered(&a, id), "cost 42");
+    assert_eq!(s.read("first").trim(), "Still working. Run the same command again to keep waiting.");
+    assert!(s.read("refused").contains("can't ask other Bots"));
+    let asked: Vec<_> = s.role(&c, "peer").iter().map(|m| s.task(m["id"].as_i64().unwrap()).0).collect();
+    assert_eq!(asked, ["done", "cancelled"], "asked once, and nothing outlives who asked");
+    assert!(s.role(&b, "reply").is_empty());
+}
+
+#[test]
+fn a_cancelled_task_never_runs() {
+    let s = Server::serial();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&b, r#"say ok"#);
+    for i in 0..20 {
+        // The first one ends while the second is cancelled.
+        let ids = ["x", "y"].map(|t| task_id(&s.ok(&a, &["delegate", "Ben", &format!("{t}{i}")])));
+        let _ = s.botctl(&a, &["cancel", &ids[1].to_string()]).output().unwrap();
+        until("both", || ids.iter().all(|id| !["queued", "running"].contains(&s.task(*id).0.as_str())));
+        let (status, _, error) = s.task(ids[1]);
+        let ran = s.starts(&b).iter().any(|x| x.0 == ids[1]);
+        assert!(!(ran && error == "Cancelled before it started."), "{status}");
+    }
+    s.idle();
+    assert_eq!(s.role(&a, "reply").len(), 40);
 }

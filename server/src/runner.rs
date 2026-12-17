@@ -1,16 +1,24 @@
-//! Runs Bots: one message at a time per Bot, the user's first. Builds the system prompt
-//! (identity, rules, memory), streams harness events to the web app, and saves replies.
+//! Runs Bots. Each has one conversation, which handles one message at a time, the user's first.
+//! Tasks from other Bots run next to it as workers, each in its own session. Builds the system
+//! prompt (identity, rules, memory), streams harness events to the web app, and saves replies.
 
 use crate::adapters::{self, AbortReason, AgentEvent, RunInput};
-use crate::db::{Bot, BotPatch, Db, Message, Task};
+use crate::db::{Bot, BotPatch, Db, Message};
 use crate::screen::{self, Screens};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{broadcast, oneshot, watch};
+
+/// How many tasks may run at once.
+pub struct Limits {
+    pub workers: usize,
+    pub per_bot: usize,
+    pub per_harness: usize,
+}
 
 pub struct Config {
     pub data_dir: PathBuf,
@@ -21,17 +29,30 @@ pub struct Config {
     pub api_url: String,
     pub bot_token: String,
     pub run_timeout: Duration,
+    /// How long `botctl ask` and `handoff` wait. Harnesses stop a command after 10 minutes at most.
+    pub ask_timeout: Duration,
     pub default_harness: String,
+    pub limits: Limits,
 }
 
 struct Run {
     /// The message being worked on.
     message: i64,
-    role: String,
     /// One per message: stays the same if the harness has to start twice.
     abort: watch::Sender<AbortReason>,
     status: String,
     draft: String,
+}
+
+impl Run {
+    fn new(message: i64) -> Run {
+        Run { message, abort: watch::channel(None).0, status: "Thinking".into(), draft: String::new() }
+    }
+
+    /// The first reason stays.
+    fn stop(&self, reason: &'static str) {
+        self.abort.send_if_modified(|r| r.get_or_insert(reason) == &reason);
+    }
 }
 
 /// How a message ended: a task status and, unless "done", why.
@@ -40,11 +61,66 @@ type End = (&'static str, Option<String>);
 const DELETED: &str = "The Bot was deleted.";
 const ARRIVES: &str = "Finish your turn now: don't wait or check on it. The result will arrive as a new message.";
 
+/// A Bot's conversation.
 #[derive(Default)]
-struct BotState {
+struct Chat {
     queue: VecDeque<Message>,
     draining: bool,
     run: Option<Run>,
+}
+
+/// A task at work: the Bot's identity and memory, in a session of its own.
+struct Worker {
+    bot: String,
+    harness: String,
+    dir: PathBuf,
+    lock: Option<String>,
+    /// Asked by another task, which waits for it and lends it its place.
+    nested: bool,
+    run: Run,
+    /// Answers to what this task asked, that came while its command wasn't waiting. By Bot and question.
+    answers: HashMap<(String, String), String>,
+}
+
+#[derive(Default)]
+struct State {
+    chats: HashMap<String, Chat>,
+    workers: HashMap<i64, Worker>,
+}
+
+impl State {
+    fn run(&mut self, message: i64) -> Option<&mut Run> {
+        if let Some(w) = self.workers.get_mut(&message) {
+            return Some(&mut w.run);
+        }
+        self.chats.values_mut().filter_map(|c| c.run.as_mut()).find(|r| r.message == message)
+    }
+
+    /// May this task start now? `primary` is the Bot whose chat must never wait, so it takes no place.
+    fn admits(&self, new: &Worker, primary: &str, max: &Limits) -> bool {
+        let overlap = |w: &Worker| w.dir.starts_with(&new.dir) || new.dir.starts_with(&w.dir) || (w.lock.is_some() && w.lock == new.lock);
+        if self.workers.values().any(overlap) {
+            return false;
+        }
+        let count = |f: &dyn Fn(&Worker) -> bool| self.workers.values().filter(|w| !w.nested && f(w)).count();
+        let chats = self.chats.iter().filter(|(id, c)| *id != primary && c.run.is_some()).count();
+        new.nested
+            || (count(&|_| true) + chats < max.workers
+                && count(&|w| w.bot == new.bot) < max.per_bot
+                && count(&|w| w.harness == new.harness) < max.per_harness)
+    }
+
+    /// How many things this Bot is doing.
+    fn active(&self, bot_id: &str) -> usize {
+        self.chats.get(bot_id).is_some_and(|c| c.run.is_some()) as usize + self.workers.values().filter(|w| w.bot == bot_id).count()
+    }
+}
+
+/// Who runs a command: the message a Bot is working on, and whether that is a task.
+#[derive(Clone, Copy)]
+pub struct Caller {
+    run: Option<i64>,
+    pub worker: bool,
 }
 
 pub struct App {
@@ -54,7 +130,8 @@ pub struct App {
     pub tx: broadcast::Sender<String>,
     /// Each Bot's screen. None when this server has no display tools.
     pub screens: Option<Screens>,
-    bots: Mutex<HashMap<String, BotState>>,
+    /// Locked after `waiters`, before the database.
+    state: Mutex<State>,
     /// Bots waiting on `botctl ask` or `botctl handoff`, by the message's id.
     waiters: Mutex<HashMap<i64, oneshot::Sender<String>>>,
     closing: AtomicBool,
@@ -62,19 +139,36 @@ pub struct App {
 
 impl App {
     pub fn new(db: Db, cfg: Config, screens: Option<Screens>) -> Arc<App> {
-        Arc::new(App { db, cfg, tx: broadcast::channel(1024).0, screens, bots: Mutex::default(), waiters: Mutex::default(), closing: AtomicBool::new(false) })
+        Arc::new(App { db, cfg, tx: broadcast::channel(1024).0, screens, state: Mutex::default(), waiters: Mutex::default(), closing: AtomicBool::new(false) })
     }
 
+    /// Is this Bot doing anything, in its chat or on a task?
     pub fn is_running(&self, bot_id: &str) -> bool {
-        self.state().get(bot_id).is_some_and(|s| s.run.is_some())
+        self.state().active(bot_id) > 0
+    }
+
+    /// `run` is the message that the Bot's command belongs to. None = its conversation.
+    pub fn caller(&self, bot_id: &str, run: Option<i64>) -> Result<Caller, String> {
+        let st = self.state();
+        let chat = st.chats.get(bot_id).and_then(|c| c.run.as_ref()).map(|r| r.message);
+        let worker = run.is_some_and(|id| st.workers.get(&id).is_some_and(|w| w.bot == bot_id));
+        if run.is_some() && !worker && run != chat {
+            return Err("This run has already ended".into());
+        }
+        Ok(Caller { run: if worker { run } else { chat }, worker })
+    }
+
+    /// Is the caller a task that another task asked for?
+    pub fn is_nested(&self, caller: Caller) -> bool {
+        caller.worker && caller.run.and_then(|id| self.db.task(id)).is_some_and(|t| t.nested)
     }
 
     pub fn send(&self, v: Value) {
         let _ = self.tx.send(v.to_string());
     }
 
-    fn state(&self) -> std::sync::MutexGuard<'_, HashMap<String, BotState>> {
-        self.bots.lock().unwrap_or_else(|e| e.into_inner())
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// What the web app sees for a Bot.
@@ -88,7 +182,9 @@ impl App {
             "id": b.id, "name": b.name, "color": b.color, "shape": b.shape, "harness": b.harness, "model": b.model, "effort": b.effort,
             "primary": b.primary, "hidden": b.hidden, "unread": b.unread, "preview": preview.unwrap_or_default(), "working": false,
         });
-        if let Some(run) = self.state().get(&b.id).and_then(|s| s.run.as_ref()) {
+        let st = self.state();
+        v["active"] = json!(st.active(&b.id));
+        if let Some(run) = st.chats.get(&b.id).and_then(|c| c.run.as_ref()) {
             v["working"] = json!(true);
             v["status"] = json!(run.status);
             v["draft"] = json!(run.draft);
@@ -102,7 +198,11 @@ impl App {
         }
     }
 
+    /// Shows a message in the chat, if it belongs there.
     pub fn push_message(&self, m: &Message) {
+        if !self.db.in_chat(m.id) {
+            return;
+        }
         let bot = self.db.bot(&m.bot_id).map(|b| self.bot_view(&b));
         self.send(json!({ "type": "message", "message": m, "bot": bot }));
     }
@@ -129,10 +229,16 @@ impl App {
         }
     }
 
+    /// Where tasks get their own folder.
+    fn task_dirs(&self) -> PathBuf {
+        self.cfg.workspace.join("tasks")
+    }
+
+    /// Queues a message for the Bot's conversation.
     pub fn enqueue(self: &Arc<Self>, msg: Message) {
         let bot_id = msg.bot_id.clone();
         let mut st = self.state();
-        let s = st.entry(bot_id.clone()).or_default();
+        let s = st.chats.entry(bot_id.clone()).or_default();
         insert(&mut s.queue, msg);
         if !s.draining {
             s.draining = true;
@@ -146,47 +252,100 @@ impl App {
             // and whoever looks for a message finds it either queued or running.
             let (msg, abort) = {
                 let mut st = self.state();
-                let Some(s) = st.get_mut(&bot_id) else { return };
+                let Some(s) = st.chats.get_mut(&bot_id) else { return };
                 s.run = None;
                 if self.closing.load(Ordering::SeqCst) {
                     return; // left as is: the next start picks it up
                 }
                 let Some(msg) = s.queue.pop_front() else {
-                    st.remove(&bot_id);
+                    st.chats.remove(&bot_id);
                     self.send(json!({ "type": "status", "botId": bot_id, "working": false }));
-                    return;
+                    drop(st);
+                    self.push_bot(&bot_id);
+                    return self.schedule(); // it made room
                 };
-                let abort = watch::channel(None).0;
-                s.run = Some(Run { message: msg.id, role: msg.role.clone(), abort: abort.clone(), status: "Thinking".into(), draft: String::new() });
+                let run = Run::new(msg.id);
+                let abort = run.abort.clone();
+                s.run = Some(run);
                 self.send(json!({ "type": "status", "botId": bot_id, "working": true, "status": "Thinking" }));
                 (msg, abort)
             };
-            let timeout = self.cfg.run_timeout;
-            let timer = tokio::spawn({
-                let abort = abort.clone();
-                async move {
-                    tokio::time::sleep(timeout).await;
-                    abort.send_if_modified(|r| r.get_or_insert("timeout") == &"timeout");
-                }
-            });
-            let mut end: End = ("failed", Some(DELETED.into()));
-            if let Some(bot) = self.db.bot(&bot_id) {
-                end = self.run_one(bot, &msg, abort.subscribe()).await;
-            }
-            timer.abort();
-            if self.closing.load(Ordering::SeqCst) {
-                continue; // left "running": the next start reports it
-            }
-            if msg.role == "peer" {
-                self.finish_task(msg.id, end);
-            } else {
+            self.db.set_status(msg.id, "running");
+            self.work(&bot_id, &msg, None, abort).await;
+            if !self.closing.load(Ordering::SeqCst) {
                 self.db.set_status(msg.id, "done");
-            }
+            } // else left "running": the next start reports it
         }
     }
 
-    async fn run_one(self: &Arc<Self>, mut bot: Bot, msg: &Message, abort: watch::Receiver<AbortReason>) -> End {
-        self.db.start(msg.id).unwrap();
+    /// Starts the queued tasks that have room. One that doesn't never holds up the others.
+    /// Called whenever something that could make room, or a new task, comes up.
+    pub fn schedule(self: &Arc<Self>) {
+        let mut st = self.state();
+        if self.closing.load(Ordering::SeqCst) {
+            return;
+        }
+        let primary = self.db.bots().into_iter().find(|b| b.primary).map(|b| b.id).unwrap_or_default();
+        for task in self.db.ready() {
+            let (Some(bot), Some(msg)) = (self.db.bot(&task.bot_id), self.db.message(task.id)) else { continue };
+            let dir = task.dir.clone().map(PathBuf::from).unwrap_or_else(|| self.task_dirs().join(task.id.to_string()));
+            let run = Run::new(task.id);
+            let abort = run.abort.clone();
+            let worker = Worker { bot: bot.id, harness: bot.harness.clone(), dir: dir.clone(), lock: task.lock, nested: task.nested, run, answers: HashMap::new() };
+            if !st.admits(&worker, &primary, &self.cfg.limits) {
+                continue;
+            }
+            // In the map first, so whoever sees it running can stop it.
+            st.workers.insert(task.id, worker);
+            if !self.db.start_task(task.id, &bot.harness, &dir.to_string_lossy()).unwrap() {
+                st.workers.remove(&task.id);
+                continue;
+            }
+            tokio::spawn(self.clone().run_task(msg, dir, abort));
+        }
+    }
+
+    async fn run_task(self: Arc<Self>, msg: Message, dir: PathBuf, abort: watch::Sender<AbortReason>) {
+        self.push_bot(&msg.bot_id);
+        let end = match std::fs::create_dir_all(&dir) {
+            Ok(()) => self.work(&msg.bot_id, &msg, Some(&dir), abort).await,
+            Err(e) => ("failed", Some(format!("Can't create {}: {e}", dir.display()))),
+        };
+        let _ = std::fs::remove_dir(&dir); // only if empty
+        let closing = self.closing.load(Ordering::SeqCst); // then it's left "running": the next start reports it
+        if !closing {
+            self.finish_task(msg.id, end, false);
+        }
+        self.state().workers.remove(&msg.id);
+        if !closing {
+            // Nobody waits for what it asked any more.
+            for id in self.db.nested_tasks(msg.id) {
+                let _ = self.end_task(id, "stopped", ("cancelled", Some("The task that asked for it ended.".into())));
+            }
+        }
+        self.push_bot(&msg.bot_id);
+        self.schedule();
+    }
+
+    /// Runs one message on the Bot's harness, within the time limit. `dir` is the folder of a task.
+    async fn work(&self, bot_id: &str, msg: &Message, dir: Option<&Path>, abort: watch::Sender<AbortReason>) -> End {
+        let timeout = self.cfg.run_timeout;
+        let timer = tokio::spawn({
+            let abort = abort.clone();
+            async move {
+                tokio::time::sleep(timeout).await;
+                abort.send_if_modified(|r| r.get_or_insert("timeout") == &"timeout");
+            }
+        });
+        let end = match self.db.bot(bot_id) {
+            Some(bot) => self.run_one(bot, msg, dir, abort.subscribe()).await,
+            None => ("failed", Some(DELETED.into())),
+        };
+        timer.abort();
+        end
+    }
+
+    async fn run_one(&self, bot: Bot, msg: &Message, dir: Option<&Path>, abort: watch::Receiver<AbortReason>) -> End {
         if adapters::get(&bot.harness).is_none() {
             return self.fail(&bot.id, msg.id, "failed", format!("Unknown harness \"{}\".", bot.harness));
         }
@@ -199,9 +358,19 @@ impl App {
             _ => msg.text.clone(),
         };
 
+        // A task never touches the session of the Bot's conversation.
+        let save_session = |s: Option<String>| match dir {
+            Some(_) => self.db.set_task_session(msg.id, s.as_deref()),
+            None => drop(self.db.update_bot(&bot.id, BotPatch { session_id: Some(s), ..Default::default() })),
+        };
+        let mut session = match dir {
+            Some(_) => self.db.task(msg.id).and_then(|t| t.session_id),
+            None => bot.session_id.clone(),
+        };
         for attempt in 0..2 {
             let mut env = HashMap::from([
                 ("BOT_ID".to_string(), bot.id.clone()),
+                ("BOT_RUN".to_string(), msg.id.to_string()),
                 ("BOT_API".to_string(), self.cfg.api_url.clone()),
                 ("BOT_TOKEN".to_string(), self.cfg.bot_token.clone()),
             ]);
@@ -214,9 +383,9 @@ impl App {
             }
             let input = RunInput {
                 prompt: prompt.clone(),
-                system: self.system_prompt(&bot),
-                session_id: bot.session_id.clone(),
-                cwd: self.cfg.workspace.clone(),
+                system: self.system_prompt(&bot, dir),
+                session_id: session.clone(),
+                cwd: dir.unwrap_or(&self.cfg.workspace).to_path_buf(),
                 model: bot.model.clone(),
                 effort: bot.effort.clone(),
                 env,
@@ -228,30 +397,35 @@ impl App {
             let id = bot.id.clone();
             adapters::run(adapters::get(&bot.harness).unwrap(), input, abort.clone(), |e| match e {
                 AgentEvent::Session(s) => {
-                    if self.db.bot(&id).and_then(|b| b.session_id).as_deref() != Some(&s) {
-                        self.db.update_bot(&id, BotPatch { session_id: Some(Some(s)), ..Default::default() });
+                    if session.as_ref() != Some(&s) {
+                        save_session(Some(s.clone()));
+                        session = Some(s);
                     }
                 }
                 AgentEvent::TextDelta(t) => {
-                    let draft = self.with_run(&id, |r| { r.draft.push_str(&t); r.draft.clone() });
-                    self.send(json!({ "type": "draft", "botId": id, "text": draft }));
+                    let draft = self.with_run(msg.id, |r| { r.draft.push_str(&t); r.draft.clone() });
+                    if dir.is_none() {
+                        self.send(json!({ "type": "draft", "botId": id, "text": draft }));
+                    }
                 }
                 AgentEvent::Text(t) => {
-                    self.with_run(&id, |r| r.draft.clear());
+                    self.with_run(msg.id, |r| r.draft.clear());
                     replies += 1;
                     self.say(&id, msg.id, &t, false);
                 }
                 AgentEvent::Tool { name, detail } => {
                     let status = tool_label(&name, &detail);
-                    self.with_run(&id, |r| r.status = status.clone());
-                    self.send(json!({ "type": "status", "botId": id, "working": true, "status": status }));
+                    self.with_run(msg.id, |r| r.status = status.clone());
+                    if dir.is_none() {
+                        self.send(json!({ "type": "status", "botId": id, "working": true, "status": status }));
+                    }
                 }
                 AgentEvent::Error(m) => errors.push(m),
                 AgentEvent::Recovered => errors.clear(),
             })
             .await;
             // The stream may have ended without a final block: keep what was streamed.
-            let draft = self.with_run(&id, |r| std::mem::take(&mut r.draft));
+            let draft = self.with_run(msg.id, |r| std::mem::take(&mut r.draft));
             if !draft.trim().is_empty() {
                 replies += 1;
                 self.say(&id, msg.id, &draft, false);
@@ -264,9 +438,9 @@ impl App {
                     || ((m.contains("session") || m.contains("conversation"))
                         && (m.contains("not found") || m.contains("no such") || m.contains("does not exist")))
             });
-            if lost && bot.session_id.is_some() && replies == 0 && attempt == 0 {
-                self.db.update_bot(&id, BotPatch { session_id: Some(None), ..Default::default() });
-                bot.session_id = None;
+            if lost && session.is_some() && replies == 0 && attempt == 0 {
+                save_session(None);
+                session = None;
                 continue;
             }
 
@@ -302,42 +476,47 @@ impl App {
         };
         let quote = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect::<String>();
         let asked = task.text.map(|t| format!(" You asked: \"{}\".", quote(&t))).unwrap_or_default();
+        let partial = if task.status != "done" && task.started_at.is_some() { " Part of it may already be done: check the real state before asking again." } else { "" };
         let request = self.db.request(task.origin_id).map(|m| format!(" It belongs to this request: \"{}\".", quote(&m.text)));
         format!(
-            "(Result of task #{} from {from}: {}.{asked}{} Tell the user what matters, or delegate the next step.)",
+            "(Result of task #{} from {from}: {}.{partial}{asked}{} Tell the user what matters, or delegate the next step.)",
             task.id,
             task.status,
             request.unwrap_or_default()
         )
     }
 
-    fn with_run<T: Default>(&self, bot_id: &str, f: impl FnOnce(&mut Run) -> T) -> T {
-        self.state().get_mut(bot_id).and_then(|s| s.run.as_mut()).map(f).unwrap_or_default()
-    }
-
-    /// Is this Bot working on a task for another Bot?
-    pub fn on_task(&self, bot_id: &str) -> bool {
-        self.state().get(bot_id).and_then(|s| s.run.as_ref()).is_some_and(|r| r.role == "peer")
+    fn with_run<T: Default>(&self, message: i64, f: impl FnOnce(&mut Run) -> T) -> T {
+        self.state().run(message).map(f).unwrap_or_default()
     }
 
     /// Queues a task. If the same one is still open, its outcome goes where it was going:
     /// then the second value says where, and `waiter` is dropped.
-    fn add_task(self: &Arc<Self>, from: &Bot, to: &Bot, text: &str, waiter: Option<oneshot::Sender<String>>) -> Result<(Message, Option<String>), String> {
-        let origin = self.state().get(&from.id).and_then(|s| s.run.as_ref()).map(|r| r.message);
+    fn add_task(self: &Arc<Self>, from: &Bot, caller: Caller, to: &Bot, text: &str, waiter: Option<oneshot::Sender<String>>) -> Result<(i64, Option<String>), String> {
         // Held until the waiter is in, so the task can't end in between. See `finish_task`.
         let mut waiters = self.waiters.lock().unwrap();
-        let (msg, new) = self.db.add_task(&to.id, &from.id, text, origin).map_err(|e| e.to_string())?;
+        let (msg, new) = {
+            // The asking task can't end before this one is stored, so it finds it when it does.
+            let mut st = self.state();
+            if caller.worker {
+                let me = caller.run.and_then(|id| st.workers.get_mut(&id)).ok_or("This run has already ended")?;
+                if let Some(answer) = me.answers.remove(&(to.id.clone(), text.to_string())) {
+                    return Ok((0, Some(answer)));
+                }
+            }
+            self.db.add_task(&to.id, &from.id, text, caller.run, &self.task_dirs()).map_err(|e| e.to_string())?
+        };
         if !new {
             let already = format!("Task #{} is already with {}.", msg.id, to.name);
             match waiters.get(&msg.id) {
                 Some(tx) if !tx.is_closed() => {
-                    let there = "Another command is waiting for it and will print the result. It comes as a new message only if that command stops waiting.";
-                    return Ok((msg, Some(format!("{already} {there}"))));
+                    let late = if caller.worker { "" } else { " It comes as a new message only if that command stops waiting." };
+                    return Ok((msg.id, Some(format!("{already} Another command is waiting for it and will print the result.{late}"))));
                 }
                 Some(_) if waiter.is_some() => {} // that client hung up with no promise made: take its place
                 _ => {
                     waiters.remove(&msg.id); // from here on a message is promised
-                    return Ok((msg, Some(format!("{already} {ARRIVES}"))));
+                    return Ok((msg.id, Some(format!("{already} {ARRIVES}"))));
                 }
             }
         }
@@ -347,43 +526,47 @@ impl App {
         drop(waiters);
         if new {
             self.push_message(&msg);
-            self.enqueue(msg.clone());
+            self.schedule();
         }
-        Ok((msg, None))
+        Ok((msg.id, None))
     }
 
     /// Hands a task to another Bot without waiting. Returns what to tell the asker.
-    pub fn delegate(self: &Arc<Self>, from: &Bot, to: &Bot, text: &str) -> Result<String, String> {
-        let busy = self.is_running(&to.id);
-        let (msg, joined) = self.add_task(from, to, text, None)?;
-        let queued = if busy { " They're busy, so it's in their queue." } else { "" };
-        Ok(joined.unwrap_or_else(|| format!("Task #{} is with {}.{queued} {ARRIVES}", msg.id, to.name)))
+    pub fn delegate(self: &Arc<Self>, from: &Bot, caller: Caller, to: &Bot, text: &str) -> Result<String, String> {
+        let (id, joined) = self.add_task(from, caller, to, text, None)?;
+        let queued = self.db.task(id).is_some_and(|t| t.status == "queued");
+        let queued = if queued { " It's queued until there's room." } else { "" };
+        Ok(joined.unwrap_or_else(|| format!("Task #{id} is with {}.{queued} {ARRIVES}", to.name)))
     }
 
     /// Another Bot asks this one something. Resolves with the reply, or None if it
     /// takes longer than `wait`; then the reply is delivered to the asker later.
+    /// A task that asks gets no such message, but it can ask again to keep waiting.
     /// If the same task is already open and its result goes elsewhere, says so at once.
-    pub async fn ask(self: &Arc<Self>, from: &Bot, to: &Bot, text: &str, wait: Duration) -> Result<Option<String>, String> {
+    pub async fn ask(self: &Arc<Self>, from: &Bot, caller: Caller, to: &Bot, text: &str, wait: Duration) -> Result<Option<String>, String> {
         let (tx, mut rx) = oneshot::channel();
-        let (msg, joined) = self.add_task(from, to, text, Some(tx))?;
+        let (id, joined) = self.add_task(from, caller, to, text, Some(tx))?;
         if joined.is_some() {
             return Ok(joined);
         }
         if let Ok(reply) = tokio::time::timeout(wait, &mut rx).await {
             return Ok(reply.ok());
         }
-        self.waiters.lock().unwrap().remove(&msg.id);
+        let mut waiters = self.waiters.lock().unwrap();
+        if !caller.worker {
+            waiters.remove(&id); // from here on a message is promised
+        }
         rx.close();
+        drop(waiters);
         Ok(rx.try_recv().ok()) // the answer may have come at the very last moment
     }
 
     /// The Bot needs the user on its screen (a login, 2FA, a CAPTCHA). Posts a card
     /// with "Done" and waits for the answer, or None after `wait`; then the answer
     /// reaches the Bot later as a normal message.
-    pub async fn handoff(&self, bot: &Bot, text: &str, wait: Duration) -> Option<String> {
+    pub async fn handoff(&self, bot: &Bot, caller: Caller, text: &str, wait: Duration) -> Option<String> {
         let q = json!({ "title": text, "options": ["Done", "I can't right now"], "handoff": true });
-        let running = self.state().get(&bot.id).and_then(|s| s.run.as_ref()).map(|r| r.message);
-        let m = self.db.add_bubble(&bot.id, running, "", Some(&q), false)?;
+        let m = self.db.add_bubble(&bot.id, caller.run, "", Some(&q), false)?;
         let (tx, rx) = oneshot::channel();
         self.waiters.lock().unwrap().insert(m.id, tx);
         self.push_message(&m);
@@ -400,15 +583,28 @@ impl App {
         if is_handoff { self.waiters.lock().unwrap().remove(&message_id) } else { None }
     }
 
-    /// Ends a task and hands its outcome to whoever asked: the waiting `botctl ask`,
-    /// or, if nobody is waiting, as a new message in the asker's queue.
-    fn finish_task(self: &Arc<Self>, id: i64, (status, error): End) {
+    /// Ends a task and hands its outcome to whoever asked: the waiting `botctl ask`, or, if nobody
+    /// is waiting, as a new message in the asker's conversation. With `queued`, only if it hasn't
+    /// started. False if there was nothing to end.
+    fn finish_task(self: &Arc<Self>, id: i64, (status, error): End, queued: bool) -> bool {
         // Held until the task has ended, so nobody joins it once its waiter is taken.
         let mut waiters = self.waiters.lock().unwrap();
-        let waiter = waiters.remove(&id).filter(|tx| !tx.is_closed());
-        let Some((text, reply)) = self.db.finish_task(id, status, error.as_deref(), waiter.is_none()).unwrap() else { return };
-        let reply = match waiter.map(|tx| tx.send(text)) {
-            Some(Err(unsent)) => self.db.add_reply(id, &unsent).unwrap(),
+        let waiting = waiters.get(&id).is_some_and(|tx| !tx.is_closed());
+        let Some((text, reply)) = self.db.finish_task(id, status, error.as_deref(), !waiting, queued).unwrap() else { return false };
+        let unsent = match waiters.remove(&id).filter(|_| waiting) {
+            Some(tx) => tx.send(text).err(),
+            None => reply.is_none().then_some(text),
+        };
+        let reply = match unsent.and_then(|text| Some((text, self.db.task(id)?))) {
+            // Kept for the task that asked, if it asks again.
+            Some((text, t)) if t.nested => {
+                let mut st = self.state();
+                if let Some(w) = t.origin_id.and_then(|o| st.workers.get_mut(&o)) {
+                    w.answers.insert((t.bot_id, t.text.unwrap_or_default()), text);
+                }
+                None
+            }
+            Some((text, _)) if waiting => self.db.add_reply(id, &text).unwrap(),
             _ => reply,
         };
         drop(waiters);
@@ -416,6 +612,7 @@ impl App {
             self.push_message(&m);
             self.enqueue(m);
         }
+        true
     }
 
     /// Saves one Bot chat bubble. A trailing ```question block becomes a choice card.
@@ -425,77 +622,87 @@ impl App {
         self.push_message(&m);
     }
 
-    /// Stops the current work and drops what is queued. Results of delegated tasks stay queued,
-    /// and whoever asked for a dropped task is told.
-    pub fn stop(self: &Arc<Self>, bot_id: &str) {
-        self.clear(bot_id, "stopped", |m| m.role != "reply", ("cancelled", Some("Stopped before it started.".into())));
+    /// Stops the conversation and drops what is queued, except results of delegated tasks.
+    /// The Bot's own tasks go on.
+    pub fn stop(&self, bot_id: &str) {
+        self.clear(bot_id, "stopped", |m| m.role != "reply");
     }
 
     /// Deletes the Bot, then ends its work: once it's gone, nothing new can be queued for it.
     pub fn delete_bot(self: &Arc<Self>, bot_id: &str) {
         self.db.delete_bot(bot_id);
-        self.clear(bot_id, "deleted", |_| true, ("failed", Some(DELETED.into())));
+        self.clear(bot_id, "deleted", |_| true);
+        for id in self.db.open_tasks(bot_id) {
+            let _ = self.end_task(id, "deleted", ("failed", Some(DELETED.into())));
+        }
     }
 
     /// Cancels an open task. If it's running, its outcome is delivered once the harness has exited.
-    pub fn cancel(self: &Arc<Self>, task: &Task) -> Result<(), String> {
-        {
-            let mut st = self.state();
-            let s = st.get_mut(&task.bot_id).ok_or("Task already finished")?;
-            if let Some(r) = s.run.as_ref().filter(|r| r.message == task.id) {
-                r.abort.send_if_modified(|v| v.get_or_insert("stopped") == &"stopped");
-                return Ok(());
-            }
-            let at = s.queue.iter().position(|m| m.id == task.id).ok_or("Task already finished")?;
-            s.queue.remove(at);
-        }
-        self.finish_task(task.id, ("cancelled", Some("Cancelled before it started.".into())));
-        Ok(())
+    pub fn cancel(self: &Arc<Self>, id: i64) -> Result<(), String> {
+        self.end_task(id, "stopped", ("cancelled", Some("Cancelled before it started.".into())))
     }
 
-    fn clear(self: &Arc<Self>, bot_id: &str, reason: &'static str, drop: impl Fn(&Message) -> bool, end: End) {
+    /// Stops a running task, or ends a queued one with `end`.
+    fn end_task(self: &Arc<Self>, id: i64, reason: &'static str, end: End) -> Result<(), String> {
+        for _ in 0..2 {
+            {
+                let st = self.state();
+                let open = self.db.task(id).is_some_and(|t| t.finished_at.is_none());
+                if let Some(w) = st.workers.get(&id).filter(|_| open) {
+                    w.run.stop(reason);
+                    return Ok(());
+                }
+            }
+            if self.finish_task(id, end.clone(), true) {
+                return Ok(());
+            }
+            // It started, or ended, in the meantime.
+        }
+        Err("Task already finished".into())
+    }
+
+    fn clear(&self, bot_id: &str, reason: &'static str, drop: impl Fn(&Message) -> bool) {
         let dropped = {
             let mut st = self.state();
-            let Some(s) = st.get_mut(bot_id) else { return };
+            let Some(s) = st.chats.get_mut(bot_id) else { return };
             if let Some(r) = &s.run {
-                r.abort.send_if_modified(|v| v.get_or_insert(reason) == &reason);
+                r.stop(reason);
             }
             let (dropped, kept): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut s.queue).into_iter().partition(drop);
             s.queue = kept;
             dropped
         };
         for m in dropped {
-            if m.role == "peer" {
-                self.finish_task(m.id, end.clone());
-            } else {
-                self.db.set_status(m.id, "done");
-            }
+            self.db.set_status(m.id, "done");
         }
     }
 
-    /// Kills running agents. Queued messages run after the restart.
+    /// Kills running agents. Queued work runs after the restart.
     pub fn shutdown(&self) {
+        let st = self.state();
         self.closing.store(true, Ordering::SeqCst);
-        for s in self.state().values() {
-            if let Some(r) = &s.run {
-                r.abort.send_if_modified(|v| v.get_or_insert("shutdown") == &"shutdown");
-            }
+        for r in st.chats.values().filter_map(|c| c.run.as_ref()).chain(st.workers.values().map(|w| &w.run)) {
+            r.stop("shutdown");
         }
     }
 
     pub fn is_idle(&self) -> bool {
-        self.state().values().all(|s| s.run.is_none())
+        let st = self.state();
+        st.workers.is_empty() && st.chats.values().all(|c| c.run.is_none())
     }
 
-    /// After a restart: queued messages run. Interrupted ones are reported, not
+    /// After a restart: queued work runs. Interrupted ones are reported, not
     /// re-run, because re-running could repeat actions like sending an email.
     pub fn recover(self: &Arc<Self>) {
+        for id in self.db.open_nested() {
+            self.db.finish_task(id, "cancelled", Some("A server restart ended the task that asked for it."), false, false).unwrap();
+        }
         for id in self.db.lost_tasks() {
-            self.db.finish_task(id, "failed", Some(DELETED), true).unwrap();
+            self.db.finish_task(id, "failed", Some(DELETED), true, false).unwrap();
         }
         for m in self.db.pending().iter().filter(|m| m.status.as_deref() == Some("running")) {
             let notice = match (m.role.as_str(), m.reply_to) {
-                ("peer", _) => "A server restart interrupted this task. Part of it may already be done: check the real state before asking again.".into(),
+                ("peer", _) => "A server restart interrupted this task.".into(),
                 (_, Some(task)) => format!("A server restart interrupted me while I was handling the result of task #{task}. The result is saved: `botctl task {task}`."),
                 _ => "A server restart interrupted me before I finished. Send it again if you still need it.".to_string(),
             };
@@ -504,12 +711,14 @@ impl App {
         // Only now that every outcome is queued: the first message starts right away.
         let mut queued = self.db.pending();
         queued.sort_by_key(rank);
-        for m in queued {
+        for m in queued.into_iter().filter(|m| m.role != "peer") {
             self.enqueue(m);
         }
+        self.schedule();
     }
 
-    fn system_prompt(&self, bot: &Bot) -> String {
+    /// `dir` is the folder of a task.
+    fn system_prompt(&self, bot: &Bot, dir: Option<&Path>) -> String {
         let read = |p: PathBuf| std::fs::read_to_string(p).unwrap_or_default().trim().to_string();
         let others: Vec<String> =
             self.db.bots().iter().filter(|b| b.id != bot.id).map(|b| format!("- {} (id {})", b.name, b.id)).collect();
@@ -518,6 +727,7 @@ impl App {
         } else {
             ""
         };
+        let botctl = self.cfg.bin_dir.join("botctl").display().to_string();
         format!(
             r#"You are {name}, an AI teammate of {user}.{primary}
 They talk to you in a chat app, like messaging a coworker. Finish work end to end.
@@ -540,7 +750,7 @@ They talk to you in a chat app, like messaging a coworker. Finish work end to en
 
 ## Routines
 - For recurring or scheduled work, use `{botctl}`. Run `{botctl} help` to see how.
-{screen}
+{screen}{task}
 ## Style
 - Reply like a teammate in chat: short, plain English. Markdown is fine.
 - Each separate text block you write is shown as its own chat bubble. Before long work, send a one-line heads-up.
@@ -552,23 +762,22 @@ They talk to you in a chat app, like messaging a coworker. Finish work end to en
 
 ## Other Bots
 {others}
-- To hand another Bot a task, run: {botctl} delegate "<Bot name or id>" "<task>". It returns at once. Then finish your turn: the result arrives later as a new message.{delegate}
-- Never wait for a task or check on it in a loop. `{botctl} tasks` lists what you handed out, `{botctl} task <id>` shows one in full, `{botctl} cancel <id>` stops it.
-- Only for a quick question you need answered right now, or while you work on a task for another Bot: {botctl} ask --wait "<Bot name or id>" "<message>". It prints their reply. Give the command a long timeout (10 minutes). If they take longer, their reply arrives later as a new message.
+{bots}
 - Only loop in another Bot when the user asks or it clearly helps. Never ask the Bot that is asking you.
 
 Current time: {now}."#,
             name = bot.name,
             // Full path: some harnesses run commands in a login shell that resets PATH.
-            botctl = self.cfg.bin_dir.join("botctl").display(),
-            screen = if self.screens.is_some() { screen_prompt(&self.cfg.bin_dir.join("botctl").display().to_string()) } else { String::new() },
+            botctl = botctl,
+            task = dir.map(|d| task_prompt(d, &self.cfg.workspace)).unwrap_or_default(),
+            bots = if dir.is_some() { ask_prompt(&botctl) } else { delegate_prompt(&botctl, bot.primary) },
+            screen = if self.screens.is_some() { screen_prompt(&botctl) } else { String::new() },
             user = self.cfg.user_name,
-            ws = self.cfg.workspace.display(),
+            ws = dir.unwrap_or(&self.cfg.workspace).display(),
             mem_path = self.memory_file(&bot.id).display(),
             user_path = self.user_file().display(),
             mem = read(self.memory_file(&bot.id)),
             user_facts = read(self.user_file()),
-            delegate = if bot.primary { " Delegate long work, so you stay free for the user." } else { "" },
             others = if others.is_empty() { "None yet.".into() } else { others.join("\n") },
             now = chrono::Local::now().format("%A, %B %-d, %Y, %H:%M (UTC%:z)"),
         )
@@ -617,6 +826,38 @@ fn tool_label(name: &str, detail: &str) -> String {
         format!("Using {name}")
     };
     if detail.is_empty() { verb } else { format!("{verb}: {detail}") }
+}
+
+/// For a run that does a task: its folder, and where its answer goes.
+fn task_prompt(dir: &Path, shared: &Path) -> String {
+    format!(
+        r#"
+## This task
+- You are working on one task for another Bot, in a session of its own. Your chat with the user goes on separately, and you don't see it here.
+- Work in {}. It belongs to this task. Shared files are in {}. Don't touch folders of other tasks.
+- Your final answer is the result the other Bot gets. Make it complete: what you did, where it is, and what is left.
+"#,
+        dir.display(),
+        shared.display()
+    )
+}
+
+fn delegate_prompt(botctl: &str, primary: bool) -> String {
+    let free = if primary { " Delegate long work, so you stay free for the user." } else { "" };
+    format!(
+        r#"- To hand another Bot a task, run: {botctl} delegate "<Bot name or id>" "<task>". It returns at once. Then finish your turn: the result arrives later as a new message.{free}
+- The Bot does each task in a new session, next to its own chat: it sees its memory and your text, nothing else. Put all the context it needs in the text.
+- Never wait for a task or check on it in a loop. `{botctl} tasks` lists what you handed out, `{botctl} task <id>` shows one in full, `{botctl} cancel <id>` stops it.
+- Only for a quick question you need answered right now: {botctl} ask --wait "<Bot name or id>" "<message>". It prints their reply. Give the command a long timeout (10 minutes). If they take longer, their reply arrives later as a new message."#
+    )
+}
+
+/// A task can't hand out work: its answer goes out when its turn ends.
+fn ask_prompt(botctl: &str) -> String {
+    format!(
+        r#"- If you need another Bot for this task, run: {botctl} ask --wait "<Bot name or id>" "<message>". It prints their reply. Give the command a long timeout (10 minutes). If they take longer, run the same command again to keep waiting.
+- They see only your text and their own memory. Put all the context they need in it. If you are answering such a question yourself, you can't ask others."#
+    )
 }
 
 /// How to use the Bot's screen. Tools are plain CLIs, so this works on every harness.
