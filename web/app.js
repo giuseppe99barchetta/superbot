@@ -432,10 +432,24 @@ function apply(e) {
     if (!e.working) delete drafts[e.botId];
     if ("active" in e) delete stops[`chat-${e.botId}`]; // that run is over: this is the next one, or none
   } else if (e.type === "task") {
-    if (tasks && e.task.bot === details.bot) tasks[e.task.id] = e.task;
-  } else if (e.type === "routines") {
-    if (details.routines && e.botId === details.bot) setRoutines(e.routines);
+    if (e.bot === details.bot) refresh(fetchTasks);
+  } else if (e.type === "routine") {
+    if (e.botId !== details.bot) return;
+    const known = details.routines?.find((r) => r.id === e.id);
+    if (known) {
+      known.enabled = e.enabled;
+      setRoutines(details.routines.filter((r) => r.enabled !== null)); // null: deleted
+    }
+    refresh(fetchRoutines);
   }
+}
+
+// Updates about tasks and routines don't carry the details: one new read gets them for all that came together.
+const refreshes = new Set(); // not started yet
+function refresh(fetchAndStore) {
+  if (refreshes.has(fetchAndStore)) return;
+  refreshes.add(fetchAndStore);
+  read(() => { refreshes.delete(fetchAndStore); return fetchAndStore(); }).catch(loadLater);
 }
 
 function connect() {
@@ -459,7 +473,8 @@ const unreachable = (why = "trying again…") => write($("history"), `<div class
 
 let loading = null; // the load that hasn't started yet: one is enough
 let loadRetry;
-const loadLater = () => { clearTimeout(loadRetry); loadRetry = setTimeout(load, 2000); };
+let stale = false; // a read failed: what shows may be old until the next load
+const loadLater = () => { stale = true; renderDetails(); clearTimeout(loadRetry); loadRetry = setTimeout(load, 2000); };
 let toOpen = null; // a new Bot, opened as soon as it's known
 async function load() {
   clearTimeout(loadRetry);
@@ -475,6 +490,7 @@ async function load() {
       ({ me, harnesses, defaultHarness, bots } = state);
       ids.forEach((id, i) => { messages[id] = lists[i]; delete stops[`chat-${id}`]; });
       for (const b of bots) drafts[b.id] = b.draft;
+      stale = false;
     }));
   } catch (err) {
     if (first) unreachable(err.message);
@@ -677,6 +693,7 @@ function renderDetails() {
   if (document.activeElement?.id !== "d-name") write($("d-hero"), `${avatar(b.color, b.shape, 120)}
       <input class="d-name" id="d-name" value="${esc(b.name)}" maxlength="60" title="Rename" spellcheck="false" />`);
   for (const t of $("d-tabs").children) t.classList.toggle("on", t.dataset.tab === details.tab);
+  write($("d-stale"), stale ? "Couldn't refresh. Trying again…" : "");
   $("d-activity").hidden = details.tab !== "activity";
   $("d-settings").hidden = details.tab !== "settings";
   if (details.tab === "activity") renderTasks(b);

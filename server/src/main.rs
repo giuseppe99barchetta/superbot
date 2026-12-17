@@ -519,7 +519,7 @@ async fn create_routine(State(app): State<AppState>, Path(id): Path<String>, Jso
     };
     cron::parse(cron_expr).map_err(bad)?;
     let routine = app.db.add_routine(&id, name, cron_expr, instruction);
-    app.push_routines(&id);
+    app.push_routine(&id, &routine.id);
     Ok((StatusCode::CREATED, Json(json!(routine))))
 }
 
@@ -530,13 +530,13 @@ async fn update_routine(State(app): State<AppState>, Path(id): Path<String>, Jso
         cron::parse(c).map_err(bad)?;
     }
     app.db.update_routine(&id, v["name"].as_str(), cron_expr, v["instruction"].as_str(), v["enabled"].as_bool());
-    app.push_routines(&bot_id);
+    app.push_routine(&bot_id, &id);
     Ok(Json(json!(app.db.routine(&id))))
 }
 
 async fn delete_routine(State(app): State<AppState>, Path(id): Path<String>) -> Res {
     let bot_id = app.db.routine(&id).ok_or_else(|| not_found("Routine"))?.bot_id;
     app.db.delete_routine(&id);
-    app.push_routines(&bot_id);
+    app.push_routine(&bot_id, &id);
     Ok(Json(json!({ "ok": true })))
 }

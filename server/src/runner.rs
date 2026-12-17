@@ -206,8 +206,9 @@ impl App {
         v
     }
 
-    // What goes out about a Bot, a task, or routines is read and sent under the state lock: the last update
-    // that arrives is always the newest.
+    // What goes out about a Bot, a task, or a routine is read and sent under the state lock: the last update
+    // that arrives is always the newest. Every open page gets it, so one about a task or a routine only says
+    // which one and its state. Pages read the rest from the API.
 
     pub fn push_bot(&self, id: &str) {
         let st = self.state();
@@ -239,15 +240,16 @@ impl App {
     }
 
     fn push_task(&self, id: i64) {
-        let st = self.state();
+        let _st = self.state();
         if let Some(t) = self.db.task(id) {
-            self.send(json!({ "type": "task", "task": self.task_view(&st, &t) }));
+            self.send(json!({ "type": "task", "id": id, "bot": t.bot_id, "status": t.status }));
         }
     }
 
-    pub fn push_routines(&self, bot_id: &str) {
+    /// `enabled` is null once it's deleted.
+    pub fn push_routine(&self, bot_id: &str, id: &str) {
         let _st = self.state();
-        self.send(json!({ "type": "routines", "botId": bot_id, "routines": self.db.routines(Some(bot_id)) }));
+        self.send(json!({ "type": "routine", "botId": bot_id, "id": id, "enabled": self.db.routine(id).map(|r| r.enabled) }));
     }
 
     /// Shows a message in the chat, if it belongs there.

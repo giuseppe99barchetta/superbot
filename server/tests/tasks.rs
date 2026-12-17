@@ -1485,53 +1485,65 @@ fn every_change_of_a_task_is_sent() {
     let tool = r#"printf '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}\n'"#;
     s.script(&b, &format!(r#"case "$PROMPT" in *crash) echo nope >&2; exit 1;; esac; {tool}; mark "at-$BOT_RUN"; await "go-$BOT_RUN"; say ok"#));
     let seen = updates(&s);
-    // (status, phase, waitsFor) of a task, without repeats.
-    let of = |id: i64| {
-        let seen = seen.lock().unwrap();
-        let mut list: Vec<Value> = seen.iter().filter(|e| e["type"] == "task" && e["task"]["id"] == id)
-            .map(|e| json!([e["task"]["status"], e["task"]["phase"], e["task"]["waitsFor"]])).collect();
+    // Reads the list again at every update, like the web app: (status, phase, waitsFor) as last read.
+    let mut read = (0, std::collections::HashMap::new());
+    let mut shows = |id: i64, want: Value| until(&format!("{want}"), || {
+        let new = seen.lock().unwrap()[read.0..].to_vec();
+        read.0 += new.len();
+        for e in new.iter().filter(|e| e["type"] == "task") {
+            let list = s.json("GET", &format!("/api/tasks?bot={}", e["bot"].as_str().unwrap()), Value::Null);
+            for t in list.as_array().into_iter().flatten() {
+                read.1.insert(t["id"].as_i64().unwrap(), json!([t["status"], t["phase"], t["waitsFor"]]));
+            }
+        }
+        read.1.get(&id) == Some(&want)
+    });
+    let statuses = |id: i64| {
+        let mut list: Vec<Value> = seen.lock().unwrap().iter().filter(|e| e["type"] == "task" && e["id"] == id).map(|e| e["status"].clone()).collect();
         list.dedup();
-        list
-    };
-    let ends = |id: i64, want: Value| {
-        until(&format!("{want}"), || json!(of(id)) == want);
+        json!(list)
     };
     let id = task_id(&s.ok(&a, &["delegate", "Ben", "one"]));
     let next = task_id(&s.ok(&a, &["delegate", "--after", &id.to_string(), "Cat", "two"]));
     s.await_mark(&format!("at-{id}"));
+    shows(id, json!(["running", "Running: ls", null]));
+    shows(next, json!(["queued", null, id]));
     s.mark(&format!("go-{id}"));
-    ends(id, json!([["queued", null, null], ["running", "Thinking", null], ["running", "Running: ls", null], ["done", null, null]]));
-    ends(next, json!([["queued", null, id], ["queued", null, null], ["running", "Thinking", null], ["done", null, null]]));
+    shows(id, json!(["done", null, null]));
+    shows(next, json!(["done", null, null]));
+    for id in [id, next] {
+        assert_eq!(statuses(id), json!(["queued", "running", "done"]));
+    }
+    let queued = seen.lock().unwrap().iter().filter(|e| e["id"] == next && e["status"] == "queued").count();
+    assert_eq!(queued, 2, "created, and no longer waiting for the first");
 
     // Cancelled while it runs, and with it the chain that waited.
     let id = task_id(&s.ok(&a, &["delegate", "Ben", "three"]));
     let next = task_id(&s.ok(&a, &["delegate", "--after", &id.to_string(), "Cat", "four"]));
     s.await_mark(&format!("at-{id}"));
     s.json("POST", &format!("/api/tasks/{id}/cancel"), json!({}));
-    ends(id, json!([["queued", null, null], ["running", "Thinking", null], ["running", "Running: ls", null], ["cancelled", null, null]]));
-    ends(next, json!([["queued", null, id], ["cancelled", null, null]]));
+    shows(id, json!(["cancelled", null, null]));
+    shows(next, json!(["cancelled", null, null]));
+    assert_eq!((statuses(id), statuses(next)), (json!(["queued", "running", "cancelled"]), json!(["queued", "cancelled"])));
 
     // Failed, and one that ends because its Bot is deleted.
     let id = task_id(&s.ok(&a, &["delegate", "Ben", "crash"]));
-    ends(id, json!([["queued", null, null], ["running", "Thinking", null], ["failed", null, null]]));
+    shows(id, json!(["failed", null, null]));
     let running = task_id(&s.ok(&a, &["delegate", "Ben", "five"]));
     s.await_mark(&format!("at-{running}"));
     let waiting = task_id(&s.ok(&a, &["delegate", "--after", &running.to_string(), "Ben", "six"]));
     s.json("DELETE", &format!("/api/bots/{b}"), Value::Null);
-    ends(running, json!([["queued", null, null], ["running", "Thinking", null], ["running", "Running: ls", null], ["failed", null, null]]));
-    until("the last one", || of(waiting).last().is_some_and(|t| t[0] != "queued"));
+    until("both ends", || statuses(running) == json!(["queued", "running", "failed"]) && statuses(waiting).as_array().unwrap().len() == 2);
     s.idle();
     let at = seen.lock().unwrap().iter().position(|e| e["type"] == "botDeleted").unwrap();
     assert!(!seen.lock().unwrap()[at..].iter().any(|e| e["type"] == "bot" && e["bot"]["id"] == b.as_str()), "a deleted Bot never comes back");
 
-    // The list says the same as the last update, and stays short.
+    // The list stays short.
     s.script(&c, r#"echo "$(printf '%0400d' 0)" >&2; exit 1"#);
     let id = task_id(&s.ok(&a, &["delegate", "Cat", &"x".repeat(200)]));
     until("the failure", || s.task(id).0 == "failed");
     s.idle();
     for t in s.json("GET", &format!("/api/tasks?bot={c}"), Value::Null).as_array().unwrap() {
-        let last = |seen: &Vec<Value>| seen.iter().rfind(|e| e["type"] == "task" && e["task"]["id"] == t["id"]).map(|e| e["task"].clone());
-        until("the same task", || last(&seen.lock().unwrap()).as_ref() == Some(t));
         assert!(t.get("result").is_none() && t["updatedAt"] == t["finishedAt"], "{t}");
         assert!(t["text"].as_str().unwrap().len() <= 120 && t["error"].as_str().unwrap_or("").len() <= 300, "{t}");
     }
@@ -1584,21 +1596,51 @@ fn every_change_of_a_routine_is_sent() {
     let s = Server::start();
     let a = s.primary();
     let seen = updates(&s);
-    let sent = |n: usize, want: Value| {
-        let of = || seen.lock().unwrap().iter().filter(|e| e["type"] == "routines").cloned().collect::<Vec<_>>();
-        until("the update", || of().len() == n);
-        assert_eq!(of()[n - 1], json!({ "type": "routines", "botId": a, "routines": want }));
-    };
-    let mut r = s.json("POST", &format!("/api/bots/{a}/routines"), json!({ "name": "Yearly", "cron": "0 7 1 1 *", "instruction": "x" }));
-    sent(1, json!([r]));
+    let r = s.json("POST", &format!("/api/bots/{a}/routines"), json!({ "name": "Yearly", "cron": "0 7 1 1 *", "instruction": "x" }));
     let path = format!("/api/routines/{}", r["id"].as_str().unwrap());
-    for (n, on) in [(2, false), (3, true)] {
-        s.json("PATCH", &path, json!({ "enabled": on }));
-        r["enabled"] = json!(on);
-        sent(n, json!([r]));
+    for change in [json!({ "enabled": false }), json!({ "enabled": true }), json!({ "instruction": "y" })] {
+        s.json("PATCH", &path, change);
     }
     s.json("DELETE", &path, Value::Null);
-    sent(4, json!([]));
+    let sent = || seen.lock().unwrap().iter().filter(|e| e["type"] == "routine").cloned().collect::<Vec<_>>();
+    until("the updates", || sent().len() == 5);
+    let want = [json!(true), json!(false), json!(true), json!(true), Value::Null];
+    assert_eq!(sent(), want.map(|enabled| json!({ "type": "routine", "botId": a, "id": r["id"], "enabled": enabled })));
+}
+
+/// Every open page gets every update, so those about tasks and routines only say what changed.
+#[test]
+fn updates_dont_carry_private_text() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    let seen = updates(&s);
+    let r = s.json("POST", &format!("/api/bots/{a}/routines"), json!({ "name": "SECRET-name", "cron": "0 7 1 1 *", "instruction": "use SECRET-instruction" }));
+    let path = format!("/api/routines/{}", r["id"].as_str().unwrap());
+    for change in [json!({ "enabled": false }), json!({ "enabled": true }), json!({ "instruction": "SECRET-edit" })] {
+        s.json("PATCH", &path, change);
+    }
+    s.json("DELETE", &path, Value::Null);
+
+    s.script(&b, r#"printf '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"login LEAK-command"}}]}}\n'
+        case "$PROMPT" in *fail*) echo LEAK-error >&2; exit 1;; esac; say done"#);
+    let args = ["delegate", "--title", "SECRET-title", "--project", "SECRET-project", "--lock", "SECRET-lock", "Ben", "SECRET-prompt"];
+    let ids = [&args[..], &["delegate", "Ben", "SECRET-first-line fail"]].map(|args| task_id(&s.ok(&a, args)));
+    until("both to end", || ids.iter().all(|id| ["done", "failed"].contains(&s.task(*id).0.as_str())));
+    s.idle();
+    s.json("PATCH", &format!("/api/bots/{b}"), json!({ "name": "Last" }));
+    until("the last update", || seen.lock().unwrap().iter().any(|e| e["bot"]["name"] == "Last"));
+
+    let seen = seen.lock().unwrap();
+    for e in seen.iter() {
+        assert!(!e.to_string().contains("SECRET"), "{e}");
+        // What a run does and how it fails show in its Bot's chat, but not here.
+        if e["type"] == "task" || e["type"] == "routine" {
+            assert!(!e.to_string().contains("LEAK"), "{e}");
+            let keys: Vec<_> = e.as_object().unwrap().keys().map(String::as_str).collect();
+            assert_eq!(keys, if e["type"] == "task" { vec!["bot", "id", "status", "type"] } else { vec!["botId", "enabled", "id", "type"] });
+        }
+    }
+    assert_eq!(seen.iter().filter(|e| e["type"] == "routine").count(), 5);
 }
 
 #[test]
