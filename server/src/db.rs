@@ -114,9 +114,9 @@ pub struct Options {
     pub urgent: bool,
 }
 
-/// A task's outcome: what to tell the asker, the "reply" message if one was queued, and those of
-/// the tasks that went down with it but belong to other requests.
-pub type Outcome = (String, Option<Message>, Vec<Message>);
+/// A task's outcome: what to tell the asker, the "reply" message if one was queued, those of
+/// the tasks that went down with it but belong to other requests, and every task that waited for it.
+pub type Outcome = (String, Option<Message>, Vec<Message>, Vec<i64>);
 
 /// Prompts are one process argument, which Linux limits to 128 KB.
 const MAX_REPLY: usize = 20_000;
@@ -285,6 +285,7 @@ fn finish_task(c: &Connection, id: i64, status: &str, error: Option<&str>, reply
     let next: Vec<(i64, String, Option<String>, Option<i64>)> =
         c.prepare(next)?.query_map(params![id, done], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
     let request = root(c, task.origin_id);
+    let waited = next.iter().map(|n| n.0).collect();
     let (mut list, mut others) = (String::new(), Vec::new());
     for (n, title, bot, origin) in next {
         let same = root(c, origin) == request;
@@ -305,7 +306,7 @@ fn finish_task(c: &Connection, id: i64, status: &str, error: Option<&str>, reply
         text += &list;
     }
     let reply = if reply && !task.nested { add_reply(c, id, &text)? } else { None };
-    Ok(Some((text, reply, others)))
+    Ok(Some((text, reply, others, waited)))
 }
 
 fn request(c: &Connection, origin: Option<i64>) -> Option<Message> {
@@ -808,7 +809,7 @@ mod tests {
         db.add_bubble(&ben, Some(task.id), "", Some(&serde_json::json!({})), false);
         db.add_bubble(&ben, Some(task.id), "two", None, false);
         db.add_bubble(&ben, Some(task.id), "oops", None, true);
-        let (text, reply, _) = db.finish_task(task.id, "done", None, true, false).unwrap().unwrap();
+        let (text, reply, ..) = db.finish_task(task.id, "done", None, true, false).unwrap().unwrap();
         let reply = reply.unwrap();
         assert_eq!((text.as_str(), reply.bot_id, reply.reply_to), ("one\n\ntwo", ann.clone(), Some(task.id)));
         assert!(db.finish_task(task.id, "failed", Some("late"), true, false).unwrap().is_none());

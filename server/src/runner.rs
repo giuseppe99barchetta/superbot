@@ -3,7 +3,7 @@
 //! prompt (identity, rules, memory), streams harness events to the web app, and saves replies.
 
 use crate::adapters::{self, AbortReason, AgentEvent, RunInput};
-use crate::db::{reply_text, Bot, BotPatch, Db, Message, Options};
+use crate::db::{now, reply_text, Bot, BotPatch, Db, Message, Options, Task};
 use crate::screen::{self, Screens};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -41,6 +41,8 @@ struct Run {
     /// One per message: stays the same if the harness has to start twice.
     abort: watch::Sender<AbortReason>,
     status: String,
+    /// When it last did something, in ms.
+    active_at: i64,
     draft: String,
     /// Uses the Bot's screen and browser. One run at a time does; the others get a browser of their own.
     screen: bool,
@@ -48,7 +50,7 @@ struct Run {
 
 impl Run {
     fn new(message: i64, screen: bool) -> Run {
-        Run { message, screen, abort: watch::channel(None).0, status: "Thinking".into(), draft: String::new() }
+        Run { message, screen, abort: watch::channel(None).0, status: "Thinking".into(), active_at: now(), draft: String::new() }
     }
 
     /// The first reason stays.
@@ -214,6 +216,35 @@ impl App {
         }
     }
 
+    /// What the web app and `botctl tasks` see for a task: no full text or result.
+    fn task_view(&self, st: &State, t: &Task) -> Value {
+        let cut = |s: &Option<String>, n| s.as_ref().map(|s| s.chars().take(n).collect::<String>());
+        let mut v = json!(t);
+        v.as_object_mut().unwrap().remove("result");
+        v["text"] = json!(cut(&t.text, 120));
+        v["error"] = json!(cut(&t.error, 300));
+        let run = st.workers.get(&t.id).map(|w| &w.run).filter(|_| t.status == "running");
+        v["phase"] = json!(run.map(|r| &r.status));
+        v["updatedAt"] = json!(run.map(|r| r.active_at).or(t.finished_at).or(t.started_at).unwrap_or(t.created_at));
+        // The task it still waits for may be another Bot's, so only the server knows how that one is doing.
+        let open = |id: &i64| self.db.task(*id).is_some_and(|t| t.finished_at.is_none());
+        v["waitsFor"] = json!(t.after_id.filter(|_| t.status == "queued").filter(open));
+        v
+    }
+
+    /// See `Db::tasks`.
+    pub fn tasks(&self, bot: &str, does: bool) -> Vec<Value> {
+        let st = self.state();
+        self.db.tasks(bot, does).iter().map(|t| self.task_view(&st, t)).collect()
+    }
+
+    fn push_task(&self, id: i64) {
+        let st = self.state();
+        if let Some(t) = self.db.task(id) {
+            self.send(json!({ "type": "task", "task": self.task_view(&st, &t) }));
+        }
+    }
+
     /// Shows a message in the chat, if it belongs there.
     pub fn push_message(&self, m: &Message) {
         if !self.db.in_chat(m.id) {
@@ -337,6 +368,7 @@ impl App {
     }
 
     async fn run_task(self: Arc<Self>, msg: Message, dir: PathBuf, abort: watch::Sender<AbortReason>) {
+        self.push_task(msg.id);
         self.push_bot(&msg.bot_id);
         let end = match self.make_dirs(msg.id, &dir).await {
             Ok(()) if unchanged(&dir) => self.work(&msg.bot_id, &msg, Some(&dir), abort).await,
@@ -466,12 +498,18 @@ impl App {
                     self.with_run(msg.id, |r| r.draft.clear());
                     replies += 1;
                     self.say(&id, msg.id, &t, false);
+                    if dir.is_some() {
+                        self.with_run(msg.id, |r| r.active_at = now());
+                        self.push_task(msg.id);
+                    }
                 }
                 AgentEvent::Tool { name, detail } => {
                     let status = tool_label(&name, &detail);
-                    self.with_run(msg.id, |r| r.status = status.clone());
+                    self.with_run(msg.id, |r| (r.status, r.active_at) = (status.clone(), now()));
                     if dir.is_none() {
                         self.send(json!({ "type": "status", "botId": id, "working": true, "status": status }));
+                    } else {
+                        self.push_task(msg.id);
                     }
                 }
                 AgentEvent::Error(m) => errors.push(m),
@@ -579,6 +617,7 @@ impl App {
         }
         drop(waiters);
         if new {
+            self.push_task(msg.id);
             self.push_message(&msg);
             self.schedule();
         }
@@ -744,7 +783,7 @@ impl App {
         // Held until the task has ended, so nobody joins it once its waiter is taken.
         let mut waiters = self.waiters.lock().unwrap();
         let waiting = waiters.get(&id).is_some_and(|tx| !tx.is_closed());
-        let Some((text, reply, others)) = self.db.finish_task(id, status, error.as_deref(), !waiting, queued).unwrap() else { return false };
+        let Some((text, reply, others, next)) = self.db.finish_task(id, status, error.as_deref(), !waiting, queued).unwrap() else { return false };
         let unsent = match waiters.remove(&id).filter(|_| waiting) {
             Some(tx) => tx.send(text).err(),
             None => reply.is_none().then_some(text),
@@ -762,6 +801,9 @@ impl App {
             _ => reply,
         };
         drop(waiters);
+        for id in [id].into_iter().chain(next) {
+            self.push_task(id);
+        }
         for m in reply.into_iter().chain(others) {
             self.push_message(&m);
             self.enqueue(m);

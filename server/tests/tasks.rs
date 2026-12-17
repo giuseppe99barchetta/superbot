@@ -758,7 +758,7 @@ fn delegate_returns_at_once_even_if_the_bot_is_busy() {
     let list: Value = serde_json::from_str(&list).unwrap();
     let rows: Vec<_> = list.as_array().unwrap().iter().map(|t| (t["id"].as_i64().unwrap(), t["status"].as_str().unwrap(), t["text"].as_str().unwrap())).collect();
     assert_eq!(rows, [(first, "running", "one"), (second, "queued", "two")]);
-    assert!(list[0].get("result").is_none() && list[0].get("error").is_none());
+    assert!(list[0].get("result").is_none());
     s.mark("go");
     for id in [first, second] {
         assert_eq!(s.delivered(&a, id), "ok");
@@ -1467,6 +1467,65 @@ fn updates(s: &Server) -> std::sync::Arc<std::sync::Mutex<Vec<Value>>> {
         }
     });
     seen
+}
+
+#[test]
+fn every_change_of_a_task_is_sent() {
+    let s = Server::with(new_dir(), &[("MAX_WORKERS", "2")]);
+    let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cat"));
+    let tool = r#"printf '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}\n'"#;
+    s.script(&b, &format!(r#"case "$PROMPT" in *crash) echo nope >&2; exit 1;; esac; {tool}; mark "at-$BOT_RUN"; await "go-$BOT_RUN"; say ok"#));
+    let seen = updates(&s);
+    // (status, phase, waitsFor) of a task, without repeats.
+    let of = |id: i64| {
+        let seen = seen.lock().unwrap();
+        let mut list: Vec<Value> = seen.iter().filter(|e| e["type"] == "task" && e["task"]["id"] == id)
+            .map(|e| json!([e["task"]["status"], e["task"]["phase"], e["task"]["waitsFor"]])).collect();
+        list.dedup();
+        list
+    };
+    let ends = |id: i64, want: Value| {
+        until(&format!("{want}"), || json!(of(id)) == want);
+    };
+    let id = task_id(&s.ok(&a, &["delegate", "Ben", "one"]));
+    let next = task_id(&s.ok(&a, &["delegate", "--after", &id.to_string(), "Cat", "two"]));
+    s.await_mark(&format!("at-{id}"));
+    s.mark(&format!("go-{id}"));
+    ends(id, json!([["queued", null, null], ["running", "Thinking", null], ["running", "Running: ls", null], ["done", null, null]]));
+    ends(next, json!([["queued", null, id], ["queued", null, null], ["running", "Thinking", null], ["done", null, null]]));
+
+    // Cancelled while it runs, and with it the chain that waited.
+    let id = task_id(&s.ok(&a, &["delegate", "Ben", "three"]));
+    let next = task_id(&s.ok(&a, &["delegate", "--after", &id.to_string(), "Cat", "four"]));
+    s.await_mark(&format!("at-{id}"));
+    s.json("POST", &format!("/api/tasks/{id}/cancel"), json!({}));
+    ends(id, json!([["queued", null, null], ["running", "Thinking", null], ["running", "Running: ls", null], ["cancelled", null, null]]));
+    ends(next, json!([["queued", null, id], ["cancelled", null, null]]));
+
+    // Failed, and one that ends because its Bot is deleted.
+    let id = task_id(&s.ok(&a, &["delegate", "Ben", "crash"]));
+    ends(id, json!([["queued", null, null], ["running", "Thinking", null], ["failed", null, null]]));
+    let running = task_id(&s.ok(&a, &["delegate", "Ben", "five"]));
+    s.await_mark(&format!("at-{running}"));
+    let waiting = task_id(&s.ok(&a, &["delegate", "--after", &running.to_string(), "Ben", "six"]));
+    s.json("DELETE", &format!("/api/bots/{b}"), Value::Null);
+    ends(running, json!([["queued", null, null], ["running", "Thinking", null], ["running", "Running: ls", null], ["failed", null, null]]));
+    until("the last one", || of(waiting).last().is_some_and(|t| t[0] != "queued"));
+    s.idle();
+    let at = seen.lock().unwrap().iter().position(|e| e["type"] == "botDeleted").unwrap();
+    assert!(!seen.lock().unwrap()[at..].iter().any(|e| e["type"] == "bot" && e["bot"]["id"] == b.as_str()), "a deleted Bot never comes back");
+
+    // The list says the same as the last update, and stays short.
+    s.script(&c, r#"echo "$(printf '%0400d' 0)" >&2; exit 1"#);
+    let id = task_id(&s.ok(&a, &["delegate", "Cat", &"x".repeat(200)]));
+    until("the failure", || s.task(id).0 == "failed");
+    s.idle();
+    for t in s.json("GET", &format!("/api/tasks?bot={c}"), Value::Null).as_array().unwrap() {
+        let last = |seen: &Vec<Value>| seen.iter().rfind(|e| e["type"] == "task" && e["task"]["id"] == t["id"]).map(|e| e["task"].clone());
+        until("the same task", || last(&seen.lock().unwrap()).as_ref() == Some(t));
+        assert!(t.get("result").is_none() && t["updatedAt"] == t["finishedAt"], "{t}");
+        assert!(t["text"].as_str().unwrap().len() <= 120 && t["error"].as_str().unwrap_or("").len() <= 300, "{t}");
+    }
 }
 
 #[test]

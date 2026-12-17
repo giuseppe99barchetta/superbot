@@ -459,15 +459,7 @@ async fn list_tasks(State(app): State<AppState>, Query(q): Query<HashMap<String,
         (_, Some(bot)) => (bot, true),
         _ => return Err(bad("from or bot is required")),
     };
-    let mut list = json!(app.db.tasks(bot, does));
-    for t in list.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
-        t.remove("result");
-        t.remove("error");
-        if let Some(text) = t["text"].as_str().map(|s| s.chars().take(120).collect::<String>()) {
-            t["text"] = json!(text);
-        }
-    }
-    Ok(Json(list))
+    Ok(Json(json!(app.tasks(bot, does))))
 }
 
 async fn show_task(State(app): State<AppState>, Path(id): Path<i64>) -> Res {
