@@ -3930,3 +3930,38 @@ fn a_finished_task_runs_again_as_a_new_one() {
     assert_eq!(s.http("DELETE", &format!("/api/bots/{b}"), Value::Null).0, 200);
     assert_eq!(retry(id, USER, Value::Null).0, 400);
 }
+
+// While you were away
+
+#[test]
+fn away_tells_the_user_what_happened_since_their_last_visit() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let bearer = bot_auth(&s);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    let away = |auth: &str| s.http_as("GET", &format!("/api/bots/{b}/away"), auth, Value::Null);
+    let seen = || s.db().query_row("SELECT value FROM kv WHERE key = ?", [format!("seen:{b}")], |r| r.get::<_, i64>(0)).ok();
+    assert_eq!(away(&bearer).0, 403);
+    assert_eq!(s.http_as("GET", "/api/bots/nope/away", USER, Value::Null).0, 404);
+    assert_eq!(away(USER), (200, "null".into()), "first visit");
+
+    // A Bot reading doesn't count as a visit; the user does.
+    assert_eq!(s.http_as("POST", &format!("/api/bots/{b}/read"), &bearer, Value::Null).0, 200);
+    assert_eq!(seen(), None);
+    assert_eq!(s.http_as("POST", &format!("/api/bots/{b}/read"), USER, Value::Null).0, 200);
+    let at = seen().unwrap();
+    assert!((db_now() - at).abs() < 10_000);
+
+    s.script(&b, "echo nope >&2; exit 1");
+    let id = task_id(&s.ok(&a, &["delegate", "Ben", "fail"]));
+    assert!(s.delivered(&a, id).starts_with("Task failed: "));
+    assert_eq!(away(USER), (200, "null".into()), "under 30 minutes");
+
+    // 31 minutes ago: the failed task shows.
+    let back = at - 31 * 60_000;
+    let db = rusqlite::Connection::open(s.dir.join("data/app.sqlite")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    db.execute("UPDATE kv SET value = ? WHERE key = ?", rusqlite::params![back, format!("seen:{b}")]).unwrap();
+    let v: Value = serde_json::from_str(&away(USER).1).unwrap();
+    assert_eq!((v["since"].as_i64(), v["tasks"]["failed"].clone(), v["tasks"]["items"][0]["id"].as_i64()), (Some(back), json!(1), Some(id)));
+    assert_eq!(s.http_as("GET", &format!("/api/bots/{a}/away"), USER, Value::Null), (200, "null".into()), "only that Bot");
+}

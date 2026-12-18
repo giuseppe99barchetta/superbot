@@ -872,6 +872,7 @@ impl Db {
                 q["options"] = serde_json::json!(["Expired, not approved"]);
                 q["picked"] = 0.into();
                 q["expired"] = true.into();
+                q["expiredAt"] = at.into();
             }
         }
         // Under the connection's lock, read and write are one step.
@@ -936,6 +937,31 @@ impl Db {
         let sql = format!("SELECT json_object({TOTALS}) FROM usage u WHERE u.task_id = ?");
         let v: Value = serde_json::from_str(&self.c().query_row(&sql, [id], |r| r.get::<_, String>(0)).unwrap()).unwrap();
         (v["runs"] != 0).then_some(v)
+    }
+
+    /// What happened in a Bot since `since` (ms): its finished tasks, expired approvals, errors,
+    /// new chat messages, and cost. None when there is nothing to tell.
+    pub fn away(&self, bot: &str, since: i64) -> Option<Value> {
+        let c = self.c();
+        let one = |sql: &str| c.query_row(sql, params![bot, since], |r| r.get::<_, i64>(0)).unwrap();
+        let ended = "FROM tasks WHERE bot_id = ?1 AND finished_at >= ?2";
+        let count = |st: &str| one(&format!("SELECT COUNT(*) {ended} AND status IN ({st})"));
+        let (done, failed, cancelled) = (count("'done'"), count("'failed', 'interrupted'"), count("'cancelled'"));
+        let expired = one("SELECT COUNT(*) FROM messages WHERE bot_id = ?1 AND coalesce(json_extract(question, '$.approval'), 0)
+            AND coalesce(json_extract(question, '$.expired'), 0) AND coalesce(json_extract(question, '$.expiredAt'), created_at) >= ?2");
+        let errors = one("SELECT COUNT(*) FROM messages WHERE bot_id = ?1 AND role = 'bot' AND error = 1 AND created_at >= ?2");
+        let new = one(&format!("SELECT COUNT(*) FROM messages WHERE bot_id = ?1 AND role = 'bot' AND {IN_CHAT} AND created_at >= ?2"));
+        let cost: Option<f64> = c.query_row("SELECT SUM(cost_usd) FROM usage WHERE bot_id = ?1 AND created_at >= ?2", params![bot, since], |r| r.get(0)).unwrap();
+        if done + failed + cancelled + expired + errors + new == 0 && cost.unwrap_or(0.0) == 0.0 {
+            return None;
+        }
+        let mut s = c.prepare(&format!("SELECT json_object('id', id, 'title', title, 'status', status) {ended} ORDER BY finished_at DESC, id DESC LIMIT 5")).unwrap();
+        let items: Vec<Value> = s.query_map(params![bot, since], |r| r.get::<_, String>(0)).unwrap().filter_map(|j| serde_json::from_str(&j.ok()?).ok()).collect();
+        Some(serde_json::json!({
+            "since": since,
+            "tasks": { "done": done, "failed": failed, "cancelled": cancelled, "items": items },
+            "approvalsExpired": expired, "errors": errors, "newMessages": new, "costUsd": cost,
+        }))
     }
 
     // Telegram
@@ -1441,5 +1467,38 @@ mod tests {
         let task = db.add_task(&ben, &ann, "from nowhere", None, Path::new("/t"), &Options::default()).unwrap().0.id;
         let reply = db.finish_task(task, "done", None, true, false).unwrap().unwrap().1.unwrap().id;
         assert!(db.request(Some(reply)).is_none());
+    }
+
+    #[test]
+    fn away_tells_what_happened_since_a_time() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        let (ann, ben) = two_bots(&db);
+        let since = 1_000;
+        assert!(db.away(&ben, since).is_none(), "nothing yet");
+        // Before `since`: left out. Ann's: left out.
+        let old = db.add_task(&ben, &ann, "old", None, Path::new("/t"), &Options::default()).unwrap().0.id;
+        db.finish_task(old, "done", None, false, false).unwrap();
+        db.c().execute("UPDATE tasks SET finished_at = 999 WHERE id = ?", [old]).unwrap();
+        db.add_bubble(&ann, None, "hers", None, true);
+        assert!(db.away(&ben, since).is_none());
+        for (text, status) in [("a", "done"), ("b", "done"), ("c", "failed"), ("d", "interrupted"), ("e", "cancelled"), ("f", "done")] {
+            let id = db.add_task(&ben, &ann, text, None, Path::new("/t"), &Options::default()).unwrap().0.id;
+            db.finish_task(id, status, None, false, false).unwrap();
+        }
+        db.add_task(&ben, &ann, "open", None, Path::new("/t"), &Options::default()).unwrap();
+        db.add_bubble(&ben, None, "oops", None, true);
+        db.add_bubble(&ben, None, "hi", None, false);
+        let q = serde_json::json!({ "title": "t", "options": ["Approve", "Deny"], "approval": true, "expiresAt": 1 });
+        let card = db.add_bubble(&ben, None, "", Some(&q), false).unwrap().id;
+        db.settle_approval(card, None, now());
+        db.add_usage(&ben, None, "claude", None, [1, 1, 0], Some(0.25), 1);
+        db.add_usage(&ben, None, "claude", None, [1, 1, 0], None, 1);
+        let a = db.away(&ben, since).unwrap();
+        assert_eq!((a["since"].clone(), a["tasks"]["done"].clone(), a["tasks"]["failed"].clone(), a["tasks"]["cancelled"].clone()), (1000.into(), 3.into(), 2.into(), 1.into()));
+        let items = a["tasks"]["items"].as_array().unwrap();
+        assert_eq!(items.len(), 5, "at most five");
+        assert_eq!((items[0]["status"].as_str(), items[0]["title"].clone()), (Some("done"), "f".into()), "newest first");
+        assert_eq!((a["approvalsExpired"].clone(), a["errors"].clone(), a["newMessages"].clone(), a["costUsd"].clone()), (1.into(), 1.into(), 3.into(), 0.25.into()));
+        assert!(db.away(&ben, now() + 60_000).is_none(), "nothing after");
     }
 }
