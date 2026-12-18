@@ -276,7 +276,8 @@ fn add_reply(c: &Connection, id: i64, text: &str) -> rusqlite::Result<Option<Mes
 fn tg_queue(c: &Connection, source: Option<i64>, parts: &[String], markup: Option<&str>) -> rusqlite::Result<()> {
     for (i, text) in parts.iter().enumerate() {
         let m = markup.filter(|_| i + 1 == parts.len());
-        c.execute("INSERT OR IGNORE INTO telegram_out (source, part, text, markup) VALUES (?, ?, ?, ?)", params![source, i as i64, text, m])?;
+        // Every part is HTML now; rows from before have html = 0 and go as plain text.
+        c.execute("INSERT OR IGNORE INTO telegram_out (source, part, text, markup, html) VALUES (?, ?, ?, ?, 1)", params![source, i as i64, text, m])?;
     }
     Ok(())
 }
@@ -446,6 +447,8 @@ impl Db {
               markup TEXT, state TEXT NOT NULL DEFAULT 'pending', UNIQUE (source, part));
             CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value INTEGER NOT NULL);",
         )?;
+        let _ = c.execute("ALTER TABLE telegram_out ADD COLUMN html INTEGER NOT NULL DEFAULT 0", []);
+        c.prepare("SELECT html FROM telegram_out LIMIT 0")?;
         c.prepare("SELECT reply_to FROM messages LIMIT 0")?;
         c.prepare("SELECT title, project, dir, repo, lock, model, harness, session_id, after_id, continues, priority, attempts, timeout_min FROM tasks LIMIT 0")?; // a failed migration must stop the start
         // One primary Bot: the oldest stays.
@@ -883,9 +886,15 @@ impl Db {
         t.commit().unwrap();
     }
 
-    /// The next part to send.
-    pub fn tg_next(&self) -> Option<(i64, String, Option<String>)> {
-        self.c().query_row("SELECT id, text, markup FROM telegram_out WHERE state = 'pending' ORDER BY id LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().unwrap()
+    /// The next part to send: id, text, buttons, and whether the text is HTML.
+    pub fn tg_next(&self) -> Option<(i64, String, Option<String>, bool)> {
+        let sql = "SELECT id, text, markup, html FROM telegram_out WHERE state = 'pending' ORDER BY id LIMIT 1";
+        self.c().query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional().unwrap()
+    }
+
+    /// Telegram couldn't parse the part's HTML: from now on it is this plain text.
+    pub fn tg_plain(&self, id: i64, text: &str) {
+        self.c().execute("UPDATE telegram_out SET text = ?, html = 0 WHERE id = ?", params![text, id]).unwrap();
     }
 
     /// "sending", "sent", "uncertain" (may have arrived: check by hand), "failed" (refused), or back to "pending".
@@ -1012,8 +1021,8 @@ mod tests {
         assert!(db.came_from_telegram(m.id));
         assert_eq!(db.messages(&a, 9).len(), 2);
         // Parts go out in order; one being sent at a crash is never sent again.
-        let (p1, t, markup) = db.tg_next().unwrap();
-        assert_eq!((t.as_str(), markup), ("p1", None));
+        let (p1, t, markup, html) = db.tg_next().unwrap();
+        assert_eq!((t.as_str(), markup, html), ("p1", None, true));
         db.tg_set(p1, "sending");
         assert_eq!(db.tg_unsure(), 1);
         assert_eq!(db.tg_next().map(|n| (n.1, n.2)), Some(("p2".into(), Some("{}".into()))));
@@ -1021,6 +1030,24 @@ mod tests {
         db.tg_queue(m.id, &["x".into()], None);
         assert_eq!(db.kv("tg_cursor"), Some(m.id));
         assert_eq!(Connection::open(&path).unwrap().query_row("SELECT count(*) FROM telegram_out WHERE source = ?", [m.id], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        // A part Telegram couldn't parse becomes plain text, for good.
+        let (p2, ..) = db.tg_next().unwrap();
+        db.tg_plain(p2, "plain");
+        assert_eq!(db.tg_next().map(|n| (n.0, n.1, n.3)), Some((p2, "plain".into(), false)));
+    }
+
+    #[test]
+    fn telegram_parts_queued_before_html_stay_plain() {
+        let path = file("tg-old");
+        Connection::open(&path).unwrap().execute_batch(
+            "CREATE TABLE telegram_out (id INTEGER PRIMARY KEY AUTOINCREMENT, source INTEGER, part INTEGER NOT NULL, text TEXT NOT NULL,
+              markup TEXT, state TEXT NOT NULL DEFAULT 'pending', UNIQUE (source, part));
+            INSERT INTO telegram_out (source, part, text) VALUES (1, 0, 'a <b> & **c**');",
+        ).unwrap();
+        for _ in 0..2 {
+            let db = Db::open(&path).unwrap();
+            assert_eq!(db.tg_next().map(|n| (n.1, n.3)), Some(("a <b> & **c**".into(), false)));
+        }
     }
 
     #[test]

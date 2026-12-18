@@ -3,6 +3,8 @@
 //! The token stays in this process: never in the environment, which harnesses inherit, nor in
 //! arguments. Talks through the system `curl` with long polling: no listening port, no webhook.
 
+mod html;
+
 use crate::db::{now, Message};
 use crate::runner::App;
 use serde_json::{json, Value};
@@ -14,8 +16,6 @@ use tokio::sync::Notify;
 
 /// Marks a message that came from Telegram. Answers to it, and to what it led to, go back there.
 pub const PREFIX: &str = "[da Telegram] ";
-/// Telegram's limit, in UTF-16 units.
-const MAX_LEN: usize = 4096;
 /// How long answers to a message from Telegram still go there.
 const FOLLOW_MS: i64 = 24 * 3_600_000;
 const HELP: &str = "Write a message for the main Bot, or /name text for another Bot. /bots lists them.";
@@ -37,6 +37,8 @@ enum Fail {
     NotSent(String),
     /// Telegram refused it, with this status: nothing was sent, and trying again won't help.
     Refused(u16),
+    /// 400 "can't parse entities": nothing was sent; as plain text it may pass.
+    BadHtml,
     /// No clear answer: it may have arrived.
     Unsure(String),
 }
@@ -180,6 +182,7 @@ async fn call(tg: &Tg, method: &str, body: &Value, max_time: u64) -> Result<Valu
         409 => Err(Fail::Conflict),
         // Couldn't resolve or connect: the request never left.
         0 if matches!(exit, Some(5..=7)) => Err(Fail::NotSent(format!("curl exit {}", exit.unwrap_or(0)))),
+        400 if v["description"].as_str().is_some_and(|d| d.contains("can't parse entities")) => Err(Fail::BadHtml),
         400..=499 => Err(Fail::Refused(code)),
         0 => Err(Fail::Unsure(format!("no response (curl exit {})", exit.map_or("?".into(), |e| e.to_string())))),
         c => Err(Fail::Unsure(format!("HTTP {c}"))),
@@ -246,6 +249,10 @@ async fn pause(app: &App, f: &Fail, what: &str) {
             log(&format!("{what}: refused, HTTP {c}"));
             5
         }
+        Fail::BadHtml => {
+            log(&format!("{what}: refused, HTTP 400 (can't parse entities)"));
+            5
+        }
     };
     tokio::time::sleep(Duration::from_secs(secs)).await;
 }
@@ -284,7 +291,7 @@ async fn handle(app: &Arc<App>, tg: &Tg, update: i64, u: &Value, bridge_mid: i64
         log("ignored an update from another chat or of another kind");
     }
     let text = deliver.as_ref().map(|(bot, t)| (bot.as_str(), format!("{PREFIX}{t}")));
-    let replies: Vec<_> = reply.into_iter().map(|r| (split(&r), None)).collect();
+    let replies: Vec<_> = reply.into_iter().map(|r| (html::split(&html::escape(&r)), None)).collect();
     if let Some(Some(msg)) = app.db.tg_deliver(update, text.as_ref().map(|(b, t)| (*b, t.as_str())), &replies) {
         app.push_message(&msg);
         app.enqueue(msg);
@@ -349,12 +356,12 @@ async fn send_loop(app: Arc<App>, tg: Tg, wake: Arc<Notify>) {
         for (m, request) in app.db.bubbles_after(cursor) {
             cursor = m.id;
             match outgoing(&app, &m, request.as_ref()) {
-                Some((text, buttons)) => app.db.tg_queue(m.id, &split(&text), buttons.map(|b| b.to_string()).as_deref()),
+                Some((text, buttons)) => app.db.tg_queue(m.id, &html::split(&text), buttons.map(|b| b.to_string()).as_deref()),
                 None => app.db.set_kv("tg_cursor", cursor),
             }
         }
-        while let Some((id, text, markup)) = app.db.tg_next() {
-            send(&app, &tg, id, text, markup).await;
+        while let Some((id, text, markup, is_html)) = app.db.tg_next() {
+            send(&app, &tg, id, text, markup, is_html).await;
         }
         tokio::select! {
             _ = wake.notified() => {}
@@ -364,8 +371,8 @@ async fn send_loop(app: Arc<App>, tg: Tg, wake: Arc<Notify>) {
     }
 }
 
-/// What goes to Telegram for a Bot bubble: answers to a request from Telegram, up to a day
-/// later, and every approval card, with buttons.
+/// What goes to Telegram for a Bot bubble, as HTML: answers to a request from Telegram, up to a
+/// day later, and every approval card, with buttons. The Bot's text is Markdown; the rest is ours.
 fn outgoing(app: &App, m: &Message, request: Option<&Message>) -> Option<Out> {
     let q = m.question.as_ref();
     let approval = q.is_some_and(|q| q["approval"] == json!(true) && q["picked"].is_null());
@@ -385,27 +392,41 @@ fn outgoing(app: &App, m: &Message, request: Option<&Message>) -> Option<Out> {
             format!("{title}\n{}\n(Answer in the app.)", options.join("\n"))
         }
     });
-    let text = [m.text.trim(), card.as_deref().unwrap_or("").trim()].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join("\n\n");
+    let card = html::escape(card.as_deref().unwrap_or("").trim());
+    let text = [html::to_html(m.text.trim()), card].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
     let buttons = approval.then(|| {
         let b = |i: usize, t: &str| json!({ "text": t, "callback_data": format!("approval:{}:{i}", m.id) });
         json!({ "inline_keyboard": [[b(0, "Approve"), b(1, "Deny")]] })
     });
-    Some((label + &text, buttons))
+    Some((html::escape(&label) + &text, buttons))
 }
 
 /// Sends one part. Tries again only when it surely didn't arrive; when unsure, marks it for a check by hand.
-async fn send(app: &App, tg: &Tg, id: i64, text: String, markup: Option<String>) {
+/// HTML that Telegram can't parse goes again once, at once, as plain text.
+async fn send(app: &App, tg: &Tg, id: i64, text: String, markup: Option<String>, is_html: bool) {
     let mut body = json!({ "chat_id": tg.chat, "text": text });
+    if is_html {
+        body["parse_mode"] = json!("HTML");
+    }
     if let Some(m) = markup.and_then(|m| serde_json::from_str::<Value>(&m).ok()) {
         body["reply_markup"] = m;
     }
     app.db.tg_set(id, "sending");
-    let f = match call(tg, "sendMessage", &body, 30).await {
+    let mut result = call(tg, "sendMessage", &body, 30).await;
+    if is_html && matches!(result, Err(Fail::BadHtml)) {
+        // Saved first: if this try doesn't settle it, the part stays plain and is never tried as HTML again.
+        let text = html::plain(&text);
+        app.db.tg_plain(id, &text);
+        body["text"] = json!(text);
+        body.as_object_mut().unwrap().remove("parse_mode");
+        result = call(tg, "sendMessage", &body, 30).await;
+    }
+    let f = match result {
         Ok(_) => return app.db.tg_set(id, "sent"),
         Err(f) => f,
     };
     app.db.tg_set(id, match f {
-        Fail::Refused(_) => "failed",
+        Fail::Refused(_) | Fail::BadHtml => "failed",
         Fail::Unsure(_) => "uncertain",
         _ => "pending",
     });
@@ -415,52 +436,9 @@ async fn send(app: &App, tg: &Tg, id: i64, text: String, markup: Option<String>)
     pause(app, &f, "sendMessage").await;
 }
 
-/// Cuts at MAX_LEN UTF-16 units, at the end of a line or word when there is one in the second half.
-pub fn split(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut rest = text;
-    loop {
-        let (mut units, mut end) = (0, rest.len());
-        for (i, c) in rest.char_indices() {
-            if units + c.len_utf16() > MAX_LEN {
-                end = i;
-                break;
-            }
-            units += c.len_utf16();
-        }
-        if end == rest.len() {
-            break;
-        }
-        let half = rest[..end].char_indices().nth(rest[..end].chars().count() / 2).map_or(0, |(i, _)| i);
-        let cut = rest[half..end].rfind(['\n', ' ']).map_or(end, |i| half + i + 1);
-        out.push(rest[..cut].to_string());
-        rest = &rest[cut..];
-    }
-    out.push(rest.to_string());
-    out.into_iter().filter(|t| !t.trim().is_empty()).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parts_fit_and_keep_everything() {
-        let units = |s: &str| s.encode_utf16().count();
-        assert_eq!(split("hello"), ["hello"]);
-        assert!(split("  ").is_empty());
-        let text: String = "x".repeat(10_000);
-        let parts = split(&text);
-        assert_eq!(parts.iter().map(|p| units(p)).collect::<Vec<_>>(), [4096, 4096, 1808]);
-        // Emoji take two units: never cut in half, never over the limit.
-        let text = "😀".repeat(3000);
-        let parts = split(&text);
-        assert!(parts.iter().all(|p| units(p) <= MAX_LEN));
-        assert_eq!(parts.concat(), text);
-        // At a word end when there is one.
-        let text = format!("{} {}", "a".repeat(3000), "b".repeat(3000));
-        assert_eq!(split(&text), [format!("{} ", "a".repeat(3000)), "b".repeat(3000)]);
-    }
 
     #[test]
     fn only_the_users_private_texts() {

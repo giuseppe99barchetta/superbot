@@ -1954,6 +1954,7 @@ printf '%s %s\n' "$method" "$data" >> "$FAKE_DIR/curl-log"
 case "$url" in https://api.telegram.org/bottok:EN-123/*) ;; *) printf '{"ok":false}\n401'; exit 0;; esac
 if [ "$method" = sendMessage ]; then
   if [ -e "$FAKE_DIR/send-hold" ]; then printf '{"ok":false,"parameters":{"retry_after":1}}\n429'; exit 0; fi
+  case "$data" in *'"parse_mode"'*) if [ -e "$FAKE_DIR/send-badhtml" ]; then printf '%s\n400' '{"ok":false,"error_code":400,"description":"Bad Request: can'\''t parse entities: Unsupported start tag"}'; exit 0; fi;; esac
   if [ -e "$FAKE_DIR/send-429" ]; then rm "$FAKE_DIR/send-429"; printf '{"ok":false,"parameters":{"retry_after":2}}\n429'; exit 0; fi
   if [ -e "$FAKE_DIR/send-lost" ]; then rm "$FAKE_DIR/send-lost"; exit 28; fi
 fi
@@ -2010,7 +2011,7 @@ fn telegram_messages_reach_the_main_bot_and_answers_go_back() {
     until("the answer", || s.sent("sendMessage").len() == 1);
     let users: Vec<_> = s.role(&main, "user").iter().map(|m| m["text"].as_str().unwrap().to_string()).collect();
     assert_eq!(users, ["[da Telegram] hello"]);
-    assert_eq!(s.sent("sendMessage")[0], json!({ "chat_id": CHAT, "text": "hi back" }));
+    assert_eq!(s.sent("sendMessage")[0], json!({ "chat_id": CHAT, "text": "hi back", "parse_mode": "HTML" }));
 
     // Long answers come in parts, in order.
     s.updates(json!([text_update(3, CHAT, "long one")]));
@@ -2154,6 +2155,7 @@ fn approval_buttons_in_telegram() {
     until("the card in Telegram", || s.sent("sendMessage").iter().any(|m| m.get("reply_markup").is_some()));
     let msg = s.sent("sendMessage").into_iter().find(|m| m.get("reply_markup").is_some()).unwrap();
     assert_eq!(msg["text"], json!("Approval needed: Delete the old backups"));
+    assert_eq!(msg["parse_mode"], json!("HTML"));
     let data = msg["reply_markup"]["inline_keyboard"][0][0]["callback_data"].clone();
     // Someone else's press does nothing.
     let press = |from: i64| json!({ "update_id": 50 + from, "callback_query": { "id": "q", "from": { "id": from }, "data": data, "message": { "message_id": 9, "chat": { "id": from } } } });
@@ -2343,6 +2345,85 @@ fn telegram_waits_out_a_429_across_restarts() {
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(s.sent("getUpdates").len(), 1, "still waiting after the restart");
     until("polls again", || s.sent("getUpdates").len() > 1);
+}
+
+/// The Bot's next answer, as Markdown: `say` takes JSON string content.
+fn answer_with(s: &Server, md: &str) {
+    let json = serde_json::to_string(md).unwrap();
+    std::fs::write(s.dir.join("reply"), &json[1..json.len() - 1]).unwrap();
+}
+
+#[test]
+fn telegram_shows_markdown_as_html() {
+    let s = telegram();
+    let main = s.primary();
+    s.script(&main, r#"say "$(cat "$FAKE_DIR/reply")""#);
+    let sends = |s: &Server| s.sent("sendMessage");
+    answer_with(&s, "# Title\n\n**bold** _it_ `x<y` [site](https://e.com/?a=1&b=2) [js](javascript:x)\n\n- one\n- two\n\n1. first\n\n```rust\nlet a = 1 < 2;\n```\n\n| A | B |\n|---|---|\n| 1 | 22 |\n\na < b & c > d <b>raw</b> **open *also");
+    s.updates(json!([text_update(1, CHAT, "md")]));
+    until("the answer", || sends(&s).len() == 1);
+    assert_eq!(
+        sends(&s)[0],
+        json!({ "chat_id": CHAT, "parse_mode": "HTML", "text": "<b>Title</b>\n\n<b>bold</b> <i>it</i> <code>x&lt;y</code> <a href=\"https://e.com/?a=1&amp;b=2\">site</a> js\n\n- one\n- two\n\n1. first\n\n<pre><code class=\"language-rust\">let a = 1 &lt; 2;</code></pre>\n\n<pre>A | B\n--+---\n1 | 22</pre>\n\na &lt; b &amp; c &gt; d &lt;b&gt;raw&lt;/b&gt; **open *also" })
+    );
+
+    // Long, cut inside a code block: each part closes it and the next opens it again.
+    let code: String = (0..300).map(|i| format!("print({i})  # <{i}> & co\n")).collect();
+    answer_with(&s, &format!("Here:\n\n```python\n{code}```\n\nDone."));
+    s.updates(json!([text_update(2, CHAT, "code")]));
+    until("the parts", || sends(&s).len() >= 3 && sends(&s).last().unwrap()["text"].as_str().unwrap().ends_with("Done."));
+    let parts: Vec<String> = sends(&s)[1..].iter().map(|m| m["text"].as_str().unwrap().into()).collect();
+    assert!(sends(&s)[1..].iter().all(|m| m["parse_mode"] == json!("HTML")));
+    for (i, p) in parts.iter().enumerate() {
+        assert!(p.encode_utf16().count() <= 4096);
+        assert_eq!(p.matches("<pre>").count(), p.matches("</pre>").count(), "part {i}");
+        assert_eq!(p.matches("<code").count(), p.matches("</code>").count(), "part {i}");
+    }
+    assert!(parts[0].starts_with("Here:\n\n<pre><code class=\"language-python\">print(0)  # &lt;0&gt; &amp; co"));
+    assert!(parts[1].starts_with("<pre><code class=\"language-python\">"));
+    assert_eq!(parts.iter().map(|p| p.matches("print(").count()).sum::<usize>(), 300, "nothing lost or doubled");
+
+    // botd's own replies are escaped text in the same mode.
+    s.updates(json!([text_update(3, CHAT, "/nobody <x>")]));
+    until("the reply", || sends(&s).len() == parts.len() + 2);
+    assert_eq!(sends(&s).last().unwrap(), &json!({ "chat_id": CHAT, "parse_mode": "HTML", "text": "No Bot by that name. /bots lists them." }));
+}
+
+#[test]
+fn telegram_html_refused_goes_once_as_plain_text() {
+    let s = telegram();
+    let main = s.primary();
+    s.script(&main, r#"say "$(cat "$FAKE_DIR/reply")""#);
+    let tries = |s: &Server, html: bool, t: &str| s.sent("sendMessage").iter().filter(|m| m.get("parse_mode").is_some() == html && m["text"].as_str().unwrap().contains(t)).count();
+    let state = |s: &Server, t: &str| s.db().query_row("SELECT state FROM telegram_out WHERE text LIKE ?", [format!("%{t}%")], |r| r.get::<_, String>(0)).unwrap_or_default();
+    std::fs::write(s.dir.join("send-badhtml"), "").unwrap();
+    // Refused as HTML: sent once more, as the text the user would have seen.
+    answer_with(&s, "**aaa** <x> & `y`");
+    s.updates(json!([text_update(1, CHAT, "1")]));
+    until("sent", || state(&s, "aaa") == "sent");
+    let last = s.sent("sendMessage").pop().unwrap();
+    assert_eq!(last, json!({ "chat_id": CHAT, "text": "aaa <x> & y" }));
+    assert_eq!((tries(&s, true, "aaa"), tries(&s, false, "aaa")), (1, 1));
+    // The plain try gets no answer: it may have arrived, so nothing more goes.
+    std::fs::write(s.dir.join("send-lost"), "").unwrap();
+    answer_with(&s, "**bbb**");
+    s.updates(json!([text_update(2, CHAT, "2")]));
+    until("marked", || state(&s, "bbb") == "uncertain");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!((tries(&s, true, "bbb"), tries(&s, false, "bbb")), (1, 1));
+    // The plain try must wait (429): it goes again as plain, never as HTML.
+    std::fs::write(s.dir.join("send-429"), "").unwrap();
+    answer_with(&s, "**ccc**");
+    s.updates(json!([text_update(3, CHAT, "3")]));
+    until("sent after the wait", || state(&s, "ccc") == "sent");
+    assert_eq!((tries(&s, true, "ccc"), tries(&s, false, "ccc")), (1, 2));
+    // Accepted HTML is sent once, and only as HTML.
+    std::fs::remove_file(s.dir.join("send-badhtml")).unwrap();
+    answer_with(&s, "**ddd**");
+    s.updates(json!([text_update(4, CHAT, "4")]));
+    until("sent", || state(&s, "ddd") == "sent");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!((tries(&s, true, "ddd"), tries(&s, false, "ddd")), (1, 0));
 }
 
 #[test]
