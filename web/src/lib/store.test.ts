@@ -239,6 +239,22 @@ test("Retry sends only the text that failed, for that Bot; never another Bot's d
   assert.equal(s.inputs.p, "");
 });
 
+test("no answer after the POST: unsure, nothing sent again by itself, text kept", async () => {
+  const s = fresh();
+  await s.load();
+  s.input = "deploy now";
+  routes["/api/bots/p/messages"] = new TypeError("Failed to fetch");
+  assert.equal(await s.send(), false);
+  assert.equal(s.sending.p?.state, "unsure");
+  assert.match(s.sending.p!.error, /Not sure it was sent: check the chat first/);
+  assert.equal(s.input, "deploy now");
+  await tick(); await tick();
+  assert.equal(calls.filter((c) => c.startsWith("POST")).length, 1, "no automatic resend");
+  routes["/api/bots/p/messages"] = {};
+  assert.equal(await s.resend("p"), true, "Send again is the user's choice");
+  assert.equal(calls.filter((c) => c.startsWith("POST")).length, 2);
+});
+
 test("a refusal (4xx) is certain: a normal Retry", async () => {
   const s = fresh();
   await s.load();

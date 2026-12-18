@@ -81,7 +81,7 @@
 <div class="dock" bind:this={dock}>
   {#if out?.error}
     <p class="send-error" role="alert"><Icon name="off" /><span>{out.error}</span>
-      {#if out.state !== "toolong"}<button type="button" class="btn-ghost sm" onclick={again}><Icon name="retry" /><span>Retry</span></button>{/if}</p>
+      {#if out.state !== "toolong"}<button type="button" class="btn-ghost sm" onclick={again}><Icon name="retry" /><span>{out.state === "unsure" ? "Send again" : "Retry"}</span></button>{/if}</p>
   {/if}
   {#if slash}<p class="slash-hint"><kbd>/</kbd><span>Sent to {HARNESS_NAMES[b?.harness ?? ""] ?? "the harness"} as written: its commands and skills run there.</span></p>{/if}
   <form class="composer" bind:this={form} onsubmit={submit}>

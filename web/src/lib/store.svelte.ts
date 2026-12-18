@@ -367,7 +367,10 @@ export class Store {
     try {
       await api.sendMessage(id, text);
     } catch (err) {
-      this.sending[id] = { text, state: "failed", error: `Couldn't send: ${message(err)}. Your message is still here.` };
+      const s = status(err);
+      this.sending[id] = s && s < 500
+        ? { text, state: "failed", error: `Couldn't send: ${message(err)}. Your message is still here.` }
+        : { text, state: "unsure", error: "Not sure it was sent: check the chat first. Your message is still here." };
       return false;
     }
     delete this.sending[id];
