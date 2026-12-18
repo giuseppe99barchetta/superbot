@@ -1,0 +1,61 @@
+/* Motion system (DESIGN.md §6). Tokens: --motion-* in tokens.css, all 0 when the system asks for less motion or the
+   Animations switch is off. Only transform and opacity move; every keyframe animation sits behind both guards below, so
+   calm means no Animation objects at all (prova-motion/calma.mjs). Nothing here changes layout or blocks clicks. */
+
+/* ---------- View transitions (lib/motion.ts sets html[data-vt] for the kind) ---------- */
+:root { view-transition-name: none; } /* only the regions below move; the rest changes in place */
+::view-transition { pointer-events: none; } /* clicks reach the live page underneath */
+html:is([data-vt="view"], [data-vt="bot"], [data-vt="panel"]) .app > .main { view-transition-name: main-view; }
+html:is([data-vt="view"], [data-vt="panel"]) .app > .side { view-transition-name: side; } /* phone: list <-> chat */
+html:is([data-vt="view"], [data-vt="bot"], [data-vt="panel"]) .app > .panel { view-transition-name: side-panel; }
+html[data-vt="panel"] .task-detail { view-transition-name: task-detail; }
+html[data-vt="theme"] { view-transition-name: root; } /* the whole page cross-fades */
+
+::view-transition-group(*) { animation-duration: var(--motion-view); animation-timing-function: var(--motion-ease-out); }
+/* Views: the new one rises into place over the canvas; the old one steps aside at once (one layer to blend, not two:
+   keeps 60 fps with 12 Bots at work). */
+html:is([data-vt="view"], [data-vt="bot"])::view-transition-group(main-view), html[data-vt="view"]::view-transition-group(side) { animation: none; }
+html:is([data-vt="view"], [data-vt="bot"])::view-transition-old(main-view), html[data-vt="view"]::view-transition-old(side) { display: none; }
+html[data-vt="view"]::view-transition-new(main-view), html[data-vt="view"]::view-transition-new(side) { animation: var(--motion-view) var(--motion-ease-out) both vt-in; }
+/* Another Bot in the same chat: a quick fade, no slide. */
+html[data-vt="bot"]::view-transition-new(main-view) { animation: var(--motion-enter) var(--motion-ease-out) both vt-fade-in; }
+/* Right panel: slides in from its edge; the chat takes its new width at once (no stretched snapshot). */
+html[data-vt="panel"]::view-transition-group(main-view) { animation: none; }
+html[data-vt="panel"]::view-transition-old(main-view) { display: none; }
+html[data-vt="panel"]::view-transition-new(main-view) { animation: none; }
+::view-transition-new(side-panel):only-child, ::view-transition-new(task-detail):only-child { animation: var(--motion-panel) var(--motion-ease-out) both vt-panel-in; }
+::view-transition-old(side-panel):only-child, ::view-transition-old(task-detail):only-child { animation: var(--motion-exit) var(--motion-ease-in) both vt-panel-out; }
+html[data-vt="theme"]::view-transition-group(root) { animation-duration: var(--motion-panel); }
+html[data-vt="theme"]::view-transition-old(root), html[data-vt="theme"]::view-transition-new(root) { animation-duration: var(--motion-panel); animation-timing-function: ease; }
+
+@keyframes vt-in { from { opacity: 0; transform: translateY(var(--motion-shift)); } }
+@keyframes vt-fade-in { from { opacity: 0; } }
+@keyframes vt-panel-in { from { opacity: 0; transform: translateX(calc(var(--motion-shift) * 3)); } }
+@keyframes vt-panel-out { to { opacity: 0; transform: translateX(calc(var(--motion-shift) * 3)); } }
+
+/* ---------- Dialogs: rise + fade, backdrop fades (MWG animate-to-from-top-layer). Exit is instant where
+   display/overlay can't transition (Firefox, Safari): the dialog still closes at once. ---------- */
+dialog:is(.dialog, .nb) {
+  opacity: 0; transform: translateY(var(--motion-shift)) scale(.98);
+  transition-property: opacity, transform, display, overlay; transition-duration: var(--motion-exit); transition-timing-function: var(--motion-ease-in);
+  transition-behavior: allow-discrete;
+}
+dialog:is(.dialog, .nb)[open] {
+  opacity: 1; transform: none; transition-duration: var(--motion-panel); transition-timing-function: var(--motion-ease-out);
+  @starting-style { opacity: 0; transform: translateY(var(--motion-shift)) scale(.98); }
+}
+dialog:is(.dialog, .nb)::backdrop {
+  opacity: 0; transition-property: opacity, display, overlay; transition-duration: var(--motion-exit); transition-behavior: allow-discrete;
+}
+dialog:is(.dialog, .nb)[open]::backdrop {
+  opacity: 1; transition-duration: var(--motion-panel);
+  @starting-style { opacity: 0; }
+}
+
+/* ---------- Press and hover: a small give, never a jump ---------- */
+.btn, .btn-icon, .btn-ghost, .nav-item, .bot-row, .opt, .starter, .seg button, .theme-opt .theme-prev {
+  transition-property: background-color, color, box-shadow, transform; transition-duration: var(--motion-press); transition-timing-function: var(--motion-ease-out);
+}
+:is(.btn, .btn-icon, .btn-ghost, .seg button):active:not(:disabled, [aria-disabled="true"]) { transform: scale(.96); }
+:is(.nav-item, .bot-row):active { transform: scale(.985); }
+

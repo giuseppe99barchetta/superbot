@@ -3,28 +3,29 @@
   import { onMount } from "svelte";
   import { store } from "../lib/store.svelte.ts";
   import Icon from "./Icon.svelte";
+  import { focusBack, move } from "../lib/motion.ts";
   let taken = $state(false);
   let frame = $state<HTMLIFrameElement>();
   let closeBtn: HTMLButtonElement;
   $effect(() => { void store.screen.url; taken = false; }); // a new stream starts view only
-  onMount(() => closeBtn?.focus({ preventScroll: true }));
+  onMount(() => { const back = focusBack(".chat-head [aria-pressed]"); closeBtn?.focus({ preventScroll: true }); return back; });
   function take() {
     taken = !taken;
     if (taken) frame?.focus();
   }
   const name = $derived(store.active?.name ?? "Bot");
-  const onkey = (e: KeyboardEvent) => { if (e.key === "Escape" && !taken && !document.querySelector("dialog[open]")) store.closePanel(); };
+  const onkey = (e: KeyboardEvent) => { if (e.key === "Escape" && !taken && !document.querySelector("dialog[open]")) move("panel", store.closePanel); };
 </script>
 
 <svelte:window onkeydown={onkey} />
 <aside class="panel screen" aria-label="{name}'s screen">
   <header class="panel-top screen-top">
-    <button type="button" class="btn-icon only-phone" aria-label="Back" onclick={() => store.closePanel()}><Icon name="back" /></button>
+    <button type="button" class="btn-icon only-phone" aria-label="Back" onclick={() => move("panel", store.closePanel)}><Icon name="back" /></button>
     <h2>{name}'s screen</h2>
     {#if store.screen.url}
       <button type="button" class="btn-ghost sm take" aria-pressed={taken} onclick={take}>{taken ? "Give back" : "Take over"}</button>
     {/if}
-    <button type="button" class="btn-icon" aria-label="Close screen" title="Close" bind:this={closeBtn} onclick={() => store.closePanel()}><Icon name="close" /></button>
+    <button type="button" class="btn-icon" aria-label="Close screen" title="Close" bind:this={closeBtn} onclick={() => move("panel", store.closePanel)}><Icon name="close" /></button>
   </header>
   <div class="screen-view" data-taken={taken}>
     {#if store.screen.error}

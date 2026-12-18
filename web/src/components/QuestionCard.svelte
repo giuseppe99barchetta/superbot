@@ -3,11 +3,12 @@
   // The answer goes through store.answer: shown at once, put back with a toast if it couldn't be sent, never sent twice.
   import { tick } from "svelte";
   import { store } from "../lib/store.svelte.ts";
+  import { calm, move } from "../lib/motion.ts";
   import type { Bot, Question } from "../lib/types.ts";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
 
-  let { botId, id, q, at, from }: { botId: string; id: number; q: Question; at?: number; from?: { bot: Bot; where: string } } = $props();
+  let { botId, id, q, at, from, fresh = false }: { botId: string; id: number; q: Question; at?: number; from?: { bot: Bot; where: string }; fresh?: boolean } = $props();
 
   const sent = $derived(store.answering[id]);
   const picked = $derived(q.picked ?? sent ?? null);
@@ -28,11 +29,10 @@
   const clock = (ms: number) => { const s = Math.ceil(ms / 1000); return s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s / 60) % 60} min` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
   const hhmm = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
-  const calm = () => document.documentElement.hasAttribute("data-motion-off") || matchMedia("(prefers-reduced-motion: reduce)").matches;
   function pick(k: number) {
     if (phase !== "wait") return;
     // The card settles in place with a view transition where movement is allowed; elsewhere it just changes.
-    if (document.startViewTransition && !calm()) document.startViewTransition(async () => { store.answer(botId, id, k); await tick(); });
+    if (!calm()) document.startViewTransition(async () => { store.answer(botId, id, k); await tick(); });
     else store.answer(botId, id, k);
   }
   // A to F pick an option while the focus is inside the card (never a bare key elsewhere).
@@ -44,9 +44,9 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
-<article class="ask" data-state={phase} aria-labelledby="ask-{id}" tabindex={from ? 0 : undefined} style:view-transition-name="ask-{id}" onkeydown={keydown}>
+<article class="ask" class:fresh data-state={phase} aria-labelledby="ask-{id}" tabindex={from ? 0 : undefined} style:view-transition-name="ask-{id}" onkeydown={keydown}>
   <header class="ask-head">
-    {#if from}<Avatar bot={from.bot} size={28} state={phase === "wait" ? "wait" : ""} /><span class="ask-from"><button type="button" class="link" onclick={() => store.openChat(botId)}><b>{from.bot.name}</b></button><span>{from.where}</span></span>{/if}
+    {#if from}<Avatar bot={from.bot} size={28} state={phase === "wait" ? "wait" : ""} /><span class="ask-from"><button type="button" class="link" onclick={() => move("view", () => store.openChat(botId))}><b>{from.bot.name}</b></button><span>{from.where}</span></span>{/if}
     <span class="ask-kind" data-kind={kind}>{kind}</span>
     {#if phase === "wait" && q.expiresAt}
       <span class="ask-timer" style:--left={share} title="Expires at {hhmm(q.expiresAt)}"><span class="ring" aria-hidden="true"></span><span aria-hidden="true">{clock(left)} left</span><span class="sr-only">{clock(left)} left, expires at {hhmm(q.expiresAt)}</span></span>

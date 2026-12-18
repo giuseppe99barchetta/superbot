@@ -90,6 +90,17 @@
   --ease-in-out: cubic-bezier(.6, 0, .3, 1); /* things moving */
   --spring: linear(0, .35 12%, .8 28%, 1.03 45%, 1.01 62%, 1);
   --d-1: 120ms; --d-2: 200ms; --d-3: 320ms; --d-live: 1.6s;
+  /* Motion system (DESIGN.md §6): one name per job. Only transform and opacity move. */
+  --motion-press: 120ms;   /* hover, press */
+  --motion-enter: 180ms;   /* a message, a toast, a banner arriving */
+  --motion-exit: 140ms;    /* leaving is quicker than arriving */
+  --motion-view: 220ms;    /* switching views (view transition) */
+  --motion-panel: 240ms;   /* right panel, dialogs */
+  --motion-grow: 420ms;    /* timeline bars, KPI counters */
+  --motion-shift: 8px;     /* how far things slide */
+  --motion-ease-out: cubic-bezier(.16, 1, .3, 1);   /* arriving: fast start, long settle */
+  --motion-ease-in: cubic-bezier(.4, 0, 1, 1);      /* leaving */
+  --motion-spring: linear(0, .009, .035 2.1%, .141 4.4%, .723 12.9%, .938 16.7%, 1.017 20.5%, 1.043 24.5%, 1.035 28.4%, 1.007 36%, .998 41.2%, 1.001 50.2%, 1); /* soft, ~4% overshoot */
 }
 
 /* Theme: <meta name="color-scheme"> holds the choice (index.html sets it before paint; MWG dark-mode-toggle). Without JS: Auto. */
@@ -97,8 +108,8 @@
 :root:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
 
 /* Animations off: system setting OR the in-app switch. Static fallbacks stay meaningful (dot + text). */
-@media (prefers-reduced-motion: reduce) { :root { --d-1: 0ms; --d-2: 0ms; --d-3: 0ms; } }
-html[data-motion-off] { --d-1: 0ms; --d-2: 0ms; --d-3: 0ms; }
+@media (prefers-reduced-motion: reduce) { :root { --d-1: 0ms; --d-2: 0ms; --d-3: 0ms; --motion-press: 0ms; --motion-enter: 0ms; --motion-exit: 0ms; --motion-view: 0ms; --motion-panel: 0ms; --motion-grow: 0ms; --motion-shift: 0px; } }
+html[data-motion-off] { --d-1: 0ms; --d-2: 0ms; --d-3: 0ms; --motion-press: 0ms; --motion-enter: 0ms; --motion-exit: 0ms; --motion-view: 0ms; --motion-panel: 0ms; --motion-grow: 0ms; --motion-shift: 0px; }
 
 @media (forced-colors: active) {
   :root { --line: CanvasText; --line-strong: CanvasText; --focus: Highlight; --live: Highlight; --attn: Mark; --fail: Mark; }

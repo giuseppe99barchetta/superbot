@@ -236,7 +236,6 @@ th.num, td.num { text-align: right; white-space: nowrap; }
 .ask-result .ic { width: 16px; height: 16px; }
 .ask[data-state="done"] .ask-result .ic { color: var(--live-ink); }
 .ask[data-state="done"] .ask-result b { color: var(--fg); font-weight: var(--w-semi); }
-::view-transition-group(*) { animation-duration: var(--d-3); animation-timing-function: var(--ease-in-out); }
 
 /* ---------- Empty state ---------- */
 .empty-wrap { position: relative; display: grid; place-items: center; }
