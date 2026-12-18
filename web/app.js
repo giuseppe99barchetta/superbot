@@ -1,52 +1,45 @@
 // Thin client: all state lives on the server. Live updates come over /api/events.
 
-// Bot avatars: soft "Squish" robots. One body color, plus a dark visor with two eyes.
-// Each shape is (color, face) => SVG. face is the visor function, or none() for the bare silhouette.
+// Bot avatars: robots with a head, a dark visor and an antenna. While a Bot works the antenna lights up in its color.
 const DARK = "#141414";
 const rect = (x, y, w, h, rx, f) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" fill="${f}"/>`;
 const circ = (cx, cy, r, f) => `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${f}"/>`;
-const ell = (cx, cy, rx, ry, f, rot = 0) => `<ellipse cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}" fill="${f}" transform="rotate(${rot} ${cx} ${cy})"/>`;
-const path = (d, f, round = 0) => `<path d="${d}" fill="${f}"${round ? ` stroke="${f}" stroke-width="${round}" stroke-linejoin="round"` : ""}/>`;
-const tilt = (deg, s) => `<g transform="rotate(${deg} 24 24)">${s}</g>`;
-const nub = (x, y, h, f) => rect(x - 1.3, y - h, 2.6, h + 2, 1.3, f) + circ(x, y - h, 3, f);
-const visor = (k) => (x, y, w, h) => {
-  const s = h / 12, g = w * 0.22, eye = (ex) => rect(ex - 1.5 * s, y - 2.9 * s, 3 * s, 5.8 * s, 1.5 * s, k);
-  return rect(x - w / 2, y - h / 2, w, h, h / 2, DARK) + `<g class="av-eyes">${eye(x - g) + eye(x + g)}</g>`;
+const HEADS = {
+  round: (k) => circ(24, 28, 17, k),
+  box: (k) => rect(7, 12, 34, 32, 11, k),
+  wide: (k) => rect(4, 16, 40, 26, 13, k),
+  tv: (k) => rect(8, 13, 32, 30, 7, k) + rect(4, 23, 5, 10, 2.5, k) + rect(39, 23, 5, 10, 2.5, k),
+  dome: (k) => `<path d="M7 44V30a17 17 0 0 1 34 0v14z" fill="${k}"/>`,
 };
-const none = () => "";
-const GEAR = Array.from({ length: 97 }, (_, i) => {
-  const a = (i / 96) * Math.PI * 2, r = 18.5 + 2.6 * Math.cos(8 * a);
-  return `${i ? "L" : "M"}${(24 + r * Math.sin(a)).toFixed(2)} ${(24 - r * Math.cos(a)).toFixed(2)}`;
-}).join("") + "Z";
-
+const TOP = { round: 11, box: 12, wide: 16, tv: 12, dome: 13 }; // where the antenna meets the head
+const EYES = {
+  dots: '<circle cx="18" cy="29" r="3.2"/><circle cx="30" cy="29" r="3.2"/>',
+  pill: '<rect x="15" y="25.5" width="5" height="7" rx="2.5"/><rect x="28" y="25.5" width="5" height="7" rx="2.5"/>',
+  bar: '<rect x="14.5" y="27" width="19" height="4" rx="2"/>',
+  happy: '<path d="M15 30.5q3-4 6 0M27 30.5q3-4 6 0" fill="none" stroke="#e9f2ff" stroke-width="2.6" stroke-linecap="round"/>',
+  big: '<circle cx="18" cy="29" r="4.2"/><circle cx="30" cy="29" r="4.2"/>',
+};
+// Stored shape names stay the same, so existing Bots keep their look: each is a head and a pair of eyes.
 // Order matters: the New Bot window shows them in this order.
 const SHAPES = {
-  waddle: (k, f) => nub(24, 9, 3, k) + ell(16.5, 41, 5.5, 3, k) + ell(31.5, 41, 5.5, 3, k) + circ(24, 24, 16.5, k) + f(24, 24, 23, 12),
-  drop: (k, f) => path("M24 6c9 0 15 12 17 22 2 10-6 15-17 15S5 38 7 28C9 18 15 6 24 6z", k) + f(24, 27, 22, 12),
-  cloud: (k, f) => nub(26, 12, 6, k) + circ(15, 27, 10, k) + circ(26, 22, 12, k) + circ(35, 29, 9, k) + rect(5, 27, 38, 15, 7.5, k) + f(24, 30, 22, 11),
-  bean: (k, f) => nub(20, 9, 5, k) + ell(24, 26, 20, 14, k, -12) + f(24, 26, 23, 12),
-  onigiri: (k, f) => path("M24 9L41 38H7Z", k, 12) + f(24, 30, 20, 11),
-  peanut: (k, f) => nub(24, 11, 4, k) + circ(15, 26, 12, k) + circ(33, 26, 12, k) + rect(15, 17, 18, 18, 0, k) + f(24, 25, 26, 12),
-  pebble: (k, f) => path("M9 16C13 8 30 4 38 11s7 22-3 29-26 5-29-7c-1-6 1-13 3-17z", k) + f(25, 25, 23, 12),
-  square: (k, f) => tilt(12, nub(24, 9, 4, k) + rect(8, 9, 32, 32, 12, k) + f(24, 25, 22, 12)),
-  jelly: (k, f) => tilt(18, ell(24, 25, 13.5, 19, k) + f(24, 22, 19, 11)),
-  gem: (k, f) => path("M24 7L40.5 18.5L34.5 40H13.5L7.5 18.5Z", k, 9) + f(24, 26, 22, 12),
-  gear: (k, f) => path(GEAR, k) + f(24, 24, 24, 12),
-  heart: (k, f) => path("M24 42L7 25A9.5 9.5 0 0 1 24 13A9.5 9.5 0 0 1 41 25Z", k, 6) + f(24, 25, 22, 11),
+  waddle: ["round", "big"], drop: ["wide", "pill"], cloud: ["dome", "happy"], bean: ["tv", "dots"], onigiri: ["wide", "big"], peanut: ["tv", "pill"],
+  pebble: ["round", "bar"], square: ["box", "pill"], jelly: ["dome", "dots"], gem: ["tv", "bar"], gear: ["box", "bar"], heart: ["round", "happy"],
 };
 // Shapes from before the robots, so existing Bots keep a similar look.
 const OLD_SHAPES = { round: "waddle", star: "gear", flower: "gear", scallop: "gear", splat: "gear", blob: "pebble", egg: "drop", wide: "bean", triangle: "onigiri", pentagon: "gem", hexagon: "gem" };
 
-// Light colors get a thin outline that follows the shape, so they show on a light background.
+// Light colors get a thin outline around the head and antenna, so they show on a light background.
 const light = (c) => { const n = parseInt(c.slice(1), 16); return /^#[0-9a-f]{6}$/i.test(c) && (0.299 * (n >> 16) + 0.587 * (n >> 8 & 255) + 0.114 * (n & 255)) > 200; };
 
-// ring: draw a selection outline that follows the shape. The colors come from CSS, so they follow the theme.
+// ring: draw a selection outline around the head. The colors come from CSS, so they follow the theme.
 function avatar(color, shape = "waddle", size = 48, ring = false) {
-  const draw = SHAPES[shape] ?? SHAPES[OLD_SHAPES[shape]] ?? SHAPES.waddle;
-  const scaled = (k, s, cls = "") => `<g class="${cls}" transform="translate(24 24) scale(${k}) translate(-24 -24)">${s}</g>`;
-  const body = `<g class="av-body">${light(color) ? scaled(1.07, draw("currentColor", none), "av-edge") : ""}${draw(color, visor(color))}</g>`;
-  return `<svg class="avatar" viewBox="0 0 48 48" width="${size}" height="${size}" aria-hidden="true" style="stroke:none;width:${size}px;height:${size}px;overflow:visible">
-    ${ring ? scaled(1.1, draw("currentColor", none), "av-ring") + scaled(1.02, draw("currentColor", none), "av-gap") + scaled(.86, body) : body}
+  const [h, e] = SHAPES[shape] ?? SHAPES[OLD_SHAPES[shape]] ?? SHAPES.waddle, top = TOP[h], head = HEADS[h];
+  const scaled = (k, s, cls = "") => `<g class="${cls}" transform="translate(24 28) scale(${k}) translate(-24 -28)">${s}</g>`;
+  const parts = `${rect(22.8, top - 7, 2.4, 8, 1.2, color)}<circle class="av-bulb" cx="24" cy="${top - 7}" r="3.6"/>${head(color)}`;
+  const body = `<circle class="av-glow" cx="24" cy="${top - 7}" r="6.5"/>${light(color) ? `<g class="av-edge" stroke="currentColor" stroke-width="1.5">${parts}</g>` : parts}
+    ${rect(11, 21, 26, 16, 8, DARK)}<g class="av-eyes" fill="#e9f2ff">${EYES[e]}</g>`;
+  return `<svg class="avatar" viewBox="0 0 48 48" width="${size}" height="${size}" aria-hidden="true" style="--c:${color};stroke:none;width:${size}px;height:${size}px;overflow:visible">
+    ${ring ? scaled(1.1, head("currentColor"), "av-ring") + scaled(1.02, head("currentColor"), "av-gap") + scaled(.86, body) : body}
   </svg>`;
 }
 
@@ -126,11 +119,26 @@ function upsertBot(b) {
 
 // What a Bot is doing, in a few words. Its tasks run next to its conversation, and `active` counts both.
 const activity = (b) => b.working ? `${b.status || "Working"}…` : b.active > 1 ? `${b.active} active…` : b.active ? "Working on a task…" : "";
-const count = (b) => b.active > 1 ? `<span class="count" aria-hidden="true">${b.active}</span>` : "";
-// Working: the avatar moves (CSS only), or shows a static ring when motion is off.
-const busy = (b) => b.working || b.active > 0 ? " data-busy" : "";
-const BUSY = '<span class="busy-ring" aria-hidden="true"></span>';
-const countText = (b) => b.active > 1 ? `<span class="sr-only">${b.active} active runs</span>` : "";
+// One signal per Bot, top right of its avatar, with a ring in the same color. A question waiting for an answer comes first;
+// an error shows only once the Bot stopped. Only the newest message counts, seen in its chat or live since the page loaded.
+// shortcut: Bots whose chat isn't loaded show "waiting"/"error" only from live messages; a server field would cover them all.
+const last = {}; // botId -> newest message seen live
+const newest = (b) => messages[b.id]?.at(-1) ?? last[b.id];
+function state(b) {
+  const m = newest(b);
+  if (m?.role === "bot" && m.question && m.question.picked == null) return "wait";
+  if (b.working || b.active > 0) return "work";
+  return m?.role === "bot" && m.error ? "err" : "";
+}
+const SIGN = { wait: "!", err: "×" };
+// Working: the antenna glows and the eyes look around (CSS only); still with motion off. With two runs or more, the dot holds the number.
+function face(b, size, tag = "span", inner = "") {
+  const s = state(b), n = s === "work" && b.active > 1 ? b.active : 0;
+  const dot = s ? `<span class="busy-ring" aria-hidden="true"></span><span class="dot${n ? " count" : ""}" aria-hidden="true">${n || SIGN[s] || ""}</span>` : "";
+  return `<${tag} class="avatar-wrap"${s ? ` data-state="${s}"` : ""}${s === "work" ? " data-busy" : ""} style="--s:${size}px">${avatar(b.color, b.shape, size)}${dot}${inner}</${tag}>`;
+}
+const STATE_TEXT = { wait: "waiting for your answer", err: "stopped with an error" };
+const countText = (b) => (b.active > 1 ? `<span class="sr-only">${b.active} active runs</span>` : "") + (STATE_TEXT[state(b)] ? `<span class="sr-only">${STATE_TEXT[state(b)]}</span>` : "");
 
 // On a phone the list and the chat take turns, and the panel or the screen covers the chat. Each step in is a history
 // entry, so the system's Back does what the buttons do. Wide windows show everything and add no entries.
@@ -193,7 +201,7 @@ function botRow(b) {
   const row = botRows[b.id] ??= document.createElement("button");
   row.className = `bot-row ${b.id === activeId ? "active" : ""}`;
   row.dataset.id = b.id;
-  write(row, `<span class="avatar-wrap"${busy(b)}>${avatar(b.color, b.shape, 44)}${count(b)}${BUSY}</span>
+  write(row, `${face(b, 44)}
       <div class="meta"><div class="name">${esc(b.name)}</div>${countText(b)}
         <div class="preview">${activity(b) ? `<em>${esc(activity(b))}</em>` : esc(b.preview || "")}</div></div>
       ${!isRead(b) ? '<span class="unread"></span>' : ""}`);
@@ -202,9 +210,7 @@ function botRow(b) {
 
 function renderSidebar() {
   const p = primary();
-  write($("primary-bot"), p ? `<div class="avatar-wrap"${busy(p)}>${avatar(p.color, p.shape, 48)}${BUSY}
-    <span class="badge"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l3 7 7 .6-5.3 4.7 1.6 7.2L12 17.8 5.7 21.5l1.6-7.2L2 9.6 9 9z"/></svg></span>
-    ${!isRead(p) ? '<span class="unread"></span>' : ""}${count(p)}</div>
+  write($("primary-bot"), p ? `${face(p, 48, "div", !isRead(p) ? '<span class="unread"></span>' : "")}
     <span>${esc(p.name)}</span>${countText(p)}${activity(p) ? `<em>${esc(activity(p))}</em>` : ""}` : "");
   $("primary-bot").classList.toggle("active", p?.id === activeId);
 
@@ -268,7 +274,7 @@ function renderChat(keepScroll) {
   if (!b) return write($("history"), "");
   const el = $("messages");
   const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-  write($("bot-pill"), `<span class="avatar-wrap"${busy(b)}>${avatar(b.color, b.shape, 36)}${BUSY}</span><span class="name">${esc(b.name)}</span><span class="harness">${esc(b.harness)}</span>${b.active ? `<span class="active-runs">${b.active} active</span>` : ""}`);
+  write($("bot-pill"), `${face(b, 40)}<span class="name">${esc(b.name)}</span><span class="harness">${esc(b.harness)}</span>${b.active ? `<span class="active-runs">${b.active} active</span>` : ""}`);
   $("input").placeholder = `Message ${b.name}`;
   const list = messages[b.id];
   write($("history"), list ? list.map((m, i) => renderMessage(m, list[i - 1])).join("") : '<div class="timestamp">Loading…</div>');
@@ -444,6 +450,7 @@ function apply(e) {
     if (i >= 0) list[i] = e.message; // an answered or expired card
     else if (list) list.push(e.message), list.sort((a, b) => a.id - b.id);
     if (e.message.role === "bot") delete drafts[e.message.botId];
+    if (!(last[e.message.botId]?.id > e.message.id)) last[e.message.botId] = e.message;
     if (e.bot) upsertBot(e.bot);
     if (e.message.botId === activeId) markRead();
   } else if (e.type === "bot") {
@@ -724,7 +731,7 @@ function renderDetails() {
   else ticking ??= setInterval(renderDetails, 1000); // durations
   if (!open) return;
 
-  if (document.activeElement?.id !== "d-name") write($("d-hero"), `${avatar(b.color, b.shape, 120)}
+  if (document.activeElement?.id !== "d-name") write($("d-hero"), `${face(b, 120)}
       <input class="d-name" id="d-name" value="${esc(b.name)}" maxlength="60" title="Rename" aria-label="Bot name" spellcheck="false" />`);
   for (const t of $("d-tabs").children) t.classList.toggle("on", t.dataset.tab === details.tab);
   write($("d-stale"), stale ? "Couldn't refresh. Trying again…" : "");

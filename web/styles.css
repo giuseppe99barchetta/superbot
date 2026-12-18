@@ -31,6 +31,10 @@
     --on-blue: #ffffff;
     --amber: light-dark(#b45309, #f0a243);
     --on-amber: light-dark(#ffffff, #111111);
+    --red: light-dark(#c42121, #f26b6b);
+    --on-red: light-dark(#ffffff, #111111);
+    --on-busy: light-dark(#ffffff, #0d0d0d);
+    --bulb: light-dark(#a8a8a8, #5a5a5a);
     --red-text: light-dark(#b91c1c, #f1b5b5);
     --red-border: light-dark(#f0b4b4, #5a2a2a);
     --warn-text: light-dark(#8a5300, #f1d18a);
@@ -213,34 +217,37 @@
   .typing .stop { color: var(--stop-text); background: var(--stop); border-color: var(--stop-border); &:hover { color: var(--actions-hover-text); border-color: var(--stop-hover-border); background: var(--stop); } }
 
   .avatar { display: block; flex-shrink: 0; }
-  .avatar-wrap { position: relative; flex-shrink: 0; display: grid; place-items: center; }
   .av-edge { color: var(--edge); }
   .av-ring { color: var(--text); }
   .av-gap { color: var(--n-main); }
-  /* Working Bots move: transform only, one animation per part, opt-in to motion (MWG motion, WCAG 2.2.2 via the switch). */
-  .av-body, .av-eyes, .av-eyes rect { transform-box: fill-box; transform-origin: 50% 50%; }
-  .av-body { transform-origin: 50% 100%; }
+  .av-bulb { fill: var(--bulb); }
+  .av-glow { fill: var(--c); opacity: 0; }
+  .av-eyes { transform-box: view-box; }
+  /* One signal per Bot: a dot top right and a ring, in the state's color. --s is the avatar size, --cut the surface behind it. */
+  .avatar-wrap {
+    --cut: var(--bg-side); --d: max(12px, calc(var(--s) * .28));
+    position: relative; flex-shrink: 0; display: grid; place-items: center; width: var(--s); height: var(--s); align-self: center;
+    &[data-state="work"] { --sig: var(--busy); --on-sig: var(--on-busy); }
+    &[data-state="wait"] { --sig: var(--amber); --on-sig: var(--on-amber); }
+    &[data-state="err"] { --sig: var(--red); --on-sig: var(--on-red); }
+  }
+  .busy-ring { position: absolute; inset: calc(var(--s) * -.1); border-radius: var(--r-full); border: max(2px, calc(var(--s) * .05)) solid var(--sig); pointer-events: none; }
+  .dot {
+    position: absolute; z-index: 1; top: calc(var(--d) * -.15); right: calc(var(--d) * -.15); min-width: var(--d); height: var(--d);
+    border-radius: var(--r-full); background: var(--sig); color: var(--on-sig); box-shadow: 0 0 0 3px var(--cut); /* cut out of the avatar */
+    display: grid; place-items: center; font-size: calc(var(--d) * .72); font-weight: 800; line-height: 1;
+    &.count { --d: max(19px, calc(var(--s) * .42)); padding: 0 4px; font-size: calc(var(--d) * .68); font-variant-numeric: tabular-nums; }
+  }
+  [data-busy] .av-bulb { fill: var(--c); }
+  [data-busy] .av-glow { opacity: .35; }
+  /* Working Bots move: transform and opacity only, opt-in to motion (MWG motion, WCAG 2.2.2 via the switch). Still: dot and ring stay. */
+  [data-busy] .dot::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: var(--sig); opacity: 0; z-index: -1; }
   @media (prefers-reduced-motion: no-preference) {
     html:not([data-motion-off]) [data-busy] {
-      .av-body { animation: squish 2s ease-in-out infinite; }
-      .av-eyes { animation: look 4s ease-in-out infinite; }
-      .av-eyes rect { animation: wink 4s linear infinite; }
+      .av-glow { animation: glow 1.2s ease-in-out infinite alternate; }
+      .av-eyes { animation: scan 2.4s ease-in-out infinite; }
+      .dot::after { animation: ripple 1.6s cubic-bezier(.2, .6, .3, 1) infinite; }
     }
-  }
-  /* Without motion: a static dashed ring, plus the status text that is always there */
-  .busy-ring { display: none; position: absolute; inset: -4px; border-radius: var(--r-full); border: 2px dashed var(--busy); pointer-events: none; }
-  @media (prefers-reduced-motion: reduce) { [data-busy] > .busy-ring { display: block; } }
-  html[data-motion-off] [data-busy] > .busy-ring { display: block; }
-  /* How many things a Bot is doing at once, from two */
-  .count {
-    position: absolute; top: -4px; right: -6px; min-width: 20px; height: 20px; padding: 0 5px;
-    border-radius: var(--r-full); background: var(--accent); color: var(--on-accent); border: 2px solid var(--bg-side);
-    font-size: var(--fs-12); font-weight: 600; line-height: 16px; text-align: center; font-variant-numeric: tabular-nums;
-  }
-  .badge {
-    position: absolute; right: -4px; bottom: 0; width: 20px; height: 20px; border-radius: var(--r-full);
-    background: var(--amber); border: 2px solid var(--bg-side); display: grid; place-items: center;
-    svg { width: 11px; height: 11px; fill: var(--on-amber); stroke: none; }
   }
   .unread { width: 10px; height: 10px; border-radius: var(--r-full); background: var(--accent-text); flex-shrink: 0; }
 
@@ -293,6 +300,12 @@
   }
   .primary-bot { margin-bottom: var(--s2); }
   .primary-bot .avatar-wrap .unread { position: absolute; top: 4px; left: -4px; }
+  .bot-row:hover .avatar-wrap { --cut: var(--hover); }
+  .bot-row.active .avatar-wrap { --cut: var(--selected); }
+  .primary-bot:is(:hover, .active) .avatar-wrap { --cut: light-dark(var(--n-hover), var(--bg-side)); } /* dark: the row stays transparent */
+  .primary-bot.active .avatar-wrap { --cut: light-dark(var(--n-active), var(--bg-side)); }
+  .bot-pill .avatar-wrap { --cut: var(--pill); }
+  .d-hero .avatar-wrap { --cut: var(--panel); }
 
   .bot-list { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; min-height: 0; }
   .bot-row {
@@ -344,7 +357,7 @@
     display: flex; align-items: center; gap: var(--s3); min-width: 0; margin-right: auto;
     padding: var(--s1) var(--s3) var(--s1) var(--s1); border-radius: var(--r-full); font-size: var(--fs-18); font-weight: 600; background: var(--pill);
     &:hover { background: var(--pill-hover); }
-    span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    > span:not(.avatar-wrap) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .harness, .active-runs { font-size: var(--fs-14); font-weight: 400; color: var(--dim); }
   }
   .app:has(.details:not([hidden])) .active-runs { display: none; } /* the panel says it */
@@ -606,9 +619,9 @@
   }
 }
 
-@keyframes squish { 0%, 100% { transform: scale(1, 1); } 45% { transform: translateY(-1px) scale(1.03, .97); } 70% { transform: scale(.98, 1.03); } }
-@keyframes look { 0%, 35%, 100% { transform: translateX(0); } 45%, 75% { transform: translateX(1.5px); } 85% { transform: translateX(-1px); } }
-@keyframes wink { 0%, 90%, 100% { transform: scaleY(1); } 94% { transform: scaleY(.15); } }
+@keyframes glow { from { opacity: .1; } to { opacity: .7; } }
+@keyframes scan { 0%, 15%, 100% { transform: translateX(0); } 30%, 45% { transform: translateX(3px); } 65%, 80% { transform: translateX(-3px); } }
+@keyframes ripple { 0% { transform: scale(1); opacity: .55; } 100% { transform: scale(2.6); opacity: 0; } }
 @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
 
 /* Animations off (the switch or the system): nothing moves, hover and state changes included. Unlayered, so it wins. */
