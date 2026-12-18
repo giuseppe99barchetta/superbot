@@ -522,3 +522,19 @@ test("retryTask: posts the new text (or {}), toasts, selects the new task; a ref
   await assert.rejects(s.retryTask(6, "new text"), /still open/);
   assert.equal(s.tasksSel, 9);
 });
+
+test("budget: PUT updates the Bot (also clearing to null); the budget event is a toast with the Bot's name", async () => {
+  const s = fresh();
+  await s.load();
+  routes["/api/bots/b/budget"] = bot("b", { budgetUsd: 3 });
+  await s.setBudget("b", 3);
+  assert.equal(s.bot("b")!.budgetUsd, 3);
+  routes["/api/bots/b/budget"] = bot("b", { budgetUsd: null });
+  await s.setBudget("b", null);
+  assert.equal(s.bot("b")!.budgetUsd, null);
+  routes["/api/bots/b/budget"] = refuse(400, "Budget must be between 0.01 and 10000");
+  await assert.rejects(s.setBudget("b", 99999), /between 0.01/);
+  assert.equal(s.bot("b")!.budgetUsd, null);
+  s.apply({ type: "budget", botId: "b", spentUsd: 3.17, budgetUsd: 3 });
+  assert.equal(s.toasts.at(-1)!.text, "Budget alert: b spent $3.17 today (API-equivalent), over its $3.00 daily budget.");
+});

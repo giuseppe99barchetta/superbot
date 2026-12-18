@@ -20,3 +20,9 @@ export function duration(ms: number) {
   return durations ? durations.format(parts) : `${Math.floor(s / 60)}m`;
 }
 export const tokens = (n: number) => new Intl.NumberFormat("en", { notation: "compact" }).format(n);
+/** API-equivalent cost: "$0.42". */
+export const money = (usd: number) => new Intl.NumberFormat("en", { style: "currency", currency: "USD", maximumFractionDigits: 2 }).format(usd);
+/** Sum of costs; null when none is known (a harness that reports no cost). */
+export const sumCost = (xs: (number | null | undefined)[]) => xs.reduce<number | null>((s, c) => (c == null ? s : (s ?? 0) + c), null);
+/** What a budget field accepts: 0.01 to 10 000, two decimals at most. null: not valid. */
+export const parseBudget = (v: string) => { const n = Number(v.trim().replace(",", ".")); return /^\d+([.,]\d{1,2})?$/.test(v.trim()) && n >= 0.01 && n <= 10000 ? n : null; };
