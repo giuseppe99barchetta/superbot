@@ -316,7 +316,7 @@ async fn auth(State(app): State<AppState>, mut req: Request, next: Next) -> Resp
     let h = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or("");
     let user = if credentials(h, "Bearer").is_some_and(|t| same(t.as_bytes(), app.cfg.bot_token.as_bytes())) {
         false
-    } else if let Some(creds) = credentials(h, "Basic") {
+    } else if let Some(creds) = credentials(h, "Basic").filter(|_| !login::browser(headers)) {
         match login::basic(peer, headers, creds) {
             Ok(true) => true,
             Ok(false) => return login_required(),
@@ -330,7 +330,7 @@ async fn auth(State(app): State<AppState>, mut req: Request, next: Next) -> Resp
         if !login::same_origin(req.method(), headers) {
             return ApiError(StatusCode::FORBIDDEN, "Cross-site request refused.".into()).into_response();
         }
-        let Some(key) = login::session(&app.db, headers, secure) else { return login_required() };
+        let Some(key) = login::session(&app.db, headers, secure, true) else { return login_required() };
         req.extensions_mut().insert(Session(key));
         true
     };
@@ -416,7 +416,7 @@ async fn events(State(app): State<AppState>, session: Option<Extension<Session>>
     let stream = events
         .merge(ticks)
         .take_while(move |e: &Option<String>| match &session {
-            Some(Extension(Session(key))) if e.as_ref().is_none_or(|e| e.starts_with(r#"{"type":"session""#)) => login::alive(&app.db, key, db::now(), false),
+            Some(Extension(Session(key))) if e.as_ref().is_none_or(|e| e.starts_with(r#"{"type":"session""#)) => login::alive(&app.db, key, db::now(), None),
             _ => true,
         })
         .filter_map(|e| e.map(|data| Ok::<_, Infallible>(Event::default().data(data))));

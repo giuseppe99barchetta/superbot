@@ -25,6 +25,8 @@ const FORGET: i64 = DAY;
 /// The custom header our script sends on writes. A form or another site can't send it: that needs CORS, which botd never allows.
 pub const CSRF_HEADER: &str = "x-requested-with";
 const CSRF_VALUE: &str = "SuperBot";
+/// Seconds since the user's last input on our page, sent by the app with every request.
+const IDLE_HEADER: &str = "x-superbot-idle";
 
 pub fn sha256(b: &[u8]) -> [u8; 32] {
     Sha256::digest(b).into()
@@ -188,25 +190,43 @@ pub fn limits(db: &db::Db) -> (i64, i64) {
     (settings::get(db, "session_days") * DAY, settings::get(db, "session_idle_days") * DAY)
 }
 
-/// Is the session of this key still on? One that is over is removed. `touch` marks it used
-/// (at most once a minute): requests do, the live stream's checks don't.
-pub fn alive(db: &db::Db, key: &str, now: i64, touch: bool) -> bool {
+/// Is the session of this key still on? One that is over is removed. `input`: when the user last
+/// did something on the page, if the request says; it marks the session used then (at most once a minute).
+pub fn alive(db: &db::Db, key: &str, now: i64, input: Option<i64>) -> bool {
     let Some((created, used, expires)) = db.session(key) else { return false };
     let (age, idle) = limits(db);
     if now >= expires || now >= created + age || now >= used + idle {
         db.delete_session(key);
         return false;
     }
-    if touch && now - used >= 60_000 {
-        db.touch_session(key, now);
+    if let Some(at) = input.filter(|at| at - used >= 60_000) {
+        db.touch_session(key, at);
     }
     true
 }
 
-/// The key of the request's live session, if any. Only call it once `same_origin` passed.
-pub fn session(db: &db::Db, headers: &HeaderMap, secure: bool) -> Option<String> {
+/// When the user last pressed a key, clicked or scrolled on our page: `X-SuperBot-Idle` is the seconds since.
+/// Polls carry the same old input; the live stream, the session check and other clients carry none.
+pub fn input_at(headers: &HeaderMap, now: i64) -> Option<i64> {
+    let secs: i64 = headers.get(IDLE_HEADER)?.to_str().ok()?.parse().ok().filter(|s| *s >= 0)?;
+    Some(now - secs.min(now / 1000) * 1000)
+}
+
+/// The key of the request's live session, if any. Only call it once `same_origin` passed. `touch`: the
+/// user's input the request reports renews it (the API's requests, not the session check).
+pub fn session(db: &db::Db, headers: &HeaderMap, secure: bool, touch: bool) -> Option<String> {
     let pw = PASSWORD.get().unwrap();
-    tokens(headers, secure).iter().map(|t| key(t, pw)).find(|k| alive(db, k, db::now(), true))
+    let now = db::now();
+    let input = if touch { input_at(headers, now) } else { None };
+    tokens(headers, secure).iter().map(|t| key(t, pw)).find(|k| alive(db, k, now, input))
+}
+
+/// A request from a browser: browsers send `Sec-Fetch-Site` on every request; `curl`, `botctl` and Node's
+/// fetch (only `Sec-Fetch-Mode`) don't. A browser resends a Basic it once had on its own, even after a
+/// logout, so from it only the cookie counts.
+/// shortcut: browsers without Fetch Metadata (Safari before 16.4) still get Basic; it's only cached if the user typed it.
+pub fn browser(headers: &HeaderMap) -> bool {
+    headers.contains_key("sec-fetch-site")
 }
 
 fn no_store(status: StatusCode, cookie: Option<String>, body: Value) -> Response {
@@ -270,13 +290,13 @@ pub async fn logout(State(app): State<AppState>, ConnectInfo(peer): ConnectInfo<
 }
 
 /// For the app at start: does this server want a login (`password`), and is this browser logged in (`ok`): with the
-/// cookie, or with Basic as the API takes it (a browser that still has it from before, a test).
+/// cookie, or with Basic as the API takes it (never from a browser). Asking doesn't renew the session.
 pub async fn state(State(app): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
     let password = !PASSWORD.get().unwrap().is_empty();
     let auth = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or("");
     let ok = !password
-        || crate::credentials(auth, "Basic").is_some_and(|c| basic(peer.ip(), &headers, c) == Ok(true))
-        || (same_origin(&Method::GET, &headers) && session(&app.db, &headers, secure(&headers, peer.ip())).is_some());
+        || crate::credentials(auth, "Basic").is_some_and(|c| !browser(&headers) && basic(peer.ip(), &headers, c) == Ok(true))
+        || (same_origin(&Method::GET, &headers) && session(&app.db, &headers, secure(&headers, peer.ip()), false).is_some());
     no_store(StatusCode::OK, None, json!({ "password": password, "ok": ok }))
 }
 
@@ -416,25 +436,27 @@ mod tests {
         let (age, idle) = limits(&db);
         assert_eq!((age, idle), (30 * DAY, 7 * DAY), "defaults");
         db.add_session("a", 0, age);
-        assert!(alive(&db, "a", 6 * DAY, false));
-        assert!(alive(&db, "a", 6 * DAY, true), "used on day 6");
-        assert!(alive(&db, "a", 12 * DAY, true), "idle for 6 days");
-        assert!(!alive(&db, "a", 19 * DAY + 1, true), "idle for 7 days: over, and removed");
+        assert!(alive(&db, "a", 6 * DAY, None));
+        assert!(alive(&db, "a", 6 * DAY, Some(30_000)), "an input less than a minute after the last use writes nothing");
+        assert_eq!(db.session("a").unwrap().1, 0);
+        assert!(alive(&db, "a", 6 * DAY, Some(6 * DAY)), "used on day 6");
+        assert!(alive(&db, "a", 12 * DAY, Some(12 * DAY)), "idle for 6 days");
+        assert!(!alive(&db, "a", 19 * DAY + 1, Some(19 * DAY + 1)), "idle for 7 days: over, and removed");
         assert_eq!(db.session("a"), None);
         // The absolute end, also when it's used every day.
         db.add_session("b", 0, age);
         for d in 1..30 {
-            assert!(alive(&db, "b", d * DAY, true), "day {d}");
+            assert!(alive(&db, "b", d * DAY, Some(d * DAY)), "day {d}");
         }
-        assert!(!alive(&db, "b", 30 * DAY, true));
+        assert!(!alive(&db, "b", 30 * DAY, Some(30 * DAY)));
         // Lower limits count for sessions already open; the end saved at the start still counts when they go up.
         db.add_session("c", 0, age);
         db.set_kv("set:session_idle_days", 1);
-        assert!(!alive(&db, "c", DAY, false));
+        assert!(!alive(&db, "c", DAY, None));
         db.set_kv("set:session_days", 365);
         db.set_kv("set:session_idle_days", 365);
         db.add_session("d", 0, age);
-        assert!(!alive(&db, "d", age, false), "the end saved at login");
+        assert!(!alive(&db, "d", age, None), "the end saved at login");
         // Pruning in the periodic task.
         db.del_kv("set:session_days");
         db.del_kv("set:session_idle_days");
