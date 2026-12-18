@@ -191,7 +191,7 @@ export class Store {
 
   upsertBot(b: Bot) {
     const i = this.bots.findIndex((x) => x.id === b.id);
-    if (i >= 0) this.bots[i] = { ...this.bots[i], ...b };
+    if (i >= 0) this.bots[i] = { ...this.bots[i], ...b, attention: b.attention }; // left out by the server when nothing waits
     else this.bots.push(b);
   }
 

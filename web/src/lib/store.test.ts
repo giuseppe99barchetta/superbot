@@ -182,3 +182,12 @@ test("task lists: running, queued by priority then age, finished newest first", 
   assert.equal(groupTasks(many, false).recent.length, 5);
   assert.equal(groupTasks(many, true).recent.length, 50);
 });
+
+test("a Bot update without `attention` clears the old one (the server leaves the field out when nothing waits)", async () => {
+  const s = fresh();
+  routes["/api/state"] = state([bot("p", { primary: true, attention: "wait" })]);
+  await s.load();
+  assert.equal(botState(s.bots[0]), "wait");
+  s.apply({ type: "bot", bot: bot("p", { primary: true }) });
+  assert.equal(botState(s.bots[0]), "");
+});
