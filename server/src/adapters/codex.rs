@@ -2,7 +2,7 @@
 //! Limitation: Codex fixes its instructions when a session starts, so later memory
 //! changes reach it only through its memory file, not the system prompt.
 
-use super::{num, output, short, str_of, Adapter, AgentEvent, ModelOption, RunInput};
+use super::{output, short, str_of, Adapter, AgentEvent, ModelOption, RunInput};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -13,6 +13,8 @@ type Totals = [u64; 3];
 pub struct Codex {
     /// The thread's running token totals so far: Codex reports them, not each run's own.
     seen: Totals,
+    /// A resumed thread whose totals so far could not be read: its next totals are not this run's own.
+    unknown: bool,
 }
 
 impl Adapter for Codex {
@@ -24,7 +26,8 @@ impl Adapter for Codex {
         if let Some(id) = &input.session_id {
             let home = input.env.get("CODEX_HOME").cloned().or(std::env::var("CODEX_HOME").ok()).map(PathBuf::from);
             let home = home.or(std::env::var("HOME").ok().map(|h| Path::new(&h).join(".codex")));
-            self.seen = home.map(|h| last_totals(&h, id)).unwrap_or_default();
+            let last = home.and_then(|h| last_totals(&h, id));
+            (self.seen, self.unknown) = (last.unwrap_or_default(), last.is_none());
         }
         let mut a: Vec<String> = vec!["exec".into()];
         if input.session_id.is_some() {
@@ -68,15 +71,23 @@ impl Adapter for Codex {
             }
             "turn.started" => {}
             "turn.completed" => {
-                // Running totals of the whole thread, resumed runs included: count only what is new.
-                // A total below the last one (unknown thread start) is taken as this run's own.
-                let now = totals(&e["usage"]);
-                let new = match now.iter().zip(self.seen).all(|(n, s)| *n >= s) {
-                    true => [now[0] - self.seen[0], now[1] - self.seen[1], now[2] - self.seen[2]],
-                    false => now,
-                };
-                self.seen = now;
-                out.push(AgentEvent::Usage { input: new[0], cached: new[1], output: new[2], cost_usd: None });
+                // Running totals of the whole thread, resumed runs included: count only what is new, per counter.
+                // All below the last ones (unknown thread start) are taken as this run's own; a single one
+                // going down or missing is unknown and counts 0. With no base, nothing is certain: no usage.
+                let now = ["input_tokens", "cached_input_tokens", "output_tokens"].map(|k| e["usage"][k].as_u64());
+                let reset = !self.unknown && now.iter().zip(self.seen).all(|(n, s)| n.is_some_and(|n| n < s));
+                let mut new = [0; 3];
+                for i in 0..3 {
+                    if let Some(n) = now[i] {
+                        new[i] = if reset { n } else { n.saturating_sub(self.seen[i]) };
+                        self.seen[i] = n;
+                    }
+                }
+                let certain = !self.unknown;
+                self.unknown &= now.contains(&None);
+                if certain {
+                    out.push(AgentEvent::Usage { input: new[0], cached: new[1].min(new[0]), output: new[2], cost_usd: None });
+                }
                 out.push(AgentEvent::Recovered)
             }
             // "error" may be temporary ("Reconnecting..."): only a completed turn tells.
@@ -112,27 +123,24 @@ impl Adapter for Codex {
     }
 }
 
-fn totals(u: &Value) -> Totals {
-    [num(u, "input_tokens"), num(u, "cached_input_tokens"), num(u, "output_tokens")]
-}
-
-/// The last running totals in the thread's session file (sessions/YYYY/MM/DD/rollout-...-<id>.jsonl), or zeros.
+/// The last running totals in the thread's session file (sessions/YYYY/MM/DD/rollout-...-<id>.jsonl),
+/// from the last line that has all three as numbers; none if there is no such file or line.
 /// shortcut: reads the whole file and walks every day's folder on each resume; fine at a few MB and a few hundred files.
-fn last_totals(home: &Path, id: &str) -> Totals {
+fn last_totals(home: &Path, id: &str) -> Option<Totals> {
     let suffix = format!("-{id}.jsonl");
     let list = |p: PathBuf| std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path());
     let file = list(home.join("sessions"))
         .flat_map(list)
         .flat_map(list)
         .flat_map(list)
-        .find(|f| f.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(&suffix)));
-    let text = file.and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
-    text.lines()
-        .rev()
-        .filter(|l| l.contains("\"token_count\""))
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .find_map(|v| Some(totals(v["payload"]["info"].get("total_token_usage")?)))
-        .unwrap_or_default()
+        .find(|f| f.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(&suffix)))?;
+    // Bytes, line by line: a cut last line (even mid UTF-8) must not hide the valid ones before it.
+    let bytes = std::fs::read(file).ok()?;
+    bytes.split(|b| *b == b'\n').rev().filter_map(|l| serde_json::from_slice::<Value>(l).ok()).find_map(|v| {
+        let u = &v["payload"]["info"]["total_token_usage"];
+        (v["payload"]["type"] == "token_count").then_some(())?;
+        Some([u["input_tokens"].as_u64()?, u["cached_input_tokens"].as_u64()?, u["output_tokens"].as_u64()?])
+    })
 }
 
 /// "/bin/bash -lc 'echo hi'" -> "echo hi"

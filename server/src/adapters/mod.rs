@@ -375,10 +375,68 @@ mod tests {
         let turn = |i: u64, c: u64, o: u64| format!(r#"{{"type":"turn.completed","usage":{{"input_tokens":{i},"cached_input_tokens":{c},"output_tokens":{o}}}}}"#);
         assert_eq!(usage(&mut codex, &turn(41049, 35295, 131)), [(41049 - 25829, 131 - 123, 35295 - 22309, None)]);
         assert_eq!(usage(&mut codex, &turn(56431, 40000, 140)), [(56431 - 41049, 9, 40000 - 35295, None)]);
-        // A thread with no session file here: its totals are all new.
+        // A thread with no session file here: its totals so far are unknown, so its first turn counts nothing.
         let mut codex = get("codex").unwrap();
         codex.args(&input(Some("no-such-thread")), &mut Vec::new());
-        assert_eq!(usage(&mut codex, &turn(100, 50, 5)), [(100, 5, 50, None)]);
+        assert!(usage(&mut codex, &turn(100, 50, 5)).is_empty());
+        assert_eq!(usage(&mut codex, &turn(130, 60, 9)), [(30, 4, 10, None)]);
+    }
+
+    // The Reviewer's cases (03-review-C1.md): base (100,50,10) in the session file, then the run's totals.
+    const BASE: &str = r#"{"input_tokens":100,"cached_input_tokens":50,"output_tokens":10}"#;
+
+    fn token_count(t: &str) -> String {
+        format!(r#"{{"type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{t}}}}}}}"#) + "\n"
+    }
+
+    /// Usage of one resumed Codex turn, with this session file.
+    fn codex_resumed(case: &str, file: &[u8], i: u64, c: u64, o: u64) -> Vec<(u64, u64, u64, Option<f64>)> {
+        let home = std::env::temp_dir().join(format!("superbot-codex-{}-{case}", std::process::id()));
+        let dir = home.join("sessions/2026/12/18");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("rollout-x-t.jsonl"), file).unwrap();
+        let input = RunInput {
+            prompt: "go".into(),
+            system: String::new(),
+            session_id: Some("t".into()),
+            cwd: home.clone(),
+            model: None,
+            effort: None,
+            env: HashMap::from([("CODEX_HOME".to_string(), home.display().to_string())]),
+            state_dir: home.clone(),
+        };
+        let mut codex = get("codex").unwrap();
+        codex.args(&input, &mut Vec::new());
+        let got = usage(&mut codex, &format!(r#"{{"type":"turn.completed","usage":{{"input_tokens":{i},"cached_input_tokens":{c},"output_tokens":{o}}}}}"#));
+        std::fs::remove_dir_all(&home).unwrap();
+        got
+    }
+
+    #[test]
+    fn codex_base_survives_a_later_null_total() {
+        let file = token_count(BASE) + &token_count("null");
+        assert_eq!(codex_resumed("null", file.as_bytes(), 120, 60, 15), [(20, 5, 10, None)]);
+    }
+
+    #[test]
+    fn codex_base_survives_a_cut_utf8_tail() {
+        let mut file = token_count(BASE).into_bytes();
+        file.extend_from_slice(&[b'{', b'"', 0xe2, 0x82]);
+        assert_eq!(codex_resumed("utf8", &file, 120, 60, 15), [(20, 5, 10, None)]);
+    }
+
+    #[test]
+    fn codex_one_counter_down_keeps_the_others_deltas() {
+        // Only cached went down: it is unknown (0), input and output keep their deltas.
+        assert_eq!(codex_resumed("partial", token_count(BASE).as_bytes(), 120, 40, 15), [(20, 5, 0, None)]);
+        // All went down: a new thread start, its totals are its own.
+        assert_eq!(codex_resumed("reset", token_count(BASE).as_bytes(), 30, 20, 4), [(30, 4, 20, None)]);
+    }
+
+    #[test]
+    fn codex_without_a_valid_base_counts_nothing() {
+        assert!(codex_resumed("nobase", token_count("null").as_bytes(), 120, 60, 15).is_empty());
+        assert!(codex_resumed("corrupt", b"{\"type\":\"event_msg\",\"payl", 120, 60, 15).is_empty());
     }
 
     #[test]
