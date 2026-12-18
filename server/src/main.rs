@@ -561,7 +561,8 @@ async fn ask(State(app): State<AppState>, Json(v): Json<Value>) -> Result<String
 
 async fn list_tasks(State(app): State<AppState>, Query(q): Query<HashMap<String, String>>) -> Res {
     if q.contains_key("all") {
-        return Ok(Json(json!(app.all_tasks())));
+        let since = q.get("since").map(|s| s.parse().map_err(|_| bad("since must be a time in milliseconds"))).transpose()?;
+        return Ok(Json(json!(app.all_tasks(since))));
     }
     let (bot, does) = match (q.get("from"), q.get("bot")) {
         (Some(from), _) => (from, false),

@@ -280,9 +280,9 @@ impl App {
     }
 
     /// See `Db::all_tasks`.
-    pub fn all_tasks(&self) -> Vec<Value> {
+    pub fn all_tasks(&self, since: Option<i64>) -> Vec<Value> {
         let st = self.state();
-        self.db.all_tasks().iter().map(|t| self.task_view(&st, t)).collect()
+        self.db.all_tasks(since).iter().map(|t| self.task_view(&st, t)).collect()
     }
 
     fn push_task(&self, id: i64) {

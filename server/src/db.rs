@@ -676,16 +676,17 @@ impl Db {
         s.query_map([bot], task_row).unwrap().filter_map(Result::ok).collect()
     }
 
-    /// Every open task, the oldest first, then the last 50 finished, the newest first.
-    pub fn all_tasks(&self) -> Vec<Task> {
+    /// Every open task, the oldest first, then the finished ones, the newest first: the last 50, or
+    /// with `since` (ms) those finished since then, at most 1000.
+    pub fn all_tasks(&self, since: Option<i64>) -> Vec<Task> {
         let c = self.c();
         let sql = format!(
             "{GET_TASK} WHERE t.finished_at IS NULL OR t.id IN
-              (SELECT id FROM tasks WHERE finished_at IS NOT NULL ORDER BY finished_at DESC, id DESC LIMIT 50)
+              (SELECT id FROM tasks WHERE finished_at >= coalesce(?1, 0) ORDER BY finished_at DESC, id DESC LIMIT CASE WHEN ?1 IS NULL THEN 50 ELSE 1000 END)
               ORDER BY t.finished_at IS NOT NULL, t.finished_at DESC, CASE WHEN t.finished_at IS NULL THEN t.id ELSE -t.id END"
         );
         let mut s = c.prepare(&sql).unwrap();
-        s.query_map([], task_row).unwrap().filter_map(Result::ok).collect()
+        s.query_map([since], task_row).unwrap().filter_map(Result::ok).collect()
     }
 
     /// Open tasks of a Bot.
@@ -1278,11 +1279,26 @@ mod tests {
         for id in &ids[..55] {
             db.finish_task(*id, "done", None, false, false).unwrap();
         }
-        let all = db.all_tasks();
+        let all = db.all_tasks(None);
         let listed: Vec<i64> = all.iter().map(|t| t.id).collect();
         let finished: Vec<i64> = ids[5..55].iter().rev().copied().collect();
         assert_eq!(listed, [&ids[55..], &finished].concat());
         assert_eq!((all[0].bot_name.as_deref(), all[1].bot_name.as_deref()), (Some("Cat"), Some("Ben")));
+
+        // With `since`: the open ones and only those finished since then.
+        for (i, id) in ids[..55].iter().enumerate() {
+            db.c().execute("UPDATE tasks SET finished_at = ? WHERE id = ?", params![1000 + i as i64, id]).unwrap();
+        }
+        let listed: Vec<i64> = db.all_tasks(Some(1050)).iter().map(|t| t.id).collect();
+        let finished: Vec<i64> = ids[50..55].iter().rev().copied().collect();
+        assert_eq!(listed, [&ids[55..], &finished].concat());
+        assert_eq!(db.all_tasks(Some(0)).len(), 60, "more than 50 when asked by time");
+        let more: Vec<i64> = (100..1100).map(|i| add(&ben, i)).collect(); // texts unlike the open ones, or they would be joined
+        for id in &more {
+            db.finish_task(*id, "done", None, false, false).unwrap();
+        }
+        let all = db.all_tasks(Some(0));
+        assert_eq!((all.len(), all[5].id), (5 + 1000, *more.last().unwrap()), "at most 1000 finished, the newest");
     }
 
     #[test]

@@ -1878,6 +1878,10 @@ fn every_task_of_every_bot_in_one_list() {
     let rows: Vec<(i64, &str, &str)> = all.as_array().unwrap().iter().map(|t| (t["id"].as_i64().unwrap(), t["botName"].as_str().unwrap(), t["status"].as_str().unwrap())).collect();
     assert_eq!(rows, [(cat, "Cat", "running"), (dan, "Dan", "running"), (done, "Ben", "done")], "open ones first");
     assert!(all[0].get("result").is_none() && all[0]["phase"].is_string(), "the same view as per Bot");
+    let since = |ms: i64| s.json("GET", &format!("/api/tasks?all=1&since={ms}"), Value::Null).as_array().unwrap().iter().map(|t| t["id"].as_i64().unwrap()).collect::<Vec<_>>();
+    assert_eq!(since(0), [cat, dan, done]);
+    assert_eq!(since(db_now() + 60_000), [cat, dan], "open ones always, finished only since then");
+    assert_eq!(s.http("GET", "/api/tasks?all=1&since=soon", Value::Null).0, 400);
     s.json("POST", &format!("/api/tasks/{cat}/cancel"), json!({}));
     until("cancelled", || s.task(cat).0 == "cancelled");
     assert_eq!(s.task(dan).0, "running", "only that one");
