@@ -3,7 +3,7 @@
 //! changes reach it only through its memory file, not the system prompt.
 
 use super::{output, short, str_of, Adapter, AgentEvent, ModelOption, RunInput};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 /// Input, cached input, and output tokens.
@@ -121,6 +121,11 @@ impl Adapter for Codex {
             })
             .collect()
     }
+
+    fn limits(&self) -> Option<Value> {
+        let home = std::env::var_os("CODEX_HOME").map(PathBuf::from).or(std::env::var_os("HOME").map(|h| Path::new(&h).join(".codex")))?;
+        last_limits(&home, crate::db::now())
+    }
 }
 
 /// The last running totals in the thread's session file (sessions/YYYY/MM/DD/rollout-...-<id>.jsonl),
@@ -128,18 +133,54 @@ impl Adapter for Codex {
 /// shortcut: reads the whole file and walks every day's folder on each resume; fine at a few MB and a few hundred files.
 fn last_totals(home: &Path, id: &str) -> Option<Totals> {
     let suffix = format!("-{id}.jsonl");
-    let list = |p: PathBuf| std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path());
-    let file = list(home.join("sessions"))
-        .flat_map(list)
-        .flat_map(list)
-        .flat_map(list)
-        .find(|f| f.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(&suffix)))?;
+    let file = session_files(home).find(|f| f.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(&suffix)))?;
     // Bytes, line by line: a cut last line (even mid UTF-8) must not hide the valid ones before it.
     let bytes = std::fs::read(file).ok()?;
     bytes.split(|b| *b == b'\n').rev().filter_map(|l| serde_json::from_slice::<Value>(l).ok()).find_map(|v| {
         let u = &v["payload"]["info"]["total_token_usage"];
         (v["payload"]["type"] == "token_count").then_some(())?;
         Some([u["input_tokens"].as_u64()?, u["cached_input_tokens"].as_u64()?, u["output_tokens"].as_u64()?])
+    })
+}
+
+/// Every session file: sessions/YYYY/MM/DD/*.
+fn session_files(home: &Path) -> impl Iterator<Item = PathBuf> {
+    let list = |p: PathBuf| std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path());
+    list(home.join("sessions")).flat_map(list).flat_map(list).flat_map(list)
+}
+
+/// The usage windows in the last line with `rate_limits` of the newest of the last 20 session files
+/// that has one. Codex writes them only while it works, so `seen_at` says how old they are.
+fn last_limits(home: &Path, now: i64) -> Option<Value> {
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = session_files(home).filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f))).collect();
+    files.sort_by_key(|f| std::cmp::Reverse(f.0));
+    files.into_iter().take(20).find_map(|(mtime, f)| {
+        let bytes = std::fs::read(f).ok()?;
+        let line = bytes.split(|b| *b == b'\n').rev().filter_map(|l| serde_json::from_slice::<Value>(l).ok()).find(|v| v["payload"]["rate_limits"].is_object())?;
+        let mtime = mtime.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+        Some(windows(&line, mtime, now))
+    })?
+}
+
+/// The 5-hour and weekly windows of one line, by their length. One already reset is left out:
+/// its percentage no longer holds.
+fn windows(line: &Value, mtime: i64, now: i64) -> Option<Value> {
+    let mut v = json!({});
+    for w in ["primary", "secondary"].map(|k| &line["payload"]["rate_limits"][k]) {
+        let key = match w["window_minutes"].as_i64() {
+            Some(300) => "five_hour",
+            Some(10080) => "week",
+            _ => continue,
+        };
+        let (Some(used), Some(resets)) = (w["used_percent"].as_f64(), w["resets_at"].as_i64().map(|s| s * 1000)) else { continue };
+        if resets > now {
+            v[key] = json!({ "used_percent": used, "resets_at": resets });
+        }
+    }
+    (!v.as_object()?.is_empty()).then(|| {
+        let at = line["timestamp"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok());
+        v["seen_at"] = json!(at.map_or(mtime, |t| t.timestamp_millis()));
+        v
     })
 }
 
@@ -151,4 +192,42 @@ fn unwrap(cmd: &str) -> String {
         .and_then(|(_, rest)| rest.strip_suffix('\''))
         .unwrap_or(cmd);
     short(inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LINE: &str = r#"{"timestamp":"2026-12-18T15:57:22.550Z","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"limit_id":"codex","primary":{"used_percent":28.0,"window_minutes":300,"resets_at":1797617593},"secondary":{"used_percent":18.0,"window_minutes":10080,"resets_at":1798157787},"credits":{"has_credits":false}}}}"#;
+
+    #[test]
+    fn usage_windows_from_a_session_line() {
+        let line: Value = serde_json::from_str(LINE).unwrap();
+        let seen = 1797609442550i64;
+        assert_eq!(
+            windows(&line, 1, 1797600000000).unwrap(),
+            json!({ "five_hour": { "used_percent": 28.0, "resets_at": 1797617593000i64 }, "week": { "used_percent": 18.0, "resets_at": 1798157787000i64 }, "seen_at": seen })
+        );
+        // The 5-hour window has reset: only the week is left. Both reset: nothing.
+        assert_eq!(windows(&line, 1, 1797617593000).unwrap(), json!({ "week": { "used_percent": 18.0, "resets_at": 1798157787000i64 }, "seen_at": seen }));
+        assert_eq!(windows(&line, 1, 1798157787000), None);
+        // No timestamp: the file's time.
+        let mut bare = line.clone();
+        bare.as_object_mut().unwrap().remove("timestamp");
+        assert_eq!(windows(&bare, 5, 0).unwrap()["seen_at"], json!(5));
+    }
+
+    #[test]
+    fn usage_windows_from_the_newest_file_that_has_them() {
+        let home = std::env::temp_dir().join(format!("codex-limits-{}", std::process::id()));
+        assert_eq!(last_limits(&home, 0), None, "no sessions");
+        let day = home.join("sessions/2026/12/18");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(day.join("rollout-a.jsonl"), format!("{LINE}\n{{\"payload\":{{\"type\":\"token_count\",\"rate_limits\":null}}}}\n")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(day.join("rollout-b.jsonl"), "{\"payload\":{\"type\":\"other\"}}\n").unwrap();
+        assert_eq!(last_limits(&home, 0).unwrap()["five_hour"]["used_percent"], json!(28.0), "the newest file has none: the one before");
+        assert_eq!(last_limits(&home, 1798157787000), None, "the newest data is all past its reset");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
 }

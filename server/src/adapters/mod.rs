@@ -61,6 +61,11 @@ pub trait Adapter: Send {
     fn may_repeat(&self) -> bool {
         true
     }
+    /// How much of the subscription's usage windows is used: `{five_hour?, week?, seen_at}`, each
+    /// window `{used_percent, resets?|resets_at?}`. None if the harness can't tell. Blocking.
+    fn limits(&self) -> Option<Value> {
+        None
+    }
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -89,6 +94,25 @@ pub fn models(name: &str) -> Vec<ModelOption> {
     let list = get(name).map(|a| a.models()).unwrap_or_default();
     CACHE.lock().unwrap().get_or_insert_default().insert(name.into(), (Instant::now(), list.clone()));
     list
+}
+
+/// Usage windows, cached for 5 minutes per harness, also when there are none. One reader at a
+/// time: two pages opening together start one `claude`.
+pub fn limits(name: &str) -> Option<Value> {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    type Cache = HashMap<String, (Instant, Option<Value>)>;
+    static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let cache = cache.get_or_insert_default();
+    if let Some((at, v)) = cache.get(name)
+        && at.elapsed() < Duration::from_secs(300)
+    {
+        return v.clone();
+    }
+    let v = get(name).and_then(|a| a.limits());
+    cache.insert(name.into(), (Instant::now(), v.clone()));
+    v
 }
 
 /// Runs a command and returns its stdout, or "" if it fails.

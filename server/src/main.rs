@@ -162,6 +162,7 @@ async fn main() {
         .route("/tasks/{id}", get(show_task))
         .route("/tasks/{id}/cancel", post(cancel_task))
         .route("/usage", get(usage))
+        .route("/limits", get(usage_limits))
         .route("/settings", get(get_settings).put(put_settings))
         .route("/handoff", post(handoff))
         .route("/approve", post(approve));
@@ -585,6 +586,15 @@ async fn usage(State(app): State<AppState>, Query(q): Query<HashMap<String, Stri
         None => db::now() - 24 * 3_600_000,
     };
     Ok(Json(json!(app.db.usage(since, q.get("bot").map(String::as_str)))))
+}
+
+/// How much of each harness's usage windows is used. Harnesses that can't tell are left out.
+async fn usage_limits() -> Json<Value> {
+    let v = tokio::task::spawn_blocking(|| {
+        let list = adapters::installed().into_iter().filter_map(|h| Some((h.to_string(), adapters::limits(h)?)));
+        Value::Object(list.collect())
+    });
+    Json(v.await.unwrap_or_default())
 }
 
 // Settings: only the user, never a Bot with its token, reads or changes them.

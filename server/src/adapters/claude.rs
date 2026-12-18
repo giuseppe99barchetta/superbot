@@ -2,7 +2,8 @@
 //! Resumes with `--resume <session id>`. The system prompt is applied fresh every run.
 
 use super::{describe, new_uuid, num, str_of, Adapter, AgentEvent, ModelOption, RunInput};
-use serde_json::Value;
+use crate::NoSecrets;
+use serde_json::{json, Value};
 
 #[derive(Default)]
 pub struct Claude {
@@ -99,8 +100,65 @@ impl Adapter for Claude {
         .map(|(id, label, alias)| ModelOption { id: id.into(), label: label.into(), efforts: efforts.clone(), aliases: vec![alias.into()] })
         .into()
     }
+
+    /// `claude -p /usage` uses no tokens. `timeout` stops its whole process group after 40 s.
+    fn limits(&self) -> Option<Value> {
+        let out = std::process::Command::new("timeout")
+            .args(["-k", "5", "40", "claude", "-p", "/usage", "--output-format", "json", "--no-session-persistence"])
+            .no_secrets()
+            .current_dir(std::env::temp_dir())
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        let v: Value = serde_json::from_slice(&out.stdout).ok()?;
+        usage_windows(v["result"].as_str()?, crate::db::now())
+    }
+}
+
+/// From the text of `claude -p /usage`: the 5-hour session and the week for all models. The reset
+/// time stays as Claude Code wrote it (with its time zone): chrono has no IANA zones to convert it.
+fn usage_windows(text: &str, now: i64) -> Option<Value> {
+    let window = |prefix: &str| {
+        let line = text.lines().find_map(|l| l.trim().strip_prefix(prefix))?;
+        let used: f64 = line.split_once("% used")?.0.trim().parse().ok()?;
+        let mut w = json!({ "used_percent": used });
+        if let Some((_, r)) = line.split_once("resets ") {
+            w["resets"] = json!(r.trim().chars().take(40).collect::<String>());
+        }
+        Some(w)
+    };
+    let mut v = json!({});
+    for (key, prefix) in [("five_hour", "Current session:"), ("week", "Current week (all models):")] {
+        if let Some(w) = window(prefix) {
+            v[key] = w;
+        }
+    }
+    (!v.as_object()?.is_empty()).then(|| {
+        v["seen_at"] = json!(now);
+        v
+    })
 }
 
 fn is_text(kind: &str) -> bool {
     matches!(kind, "text" | "thinking" | "redacted_thinking")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_windows_from_the_usage_text() {
+        let text = "You are currently using your subscription\n\nCurrent session: 55% used · 2h 56m of 5h · resets Dec 18, 6:50pm (Europe/Rome)\n\
+            Current week (all models): 76% used · day 6 of 7 · resets Dec 19, 10pm (Europe/Rome)\nCurrent week (Fable): 0% used · resets Dec 19, 10pm (Europe/Rome)\n";
+        assert_eq!(
+            usage_windows(text, 7).unwrap(),
+            json!({ "five_hour": { "used_percent": 55.0, "resets": "Dec 18, 6:50pm (Europe/Rome)" }, "week": { "used_percent": 76.0, "resets": "Dec 19, 10pm (Europe/Rome)" }, "seen_at": 7 })
+        );
+        assert_eq!(usage_windows("Current session: 5% used", 7).unwrap(), json!({ "five_hour": { "used_percent": 5.0 }, "seen_at": 7 }));
+        for other in ["", "Unknown command: /usage", "Current session: lots used", "Current week (Fable): 3% used"] {
+            assert_eq!(usage_windows(other, 7), None, "{other}");
+        }
+    }
 }

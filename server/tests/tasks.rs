@@ -3000,3 +3000,84 @@ fn reading_bots_while_tasks_end_never_locks_up() {
     assert!(reads > 100, "{reads}");
     s.json("GET", "/api/state", Value::Null);
 }
+
+// Usage limits
+
+/// A `claude` that answers `/usage` like the real one, after a second, and counts its starts.
+const FAKE_USAGE: &str = r#"#!/bin/sh
+echo "$PWD $*" >> "$FAKE_DIR/usage-runs"
+env >> "$FAKE_DIR/usage-env"
+if [ -e "$FAKE_DIR/usage-hang" ]; then echo $$ > "$FAKE_DIR/usage-pid"; sleep 1000 & echo $! > "$FAKE_DIR/usage-child"; wait; fi
+sleep 1
+printf '%s\n' '{"type":"result","is_error":false,"duration_api_ms":0,"total_cost_usd":0,"result":"You are using your subscription\n\nCurrent session: 55% used · 2h 56m of 5h · resets Dec 18, 6:50pm (Europe/Rome)\nCurrent week (all models): 76% used · day 6 of 7 · resets Dec 19, 10pm (Europe/Rome)\nCurrent week (Fable): 0% used"}'
+"#;
+
+fn limits_server() -> Server {
+    let dir = new_dir();
+    std::fs::write(dir.join("bin/claude"), FAKE_USAGE).unwrap();
+    let day = dir.join("codex/sessions/2026/12/18");
+    std::fs::create_dir_all(&day).unwrap();
+    let resets = (db_now() / 1000) + 3600;
+    let line = json!({ "timestamp": "2026-12-18T15:57:22.550Z", "type": "event_msg", "payload": { "type": "token_count", "rate_limits": {
+        "primary": { "used_percent": 28.0, "window_minutes": 300, "resets_at": resets }, "secondary": { "used_percent": 18.0, "window_minutes": 10080, "resets_at": 1000 } } } });
+    std::fs::write(day.join("rollout-x.jsonl"), format!("{line}\n")).unwrap();
+    let home: &'static str = Box::leak(dir.join("codex").display().to_string().into_boxed_str());
+    Server::with(dir, &[("AUTH_PASSWORD", "pw"), ("CODEX_HOME", home)])
+}
+
+#[test]
+fn usage_limits_need_a_login_and_start_claude_once() {
+    let s = limits_server();
+    assert_eq!(s.http_as("GET", "/api/limits", "", Value::Null).0, 401);
+    let port = s.port;
+    let both: Vec<_> = (0..2)
+        .map(|_| {
+            std::thread::spawn(move || {
+                let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                write!(c, "GET /api/limits HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nAuthorization: {USER}\r\n\r\n").unwrap();
+                let mut res = String::new();
+                c.read_to_string(&mut res).unwrap();
+                let (head, body) = res.split_once("\r\n\r\n").unwrap();
+                assert!(head.starts_with("HTTP/1.0 200"), "{head}");
+                serde_json::from_str::<Value>(body).unwrap()
+            })
+        })
+        .collect();
+    let answers: Vec<Value> = both.into_iter().map(|t| t.join().unwrap()).collect();
+    assert_eq!(answers[0], answers[1]);
+    let mut v = answers[0].clone();
+    let seen = (v["claude"]["seen_at"].take(), v["codex"]["seen_at"].take());
+    assert!(seen.0.as_i64().unwrap() > db_now() - 60_000, "read now");
+    assert_eq!(seen.1, json!(1797609442550i64), "when Codex wrote it");
+    let resets = v["codex"]["five_hour"]["resets_at"].as_i64().unwrap();
+    assert_eq!(
+        v,
+        json!({
+            "claude": { "five_hour": { "used_percent": 55.0, "resets": "Dec 18, 6:50pm (Europe/Rome)" }, "week": { "used_percent": 76.0, "resets": "Dec 19, 10pm (Europe/Rome)" }, "seen_at": null },
+            "codex": { "five_hour": { "used_percent": 28.0, "resets_at": resets }, "seen_at": null }
+        }),
+        "only these fields; Codex's week has reset, so it's left out; Pi can't tell"
+    );
+    let runs = s.read("usage-runs");
+    assert_eq!(runs.lines().count(), 1, "one claude for both: {runs}");
+    assert!(runs.ends_with(" -p /usage --output-format json --no-session-persistence\n"), "{runs}");
+    assert!(!runs.contains(&s.dir.join("workspace").display().to_string()), "not in a Bot's folder");
+    assert!(!s.read("usage-env").contains("AUTH_PASSWORD"));
+    s.json("GET", "/api/limits", Value::Null);
+    assert_eq!(s.read("usage-runs").lines().count(), 1, "cached");
+    assert_eq!(s.db().query_row("SELECT (SELECT count(*) FROM tasks) + (SELECT count(*) FROM usage)", [], |r| r.get::<_, i64>(0)).unwrap(), 0, "not a run");
+}
+
+#[test]
+fn a_claude_that_hangs_is_stopped_and_left_out() {
+    let s = limits_server();
+    s.mark("usage-hang");
+    let t = Instant::now();
+    let v = s.json("GET", "/api/limits", Value::Null);
+    assert!(t.elapsed() < Duration::from_secs(47), "{:?}", t.elapsed());
+    assert!(v.get("claude").is_none() && v["codex"].is_object(), "{v}");
+    for pid in [s.read("usage-pid"), s.read("usage-child")] {
+        let alive = Command::new("kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().unwrap().success();
+        assert!(!alive, "process {pid} still runs");
+    }
+}
