@@ -10,6 +10,7 @@
   import Composer from "./Composer.svelte";
   import Icon from "./Icon.svelte";
   import QuestionCard from "./QuestionCard.svelte";
+  import { calm, move } from "../lib/motion.ts";
 
   const b = $derived(store.active);
   const list = $derived(b ? store.messages[b.id] : undefined);
@@ -50,7 +51,10 @@
   let away = $state(false); // scrolled up: show the jump button
   let shownFor: string | null = null;
   const atBottom = () => !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
-  const calm = () => document.documentElement.hasAttribute("data-motion-off") || matchMedia("(prefers-reduced-motion: reduce)").matches;
+  // Messages that arrive while the chat is open slide in; the history you open does not.
+  let known = new Set<Message["id"]>(), knownFor: string | null = null;
+  $effect.pre(() => { if (b && list && knownFor !== b.id) { known = new Set(list.map((m) => m.id)); knownFor = b.id; } });
+  const fresh = (m: Message) => knownFor === b?.id && !known.has(m.id);
   let stick = true;
   $effect.pre(() => {
     void [list?.length, draft, b?.working, tasks]; // what grows the thread
@@ -87,7 +91,7 @@
   {#if b}
     <header class="chat-head">
       <button type="button" class="btn-icon only-phone" bind:this={backBtn} aria-label="Back to Bots" onclick={() => store.back()}><Icon name="back" /></button>
-      <button type="button" class="chat-who" aria-expanded={store.panel === "details"} onclick={() => store.toggleDetails()}>
+      <button type="button" class="chat-who" aria-expanded={store.panel === "details"} onclick={() => move("panel", () => store.toggleDetails())}>
         <Avatar bot={b} size={40} label={false} />
         <span class="who-text">
           <span class="chat-name">{b.name}</span>
@@ -100,8 +104,8 @@
       </button>
       <span class="chat-tools">
         <span class="chip-quiet hide-narrow">{HARNESS_NAMES[b.harness] ?? b.harness}{b.model ? ` · ${b.model}` : ""}{b.effort ? ` · ${b.effort}` : ""}</span>
-        <button type="button" class="btn-ghost hide-narrow" aria-pressed={store.panel === "screen"} onclick={() => store.toggleScreen()}><Icon name="monitor" /><span>Screen</span></button>
-        <button type="button" class="btn-icon" aria-label="Details" title="Details" aria-pressed={store.panel === "details"} onclick={() => store.toggleDetails()}><Icon name="panel" /></button>
+        <button type="button" class="btn-ghost hide-narrow" aria-pressed={store.panel === "screen"} onclick={() => move("panel", () => store.toggleScreen())}><Icon name="monitor" /><span>Screen</span></button>
+        <button type="button" class="btn-icon" aria-label="Details" title="Details" aria-pressed={store.panel === "details"} onclick={() => move("panel", () => store.toggleDetails())}><Icon name="panel" /></button>
       </span>
     </header>
 
@@ -129,34 +133,34 @@
           {#each list as m, i (m.id)}
             {#if i === 0 || dayOf(m.at) !== dayOf(list[i - 1].at)}<div class="day"><span>{dayLabel(m.at)}</span></div>{/if}
             {#if m.role === "user"}
-              <div class="msg you"><div class="bubble prose">{#each m.text.split("\n") as line, j (j)}{#if j}<br />{/if}{line}{/each}</div><time datetime={new Date(m.at).toISOString()}>{hhmm(m.at)}</time></div>
+              <div class="msg you" class:fresh={fresh(m)}><div class="bubble prose">{#each m.text.split("\n") as line, j (j)}{#if j}<br />{/if}{line}{/each}</div><time datetime={new Date(m.at).toISOString()}>{hhmm(m.at)}</time></div>
             {:else if m.role === "routine"}
-              <div class="event" data-kind="routine"><Icon name="routine" /><span><b>Routine</b> · {m.text}</span><span class="event-meta">{hhmm(m.at)}</span></div>
+              <div class="event" data-kind="routine" class:fresh={fresh(m)}><Icon name="routine" /><span><b>Routine</b> · {m.text}</span><span class="event-meta">{hhmm(m.at)}</span></div>
             {:else if m.role === "peer" || m.role === "reply"}
               {@const who = from(m)}
-              <div class="msg bot peer">
+              <div class="msg bot peer" class:fresh={fresh(m)}>
                 <div class="msg-meta">{#if who}<Avatar bot={who} size={24} state="" label={false} />{/if}<span class="msg-name">{m.role === "peer" ? "From" : "Reply from"} {who?.name ?? "another Bot"}</span><time>{hhmm(m.at)}</time></div>
                 <div class="msg-body prose">{@html rich(m.text)}</div>
               </div>
             {:else}
               {#if m.text}
-                <div class="msg bot" class:is-error={m.error}>
+                <div class="msg bot" class:is-error={m.error} class:fresh={fresh(m)}>
                   <div class="msg-meta"><Avatar bot={b} size={24} state="" label={false} /><span class="msg-name">{b.name}</span><time>{hhmm(m.at)}</time>
                     {#if m.error}<span class="msg-flag"><Icon name="off" />Failed</span>{/if}
                     <button type="button" class="copy msg-copy" aria-label="Copy answer" title="Copy" data-text={m.text}><Icon name="copy" /></button></div>
                   <div class="msg-body prose">{@html rich(m.text)}</div>
                 </div>
               {/if}
-              {#if m.question}<QuestionCard botId={b.id} id={m.id} q={m.question} at={m.at} />{/if}
+              {#if m.question}<QuestionCard botId={b.id} id={m.id} q={m.question} at={m.at} fresh={fresh(m)} />{/if}
             {/if}
           {/each}
 
           {#if tasks > 0}
             <div class="event" data-kind="run"><span class="spin" aria-hidden="true"></span><span><b>{tasks} {tasks === 1 ? "task" : "tasks"}</b> running for {b.name}</span>
-              <button type="button" class="btn-ghost sm event-meta" onclick={() => store.openDetails()}>See<Icon name="right" /></button></div>
+              <button type="button" class="btn-ghost sm event-meta" onclick={() => move("panel", () => store.openDetails())}>See<Icon name="right" /></button></div>
           {/if}
           {#if b.working}
-            <div class="msg bot live">
+            <div class="msg bot live fresh">
               <div class="msg-meta"><Avatar bot={b} size={24} state="" label={false} /><span class="msg-name">{b.name}</span>
                 <span class="tool"><Icon name="bolt" /><span>{b.status || "Working"}</span></span></div>
               <div class="msg-body prose">

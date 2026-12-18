@@ -67,3 +67,33 @@ dialog:is(.dialog, .nb)[open]::backdrop {
 .sel-bg.is-ready { transition: transform var(--motion-panel) var(--motion-ease-out); }
 @media (forced-colors: active) { .sel-bg { outline: 2px solid Highlight; } }
 
+/* ---------- One-shot entrances: only things that just arrived ---------- */
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion-off]) :is(.msg, .event).fresh { animation: m-rise var(--motion-enter) var(--motion-ease-out) backwards; }
+  html:not([data-motion-off]) .ask.fresh[data-state="wait"] { animation: m-rise var(--motion-enter) var(--motion-ease-out) backwards, ask-nudge 1.1s var(--motion-ease-out) var(--motion-enter) 1; }
+  html:not([data-motion-off]) .ask.fresh[data-state="wait"]::after { content: ""; position: absolute; inset: -1px; border-radius: inherit; pointer-events: none;
+    box-shadow: 0 0 0 4px var(--attn-soft), 0 0 0 1px var(--attn); opacity: 0; animation: ask-halo 1.4s var(--motion-ease-out) var(--motion-enter) 2; }
+  html:not([data-motion-off]) .toast { animation: m-rise var(--motion-enter) var(--motion-spring) backwards; }
+  html:not([data-motion-off]) .conn { animation: m-drop var(--motion-enter) var(--motion-ease-out) backwards; }
+  html:not([data-motion-off]) .tl-bar { transform-origin: left center; animation: bar-grow var(--motion-grow) var(--motion-ease-out) calc(var(--i, 0) * 40ms) backwards; }
+  html:not([data-motion-off]) .tl-bar button > span { animation: m-fade var(--motion-enter) var(--motion-ease-out) calc(var(--motion-grow) * .6) backwards; }
+  html:not([data-motion-off]) .tl-skel span::after { animation: shimmer 1.4s ease-in-out infinite; }
+  html:not([data-motion-off]) :is(.empty-state, .tl-state.is-empty, .inbox-empty) > * { animation: m-rise var(--motion-panel) var(--motion-ease-out) backwards; }
+  html:not([data-motion-off]) :is(.empty-state, .tl-state.is-empty, .inbox-empty) > :nth-child(2) { animation-delay: 40ms; }
+  html:not([data-motion-off]) :is(.empty-state, .tl-state.is-empty, .inbox-empty) > :nth-child(n + 3) { animation-delay: 80ms; }
+  html:not([data-motion-off]) .stats dd.num { animation: m-fade var(--motion-enter) var(--motion-ease-out) backwards; }
+}
+@keyframes m-rise { from { opacity: 0; transform: translateY(var(--motion-shift)); } }
+@keyframes m-drop { from { opacity: 0; transform: translateY(calc(var(--motion-shift) * -1)); } }
+@keyframes m-fade { from { opacity: 0; } }
+@keyframes ask-nudge { 0%, 100% { transform: none; } 18% { transform: scale(1.012); } 36% { transform: scale(.998); } }
+@keyframes ask-halo { 0% { opacity: 0; } 25% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes bar-grow { from { transform: scaleX(0); } }
+@keyframes shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+
+/* ---------- Loading skeleton for the timeline (static when calm) ---------- */
+.tl-loading { display: block; }
+.tl-skel { display: grid; gap: 14px; padding: 18px; background: var(--bg-raised); border-radius: var(--r-lg); box-shadow: var(--edge), var(--lift); }
+.tl-skel span { position: relative; overflow: hidden; display: block; height: 26px; width: var(--w); border-radius: 7px; background: var(--bg-sunken); }
+.tl-skel span::after { content: ""; position: absolute; inset: 0; transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, color-mix(in oklch, var(--fg) 6%, transparent), transparent); }
