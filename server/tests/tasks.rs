@@ -1831,3 +1831,15 @@ fn every_task_of_every_bot_in_one_list() {
     assert!(list.starts_with(&format!("#{dan} Dan running: third (0m ago)\n#{cat} Cat cancelled: second (0m ago)\n#{done} Ben done: first")), "{list}");
     assert_eq!(s.http("GET", "/api/tasks", Value::Null).0, 400);
 }
+
+#[test]
+fn a_task_in_its_own_worktree_meets_the_limit_and_goes_on() {
+    let s = Server::with(new_dir(), &[("QUOTA_PAUSE_MINUTES", "0")]);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    let limit = claude_limit("Rate limit reached");
+    s.script(&b, &format!(r#"if [ ! -e "$FAKE_DIR/hit" ]; then mark hit; {limit}; fi; say "$(git branch --show-current)""#));
+    let repo = s.repo("shop");
+    let id = s.delegate(&a, &["--repo", &repo, "Ben", "go"]);
+    assert_eq!(s.delivered(&a, id), format!("task/{id}"));
+    assert_eq!((s.runs(&b).len(), s.attempts(id)), (2, 1));
+}

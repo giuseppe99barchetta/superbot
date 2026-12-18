@@ -762,7 +762,12 @@ impl App {
         let failed = |p: &Path, e: &dyn std::fmt::Display| format!("Can't create {}: {e}", p.display());
         let tmp = self.run_tmp(id);
         std::fs::create_dir_all(&tmp).map_err(|e| failed(&tmp, &e))?;
-        if let Some(repo) = self.db.task(id).and_then(|t| t.repo) {
+        if let Some(task) = self.db.task(id)
+            && let Some(repo) = task.repo
+        {
+            if task.attempts > 0 && dir.is_dir() {
+                return Ok(()); // made by the attempt that met the harness's limit
+            }
             let _one = self.git.lock().await; // git locks the repository, and fails if it's taken
             let branch = format!("task/{id}");
             let mut git = tokio::process::Command::new("git");
