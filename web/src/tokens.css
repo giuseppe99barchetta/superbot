@@ -1,6 +1,7 @@
 /* SuperBot design tokens: "Graphite & Signal".
-   Warm graphite chrome, one signal color (lime) that means "alive / working",
-   amber for "needs you", red for "failed". The Bots bring every other color.
+   Warm graphite chrome, a neutral accent (white on dark, graphite on light, like ChatGPT); "working" is
+   shown by a filled dot with pulse and ring, not by color. Amber = "needs you", red = "failed".
+   The Bots bring every other color. No green anywhere in the chrome.
    Theme: color-scheme on <html> (light dark | light | dark); every color is light-dark(). */
 
 @font-face {
@@ -30,26 +31,27 @@
   --fg-dim:   light-dark(oklch(0.455 0.012 70), oklch(0.745 0.010 80)); /* secondary text: >= 4.5:1 on every surface */
   --fg-faint: light-dark(oklch(0.560 0.010 70), oklch(0.620 0.010 80)); /* icons, large meta: >= 3:1 */
 
-  /* ---------- Signal: the brand. Fill only (buttons, bars); never as text on light ---------- */
-  --signal:    oklch(0.885 0.185 124);
-  --on-signal: oklch(0.220 0.040 125);
+  /* ---------- Accent: the brand, neutral. Primary button, running bar, working dot, focus ---------- */
+  --signal:    light-dark(oklch(0.285 0.012 70), oklch(0.935 0.005 85));
+  --on-signal: light-dark(oklch(0.985 0.003 85), oklch(0.185 0.006 75));
+  --signal-hover: light-dark(oklch(0.420 0.012 70), oklch(0.800 0.008 80)); /* grey on hover */
 
   /* ---------- Status (dot, ring, text). Pairs measured in contrasti.mjs ---------- */
-  --live:     light-dark(oklch(0.505 0.140 145), oklch(0.870 0.185 126)); /* working */
-  --on-live:  light-dark(oklch(1 0 0),           oklch(0.200 0.040 125));
+  --live:     var(--signal); /* working: filled dot + pulse + ring */
+  --on-live:  var(--on-signal);
   --attn:     light-dark(oklch(0.555 0.150 55),  oklch(0.815 0.140 75));  /* needs you */
   --on-attn:  light-dark(oklch(1 0 0),           oklch(0.220 0.040 60));
   --fail:     light-dark(oklch(0.530 0.190 27),  oklch(0.730 0.160 25));  /* failed, lost */
   --on-fail:  light-dark(oklch(1 0 0),           oklch(0.200 0.040 25));
   /* Status as TEXT (>= 4.5:1 on bg, bg-side, bg-raised and on its own -soft tint) */
-  --live-ink: light-dark(oklch(0.465 0.130 145), var(--live));
+  --live-ink: var(--fg);
   --attn-ink: light-dark(oklch(0.495 0.130 55),  oklch(0.840 0.125 75));
   --fail-ink: light-dark(oklch(0.500 0.190 27),  oklch(0.770 0.140 25));
   --live-soft: color-mix(in oklch, var(--live) 14%, transparent);
   --attn-soft: color-mix(in oklch, var(--attn) 14%, transparent);
   --fail-soft: color-mix(in oklch, var(--fail) 12%, transparent);
 
-  --focus: light-dark(oklch(0.215 0.012 70), var(--signal));
+  --focus: var(--signal);
   --visor: oklch(0.180 0.010 70);  /* avatar visor, same in both themes */
 
   /* ---------- Type ---------- */
