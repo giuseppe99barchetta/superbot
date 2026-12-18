@@ -138,32 +138,12 @@ fn home() -> Option<PathBuf> {
     std::env::var_os("CODEX_HOME").map(PathBuf::from).or(std::env::var_os("HOME").map(|h| Path::new(&h).join(".codex")))
 }
 
-/// MCP servers in config.toml, from their `[mcp_servers.<name>]` tables: name, and whether the
-/// table has a `url`. Reads only names and that key, never values.
-/// shortcut: misses servers written inline under a bare `[mcp_servers]`; read the TOML if that turns up.
-fn mcp_servers(toml: &str) -> Vec<(String, bool)> {
-    let mut out: Vec<(String, bool)> = Vec::new();
-    let mut main = None;
-    for line in toml.lines().map(str::trim) {
-        if line.starts_with('[') {
-            main = None;
-            let Some(rest) = line.trim_matches(['[', ']']).trim().strip_prefix("mcp_servers.") else { continue };
-            let (name, sub) = match rest.strip_prefix('"') {
-                Some(q) => q.split_once('"').map_or((q, false), |(n, r)| (n, !r.is_empty())),
-                None => rest.split_once('.').map_or((rest, false), |(n, _)| (n, true)),
-            };
-            let i = out.iter().position(|(n, _)| n == name).unwrap_or_else(|| {
-                out.push((name.into(), false));
-                out.len() - 1
-            });
-            main = (!sub).then_some(i);
-        } else if let Some(i) = main
-            && line.split_once('=').is_some_and(|(k, _)| k.trim() == "url")
-        {
-            out[i].1 = true;
-        }
-    }
-    out
+/// MCP servers in config.toml: name, and whether the server has a `url`. Read with a TOML parser,
+/// so comments and strings never pass for names; nothing if the file isn't valid TOML.
+fn mcp_servers(text: &str) -> Vec<(String, bool)> {
+    let Ok(t) = text.parse::<toml::Table>() else { return vec![] };
+    let Some(servers) = t.get("mcp_servers").and_then(|v| v.as_table()) else { return vec![] };
+    servers.iter().map(|(name, v)| (name.clone(), v.as_table().is_some_and(|s| s.contains_key("url")))).collect()
 }
 
 /// The last running totals in the thread's session file (sessions/YYYY/MM/DD/rollout-...-<id>.jsonl),
@@ -268,8 +248,23 @@ mod tests {
     fn mcp_servers_by_name_and_kind() {
         let toml = "model = \"x\"\n[mcp_servers.files]\ncommand = \"npx\"\n[mcp_servers.files.env]\nurl = \"not the server's\"\n\
             [mcp_servers.\"web.site\"]\nurl = \"https://example.test/mcp\"\n[mcp_servers.only.env]\nTOKEN = \"s\"\n[profiles.mcp_servers.x]\nurl = \"y\"\n";
-        assert_eq!(mcp_servers(toml), [("files".into(), false), ("web.site".into(), true), ("only".into(), false)]);
+        assert_eq!(mcp_servers(toml), [("files".into(), false), ("only".into(), false), ("web.site".into(), true)]);
         assert!(mcp_servers("").is_empty());
+    }
+
+    /// Reviewer's cases: comments and lines of multiline strings never reach the answer.
+    #[test]
+    fn mcp_servers_never_show_comments_or_string_lines() {
+        assert_eq!(mcp_servers("[mcp_servers.demo] # SENTINEL\ncommand = \"x\"\n"), [("demo".into(), false)]);
+        let toml = "[mcp_servers.real]\ncommand = \"x\"\nnote = \"\"\"\n[mcp_servers.SENTINEL]\nurl = \"u\"\n\"\"\"\n";
+        assert_eq!(mcp_servers(toml), [("real".into(), false)]);
+        let toml = "[mcp_servers.real]\nnote = \'\'\'\n[mcp_servers.SENTINEL]\n\'\'\'\n";
+        assert_eq!(mcp_servers(toml), [("real".into(), false)]);
+        // Written inline or with dotted keys, as TOML allows.
+        let toml = "mcp_servers.dotted.url = \"u\"\n[mcp_servers.inline]\ncommand = \"x\"\n";
+        assert_eq!(mcp_servers(toml), [("dotted".into(), true), ("inline".into(), false)]);
+        // Not valid TOML: nothing, rather than a guess.
+        assert!(mcp_servers("[mcp_servers.a]\ncommand = \"x\n").is_empty());
     }
 
     /// Reviewer's case: a FIFO, a link to /dev/zero, and a huge sparse file among the sessions are
