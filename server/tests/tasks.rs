@@ -922,7 +922,7 @@ fn task_shows_everything() {
 fn tasks_need_a_login() {
     let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "secret")]);
     for (method, path) in [("GET", "/api/tasks?from=x"), ("GET", "/api/tasks/1"), ("POST", "/api/tasks/1/cancel"), ("GET", "/api/usage")] {
-        assert_eq!(s.http(method, path, Value::Null).0, 401);
+        assert_eq!(s.http_as(method, path, "", Value::Null).0, 401);
     }
 }
 
@@ -2758,7 +2758,9 @@ fn settings_are_for_the_logged_in_user_only() {
 fn a_saved_setting_wins_over_the_env_until_removed() {
     let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("MAX_WORKERS", "5")]);
     let v = s.json("GET", "/api/settings", Value::Null);
-    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals")]);
+    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days")]);
+    assert_eq!(setting(&s, "session_days"), json!({ "key": "session_days", "value": 30, "source": "default", "default": 30, "min": 1, "max": 365, "type": "int" }));
+    assert_eq!(setting(&s, "session_idle_days"), json!({ "key": "session_idle_days", "value": 7, "source": "default", "default": 7, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "max_workers"), json!({ "key": "max_workers", "value": 5, "source": "env", "default": 5, "min": 1, "max": 6, "type": "int" }));
     assert_eq!(setting(&s, "max_workers_per_bot"), json!({ "key": "max_workers_per_bot", "value": 2, "source": "default", "default": 2, "min": 1, "max": 4, "type": "int" }));
     assert_eq!(setting(&s, "telegram_approvals"), json!({ "key": "telegram_approvals", "value": 1, "source": "default", "default": 1, "min": 0, "max": 1, "type": "bool" }));
@@ -3192,8 +3194,9 @@ fn manifest_and_icons_need_no_login_and_nothing_else_opens() {
         assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), size, "{icon} width");
     }
     assert_eq!(m["icons"][2]["purpose"], json!("maskable"));
-    for path in ["/", "/index.html", "/app.js", "/api/state", "/qualcosa", "/icon-1024.png"] {
-        assert_eq!(get_raw(&s, path).0, 401, "{path} stays behind the login");
+    // The app's files too, for the login page; nothing else opens.
+    for (path, code) in [("/", 200), ("/index.html", 200), ("/app.js", 200), ("/api/state", 401), ("/qualcosa", 404), ("/icon-1024.png", 404)] {
+        assert_eq!(get_raw(&s, path).0, code, "{path}");
     }
     assert_eq!(s.http("GET", "/qualcosa", Value::Null).0, 404);
     assert_eq!(s.http("GET", "/icon-1024.png", Value::Null).0, 404);
@@ -3505,4 +3508,248 @@ fn botctl_update_without_an_answer_arms_nothing() {
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(s.read("update-calls"), "");
     assert_eq!(s.json("GET", "/api/update", Value::Null)["phase"], json!("idle"));
+}
+
+// Native login (login.rs)
+
+/// What a request of our own page carries: our header and Origin.
+const PAGE: [&str; 3] = ["X-Requested-With: SuperBot", "Sec-Fetch-Site: same-origin", "Content-Type: application/json"];
+
+impl Server {
+    /// A request with these header lines; Host is ours unless one is given. Answers (status, head, body).
+    fn raw(&self, method: &str, path: &str, head: &[&str], body: &str) -> (u16, String, String) {
+        let mut lines: Vec<String> = head.iter().map(|h| h.to_string()).collect();
+        if !lines.iter().any(|l| l.to_ascii_lowercase().starts_with("host:")) {
+            lines.push(format!("Host: 127.0.0.1:{}", self.port));
+        }
+        let mut c = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        write!(c, "{method} {path} HTTP/1.0\r\n{}\r\nContent-Length: {}\r\n\r\n{body}", lines.join("\r\n"), body.len()).unwrap();
+        c.set_read_timeout(Some(Duration::from_millis(1500))).unwrap();
+        let mut res = Vec::new();
+        let _ = c.read_to_end(&mut res);
+        let res = String::from_utf8_lossy(&res).to_string();
+        let (head, body) = res.split_once("\r\n\r\n").unwrap_or((&res, ""));
+        (head.split_whitespace().nth(1).unwrap().parse().unwrap(), head.into(), body.into())
+    }
+
+    /// Logs in from our page; answers the Set-Cookie line.
+    fn login(&self, body: Value, extra: &[&str]) -> (u16, String, String) {
+        let origin = format!("Origin: http://127.0.0.1:{}", self.port);
+        let head: Vec<&str> = PAGE.iter().copied().chain([origin.as_str()]).chain(extra.iter().copied()).collect();
+        self.raw("POST", "/api/login", &head, &body.to_string())
+    }
+
+    fn cookie(&self) -> String {
+        let (code, head, body) = self.login(json!({ "password": "pw" }), &[]);
+        assert_eq!(code, 200, "{body}");
+        cookie_of(&head)
+    }
+
+    /// GET or POST with the cookie, from our page.
+    fn with_cookie(&self, method: &str, path: &str, cookie: &str) -> (u16, String, String) {
+        let (c, o) = (format!("Cookie: {cookie}"), format!("Origin: http://127.0.0.1:{}", self.port));
+        self.raw(method, path, &[&c, &o, PAGE[0], PAGE[1], PAGE[2]], if method == "GET" { "" } else { "{}" })
+    }
+}
+
+/// `name=value` of the Set-Cookie line.
+fn cookie_of(head: &str) -> String {
+    let line = head.lines().find(|l| l.to_ascii_lowercase().starts_with("set-cookie:")).expect("a cookie");
+    line["set-cookie:".len()..].trim().split(';').next().unwrap().to_string()
+}
+
+fn sha256_hex(b: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
+}
+
+#[test]
+fn the_browser_logs_in_with_a_cookie_and_never_gets_the_basic_popup() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    // The API asks for a login without a Basic challenge; the app's files and /healthz stay public.
+    for path in ["/api/state", "/api/events", "/api/settings"] {
+        let (code, head, body) = s.raw("GET", path, &[], "");
+        assert_eq!(code, 401, "{path}");
+        assert!(!head.to_ascii_lowercase().contains("www-authenticate"), "{path}: {head}");
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["error"], "Login required");
+    }
+    let (code, head, _) = s.raw("GET", "/api/state", &["Authorization: Basic dTp3cm9uZw=="], ""); // u:wrong
+    assert!(code == 401 && !head.to_ascii_lowercase().contains("www-authenticate"));
+    for path in ["/", "/app.js", "/styles.css", "/font.woff2", "/healthz", "/manifest.webmanifest"] {
+        assert_eq!(s.raw("GET", path, &[], "").0, 200, "{path}");
+    }
+    let (_, head, body) = s.raw("GET", "/api/session", &[], "");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!({ "password": true, "ok": false }));
+    assert!(head.to_ascii_lowercase().contains("cache-control: no-store"));
+
+    // Wrong password: 401, no cookie. Not from our page: refused before the password is even looked at.
+    let (code, head, body) = s.login(json!({ "password": "nope" }), &[]);
+    assert_eq!((code, serde_json::from_str::<Value>(&body).unwrap()["error"].clone()), (401, json!("Wrong password.")));
+    assert!(!head.to_ascii_lowercase().contains("set-cookie") && !head.to_ascii_lowercase().contains("www-authenticate"));
+    let origin = format!("Origin: http://127.0.0.1:{}", s.port);
+    let pw = json!({ "password": "pw" }).to_string();
+    for (what, head) in [
+        ("no custom header", vec![origin.as_str(), PAGE[2]]),
+        ("no Origin", vec![PAGE[0], PAGE[2]]),
+        ("another site's Origin", vec![PAGE[0], PAGE[2], "Origin: https://evil.example"]),
+        ("cross-site", vec![PAGE[0], PAGE[2], origin.as_str(), "Sec-Fetch-Site: cross-site"]),
+    ] {
+        let (code, head, _) = s.raw("POST", "/api/login", &head, &pw);
+        assert!(code == 403 && !head.to_ascii_lowercase().contains("set-cookie"), "{what}: {code}");
+    }
+
+    // Right password: an HttpOnly, SameSite=Strict session cookie; not Secure on a loopback name over HTTP.
+    let (code, head, _) = s.login(json!({ "password": "pw" }), &[]);
+    assert_eq!(code, 200);
+    let line = head.lines().find(|l| l.starts_with("set-cookie:")).unwrap();
+    let token = cookie_of(&head).strip_prefix("superbot=").unwrap().to_string();
+    assert_eq!(line.to_ascii_lowercase(), format!("set-cookie: superbot={token}; path=/; httponly; samesite=strict"), "no Max-Age: it ends with the browser");
+    assert!(token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()));
+    // The database holds SHA-256(token, 0, password), never the token.
+    let token_bytes: Vec<u8> = (0..32).map(|i| u8::from_str_radix(&token[2 * i..2 * i + 2], 16).unwrap()).collect();
+    let want = sha256_hex(&[token_bytes.as_slice(), b"\0pw"].concat());
+    let keys: Vec<String> = s.db().prepare("SELECT key FROM sessions").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    assert_eq!(keys, [want]);
+    let cookie = format!("superbot={token}");
+    let (_, _, body) = s.with_cookie("GET", "/api/session", &cookie);
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!({ "password": true, "ok": true }));
+    assert_eq!(s.with_cookie("GET", "/api/state", &cookie).0, 200);
+    assert_eq!(s.with_cookie("GET", "/api/settings", &cookie).0, 200, "the cookie is the user");
+    let a = s.primary();
+    assert_eq!(s.with_cookie("POST", &format!("/api/bots/{a}/read"), &cookie).0, 200);
+
+    // Writes with the cookie need our header and Origin; nothing with it counts cross-site.
+    let c = format!("Cookie: {cookie}");
+    let read = format!("/api/bots/{a}/read");
+    for (what, method, head) in [
+        ("write without the header", "POST", vec![c.as_str(), origin.as_str()]),
+        ("write without Origin", "POST", vec![c.as_str(), PAGE[0]]),
+        ("write from another Origin", "POST", vec![c.as_str(), PAGE[0], "Origin: https://evil.example"]),
+        ("cross-site read", "GET", vec![c.as_str(), "Sec-Fetch-Site: cross-site"]),
+        ("same-site read", "GET", vec![c.as_str(), "Sec-Fetch-Site: same-site"]),
+    ] {
+        let path = if method == "GET" { "/api/state" } else { &read };
+        assert_eq!(s.raw(method, path, &head, "{}").0, 403, "{what}");
+    }
+    assert_eq!(s.raw("GET", "/api/state", &[&c, "Sec-Fetch-Site: none"], "").0, 200, "typed in the address bar");
+    assert_eq!(s.raw("GET", "/api/state", &[&c], "").0, 200, "a browser without Sec-Fetch-Site");
+    // A made-up or Secure-named cookie is no login.
+    assert_eq!(s.with_cookie("GET", "/api/state", &format!("superbot={}", "ab".repeat(32))).0, 401);
+    assert_eq!(s.with_cookie("GET", "/api/state", &format!("__Host-superbot={token}")).0, 401);
+
+    // Bearer and Basic still work as before, for botctl, Telegram approvals and scripts.
+    assert_eq!(s.http("GET", "/api/settings", Value::Null).0, 200);
+    assert_eq!(s.http("GET", "/api/session", Value::Null).1, r#"{"ok":true,"password":true}"#, "Basic counts as logged in");
+    let bearer = bot_auth(&s);
+    assert_eq!(s.http_as("GET", "/api/state", &bearer, Value::Null).0, 200);
+    assert_eq!(s.http_as("GET", "/api/settings", &bearer, Value::Null).0, 403, "a Bot is not the user");
+
+    // Remember me: a cookie that outlives the browser, as long as a session lasts (30 days).
+    let (_, head, _) = s.login(json!({ "password": "pw", "remember": true }), &[]);
+    assert!(head.to_ascii_lowercase().contains("; max-age=2592000"), "{head}");
+
+    // Logging out ends the session and clears the cookie.
+    let (code, head, _) = s.with_cookie("POST", "/api/logout", &cookie);
+    assert!(code == 200 && head.to_ascii_lowercase().contains("set-cookie: superbot=; path=/; httponly; samesite=strict; max-age=0"), "{head}");
+    assert_eq!(s.with_cookie("GET", "/api/state", &cookie).0, 401);
+    assert_eq!(s.raw("POST", "/api/logout", &[&c, PAGE[0]], "").0, 403, "logout is a write too");
+    let n: i64 = s.db().query_row("SELECT count(*) FROM sessions", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 1, "only the remembered one is left");
+}
+
+#[test]
+fn the_cookie_is_secure_except_on_this_machine_over_http() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("ALLOWED_HOSTS", "bots.example.test")]);
+    // Through the local proxy, which says HTTPS.
+    let (_, head, _) = s.login(json!({ "password": "pw" }), &["X-Forwarded-Proto: https"]);
+    let cookie = cookie_of(&head);
+    assert!(cookie.starts_with("__Host-superbot=") && head.to_ascii_lowercase().contains("; secure"), "{head}");
+    let (c, p) = (format!("Cookie: {cookie}"), "X-Forwarded-Proto: https");
+    assert_eq!(s.raw("GET", "/api/state", &[&c, p], "").0, 200);
+    assert_eq!(s.raw("GET", "/api/state", &[&c], "").0, 401, "the Secure cookie doesn't count over plain HTTP");
+    // The proxy's name: Secure always.
+    let head = ["Host: bots.example.test", "Origin: https://bots.example.test", PAGE[0], PAGE[2]];
+    let (code, h, _) = s.raw("POST", "/api/login", &head, &json!({ "password": "pw" }).to_string());
+    assert!(code == 200 && h.to_ascii_lowercase().contains("set-cookie: __host-superbot=") && h.to_ascii_lowercase().contains("; secure"), "{h}");
+}
+
+#[test]
+fn failed_logins_wait_longer_per_address() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let wrong = json!({ "password": "wrong" });
+    let ip = "X-Forwarded-For: 198.51.100.4"; // the local peer is the proxy: its address counts
+    for _ in 0..3 {
+        assert_eq!(s.login(wrong.clone(), &[ip]).0, 401);
+    }
+    let (code, head, body) = s.login(json!({ "password": "pw" }), &[ip]);
+    assert_eq!(code, 429, "even the right password waits");
+    assert!(head.to_ascii_lowercase().contains("retry-after: 1") && !head.to_ascii_lowercase().contains("set-cookie"), "{head}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["retryAfter"], 1);
+    // Basic from the same address waits too.
+    let basic = format!("Authorization: {USER}");
+    assert_eq!(s.raw("GET", "/api/state", &[&basic, ip], "").0, 429);
+    // Another address doesn't.
+    assert_eq!(s.login(json!({ "password": "pw" }), &["X-Forwarded-For: 198.51.100.5"]).0, 200);
+    std::thread::sleep(Duration::from_millis(1100));
+    assert_eq!(s.login(wrong.clone(), &[ip]).0, 401);
+    let (code, head, _) = s.login(wrong.clone(), &[ip]);
+    assert!(code == 429 && head.to_ascii_lowercase().contains("retry-after: 2"), "the wait doubles: {head}");
+    std::thread::sleep(Duration::from_millis(2100));
+    assert_eq!(s.login(json!({ "password": "pw" }), &[ip]).0, 200, "after the wait");
+    // Basic failures count like the login's.
+    for _ in 0..3 {
+        assert_eq!(s.raw("GET", "/api/state", &["Authorization: Basic dTp3cm9uZw==", "X-Forwarded-For: 198.51.100.6"], "").0, 401);
+    }
+    assert_eq!(s.login(json!({ "password": "pw" }), &["X-Forwarded-For: 198.51.100.6"]).0, 429);
+}
+
+#[test]
+fn sessions_end_on_idleness_logout_and_a_new_password_and_close_the_stream() {
+    let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let cookie = s.cookie();
+    // Restarts keep the session.
+    s.restart("TERM");
+    assert_eq!(s.with_cookie("GET", "/api/state", &cookie).0, 200);
+    // Idle for 7 days: over, and removed.
+    rusqlite::Connection::open(s.dir.join("data/app.sqlite")).unwrap().execute("UPDATE sessions SET used_at = used_at - 7 * 86400000", []).unwrap();
+    assert_eq!(s.with_cookie("GET", "/api/state", &cookie).0, 401);
+    assert_eq!(s.db().query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    // 30 days after the login, even if used.
+    let cookie = s.cookie();
+    rusqlite::Connection::open(s.dir.join("data/app.sqlite")).unwrap().execute("UPDATE sessions SET created_at = created_at - 30 * 86400000", []).unwrap();
+    assert_eq!(s.with_cookie("GET", "/api/state", &cookie).0, 401);
+
+    // The live stream ends when its session does: here a logout from another tab.
+    let cookie = s.cookie();
+    let other = s.cookie();
+    let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    write!(c, "GET /api/events HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nCookie: {cookie}\r\n\r\n", s.port).unwrap();
+    let mut first = [0u8; 12];
+    c.read_exact(&mut first).unwrap();
+    assert_eq!(&first, b"HTTP/1.0 200");
+    assert_eq!(s.with_cookie("POST", "/api/logout", &other).0, 200);
+    assert_eq!(s.with_cookie("GET", "/api/state", &cookie).0, 200, "another session stays");
+    assert_eq!(s.with_cookie("POST", "/api/logout", &cookie).0, 200);
+    c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let start = Instant::now();
+    let mut rest = Vec::new();
+    c.read_to_end(&mut rest).expect("the stream ends, not times out");
+    assert!(start.elapsed() < Duration::from_secs(4));
+
+    // A new AUTH_PASSWORD ends every session.
+    let cookie = s.cookie();
+    s.stop("TERM");
+    s.envs = vec![("AUTH_PASSWORD", "pw2")];
+    s.start_again();
+    assert_eq!(s.with_cookie("GET", "/api/state", &cookie).0, 401);
+}
+
+#[test]
+fn without_a_password_nothing_changes() {
+    let s = Server::start();
+    assert_eq!(s.http_as("GET", "/api/state", "", Value::Null).0, 200);
+    let (_, _, body) = s.raw("GET", "/api/session", &[], "");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!({ "password": false, "ok": true }));
+    assert_eq!(s.login(json!({ "password": "" }), &[]).0, 400);
+    assert_eq!(s.http_as("GET", "/api/settings", "", Value::Null).0, 403, "still nobody is the user");
 }

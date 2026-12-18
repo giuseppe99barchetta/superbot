@@ -469,6 +469,10 @@ impl Db {
             CREATE INDEX IF NOT EXISTS client_ids_message ON client_ids(message_id);
             CREATE INDEX IF NOT EXISTS client_ids_time ON client_ids(created_at);",
         )?;
+        // Login sessions: the key is a hash of the cookie's token, never the token. A version before it ignores the table.
+        c.execute_batch(
+            "CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, created_at INTEGER NOT NULL, used_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);",
+        )?;
         c.prepare("SELECT reply_to FROM messages LIMIT 0")?;
         c.prepare("SELECT title, project, dir, repo, lock, model, harness, session_id, after_id, continues, priority, attempts, timeout_min FROM tasks LIMIT 0")?; // a failed migration must stop the start
         // One primary Bot: the oldest stays.
@@ -941,6 +945,32 @@ impl Db {
 
     pub fn del_kv(&self, key: &str) {
         self.c().execute("DELETE FROM kv WHERE key = ?", [key]).unwrap();
+    }
+
+    // Login sessions
+
+    pub fn add_session(&self, key: &str, now: i64, expires_at: i64) {
+        self.c().execute("INSERT INTO sessions (key, created_at, used_at, expires_at) VALUES (?, ?, ?, ?)", params![key, now, now, expires_at]).unwrap();
+    }
+
+    /// (created, last used, expires) in ms.
+    pub fn session(&self, key: &str) -> Option<(i64, i64, i64)> {
+        self.c().query_row("SELECT created_at, used_at, expires_at FROM sessions WHERE key = ?", [key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().unwrap()
+    }
+
+    pub fn touch_session(&self, key: &str, now: i64) {
+        self.c().execute("UPDATE sessions SET used_at = ? WHERE key = ?", params![now, key]).unwrap();
+    }
+
+    pub fn delete_session(&self, key: &str) {
+        self.c().execute("DELETE FROM sessions WHERE key = ?", [key]).unwrap();
+    }
+
+    /// Removes the sessions that are over: past their end, or older or idle longer than the limits (ms) now in force.
+    pub fn prune_sessions(&self, now: i64, max_age: i64, max_idle: i64) -> usize {
+        self.c()
+            .execute("DELETE FROM sessions WHERE expires_at <= ?1 OR created_at <= ?1 - ?2 OR used_at <= ?1 - ?3", params![now, max_age, max_idle])
+            .unwrap()
     }
 
     /// Saves settings as `set:<key>`, all or none; None removes the saved value.
