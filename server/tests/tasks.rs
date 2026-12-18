@@ -3319,3 +3319,168 @@ fn bots_are_created_and_deleted_by_the_user_only() {
 fn n_of(s: &Server) -> usize {
     s.json("GET", "/api/bots", Value::Null).as_array().unwrap().len()
 }
+
+// Version and updates: fake prepare.sh and deploy.sh, real git repos in the test folder.
+
+/// prepare.sh waits for the mark `prepare-go` and fails with `prepare-fail`; deploy.sh writes run.json like deploy.py arming.
+const FAKE_PREPARE: &str = r#"#!/bin/sh
+echo "prepare $*" >> "$HOME/update-calls"
+n=0; while [ ! -e "$HOME/prepare-go" ] && [ $n -lt 1000 ]; do sleep 0.02; n=$((n+1)); done  # never outlives a failed test
+[ ! -e "$HOME/prepare-fail" ] || { echo "tests failed"; exit 1; }
+echo "ready: 2 new commits"
+"#;
+const FAKE_DEPLOY: &str = r#"#!/bin/sh
+echo "deploy $*" >> "$HOME/update-calls"
+sha=$(grep '^prepare' "$HOME/update-calls" | tail -1 | cut -d' ' -f3)
+printf '{"phase": "wait", "commit": "%s"}' "$sha" > "$HOME/state/run.json"
+"#;
+
+/// A test folder with an origin two commits ahead of the installed one, update.conf and the fake scripts.
+/// Returns the folder and the sha of origin/main.
+fn update_dir() -> (PathBuf, String) {
+    let dir = new_dir();
+    let git = |args: &[&str]| {
+        let o = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "init.defaultBranch=main"]).args(args).current_dir(&dir).env("HOME", &dir).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        stdout(&o)
+    };
+    git(&["init", "-q", "--bare", "origin.git"]);
+    git(&["clone", "-q", "origin.git", "src"]);
+    let commit = |msg: &str| {
+        git(&["-C", "src", "commit", "-q", "--allow-empty", "-m", msg]);
+        git(&["-C", "src", "rev-parse", "HEAD"])
+    };
+    let installed = commit("one");
+    commit("two");
+    let tip = commit("three: the tip");
+    git(&["-C", "src", "push", "-q", "origin", "HEAD:main"]);
+    git(&["-C", "src", "reset", "-q", "--hard", &installed]);
+    for d in ["state", "upd", ".config/superbot"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    std::fs::write(dir.join("state/installed.json"), json!({ "commit": installed[..7] }).to_string()).unwrap();
+    std::fs::write(dir.join(".config/superbot/update.conf"), "SRC=$HOME/src\nSTATE=$HOME/state # updater state\nTAG=t\n").unwrap();
+    for (name, body) in [("prepare.sh", FAKE_PREPARE), ("deploy.sh", FAKE_DEPLOY)] {
+        std::fs::write(dir.join("upd").join(name), body).unwrap();
+        assert!(Command::new("chmod").arg("+x").arg(dir.join("upd").join(name)).status().unwrap().success());
+    }
+    (dir, tip)
+}
+
+fn update_server(envs: &[(&'static str, &'static str)]) -> (Server, String) {
+    let (dir, tip) = update_dir();
+    let upd: &'static str = Box::leak(dir.join("upd").display().to_string().into_boxed_str());
+    let envs: Vec<_> = [("UPDATE_DIR", upd)].into_iter().chain(envs.iter().copied()).collect();
+    (Server::with(dir, &envs), tip)
+}
+
+#[test]
+fn version_without_updates_configured() {
+    let s = Server::start();
+    let v = s.json("GET", "/api/version", Value::Null);
+    assert_eq!(v, json!({ "commit": "dev", "update": null, "state": null }), "a build by hand, no update.conf");
+    assert_eq!(s.http("GET", "/api/update", Value::Null).0, 503);
+    // No password: nobody is the user, so nobody starts an update.
+    assert_eq!(s.http("POST", "/api/update", json!({ "expect": "0".repeat(40) })).0, 403);
+}
+
+#[test]
+fn only_the_user_starts_an_update() {
+    let (s, tip) = update_server(&[("AUTH_PASSWORD", "pw")]);
+    let a = s.primary();
+    s.script(&a, r#"echo "$BOT_TOKEN" > "$FAKE_DIR/token"; say ok"#);
+    s.user(&a, "token");
+    s.idle();
+    let v = s.json("GET", "/api/version", Value::Null);
+    assert_eq!(v["commit"], json!("dev"));
+    let up = &v["update"];
+    assert_eq!((&up["available"], &up["tip"], &up["count"], &up["error"]), (&json!(true), &json!(tip), &json!(2), &Value::Null), "{v}");
+    assert_eq!(up["commits"].as_array().unwrap().iter().map(|c| c["subject"].clone()).collect::<Vec<_>>(), [json!("three: the tip"), json!("two")]);
+    assert_eq!(v["state"], json!({ "phase": "idle", "commit": null }));
+
+    let bot = format!("Bearer {}", s.read("token").trim());
+    assert_eq!(s.http_as("POST", "/api/update", &bot, json!({ "expect": tip })).0, 403, "a Bot's token");
+    assert_eq!(s.http_as("POST", "/api/update", "", json!({ "expect": tip })).0, 401);
+    for bad in [json!({}), json!({ "expect": &tip[..7] }), json!({ "expect": format!("{tip}; touch x") }), json!({ "expect": tip.to_uppercase() })] {
+        assert_eq!(s.http("POST", "/api/update", bad.clone()).0, 400, "{bad}");
+    }
+    assert_eq!(s.read("update-calls"), "", "nothing ran");
+
+    let (code, body) = s.http("POST", "/api/update", json!({ "expect": tip }));
+    assert_eq!((code, serde_json::from_str::<Value>(&body).unwrap()), (202, json!({ "phase": "preparing", "commit": tip })));
+    until("prepare.sh runs", || !s.read("update-calls").is_empty());
+    assert_eq!(s.http("POST", "/api/update", json!({ "expect": tip })).0, 409, "one at a time");
+    assert_eq!(s.json("GET", "/api/update", Value::Null)["phase"], json!("preparing"));
+    s.mark("prepare-go");
+    until("armed", || s.json("GET", "/api/update", Value::Null)["phase"] == json!("armed"));
+    assert_eq!(s.read("update-calls"), format!("prepare --expect {tip}\ndeploy \n"));
+    assert_eq!(s.json("GET", "/api/update", Value::Null), json!({ "phase": "armed", "commit": tip }));
+    assert_eq!(s.http("POST", "/api/update", json!({ "expect": tip })).0, 409, "never over an armed deploy");
+    assert_eq!(s.json("GET", "/api/update", Value::Null)["phase"], json!("armed"));
+    std::fs::write(s.dir.join("state/run.json"), json!({ "phase": "done", "commit": tip }).to_string()).unwrap();
+    assert_eq!(s.json("GET", "/api/update", Value::Null)["phase"], json!("done"));
+}
+
+#[test]
+fn a_failed_preparation_arms_nothing() {
+    let (s, tip) = update_server(&[("AUTH_PASSWORD", "pw")]);
+    s.mark("prepare-go");
+    s.mark("prepare-fail");
+    assert_eq!(s.http("POST", "/api/update", json!({ "expect": tip })).0, 202);
+    until("failed", || s.json("GET", "/api/update", Value::Null)["phase"] == json!("failed"));
+    assert_eq!(s.read("update-calls"), format!("prepare --expect {tip}\n"), "deploy.sh never ran");
+    assert!(!s.dir.join("state/run.json").exists());
+    let log = std::fs::read_to_string(s.dir.join("state/update.log")).unwrap();
+    assert!(log.contains("tests failed"), "{log}");
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(std::fs::metadata(s.dir.join("state/update.log")).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+/// `botctl update` from a Bot's run; returns its card.
+fn update_card(s: &Server, bot: &str) -> Value {
+    s.script(bot, r#"echo "$BOT_TOKEN" > "$FAKE_DIR/token"; botctl update > "$FAKE_DIR/out" 2>&1; echo $? > "$FAKE_DIR/exit"; say finished"#);
+    s.user(bot, "update yourself");
+    let open = || s.messages(bot).into_iter().find(|m| m["question"]["approval"] == json!(true) && m["question"]["picked"].is_null());
+    until("the card", || open().is_some());
+    open().unwrap()
+}
+
+#[test]
+fn botctl_update_arms_only_when_approved() {
+    let (s, tip) = update_server(&[("AUTH_PASSWORD", "pw")]);
+    let a = s.primary();
+    let card = update_card(&s, &a);
+    assert_eq!(card["question"]["title"], json!(format!("Update SuperBot to {} (2 new commits)", &tip[..7])), "the server writes the card");
+    assert_eq!(answer(&s, &a, &card, 1, USER).0, 202);
+    until("botctl exits", || !s.read("exit").is_empty());
+    assert_eq!(s.read("exit").trim(), "1", "{}", s.read("out"));
+    assert!(s.read("out").contains("Denied: nothing armed"), "{}", s.read("out"));
+    assert_eq!(s.read("update-calls"), "", "a no arms nothing");
+
+    s.idle();
+    let _ = std::fs::remove_file(s.dir.join("exit"));
+    s.mark("prepare-go");
+    let card = update_card(&s, &a);
+    assert_eq!(answer(&s, &a, &card, 0, USER).0, 202);
+    until("botctl exits", || !s.read("exit").is_empty());
+    assert_eq!(s.read("exit").trim(), "0", "{}", s.read("out"));
+    until("armed", || s.json("GET", "/api/update", Value::Null)["phase"] == json!("armed"));
+    assert_eq!(s.read("update-calls"), format!("prepare --expect {tip}\ndeploy \n"));
+    let check = s.ok(&a, &["update", "--check"]);
+    let check: Value = serde_json::from_str(&check).unwrap();
+    assert_eq!((&check["update"]["tip"], &check["state"]["phase"]), (&json!(tip), &json!("armed")));
+}
+
+#[test]
+fn botctl_update_without_an_answer_arms_nothing() {
+    let (s, _) = update_server(&[("ASK_TIMEOUT_SECONDS", "1")]);
+    s.mark("prepare-go");
+    let a = s.primary();
+    update_card(&s, &a);
+    until("botctl exits", || !s.read("exit").is_empty());
+    assert_eq!(s.read("exit").trim(), "1");
+    assert!(s.read("out").contains("No answer"), "{}", s.read("out"));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(s.read("update-calls"), "");
+    assert_eq!(s.json("GET", "/api/update", Value::Null)["phase"], json!("idle"));
+}

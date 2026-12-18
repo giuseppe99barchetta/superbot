@@ -8,6 +8,7 @@ mod runner;
 mod screen;
 mod settings;
 mod telegram;
+mod update;
 
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, StatusCode};
@@ -166,7 +167,10 @@ async fn main() {
         .route("/tools", get(tools))
         .route("/settings", get(get_settings).put(put_settings))
         .route("/handoff", post(handoff))
-        .route("/approve", post(approve));
+        .route("/approve", post(approve))
+        .route("/version", get(version))
+        .route("/update", get(update_state).post(update_start))
+        .route("/update/ask", post(update_ask));
     let router = Router::new()
         .nest("/api", api)
         .fallback(get(web))
@@ -731,6 +735,65 @@ async fn approve(State(app): State<AppState>, Json(v): Json<Value>) -> Result<St
     let text: String = text.chars().take(300).collect();
     let caller = app.caller(&bot.id, v["run"].as_i64()).map_err(bad)?;
     Ok(app.approve(&bot, caller, &text, app.cfg.ask_timeout).await.into())
+}
+
+// Version and updates (deploy/update): the user starts one in the app; a Bot only through an approval card.
+
+fn updater() -> Result<&'static update::Updater, ApiError> {
+    update::get().ok_or_else(|| ApiError(StatusCode::SERVICE_UNAVAILABLE, "Updates are off on this server: set UPDATE_DIR and update.conf (deploy/update/README.md).".into()))
+}
+
+/// `{commit, update: {available, tip, count, commits, checked_at, error?} | null, state: {phase, ...} | null}`.
+async fn version() -> Json<Value> {
+    let up = update::get();
+    let check = match up {
+        Some(u) => Some(u.check().await),
+        None => None,
+    };
+    Json(json!({ "commit": update::commit(), "update": check, "state": up.map(|u| u.state()) }))
+}
+
+async fn update_state() -> Res {
+    Ok(Json(updater()?.state()))
+}
+
+/// `{expect: <full sha of origin/main the user saw>}`. Only the user: a Bot goes through `botctl update`.
+async fn update_start(headers: header::HeaderMap, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
+    if !by_user(&headers) {
+        return Err(ApiError(StatusCode::FORBIDDEN, "Only the user, logged in with AUTH_PASSWORD, can start an update. A Bot uses `botctl update`.".into()));
+    }
+    let up = updater()?;
+    let sha = v["expect"].as_str().unwrap_or_default();
+    if !update::is_sha(sha, 40) {
+        return Err(bad("expect must be the full sha of origin/main"));
+    }
+    up.start(sha).map_err(|e| ApiError(StatusCode::CONFLICT, e.into()))?;
+    Ok((StatusCode::ACCEPTED, Json(up.state())))
+}
+
+/// `botctl update`: an approval card with the commit and the number of changes, written here, not by the Bot.
+/// Only "Approve" starts it; a no or no answer arms nothing.
+async fn update_ask(State(app): State<AppState>, Json(v): Json<Value>) -> Result<String, ApiError> {
+    let bot = v["from"].as_str().and_then(|id| app.db.bot(id)).ok_or_else(|| bad("Unknown Bot (BOT_ID)"))?;
+    let up = updater()?;
+    let caller = app.caller(&bot.id, v["run"].as_i64()).map_err(bad)?;
+    let check = up.check().await;
+    if let Some(e) = check["error"].as_str() {
+        return Err(ApiError(StatusCode::CONFLICT, format!("Can't update: {e}")));
+    }
+    let (Some(tip), Some(count)) = (check["tip"].as_str(), check["count"].as_u64()) else {
+        return Err(ApiError(StatusCode::CONFLICT, "Can't update: no origin/main".into()));
+    };
+    if count == 0 {
+        return Ok(format!("Already up to date ({}).", &tip[..7]));
+    }
+    let text = format!("Update SuperBot to {} ({count} new commit{})", &tip[..7], if count == 1 { "" } else { "s" });
+    let answer = app.approve(&bot, caller, &text, app.cfg.ask_timeout).await;
+    if answer != "Approved" {
+        return Err(ApiError(StatusCode::CONFLICT, format!("{answer}: nothing armed.")));
+    }
+    up.start(tip).map_err(|e| ApiError(StatusCode::CONFLICT, e.into()))?;
+    Ok(format!("Approved. Preparing {}: build and tests take 10-20 minutes, then it installs when no Bot is working. `botctl update --check` shows the phase.", &tip[..7]))
 }
 
 // Routines

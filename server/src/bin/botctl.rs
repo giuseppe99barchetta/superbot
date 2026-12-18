@@ -31,6 +31,9 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
   botctl remember "<one line>"                     Add a dated line to your memory file
   botctl handoff "<what you need>"                 Ask the user to take over your screen; waits for "Done"
   botctl approve "<what you will do>"              Ask the user to approve an action; waits. Exit 0 only if approved
+  botctl update --check                            Running version, new commits on origin/main, update phase (JSON)
+  botctl update                                    Ask the user to approve the update to origin/main; waits. If approved,
+                                                   it is built, tested and installed when no Bot is working
 
 Cron has 5 fields in the server's local time: minute hour day month weekday.
   "30 7 * * *"    every day at 07:30
@@ -40,7 +43,7 @@ When a routine fires, you get "<what to do>" as a message and your reply goes to
 Confirm the schedule with the user in plain words.
 
 After `delegate`, finish your turn: don't wait for the task or check on it in a loop.
-`ask --wait`, `handoff`, and `approve` can take minutes: run them with a long command timeout (10 minutes).
+`ask --wait`, `handoff`, `approve`, and `update` can take minutes: run them with a long command timeout (10 minutes).
 If the other Bot takes longer, its reply arrives later as a new message."#;
 
 fn api(method: &str, path: &str, body: Option<String>) -> Result<String, String> {
@@ -167,6 +170,8 @@ fn run(args: &[String]) -> Result<String, String> {
             // Anything but a yes is a no.
             api("POST", "/api/approve", Some(body)).and_then(|a| if a == "Approved" { Ok(a) } else { Err(a) })
         }
+        ["update", "--check"] => api("GET", "/api/version", None),
+        ["update"] => api("POST", "/api/update/ask", Some(format!("{{\"from\":{}{}}}", json_str(&bot), run_field()))),
         _ => Ok(HELP.into()),
     }
 }
