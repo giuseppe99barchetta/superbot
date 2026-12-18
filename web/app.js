@@ -173,7 +173,7 @@ phone.addEventListener("change", () => {
 // Preferences, kept in this browser: theme (Auto follows the system) and the Bots' animations.
 const scheme = document.querySelector('meta[name="color-scheme"]');
 function applyPrefs() {
-  scheme.content = localStorage.getItem("color-scheme") ?? "light dark";
+  applyScheme(localStorage.getItem("color-scheme") ?? "light dark"); // index.html
   const still = localStorage.getItem("motion") === "off";
   document.documentElement.toggleAttribute("data-motion-off", still);
   for (const r of document.querySelectorAll('#prefs [name="theme"]')) r.checked = r.value === scheme.content;
@@ -252,10 +252,11 @@ function renderMessage(m, prev) {
   }
   if (m.question) {
     const q = m.question;
-    out += `<div class="msg-row bot"><div class="bubble question ${q.picked != null ? "answered" : ""}" data-id="${m.id}">
+    const done = q.picked != null; // answered or expired: nothing left to press, so out of the Tab order too
+    out += `<div class="msg-row bot"><div class="bubble question ${done ? "answered" : ""} ${q.expired ? "expired" : ""}" data-id="${m.id}">
       <h4>${esc(q.title)}</h4>
-      ${q.handoff && q.picked == null ? `<button class="open-screen">Open screen</button>` : ""}
-      ${q.options.map((o, k) => `<button class="option ${q.picked === k ? "picked" : ""}" data-k="${k}">
+      ${q.handoff && !done ? `<button class="open-screen">Open screen</button>` : ""}
+      ${q.options.map((o, k) => `<button class="option ${q.picked === k ? "picked" : ""}" data-k="${k}" ${done ? "disabled" : ""}>
         <span class="key">${"ABCDEF"[k]}</span>${esc(o)}</button>`).join("")}
     </div></div>`;
   }

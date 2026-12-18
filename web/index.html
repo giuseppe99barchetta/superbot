@@ -4,9 +4,17 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="color-scheme" content="light dark" />
-  <script>try { document.querySelector('meta[name="color-scheme"]').content = localStorage.getItem("color-scheme") ?? "light dark"; } catch {}</script>
-  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f7f7f7" />
-  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0d0d0d" />
+  <meta name="theme-color" data-scheme="light" media="(prefers-color-scheme: light)" content="#f7f7f7" />
+  <meta name="theme-color" data-scheme="dark" media="(prefers-color-scheme: dark)" content="#0d0d0d" />
+  <script>
+    // Auto follows the system; a theme picked in the preferences pins the page and the browser's bar. Runs before the CSS: no flash.
+    function applyScheme(v) {
+      document.querySelector('meta[name="color-scheme"]').content = v;
+      for (const m of document.querySelectorAll('meta[name="theme-color"]'))
+        m.media = v === "light dark" ? `(prefers-color-scheme: ${m.dataset.scheme})` : m.dataset.scheme === v ? "all" : "not all";
+    }
+    try { applyScheme(localStorage.getItem("color-scheme") ?? "light dark"); } catch {}
+  </script>
   <title>SuperBot</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
