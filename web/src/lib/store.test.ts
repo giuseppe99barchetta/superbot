@@ -7,8 +7,10 @@ import type { Bot, Message, Task } from "./types.ts";
 // ---- A fake server: path -> JSON (or a promise of it), recorded calls ----
 let routes: Record<string, unknown> = {};
 const calls: string[] = [];
+const bodies: any[] = []; // the JSON of every request with a body
 globalThis.fetch = (async (path: string, init?: RequestInit) => {
   calls.push(`${init?.method ?? "GET"} ${path}`);
+  if (init?.body) bodies.push(JSON.parse(init.body as string));
   path = path.replace(/since=\d+/, "since=");
   if (!(path in routes)) return { ok: false, status: 404, json: async () => ({ error: "Not found" }) };
   const body = await routes[path];
@@ -268,6 +270,26 @@ test("after an unsure send, Enter or Send never POST it again; only Send again d
   assert.equal(s.sending.p?.state, "unsure");
   assert.equal(await s.resend("p"), true);
   assert.equal(calls.filter((c) => c.startsWith("POST")).length, 2);
+});
+
+test("Send again posts the same clientId, so botd keeps one message; a new message gets a new one", async () => {
+  const s = fresh();
+  await s.load();
+  bodies.length = 0;
+  s.input = "deploy now";
+  routes["/api/bots/p/messages"] = new TypeError("Failed to fetch");
+  assert.equal(await s.send(), false);
+  routes["/api/bots/p/messages"] = refuse(502); // a proxy: still unsure
+  assert.equal(await s.resend("p"), false);
+  routes["/api/bots/p/messages"] = msg(9, "p", { role: "user", text: "deploy now" });
+  assert.equal(await s.resend("p"), true);
+  const ids = bodies.map((b) => b.clientId);
+  assert.equal(ids.length, 3);
+  assert.match(ids[0], /^[0-9a-f]{32}$/);
+  assert.deepEqual(new Set(ids).size, 1, "the same id every time");
+  s.input = "deploy now";
+  assert.equal(await s.send(), true);
+  assert.notEqual(bodies.at(-1).clientId, ids[0], "the same words later are another message");
 });
 
 test("two tabs: the confirmed send clears only what still holds the sent text", async () => {
