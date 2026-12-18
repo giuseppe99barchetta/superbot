@@ -30,6 +30,8 @@ use tokio_stream::StreamExt;
 type AppState = Arc<App>;
 
 static PASSWORD: OnceLock<String> = OnceLock::new();
+/// Host headers botd answers to, lowercase.
+static HOSTS: OnceLock<Vec<String>> = OnceLock::new();
 static WEB_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 const COLORS: [&str; 11] = ["#f5f5f5", "#9a6b3f", "#e5484d", "#e8702e", "#e9a23b", "#4cc06a", "#4fb5a5", "#3b82f6", "#8b5cf6", "#e64a9c", "#7a7a7a"];
@@ -62,8 +64,16 @@ async fn main() {
     // Harnesses, and so Bots, inherit the environment: the password must not be there, or a Bot
     // could log in as the user. shortcut: Bots run as the same system user and can still read the
     // file it came from (.env, systemd unit); real isolation needs another user for the Bots.
-    // SAFETY: nothing has read or written the environment on another thread yet.
-    unsafe { std::env::remove_var("AUTH_PASSWORD") };
+    // CHILD_ENV_DENY: more secrets to keep from them. botd doesn't see them either.
+    let deny_list = env("CHILD_ENV_DENY", "");
+    let (deny, kept) = child_env_deny(&deny_list);
+    for k in kept {
+        eprintln!("CHILD_ENV_DENY: keeping {k}, the harnesses need it or it isn't a variable name.");
+    }
+    for k in ["AUTH_PASSWORD"].into_iter().chain(deny) {
+        // SAFETY: nothing has read or written the environment on another thread yet.
+        unsafe { std::env::remove_var(k) };
+    }
     let default_harness = env("DEFAULT_HARNESS", "claude");
     if password.is_empty() && !["127.0.0.1", "localhost", "::1"].contains(&host.as_str()) {
         eprintln!("Refusing to listen on a public address without AUTH_PASSWORD.");
@@ -74,6 +84,7 @@ async fn main() {
         std::process::exit(1);
     }
     PASSWORD.set(password).unwrap();
+    HOSTS.set(allowed_hosts(&host, port, &env("ALLOWED_HOSTS", ""))).unwrap();
     WEB_DIR.set(std::env::var("WEB_DIR").ok().map(PathBuf::from)).unwrap();
 
     let abs = |p: String| std::path::absolute(p).expect("bad path");
@@ -195,7 +206,36 @@ type Res<T = Json<Value>> = Result<T, ApiError>;
 
 // Auth: browser login with AUTH_PASSWORD (any username), or the Bots' token for `botctl`.
 
+/// CHILD_ENV_DENY (comma separated) split into the names to remove and those kept: what the
+/// harnesses need (HOME, PATH, BOT_*, AGENT_BROWSER_*) and what can't be a variable name.
+fn child_env_deny(list: &str) -> (Vec<&str>, Vec<&str>) {
+    let needed = |k: &str| ["HOME", "PATH"].contains(&k) || k.starts_with("BOT_") || k.starts_with("AGENT_BROWSER_") || k.contains(['=', '\0']);
+    list.split(',').map(str::trim).filter(|k| !k.is_empty()).partition(|k| !needed(k))
+}
+
+/// `host:port`, with brackets for IPv6.
+fn host_port(host: &str, port: u16) -> String {
+    if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
+}
+
+/// The server's own address and the loopback names on its port, plus ALLOWED_HOSTS (comma
+/// separated, e.g. the name a proxy forwards). From upstream PR #8.
+fn allowed_hosts(host: &str, port: u16, extra: &str) -> Vec<String> {
+    let names = [host, "localhost", "127.0.0.1", "::1"];
+    let mut own: Vec<String> = names.map(|h| host_port(h, port)).into();
+    if port == 80 {
+        own.extend(names.map(|h| if h.contains(':') { format!("[{h}]") } else { h.to_owned() }));
+    }
+    let extra = extra.split(',').map(str::trim).filter(|h| !h.is_empty()).map(String::from);
+    own.into_iter().chain(extra).map(|h| h.to_ascii_lowercase()).collect()
+}
+
 async fn auth(State(app): State<AppState>, req: Request, next: Next) -> Response {
+    // Only answer to our own names, so a web page can't reach us through DNS rebinding.
+    let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    if !HOSTS.get().unwrap().iter().any(|h| h.eq_ignore_ascii_case(host)) {
+        return (StatusCode::FORBIDDEN, "Unknown Host. Add it to ALLOWED_HOSTS.").into_response();
+    }
     let h = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or("");
     let password = PASSWORD.get().unwrap();
     let ok = password.is_empty()

@@ -70,6 +70,7 @@ Settings are in [.env.example](../.env.example). Keep `botctl` next to `botd`: t
 - Run `botd` as a normal user, not root. Claude Code refuses to skip permissions as root.
 - Run it under systemd with `Restart=always`. It shuts down cleanly on SIGTERM.
 - Put HTTPS in front (e.g. Caddy) and set `AUTH_PASSWORD` and `HOST=0.0.0.0`, or keep `HOST=127.0.0.1` behind the proxy. The browser logs in with any username and that password.
+- Set `ALLOWED_HOSTS` to the Host the proxy forwards (Caddy forwards the public name): botd answers 403 to other Host headers, so a web page can't reach it through DNS rebinding. `botctl` calls `127.0.0.1:PORT`, always allowed.
 - Proxies must not buffer `/api/events` (it's an SSE stream).
 - Set `TZ` to the user's time zone. Routines use it.
 - Back up `DATA_DIR`. `WORKSPACE_DIR` is the Bots' scratch and files.
@@ -80,7 +81,7 @@ Settings are in [.env.example](../.env.example). Keep `botctl` next to `botd`: t
 All JSON. Browser auth: HTTP Basic with `AUTH_PASSWORD`.
 
 - `GET /api/state`: user name, installed harnesses, all Bots. A Bot's `active` counts everything it is doing; `working`, `status`, and `draft` are about its conversation
-- `GET /api/events`: SSE stream (`message`, `draft`, `status`, `bot`, `botDeleted`, `task`, `routine`, `resync`). `task` (`id`, `bot`, `status`) comes when a task is created, starts, does something new, or ends. `routine` (`id`, `botId`, `enabled`, null once deleted) comes when a routine changes. Every open page gets every event, so these two leave out names, prompts, and errors: read them from the API
+- `GET /api/events`: SSE stream (`message`, `draft`, `status`, `bot`, `botDeleted`, `task`, `routine`, `resync`). `task` (`id`, `bot`, `status`) comes when a task is created, starts, does something new, or ends. `routine` (`id`, `botId`, `enabled`, null once deleted) comes when a routine changes. Every open page gets every event, so these two leave out names, prompts, and errors: read them from the API. `message`, `draft`, and `bot` do carry text (whole messages, the reply being written, the last message preview, the tool status line): the stream needs the login, or the Bots' token, so every Bot can read every chat live, like through the API
 - `POST /api/bots` `{name, harness?, model?, color?, shape?}`
 - `PATCH /api/bots/:id` `{name?, hidden?, harness?, model?, effort?}`, `DELETE /api/bots/:id`
 - `GET /api/harnesses/:name/models`: models and reasoning efforts the harness offers (Claude Code: aliases; Codex: `codex debug models`; Pi: `pi --list-models`)
@@ -96,7 +97,7 @@ All JSON. Browser auth: HTTP Basic with `AUTH_PASSWORD`.
 - `POST /api/tasks/:id/cancel` `{from?}`: with `from`, only the asker can cancel
 - `POST /api/handoff` `{from, text, run?}`: `botctl handoff`; waits for the user's answer
 - `POST /api/approve` `{from, text, run?}`: `botctl approve`; posts a card with Approve and Deny and answers `Approved`, `Denied`, or `No answer: do not proceed` after `ASK_TIMEOUT_SECONDS` (the card then shows "Expired, not approved"). Only the user answers it: an answer with the Bots' token gets 403, a late one 409
-- Who answers an approval: only the user logged in with `AUTH_PASSWORD` (HTTP Basic) in the app, or the user's own presses in Telegram. Without `AUTH_PASSWORD` the app can't answer approvals (403): any local process could post. botd removes `AUTH_PASSWORD` from its own environment at start, so harnesses don't inherit it. Limit: Bots run as the same system user and can still read the file the password came from (`.env`, systemd unit) and the user's other files; real isolation needs a separate system user for the Bots.
+- Who answers an approval: only the user logged in with `AUTH_PASSWORD` (HTTP Basic) in the app, or the user's own presses in Telegram. Without `AUTH_PASSWORD` the app can't answer approvals (403): any local process could post. botd removes `AUTH_PASSWORD`, and the names in `CHILD_ENV_DENY`, from its own environment at start, so harnesses, screens, and their tools don't inherit them. Limit: Bots run as the same system user and can still read the file the password came from (`.env`, systemd unit) and the user's other files; real isolation needs a separate system user for the Bots.
 - The card keeps its deadline (`expiresAt`) and the decision; the database decides once, so the Bot gets what the card shows. At start, cards left open by a restart close as expired: nothing the Bot asked for runs again.
 
 ## Telegram

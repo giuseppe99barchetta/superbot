@@ -78,7 +78,7 @@ impl Server {
     fn http(&self, method: &str, path: &str, body: Value) -> (u16, String) {
         let body = if body.is_null() { String::new() } else { body.to_string() };
         let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
-        write!(s, "{method} {path} HTTP/1.0\r\nAuthorization: Basic dTpwdw==\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        write!(s, "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nAuthorization: Basic dTpwdw==\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", self.port, body.len()).unwrap();
         let mut res = String::new();
         s.read_to_string(&mut res).unwrap();
         let (head, body) = res.split_once("\r\n\r\n").unwrap();
@@ -567,7 +567,7 @@ fn idle_never_overtakes_the_next_start() {
     let s = Server::start();
     let a = s.bot("Ann");
     let mut sse = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
-    write!(sse, "GET /api/events HTTP/1.0\r\n\r\n").unwrap();
+    write!(sse, "GET /api/events HTTP/1.0\r\nHost: 127.0.0.1:{}\r\n\r\n", s.port).unwrap();
     sse.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
     for i in 0..30 {
         s.user(&a, &i.to_string());
@@ -1474,7 +1474,7 @@ fn updates(s: &Server) -> std::sync::Arc<std::sync::Mutex<Vec<Value>>> {
     use std::io::{BufRead, BufReader};
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut stream = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
-    write!(stream, "GET /api/events HTTP/1.0\r\n\r\n").unwrap();
+    write!(stream, "GET /api/events HTTP/1.0\r\nHost: 127.0.0.1:{}\r\n\r\n", s.port).unwrap();
     let mut lines = BufReader::new(stream).lines().map_while(Result::ok);
     lines.find(|l| l.is_empty()).unwrap(); // the headers went out: it listens
     let out = seen.clone();
@@ -2104,7 +2104,7 @@ fn approval(s: &Server, bot: &str) -> Value {
 fn answer(s: &Server, bot: &str, card: &Value, option: u64, auth: &str) -> (u16, String) {
     let body = json!({ "text": "x", "answer": { "messageId": card["id"], "option": option } }).to_string();
     let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
-    write!(c, "POST /api/bots/{bot}/messages HTTP/1.0\r\nAuthorization: {auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    write!(c, "POST /api/bots/{bot}/messages HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nAuthorization: {auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", s.port, body.len()).unwrap();
     let mut res = String::new();
     c.read_to_string(&mut res).unwrap();
     let (head, body) = res.split_once("\r\n\r\n").unwrap();
@@ -2471,4 +2471,68 @@ fn telegram_sends_survive_restarts_and_never_repeat() {
     std::fs::remove_file(s.dir.join("send-hold")).unwrap();
     until("sent after the restart", || state(&s, "re: ccc") == "sent");
     assert!(s.read("curl-args").lines().all(|l| l.starts_with("-q ")), "-q first");
+}
+
+// Isolation: what the Bots' processes inherit, and which Host names botd answers to.
+
+#[test]
+fn harnesses_do_not_inherit_the_secrets() {
+    let deny = "DEPLOY_SECRET, OTHER_SECRET,PATH,HOME,BOT_EXTRA,AGENT_BROWSER_EXTRA,BAD=NAME";
+    let s = Server::with(
+        new_dir(),
+        &[("AUTH_PASSWORD", "pw"), ("CHILD_ENV_DENY", deny), ("DEPLOY_SECRET", "deploy-marker-6a1"), ("OTHER_SECRET", "other-marker-6a1"), ("KEPT_VAR", "kept"), ("BOT_EXTRA", "bot-extra"), ("AGENT_BROWSER_EXTRA", "ab-extra")],
+    );
+    let a = s.primary();
+    s.script(&a, r#"env > "$FAKE_DIR/env"; botctl remember m6 > /dev/null && echo ok > "$FAKE_DIR/botctl"; say ok"#);
+    s.user(&a, "env");
+    s.idle();
+    let env = s.read("env");
+    let var = |k: &str| env.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).map(String::from);
+    for gone in ["AUTH_PASSWORD", "DEPLOY_SECRET", "OTHER_SECRET"] {
+        assert_eq!(var(gone), None, "{gone} inherited");
+    }
+    assert!(!env.contains("marker-6a1"), "a secret value reached the harness");
+    // What the harnesses and botctl need stays.
+    assert!(var("BOT_TOKEN").is_some_and(|t| t.len() == 48));
+    assert_eq!(var("HOME").as_deref(), Some(s.dir.to_str().unwrap()));
+    assert!(var("PATH").is_some_and(|p| p.contains("/usr/bin")));
+    assert_eq!((var("BOT_ID"), var("BOT_EXTRA"), var("AGENT_BROWSER_EXTRA"), var("KEPT_VAR")), (Some(a.clone()), Some("bot-extra".into()), Some("ab-extra".into()), Some("kept".into())));
+    assert_eq!(s.read("botctl").trim(), "ok", "botctl works inside the run");
+}
+
+impl Server {
+    /// Status of a request with this Host header (none if empty) and the user's login.
+    fn status_with_host(&self, path: &str, host: &str, auth: &str) -> u16 {
+        let host = if host.is_empty() { String::new() } else { format!("Host: {host}\r\n") };
+        let mut c = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        write!(c, "GET {path} HTTP/1.0\r\n{host}Authorization: {auth}\r\n\r\n").unwrap();
+        c.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        let mut res = Vec::new();
+        let _ = c.read_to_end(&mut res); // the SSE stream ends with the read timeout
+        String::from_utf8_lossy(&res).split_whitespace().nth(1).unwrap().parse().unwrap()
+    }
+}
+
+#[test]
+fn only_known_host_names_are_answered() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("ALLOWED_HOSTS", " bots.example.test , other.example.test:8443")]);
+    let p = s.port;
+    // DNS rebinding: a valid login doesn't help with a foreign Host.
+    for host in ["attacker.example".to_string(), format!("attacker.example:{p}"), "127.0.0.1:1".into(), "bots.example.test:8443".into(), "".into()] {
+        assert_eq!(s.status_with_host("/api/state", &host, USER), 403, "{host:?}");
+        assert_eq!(s.status_with_host("/", &host, USER), 403, "{host:?}");
+    }
+    for host in [format!("127.0.0.1:{p}"), format!("LocalHost:{p}"), format!("[::1]:{p}"), "bots.example.test".into(), "BOTS.example.TEST".into(), "other.example.test:8443".into()] {
+        assert_eq!(s.status_with_host("/api/state", &host, USER), 200, "{host:?}");
+    }
+    // The live updates through the proxy's name.
+    assert_eq!(s.status_with_host("/api/events", "bots.example.test", USER), 200);
+    // The Host check comes first, the login still counts.
+    assert_eq!(s.status_with_host("/api/state", "bots.example.test", "Basic dTp3cm9uZw=="), 401); // u:wrong
+    assert_eq!(s.status_with_host("/healthz", "attacker.example", ""), 200);
+    drop(s);
+    // Without ALLOWED_HOSTS the proxy's name is foreign too.
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    assert_eq!(s.status_with_host("/api/state", "bots.example.test", USER), 403);
+    assert_eq!(s.status_with_host("/api/state", &format!("localhost:{}", s.port), USER), 200);
 }
