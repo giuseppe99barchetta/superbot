@@ -547,6 +547,38 @@ impl Db {
             .flatten()
     }
 
+    /// Cards in the Bot's chat still waiting for the user, the oldest first: an approval before its
+    /// deadline, or a question or handoff the user hasn't answered or written after.
+    /// shortcut: scans the Bot's rows with json_extract; if /api/state passes ~50 ms on real history,
+    /// add a partial index on (bot_id) WHERE question IS NOT NULL.
+    pub fn open_cards(&self, bot_id: &str, at: i64) -> Vec<Value> {
+        let c = self.c();
+        let mut s = c
+            .prepare(&format!(
+                "SELECT id, question FROM messages m WHERE bot_id = ?1 AND role = 'bot' AND question IS NOT NULL
+                  AND json_extract(question, '$.picked') IS NULL AND {IN_CHAT}
+                  AND CASE WHEN coalesce(json_extract(question, '$.approval'), 0) THEN coalesce(json_extract(question, '$.expiresAt'), 0) > ?2
+                    ELSE NOT EXISTS (SELECT 1 FROM messages u WHERE u.bot_id = ?1 AND u.role = 'user' AND u.id > m.id) END
+                  ORDER BY id LIMIT 20"
+            ))
+            .unwrap();
+        let row = |r: &Row| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?));
+        s.query_map(params![bot_id, at], row)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|(id, q)| {
+                let q: Value = serde_json::from_str(&q).unwrap_or_default();
+                let mut v = serde_json::json!({ "id": id, "title": q["title"], "options": q["options"] });
+                for k in ["approval", "handoff", "expiresAt"] {
+                    if !q[k].is_null() {
+                        v[k] = q[k].clone();
+                    }
+                }
+                v
+            })
+            .collect()
+    }
+
     pub fn message(&self, id: i64) -> Option<Message> {
         get_message(&self.c(), id).ok()
     }

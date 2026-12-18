@@ -2868,3 +2868,131 @@ fn settings_never_show_secrets() {
         }
     }
 }
+
+// What needs the user, per Bot
+
+/// (pending, attention) of a Bot in /api/state.
+fn attention(s: &Server, bot: &str) -> (Vec<Value>, Value) {
+    let state = s.json("GET", "/api/state", Value::Null);
+    let b = state["bots"].as_array().unwrap().iter().find(|b| b["id"] == bot).unwrap().clone();
+    (b["pending"].as_array().unwrap().clone(), b["attention"].clone())
+}
+
+#[test]
+fn an_open_approval_waits_on_its_bot_until_answered() {
+    let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let a = s.primary();
+    assert_eq!(attention(&s, &a), (vec![], Value::Null), "no messages, nothing to show");
+    let seen = updates(&s);
+    let card = approval(&s, &a);
+    let want = json!({ "id": card["id"], "title": "Delete the old backups", "options": ["Approve", "Deny"], "approval": true, "expiresAt": card["question"]["expiresAt"] });
+    assert_eq!(attention(&s, &a), (vec![want], json!("wait")));
+    assert_eq!(answer(&s, &a, &card, 0, USER).0, 202);
+    let (pending, att) = attention(&s, &a);
+    assert!(pending.is_empty() && att != "wait", "{att}");
+    // The card's own update already carries the Bot without it.
+    let after = |seen: &[Value]| seen.iter().find(|e| e["type"] == "message" && e["message"]["id"] == card["id"] && e["message"]["question"]["picked"] == 0).cloned();
+    until("the decided card", || after(&seen.lock().unwrap()).is_some());
+    assert_eq!(after(&seen.lock().unwrap()).unwrap()["bot"]["pending"], json!([]));
+    until("approve exits", || !s.read("exit").is_empty());
+    s.idle();
+
+    // One left open by a restart is closed: it doesn't wait.
+    let _ = std::fs::remove_file(s.dir.join("exit"));
+    approval(&s, &a);
+    assert_eq!(attention(&s, &a).0.len(), 1);
+    s.restart("TERM");
+    let (pending, att) = attention(&s, &a);
+    assert!(pending.is_empty() && att != "wait", "{att}");
+}
+
+#[test]
+fn questions_and_handoffs_wait_until_the_user_writes() {
+    let s = Server::with(new_dir(), &[("ASK_TIMEOUT_SECONDS", "1")]);
+    let a = s.bot("Ann");
+    s.script(&a, r#"case "$PROMPT" in
+        pick) say 'Pick one\n```question\n{\"title\":\"Which?\",\"options\":[\"A\",\"B\"]}\n```';;
+        login) botctl handoff "Log in" > /dev/null; say waiting;;
+        approve) botctl approve "Wipe"; say after;;
+        boom) echo broken >&2; exit 1;;
+        *) say ok;; esac"#);
+    s.user(&a, "pick");
+    s.idle();
+    let (pending, att) = attention(&s, &a);
+    assert_eq!((pending.len(), &pending[0]["title"], &pending[0]["options"], &att), (1, &json!("Which?"), &json!(["A", "B"]), &json!("wait")));
+    assert!(pending[0].get("approval").is_none() && pending[0].get("handoff").is_none());
+    s.user(&a, "B please");
+    s.idle();
+    assert_eq!(attention(&s, &a), (vec![], Value::Null), "the user wrote after it");
+
+    // A handoff stays open after its Bot stopped waiting: the user can still answer it.
+    s.user(&a, "login");
+    s.idle();
+    let (pending, att) = attention(&s, &a);
+    assert_eq!((pending.len(), &pending[0]["title"], &pending[0]["handoff"], &att), (1, &json!("Log in"), &json!(true), &json!("wait")));
+    s.user(&a, "done");
+    s.idle();
+    assert_eq!(attention(&s, &a).0, Vec::<Value>::new());
+
+    // An approval that ran out is closed.
+    s.user(&a, "approve");
+    s.idle();
+    assert_eq!(attention(&s, &a), (vec![], Value::Null));
+
+    // The last answer failed and nothing waits: error.
+    s.user(&a, "boom");
+    s.idle();
+    assert_eq!(attention(&s, &a), (vec![], json!("err")));
+    s.user(&a, "pick");
+    s.idle();
+    assert_eq!(attention(&s, &a).1, json!("wait"), "a waiting card comes first");
+}
+
+/// `finish_task` takes `waiters` and then the state; a Bot's view is read under the state. If that
+/// view took `waiters` too, tasks ending while pages read the state would lock up.
+#[test]
+fn reading_bots_while_tasks_end_never_locks_up() {
+    let s = Server::start();
+    let a = s.primary();
+    s.bot("Ben");
+    s.bot("Cat");
+    s.script(&a, r#"case "$PROMPT" in go) for i in $(seq 50); do botctl delegate Ben "t$i" > /dev/null; botctl ask --wait Cat "q$i" > /dev/null; done;; esac; say ok"#);
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let readers: Vec<_> = (0..8)
+        .map(|_| {
+            let (stop, port) = (stop.clone(), s.port);
+            std::thread::spawn(move || {
+                let mut n = 0;
+                while !stop.load(Ordering::SeqCst) {
+                    let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                    write!(c, "GET /api/state HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\r\n").unwrap();
+                    let mut res = String::new();
+                    c.read_to_string(&mut res).unwrap();
+                    assert!(res.starts_with("HTTP/1.0 200"));
+                    n += 1;
+                }
+                n
+            })
+        })
+        .collect();
+    s.user(&a, "go");
+    let port = s.port;
+    let dir = s.dir.clone();
+    std::thread::spawn(move || {
+        let db = rusqlite::Connection::open_with_flags(dir.join("data/app.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        loop {
+            let done: i64 = db.query_row("SELECT count(*) FROM tasks WHERE status = 'done'", [], |r| r.get(0)).unwrap();
+            if done == 100 {
+                let _ = tx.send(port);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    rx.recv_timeout(Duration::from_secs(60)).expect("100 tasks ended while pages read the state");
+    stop.store(true, Ordering::SeqCst);
+    let reads: i32 = readers.into_iter().map(|r| r.join().unwrap()).sum();
+    assert!(reads > 100, "{reads}");
+    s.json("GET", "/api/state", Value::Null);
+}

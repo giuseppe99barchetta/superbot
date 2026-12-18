@@ -216,8 +216,11 @@ impl App {
         self.bot_view_in(&self.state(), b)
     }
 
+    /// Only the state lock and the database: never `waiters`, which `finish_task` takes before the state.
     fn bot_view_in(&self, st: &State, b: &Bot) -> Value {
-        let preview = self.db.last_message(&b.id).map(|m| {
+        let last = self.db.last_message(&b.id);
+        let failed = last.as_ref().is_some_and(|m| m.role == "bot" && m.error);
+        let preview = last.map(|m| {
             let t: String = m.text.chars().filter(|c| !"#*_`>[]".contains(*c)).collect();
             let t = adapters::short(&t);
             if t.is_empty() { m.question.and_then(|q| q["title"].as_str().map(String::from)).unwrap_or_default() } else { t }
@@ -227,6 +230,14 @@ impl App {
             "primary": b.primary, "hidden": b.hidden, "unread": b.unread, "preview": preview.unwrap_or_default(), "working": false,
         });
         v["active"] = json!(st.active(&b.id));
+        // What the avatar shows: a card waits for the user, or the last answer was an error.
+        let pending = self.db.open_cards(&b.id, now());
+        if !pending.is_empty() {
+            v["attention"] = json!("wait");
+        } else if failed {
+            v["attention"] = json!("err");
+        }
+        v["pending"] = json!(pending);
         if let Some(run) = st.chats.get(&b.id).and_then(|c| c.run.as_ref()) {
             v["working"] = json!(true);
             v["status"] = json!(run.status);
