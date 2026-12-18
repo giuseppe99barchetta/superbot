@@ -433,7 +433,18 @@ fn bot_patch(v: &Value) -> Res<BotPatch> {
     Ok(p)
 }
 
-async fn create_bot(State(app): State<AppState>, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
+/// Creating and deleting Bots is the user's: never with the Bots' token. Without a password the
+/// local user isn't identified, so there only the token is refused.
+fn bots_by_user(headers: &header::HeaderMap) -> Result<(), ApiError> {
+    let bearer = headers.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).is_some_and(|h| h.starts_with("Bearer "));
+    match by_user(headers) || (PASSWORD.get().unwrap().is_empty() && !bearer) {
+        true => Ok(()),
+        false => Err(ApiError(StatusCode::FORBIDDEN, "Only the user can create or delete Bots.".into())),
+    }
+}
+
+async fn create_bot(State(app): State<AppState>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
+    bots_by_user(&headers)?;
     let p = bot_patch(&v)?;
     let name = p.name.ok_or_else(|| bad("Name is required"))?;
     let harness = p.harness.unwrap_or_else(|| app.cfg.default_harness.clone());
@@ -465,7 +476,8 @@ async fn update_bot(State(app): State<AppState>, Path(id): Path<String>, headers
     Ok(Json(app.bot_view(&need_bot(&app, &id)?)))
 }
 
-async fn delete_bot(State(app): State<AppState>, Path(id): Path<String>) -> Res {
+async fn delete_bot(State(app): State<AppState>, Path(id): Path<String>, headers: header::HeaderMap) -> Res {
+    bots_by_user(&headers)?;
     if need_bot(&app, &id)?.primary {
         return Err(bad("The primary Bot can't be deleted"));
     }
@@ -535,7 +547,18 @@ async fn send_message(State(app): State<AppState>, Path(id): Path<String>, heade
         let text = v["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("Text is required"))?;
         text.chars().take(100_000).collect()
     };
-    let msg = app.db.add_message(&id, "user", &text, None, false, Some("queued"));
+    // The browser's own id for this message: posting it again, after an answer that never came, makes no second one.
+    let client_id = match v.get("clientId").filter(|_| mid.is_none()) {
+        None | Some(Value::Null) => None,
+        Some(k) => Some(k.as_str().filter(|k| (1..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).ok_or_else(|| bad("clientId must be 1-64 letters, digits, - or _"))?),
+    };
+    let (msg, new) = app.db.add_user_message(&id, &text, client_id).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't save: {e}")))?;
+    if !new {
+        if msg.text != text {
+            return Err(ApiError(StatusCode::CONFLICT, "This clientId was already used for another message".into()));
+        }
+        return Ok((StatusCode::ACCEPTED, Json(json!(msg))));
+    }
     app.push_message(&msg);
     app.enqueue(msg.clone());
     Ok((StatusCode::ACCEPTED, Json(json!(msg))))
