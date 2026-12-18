@@ -2,7 +2,7 @@
 //! Limitation: Codex fixes its instructions when a session starts, so later memory
 //! changes reach it only through its memory file, not the system prompt.
 
-use super::{output, short, str_of, Adapter, AgentEvent, ModelOption, RunInput};
+use super::{output, short, str_of, tool_list, Adapter, AgentEvent, ModelOption, RunInput};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -123,9 +123,46 @@ impl Adapter for Codex {
     }
 
     fn limits(&self) -> Option<Value> {
-        let home = std::env::var_os("CODEX_HOME").map(PathBuf::from).or(std::env::var_os("HOME").map(|h| Path::new(&h).join(".codex")))?;
-        last_limits(&home, crate::db::now())
+        last_limits(&home()?, crate::db::now())
     }
+
+    /// Skills in $CODEX_HOME/skills, MCP servers from config.toml.
+    fn tools(&self) -> Value {
+        let home = home().unwrap_or_default();
+        tool_list(&home.join("skills"), mcp_servers(&std::fs::read_to_string(home.join("config.toml")).unwrap_or_default()))
+    }
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os("CODEX_HOME").map(PathBuf::from).or(std::env::var_os("HOME").map(|h| Path::new(&h).join(".codex")))
+}
+
+/// MCP servers in config.toml, from their `[mcp_servers.<name>]` tables: name, and whether the
+/// table has a `url`. Reads only names and that key, never values.
+/// shortcut: misses servers written inline under a bare `[mcp_servers]`; read the TOML if that turns up.
+fn mcp_servers(toml: &str) -> Vec<(String, bool)> {
+    let mut out: Vec<(String, bool)> = Vec::new();
+    let mut main = None;
+    for line in toml.lines().map(str::trim) {
+        if line.starts_with('[') {
+            main = None;
+            let Some(rest) = line.trim_matches(['[', ']']).trim().strip_prefix("mcp_servers.") else { continue };
+            let (name, sub) = match rest.strip_prefix('"') {
+                Some(q) => q.split_once('"').map_or((q, false), |(n, r)| (n, !r.is_empty())),
+                None => rest.split_once('.').map_or((rest, false), |(n, _)| (n, true)),
+            };
+            let i = out.iter().position(|(n, _)| n == name).unwrap_or_else(|| {
+                out.push((name.into(), false));
+                out.len() - 1
+            });
+            main = (!sub).then_some(i);
+        } else if let Some(i) = main
+            && line.split_once('=').is_some_and(|(k, _)| k.trim() == "url")
+        {
+            out[i].1 = true;
+        }
+    }
+    out
 }
 
 /// The last running totals in the thread's session file (sessions/YYYY/MM/DD/rollout-...-<id>.jsonl),
@@ -215,6 +252,14 @@ mod tests {
         let mut bare = line.clone();
         bare.as_object_mut().unwrap().remove("timestamp");
         assert_eq!(windows(&bare, 5, 0).unwrap()["seen_at"], json!(5));
+    }
+
+    #[test]
+    fn mcp_servers_by_name_and_kind() {
+        let toml = "model = \"x\"\n[mcp_servers.files]\ncommand = \"npx\"\n[mcp_servers.files.env]\nurl = \"not the server's\"\n\
+            [mcp_servers.\"web.site\"]\nurl = \"https://example.test/mcp\"\n[mcp_servers.only.env]\nTOKEN = \"s\"\n[profiles.mcp_servers.x]\nurl = \"y\"\n";
+        assert_eq!(mcp_servers(toml), [("files".into(), false), ("web.site".into(), true), ("only".into(), false)]);
+        assert!(mcp_servers("").is_empty());
     }
 
     #[test]

@@ -3081,3 +3081,55 @@ fn a_claude_that_hangs_is_stopped_and_left_out() {
         assert!(!alive, "process {pid} still runs");
     }
 }
+
+// Skills and tools
+
+#[test]
+fn tools_list_names_and_never_config_values() {
+    let dir = new_dir();
+    let skill = |root: &Path, folder: &str, text: &str| {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+        std::fs::write(root.join(folder).join("SKILL.md"), text).unwrap();
+    };
+    let skills = dir.join(".claude/skills");
+    skill(&skills, "beta", "---\nname: beta\ndescription: >\n  Two lines\n  of text.\n---\n# Beta\n");
+    skill(&dir.join("elsewhere"), "alpha", &format!("---\nname: alpha\ndescription: \"{}\"\n---\n", "x".repeat(400)));
+    std::os::unix::fs::symlink(dir.join("elsewhere/alpha"), skills.join("alpha")).unwrap();
+    std::fs::create_dir_all(skills.join("no-skill-here")).unwrap();
+    skill(&skills, ".trash", "---\nname: gone\n---\n");
+    std::fs::write(
+        dir.join(".claude.json"),
+        json!({ "mcpServers": { "x": { "command": "run-x", "args": ["--key", "segreto123"], "env": { "TOKEN": "segreto123" } }, "remote": { "type": "http", "url": "https://segreto123.test/mcp", "headers": { "Authorization": "Bearer segreto123" } } }, "oauthAccount": { "email": "segreto123" } }).to_string(),
+    )
+    .unwrap();
+    let codex = dir.join(".codex");
+    skill(&codex.join("skills"), "gamma", "---\ndescription: no name line\n---\n");
+    std::fs::write(codex.join("config.toml"), "[mcp_servers.y]\ncommand = \"run-y\"\n[mcp_servers.y.env]\nAPI_KEY = \"segreto123\"\n").unwrap();
+    let s = Server::with(dir, &[("AUTH_PASSWORD", "pw")]);
+
+    assert_eq!(s.http_as("GET", "/api/tools?harness=claude", "", Value::Null).0, 401);
+    let (code, claude) = s.http("GET", "/api/tools?harness=claude", Value::Null);
+    assert_eq!(code, 200);
+    let v: Value = serde_json::from_str(&claude).unwrap();
+    assert_eq!(v["skills"][1], json!({ "name": "beta", "description": "Two lines of text." }));
+    assert_eq!((&v["skills"][0]["name"], v["skills"][0]["description"].as_str().unwrap().len()), (&json!("alpha"), 300), "a linked skill, its text cut");
+    assert_eq!(v["skills"].as_array().unwrap().len(), 2, "no folder without SKILL.md, no hidden one");
+    assert_eq!(v["mcp"], json!([{ "name": "remote", "kind": "url" }, { "name": "x", "kind": "command" }]));
+    let (_, codex) = s.http("GET", "/api/tools?harness=codex", Value::Null);
+    assert_eq!(serde_json::from_str::<Value>(&codex).unwrap(), json!({ "skills": [{ "name": "gamma", "description": "no name line" }], "mcp": [{ "name": "y", "kind": "command" }] }));
+    for text in [&claude, &codex] {
+        for secret in ["segreto123", "env", "run-x", "run-y", "args", "headers", "https"] {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+    }
+    assert_eq!(s.json("GET", "/api/tools?harness=pi", Value::Null), json!({ "skills": [], "mcp": [] }));
+    assert_eq!(s.http("GET", "/api/tools?harness=nope", Value::Null).0, 404);
+    assert_eq!(s.http("GET", "/api/tools", Value::Null).0, 404);
+    drop(s);
+
+    // Nothing set up: empty lists.
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    for h in ["claude", "codex"] {
+        assert_eq!(s.json("GET", &format!("/api/tools?harness={h}"), Value::Null), json!({ "skills": [], "mcp": [] }));
+    }
+}

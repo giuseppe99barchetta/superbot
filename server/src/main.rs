@@ -163,6 +163,7 @@ async fn main() {
         .route("/tasks/{id}/cancel", post(cancel_task))
         .route("/usage", get(usage))
         .route("/limits", get(usage_limits))
+        .route("/tools", get(tools))
         .route("/settings", get(get_settings).put(put_settings))
         .route("/handoff", post(handoff))
         .route("/approve", post(approve));
@@ -595,6 +596,12 @@ async fn usage_limits() -> Json<Value> {
         Value::Object(list.collect())
     });
     Json(v.await.unwrap_or_default())
+}
+
+/// Skills and MCP servers of a harness, `?harness=<name>`: names only, never their config.
+async fn tools(Query(q): Query<HashMap<String, String>>) -> Res {
+    let adapter = q.get("harness").and_then(|h| adapters::get(h)).ok_or_else(|| not_found("Harness"))?;
+    Ok(Json(tokio::task::spawn_blocking(move || adapter.tools()).await.unwrap_or_default()))
 }
 
 // Settings: only the user, never a Bot with its token, reads or changes them.

@@ -6,9 +6,9 @@ mod claude;
 mod codex;
 mod pi;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use crate::NoSecrets;
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
@@ -66,6 +66,47 @@ pub trait Adapter: Send {
     fn limits(&self) -> Option<Value> {
         None
     }
+    /// Skills and MCP servers set up for this harness on this server: `{skills: [{name, description}],
+    /// mcp: [{name, kind: url|command}]}`. Never their config values. Blocking.
+    fn tools(&self) -> Value {
+        tool_list(Path::new(""), vec![])
+    }
+}
+
+/// The skills in `dir` (each folder with a SKILL.md, links followed) and the MCP servers
+/// (name, has a URL), both by name.
+pub fn tool_list(dir: &Path, mut mcp: Vec<(String, bool)>) -> Value {
+    let mut skills: Vec<(String, String)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .filter_map(|e| {
+            let text = std::fs::read_to_string(e.path().join("SKILL.md")).ok()?;
+            let name = front_matter(&text, "name").unwrap_or_else(|| e.file_name().to_string_lossy().into());
+            Some((name, front_matter(&text, "description").unwrap_or_default().chars().take(300).collect()))
+        })
+        .collect();
+    skills.sort();
+    mcp.sort();
+    let skills: Vec<Value> = skills.into_iter().map(|(name, description)| json!({ "name": name, "description": description })).collect();
+    let mcp: Vec<Value> = mcp.into_iter().map(|(name, url)| json!({ "name": name, "kind": if url { "url" } else { "command" } })).collect();
+    json!({ "skills": skills, "mcp": mcp })
+}
+
+/// One key of a SKILL.md's front matter: its line, or with `>` or `|` the indented lines after it.
+fn front_matter(text: &str, key: &str) -> Option<String> {
+    let mut lines = text.lines();
+    (lines.next()?.trim() == "---").then_some(())?;
+    let lines: Vec<&str> = lines.take_while(|l| l.trim() != "---").collect();
+    let i = lines.iter().position(|l| l.strip_prefix(key).is_some_and(|r| r.starts_with(':')))?;
+    let v = lines[i][key.len() + 1..].trim();
+    if v.starts_with(['>', '|']) {
+        let block = lines[i + 1..].iter().take_while(|l| l.starts_with([' ', '\t']) || l.trim().is_empty());
+        return Some(block.map(|l| l.trim()).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" "));
+    }
+    let unquoted = ['"', '\''].iter().find_map(|q| v.strip_prefix(*q)?.strip_suffix(*q));
+    Some(unquoted.unwrap_or(v).to_string())
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -299,6 +340,16 @@ mod tests {
             a.on_event(&serde_json::from_str(l).unwrap(), &mut out);
         }
         out.iter().any(|e| matches!(e, AgentEvent::Tool { .. } | AgentEvent::Activity))
+    }
+
+    #[test]
+    fn front_matter_keys() {
+        let text = "---\nname: alpha\ndescription: >\n  Does one thing\n  and another.\nother: \"q\"\n---\nname: not this\n";
+        assert_eq!(front_matter(text, "name").as_deref(), Some("alpha"));
+        assert_eq!(front_matter(text, "description").as_deref(), Some("Does one thing and another."));
+        assert_eq!(front_matter(text, "other").as_deref(), Some("q"));
+        assert_eq!(front_matter(text, "nam"), None);
+        assert_eq!(front_matter("no front matter\nname: x", "name"), None);
     }
 
     #[test]
