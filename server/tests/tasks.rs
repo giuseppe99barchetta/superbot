@@ -3374,11 +3374,17 @@ fn update_server(envs: &[(&'static str, &'static str)]) -> (Server, String) {
     (Server::with(dir, &envs), tip)
 }
 
+/// The commit this build reports: prepare.sh exports SUPERBOT_COMMIT at compile time, a build by hand has none.
+const BUILD_COMMIT: &str = match option_env!("SUPERBOT_COMMIT") {
+    Some(c) => c,
+    None => "dev",
+};
+
 #[test]
 fn version_without_updates_configured() {
     let s = Server::start();
     let v = s.json("GET", "/api/version", Value::Null);
-    assert_eq!(v, json!({ "commit": "dev", "update": null, "state": null }), "a build by hand, no update.conf");
+    assert_eq!(v, json!({ "commit": BUILD_COMMIT, "update": null, "state": null }), "a build by hand, no update.conf");
     assert_eq!(s.http("GET", "/api/update", Value::Null).0, 503);
     // No password: nobody is the user, so nobody starts an update.
     assert_eq!(s.http("POST", "/api/update", json!({ "expect": "0".repeat(40) })).0, 403);
@@ -3392,7 +3398,7 @@ fn only_the_user_starts_an_update() {
     s.user(&a, "token");
     s.idle();
     let v = s.json("GET", "/api/version", Value::Null);
-    assert_eq!(v["commit"], json!("dev"));
+    assert_eq!(v["commit"], json!(BUILD_COMMIT));
     let up = &v["update"];
     assert_eq!((&up["available"], &up["tip"], &up["count"], &up["error"]), (&json!(true), &json!(tip), &json!(2), &Value::Null), "{v}");
     assert_eq!(up["commits"].as_array().unwrap().iter().map(|c| c["subject"].clone()).collect::<Vec<_>>(), [json!("three: the tip"), json!("two")]);
@@ -3434,6 +3440,22 @@ fn a_failed_preparation_arms_nothing() {
     assert!(log.contains("tests failed"), "{log}");
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(std::fs::metadata(s.dir.join("state/update.log")).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
+fn update_log_never_follows_a_link() {
+    let (s, tip) = update_server(&[("AUTH_PASSWORD", "pw")]);
+    let victim = s.dir.join("victim");
+    std::fs::write(&victim, "keep me").unwrap();
+    std::os::unix::fs::symlink(&victim, s.dir.join("state/update.log")).unwrap();
+    s.mark("prepare-go");
+    s.mark("prepare-fail");
+    assert_eq!(s.http("POST", "/api/update", json!({ "expect": tip })).0, 202);
+    until("failed", || s.json("GET", "/api/update", Value::Null)["phase"] == json!("failed"));
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me", "the link's target is untouched");
+    let log = s.dir.join("state/update.log");
+    assert!(!std::fs::symlink_metadata(&log).unwrap().file_type().is_symlink());
+    assert!(std::fs::read_to_string(&log).unwrap().contains("tests failed"));
 }
 
 /// `botctl update` from a Bot's run; returns its card.
