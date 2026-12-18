@@ -8,6 +8,9 @@
   import type { Task, UsageRow } from "../lib/types.ts";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
+  import { calm, move } from "../lib/motion.ts";
+  import { Tween } from "svelte/motion";
+  import { cubicOut } from "svelte/easing";
 
   type Range = "6h" | "today" | "7d";
   const H = 3_600_000;
@@ -47,7 +50,12 @@
     for (const t of inRange) { const s = ST(t); if (s === "run" || s === "wait") c.run++; else if (s in c) c[s as keyof typeof c]++; }
     const ds = inRange.filter((t) => t.status === "done" && t.startedAt).map((t) => t.finishedAt! - t.startedAt!).sort((a, b) => a - b);
     return { ...c, median: ds.length ? ds[ds.length >> 1] : null, bots: new Set(inRange.filter((t) => t.status === "running").map((t) => t.bot)).size };
-  });
+  });  // The numbers count to their new value (tabular figures, so nothing shifts); at once when calm.
+  const kpi = () => ({ run: stats.run, queue: stats.queue, done: stats.done, fail: stats.fail });
+  const shown = new Tween(calm() ? kpi() : { run: 0, queue: 0, done: 0, fail: 0 }, { duration: () => (calm() ? 0 : 420), easing: cubicOut });
+  $effect(() => { shown.target = kpi(); });
+  const n = (k: keyof ReturnType<typeof kpi>) => Math.round(shown.current[k]);
+
   const todayTokens = $derived(usage ? usage.reduce((s, u) => s + u.input + u.output, 0) : null);
   const perBot = (id: string) => usage?.filter((u) => u.botId === id).reduce((s, u) => ({ tokens: s.tokens + u.input + u.output, runs: s.runs + u.runs }), { tokens: 0, runs: 0 });
 
@@ -86,7 +94,7 @@
   $effect(() => { if (task?.finishedAt && detail && !detail.finishedAt) store.loadResult(task.id); }); // it ended: read the totals again
   function select(t: Task) {
     if (store.phone) { store.openChat(t.bot); store.openDetails(); return; }
-    sel = t.id;
+    move("panel", () => (sel = t.id));
   }
   const label = (t: Task, name: string) => `#${t.id} ${t.title || t.text || "Task"}, ${name}, ${LABEL[ST(t)].toLowerCase()}, ${duration(end(t) - start(t))}${t.project ? `, project ${t.project}` : ""}`;
   const steps = (t: Task) => [
@@ -109,10 +117,10 @@
   </header>
   <div class="view-body">
     <dl class="stats">
-      <div data-k="run"><dt>Running</dt><dd class="num">{stats.run}</dd><dd class="stat-sub">{stats.bots === 1 ? "1 Bot" : `${stats.bots} Bots`}</dd></div>
-      <div data-k="queue"><dt>Queued</dt><dd class="num">{stats.queue}</dd><dd class="stat-sub">{stats.queue ? "wait for a free slot" : "none waiting"}</dd></div>
-      <div><dt>Done</dt><dd class="num">{stats.done}</dd><dd class="stat-sub">{stats.median != null ? `median ${duration(stats.median)}` : hours.toLowerCase()}</dd></div>
-      <div data-k="fail"><dt>Failed</dt><dd class="num">{stats.fail}</dd><dd class="stat-sub">{hours.toLowerCase()}</dd></div>
+      <div data-k="run"><dt>Running</dt><dd class="num">{n("run")}</dd><dd class="stat-sub">{stats.bots === 1 ? "1 Bot" : `${stats.bots} Bots`}</dd></div>
+      <div data-k="queue"><dt>Queued</dt><dd class="num">{n("queue")}</dd><dd class="stat-sub">{stats.queue ? "wait for a free slot" : "none waiting"}</dd></div>
+      <div><dt>Done</dt><dd class="num">{n("done")}</dd><dd class="stat-sub">{stats.median != null ? `median ${duration(stats.median)}` : hours.toLowerCase()}</dd></div>
+      <div data-k="fail"><dt>Failed</dt><dd class="num">{n("fail")}</dd><dd class="stat-sub">{hours.toLowerCase()}</dd></div>
     </dl>
     {#each Object.entries(store.paused) as [h, until] (h)}
       <p class="notice" role="status"><Icon name="clock" /><span><b>{HARNESS_NAMES[h] ?? h} is paused</b> until {clock(until)} (plan limit). Its tasks wait in the queue.</span></p>
@@ -122,9 +130,10 @@
     {#if failed}
       <div class="tl-state"><p>Couldn't load tasks.</p><button type="button" class="btn" onclick={() => (range === "7d" ? (week = null, store.loadBoard()) : store.loadBoard())}><Icon name="retry" /><span>Try again</span></button></div>
     {:else if !source}
-      <div class="tl-state" role="status"><span class="spin" aria-hidden="true"></span><p>Loading tasks…</p></div>
+      <div class="tl-state tl-loading" role="status"><p class="sr-only">Loading tasks…</p>
+        <div class="tl-skel" aria-hidden="true">{#each [62, 38, 80] as w, i (i)}<span style:--w="{w}%"></span>{/each}</div></div>
     {:else if !lanes.length}
-      <div class="tl-state"><span class="inbox-empty-ic" aria-hidden="true"><Icon name="tasks" /></span><p>No tasks {range === "today" ? "today" : `in the ${hours.toLowerCase()}`}.</p></div>
+      <div class="tl-state is-empty"><span class="inbox-empty-ic" aria-hidden="true"><Icon name="tasks" /></span><p>No tasks {range === "today" ? "today" : `in the ${hours.toLowerCase()}`}.</p></div>
     {:else}
       <div class="tl-wrap">
         <section class="timeline" aria-label="Timeline, one row per Bot" style:--grid={ticks.grid} style:--off={ticks.off}>
@@ -155,7 +164,7 @@
     <aside class="task-detail" aria-label="Task details">
       <header>
         <span class="pill" data-st={st}>{#if st === "run"}<span class="live-dot" aria-hidden="true"></span>{/if}{LABEL[st]} · {duration(end(task) - start(task))}</span>
-        <button type="button" class="btn-icon sm" aria-label="Close task details" onclick={() => (sel = null)}><Icon name="close" /></button>
+        <button type="button" class="btn-icon sm" aria-label="Close task details" onclick={() => move("panel", () => (sel = null))}><Icon name="close" /></button>
       </header>
       <h2>{task.title || task.text || `Task #${task.id}`}</h2>
       <p class="who">{#if b}<Avatar bot={b} size={20} />{/if}{b?.name ?? task.botName ?? "Deleted Bot"}{#if task.project} · project <code>{task.project}</code>{/if}</p>
@@ -172,7 +181,7 @@
         {#if detail?.error || task.error}<dt>Error</dt><dd class="t-err">{detail?.error || task.error}</dd>{/if}
       </dl>
       <div class="row-btns">
-        <button type="button" class="btn" onclick={() => store.openChat(task.bot)}>Open chat</button>
+        <button type="button" class="btn" onclick={() => move("view", () => store.openChat(task.bot))}>Open chat</button>
         {#if !task.finishedAt}
           <button type="button" class="btn danger-quiet" aria-disabled={store.stops[task.id] === true} onclick={() => store.stopRun(String(task.id))}><Icon name="stop" /><span>{store.stops[task.id] === true ? "Stopping…" : "Stop"}</span></button>
         {/if}
