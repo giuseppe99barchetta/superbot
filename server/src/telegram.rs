@@ -57,6 +57,13 @@ fn log(what: &str) {
     eprintln!("telegram: {what}");
 }
 
+/// A notice of botd's own to the user's chat, as plain text; nothing when Telegram is off.
+pub fn notice(db: &crate::db::Db, text: &str) {
+    if ON.load(Ordering::Relaxed) {
+        db.tg_notice(&html::split(&html::escape(text)));
+    }
+}
+
 /// Starts the module if it's configured. Says why in the log if it's configured badly.
 pub fn start(app: Arc<App>) {
     let Some(file) = std::env::var_os("TELEGRAM_ENV_FILE").filter(|f| !f.is_empty()) else { return };
