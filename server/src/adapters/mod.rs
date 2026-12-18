@@ -23,6 +23,8 @@ pub enum AgentEvent {
     Text(String),
     /// The agent started using a tool.
     Tool { name: String, detail: String },
+    /// Anything else besides text, including events this adapter doesn't know: the run may have changed something.
+    Activity,
     Error(String),
     /// The harness got past its earlier errors, e.g. by retrying: they no longer count.
     Recovered,
@@ -242,4 +244,97 @@ pub fn new_uuid() -> String {
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
     format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether these JSON lines tell that the harness did something besides writing text.
+    fn acted(harness: &str, lines: &[&str]) -> bool {
+        let mut a = get(harness).unwrap();
+        let mut out = Vec::new();
+        for l in lines {
+            a.on_event(&serde_json::from_str(l).unwrap(), &mut out);
+        }
+        out.iter().any(|e| matches!(e, AgentEvent::Tool { .. } | AgentEvent::Activity))
+    }
+
+    #[test]
+    fn only_plain_text_means_nothing_ran() {
+        let text = [
+            ("codex", r#"{"type":"thread.started","thread_id":"abc"}"#),
+            ("codex", r#"{"type":"turn.started"}"#),
+            ("codex", r#"{"type":"item.started","item":{"type":"reasoning","text":""}}"#),
+            ("codex", r#"{"type":"item.completed","item":{"type":"reasoning","text":"hm"}}"#),
+            ("codex", r#"{"type":"item.completed","item":{"type":"agent_message","text":"hi"}}"#),
+            ("codex", r#"{"type":"item.completed","item":{"type":"error","message":"warning"}}"#),
+            ("codex", r#"{"type":"turn.completed","usage":{}}"#),
+            ("codex", r#"{"type":"turn.failed","error":{"message":"rate limit reached"}}"#),
+            ("codex", r#"{"type":"error","message":"Reconnecting... 1/5"}"#),
+            ("claude", r#"{"type":"system","subtype":"init","session_id":"x"}"#),
+            ("claude", r#"{"type":"system","subtype":"api_retry","attempt":1}"#),
+            ("claude", r#"{"type":"rate_limit_event","rate_limit_info":{}}"#),
+            ("claude", r#"{"type":"stream_event","event":{"type":"message_start","message":{}}}"#),
+            ("claude", r#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"thinking"}}}"#),
+            ("claude", r#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"text"}}}"#),
+            ("claude", r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"h"}}}"#),
+            ("claude", r#"{"type":"stream_event","event":{"type":"content_block_stop"}}"#),
+            ("claude", r#"{"type":"stream_event","event":{"type":"message_delta","delta":{}}}"#),
+            ("claude", r#"{"type":"stream_event","event":{"type":"message_stop"}}"#),
+            ("claude", r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"hm"},{"type":"text","text":"hi"}]}}"#),
+            ("claude", r#"{"type":"result","is_error":true,"result":"rate limit reached"}"#),
+            ("claude", r#"{"type":"result","is_error":false,"result":"hi"}"#),
+            ("pi", r#"{"type":"session","id":"s"}"#),
+            ("pi", r#"{"type":"agent_start"}"#),
+            ("pi", r#"{"type":"turn_start"}"#),
+            ("pi", r#"{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"go"}]}}"#),
+            ("pi", r#"{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"go"}]}}"#),
+            ("pi", r#"{"type":"message_start","message":{"role":"assistant","content":[]}}"#),
+            ("pi", r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"h"}}"#),
+            ("pi", r#"{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"h"}}"#),
+            ("pi", r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"hi"}],"stopReason":"stop"}}"#),
+            ("pi", r#"{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"rate limit"}}"#),
+            ("pi", r#"{"type":"turn_end","message":{},"toolResults":[]}"#),
+            ("pi", r#"{"type":"auto_retry_start","attempt":1}"#),
+            ("pi", r#"{"type":"agent_end","messages":[]}"#),
+        ];
+        for (h, l) in text {
+            assert!(!acted(h, &[l]), "{h}: {l}");
+        }
+    }
+
+    #[test]
+    fn anything_else_means_something_ran() {
+        let ran = [
+            ("codex", r#"{"type":"item.started","item":{"type":"command_execution","command":"ls"}}"#),
+            ("codex", r#"{"type":"item.completed","item":{"type":"command_execution","command":"ls","status":"completed"}}"#),
+            ("codex", r#"{"type":"item.completed","item":{"type":"file_change","changes":[],"status":"completed"}}"#),
+            ("codex", r#"{"type":"item.updated","item":{"type":"mcp_tool_call","server":"s","tool":"t"}}"#),
+            ("codex", r#"{"type":"item.completed","item":{"type":"web_search","query":"q"}}"#),
+            ("codex", r#"{"type":"item.completed","item":{"type":"todo_list","items":[]}}"#),
+            ("codex", r#"{"type":"item.completed","item":{"type":"brand_new"}}"#),
+            ("codex", r#"{"type":"item.completed","item":{}}"#),
+            ("codex", r#"{"type":"something.new"}"#),
+            ("codex", r#"{}"#),
+            ("claude", r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{}}]}}"#),
+            ("claude", r#"{"type":"assistant","message":{"content":[{"type":"server_tool_use","name":"web_search"}]}}"#),
+            ("claude", r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}"#),
+            ("claude", r#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use"}}}"#),
+            ("claude", r#"{"type":"stream_event","event":{"type":"something_new"}}"#),
+            ("claude", r#"{"type":"system","subtype":"hook_response"}"#),
+            ("claude", r#"{"type":"something_new"}"#),
+            ("pi", r#"{"type":"tool_execution_start","toolName":"bash","args":{}}"#),
+            ("pi", r#"{"type":"tool_execution_update","toolName":"bash"}"#),
+            ("pi", r#"{"type":"tool_execution_end","toolName":"bash","result":{}}"#),
+            ("pi", r#"{"type":"message_update","assistantMessageEvent":{"type":"toolcall_end"}}"#),
+            ("pi", r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash"}],"stopReason":"toolUse"}}"#),
+            ("pi", r#"{"type":"message_end","message":{"role":"toolResult","content":[]}}"#),
+            ("pi", r#"{"type":"turn_end","message":{},"toolResults":[{}]}"#),
+            ("pi", r#"{"type":"something_new"}"#),
+        ];
+        for (h, l) in ran {
+            assert!(acted(h, &[l]), "{h}: {l}");
+        }
+    }
 }

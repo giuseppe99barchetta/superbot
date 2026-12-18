@@ -41,23 +41,27 @@ impl Adapter for Codex {
             "item.completed" if kind == "agent_message" && !str_of(item, "text").trim().is_empty() => {
                 out.push(AgentEvent::Text(str_of(item, "text").into()))
             }
+            // Plain text: the answer, its reasoning, a warning.
+            "item.started" | "item.updated" | "item.completed" if matches!(kind, "agent_message" | "reasoning" | "error") => {}
             "item.started" if kind == "command_execution" => {
                 out.push(AgentEvent::Tool { name: "shell".into(), detail: unwrap(str_of(item, "command")) })
             }
-            "item.started" if !kind.is_empty() && kind != "reasoning" => {
+            "item.started" if !kind.is_empty() => {
                 let detail = match (item["server"].as_str(), item["tool"].as_str()) {
                     (Some(s), Some(t)) => format!("{s}.{t}"),
                     _ => str_of(item, "query").into(),
                 };
                 out.push(AgentEvent::Tool { name: kind.into(), detail })
             }
+            "turn.started" => {}
             "turn.completed" => out.push(AgentEvent::Recovered),
             // "error" may be temporary ("Reconnecting..."): only a completed turn tells.
             "turn.failed" | "error" => {
                 let msg = e["error"]["message"].as_str().or(e["message"].as_str()).unwrap_or("Codex failed");
                 out.push(AgentEvent::Error(msg.into()))
             }
-            _ => {}
+            // Any other item, in any phase (a write may come only as completed), or an unknown event.
+            _ => out.push(AgentEvent::Activity),
         }
     }
 

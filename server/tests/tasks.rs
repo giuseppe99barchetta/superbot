@@ -1885,3 +1885,45 @@ fn a_task_in_its_own_worktree_meets_the_limit_and_goes_on() {
     assert_eq!(s.delivered(&a, id), format!("task/{id}"));
     assert_eq!((s.runs(&b).len(), s.attempts(id)), (2, 1));
 }
+
+/// Anything but plain text counts as done, in any phase and of any kind, even an event nobody knows:
+/// a task that may have changed something is never run again, at the limit or with its session lost.
+#[test]
+fn a_task_that_may_have_done_something_is_never_repeated() {
+    let s = Server::with(new_dir(), &[("QUOTA_PAUSE_MINUTES", "0")]);
+    let a = s.primary();
+    const THREAD: &str = r#"{"type":"thread.started","thread_id":"abc"}"#;
+    const WRITE: &str = r#"{"type":"item.completed","item":{"id":"item_0","type":"file_change","changes":[{"path":"effects","kind":"update"}],"status":"completed"}}"#;
+    const SHELL: &str = r#"{"type":"item.completed","item":{"id":"item_0","type":"command_execution","command":"touch x","exit_code":0,"status":"completed"}}"#;
+    const MCP: &str = r#"{"type":"item.updated","item":{"id":"item_0","type":"mcp_tool_call","server":"s","tool":"t","status":"in_progress"}}"#;
+    const NEW: &str = r#"{"type":"something.new","x":1}"#;
+    const LIMIT: &str = r#"{"type":"turn.failed","error":{"message":"rate limit reached"}}"#;
+    const LOST: &str = r#"{"type":"turn.failed","error":{"message":"session not found"}}"#;
+    const CLAUDE_RESULT: &str = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"ok"}]}}"#;
+    const CLAUDE_NEW: &str = r#"{"type":"something_new"}"#;
+    const CLAUDE_LIMIT: &str = r#"{"type":"result","is_error":true,"result":"rate limit reached"}"#;
+    const PI_END: &str = r#"{"type":"tool_execution_end","toolName":"bash","result":{}}"#;
+    const PI_NEW: &str = r#"{"type":"something_new"}"#;
+    const PI_LIMIT: &str = r#"{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"rate limit reached"}}"#;
+    let cases: [(&str, &[&str]); 10] = [
+        ("codex", &[THREAD, WRITE, LIMIT]),
+        ("codex", &[THREAD, WRITE, LOST]),
+        ("codex", &[THREAD, SHELL, LIMIT]),
+        ("codex", &[THREAD, SHELL, LOST]),
+        ("codex", &[THREAD, MCP, LIMIT]),
+        ("codex", &[THREAD, NEW, LIMIT]),
+        ("codex", &[THREAD, NEW, LOST]),
+        ("claude", &[CLAUDE_RESULT, CLAUDE_LIMIT]),
+        ("claude", &[CLAUDE_NEW, CLAUDE_LIMIT]),
+        ("pi", &[PI_END, PI_NEW, PI_LIMIT]),
+    ];
+    for (i, (harness, lines)) in cases.iter().enumerate() {
+        let name = format!("Ben{i}");
+        let b = s.json("POST", "/api/bots", json!({ "name": name, "harness": harness }))["id"].as_str().unwrap().to_string();
+        let out: Vec<String> = lines.iter().map(|l| format!("echo '{l}'")).collect();
+        s.script(&b, &format!("echo w >> \"$FAKE_DIR/effects-$BOT_ID\"\n{}\nexit 1", out.join("\n")));
+        let id = task_id(&s.ok(&a, &["delegate", &name, "one"]));
+        assert!(s.delivered(&a, id).starts_with("Task failed: "), "case {i}");
+        assert_eq!((s.read(&format!("effects-{b}")), s.attempts(id)), ("w\n".into(), 0), "case {i}: one write, never requeued");
+    }
+}

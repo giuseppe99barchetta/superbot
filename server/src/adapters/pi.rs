@@ -33,19 +33,26 @@ impl Adapter for Pi {
     }
 
     fn on_event(&mut self, e: &Value, out: &mut Vec<AgentEvent>) {
+        let msg = &e["message"];
         match str_of(e, "type") {
             "message_update" => {
                 let m = &e["assistantMessageEvent"];
-                if str_of(m, "type") == "text_delta" {
-                    out.push(AgentEvent::TextDelta(str_of(m, "delta").into()));
+                match str_of(m, "type") {
+                    "text_delta" => out.push(AgentEvent::TextDelta(str_of(m, "delta").into())),
+                    "start" | "text_start" | "text_end" | "thinking_start" | "thinking_delta" | "thinking_end" | "done" | "error" => {}
+                    _ => out.push(AgentEvent::Activity),
                 }
             }
-            "message_end" if str_of(&e["message"], "role") == "assistant" => {
-                let msg = &e["message"];
+            "message_start" | "message_end" if str_of(msg, "role") == "user" => {}
+            "message_start" if str_of(msg, "role") == "assistant" && only_text(msg) => {}
+            "message_end" if str_of(msg, "role") == "assistant" => {
                 for c in msg["content"].as_array().into_iter().flatten() {
                     if str_of(c, "type") == "text" && !str_of(c, "text").trim().is_empty() {
                         out.push(AgentEvent::Text(str_of(c, "text").into()));
                     }
+                }
+                if !only_text(msg) {
+                    out.push(AgentEvent::Activity);
                 }
                 // Pi retries on its own: only a message that clearly ended well settles the error.
                 match str_of(msg, "stopReason") {
@@ -57,7 +64,11 @@ impl Adapter for Pi {
             "tool_execution_start" => {
                 out.push(AgentEvent::Tool { name: str_of(e, "toolName").into(), detail: describe(&e["args"]) })
             }
-            _ => {}
+            "turn_end" if e["toolResults"].as_array().is_none_or(|r| r.is_empty()) => {}
+            "session" | "agent_start" | "agent_end" | "turn_start" | "auto_retry_start" | "auto_retry_end"
+            | "auto_compaction_start" | "auto_compaction_end" => {}
+            // Tool runs and results, tool calls, and anything unknown: something may have run.
+            _ => out.push(AgentEvent::Activity),
         }
     }
 
@@ -76,4 +87,9 @@ impl Adapter for Pi {
             })
             .collect()
     }
+}
+
+/// A message with only text or thinking in it.
+fn only_text(msg: &Value) -> bool {
+    msg["content"].as_array().into_iter().flatten().all(|c| matches!(str_of(c, "type"), "text" | "thinking"))
 }

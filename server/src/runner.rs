@@ -506,7 +506,7 @@ impl App {
             };
 
             let mut errors: Vec<String> = Vec::new();
-            let (mut replies, mut tools) = (0, 0);
+            let (mut replies, mut acted) = (0, 0);
             let id = bot.id.clone();
             adapters::run(adapters::get(&bot.harness).unwrap(), input, abort.clone(), |e| match e {
                 AgentEvent::Session(s) => {
@@ -531,7 +531,7 @@ impl App {
                     }
                 }
                 AgentEvent::Tool { name, detail } => {
-                    tools += 1;
+                    acted += 1;
                     let status = tool_label(&name, &detail);
                     self.with_run(msg.id, |r| (r.status, r.active_at) = (status.clone(), now()));
                     if dir.is_none() {
@@ -540,6 +540,7 @@ impl App {
                         self.push_task(msg.id);
                     }
                 }
+                AgentEvent::Activity => acted += 1,
                 AgentEvent::Error(m) if !errors.contains(&m) => errors.push(m), // Codex says it twice
                 AgentEvent::Error(_) => {}
                 AgentEvent::Recovered => errors.clear(),
@@ -553,14 +554,14 @@ impl App {
             }
 
             // The harness lost its session (e.g. its files were wiped): start fresh once, but only if
-            // nothing ran (D5) and the harness is not at its limit (the pause comes first).
+            // only plain text came, no event of any other kind (D5) and the harness is not at its limit (the pause comes first).
             let lost = errors.iter().any(|m| {
                 let m = m.to_lowercase();
                 m.contains("no conversation found")
                     || ((m.contains("session") || m.contains("conversation"))
                         && (m.contains("not found") || m.contains("no such") || m.contains("does not exist")))
             });
-            if lost && session.is_some() && replies == 0 && tools == 0 && attempt == 0 && !limit_hit(&errors) {
+            if lost && session.is_some() && replies == 0 && acted == 0 && attempt == 0 && !limit_hit(&errors) {
                 save_session(None);
                 session = None;
                 continue;
@@ -577,8 +578,8 @@ impl App {
                 _ if !errors.is_empty() => {
                     if limit_hit(&errors) {
                         self.pause(&bot.harness, resume_at(&errors, Local::now(), self.cfg.quota_pause));
-                        // The harness did nothing yet, so running the task again repeats nothing.
-                        if dir.is_some() && replies == 0 && tools == 0 && self.db.requeue(msg.id, MAX_ATTEMPTS) {
+                        // Only plain text came, so running the task again repeats nothing.
+                        if dir.is_some() && replies == 0 && acted == 0 && self.db.requeue(msg.id, MAX_ATTEMPTS) {
                             return ("queued", None);
                         }
                     }

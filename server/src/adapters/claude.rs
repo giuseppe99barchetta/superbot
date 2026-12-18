@@ -38,8 +38,14 @@ impl Adapter for Claude {
         match str_of(e, "type") {
             "stream_event" => {
                 let ev = &e["event"];
-                if str_of(ev, "type") == "content_block_delta" && str_of(&ev["delta"], "type") == "text_delta" {
-                    out.push(AgentEvent::TextDelta(str_of(&ev["delta"], "text").into()));
+                match str_of(ev, "type") {
+                    "content_block_delta" if str_of(&ev["delta"], "type") == "text_delta" => {
+                        out.push(AgentEvent::TextDelta(str_of(&ev["delta"], "text").into()))
+                    }
+                    "content_block_start" if !is_text(str_of(&ev["content_block"], "type")) => out.push(AgentEvent::Activity),
+                    "message_start" | "message_delta" | "message_stop" | "content_block_start" | "content_block_delta"
+                    | "content_block_stop" | "ping" => {}
+                    _ => out.push(AgentEvent::Activity),
                 }
             }
             "assistant" => {
@@ -55,7 +61,8 @@ impl Adapter for Claude {
                         "text" if error => out.push(AgentEvent::Error(str_of(c, "text").into())),
                         "text" if !str_of(c, "text").trim().is_empty() => out.push(AgentEvent::Text(str_of(c, "text").into())),
                         "tool_use" => out.push(AgentEvent::Tool { name: str_of(c, "name").into(), detail: describe(&c["input"]) }),
-                        _ => {}
+                        t if is_text(t) => {}
+                        _ => out.push(AgentEvent::Activity),
                     }
                 }
             }
@@ -63,7 +70,10 @@ impl Adapter for Claude {
                 let msg = e["result"].as_str().unwrap_or("Claude Code failed");
                 out.push(AgentEvent::Error(msg.into()));
             }
-            _ => {}
+            "result" | "rate_limit_event" => {}
+            "system" if matches!(str_of(e, "subtype"), "init" | "api_retry") => {}
+            // Tool results ("user"), hooks, and anything unknown: something may have run.
+            _ => out.push(AgentEvent::Activity),
         }
     }
 
@@ -80,4 +90,8 @@ impl Adapter for Claude {
         .map(|(id, label, alias)| ModelOption { id: id.into(), label: label.into(), efforts: efforts.clone(), aliases: vec![alias.into()] })
         .into()
     }
+}
+
+fn is_text(kind: &str) -> bool {
+    matches!(kind, "text" | "thinking" | "redacted_thinking")
 }
