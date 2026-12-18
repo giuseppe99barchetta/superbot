@@ -489,7 +489,7 @@ def rb_swap(s):
         if not pid:  # nessun processo (il nuovo va in crash, o l'unità è ferma): non c'è lavoro che possa partire ora
             if queued():
                 finish(s, f"SuperBot: {s['why']}. ROLLBACK BLOCCATO: {queued()} incarichi in coda che la versione precedente "
-                          "eseguirebbe nella conversazione, e il server nuovo non risponde per annullarli. Serve un intervento (deploy/update/README.md, 'Coda').")
+                          "eseguirebbe nella conversazione, e il server nuovo non risponde per annullarli. Serve un intervento (deploy/update/README.md, 'Queue').")
                 return False
             s["phase"] = "rb-swapping"
             save(s)
@@ -509,7 +509,7 @@ def rb_swap(s):
         if st["idle"] is None:
             if time.time() > deadline:
                 finish(s, f"SuperBot: {s['why']}. ROLLBACK BLOCCATO: la versione nuova non risponde ({st['why']}). Non la fermo e non cambio "
-                          "i file senza poter dimostrare che è inattiva. Serve un intervento (deploy/update/README.md, 'Servizio bloccato').")
+                          "i file senza poter dimostrare che è inattiva. Serve un intervento (deploy/update/README.md, 'Service stuck').")
                 return False
             time.sleep(2)
             continue
@@ -606,7 +606,7 @@ def rollback_step(s):
 
 
 DUP = (" Il bridge Telegram riparte dalla sua riga di cron entro un minuto: l'ultimo lotto di messaggi Telegram può arrivare due volte; "
-       "le risposte che botd non aveva ancora inviato restano nel DB (deploy/update/README.md, 'Ritorno al bridge')."
+       "le risposte che botd non aveva ancora inviato restano nel DB (deploy/update/README.md, 'Back to the bridge')."
        if REPLACE else "")
 
 
@@ -826,6 +826,8 @@ def step():
 
 
 def arm(kind, dry):
+    if not SAFE.match(HERE):  # HERE va nella riga di cron senza virgolette
+        die(f"la cartella di deploy.sh deve essere un percorso assoluto semplice: {HERE}")
     if not dry:
         os.makedirs(C["STATE"], mode=0o700, exist_ok=True)
         if lock(os.path.join(C["STATE"], "deploy.lock"), 30) is None:

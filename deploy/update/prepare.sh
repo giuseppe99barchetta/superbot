@@ -1,36 +1,74 @@
 #!/usr/bin/env bash
-# Prepare an update: fetch, build, test, write artifacts for deploy.sh and check them with its dry run. Never arms.
-# Config: $HOME/.config/superbot/update.conf (see update.conf.example). Exit 0 with "already up to date" if nothing is new.
+# Prepare an update: fetch, check origin/main is the approved commit, build, test, write artifacts for deploy.sh and
+# check them with its dry run. Never arms.
+#   prepare.sh --expect <full sha of origin/main, already reviewed>
+# Config: $HOME/.config/superbot/update.conf (see update.conf.example), read with deploy.py's own parser.
 set -euo pipefail
+die() { echo "prepare.sh: $*" >&2; exit 1; }
+[ $# = 2 ] && [ "$1" = --expect ] && [[ $2 =~ ^[0-9a-f]{40}$ ]] || die "usage: prepare.sh --expect <40-hex sha of origin/main>"
+EXPECT=$2
 DIR=$(dirname "$(realpath "$0")")
-CONF=$HOME/.config/superbot/update.conf
-conf() { sed -n "s/^$1=//p" "$CONF" | tail -1 | sed "s|\$HOME|$HOME|g"; }  # KEY=VALUE, never sourced
-SRC=$(conf SRC) STATE=$(conf STATE) NEW=$(conf NEW_DIR)
-[ -n "$SRC" ] && [ -n "$STATE" ] && [ -n "$NEW" ] || { echo "update.conf: SRC, STATE and NEW_DIR are required" >&2; exit 2; }
-G=(git -C "$SRC")
-[ -z "$("${G[@]}" status --porcelain)" ] || { echo "source checkout is not clean: $SRC" >&2; exit 1; }
-"${G[@]}" fetch origin
-HEAD_NEW=$("${G[@]}" rev-parse origin/main)
+# One parser for both scripts; then NEW_DIR must be exactly STATE/new, STATE a dedicated canonical folder.
+OUT=$(python3 -I - "$DIR" <<'P'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+from deploy import C, SAFE, die  # module level only reads and validates the conf
+st, new, src = C["STATE"], C["NEW_DIR"], C.get("SRC", "")
+if not SAFE.match(src):
+    die("update.conf: SRC must be a simple absolute path")
+if os.path.realpath(st) != st or new != st + "/new":
+    die("update.conf: STATE must be a canonical path (no symlink, no ..) and NEW_DIR exactly STATE/new")
+for p in (C["HOME"], src, C["BIN_DIR"], C["DB"], C["ENV_FILE"]):
+    rp = os.path.realpath(p)
+    if rp == st or rp.startswith(st + "/"):
+        die(f"update.conf: STATE must be a dedicated folder, it contains {p}")
+if os.path.islink(new) or (os.path.lexists(new) and not os.path.isdir(new)):
+    die(f"{new} is a link or not a folder: not touching it")
+if os.path.isdir(new) and set(os.listdir(new)) - {"botd", "botctl", "COMMIT", "SHA256SUMS"}:
+    die(f"{new} has files prepare.sh did not write: not touching it")
+print(src, st, new, C["TAG"], C["CRONTAB"], sep="\n")
+P
+) || { echo "$OUT" >&2; exit 1; }  # deploy.py's die() logs to stdout
+mapfile -t V <<<"$OUT"
+SRC=${V[0]} STATE=${V[1]} NEW=${V[2]} TAG=${V[3]} CRONTAB=${V[4]}
+[ -f "$STATE/installed.json" ] || die "$STATE/installed.json missing: see README, 'First run'"
+# Same lock as deploy.py: no arming and no cron step while preparing, and no second prepare.
+exec 9>>"$STATE/deploy.lock"
+flock -n 9 || die "another prepare or deploy step is running"
+PHASE=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["phase"])' "$STATE/run.json" 2>/dev/null || echo none)
+[ "$PHASE" = none ] || [ "$PHASE" = done ] || die "a deploy is pending (phase $PHASE): finish it first"
+CRON=$("$CRONTAB" -l 2>&1) || case $CRON in *"no crontab"*) CRON= ;; *) die "crontab not readable" ;; esac
+! grep -q "# $TAG\$" <<<"$CRON" || die "a deploy is armed (cron line # $TAG)"
+# Children never get fd 9: a leftover process (a test daemon) would keep the lock and block deploy.sh.
+g() { git -C "$SRC" "$@" 9>&-; }
+[ -z "$(g status --porcelain)" ] || die "source checkout is not clean: $SRC"
+g fetch origin +refs/heads/main:refs/remotes/origin/main
+TIP=$(g rev-parse --verify "refs/remotes/origin/main^{commit}")
+[ "$TIP" = "$EXPECT" ] || die "origin/main is $TIP, not the approved $EXPECT: nothing built"
 INST=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["commit"])' "$STATE/installed.json")
-INST_FULL=$("${G[@]}" rev-parse --verify "$INST^{commit}") || { echo "installed commit $INST not in the checkout" >&2; exit 1; }
-"${G[@]}" merge-base --is-ancestor "$INST_FULL" "$HEAD_NEW" || { echo "origin/main does not descend from the installed commit $INST: not updating" >&2; exit 1; }
-N=$("${G[@]}" rev-list --count "$INST_FULL..$HEAD_NEW")
+[[ $INST =~ ^[0-9a-f]{7,40}$ ]] || die "installed.json: bad commit"
+INST_FULL=$(g rev-parse --verify "$INST^{commit}") || die "installed commit $INST not in the checkout"
+g merge-base --is-ancestor "$INST_FULL" "$TIP" || die "origin/main does not descend from the installed commit $INST: not updating"
+N=$(g rev-list --count "$INST_FULL..$TIP")
 [ "$N" -gt 0 ] || { echo "already up to date ($INST)"; exit 0; }
-"${G[@]}" log --oneline "$INST_FULL..$HEAD_NEW"
-W=$STATE/src-${HEAD_NEW:0:7}
-mkdir -p "$STATE"
-"${G[@]}" worktree remove --force "$W" 2>/dev/null || true
-"${G[@]}" worktree add --detach "$W" "$HEAD_NEW"
-export CARGO_TARGET_DIR=$STATE/target SUPERBOT_COMMIT=$HEAD_NEW
+g log --oneline "$INST_FULL..$TIP"
+W=$STATE/src-${TIP:0:7}
+g worktree remove --force "$W" 2>/dev/null || true
+g worktree add --detach "$W" "$TIP"
+export CARGO_TARGET_DIR=$STATE/target SUPERBOT_COMMIT=$TIP
 cd "$W"
-nice -n 10 flock /tmp/superbot-cargo.lock cargo build --release --offline -j2
-nice -n 10 flock /tmp/superbot-cargo.lock cargo test --release --offline -j2
-# Written next to NEW and swapped in whole, so a failed run never leaves half an artifact set.
-rm -rf "$NEW.tmp"; mkdir -p "$NEW.tmp"
-cp "$CARGO_TARGET_DIR/release/botd" "$CARGO_TARGET_DIR/release/botctl" "$NEW.tmp/"
-echo "$HEAD_NEW" > "$NEW.tmp/COMMIT"
-(cd "$NEW.tmp" && sha256sum botd botctl > SHA256SUMS)
-rm -rf "$NEW"; mv "$NEW.tmp" "$NEW"
-cd "$STATE" && "${G[@]}" worktree remove --force "$W"
-"$DIR/deploy.sh" --dry-run
-echo "ready: $N new commits, ${HEAD_NEW:0:7}, botd $(cut -c1-12 "$NEW/SHA256SUMS" | head -1). Not armed: run deploy.sh."
+nice -n 10 flock /tmp/superbot-cargo.lock cargo build --release --offline -j2 9>&-
+nice -n 10 flock /tmp/superbot-cargo.lock cargo test --release --offline -j2 9>&-
+# A fresh folder of our own per run; checksums of the copies; COMMIT last, so a set without it is never complete.
+STG=$(mktemp -d "$STATE/new.${TIP:0:7}.XXXXXX")
+trap 'rm -rf -- "$STG"' EXIT
+cp "$CARGO_TARGET_DIR/release/botd" "$CARGO_TARGET_DIR/release/botctl" "$STG/"
+(cd "$STG" && sha256sum botd botctl > SHA256SUMS)
+echo "$TIP" > "$STG/COMMIT"
+chmod 755 "$STG"
+# Only the four files prepare.sh writes are removed; rmdir fails if anything else appeared.
+if [ -d "$NEW" ]; then rm -f -- "$NEW/botd" "$NEW/botctl" "$NEW/COMMIT" "$NEW/SHA256SUMS"; rmdir -- "$NEW"; fi
+mv -T -- "$STG" "$NEW"
+cd "$STATE" && g worktree remove --force "$W"
+"$DIR/deploy.sh" --dry-run 9>&-
+echo "ready: $N new commits, ${TIP:0:7}, botd $(cut -c1-12 "$NEW/SHA256SUMS" | head -1). Not armed: run deploy.sh."

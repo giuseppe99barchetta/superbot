@@ -2,11 +2,52 @@
 
 Swaps a new `botd`/`botctl` in a running install without root: waits until no Bot is working, backs up the DB, keeps `.prev` copies, checks the result and rolls back by itself if it fails. The swap runs from a user cron job, outside the service's cgroup.
 
-Setup: copy `update.conf.example` to `~/.config/superbot/update.conf` and fill in the placeholders. `deploy.py` reads only that file. `BRIDGE_SKIP` defaults to `1` (Telegram is native in `botd`).
+## Setup
 
-- `prepare.sh`: fetches `origin` in `SRC`, refuses a dirty checkout or an `origin/main` that does not descend from the installed commit, stops with "already up to date" when nothing is new, otherwise builds and tests in a separate worktree, writes `bin` artifacts, `SHA256SUMS` and `COMMIT` to `NEW_DIR` and runs `deploy.sh --dry-run`. It never arms.
+Copy `update.conf.example` to `~/.config/superbot/update.conf` and fill in the placeholders. `deploy.py` reads only that file; `prepare.sh` reads it through `deploy.py`'s parser. `STATE` must be a folder of its own (no symlink, not containing the install, the data, `SRC` or `HOME`) and `NEW_DIR` must be exactly `STATE/new`. `BRIDGE_SKIP` defaults to `1` (Telegram is native in `botd`).
+
+## First run
+
+`prepare.sh` compares `origin/main` with the commit in `STATE/installed.json`, which `deploy.py` writes after each successful deploy. Before the first update with a new `STATE`, create it from the commit that is running now: copy `installed.json` from the previous deploy's state folder, or write `{"commit": "<sha of the running build>"}`. Without it `prepare.sh` stops.
+
+## Commands
+
+- `prepare.sh --expect <sha>`: `<sha>` is the full sha of `origin/main` that was reviewed and approved. It fetches `origin` in `SRC`, and stops before building anything if `origin/main` is not that sha, if the checkout is dirty, or if `origin/main` does not descend from the installed commit. Nothing new: "already up to date", exit 0. Otherwise it builds and tests in a separate worktree, writes `botd`, `botctl`, `SHA256SUMS` and `COMMIT` into a new folder and publishes it as `NEW_DIR`, then runs `deploy.sh --dry-run`. It never arms. It holds `STATE/deploy.lock` for the whole run and refuses to start while a deploy is armed or pending.
 - `deploy.sh [--dry-run]`: arms the swap (one cron line, removed when done). Run it only after the owner approves.
 - `rollback.sh [--dry-run]`: arms the return to the previous version.
-- `test-prepare.sh`: tests `prepare.sh` on throwaway git repos with a stub cargo.
+- `test-prepare.sh`: tests `prepare.sh` on throwaway git repos with stub cargo, crontab and `deploy.sh`.
 
-State (`run.json`, `installed.json`, `deploy.log`, DB backups) lives in `STATE`.
+Order: read the diff `installed..origin/main` → `prepare.sh --expect <that sha>` → approval → `deploy.sh`.
+
+State (`run.json`, `installed.json`, `deploy.log`, `deploy.lock`, DB backups) lives in `STATE`.
+
+The build runs the new code (build scripts, tests) as the calling user, with its access to the data and credentials: that is why only an approved sha is built.
+
+## Queue
+
+The previous version does not know tasks: a queued `peer` message would run in the Bot's main conversation. If a rollback stops because of the queue:
+
+1. the service stays on the new version (new files, no signal);
+2. cancel the queued tasks from the app or with `botctl` until `SELECT count(*) FROM messages WHERE role='peer' AND status='queued'` and `SELECT count(*) FROM tasks WHERE status='queued'` are both 0;
+3. run `rollback.sh` again.
+
+If the new version does not answer, the owner decides: with the service stopped (needs root), set the queued rows of both tables to `cancelled`, then `rollback.sh`.
+
+## Service stuck
+
+The new version runs but does not answer: the script does not stop it (it cannot prove it is idle) and does not change the files. The owner decides:
+
+1. stop the service (needs root);
+2. check the queue as in "Queue", in the DB;
+3. put back the `.prev` of `botd` and `botctl` (`cp -p X.prev X`), checking the hashes against the inventory in `run.json`;
+4. start the service.
+
+## Back to the bridge
+
+Only for installs that still had the separate Telegram bridge (`BRIDGE_REPLACE=1`). After a rollback the bridge restarts from its old offset (`botd` never writes its `state.json`): at most the last unconfirmed batch arrives twice. Parts `botd` had not sent yet stay in the DB: list them and send them by hand.
+
+```
+sqlite3 <data-dir>/app.sqlite "SELECT id, state, substr(text, 1, 60) FROM telegram_out WHERE state IN ('pending', 'sending', 'uncertain')"
+```
+
+If the bridge's cron line was not removed (notice "ATTENZIONE"): `crontab -e` and comment out the `superbot-telegram` line.

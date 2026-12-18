@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests prepare.sh (AC25.1-25.3) on throwaway git repos in a temp dir, with a stub cargo and a stub deploy.sh.
-# Never touches the crontab or any real install. Run: deploy/update/test-prepare.sh
+# Tests prepare.sh (AC25.1-25.3 and review 1) on throwaway git repos in a temp dir, with stub cargo, crontab and deploy.sh.
+# Never touches the real crontab or any real install. Run: deploy/update/test-prepare.sh
 set -uo pipefail
 HERE=$(dirname "$(realpath "$0")"); T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fail=0; ok() { echo "  ok   $1"; }; bad() { echo "  FAIL $1"; fail=1; }
@@ -9,50 +9,119 @@ git() { command git -c user.name=t -c user.email=t@example.invalid "$@"; }
 mkdir -p "$T/bin" "$T/tool"
 cat > "$T/bin/cargo" <<'S'
 #!/bin/sh
+echo "$1" >> "$HOME/cargo-calls"
 case "$1" in
   build) mkdir -p "$CARGO_TARGET_DIR/release"; echo "botd-$SUPERBOT_COMMIT" > "$CARGO_TARGET_DIR/release/botd"; echo ctl > "$CARGO_TARGET_DIR/release/botctl"; chmod +x "$CARGO_TARGET_DIR/release/"*;;
-  test) [ -z "${FAKE_TEST_FAIL:-}" ];;
+  test) sleep 3 </dev/null >/dev/null 2>&1 &  # a child that outlives the tests, like real test daemons
+        [ -z "${FAKE_TEST_FAIL:-}" ];;
 esac
 S
-chmod +x "$T/bin/cargo"
-cp "$HERE/prepare.sh" "$T/tool/"
+printf '#!/bin/sh\n[ -e "$HOME/cron" ] && cat "$HOME/cron" || { echo "no crontab for t" >&2; exit 1; }\n' > "$T/bin/crontab"
+chmod +x "$T/bin/cargo" "$T/bin/crontab"
+cp "$HERE/prepare.sh" "$HERE/deploy.py" "$T/tool/"
 printf '#!/bin/sh\necho "$@" >> "%s/deploy-calls"\n' "$T" > "$T/tool/deploy.sh"; chmod +x "$T/tool/deploy.sh"
 export PATH="$T/bin:$PATH"
-CRON0=$(crontab -l 2>/dev/null | md5sum)
+CRON0=$(command crontab -l 2>/dev/null | md5sum)
 
+# conf VALUE_FOR_NEW_DIR: full conf as deploy.py wants it (prepare.sh uses its parser).
+conf() { cat > "$H/.config/superbot/update.conf" <<C
+SERVICE=superbot.service
+SYSTEMCTL=/bin/false
+CRONTAB=$T/bin/crontab
+BIN_DIR=\$HOME/app/bin
+ENV_FILE=\$HOME/app/.env
+DB=\$HOME/data/app.sqlite
+URL=http://127.0.0.1:3000
+SRC=\$HOME/src
+STATE=\$HOME/state
+NEW_DIR=$1
+NOTIFY=/bin/true
+BRIDGE=\$HOME/b
+BRIDGE_LOCK=\$HOME/b.lock
+BRIDGE_STATE=\$HOME/b.json
+WAIT_MAX_MIN=1
+VERIFY_SEC=1
+TAG=superbot-update-test
+C
+}
 # case NAME: origin (bare) + SRC clone with installed = first commit, a new HOME with the conf.
 mk() {
-  H=$T/$1; mkdir -p "$H/.config/superbot" "$H/state"; export HOME=$H
+  H=$T/$1; mkdir -p "$H/.config/superbot" "$H/state" "$H/data"; export HOME=$H
   git init -q --bare "$H/origin.git"; git clone -q "$H/origin.git" "$H/src" 2>/dev/null
   (cd "$H/src" && git checkout -q -b main && echo a > f && git add f && git commit -qm one && git push -q origin main)
-  printf 'SRC=$HOME/src\nSTATE=$HOME/state\nNEW_DIR=$HOME/state/new\n' > "$H/.config/superbot/update.conf"
+  conf '$HOME/state/new'
   echo "{\"commit\": \"$(git -C "$H/src" rev-parse --short HEAD)\"}" > "$H/state/installed.json"
+  echo sentinel > "$H/data/app.sqlite"
   rm -f "$T/deploy-calls"; ls "$H/state" > "$H/state.before"
 }
-push_new() { (cd "$H/src" && echo b >> f && git commit -qam two && git push -q origin main); }
-run() { "$T/tool/prepare.sh" > "$H/out" 2>&1; echo $? > "$H/rc"; }
-nothing_armed() { [ ! -e "$H/state/new" ] && [ ! -e "$T/deploy-calls" ] && [ "$(ls "$H/state")" = "$(cat "$H/state.before")" ]; }
+push_new() { (cd "$H/src" && echo b >> f && git commit -qam "two$RANDOM" && git push -q origin main); }
+tip() { git -C "$H/origin.git" rev-parse main; }
+run() { "$T/tool/prepare.sh" "$@" > "$H/out" 2>&1; echo $? > "$H/rc"; }
+rc() { cat "$H/rc"; }
+nothing_armed() { [ ! -e "$H/state/new" ] && [ ! -e "$T/deploy-calls" ] && [ "$(ls "$H/state" | grep -v '^deploy.lock$')" = "$(cat "$H/state.before")" ]; }
+no_build() { [ ! -e "$H/cargo-calls" ]; }
+sentinel() { [ "$(cat "$H/data/app.sqlite")" = sentinel ]; }
 
 echo "AC25.1 no new commits"
-mk a; run
-check "exit 0 and 'already up to date'" '[ "$(cat $H/rc)" = 0 ] && grep -q "already up to date" $H/out'
-check "no folder or artifact created, deploy.sh not called" 'nothing_armed'
+mk a; run --expect "$(tip)"
+check "exit 0 and 'already up to date'" '[ "$(rc)" = 0 ] && grep -q "already up to date" $H/out'
+check "no folder or artifact created, deploy.sh not called" 'nothing_armed && no_build'
 
 echo "AC25.2 new commits"
-mk b; push_new; run
-check "exit 0" '[ "$(cat $H/rc)" = 0 ]'
-check "COMMIT = origin/main" '[ "$(cat $H/state/new/COMMIT)" = "$(git -C $H/src rev-parse origin/main)" ]'
+mk b; push_new; run --expect "$(tip)"
+check "exit 0" '[ "$(rc)" = 0 ]'
+check "COMMIT = origin/main" '[ "$(cat $H/state/new/COMMIT)" = "$(tip)" ]'
 check "SHA256SUMS verifies botd and botctl" '(cd $H/state/new && sha256sum -c --quiet SHA256SUMS && [ "$(wc -l < SHA256SUMS)" = 2 ])'
-check "built with SUPERBOT_COMMIT = origin/main" 'grep -q "botd-$(git -C $H/src rev-parse origin/main)" $H/state/new/botd'
+check "built with SUPERBOT_COMMIT = origin/main" 'grep -q "botd-$(tip)" $H/state/new/botd'
 check "deploy.sh called once, with --dry-run only (never armed)" '[ "$(cat $T/deploy-calls)" = "--dry-run" ]'
-check "build worktree removed" '[ -z "$(git -C $H/src worktree list | sed 1d)" ]'
+check "lock free as soon as prepare.sh exits (children do not inherit it)" 'flock -n $H/state/deploy.lock true'
+check "build worktree and staging removed" '[ -z "$(git -C $H/src worktree list | sed 1d)" ] && [ -z "$(ls -d $H/state/new.* 2>/dev/null)" ]'
+push_new; echo "{\"commit\": \"$(git -C "$H/src" rev-parse --short HEAD~1)\"}" > "$H/state/installed.json"; rm -f "$T/deploy-calls"; run --expect "$(tip)"
+check "second run replaces the previous artifacts" '[ "$(rc)" = 0 ] && [ "$(cat $H/state/new/COMMIT)" = "$(tip)" ] && grep -q "botd-$(tip)" $H/state/new/botd'
 
 echo "AC25.3 failures arm nothing"
-mk c; push_new; FAKE_TEST_FAIL=1 run
-check "failing tests: exit != 0, no artifacts, no deploy.sh" '[ "$(cat $H/rc)" != 0 ] && [ ! -e $H/state/new ] && [ ! -e $T/deploy-calls ]'
-mk d; push_new; echo dirty >> "$H/src/f"; run
-check "dirty checkout: exit != 0, nothing created" '[ "$(cat $H/rc)" != 0 ] && grep -q "not clean" $H/out && nothing_armed'
-mk e; push_new; echo "{\"commit\": \"$(git -C "$H/src" rev-parse --short HEAD)\"}" > "$H/state/installed.json"; (cd "$H/src" && git reset -q --hard HEAD~1 && echo z > g && git add g && git commit -qm other && git push -qf origin main); run
-check "origin/main not descending from installed: exit != 0, nothing created" '[ "$(cat $H/rc)" != 0 ] && grep -q "does not descend" $H/out && nothing_armed'
-check "crontab identical after all cases" '[ "$(crontab -l 2>/dev/null | md5sum)" = "$CRON0" ]'
+mk c; push_new; FAKE_TEST_FAIL=1 run --expect "$(tip)"
+check "failing tests: exit != 0, no artifacts, no deploy.sh" '[ "$(rc)" != 0 ] && [ ! -e $H/state/new ] && [ ! -e $T/deploy-calls ]'
+mk d; push_new; echo dirty >> "$H/src/f"; run --expect "$(tip)"
+check "dirty checkout: exit != 0, nothing created" '[ "$(rc)" != 0 ] && grep -q "not clean" $H/out && nothing_armed'
+mk e; push_new; echo "{\"commit\": \"$(git -C "$H/src" rev-parse --short HEAD)\"}" > "$H/state/installed.json"; (cd "$H/src" && git reset -q --hard HEAD~1 && echo z > g && git add g && git commit -qm other && git push -qf origin main); run --expect "$(tip)"
+check "origin/main not descending from installed: exit != 0, nothing created" '[ "$(rc)" != 0 ] && grep -q "does not descend" $H/out && nothing_armed'
+
+echo "Review 1, point 1: NEW_DIR never deletes foreign data"
+mk f1; push_new; conf '$HOME/data'; run --expect "$(tip)"
+check "NEW_DIR=\$HOME/data: exit != 0, sentinel kept, no build" '[ "$(rc)" != 0 ] && sentinel && no_build && [ ! -e $T/deploy-calls ]'
+mk f2; push_new; ln -s "$H/data" "$H/state/new"; run --expect "$(tip)"
+check "STATE/new is a symlink to data: exit != 0, sentinel kept" '[ "$(rc)" != 0 ] && sentinel && [ -L $H/state/new ] && no_build'
+mk f3; push_new; conf '$HOME/state/x/../new'; run --expect "$(tip)"
+check "NEW_DIR with ..: exit != 0" '[ "$(rc)" != 0 ] && no_build'
+mk f4; push_new; mkdir "$H/state/new"; echo keep > "$H/state/new/mine"; run --expect "$(tip)"
+check "STATE/new with a foreign file: exit != 0, file kept" '[ "$(rc)" != 0 ] && [ "$(cat $H/state/new/mine)" = keep ] && no_build'
+mk f5; push_new; sed -i 's|^STATE=.*|STATE=$HOME|' "$H/.config/superbot/update.conf"; conf_new='$HOME/new'; sed -i "s|^NEW_DIR=.*|NEW_DIR=$conf_new|" "$H/.config/superbot/update.conf"; run --expect "$(tip)"
+check "STATE=\$HOME (contains data and SRC): exit != 0" '[ "$(rc)" != 0 ] && sentinel && no_build'
+mk f6; push_new; ln -s "$H/data" "$H/state/new.tmp"; run --expect "$(tip)"
+check "old NEW_DIR.tmp symlink to data is not followed: sentinel kept" 'sentinel && [ -L $H/state/new.tmp ]'
+
+echo "Review 1, point 2: only the expected commit is built"
+mk g1; push_new; run
+check "no --expect: exit != 0, no build" '[ "$(rc)" != 0 ] && no_build && nothing_armed'
+mk g2; push_new; run --expect "$(git -C "$H/src" rev-parse HEAD~1)"
+check "--expect != origin/main: exit != 0, no build, nothing created" '[ "$(rc)" != 0 ] && no_build && nothing_armed'
+mk g3; push_new; run --expect "$(tip | cut -c1-7)"
+check "short --expect refused" '[ "$(rc)" != 0 ] && no_build'
+mk g4; git -C "$H/src" tag origin/main HEAD; push_new; run --expect "$(tip)"
+check "a tag named origin/main does not hide the new commit" '[ "$(rc)" = 0 ] && [ "$(cat $H/state/new/COMMIT)" = "$(tip)" ]'
+
+echo "Review 1, point 3: serialized, never over a pending deploy"
+mk h1; push_new; echo '{"phase": "wait"}' > "$H/state/run.json"; ls "$H/state" > "$H/state.before"; run --expect "$(tip)"
+check "pending deploy (run.json not done): exit != 0, no build, nothing created" '[ "$(rc)" != 0 ] && no_build && nothing_armed'
+mk h2; push_new; echo "* * * * * x # superbot-update-test" > "$H/cron"; run --expect "$(tip)"
+check "armed cron line with the TAG: exit != 0, no build" '[ "$(rc)" != 0 ] && no_build && nothing_armed'
+mk h3; push_new; touch "$H/state/deploy.lock"; flock "$H/state/deploy.lock" sleep 5 & sleep 0.3; run --expect "$(tip)"; wait
+check "deploy.lock held: exit != 0, no build" '[ "$(rc)" != 0 ] && no_build && nothing_armed'
+mk h4; push_new; echo '{"phase": "done"}' > "$H/state/run.json"; run --expect "$(tip)"
+check "finished deploy (done) does not block" '[ "$(rc)" = 0 ]'
+echo "Review 1, small: deploy.py refuses a folder that would break the cron line"
+mk i1; mkdir -p "$T/a b"; cp "$HERE/deploy.py" "$HERE/deploy.sh" "$T/a b/"; "$T/a b/deploy.sh" --dry-run > "$H/out" 2>&1; echo $? > "$H/rc"
+check "deploy.sh in a folder with a space: exit != 0 before any check" '[ "$(rc)" != 0 ] && grep -q "percorso assoluto semplice" $H/out'
+check "real crontab identical after all cases" '[ "$(command crontab -l 2>/dev/null | md5sum)" = "$CRON0" ]'
 [ $fail = 0 ] && echo "ALL OK" || { echo "FAILED"; exit 1; }
