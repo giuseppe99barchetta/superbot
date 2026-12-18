@@ -44,3 +44,7 @@ test-results/
 .vscode/*
 !.vscode/extensions.json
 *.swp
+
+# Python bytecode
+__pycache__/
+*.pyc

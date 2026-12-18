@@ -9,7 +9,7 @@ die() { echo "prepare.sh: $*" >&2; exit 1; }
 EXPECT=$2
 DIR=$(dirname "$(realpath "$0")")
 # One parser for both scripts; then NEW_DIR must be exactly STATE/new, STATE a dedicated canonical folder.
-OUT=$(python3 -I - "$DIR" <<'P'
+OUT=$(python3 -I -B - "$DIR" <<'P'
 import os, sys
 sys.path.insert(0, sys.argv[1])
 from deploy import C, SAFE, die  # module level only reads and validates the conf
@@ -22,6 +22,15 @@ for p in (C["HOME"], src, C["BIN_DIR"], C["DB"], C["ENV_FILE"]):
     rp = os.path.realpath(p)
     if rp == st or rp.startswith(st + "/"):
         die(f"update.conf: STATE must be a dedicated folder, it contains {p}")
+# Inside SRC, files ignored by git (or a checkout) could be overwritten; inside another STATE, its lock does not cover us.
+rsrc = os.path.realpath(src)
+if st.startswith(rsrc + "/"):
+    die(f"update.conf: STATE must not be inside SRC ({rsrc})")
+a = os.path.dirname(st)
+while a != "/":
+    if any(os.path.lexists(os.path.join(a, f)) for f in ("installed.json", "run.json", "deploy.lock")):
+        die(f"update.conf: STATE must not be inside another deploy folder ({a})")
+    a = os.path.dirname(a)
 if os.path.islink(new) or (os.path.lexists(new) and not os.path.isdir(new)):
     die(f"{new} is a link or not a folder: not touching it")
 if os.path.isdir(new) and set(os.listdir(new)) - {"botd", "botctl", "COMMIT", "SHA256SUMS"}:

@@ -4,7 +4,7 @@ Swaps a new `botd`/`botctl` in a running install without root: waits until no Bo
 
 ## Setup
 
-Copy `update.conf.example` to `~/.config/superbot/update.conf` and fill in the placeholders. `deploy.py` reads only that file; `prepare.sh` reads it through `deploy.py`'s parser. `STATE` must be a folder of its own (no symlink, not containing the install, the data, `SRC` or `HOME`) and `NEW_DIR` must be exactly `STATE/new`. `BRIDGE_SKIP` defaults to `1` (Telegram is native in `botd`).
+Copy `update.conf.example` to `~/.config/superbot/update.conf` and fill in the placeholders. `deploy.py` reads only that file; `prepare.sh` reads it through `deploy.py`'s parser. `STATE` must be a folder of its own (no symlink, not containing the install, the data, `SRC` or `HOME`, not inside `SRC` or inside another deploy state folder) and `NEW_DIR` must be exactly `STATE/new`. `BRIDGE_SKIP` defaults to `1` (Telegram is native in `botd`).
 
 ## First run
 

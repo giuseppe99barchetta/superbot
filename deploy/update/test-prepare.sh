@@ -120,6 +120,26 @@ mk h3; push_new; touch "$H/state/deploy.lock"; flock "$H/state/deploy.lock" slee
 check "deploy.lock held: exit != 0, no build" '[ "$(rc)" != 0 ] && no_build && nothing_armed'
 mk h4; push_new; echo '{"phase": "done"}' > "$H/state/run.json"; run --expect "$(tip)"
 check "finished deploy (done) does not block" '[ "$(rc)" = 0 ]'
+echo "Review 2, point 1: STATE never inside SRC or another STATE"
+botd_keep() { mkdir -p "$1"; echo keep > "$1/botd"; }
+mk j1; push_new; sed -i 's|^STATE=.*|STATE=$HOME/src/state|; s|^NEW_DIR=.*|NEW_DIR=$HOME/src/state/new|' "$H/.config/superbot/update.conf"; echo "state/" >> "$H/src/.git/info/exclude"
+mkdir -p "$H/src/state"; cp "$H/state/installed.json" "$H/src/state/"; botd_keep "$H/src/state/new"; run --expect "$(tip)"
+check "STATE inside SRC (ignored by git): exit != 0, botd kept, no build" '[ "$(rc)" != 0 ] && [ "$(cat $H/src/state/new/botd)" = keep ] && no_build'
+mk j2; push_new; ln -s "$H/src" "$H/srclink"; sed -i 's|^STATE=.*|STATE=$HOME/src/st|; s|^NEW_DIR=.*|NEW_DIR=$HOME/src/st/new|; s|^SRC=.*|SRC=$HOME/srclink|' "$H/.config/superbot/update.conf"; echo "st/" >> "$H/src/.git/info/exclude"
+mkdir -p "$H/src/st"; cp "$H/state/installed.json" "$H/src/st/"; botd_keep "$H/src/st/new"; run --expect "$(tip)"
+check "STATE inside the realpath of SRC: exit != 0, botd kept" '[ "$(rc)" != 0 ] && [ "$(cat $H/src/st/new/botd)" = keep ] && no_build'
+mk j3; push_new; sed -i 's|^SRC=.*|SRC=$HOME/state/src|' "$H/.config/superbot/update.conf"; mv "$H/src" "$H/state/src"; ls "$H/state" > "$H/state.before"; run --expect "$(tip)"
+check "SRC inside STATE: exit != 0, no build" '[ "$(rc)" != 0 ] && no_build && [ ! -e $H/state/new ]'
+mk j4; push_new; sed -i 's|^STATE=.*|STATE=$HOME/state/inner|; s|^NEW_DIR=.*|NEW_DIR=$HOME/state/inner/new|' "$H/.config/superbot/update.conf"
+mkdir -p "$H/state/inner"; cp "$H/state/installed.json" "$H/state/inner/"; botd_keep "$H/state/inner/new"; echo '{"phase": "wait"}' > "$H/state/run.json"; run --expect "$(tip)"
+check "STATE inside another deploy STATE: exit != 0, botd kept" '[ "$(rc)" != 0 ] && [ "$(cat $H/state/inner/new/botd)" = keep ] && no_build'
+
+echo "Review 2, point 2: no bytecode in git, prepare.sh from a clean checkout stays clean"
+check "no generated files tracked in the repo" '[ -z "$(command git -C "$HERE" ls-files | grep -E "\.pyc$|__pycache__|\.log$|esiti")" ]'
+mk k1; mkdir "$H/src/tool"; cp "$T/tool/prepare.sh" "$T/tool/deploy.py" "$T/tool/deploy.sh" "$H/src/tool/"; (cd "$H/src" && git add tool && git commit -qm tool && git push -q origin main)
+echo "{\"commit\": \"$(git -C "$H/src" rev-parse --short HEAD)\"}" > "$H/state/installed.json"; push_new
+"$H/src/tool/prepare.sh" --expect "$(tip)" > "$H/out" 2>&1; echo $? > "$H/rc"
+check "prepare.sh run from inside SRC: exit 0, SRC still clean" '[ "$(rc)" = 0 ] && [ -z "$(git -C $H/src status --porcelain)" ]'
 echo "Review 1, small: deploy.py refuses a folder that would break the cron line"
 mk i1; mkdir -p "$T/a b"; cp "$HERE/deploy.py" "$HERE/deploy.sh" "$T/a b/"; "$T/a b/deploy.sh" --dry-run > "$H/out" 2>&1; echo $? > "$H/rc"
 check "deploy.sh in a folder with a space: exit != 0 before any check" '[ "$(rc)" != 0 ] && grep -q "percorso assoluto semplice" $H/out'
