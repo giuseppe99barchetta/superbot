@@ -5,7 +5,7 @@
   import { store } from "../lib/store.svelte.ts";
   import * as api from "../lib/api.ts";
   import { HARNESS_NAMES, duration, tokens } from "../lib/format.ts";
-  import type { Task, UsageRow } from "../lib/types.ts";
+  import type { Task, TaskDetail, UsageRow } from "../lib/types.ts";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
   import { calm, move } from "../lib/motion.ts";
@@ -86,15 +86,17 @@
   const hours = $derived(range === "6h" ? "Last 6 hours" : range === "today" ? "Today" : "Last 7 days");
 
   // The selected task (desktop: the detail column; phone: the Bot's panel).
-  let sel = $state<number | null>(null);
-  const task = $derived(sel == null ? null : (source ?? []).find((t) => t.id === sel) ?? null);
+  const sel = $derived(store.tasksSel);
+  // A task from the palette may not be on the board: then its own read stands in.
+  const task = $derived(sel == null ? null : (source ?? []).find((t) => t.id === sel) ?? (typeof store.results[sel] === "object" ? ({ phase: null, updatedAt: 0, ...(store.results[sel] as TaskDetail) } as Task) : null));
   const full = $derived(task ? store.results[task.id] : undefined);
   const detail = $derived(typeof full === "object" ? full : null);
-  $effect(() => { if (task && !store.results[task.id]) store.loadResult(task.id); });
+  $effect(() => { if (sel != null && !store.results[sel]) store.loadResult(sel); });
+  $effect(() => { if (sel != null && store.results[sel] === "failed" && !task) { store.toast(`No task #${sel}.`); store.tasksSel = null; } });
   $effect(() => { if (task?.finishedAt && detail && !detail.finishedAt) store.loadResult(task.id); }); // it ended: read the totals again
   function select(t: Task) {
     if (store.phone) { store.openChat(t.bot); store.openDetails(); return; }
-    move("panel", () => (sel = t.id));
+    move("panel", () => (store.tasksSel = t.id));
   }
   const label = (t: Task, name: string) => `#${t.id} ${t.title || t.text || "Task"}, ${name}, ${LABEL[ST(t)].toLowerCase()}, ${duration(end(t) - start(t))}${t.project ? `, project ${t.project}` : ""}`;
   const steps = (t: Task) => [
@@ -164,7 +166,7 @@
     <aside class="task-detail" aria-label="Task details">
       <header>
         <span class="pill" data-st={st}>{#if st === "run"}<span class="live-dot" aria-hidden="true"></span>{/if}{LABEL[st]} · {duration(end(task) - start(task))}</span>
-        <button type="button" class="btn-icon sm" aria-label="Close task details" onclick={() => move("panel", () => (sel = null))}><Icon name="close" /></button>
+        <button type="button" class="btn-icon sm" aria-label="Close task details" onclick={() => move("panel", () => (store.tasksSel = null))}><Icon name="close" /></button>
       </header>
       <h2>{task.title || task.text || `Task #${task.id}`}</h2>
       <p class="who">{#if b}<Avatar bot={b} size={20} />{/if}{b?.name ?? task.botName ?? "Deleted Bot"}{#if task.project} · project <code>{task.project}</code>{/if}</p>

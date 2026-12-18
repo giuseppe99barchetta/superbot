@@ -28,6 +28,7 @@ export const ICONS = {
   info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8h.01"/>',
   quote: '<path d="M5 8.5h5v5H7.5L5 17zM14 8.5h5v5h-2.5L14 17z"/>',
   markdown: '<rect x="3.5" y="6.5" width="17" height="11" rx="2"/><path d="M7 14.5v-5l2.5 3 2.5-3v5M16 9.5v5M14 12.5l2 2 2-2"/>',
+  command: '<path d="M9 9h6v6H9zM9 9V7a2 2 0 1 0-2 2h2M15 9V7a2 2 0 1 1 2 2h-2M9 15v2a2 2 0 1 1-2-2h2M15 15v2a2 2 0 1 0 2-2h-2"/>',
   routine: '<path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4.5v4h-4"/><path d="M12 8v4l2.5 1.5"/>',
 } as const;
 export type IconName = keyof typeof ICONS;
