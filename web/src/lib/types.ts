@@ -29,6 +29,7 @@ export interface Bot {
   pending: PendingCard[];
   status?: string; // while working
   draft?: string; // while working
+  budgetUsd?: number | null; // daily budget; an older server leaves it out
 }
 
 export interface Question {
@@ -85,6 +86,8 @@ export interface Task {
   phase: string | null; // what the run is doing
   updatedAt: number;
   waitsFor?: number | null;
+  costUsd?: number | null; // API-equivalent, all runs of the task; an older server leaves it out
+  draft?: string | null; // the live answer tail, only while running
 }
 
 export interface UsageTotals {
@@ -170,6 +173,30 @@ export interface StateResponse {
   paused: Record<string, number>; // harness -> until (ms)
 }
 
+/** GET /api/bots/{id}/away: what happened since the last visit; null when there is nothing to tell. */
+export interface Away {
+  since: number;
+  tasks: { done: number; failed: number; cancelled: number; items: { id: number; title: string | null; status: TaskStatus }[] };
+  approvalsExpired: number;
+  errors: number;
+  newMessages: number;
+  costUsd: number | null;
+}
+
+/** GET /api/health */
+export interface Health {
+  checkedAt: number;
+  level: "ok" | "warn" | "bad";
+  disk: { free: number; total: number } | null;
+  mem: { available: number; total: number } | null;
+  backup: { lastAt: number | null } | null; // null: updates are not set up
+  telegram: { on: boolean; lastOkAt: number | null };
+  warnings: ("disk_low" | "mem_low" | "backup_old" | "telegram_down")[];
+}
+
+/** /api/bots/{id}/prompts */
+export interface Prompt { id: number; botId: string; name: string; text: string; updatedAt: number }
+
 /** /api/events */
 export type ServerEvent =
   | { type: "message"; message: Message; bot?: Bot }
@@ -179,6 +206,8 @@ export type ServerEvent =
   | { type: "status"; botId: string; working: boolean; status?: string; active?: number }
   | { type: "harness_paused"; harness: string; until: number | null }
   | { type: "task"; id: number; bot: string; status: TaskStatus }
+  | { type: "taskDraft"; id: number; bot: string; text: string }
+  | { type: "budget"; botId: string; spentUsd: number; budgetUsd: number }
   | { type: "routine"; botId: string; id: string; enabled: boolean | null }
   | { type: "settings" }
   | { type: "session" }

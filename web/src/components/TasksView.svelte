@@ -5,8 +5,12 @@
   import { store } from "../lib/store.svelte.ts";
   import * as api from "../lib/api.ts";
   import { HARNESS_NAMES, duration, tokens } from "../lib/format.ts";
+  import { md } from "../lib/md.ts";
+  const rich = (t: string) => md(t);
   import type { Task, TaskDetail, UsageRow } from "../lib/types.ts";
   import Avatar from "./Avatar.svelte";
+  import TextDialog from "./TextDialog.svelte";
+  import { taskDraft } from "../lib/taskdraft.svelte.ts";
   import Icon from "./Icon.svelte";
   import { calm, move } from "../lib/motion.ts";
   import { Tween } from "svelte/motion";
@@ -104,6 +108,19 @@
     { st: t.startedAt ? "done" : "todo", what: "Started", at: t.startedAt },
     t.finishedAt ? { st: "done", what: LABEL[ST(t)], at: t.finishedAt } : t.startedAt ? { st: "run", what: t.phase || "Working", at: null } : { st: "todo", what: "Waiting for a free slot", at: null },
   ];
+  // Live: what the running task writes now (events), or what the server held when this opened (reload).
+  const live = $derived(task && !task.finishedAt ? (taskDraft[task.id] ?? detail?.draft ?? "") : "");
+  let liveEl = $state<HTMLElement>();
+  $effect(() => { void live; if (liveEl && liveEl.scrollHeight - liveEl.scrollTop - liveEl.clientHeight < 60) liveEl.scrollTop = liveEl.scrollHeight; }); // follows the tail unless you scrolled up
+  // Retry: one click, one task; the button waits for the answer. Relaunch: the same with the text changed.
+  let retrying = $state(false);
+  let relaunch = $state<TextDialog>();
+  async function retry(t: Task) {
+    if (retrying) return;
+    retrying = true;
+    try { await store.retryTask(t.id); } catch (err) { store.toast(err instanceof Error ? err.message : String(err)); }
+    retrying = false;
+  }
   const money = (usd: number) => new Intl.NumberFormat("en", { style: "currency", currency: "USD", maximumFractionDigits: 2 }).format(usd);
 </script>
 
@@ -184,12 +201,24 @@
       </dl>
       <div class="row-btns">
         <button type="button" class="btn" onclick={() => move("view", () => store.openChat(task.bot))}>Open chat</button>
-        {#if !task.finishedAt}
+        {#if task.finishedAt}
+          <button type="button" class="btn" disabled={retrying} onclick={() => retry(task)}><Icon name="retry" /><span>Retry</span></button>
+          <button type="button" class="btn" onclick={() => relaunch?.open({ text: detail?.text ?? task.text ?? "" })}><span>Relaunch with changes</span></button>
+        {:else}
           <button type="button" class="btn danger-quiet" aria-disabled={store.stops[task.id] === true} onclick={() => store.stopRun(String(task.id))}><Icon name="stop" /><span>{store.stops[task.id] === true ? "Stopping…" : "Stop"}</span></button>
         {/if}
       </div>
+      {#if live}
+        <section class="live-out" aria-label="Live answer">
+          <h3><span class="live-dot" aria-hidden="true"></span>Live</h3>
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex: a scrollable region is reached by keyboard -->
+          <div class="live-text prose" aria-live="off" tabindex="0" role="region" aria-label="Live answer text" bind:this={liveEl}>{@html rich(live)}</div>
+        </section>
+      {/if}
       {#if typeof store.stops[task.id] === "string"}<p class="t-error" role="status">Couldn't stop it: {store.stops[task.id]}</p>{/if}
       {#if detail?.usage}<p class="fine">Your plan is flat; the cost is only a guide.</p>{/if}
     </aside>
   {/if}
 </main>
+<TextDialog bind:this={relaunch} title="Relaunch with changes" submit="Relaunch" textLabel="Task text" hint="A new task starts with this text; the old one stays as it was."
+  onsubmit={async ({ text }) => { if (task) await store.retryTask(task.id, text); }} />

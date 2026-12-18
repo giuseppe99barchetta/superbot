@@ -33,19 +33,19 @@ html[data-vt="theme"]::view-transition-old(root), html[data-vt="theme"]::view-tr
 
 /* ---------- Dialogs: rise + fade, backdrop fades (MWG animate-to-from-top-layer). Exit is instant where
    display/overlay can't transition (Firefox, Safari): the dialog still closes at once. ---------- */
-dialog:is(.dialog, .nb, .cp) {
+dialog:is(.dialog, .nb, .cp, .dlg) {
   opacity: 0; transform: translateY(var(--motion-shift)) scale(.98);
   transition-property: opacity, transform, display, overlay; transition-duration: var(--motion-exit); transition-timing-function: var(--motion-ease-in);
   transition-behavior: allow-discrete;
 }
-dialog:is(.dialog, .nb, .cp)[open] {
+dialog:is(.dialog, .nb, .cp, .dlg)[open] {
   opacity: 1; transform: none; transition-duration: var(--motion-panel); transition-timing-function: var(--motion-ease-out);
   @starting-style { opacity: 0; transform: translateY(var(--motion-shift)) scale(.98); }
 }
-dialog:is(.dialog, .nb, .cp)::backdrop {
+dialog:is(.dialog, .nb, .cp, .dlg)::backdrop {
   opacity: 0; transition-property: opacity, display, overlay; transition-duration: var(--motion-exit); transition-behavior: allow-discrete;
 }
-dialog:is(.dialog, .nb, .cp)[open]::backdrop {
+dialog:is(.dialog, .nb, .cp, .dlg)[open]::backdrop {
   opacity: 1; transition-duration: var(--motion-panel);
   @starting-style { opacity: 0; }
 }

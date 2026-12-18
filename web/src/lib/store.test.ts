@@ -490,3 +490,35 @@ test("a logout anywhere makes every tab check its session", async () => {
   assert.deepEqual(calls, ["GET /api/session"]);
   assert.equal(s.auth, "login");
 });
+
+// ---- Ondata 4 ----
+const { taskDraft } = await import("./taskdraft.svelte.ts");
+
+test("taskDraft: set by events, \"\" replaces (final), cleared when the task ends; chat drafts untouched", async () => {
+  const s = fresh();
+  await s.load();
+  for (const k of Object.keys(taskDraft)) delete taskDraft[+k];
+  s.apply({ type: "taskDraft", id: 7, bot: "b", text: "…tail" });
+  assert.equal(taskDraft[7], "…tail");
+  assert.equal(s.drafts.b, undefined, "the chat's draft is the Bot's own");
+  s.apply({ type: "taskDraft", id: 7, bot: "b", text: "" });
+  assert.equal(taskDraft[7], "");
+  s.apply({ type: "taskDraft", id: 7, bot: "b", text: "again" });
+  s.apply({ type: "task", id: 7, bot: "b", status: "done" });
+  assert.equal(7 in taskDraft, false);
+  s.apply({ type: "taskDraft", id: 8, bot: "b", text: "x" });
+  s.apply({ type: "task", id: 8, bot: "b", status: "running" });
+  assert.equal(taskDraft[8], "x", "a running update keeps the live text");
+});
+
+test("retryTask: posts the new text (or {}), toasts, selects the new task; a refusal throws its message", async () => {
+  const s = fresh();
+  await s.load();
+  routes["/api/tasks/5/retry"] = { id: 9 };
+  assert.equal(await s.retryTask(5), 9);
+  assert.equal(s.tasksSel, 9);
+  assert.ok(s.toasts.at(-1)!.text.includes("#9"));
+  routes["/api/tasks/6/retry"] = refuse(409, "Task is still open");
+  await assert.rejects(s.retryTask(6, "new text"), /still open/);
+  assert.equal(s.tasksSel, 9);
+});
