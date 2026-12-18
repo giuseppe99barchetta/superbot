@@ -929,7 +929,8 @@ $("search-btn").addEventListener("click", () => {
 });
 $("search").addEventListener("input", (e) => { filter = e.target.value; renderSidebar(); });
 $("messages").addEventListener("scroll", updateScrollBtn);
-$("scroll-down").addEventListener("click", () => $("messages").scrollTo({ top: $("messages").scrollHeight, behavior: "smooth" }));
+const motionOff = () => document.documentElement.hasAttribute("data-motion-off") || matchMedia("(prefers-reduced-motion: reduce)").matches;
+$("scroll-down").addEventListener("click", () => $("messages").scrollTo({ top: $("messages").scrollHeight, behavior: motionOff() ? "instant" : "smooth" }));
 window.addEventListener("focus", () => { markRead(); renderSidebar(); });
 
 if (phone.matches && depth()) $("app").dataset.view = "chat"; // a reload starts where it was
