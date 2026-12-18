@@ -56,15 +56,31 @@ function md(src) {
     .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
     .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
-  return s.split(/\n{2,}/).map((para) => {
+  // GFM table: a header row, a |---| row, then rows. Text before and after goes to the normal rules.
+  const cells = (l) => l.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
+  const isRow = (l) => /\|/.test(l), isSep = (l) => /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(l) && /\|/.test(l);
+  const table = (lines) => {
+    const al = cells(lines[1]).map((c) => (c.startsWith(":") ? (c.endsWith(":") ? "center" : "left") : c.endsWith(":") ? "right" : ""));
+    const cell = (tag) => (c, i) => `<${tag}${al[i] ? ` style="text-align:${al[i]}"` : ""}>${inline(c)}</${tag}>`;
+    const row = (l, tag) => `<tr>${cells(l).slice(0, al.length).map(cell(tag)).join("")}</tr>`;
+    return `<div class="table-wrap"><table><thead>${row(lines[0], "th")}</thead><tbody>${lines.slice(2).map((l) => row(l, "td")).join("")}</tbody></table></div>`;
+  };
+  const block = (para) => {
     const lines = para.split("\n");
+    const at = lines.findIndex((l, i) => isRow(l) && lines[i + 1] !== undefined && isSep(lines[i + 1]) && cells(l).length === cells(lines[i + 1]).length);
+    if (at >= 0) {
+      let end = at + 2;
+      while (end < lines.length && isRow(lines[end])) end++;
+      return [lines.slice(0, at), null, lines.slice(end)].map((p, i) => i === 1 ? table(lines.slice(at, end)) : p.length ? block(p.join("\n")) : "").join("");
+    }
     if (/^\u0000\d+\u0000$/.test(para.trim())) return para.trim();
     if (lines.every((l) => /^\s*[-*] /.test(l))) return `<ul>${lines.map((l) => `<li>${inline(l.replace(/^\s*[-*] /, ""))}</li>`).join("")}</ul>`;
     if (lines.every((l) => /^\s*\d+[.)] /.test(l))) return `<ol>${lines.map((l) => `<li>${inline(l.replace(/^\s*\d+[.)] /, ""))}</li>`).join("")}</ol>`;
     const h = para.match(/^#{1,4} (.*)$/);
     if (h && lines.length === 1) return `<p><strong>${inline(h[1])}</strong></p>`;
     return `<p>${lines.map(inline).join("<br>")}</p>`;
-  }).join("").replace(/\u0000(\d+)\u0000/g, (_, i) => `<pre><code>${blocks[i]}</code></pre>`);
+  };
+  return s.split(/\n{2,}/).map(block).join("").replace(/\u0000(\d+)\u0000/g, (_, i) => `<pre><code>${blocks[i]}</code></pre>`);
 }
 
 // Writes only what changed, so the focus and clicks around it survive. A focus inside returns to the same control.
@@ -83,6 +99,19 @@ function place(list, rows) {
   for (const el of [...list.children]) if (!rows.includes(el)) el.remove();
   rows.forEach((el, i) => { if (list.children[i] !== el) list.insertBefore(el, list.children[i] ?? null); });
 }
+
+// Messages that stay until closed, in one region (MWG persistent-toast-notifications). ariaNotify where it exists, else the region is live.
+function toast(text) {
+  const box = $("toasts"), t = document.createElement("div");
+  t.className = "toast";
+  t.innerHTML = '<span></span><button type="button" class="toast-x" aria-label="Close message"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>';
+  t.firstChild.textContent = text;
+  t.lastChild.onclick = () => { t.remove(); if (!box.children.length) box.hidePopover(); };
+  box.append(t);
+  if (!box.matches(":popover-open")) box.showPopover();
+  box.ariaNotify?.(text);
+}
+if (!$("toasts").ariaNotify) $("toasts").setAttribute("aria-live", "polite"); // in place before the first message
 
 async function api(method, path, body, signal) {
   const res = await fetch(path, {
@@ -137,6 +166,8 @@ function face(b, size, tag = "span", inner = "") {
   const dot = s ? `<span class="busy-ring" aria-hidden="true"></span><span class="dot${n ? " count" : ""}" aria-hidden="true">${n || SIGN[s] || ""}</span>` : "";
   return `<${tag} class="avatar-wrap"${s ? ` data-state="${s}"` : ""}${s === "work" ? " data-busy" : ""} style="--s:${size}px">${avatar(b.color, b.shape, size)}${dot}${inner}</${tag}>`;
 }
+// The line under a Bot's name: what it does, or that it waits for an answer, or its last words.
+const note = (b, last = true) => state(b) === "wait" ? '<em class="ask">Waiting for you</em>' : activity(b) ? `<em>${esc(activity(b))}</em>` : last ? esc(b.preview || "") : "";
 const STATE_TEXT = { wait: "waiting for your answer", err: "stopped with an error" };
 const countText = (b) => (b.active > 1 ? `<span class="sr-only">${b.active} active runs</span>` : "") + (STATE_TEXT[state(b)] ? `<span class="sr-only">${STATE_TEXT[state(b)]}</span>` : "");
 
@@ -203,7 +234,7 @@ function botRow(b) {
   row.dataset.id = b.id;
   write(row, `${face(b, 44)}
       <div class="meta"><div class="name">${esc(b.name)}</div>${countText(b)}
-        <div class="preview">${activity(b) ? `<em>${esc(activity(b))}</em>` : esc(b.preview || "")}</div></div>
+        <div class="preview">${note(b)}</div></div>
       ${!isRead(b) ? '<span class="unread"></span>' : ""}`);
   return row;
 }
@@ -211,7 +242,7 @@ function botRow(b) {
 function renderSidebar() {
   const p = primary();
   write($("primary-bot"), p ? `${face(p, 48, "div", !isRead(p) ? '<span class="unread"></span>' : "")}
-    <span>${esc(p.name)}</span>${countText(p)}${activity(p) ? `<em>${esc(activity(p))}</em>` : ""}` : "");
+    <span>${esc(p.name)}</span>${countText(p)}${note(p, false)}` : "");
   $("primary-bot").classList.toggle("active", p?.id === activeId);
 
   const q = filter.toLowerCase();
@@ -225,7 +256,19 @@ function renderSidebar() {
   $("hidden-count").textContent = showHidden ? "" : hidden;
   $("hidden-btn").hidden = !showHidden && !hidden; // nothing to show
   $("me-name").textContent = me.name;
+  tab();
   $("me-avatar").textContent = (me.name || "?")[0].toUpperCase();
+}
+
+// The tab shows what needs you: Bots with something unread or waiting for an answer.
+const FAVICON = (dot) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#3b82f6"/><rect x="7" y="11" width="18" height="12" rx="5" fill="#141414"/><circle cx="12.5" cy="17" r="2" fill="#e9f2ff"/><circle cx="19.5" cy="17" r="2" fill="#e9f2ff"/>${dot ? '<circle cx="25" cy="7" r="7" fill="#e5484d" stroke="#fff" stroke-width="2"/>' : ""}</svg>`)}`;
+let tabKey = "";
+function tab() {
+  const n = bots.filter((b) => !isRead(b) || state(b) === "wait").length;
+  if (String(n) === tabKey) return;
+  tabKey = String(n);
+  document.title = n ? `(${n}) SuperBot` : "SuperBot";
+  $("favicon").href = FAVICON(n);
 }
 
 // Chat
@@ -269,6 +312,11 @@ function renderMessage(m, prev) {
   return out;
 }
 
+// A chat with no messages invites the first one; the examples fill the message field.
+const EXAMPLES = ["Tell me what you can do", "Your job: ", "Set up a routine to "];
+const empty = (b) => `<div class="empty-chat">${face(b, 104)}<h2>What should ${esc(b.name)} do?</h2>
+  <div class="examples">${EXAMPLES.map((t) => `<button type="button" data-prefill="${esc(t)}">${esc(t.trim().replace(/:$/, "…"))}</button>`).join("")}</div></div>`;
+
 function renderChat(keepScroll) {
   const b = bot(activeId);
   if (!b) return write($("history"), "");
@@ -277,7 +325,7 @@ function renderChat(keepScroll) {
   write($("bot-pill"), `${face(b, 40)}<span class="name">${esc(b.name)}</span><span class="harness">${esc(b.harness)}</span>${b.active ? `<span class="active-runs">${b.active} active</span>` : ""}`);
   $("input").placeholder = `Message ${b.name}`;
   const list = messages[b.id];
-  write($("history"), list ? list.map((m, i) => renderMessage(m, list[i - 1])).join("") : '<div class="timestamp">Loading…</div>');
+  write($("history"), list?.length ? list.map((m, i) => renderMessage(m, list[i - 1])).join("") : list ? empty(b) : '<div class="timestamp">Loading…</div>');
   const draft = b.working && drafts[b.id];
   $("draft").hidden = !draft;
   write($("draft-text"), draft ? md(draft) : "");
@@ -319,13 +367,17 @@ function markRead() {
   }
 }
 
+// True when the server took it. A failure is shown and nothing is lost: the caller keeps the text.
 async function sendText(text, answer) {
   const b = bot(activeId);
-  if (!b || !text) return;
+  if (!b || !text) return false;
   try {
     await api("POST", `/api/bots/${b.id}/messages`, { text, answer });
+    return true;
   } catch (err) {
-    alert(err.message);
+    if (answer) toast(`Couldn't send: ${err.message}`);
+    else { $("send-error").textContent = `Couldn't send: ${err.message}. Your message is still here.`; $("send-error").hidden = false; }
+    return false;
   }
 }
 
@@ -492,7 +544,7 @@ function refresh(fetchAndStore) {
 
 function connect() {
   const es = new EventSource("/api/events");
-  es.onopen = load; // also after a reconnect, in case updates were missed
+  es.onopen = () => { $("conn").hidden = true; load(); }; // also after a reconnect, in case updates were missed
   es.onmessage = (ev) => {
     const e = JSON.parse(ev.data);
     if (e.type === "resync") return void load();
@@ -502,6 +554,7 @@ function connect() {
   };
   // The browser reconnects on its own, but not after an error page, e.g. from a proxy while the server restarts.
   es.onerror = () => {
+    $("conn").hidden = false;
     if (!bots.length) unreachable();
     if (es.readyState === EventSource.CLOSED) setTimeout(connect, 2000);
   };
@@ -568,6 +621,8 @@ $("messages").addEventListener("click", (e) => {
     return;
   }
   if (e.target.closest(".open-screen")) return void openScreen();
+  const ask = e.target.closest("[data-prefill]");
+  if (ask) return prefill(ask.dataset.prefill);
   const opt = e.target.closest(".option");
   if (!opt) return;
   const card = opt.closest(".question");
@@ -575,16 +630,44 @@ $("messages").addEventListener("click", (e) => {
   if (!m || m.question.picked != null) return;
   m.question.picked = +opt.dataset.k;
   render(true);
-  sendText(m.question.options[m.question.picked], { messageId: m.id, option: m.question.picked });
+  sendText(m.question.options[m.question.picked], { messageId: m.id, option: m.question.picked }).then((sent) => {
+    if (!sent && m.question.picked === +opt.dataset.k) { m.question.picked = null; render(true); } // not sent: the card stays open
+  });
 });
 
-$("composer").addEventListener("submit", (e) => {
+// The text goes only after the server took it; meanwhile the field is read-only, so a second Enter can't send it twice.
+$("composer").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const text = $("input").value.trim();
-  if (!text) return;
-  $("input").value = "";
-  sendText(text);
+  const input = $("input"), text = input.value.trim();
+  if (!text || input.readOnly) return;
+  input.readOnly = true;
+  $("send-error").hidden = true;
+  const sent = await sendText(text);
+  input.readOnly = false;
+  if (sent) { input.value = ""; fit(); }
+  input.focus();
 });
+function prefill(text) {
+  $("input").value = text;
+  fit();
+  $("input").focus();
+}
+// Enter sends, Shift+Enter adds a line. Not while an IME is composing (keyCode 229 covers Safari). MWG ime-safe-enter-submit.
+$("input").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+  e.preventDefault();
+  if (!e.isComposing && e.keyCode !== 229) $("composer").requestSubmit();
+});
+// Without field-sizing the height follows the text by hand (up to the CSS maximum).
+function fit() {
+  if (CSS.supports("field-sizing", "content")) return;
+  const i = $("input");
+  i.style.height = "auto";
+  i.style.height = `${i.scrollHeight}px`;
+}
+$("input").addEventListener("input", () => { $("send-error").hidden = true; fit(); });
+// The Dock's height moves what sits above it.
+new ResizeObserver(() => document.documentElement.style.setProperty("--dock-h", `${$("dock").offsetHeight}px`)).observe($("dock"));
 
 // New Bot window
 const COLORS = ["#f5f5f5", "#9a6b3f", "#e5484d", "#e8702e", "#e9a23b", "#4cc06a", "#4fb5a5", "#3b82f6", "#8b5cf6", "#e64a9c", "#7a7a7a"];
@@ -698,7 +781,7 @@ async function switchRoutine(id) {
   const to = !details.routines.find((r) => r.id === id).enabled;
   switching[id] = { to };
   renderDetails();
-  try { await api("PATCH", `/api/routines/${id}`, { enabled: to }); } catch (err) { alert(err.message); }
+  try { await api("PATCH", `/api/routines/${id}`, { enabled: to }); } catch (err) { toast(err.message); }
   if (!switching[id]) return; // an update confirmed it
   switching[id].answered = true;
   if (details.open) loadRoutines(); // never repeats the write
@@ -874,7 +957,7 @@ async function stopRun(key) {
 async function patchBot(body) {
   try { await api("PATCH", `/api/bots/${activeId}`, body); } // what changed comes as an update
   catch (err) {
-    alert(err.message);
+    toast(err.message);
     modelBarKey = ""; // the controls show what was chosen: back to what is true
     written.delete($("d-hero"));
     written.delete($("d-settings"));
@@ -905,7 +988,7 @@ $("details").addEventListener("click", async (e) => {
     return loadTasks();
   }
   if (t.dataset.prefill) {
-    $("input").value = t.dataset.prefill;
+    prefill(t.dataset.prefill);
     if (phone.matches) return closeDetails(); // the input is behind the panel
     return $("input").focus();
   }
@@ -914,7 +997,7 @@ $("details").addEventListener("click", async (e) => {
   if (t.id === "d-delete") {
     const b = bot(activeId);
     if (confirm(`Delete ${b.name}? This erases its chat, memory, and routines. Files on the computer stay.`)) {
-      try { await api("DELETE", `/api/bots/${b.id}`); closeDetails(); } catch (err) { alert(err.message); }
+      try { await api("DELETE", `/api/bots/${b.id}`); closeDetails(); } catch (err) { toast(err.message); }
     }
   }
 });
@@ -928,6 +1011,22 @@ $("details").addEventListener("focusout", (e) => {
 });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && details.open && !$("nb").open) closeDetails(); });
 
+// Shortcuts: never a bare key outside a field (an answer to an approval is always a click). Ctrl/Cmd+K searches, Alt+Up/Down changes Bot.
+document.addEventListener("keydown", (e) => {
+  if (e.isComposing || e.defaultPrevented || $("nb").open) return;
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    if (phone.matches && depth()) return;
+    $("search").hidden = false;
+    $("search").focus();
+  } else if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+    e.preventDefault();
+    const ids = [primary()?.id, ...[...$("bot-list").children].map((r) => r.dataset.id)].filter(Boolean);
+    const next = ids[ids.indexOf(activeId) + (e.key === "ArrowDown" ? 1 : -1)];
+    if (next) openChat(next);
+  }
+});
+$("search").addEventListener("keydown", (e) => { if (e.key === "Escape") { $("search-btn").click(); $("search-btn").focus(); } });
 $("hidden-btn").addEventListener("click", () => { showHidden = !showHidden; renderSidebar(); });
 $("search-btn").addEventListener("click", () => {
   const s = $("search");

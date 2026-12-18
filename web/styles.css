@@ -72,8 +72,8 @@
      prova-P3/colori-main.mjs compares Chromium's computed colors with main. Only differences: AA fixes listed there. */
   :root {
     --rule: light-dark(var(--n-border), transparent); /* separators P3 added; main had none */
-    --bubble-bot: light-dark(transparent, #212121);
-    --bubble-bot-border: light-dark(transparent, #262626);
+    --bubble-bot: light-dark(var(--n-side), #212121);
+    --bubble-bot-border: light-dark(var(--n-border), #262626);
     --icon-btn: light-dark(transparent, #1c1c1c);
     --icon-btn-hover: light-dark(var(--n-hover), #2a2a2a);
     --icon-btn-text: light-dark(var(--n-text), #d6d6d6);
@@ -379,7 +379,7 @@
   .screen-msg { position: absolute; inset: 0; display: grid; place-items: center; padding: var(--s5); text-align: center; color: var(--screen-msg); }
 
   .messages {
-    flex: 1; overflow-y: auto; padding: var(--s5) var(--s4) calc(140px + var(--dock)); scroll-padding-bottom: calc(140px + var(--dock));
+    flex: 1; overflow-y: auto; padding: var(--s5) var(--s4) calc(var(--dock-h, 110px) + 30px + var(--dock)); scroll-padding-bottom: calc(var(--dock-h, 110px) + 30px + var(--dock));
     display: flex; flex-direction: column; gap: var(--s4);
   }
   #history { display: contents; }
@@ -447,31 +447,59 @@
   }
 
   .scroll-down {
-    position: absolute; left: 50%; bottom: calc(112px + var(--dock)); transform: translateX(-50%);
+    position: absolute; left: 50%; bottom: calc(var(--dock-h, 110px) + 2px + var(--dock)); transform: translateX(-50%);
     width: 40px; height: 40px; border-radius: var(--r-full); background: var(--scroll-btn); border: 1px solid var(--scroll-btn-border); color: var(--scroll-btn-text);
     display: none; place-items: center; box-shadow: var(--shadow-1);
     &.show { display: grid; }
   }
 
-  .composer {
+  /* Model picker, error line and composer share one box at the bottom: a taller message field lifts the rest. */
+  .dock {
     position: absolute; left: var(--s4); right: var(--s4); bottom: var(--dock); max-width: 720px; margin: 0 auto;
-    display: flex; align-items: center; gap: var(--s2);
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .composer {
+    display: flex; align-items: flex-end; gap: var(--s2);
     background: var(--composer); border: 1px solid var(--composer-border); border-radius: var(--r-l); padding: var(--s2);
     box-shadow: var(--shadow-1);
     &:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
     button { flex-shrink: 0; }
-    input { flex: 1; min-width: 0; background: none; border: 0; outline: none; font-size: var(--fs-16); } /* ring on the box */
+    /* Grows with the text up to 8 lines (MWG form-fields-automatically-fit-contents); JS does it where field-sizing is missing. */
+    textarea {
+      flex: 1; min-width: 0; width: 100%; resize: none; background: none; border: 0; outline: none; font: inherit; font-size: var(--fs-16); color: inherit; line-height: 1.5;
+      field-sizing: content; min-block-size: 40px; max-block-size: 12lh; padding: 8px 4px; box-sizing: border-box; /* ring on the box */
+    }
   }
-  .composer-plus, .composer-mic { width: 40px; height: 40px; border-radius: var(--r-full); display: grid; place-items: center; color: var(--composer-btn-text); background: var(--composer-btn); }
-  .composer-plus:hover, .composer-mic:hover { color: var(--composer-btn-hover-text); background: var(--composer-btn-hover); }
   .composer-voice { width: 40px; height: 40px; border-radius: var(--r-full); display: grid; place-items: center; background: var(--accent); color: var(--on-accent); }
+  .send-error { margin: 0; padding: var(--s2) var(--s3); border: 1px solid var(--red-border); border-radius: var(--r-m); background: var(--bg-main); color: var(--red-text); font-size: var(--fs-14); }
+  .send-error[hidden] { display: none; }
 
+  /* A chat with nothing in it yet */
+  .empty-chat { display: flex; flex-direction: column; align-items: center; gap: var(--s4); margin: auto; padding: var(--s6) 0; text-align: center; }
+  .empty-chat h2 { margin: 0; font-size: var(--fs-22); font-weight: 600; }
+  .examples { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s2); }
+  .examples button { min-height: 40px; padding: 0 var(--s4); border: 1px solid var(--btn-border); border-radius: var(--r-full); background: var(--btn); font-size: var(--fs-14); &:hover { background: var(--btn-hover); } }
+
+  /* Tables from the Bots' Markdown */
+  .table-wrap { overflow-x: auto; margin: var(--s2) 0; }
+  .bubble table { border-collapse: collapse; font-size: var(--fs-14); }
+  .bubble th, .bubble td { padding: var(--s1) var(--s3); border: 1px solid var(--border); text-align: left; vertical-align: top; }
+  .bubble th { background: var(--raised); font-weight: 600; }
+  .bot-row .preview em.ask, .primary-bot em.ask { color: var(--warn-text); font-weight: 600; }
+
+  /* Lost connection: a pill over everything, until the stream is back */
+  .conn { position: fixed; top: var(--s2); left: 50%; transform: translateX(-50%); z-index: 5; margin: 0; padding: var(--s1) var(--s4); border-radius: var(--r-full); background: var(--raised); border: 1px solid var(--border); color: var(--text); font-size: var(--fs-14); box-shadow: var(--shadow-1); }
+  .conn[hidden] { display: none; }
+
+  /* Messages that stay until closed (top layer, so above the dialogs' page) */
+  .toasts { inset: auto var(--s4) calc(var(--s4) + env(safe-area-inset-bottom, 0px)) auto; margin: 0; padding: 0; border: 0; background: none; color: inherit; display: flex; flex-direction: column; gap: var(--s2); max-width: min(420px, calc(100vw - 32px)); }
+  .toasts:not(:popover-open) { display: none; }
+  .toast { display: flex; align-items: flex-start; gap: var(--s3); padding: var(--s3) var(--s3) var(--s3) var(--s4); border: 1px solid var(--red-border); border-radius: var(--r-m); background: var(--bg-main); color: var(--text); box-shadow: var(--shadow-2); font-size: var(--fs-14); overflow-wrap: anywhere; }
+  .toast span { flex: 1; padding-top: 6px; }
+  .toast-x { width: 32px; height: 32px; flex-shrink: 0; display: grid; place-items: center; border-radius: var(--r-s); &:hover { background: var(--actions-hover); } svg { width: 18px; height: 18px; } }
 
   /* Model and effort picker: faint, above the input */
-  .model-bar {
-    position: absolute; left: var(--s4); right: var(--s4); bottom: calc(64px + var(--dock)); z-index: 1;
-    max-width: 720px; margin: 0 auto; display: flex; gap: 2px;
-  }
+  .model-bar { display: flex; gap: 2px; }
   .model-bar[hidden], .model-bar select[hidden] { display: none; }
   .model-bar select {
     appearance: none; field-sizing: content; max-width: 320px; font-size: var(--fs-12); color: var(--dim);
@@ -599,19 +627,18 @@
     .chat-header { padding: var(--s2); }
     .back-btn { display: grid; width: 44px; height: 44px; flex-shrink: 0; }
     .bot-pill { min-height: 44px; }
-    .bot-pill .harness, #share-btn { display: none; }
+    .bot-pill .harness { display: none; }
     .share-btn { min-height: 44px; }
 
     .messages { padding-inline: var(--s3); }
-    .composer, .model-bar { left: var(--s3); right: var(--s3); }
+    .dock { left: var(--s3); right: var(--s3); }
     .model-bar select { min-width: 0; max-width: 50%; min-height: 44px; text-overflow: ellipsis; }
-    .model-bar { bottom: calc(66px + var(--dock)); }
     .actions button { width: 44px; height: 44px; }
     .hidden-bots, .d-name { min-height: 44px; }
     .nb-colors { gap: var(--s3); }
     .nb-color { width: 44px; height: 44px; }
 
-    .icon-btn, .d-close, .composer-plus, .composer-mic, .composer-voice { width: 44px; height: 44px; }
+    .icon-btn, .d-close, .composer-voice { width: 44px; height: 44px; }
     .t-stop, .t-retry, .typing .stop, .screen-take, .d-scope button, .d-tabs button { min-height: 44px; }
     .t-stop { top: var(--s1); }
     .bot-row { min-height: 60px; }
