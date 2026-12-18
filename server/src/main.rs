@@ -4,25 +4,27 @@
 mod adapters;
 mod cron;
 mod db;
+mod login;
 mod runner;
 mod screen;
 mod settings;
 mod telegram;
 mod update;
 
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use db::{BotPatch, Db, Settle};
 use runner::{App, Config, Limits};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -170,7 +172,11 @@ async fn main() {
         .route("/approve", post(approve))
         .route("/version", get(version))
         .route("/update", get(update_state).post(update_start))
-        .route("/update/ask", post(update_ask));
+        .route("/update/ask", post(update_ask))
+        // Before the login: the middleware lets these through.
+        .route("/login", post(login::login))
+        .route("/logout", post(login::logout))
+        .route("/session", get(login::state));
     let router = Router::new()
         .nest("/api", api)
         .fallback(get(web))
@@ -218,7 +224,7 @@ async fn main() {
         std::process::exit(0);
     });
 
-    axum::serve(listener, router).await.unwrap();
+    axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
 }
 
 // Errors
@@ -241,7 +247,7 @@ fn not_found(what: &str) -> ApiError {
 
 type Res<T = Json<Value>> = Result<T, ApiError>;
 
-// Auth: browser login with AUTH_PASSWORD (any username), or the Bots' token for `botctl`.
+// Auth: the app's login (see login.rs), Basic with AUTH_PASSWORD (any username), or the Bots' token for `botctl`.
 
 /// CHILD_ENV_DENY (comma separated) split into the names to keep from the children and those
 /// the harnesses need (HOME, PATH, BOT_*, AGENT_BROWSER_*). None if an entry isn't a name: it
@@ -272,7 +278,19 @@ fn allowed_hosts(host: &str, port: u16, extra: &str) -> Vec<String> {
     own.into_iter().chain(extra).map(|h| h.to_ascii_lowercase()).collect()
 }
 
-async fn auth(State(app): State<AppState>, req: Request, next: Next) -> Response {
+/// Set by `auth` on every API request: did the user log in (password or session)? Without
+/// AUTH_PASSWORD nobody is identified: any local process, a Bot too, could post.
+#[derive(Clone, Copy)]
+struct User(bool);
+
+/// The session behind a request that came with the login cookie: the live stream ends with it.
+#[derive(Clone)]
+struct Session(String);
+
+/// Paths under /api that answer before the login.
+const PUBLIC: [&str; 3] = ["/api/login", "/api/logout", "/api/session"];
+
+async fn auth(State(app): State<AppState>, mut req: Request, next: Next) -> Response {
     // Only answer to our own names, so a web page can't reach us through DNS rebinding.
     // Exactly one Host: with two, a proxy and botd could read different ones.
     let mut all = req.headers().get_all(header::HOST).iter();
@@ -283,29 +301,51 @@ async fn auth(State(app): State<AppState>, req: Request, next: Next) -> Response
     if !HOSTS.get().unwrap().iter().any(|h| h.eq_ignore_ascii_case(host)) {
         return (StatusCode::FORBIDDEN, "Unknown Host. Add it to ALLOWED_HOSTS.").into_response();
     }
-    let h = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or("");
-    let password = PASSWORD.get().unwrap();
-    let ok = password.is_empty()
-        || credentials(h, "Bearer").is_some_and(|t| same(t.as_bytes(), app.cfg.bot_token.as_bytes()))
-        || credentials(h, "Basic").and_then(base64_decode).is_some_and(|creds| {
-            let pass = creds.splitn(2, |b| *b == b':').nth(1).unwrap_or_default();
-            same(pass, password.as_bytes())
-        });
-    if ok {
-        next.run(req).await
-    } else {
-        (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Basic realm=\"Bots\"")], "Login required").into_response()
+    // The app's files are public, so the login page can load; the API isn't.
+    let path = req.uri().path();
+    if !path.starts_with("/api/") || PUBLIC.contains(&path) {
+        return next.run(req).await;
     }
+    let password = PASSWORD.get().unwrap();
+    if password.is_empty() {
+        req.extensions_mut().insert(User(false));
+        return next.run(req).await;
+    }
+    let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip()).unwrap_or([127, 0, 0, 1].into());
+    let headers = req.headers();
+    let h = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let user = if credentials(h, "Bearer").is_some_and(|t| same(t.as_bytes(), app.cfg.bot_token.as_bytes())) {
+        false
+    } else if let Some(creds) = credentials(h, "Basic") {
+        match login::basic(peer, headers, creds) {
+            Ok(true) => true,
+            Ok(false) => return login_required(),
+            Err(secs) => return login::too_many(secs),
+        }
+    } else {
+        let secure = login::secure(headers, peer);
+        if !login::has_cookie(headers, secure) {
+            return login_required();
+        }
+        if !login::same_origin(req.method(), headers) {
+            return ApiError(StatusCode::FORBIDDEN, "Cross-site request refused.".into()).into_response();
+        }
+        let Some(key) = login::session(&app.db, headers, secure) else { return login_required() };
+        req.extensions_mut().insert(Session(key));
+        true
+    };
+    req.extensions_mut().insert(User(user));
+    next.run(req).await
 }
 
-/// Did the user log in? `auth` already checked the password of any Basic header. Without
-/// AUTH_PASSWORD nobody is identified: any local process, a Bot too, could post.
-fn by_user(headers: &header::HeaderMap) -> bool {
-    !PASSWORD.get().unwrap().is_empty() && headers.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).and_then(|h| credentials(h, "Basic")).is_some()
+/// No WWW-Authenticate: the browser shows our login page, never its own popup. `botctl` and other
+/// clients send their Bearer token or Basic up front.
+fn login_required() -> Response {
+    ApiError(StatusCode::UNAUTHORIZED, "Login required".into()).into_response()
 }
 
 /// The credentials of an Authorization header in this scheme; schemes are case-insensitive.
-fn credentials<'a>(header: &'a str, scheme: &str) -> Option<&'a str> {
+pub fn credentials<'a>(header: &'a str, scheme: &str) -> Option<&'a str> {
     let (s, rest) = header.split_once(' ')?;
     s.eq_ignore_ascii_case(scheme).then(|| rest.trim_start())
 }
@@ -368,11 +408,18 @@ async fn web(uri: axum::http::Uri, headers: axum::http::HeaderMap) -> Response {
 
 // Live updates: one Server-Sent Events stream with everything.
 
-async fn events(State(app): State<AppState>) -> impl IntoResponse {
-    let stream = BroadcastStream::new(app.tx.subscribe()).map(|r| {
-        // A slow client that missed events is told to reload its state.
-        Ok::<_, Infallible>(Event::default().data(r.unwrap_or_else(|_| r#"{"type":"resync"}"#.into())))
-    });
+async fn events(State(app): State<AppState>, session: Option<Extension<Session>>) -> impl IntoResponse {
+    // A slow client that missed events is told to reload its state.
+    let events = BroadcastStream::new(app.tx.subscribe()).map(|r| Some(r.unwrap_or_else(|_| r#"{"type":"resync"}"#.into())));
+    // With the login cookie, the stream ends with the session: checked every 30 s and on a logout, without counting as use.
+    let ticks = tokio_stream::wrappers::IntervalStream::new(tokio::time::interval(Duration::from_secs(30))).map(|_| None);
+    let stream = events
+        .merge(ticks)
+        .take_while(move |e: &Option<String>| match &session {
+            Some(Extension(Session(key))) if e.as_ref().is_none_or(|e| e.starts_with(r#"{"type":"session""#)) => login::alive(&app.db, key, db::now(), false),
+            _ => true,
+        })
+        .filter_map(|e| e.map(|data| Ok::<_, Infallible>(Event::default().data(data))));
     ([("x-accel-buffering", "no")], Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
@@ -445,15 +492,15 @@ fn bot_patch(v: &Value) -> Res<BotPatch> {
 
 /// Creating and deleting Bots is the user's, logged in with AUTH_PASSWORD: without a password any
 /// local process, a Bot too, could delete a Bot and its history.
-fn bots_by_user(headers: &header::HeaderMap) -> Result<(), ApiError> {
-    match by_user(headers) {
+fn bots_by_user(User(user): User) -> Result<(), ApiError> {
+    match user {
         true => Ok(()),
         false => Err(ApiError(StatusCode::FORBIDDEN, "Only the user, logged in with AUTH_PASSWORD, can create or delete Bots.".into())),
     }
 }
 
-async fn create_bot(State(app): State<AppState>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
-    bots_by_user(&headers)?;
+async fn create_bot(State(app): State<AppState>, Extension(user): Extension<User>, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
+    bots_by_user(user)?;
     let p = bot_patch(&v)?;
     let name = p.name.ok_or_else(|| bad("Name is required"))?;
     let harness = p.harness.unwrap_or_else(|| app.cfg.default_harness.clone());
@@ -470,9 +517,9 @@ async fn create_bot(State(app): State<AppState>, headers: header::HeaderMap, Jso
     Ok((StatusCode::CREATED, Json(app.bot_view(&bot))))
 }
 
-async fn update_bot(State(app): State<AppState>, Path(id): Path<String>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res {
+async fn update_bot(State(app): State<AppState>, Path(id): Path<String>, Extension(User(user)): Extension<User>, Json(v): Json<Value>) -> Res {
     // A Bot must not change itself (its harness, model, or effort) with its token.
-    if !by_user(&headers) {
+    if !user {
         return Err(ApiError(StatusCode::FORBIDDEN, "Only the user, logged in with AUTH_PASSWORD, can change a Bot.".into()));
     }
     let bot = need_bot(&app, &id)?;
@@ -485,8 +532,8 @@ async fn update_bot(State(app): State<AppState>, Path(id): Path<String>, headers
     Ok(Json(app.bot_view(&need_bot(&app, &id)?)))
 }
 
-async fn delete_bot(State(app): State<AppState>, Path(id): Path<String>, headers: header::HeaderMap) -> Res {
-    bots_by_user(&headers)?;
+async fn delete_bot(State(app): State<AppState>, Path(id): Path<String>, Extension(user): Extension<User>) -> Res {
+    bots_by_user(user)?;
     if need_bot(&app, &id)?.primary {
         return Err(bad("The primary Bot can't be deleted"));
     }
@@ -522,12 +569,12 @@ async fn list_messages(State(app): State<AppState>, Path(id): Path<String>) -> R
     Ok(Json(json!(app.db.messages(&id, 200))))
 }
 
-async fn send_message(State(app): State<AppState>, Path(id): Path<String>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
+async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Extension(User(user)): Extension<User>, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
     need_bot(&app, &id)?;
     // Approval cards: only the user answers them, never a Bot with its token.
     let mid = v["answer"]["messageId"].as_i64();
     if mid.and_then(|mid| app.db.message(mid)).and_then(|m| m.question).is_some_and(|q| q["approval"] == json!(true)) {
-        if !by_user(&headers) {
+        if !user {
             return Err(ApiError(StatusCode::FORBIDDEN, "Only the user, logged in with AUTH_PASSWORD, can answer an approval here. Without a password, answer in Telegram.".into()));
         }
         let option = v["answer"]["option"].as_u64().ok_or_else(|| bad("option is required"))?;
@@ -660,8 +707,8 @@ async fn tools(Query(q): Query<HashMap<String, String>>) -> Res {
 
 // Settings: only the user, never a Bot with its token, reads or changes them.
 
-fn user_only(headers: &header::HeaderMap) -> Result<(), ApiError> {
-    match by_user(headers) {
+fn user_only(User(user): User) -> Result<(), ApiError> {
+    match user {
         true => Ok(()),
         false => Err(ApiError(StatusCode::FORBIDDEN, "Only the user, logged in with AUTH_PASSWORD, can change settings.".into())),
     }
@@ -671,14 +718,14 @@ fn settings_view(app: &App) -> Json<Value> {
     Json(json!({ "settings": settings::list(&app.db), "telegram": { "on": telegram::ON.load(std::sync::atomic::Ordering::Relaxed) } }))
 }
 
-async fn get_settings(State(app): State<AppState>, headers: header::HeaderMap) -> Res {
-    user_only(&headers)?;
+async fn get_settings(State(app): State<AppState>, Extension(user): Extension<User>) -> Res {
+    user_only(user)?;
     Ok(settings_view(&app))
 }
 
 /// `{key: value}`, null removes the saved value. All of it is checked before anything is saved.
-async fn put_settings(State(app): State<AppState>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res {
-    user_only(&headers)?;
+async fn put_settings(State(app): State<AppState>, Extension(user): Extension<User>, Json(v): Json<Value>) -> Res {
+    user_only(user)?;
     let list = settings::parse(&v).map_err(bad)?;
     let before: Vec<i64> = list.iter().map(|(k, _)| settings::get(&app.db, k)).collect();
     app.save_settings(&list).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't save: {e}")))?;
@@ -758,8 +805,8 @@ async fn update_state() -> Res {
 }
 
 /// `{expect: <full sha of origin/main the user saw>}`. Only the user: a Bot goes through `botctl update`.
-async fn update_start(headers: header::HeaderMap, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
-    if !by_user(&headers) {
+async fn update_start(Extension(User(user)): Extension<User>, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
+    if !user {
         return Err(ApiError(StatusCode::FORBIDDEN, "Only the user, logged in with AUTH_PASSWORD, can start an update. A Bot uses `botctl update`.".into()));
     }
     let up = updater()?;

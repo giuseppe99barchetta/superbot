@@ -56,8 +56,16 @@ pub fn matches(expr: &str, t: &chrono::DateTime<Local>) -> bool {
 pub fn start(app: Arc<App>) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));
+        let mut n = 0u64;
         loop {
             tick.tick().await;
+            // Hourly, and at start: logins that are over and addresses whose failures are forgotten.
+            n += 1;
+            if n % 240 == 1 {
+                let (age, idle) = crate::login::limits(&app.db);
+                app.db.prune_sessions(crate::db::now(), age, idle);
+                crate::login::LIMITER.lock().unwrap().prune(crate::db::now());
+            }
             let now = Local::now();
             let minute = now.timestamp() / 60;
             for r in app.db.routines(None) {

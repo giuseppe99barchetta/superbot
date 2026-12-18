@@ -18,11 +18,14 @@ const fn int(key: &'static str, env: &'static str, default: i64, max: i64) -> Se
 }
 
 /// The caps fit a 4 CPU, 4 GB machine: past 6 runs with their browsers it swaps.
-pub const ALL: [Setting; 4] = [
+pub const ALL: [Setting; 6] = [
     int("max_workers", "MAX_WORKERS", 3, 6),
     int("max_workers_per_bot", "MAX_WORKERS_PER_BOT", 2, 4),
     int("max_workers_per_harness", "MAX_WORKERS_PER_HARNESS", 3, 6),
     Setting { key: "telegram_approvals", env: None, default: 1, min: 0, max: 1, bool: true },
+    // A login lasts at most this many days, and ends after this many days without use.
+    int("session_days", "SESSION_DAYS", 30, 365),
+    int("session_idle_days", "SESSION_IDLE_DAYS", 7, 365),
 ];
 
 fn find(key: &str) -> Option<&'static Setting> {
