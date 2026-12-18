@@ -7,6 +7,7 @@ import { move } from "./motion.ts";
 import { quote } from "./msg.ts";
 import { money, sumCost } from "./format.ts";
 import { taskDraft } from "./taskdraft.svelte.ts";
+import { away } from "./away.svelte.ts";
 
 export type View = "chat" | "inbox" | "tasks"; // what the middle column shows
 export type Pane = "list" | "main" | "panel"; // phone: the one pane on screen
@@ -353,11 +354,15 @@ export class Store {
   async open(id: string | null) {
     if (!this.bot(id)) id = this.primary?.id ?? null;
     if (!id) return;
+    const changed = this.activeId !== id;
     this.activeId = id;
     ls.set("activeBot", id);
+    // What happened since the last visit, asked before the visit is recorded (markRead): the card goes away with the next look.
+    const gone = changed || !(id in away) ? this.loadAway(id) : undefined;
     const loaded = this.messages[id] || this.read(async () => { this.messages[id] ??= await api.getMessages(id); }).catch(this.loadLater);
     if (this.panel === "details" && this.details.bot !== id) this.showDetails(); // the new Bot's
     await loaded;
+    await gone;
     this.markRead();
     if (this.panel === "screen") this.loadScreen();
   }
@@ -369,9 +374,17 @@ export class Store {
     this.open(id ?? null);
   }
 
+  #awayPending = new Set<string>(); // Bots whose "while you were away" is being read: their visit is recorded after it
+  async loadAway(id: string) {
+    this.#awayPending.add(id);
+    try { away[id] = await api.getAway(id); } catch { away[id] = undefined; } // only a hint: no card
+    this.#awayPending.delete(id);
+  }
+  dismissAway(id: string) { away[id] = null; }
+
   markRead() {
     const b = this.bot(this.activeId);
-    if (b?.unread && this.focused && this.chatVisible()) {
+    if (b?.unread && this.focused && this.chatVisible() && !this.#awayPending.has(b.id)) {
       b.unread = false;
       api.markRead(b.id).catch(() => {});
     }

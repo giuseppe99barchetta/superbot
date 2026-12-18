@@ -538,3 +538,34 @@ test("budget: PUT updates the Bot (also clearing to null); the budget event is a
   s.apply({ type: "budget", botId: "b", spentUsd: 3.17, budgetUsd: 3 });
   assert.equal(s.toasts.at(-1)!.text, "Budget alert: b spent $3.17 today (API-equivalent), over its $3.00 daily budget.");
 });
+
+const { away, awayLines } = await import("./away.svelte.ts");
+const AWAY = { since: 1797500000000, tasks: { done: 3, failed: 1, cancelled: 0, items: [{ id: 123, title: "Fix login", status: "failed" as const }] }, approvalsExpired: 1, errors: 0, newMessages: 5, costUsd: 0.42 };
+
+test("away: asked when a Bot opens, before the visit is recorded; failure = no card; dismiss; same Bot again is not asked", async () => {
+  const s = fresh();
+  for (const k of Object.keys(away)) delete away[k];
+  routes["/api/state"] = state([bot("p", { primary: true, unread: true }), bot("b")]);
+  routes["/api/bots/p/away"] = AWAY;
+  routes["/api/bots/p/read"] = { ok: true };
+  await s.load();
+  const iAway = calls.indexOf("GET /api/bots/p/away"), iRead = calls.indexOf("POST /api/bots/p/read");
+  assert.ok(iAway >= 0 && iRead > iAway, `away (${iAway}) before read (${iRead})`);
+  assert.equal(away.p?.tasks.failed, 1);
+  await s.open("p");
+  assert.equal(calls.filter((c) => c === "GET /api/bots/p/away").length, 1, "same Bot: no second read (the card stays)");
+  routes["/api/bots/b/away"] = new TypeError("down");
+  await s.open("b");
+  assert.equal(away.b, undefined, "an error is silent");
+  s.dismissAway("p");
+  assert.equal(away.p, null);
+  routes["/api/bots/p/away"] = null; // the server saw the visit: nothing the next time
+  await s.open("b"); await s.open("p");
+  assert.equal(away.p, null);
+});
+
+test("awayLines: only what is above 0, plural right", () => {
+  assert.deepEqual(awayLines(AWAY), ["4 tasks: 3 done, 1 failed", "1 approval expired", "5 new messages", "≈ $0.42 API-equivalent"]);
+  assert.deepEqual(awayLines({ ...AWAY, tasks: { done: 0, failed: 1, cancelled: 0, items: [] }, approvalsExpired: 0, newMessages: 1, errors: 2, costUsd: null }), ["1 task: 1 failed", "2 errors", "1 new message"]);
+  assert.deepEqual(awayLines({ since: 1, tasks: { done: 0, failed: 0, cancelled: 0, items: [] }, approvalsExpired: 0, errors: 0, newMessages: 0, costUsd: null }), []);
+});
