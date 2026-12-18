@@ -9,7 +9,7 @@ Date: 2026-12-18. Status: accepted.
 - `Secure` (with the `__Host-` prefix) unless the Host is a loopback name over plain HTTP: plain HTTP is for the server itself only.
 - With the cookie, writes need a custom header (`X-Requested-With: SuperBot`) and an `Origin` that matches the Host, and nothing counts cross-site (`Sec-Fetch-Site`).
 - Failed passwords (login and Basic) wait progressively per address (the proxy's `X-Forwarded-For` only from a local peer) and overall.
-- HTTP Basic and the Bots' Bearer token still work, sent up front, for `botctl`, scripts and deploys. Basic from a browser (any request with `Sec-Fetch-Site`) is ignored: a browser resends a Basic it once had by itself, so a logout wouldn't end its access.
+- HTTP Basic and the Bots' Bearer token still work, sent up front, for `botctl`, scripts and deploys. Basic from a browser (any request with `Sec-Fetch-Site`/`-Dest`/`-User`, an `Origin` or a `Mozilla/` User-Agent: Chromium sends no Fetch Metadata over plain HTTP outside loopback) is ignored: a browser resends a Basic it once had by itself, so a logout wouldn't end its access.
 
 ## Why
 

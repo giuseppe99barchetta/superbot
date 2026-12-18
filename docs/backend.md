@@ -81,7 +81,7 @@ Settings are in [.env.example](../.env.example). Keep `botctl` next to `botd`: t
 
 ## API
 
-All JSON. Auth: the app's login cookie, HTTP Basic with `AUTH_PASSWORD` (any username), or the Bots' Bearer token (`botctl`). Basic counts only from clients that aren't a browser: a request with `Sec-Fetch-Site` (every current browser sends it) needs the cookie, so a Basic the browser kept from before ends with the logout. Limit: browsers without Fetch Metadata (Safari before 16.4) still get in with a kept Basic. A request without them gets 401 with `{error}` and no `WWW-Authenticate`, so the browser never shows its popup: clients send Basic or Bearer up front (`curl -u`, `botctl`).
+All JSON. Auth: the app's login cookie, HTTP Basic with `AUTH_PASSWORD` (any username), or the Bots' Bearer token (`botctl`). Basic counts only from clients that aren't a browser: a request with `Sec-Fetch-Site`, `Sec-Fetch-Dest` or `Sec-Fetch-User`, an `Origin`, or a User-Agent starting with `Mozilla/` (Chromium sends no Fetch Metadata over plain HTTP outside loopback) needs the cookie, so a Basic the browser kept from before ends with the logout. `curl`, `deploy.py` and Node's fetch send none of these. Limit: a browser that hides its User-Agent and sends no Fetch Metadata still gets in with a kept Basic. A request without them gets 401 with `{error}` and no `WWW-Authenticate`, so the browser never shows its popup: clients send Basic or Bearer up front (`curl -u`, `botctl`).
 
 ### Login
 

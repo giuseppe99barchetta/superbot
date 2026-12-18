@@ -221,12 +221,15 @@ pub fn session(db: &db::Db, headers: &HeaderMap, secure: bool, touch: bool) -> O
     tokens(headers, secure).iter().map(|t| key(t, pw)).find(|k| alive(db, k, now, input))
 }
 
-/// A request from a browser: browsers send `Sec-Fetch-Site` on every request; `curl`, `botctl` and Node's
-/// fetch (only `Sec-Fetch-Mode`) don't. A browser resends a Basic it once had on its own, even after a
-/// logout, so from it only the cookie counts.
-/// shortcut: browsers without Fetch Metadata (Safari before 16.4) still get Basic; it's only cached if the user typed it.
+/// A request from a browser, which resends a Basic it once had on its own even after a logout, so from it
+/// only the cookie counts. Chromium sends no Fetch Metadata over plain HTTP outside loopback, so also an
+/// `Origin` or a `Mozilla/` User-Agent says browser. `curl`, `botctl` (Bearer), `deploy.py` (urllib) and
+/// Node's fetch (`node`, only `Sec-Fetch-Mode`) send none of these.
 pub fn browser(headers: &HeaderMap) -> bool {
-    headers.contains_key("sec-fetch-site")
+    let ua = headers.get(header::USER_AGENT).map_or(&b""[..], |v| v.as_bytes());
+    ["sec-fetch-site", "sec-fetch-dest", "sec-fetch-user"].iter().any(|h| headers.contains_key(*h))
+        || headers.contains_key(header::ORIGIN)
+        || ua.starts_with(b"Mozilla/")
 }
 
 fn no_store(status: StatusCode, cookie: Option<String>, body: Value) -> Response {
