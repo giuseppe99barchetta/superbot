@@ -557,10 +557,10 @@ async fn remember(State(app): State<AppState>, Path(id): Path<String>, Json(v): 
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn mark_read(State(app): State<AppState>, Path(id): Path<String>, headers: header::HeaderMap) -> Res {
+async fn mark_read(State(app): State<AppState>, Path(id): Path<String>, Extension(user): Extension<User>) -> Res {
     need_bot(&app, &id)?;
     // The user's visit, for "while you were away"; a Bot reading doesn't move it.
-    if by_user(&headers) {
+    if user.0 {
         app.db.set_kv(&format!("seen:{id}"), db::now());
     }
     app.db.update_bot(&id, BotPatch { unread: Some(false), ..Default::default() });
@@ -569,16 +569,16 @@ async fn mark_read(State(app): State<AppState>, Path(id): Path<String>, headers:
 }
 
 /// What happened since the user's last visit, if that was 30 minutes ago or more; else null.
-async fn away(State(app): State<AppState>, Path(id): Path<String>, headers: header::HeaderMap) -> Res {
-    user_only(&headers)?;
+async fn away(State(app): State<AppState>, Path(id): Path<String>, Extension(user): Extension<User>) -> Res {
+    user_only(user)?;
     need_bot(&app, &id)?;
     let since = app.db.kv(&format!("seen:{id}")).filter(|s| db::now() - s >= 30 * 60_000);
     Ok(Json(json!(since.and_then(|s| app.db.away(&id, s)))))
 }
 
 /// `{usd}`: the Bot's daily budget, 0.01 to 10000 with at most 2 decimals; null removes it. Only the user.
-async fn put_budget(State(app): State<AppState>, Path(id): Path<String>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res {
-    user_only(&headers)?;
+async fn put_budget(State(app): State<AppState>, Path(id): Path<String>, Extension(user): Extension<User>, Json(v): Json<Value>) -> Res {
+    user_only(user)?;
     let bot = need_bot(&app, &id)?;
     match v.get("usd").and_then(budget_cents).ok_or_else(|| bad("usd must be a number from 0.01 to 10000 with at most 2 decimals, or null"))? {
         Some(c) => app.db.set_kv(&format!("budget:{id}"), c),
@@ -743,8 +743,8 @@ async fn usage_limits() -> Json<Value> {
 }
 
 /// Disk, memory, last backup, Telegram: `health::check`. Only the user.
-async fn health(State(app): State<AppState>, headers: header::HeaderMap) -> Res {
-    user_only(&headers)?;
+async fn health(State(app): State<AppState>, Extension(user): Extension<User>) -> Res {
+    user_only(user)?;
     let dir = app.cfg.data_dir.clone();
     Ok(Json(tokio::task::spawn_blocking(move || health::check(&dir)).await.unwrap_or_default()))
 }
@@ -796,8 +796,8 @@ async fn cancel_task(State(app): State<AppState>, Path(id): Path<i64>, body: Opt
 }
 
 /// A finished task again, as a new task: `{text?}` replaces its text. Only the user.
-async fn retry_task(State(app): State<AppState>, Path(id): Path<i64>, headers: header::HeaderMap, body: axum::body::Bytes) -> Res<(StatusCode, Json<Value>)> {
-    user_only(&headers)?;
+async fn retry_task(State(app): State<AppState>, Path(id): Path<i64>, Extension(user): Extension<User>, body: axum::body::Bytes) -> Res<(StatusCode, Json<Value>)> {
+    user_only(user)?;
     // Read here, after the check: no body, `{}`, or `{text}`.
     let body: Value = if body.is_empty() { Value::Null } else { serde_json::from_slice(&body).map_err(|_| bad("Body must be JSON"))? };
     let task = app.db.task(id).ok_or_else(|| not_found("Task"))?;
@@ -976,14 +976,14 @@ fn prompt_saved(r: rusqlite::Result<Option<Value>>, none: ApiError) -> Res {
     }
 }
 
-async fn list_prompts(State(app): State<AppState>, Path(id): Path<String>, headers: header::HeaderMap) -> Res {
-    user_only(&headers)?;
+async fn list_prompts(State(app): State<AppState>, Path(id): Path<String>, Extension(user): Extension<User>) -> Res {
+    user_only(user)?;
     need_bot(&app, &id)?;
     Ok(Json(json!(app.db.prompts(&id))))
 }
 
-async fn create_prompt(State(app): State<AppState>, Path(id): Path<String>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
-    user_only(&headers)?;
+async fn create_prompt(State(app): State<AppState>, Path(id): Path<String>, Extension(user): Extension<User>, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
+    user_only(user)?;
     need_bot(&app, &id)?;
     let (Some(name), Some(text)) = (prompt_field(&v, "name")?, prompt_field(&v, "text")?) else {
         return Err(bad("name and text are required"));
@@ -992,14 +992,14 @@ async fn create_prompt(State(app): State<AppState>, Path(id): Path<String>, head
     Ok((StatusCode::CREATED, prompt_saved(app.db.add_prompt(&id, &name, &text, MAX_PROMPTS), full)?))
 }
 
-async fn update_prompt(State(app): State<AppState>, Path(id): Path<i64>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res {
-    user_only(&headers)?;
+async fn update_prompt(State(app): State<AppState>, Path(id): Path<i64>, Extension(user): Extension<User>, Json(v): Json<Value>) -> Res {
+    user_only(user)?;
     let (name, text) = (prompt_field(&v, "name")?, prompt_field(&v, "text")?);
     prompt_saved(app.db.update_prompt(id, name.as_deref(), text.as_deref()), not_found("Prompt"))
 }
 
-async fn delete_prompt(State(app): State<AppState>, Path(id): Path<i64>, headers: header::HeaderMap) -> Res {
-    user_only(&headers)?;
+async fn delete_prompt(State(app): State<AppState>, Path(id): Path<i64>, Extension(user): Extension<User>) -> Res {
+    user_only(user)?;
     match app.db.delete_prompt(id) {
         true => Ok(Json(json!({ "ok": true }))),
         false => Err(not_found("Prompt")),

@@ -3842,6 +3842,7 @@ fn only_the_users_input_keeps_a_session_alive() {
     back();
     rusqlite::Connection::open(s.dir.join("data/app.sqlite")).unwrap().execute("UPDATE sessions SET used_at = used_at - 86400000", []).unwrap();
     assert_eq!(get("/api/limits", &["X-SuperBot-Idle: 0"]), 401, "7 days without input: over, even with input now");
+}
 
 // Tasks you can follow and run again
 
