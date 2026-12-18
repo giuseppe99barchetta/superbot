@@ -84,7 +84,7 @@ pub fn tool_list(dir: &Path, mut mcp: Vec<(String, bool)>) -> Value {
         .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
         .filter_map(|e| {
             // The front matter is at the top: 64 KB is plenty.
-            let text = String::from_utf8_lossy(&read_capped(&e.path().join("SKILL.md"), 64 << 10, false)?).into_owned();
+            let text = String::from_utf8_lossy(&read_capped(&e.path().join("SKILL.md"), 64 << 10, false, None)?).into_owned();
             let name = front_matter(&text, "name").unwrap_or_else(|| e.file_name().to_string_lossy().into());
             Some((name, front_matter(&text, "description").unwrap_or_default().chars().take(300).collect()))
         })
@@ -103,11 +103,18 @@ pub const MAX_ENTRIES: usize = 5000;
 pub const CONFIG_MAX: u64 = 8 << 20;
 
 /// At most `max` bytes of a regular file: its start, or with `tail` its end. Never through a link
-/// as the file itself, never waiting on a FIFO, never reading a device.
-pub fn read_capped(path: &Path, max: u64, tail: bool) -> Option<Vec<u8>> {
+/// as the file itself, never waiting on a FIFO, never reading a device. With `root`, only a file whose
+/// real path, as opened, is under the real `root`: a folder on the way swapped for a link leads nowhere.
+pub fn read_capped(path: &Path, max: u64, tail: bool, root: Option<&Path>) -> Option<Vec<u8>> {
     use std::io::{Read, Seek, SeekFrom};
     use std::os::unix::fs::OpenOptionsExt;
+    use std::os::fd::AsRawFd;
     let mut f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()?;
+    if let Some(root) = root {
+        // The open file's own path: no window between the check and the read.
+        let real = std::fs::read_link(format!("/proc/self/fd/{}", f.as_raw_fd())).ok()?;
+        real.starts_with(root.canonicalize().ok()?).then_some(())?;
+    }
     let len = f.metadata().ok().filter(|m| m.is_file())?.len();
     if tail {
         f.seek(SeekFrom::Start(len.saturating_sub(max))).ok()?;
