@@ -416,7 +416,10 @@ async fn web(uri: axum::http::Uri, headers: axum::http::HeaderMap) -> Response {
 
 // Live updates: one Server-Sent Events stream with everything.
 
-async fn events(State(app): State<AppState>, session: Option<Extension<Session>>) -> impl IntoResponse {
+async fn events(State(app): State<AppState>, Extension(User(user)): Extension<User>, headers: header::HeaderMap, session: Option<Extension<Session>>) -> Res<impl IntoResponse> {
+    if !user_view(user, &headers) {
+        return Err(forbidden());
+    }
     // A slow client that missed events is told to reload its state.
     let events = BroadcastStream::new(app.tx.subscribe()).map(|r| Some(r.unwrap_or_else(|_| r#"{"type":"resync"}"#.into())));
     // With the login cookie, the stream ends with the session: checked every 30 s and on a logout, without counting as use.
@@ -428,7 +431,7 @@ async fn events(State(app): State<AppState>, session: Option<Extension<Session>>
             _ => true,
         })
         .filter_map(|e| e.map(|data| Ok::<_, Infallible>(Event::default().data(data))));
-    ([("x-accel-buffering", "no")], Sse::new(stream).keep_alive(KeepAlive::default()))
+    Ok(([("x-accel-buffering", "no")], Sse::new(stream).keep_alive(KeepAlive::default())))
 }
 
 // Bots
@@ -704,23 +707,30 @@ async fn ask(State(app): State<AppState>, Json(v): Json<Value>) -> Result<String
 
 // Tasks: what Bots handed to each other.
 
-async fn list_tasks(State(app): State<AppState>, Query(q): Query<HashMap<String, String>>) -> Res {
-    if q.contains_key("all") {
+async fn list_tasks(State(app): State<AppState>, Extension(User(user)): Extension<User>, headers: header::HeaderMap, Query(q): Query<HashMap<String, String>>) -> Res {
+    let mut list = if q.contains_key("all") {
         let since = q.get("since").map(|s| s.parse().map_err(|_| bad("since must be a time in milliseconds"))).transpose()?;
-        return Ok(Json(json!(app.all_tasks(since))));
-    }
-    let (bot, does) = match (q.get("from"), q.get("bot")) {
-        (Some(from), _) => (from, false),
-        (_, Some(bot)) => (bot, true),
-        _ => return Err(bad("from, bot, or all is required")),
+        app.all_tasks(since)
+    } else {
+        let (bot, does) = match (q.get("from"), q.get("bot")) {
+            (Some(from), _) => (from, false),
+            (_, Some(bot)) => (bot, true),
+            _ => return Err(bad("from, bot, or all is required")),
+        };
+        app.tasks(bot, does)
     };
-    Ok(Json(json!(app.tasks(bot, does))))
+    if !user_view(user, &headers) {
+        list.iter_mut().filter_map(Value::as_object_mut).for_each(|t| _ = t.remove("draft"));
+    }
+    Ok(Json(json!(list)))
 }
 
-async fn show_task(State(app): State<AppState>, Path(id): Path<i64>) -> Res {
+async fn show_task(State(app): State<AppState>, Extension(User(user)): Extension<User>, headers: header::HeaderMap, Path(id): Path<i64>) -> Res {
     let mut v = json!(app.db.task(id).ok_or_else(|| not_found("Task"))?);
     v["usage"] = json!(app.db.task_usage(id));
-    v["draft"] = json!(app.task_draft(id));
+    if user_view(user, &headers) {
+        v["draft"] = json!(app.task_draft(id));
+    }
     Ok(Json(v))
 }
 
@@ -758,10 +768,18 @@ async fn tools(Query(q): Query<HashMap<String, String>>) -> Res {
 // Settings: only the user, never a Bot with its token, reads or changes them.
 
 fn user_only(User(user): User) -> Result<(), ApiError> {
-    match user {
-        true => Ok(()),
-        false => Err(ApiError(StatusCode::FORBIDDEN, "Only the user, logged in with AUTH_PASSWORD, can do this.".into())),
-    }
+    if user { Ok(()) } else { Err(forbidden()) }
+}
+
+fn forbidden() -> ApiError {
+    ApiError(StatusCode::FORBIDDEN, "Only the user, logged in with AUTH_PASSWORD, can do this.".into())
+}
+
+/// The live stream and drafts: the user's pages, never a Bot's token. Without AUTH_PASSWORD nobody
+/// is identified (the page sends nothing), so only a request with a Bearer token is refused.
+fn user_view(user: bool, headers: &header::HeaderMap) -> bool {
+    let bearer = || headers.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).and_then(|h| credentials(h, "Bearer")).is_some();
+    user || (PASSWORD.get().unwrap().is_empty() && !bearer())
 }
 
 fn settings_view(app: &App) -> Json<Value> {

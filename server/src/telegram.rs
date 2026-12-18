@@ -364,10 +364,7 @@ fn route(app: &App, m: &Value) -> (Option<(String, String)>, Option<Reply>) {
                 ("tasks" | "task", _, id) => {
                     let id = id.trim_start_matches('#');
                     return match id.parse::<i64>().ok().and_then(|id| app.db.task(id)) {
-                        Some(t) => {
-                            let phase = app.all_tasks(None).into_iter().find(|v| v["id"] == t.id).and_then(|v| v["phase"].as_str().map(String::from));
-                            (None, Some(Reply::Md(task(&t, phase))))
-                        }
+                        Some(t) => (None, Some(Reply::Md(task(&t)))),
                         None => plain(format!("No task #{id}.")),
                     };
                 }
@@ -464,26 +461,20 @@ fn tasks(app: &App) -> String {
     list.sort_by_key(|t| -t.id);
     let lines: Vec<String> = list.iter().take(8).map(|t| {
         let at = t.finished_at.or(t.started_at).unwrap_or(t.created_at);
-        format!("#{} {} — {} — {} ({})", t.id, md(t.bot_name.as_deref().unwrap_or("deleted Bot")), t.status, md(t.title.as_deref().unwrap_or("")), age(now() - at))
+        format!("#{} {} — {} ({})", t.id, md(t.bot_name.as_deref().unwrap_or("deleted Bot")), t.status, age(now() - at))
     }).collect();
     if lines.is_empty() { "No tasks in the last 24 hours.".into() } else { lines.join("\n") }
 }
 
-/// /task <id>: its state, phase, time, cost, and the start of its result or error.
-fn task(t: &crate::db::Task, phase: Option<String>) -> String {
-    let mut out = vec![format!("**#{} {}** — {}", t.id, md(t.title.as_deref().unwrap_or("")), t.status), format!("Bot: {}", md(t.bot_name.as_deref().unwrap_or("deleted Bot")))];
-    if let Some(p) = phase.filter(|p| !p.is_empty()) {
-        out.push(format!("Now: {}", md(&p)));
-    }
+/// /task <id>: its state, Bot, time and cost. Never its title, prompt, phase, result or error: free
+/// text may hold secrets, and Telegram isn't the authenticated UI.
+fn task(t: &crate::db::Task) -> String {
+    let mut out = vec![format!("**#{}** — {}", t.id, t.status), format!("Bot: {}", md(t.bot_name.as_deref().unwrap_or("deleted Bot")))];
     if let Some(start) = t.started_at {
         out.push(format!("Took: {}", age(t.finished_at.unwrap_or_else(now) - start)));
     }
     if let Some(c) = t.cost_usd {
         out.push(format!("Cost: ${c:.2}"));
-    }
-    if let Some(text) = t.error.as_deref().or(t.result.as_deref()).filter(|s| !s.is_empty()) {
-        out.push(String::new());
-        out.push(md(&text.chars().take(300).collect::<String>()));
     }
     out.join("\n")
 }
