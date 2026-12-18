@@ -381,12 +381,19 @@ impl App {
     }
 
     /// Puts saved settings in force. A higher limit starts queued tasks now; a lower one stops nothing.
-    pub fn apply_settings(self: &Arc<Self>) {
-        let new = Limits::read(&self.db);
-        for (cur, new) in [(&self.cfg.limits.workers, new.workers), (&self.cfg.limits.per_bot, new.per_bot), (&self.cfg.limits.per_harness, new.per_harness)] {
-            cur.store(new.into_inner(), Ordering::Relaxed);
+    /// Saved, read back, and put in force under the state lock, which the scheduler admits under: two
+    /// changes at once can't leave the old one in force, nor can a start see one half done.
+    pub fn save_settings(self: &Arc<Self>, list: &[(&str, Option<i64>)]) -> rusqlite::Result<()> {
+        {
+            let _st = self.state();
+            self.db.set_settings(list)?;
+            let new = Limits::read(&self.db);
+            for (cur, new) in [(&self.cfg.limits.workers, new.workers), (&self.cfg.limits.per_bot, new.per_bot), (&self.cfg.limits.per_harness, new.per_harness)] {
+                cur.store(new.into_inner(), Ordering::Relaxed);
+            }
         }
         self.schedule();
+        Ok(())
     }
 
     /// Starts the queued tasks that have room. One that doesn't never holds up the others.
@@ -1428,5 +1435,53 @@ mod tests {
             insert(&mut q, msg(id, role));
         }
         assert_eq!(q.iter().map(|m| m.id).collect::<Vec<_>>(), [3, 6, 2, 4, 7, 1, 5]);
+    }
+}
+
+#[cfg(test)]
+mod settings_race {
+    use super::*;
+
+    fn app() -> (Arc<App>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("sb-settings-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("ws/tasks")).unwrap();
+        let db = Db::open(&dir.join("app.sqlite")).unwrap();
+        let limits = Limits::read(&db);
+        let cfg = Config {
+            data_dir: dir.clone(), workspace: dir.join("ws"), user_name: "u".into(), bin_dir: dir.clone(), api_url: String::new(),
+            bot_token: String::new(), run_timeout: Duration::from_secs(1), max_task_timeout: 1, quota_pause: Duration::from_secs(1),
+            ask_timeout: Duration::from_secs(1), default_harness: "pi".into(), limits,
+        };
+        (App::new(db, cfg, None), dir)
+    }
+
+    /// Reviewer's race: a change is read and put in force under the state lock, so the scheduler,
+    /// which admits under that lock, never sees it half done or older than the database.
+    #[test]
+    fn limits_change_only_under_the_state_lock() {
+        let (app, dir) = app();
+        let workers = || app.cfg.limits.workers.load(Ordering::Relaxed);
+        assert_eq!(workers(), 3);
+        let st = app.state();
+        let a = app.clone();
+        let t = std::thread::spawn(move || a.save_settings(&[("max_workers", Some(1))]).unwrap());
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(workers(), 3, "not in force while the scheduler holds the state");
+        assert_eq!(settings::get(&app.db, "max_workers"), 3, "nor saved");
+        drop(st);
+        t.join().unwrap();
+        assert_eq!(workers(), 1);
+
+        // Two changes at once, many times: what is in force is always what is saved.
+        let threads: Vec<_> = [1, 6]
+            .map(|n| {
+                let a = app.clone();
+                std::thread::spawn(move || (0..200).for_each(|_| a.save_settings(&[("max_workers", Some(n))]).unwrap()))
+            })
+            .into();
+        threads.into_iter().for_each(|t| t.join().unwrap());
+        assert_eq!(workers() as i64, settings::get(&app.db, "max_workers"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

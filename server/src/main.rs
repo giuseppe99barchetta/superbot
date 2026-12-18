@@ -634,11 +634,10 @@ async fn put_settings(State(app): State<AppState>, headers: header::HeaderMap, J
     user_only(&headers)?;
     let list = settings::parse(&v).map_err(bad)?;
     let before: Vec<i64> = list.iter().map(|(k, _)| settings::get(&app.db, k)).collect();
-    app.db.set_settings(&list).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't save: {e}")))?;
+    app.save_settings(&list).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't save: {e}")))?;
     for ((key, _), old) in list.iter().zip(before) {
         eprintln!("settings: {key} {old} -> {}", settings::get(&app.db, key));
     }
-    app.apply_settings();
     app.send(json!({ "type": "settings" }));
     Ok(settings_view(&app))
 }
