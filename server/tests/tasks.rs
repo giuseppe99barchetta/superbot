@@ -3983,3 +3983,62 @@ fn health_is_for_the_user_only_and_names_no_paths() {
     assert!(v["disk"]["total"].as_u64().unwrap() > 0);
     assert!(!body.contains('/') && !body.contains("127.0.0.1"), "{body}");
 }
+
+// Saved prompts
+
+#[test]
+fn prompts_are_saved_per_bot_by_the_user_only() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let bearer = bot_auth(&s);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    let call = |m: &str, path: &str, body: Value| s.http_as(m, path, USER, body);
+    let list = |bot: &str| serde_json::from_str::<Value>(&call("GET", &format!("/api/bots/{bot}/prompts"), Value::Null).1).unwrap();
+    let add = |bot: &str, name: &str, text: &str| call("POST", &format!("/api/bots/{bot}/prompts"), json!({ "name": name, "text": text }));
+
+    let (code, body) = add(&b, "review", "  Review the last change.  ");
+    assert_eq!(code, 201, "{body}");
+    let p: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((p["botId"].as_str(), p["name"].as_str(), p["text"].as_str()), (Some(b.as_str()), Some("review"), Some("Review the last change.")));
+    assert!(p["id"].is_i64() && p["updatedAt"].is_i64());
+    let pid = p["id"].as_i64().unwrap();
+    assert_eq!(add(&b, "Alpha", "x").0, 201);
+    assert_eq!(list(&b).as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Alpha", "review"], "by name");
+    assert_eq!(list(&a), json!([]), "another Bot's stay out");
+
+    // Checks: names in any case are one, no spaces, sizes.
+    assert_eq!(add(&b, "REVIEW", "x").0, 409);
+    for (name, text) in [("has space", "x"), ("", "x"), (&"n".repeat(41) as &str, "x"), ("ok", "  "), ("ok", &"t".repeat(20_001) as &str)] {
+        assert_eq!(add(&b, name, text).0, 400, "{name:?}");
+    }
+    assert_eq!(call("POST", &format!("/api/bots/{b}/prompts"), json!({ "name": "x" })).0, 400);
+    assert_eq!(add("nope", "x", "x").0, 404);
+
+    // Rename, change, delete.
+    let patch = |id: i64, body: Value| call("PATCH", &format!("/api/prompts/{id}"), body);
+    assert_eq!(patch(pid, json!({ "name": "alpha" })).0, 409);
+    let (code, body) = patch(pid, json!({ "name": "rev2" }));
+    assert_eq!((code, serde_json::from_str::<Value>(&body).unwrap()["text"].as_str()), (200, Some("Review the last change.")));
+    let (_, body) = patch(pid, json!({ "text": "New" }));
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["name"].as_str(), Some("rev2"));
+    assert_eq!(patch(pid, json!({ "name": "a b" })).0, 400);
+    assert_eq!(patch(999_999, json!({ "text": "x" })).0, 404);
+    assert_eq!(call("DELETE", &format!("/api/prompts/{pid}"), Value::Null), (200, json!({ "ok": true }).to_string()));
+    assert_eq!(call("DELETE", &format!("/api/prompts/{pid}"), Value::Null).0, 404);
+
+    // A Bot with its token: none of them.
+    let other = list(&b)[0]["id"].as_i64().unwrap();
+    for (m, path, body) in [("GET", format!("/api/bots/{b}/prompts"), Value::Null), ("POST", format!("/api/bots/{b}/prompts"), json!({ "name": "z", "text": "z" })),
+        ("PATCH", format!("/api/prompts/{other}"), json!({ "text": "z" })), ("DELETE", format!("/api/prompts/{other}"), Value::Null)] {
+        assert_eq!(s.http_as(m, &path, &bearer, body).0, 403, "{m} {path}");
+    }
+
+    // At most 100 per Bot.
+    for i in 1..100 {
+        assert_eq!(add(&b, &format!("p{i}"), "x").0, 201);
+    }
+    assert_eq!(add(&b, "more", "x").0, 400);
+
+    // Deleting the Bot deletes them.
+    assert_eq!(s.http("DELETE", &format!("/api/bots/{b}"), Value::Null).0, 200);
+    assert_eq!(s.db().query_row("SELECT COUNT(*) FROM prompts", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
