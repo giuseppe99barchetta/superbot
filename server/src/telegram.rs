@@ -11,7 +11,7 @@ use crate::NoSecrets;
 use crate::settings;
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
@@ -23,6 +23,8 @@ pub const PREFIX: &str = "[da Telegram] ";
 const FOLLOW_MS: i64 = 24 * 3_600_000;
 /// Whether Telegram is set up: a valid token and chat id. Only this leaves the module.
 pub static ON: AtomicBool = AtomicBool::new(false);
+/// When getUpdates last answered (ms), 0 never: for the health check.
+pub static LAST_OK: AtomicI64 = AtomicI64::new(0);
 const HELP: &str = "Write a message for the main Bot, or /name text for another Bot. /bots lists them.";
 
 #[derive(Clone)]
@@ -212,7 +214,10 @@ async fn poll_loop(app: Arc<App>, tg: Tg, wake: Arc<Notify>) {
             body["offset"] = json!(o);
         }
         let updates = match call(&tg, "getUpdates", &body, 70).await {
-            Ok(u) => u,
+            Ok(u) => {
+                LAST_OK.store(now(), Ordering::Relaxed);
+                u
+            }
             Err(f) => {
                 pause(&app, &f, "getUpdates").await;
                 continue;

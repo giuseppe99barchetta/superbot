@@ -5,6 +5,7 @@ mod adapters;
 mod cron;
 mod db;
 mod login;
+mod health;
 mod runner;
 mod screen;
 mod settings;
@@ -84,6 +85,7 @@ fn pick<'a>(a: &[&'a str]) -> &'a str {
 
 #[tokio::main]
 async fn main() {
+    health::STARTED.store(db::now(), std::sync::atomic::Ordering::Relaxed);
     let port: u16 = env("PORT", "3000").parse().expect("PORT must be a number");
     let host = env("HOST", "127.0.0.1");
     let password = env("AUTH_PASSWORD", "");
@@ -169,6 +171,7 @@ async fn main() {
         .route("/usage", get(usage))
         .route("/limits", get(usage_limits))
         .route("/tools", get(tools))
+        .route("/health", get(health))
         .route("/settings", get(get_settings).put(put_settings))
         .route("/handoff", post(handoff))
         .route("/approve", post(approve))
@@ -712,6 +715,13 @@ async fn usage_limits() -> Json<Value> {
         Value::Object(list.collect())
     });
     Json(v.await.unwrap_or_default())
+}
+
+/// Disk, memory, last backup, Telegram: `health::check`. Only the user.
+async fn health(State(app): State<AppState>, headers: header::HeaderMap) -> Res {
+    user_only(&headers)?;
+    let dir = app.cfg.data_dir.clone();
+    Ok(Json(tokio::task::spawn_blocking(move || health::check(&dir)).await.unwrap_or_default()))
 }
 
 /// Skills and MCP servers of a harness, `?harness=<name>`: names only, never their config.

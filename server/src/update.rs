@@ -126,6 +126,11 @@ impl Updater {
         Ok(json!({ "available": count > 0, "installed": inst, "tip": tip, "count": count, "commits": commits }))
     }
 
+    /// The update state folder (deploy.py's STATE): its pre-deploy copies tell the last backup.
+    pub fn state_dir(&self) -> &Path {
+        &self.state
+    }
+
     /// `{phase, commit, error?}`: preparing, failed, up_to_date, then deploy.py's phases (armed, installing, done,
     /// rolling_back, rolled_back), or idle.
     pub fn state(&self) -> Value {
