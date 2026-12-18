@@ -11,7 +11,7 @@ const tilt = (deg, s) => `<g transform="rotate(${deg} 24 24)">${s}</g>`;
 const nub = (x, y, h, f) => rect(x - 1.3, y - h, 2.6, h + 2, 1.3, f) + circ(x, y - h, 3, f);
 const visor = (k) => (x, y, w, h) => {
   const s = h / 12, g = w * 0.22, eye = (ex) => rect(ex - 1.5 * s, y - 2.9 * s, 3 * s, 5.8 * s, 1.5 * s, k);
-  return rect(x - w / 2, y - h / 2, w, h, h / 2, DARK) + eye(x - g) + eye(x + g);
+  return rect(x - w / 2, y - h / 2, w, h, h / 2, DARK) + `<g class="av-eyes">${eye(x - g) + eye(x + g)}</g>`;
 };
 const none = () => "";
 const GEAR = Array.from({ length: 97 }, (_, i) => {
@@ -37,13 +37,16 @@ const SHAPES = {
 // Shapes from before the robots, so existing Bots keep a similar look.
 const OLD_SHAPES = { round: "waddle", star: "gear", flower: "gear", scallop: "gear", splat: "gear", blob: "pebble", egg: "drop", wide: "bean", triangle: "onigiri", pentagon: "gem", hexagon: "gem" };
 
-// ring: draw a selection outline that follows the shape.
+// Light colors get a thin outline that follows the shape, so they show on a light background.
+const light = (c) => { const n = parseInt(c.slice(1), 16); return /^#[0-9a-f]{6}$/i.test(c) && (0.299 * (n >> 16) + 0.587 * (n >> 8 & 255) + 0.114 * (n & 255)) > 200; };
+
+// ring: draw a selection outline that follows the shape. The colors come from CSS, so they follow the theme.
 function avatar(color, shape = "waddle", size = 48, ring = false) {
   const draw = SHAPES[shape] ?? SHAPES[OLD_SHAPES[shape]] ?? SHAPES.waddle;
-  const scaled = (k, s) => `<g transform="translate(24 24) scale(${k}) translate(-24 -24)">${s}</g>`;
-  const body = draw(color, visor(color));
-  return `<svg class="avatar" viewBox="0 0 48 48" width="${size}" height="${size}" style="stroke:none;width:${size}px;height:${size}px;overflow:visible">
-    ${ring ? scaled(1.1, draw("#4a4a4a", none)) + scaled(1.02, draw("#1f1f1f", none)) + scaled(.86, body) : body}
+  const scaled = (k, s, cls = "") => `<g class="${cls}" transform="translate(24 24) scale(${k}) translate(-24 -24)">${s}</g>`;
+  const body = `<g class="av-body">${light(color) ? scaled(1.07, draw("currentColor", none), "av-edge") : ""}${draw(color, visor(color))}</g>`;
+  return `<svg class="avatar" viewBox="0 0 48 48" width="${size}" height="${size}" aria-hidden="true" style="stroke:none;width:${size}px;height:${size}px;overflow:visible">
+    ${ring ? scaled(1.1, draw("currentColor", none), "av-ring") + scaled(1.02, draw("currentColor", none), "av-gap") + scaled(.86, body) : body}
   </svg>`;
 }
 
@@ -124,6 +127,9 @@ function upsertBot(b) {
 // What a Bot is doing, in a few words. Its tasks run next to its conversation, and `active` counts both.
 const activity = (b) => b.working ? `${b.status || "Working"}…` : b.active > 1 ? `${b.active} active…` : b.active ? "Working on a task…" : "";
 const count = (b) => b.active > 1 ? `<span class="count" aria-hidden="true">${b.active}</span>` : "";
+// Working: the avatar moves (CSS only), or shows a static ring when motion is off.
+const busy = (b) => b.working || b.active > 0 ? " data-busy" : "";
+const BUSY = '<span class="busy-ring" aria-hidden="true"></span>';
 const countText = (b) => b.active > 1 ? `<span class="sr-only">${b.active} active runs</span>` : "";
 
 // On a phone the list and the chat take turns, and the panel or the screen covers the chat. Each step in is a history
@@ -164,13 +170,30 @@ phone.addEventListener("change", () => {
   render(true);
 });
 
+// Preferences, kept in this browser: theme (Auto follows the system) and the Bots' animations.
+const scheme = document.querySelector('meta[name="color-scheme"]');
+function applyPrefs() {
+  scheme.content = localStorage.getItem("color-scheme") ?? "light dark";
+  const still = localStorage.getItem("motion") === "off";
+  document.documentElement.toggleAttribute("data-motion-off", still);
+  for (const r of document.querySelectorAll('#prefs [name="theme"]')) r.checked = r.value === scheme.content;
+  $("motion").checked = !still;
+}
+$("prefs").addEventListener("change", (e) => {
+  if (e.target.name === "theme") e.target.value === "light dark" ? localStorage.removeItem("color-scheme") : localStorage.setItem("color-scheme", e.target.value);
+  if (e.target.id === "motion") e.target.checked ? localStorage.removeItem("motion") : localStorage.setItem("motion", "off");
+  applyPrefs();
+});
+window.addEventListener("storage", applyPrefs); // another tab changed them
+applyPrefs();
+
 // Sidebar
 const botRows = {}; // botId -> its button, which stays the same
 function botRow(b) {
   const row = botRows[b.id] ??= document.createElement("button");
   row.className = `bot-row ${b.id === activeId ? "active" : ""}`;
   row.dataset.id = b.id;
-  write(row, `<span class="avatar-wrap">${avatar(b.color, b.shape, 52)}${count(b)}</span>
+  write(row, `<span class="avatar-wrap"${busy(b)}>${avatar(b.color, b.shape, 44)}${count(b)}${BUSY}</span>
       <div class="meta"><div class="name">${esc(b.name)}</div>${countText(b)}
         <div class="preview">${activity(b) ? `<em>${esc(activity(b))}</em>` : esc(b.preview || "")}</div></div>
       ${!isRead(b) ? '<span class="unread"></span>' : ""}`);
@@ -179,8 +202,8 @@ function botRow(b) {
 
 function renderSidebar() {
   const p = primary();
-  write($("primary-bot"), p ? `<div class="avatar-wrap">${avatar(p.color, p.shape, 82)}
-    <span class="badge"><svg viewBox="0 0 24 24"><path d="M12 2l3 7 7 .6-5.3 4.7 1.6 7.2L12 17.8 5.7 21.5l1.6-7.2L2 9.6 9 9z"/></svg></span>
+  write($("primary-bot"), p ? `<div class="avatar-wrap"${busy(p)}>${avatar(p.color, p.shape, 48)}${BUSY}
+    <span class="badge"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l3 7 7 .6-5.3 4.7 1.6 7.2L12 17.8 5.7 21.5l1.6-7.2L2 9.6 9 9z"/></svg></span>
     ${!isRead(p) ? '<span class="unread"></span>' : ""}${count(p)}</div>
     <span>${esc(p.name)}</span>${countText(p)}${activity(p) ? `<em>${esc(activity(p))}</em>` : ""}` : "");
   $("primary-bot").classList.toggle("active", p?.id === activeId);
@@ -244,7 +267,7 @@ function renderChat(keepScroll) {
   const el = $("messages");
   const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
   $("app").style.setProperty("--bot", b.color); // tints the surfaces
-  write($("bot-pill"), `${avatar(b.color, b.shape, 30)}<span>${esc(b.name)}</span><span class="harness">${esc(b.harness)}</span>${b.active ? `<span class="active-runs">${b.active} active</span>` : ""}`);
+  write($("bot-pill"), `<span class="avatar-wrap"${busy(b)}>${avatar(b.color, b.shape, 36)}${BUSY}</span><span class="name">${esc(b.name)}</span><span class="harness">${esc(b.harness)}</span>${b.active ? `<span class="active-runs">${b.active} active</span>` : ""}`);
   $("input").placeholder = `Message ${b.name}`;
   const list = messages[b.id];
   write($("history"), list ? list.map((m, i) => renderMessage(m, list[i - 1])).join("") : '<div class="timestamp">Loading…</div>');

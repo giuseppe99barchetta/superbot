@@ -14,14 +14,15 @@
   <div class="app" id="app" data-view="list">
     <aside class="sidebar">
       <div class="sidebar-top">
-        <button class="icon-btn" id="search-btn" title="Search">
-          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
+        <span class="brand">SuperBot</span>
+        <button class="icon-btn" id="search-btn" title="Search" aria-label="Search Bots">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
         </button>
-        <button class="icon-btn" id="new-btn" title="New Bot">
-          <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+        <button class="icon-btn" id="new-btn" title="New Bot" aria-label="New Bot">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
         </button>
       </div>
-      <input class="search" id="search" placeholder="Search Bots" hidden />
+      <input class="search" id="search" placeholder="Search Bots" aria-label="Search Bots" hidden />
 
       <button class="primary-bot" id="primary-bot"></button>
 
@@ -37,9 +38,18 @@
           <div class="me-avatar" id="me-avatar"></div>
           <span id="me-name"></span>
         </div>
-        <button class="icon-btn" title="Apps">
-          <svg viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M17 14v6M14 17h6"/></svg>
+        <button class="icon-btn" id="prefs-btn" popovertarget="prefs" title="Preferences" aria-label="Preferences">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
         </button>
+        <div class="prefs" id="prefs" popover aria-label="Preferences">
+          <fieldset>
+            <legend>Theme</legend>
+            <label><input type="radio" name="theme" value="light dark" /> Auto</label>
+            <label><input type="radio" name="theme" value="light" /> Light</label>
+            <label><input type="radio" name="theme" value="dark" /> Dark</label>
+          </fieldset>
+          <label class="prefs-motion"><span>Animations<small>Bots move while they work</small></span><input type="checkbox" role="switch" id="motion" /></label>
+        </div>
       </div>
     </aside>
 

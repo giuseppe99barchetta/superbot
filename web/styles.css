@@ -44,6 +44,7 @@
     --shadow-1: 0 1px 2px light-dark(#0000000f, #00000066), 0 4px 16px light-dark(#00000014, #00000059);
     --shadow-2: 0 24px 80px light-dark(#00000029, #0000008c);
     --visor: #141414;
+    --edge: light-dark(#8a8a8a, transparent); /* outline of light avatars */
 
     --bot: var(--blue);
   }
@@ -64,6 +65,7 @@
     --bubble-me: color-mix(in oklab, var(--bot) 26%, var(--n-main));
     --focus: var(--blue-text);
     --scrollbar: light-dark(#c4c4c4, #2c2c2c);
+    --busy: var(--blue-text);
   }
   :root {
     /* Type, space, radius */
@@ -102,7 +104,24 @@
   }
 
   .avatar { display: block; flex-shrink: 0; }
-  .avatar-wrap { position: relative; flex-shrink: 0; }
+  .avatar-wrap { position: relative; flex-shrink: 0; display: grid; place-items: center; }
+  .av-edge { color: var(--edge); }
+  .av-ring { color: var(--text); }
+  .av-gap { color: var(--n-main); }
+  /* Working Bots move: transform only, one animation per part, opt-in to motion (MWG motion, WCAG 2.2.2 via the switch). */
+  .av-body, .av-eyes, .av-eyes rect { transform-box: fill-box; transform-origin: 50% 50%; }
+  .av-body { transform-origin: 50% 100%; }
+  @media (prefers-reduced-motion: no-preference) {
+    html:not([data-motion-off]) [data-busy] {
+      .av-body { animation: squish 2s ease-in-out infinite; }
+      .av-eyes { animation: look 4s ease-in-out infinite; }
+      .av-eyes rect { animation: wink 4s linear infinite; }
+    }
+  }
+  /* Without motion: a static dashed ring, plus the status text that is always there */
+  .busy-ring { display: none; position: absolute; inset: -4px; border-radius: var(--r-full); border: 2px dashed var(--busy); pointer-events: none; }
+  @media (prefers-reduced-motion: reduce) { [data-busy] > .busy-ring { display: block; } }
+  html[data-motion-off] [data-busy] > .busy-ring { display: block; }
   /* How many things a Bot is doing at once, from two */
   .count {
     position: absolute; top: -4px; right: -6px; min-width: 20px; height: 20px; padding: 0 5px;
@@ -141,20 +160,25 @@
     display: flex; flex-direction: column; gap: var(--s2); padding: var(--s3);
   }
   .sidebar-top { display: flex; align-items: center; gap: var(--s1); padding: 0 0 var(--s1) var(--s2); }
+  .brand { margin-right: auto; font-size: var(--fs-18); font-weight: 600; letter-spacing: -0.01em; }
   .search {
     margin: 0 var(--s1); padding: var(--s2) var(--s3); border-radius: var(--r-m);
     background: var(--bg-main); border: 1px solid var(--control); color: var(--text);
   }
 
+  /* The main Bot: a compact row on top, not half the phone screen */
   .primary-bot {
-    display: flex; flex-direction: column; align-items: center; gap: var(--s2);
-    margin: var(--s4) auto var(--s5); font-size: var(--fs-16);
+    display: grid; grid-template-columns: auto minmax(0, 1fr); align-content: center; column-gap: var(--s3); text-align: left;
+    min-height: 64px; padding: var(--s2); border-radius: var(--r-m); position: relative;
+    &:hover { background: var(--hover); }
+    &.active { background: var(--selected); }
+    > .avatar-wrap { grid-row: span 3; }
+    > span { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    em { font-size: var(--fs-14); font-style: normal; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    &.active em { color: var(--text); }
+    &::after { content: ""; position: absolute; left: var(--s2); right: var(--s2); bottom: calc(-1 * var(--s1) - 1px); border-bottom: 1px solid var(--border); }
   }
-  .primary-bot em {
-    max-width: 260px; font-size: var(--fs-14); font-style: normal; color: var(--dim);
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
-  .primary-bot.active > span { font-weight: 600; }
+  .primary-bot { margin-bottom: var(--s2); }
   .primary-bot .avatar-wrap .unread { position: absolute; top: 4px; left: -4px; }
 
   .bot-list { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; min-height: 0; }
@@ -179,6 +203,16 @@
 
   .sidebar-bottom { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: var(--s2); padding: var(--s2) var(--s1) 0; border-top: 1px solid var(--border); }
   .me { display: flex; align-items: center; gap: var(--s2); font-size: var(--fs-14); font-weight: 500; }
+  .prefs {
+    position: fixed; inset: auto auto 64px var(--s3); margin: 0; width: 260px; padding: var(--s4);
+    background: var(--n-main); color: var(--text); border: 1px solid var(--border); border-radius: var(--r-m); box-shadow: var(--shadow-2);
+    fieldset { border: 0; margin: 0 0 var(--s3); padding: 0; display: grid; gap: var(--s1); }
+    legend { padding: 0; margin-bottom: var(--s2); font-size: var(--fs-14); font-weight: 600; color: var(--dim); }
+    label { display: flex; align-items: center; gap: var(--s2); min-height: 32px; cursor: pointer; }
+    input { accent-color: var(--accent); width: 18px; height: 18px; margin: 0; }
+    small { display: block; font-size: var(--fs-12); color: var(--dim); }
+    .prefs-motion { justify-content: space-between; border-top: 1px solid var(--border); padding-top: var(--s3); }
+  }
   .me-avatar {
     width: 32px; height: 32px; border-radius: var(--r-full); background: var(--raised);
     display: grid; place-items: center; font-weight: 600;
@@ -435,7 +469,11 @@
     .t-stop, .t-retry, .typing .stop, .screen-take, .d-scope button, .d-tabs button { min-height: 44px; }
     .t-stop { top: var(--s1); }
     .bot-row { min-height: 60px; }
+    .prefs label { min-height: 44px; }
   }
 }
 
+@keyframes squish { 0%, 100% { transform: scale(1, 1); } 45% { transform: translateY(-1px) scale(1.03, .97); } 70% { transform: scale(.98, 1.03); } }
+@keyframes look { 0%, 35%, 100% { transform: translateX(0); } 45%, 75% { transform: translateX(1.5px); } 85% { transform: translateX(-1px); } }
+@keyframes wink { 0%, 90%, 100% { transform: scaleY(1); } 94% { transform: scaleY(.15); } }
 @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
