@@ -243,6 +243,7 @@ function renderChat(keepScroll) {
   if (!b) return write($("history"), "");
   const el = $("messages");
   const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  $("app").style.setProperty("--bot", b.color); // tints the surfaces
   write($("bot-pill"), `${avatar(b.color, b.shape, 30)}<span>${esc(b.name)}</span><span class="harness">${esc(b.harness)}</span>${b.active ? `<span class="active-runs">${b.active} active</span>` : ""}`);
   $("input").placeholder = `Message ${b.name}`;
   const list = messages[b.id];
