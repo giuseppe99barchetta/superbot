@@ -129,7 +129,7 @@ impl Adapter for Codex {
     /// Skills in $CODEX_HOME/skills, MCP servers from config.toml.
     fn tools(&self) -> Value {
         let home = home().unwrap_or_default();
-        let config = read_capped(&home.join("config.toml"), CONFIG_MAX, false).unwrap_or_default();
+        let config = read_capped(&home.join("config.toml"), CONFIG_MAX, false, None).unwrap_or_default();
         tool_list(&home.join("skills"), mcp_servers(&String::from_utf8_lossy(&config)))
     }
 }
@@ -153,7 +153,7 @@ fn last_totals(home: &Path, id: &str) -> Option<Totals> {
     let suffix = format!("-{id}.jsonl");
     let file = session_files(home).find(|f| f.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(&suffix)))?;
     // Bytes, line by line: a cut first or last line (even mid UTF-8) must not hide the valid ones.
-    let bytes = read_capped(&file, SESSION_TAIL, true)?;
+    let bytes = read_capped(&file, SESSION_TAIL, true, Some(&home.join("sessions")))?;
     bytes.split(|b| *b == b'\n').rev().filter_map(|l| serde_json::from_slice::<Value>(l).ok()).find_map(|v| {
         let u = &v["payload"]["info"]["total_token_usage"];
         (v["payload"]["type"] == "token_count").then_some(())?;
@@ -182,7 +182,7 @@ fn last_limits(home: &Path, now: i64) -> Option<Value> {
     let mut files: Vec<(std::time::SystemTime, PathBuf)> = session_files(home).filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f))).collect();
     files.sort_by_key(|f| std::cmp::Reverse(f.0));
     files.into_iter().take(20).find_map(|(mtime, f)| {
-        let bytes = read_capped(&f, SESSION_TAIL, true)?;
+        let bytes = read_capped(&f, SESSION_TAIL, true, Some(&home.join("sessions")))?;
         let line = bytes.split(|b| *b == b'\n').rev().filter_map(|l| serde_json::from_slice::<Value>(l).ok()).find(|v| v["payload"]["rate_limits"].is_object())?;
         let mtime = mtime.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
         Some(windows(&line, mtime, now))
@@ -290,6 +290,27 @@ mod tests {
         assert_eq!(last_totals(&home, "t3"), Some([5, 1, 2]));
         assert_eq!((last_totals(&home, "t1"), last_totals(&home, "t2")), (None, None));
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// A folder of the session path swapped for a link after the listing: the file it leads to, outside
+    /// the sessions, is never read.
+    #[test]
+    fn a_session_file_is_read_only_under_the_sessions_root() {
+        let home = std::env::temp_dir().join(format!("codex-root-{}", std::process::id()));
+        let outside = home.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(home.join("sessions/2026/12")).unwrap();
+        std::fs::write(outside.join("rollout-x-t9.jsonl"), "secret\n").unwrap();
+        std::os::unix::fs::symlink(&outside, home.join("sessions/2026/12/18")).unwrap();
+        let root = home.join("sessions");
+        let file = root.join("2026/12/18/rollout-x-t9.jsonl");
+        assert_eq!(read_capped(&file, 99, true, None).as_deref(), Some(&b"secret\n"[..]), "the link works");
+        assert_eq!(read_capped(&file, 99, true, Some(&root)), None);
+        std::fs::remove_file(home.join("sessions/2026/12/18")).unwrap();
+        std::fs::create_dir(home.join("sessions/2026/12/18")).unwrap();
+        std::fs::write(&file, "mine\n").unwrap();
+        assert_eq!(read_capped(&file, 99, true, Some(&root)).as_deref(), Some(&b"mine\n"[..]));
         std::fs::remove_dir_all(&home).unwrap();
     }
 

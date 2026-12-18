@@ -104,7 +104,7 @@ impl Adapter for Claude {
     /// Skills in ~/.claude/skills, MCP servers from `mcpServers` in ~/.claude.json.
     fn tools(&self) -> Value {
         let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-        let cfg: Value = read_capped(&home.join(".claude.json"), CONFIG_MAX, false).and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
+        let cfg: Value = read_capped(&home.join(".claude.json"), CONFIG_MAX, false, None).and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
         let mcp = cfg["mcpServers"].as_object().into_iter().flatten().map(|(name, v)| (name.clone(), v.get("url").is_some())).collect();
         tool_list(&home.join(".claude/skills"), mcp)
     }
