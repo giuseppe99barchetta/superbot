@@ -4,6 +4,7 @@
   import { store, botState } from "../lib/store.svelte.ts";
   import { md } from "../lib/md.ts";
   import { retryTarget } from "../lib/msg.ts";
+  import { away as awayState, awayLines } from "../lib/away.svelte.ts";
   import { HARNESS_NAMES } from "../lib/format.ts";
   import { ICONS } from "../lib/icons.ts";
   import type { Message } from "../lib/types.ts";
@@ -75,6 +76,9 @@
     if (store.phone && store.pane === "main" && store.view === "chat" && b?.id) tick().then(() => backBtn?.focus({ preventScroll: true }));
   });
 
+  const gone = $derived(b ? awayState[b.id] : null);
+  const goneLines = $derived(gone ? awayLines(gone) : []);
+  const since = (ts: number) => (dayOf(ts) === dayOf(Date.now()) ? hhmm(ts) : new Date(ts).toLocaleDateString([], { month: "short", day: "numeric" }) + " " + hhmm(ts));
   const retry = $derived(retryTarget(list, !!b?.working));
   const done = (btn: HTMLElement) => { btn.classList.add("is-done"); setTimeout(() => btn.classList.remove("is-done"), 1200); };
   const copy = (btn: HTMLElement, text: string) =>
@@ -151,6 +155,16 @@
         </div>
       {:else}
         <div class="thread">
+          {#if gone && goneLines.length}
+            <section class="away" role="status" aria-label="While you were away">
+              <h2>While you were away <span>· since {since(gone.since)}</span></h2>
+              <ul>
+                {#each goneLines as l (l)}<li>{l}</li>{/each}
+                {#each gone.tasks.items as t (t.id)}<li><button type="button" class="link" onclick={() => move("view", () => store.openTask(t.id))}>#{t.id} {t.title || "Task"}</button> <span class="away-st" data-st={t.status}>{t.status}</span></li>{/each}
+              </ul>
+              <button type="button" class="btn-icon sm away-x" aria-label="Dismiss summary" onclick={() => store.dismissAway(b.id)}><Icon name="close" /></button>
+            </section>
+          {/if}
           {#each list as m, i (m.id)}
             {#if i === 0 || dayOf(m.at) !== dayOf(list[i - 1].at)}<div class="day"><span>{dayLabel(m.at)}</span></div>{/if}
             {#if m.role === "user"}
@@ -205,6 +219,11 @@
 
 <style>
   .who-text { display: grid; min-width: 0; }
+  .away { position: relative; padding: 14px 44px 14px 16px; border-radius: var(--r-md); background: var(--bg-sunken); box-shadow: var(--edge); font-size: var(--t-sm); }
+  .away h2 { margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); } .away h2 span { font-weight: var(--w-reg); color: var(--fg-dim); }
+  .away ul { margin: 0; padding-left: 18px; display: grid; gap: 2px; }
+  .away-st { color: var(--fg-dim); font-size: var(--t-xs); } .away-st[data-st="failed"], .away-st[data-st="interrupted"] { color: var(--fail-ink); }
+  .away-x { position: absolute; top: 8px; right: 8px; }
   .msg-actions { display: flex; gap: 2px; margin-left: 32px; }
   .msg.you .msg-actions { margin-left: 0; }
   :global(.messages button.act) { min-width: 28px; height: 28px; padding: 0 4px; display: inline-grid; place-items: center; border-radius: var(--r-xs); color: var(--fg-dim); font-size: var(--t-xs); font-weight: var(--w-semi); }
