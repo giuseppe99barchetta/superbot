@@ -807,10 +807,6 @@ impl Db {
         self.c().execute("UPDATE messages SET status = ? WHERE id = ?", params![status, id]).unwrap();
     }
 
-    pub fn set_question(&self, id: i64, q: &Value) {
-        self.c().execute("UPDATE messages SET question = ? WHERE id = ?", params![q.to_string(), id]).unwrap();
-    }
-
     // Approvals
 
     /// Decides an approval card once, atomically: `Some(option)` before its deadline picks it,
@@ -837,6 +833,22 @@ impl Db {
             }
         }
         // Under the connection's lock, read and write are one step.
+        c.execute("UPDATE messages SET question = ? WHERE id = ?", params![q.to_string(), id]).unwrap();
+        Settle::Done(q)
+    }
+
+    /// Picks an option of a Bot's choice or handoff card, once, atomically (approvals: `settle_approval`).
+    /// Missing: no such card for this Bot, or no such option.
+    pub fn pick_question(&self, bot_id: &str, id: i64, option: u64) -> Settle {
+        let c = self.c();
+        let Some(mut q) = get_message(&c, id).ok().filter(|m| m.bot_id == bot_id).and_then(|m| m.question).filter(|q| q["approval"] != true) else { return Settle::Missing };
+        if !q["picked"].is_null() {
+            return Settle::Already(q);
+        }
+        if q["options"].get(option as usize).and_then(Value::as_str).is_none() {
+            return Settle::Missing;
+        }
+        q["picked"] = option.into();
         c.execute("UPDATE messages SET question = ? WHERE id = ?", params![q.to_string(), id]).unwrap();
         Settle::Done(q)
     }

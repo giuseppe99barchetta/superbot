@@ -924,7 +924,7 @@ impl App {
         }
     }
 
-    fn push_card(&self, id: i64) {
+    pub fn push_card(&self, id: i64) {
         if let Some(m) = self.db.message(id) {
             self.push_message(&m);
         }

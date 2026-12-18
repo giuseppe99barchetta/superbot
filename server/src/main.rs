@@ -16,7 +16,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
-use db::{BotPatch, Db};
+use db::{BotPatch, Db, Settle};
 use runner::{App, Config, Limits};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -513,22 +513,28 @@ async fn send_message(State(app): State<AppState>, Path(id): Path<String>, heade
         let msg = app.answer_approval(&id, mid.unwrap(), option).map_err(|e| ApiError(StatusCode::CONFLICT, e))?;
         return Ok((StatusCode::ACCEPTED, Json(json!(msg))));
     }
-    let text = v["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("Text is required"))?;
-    let text: String = text.chars().take(100_000).collect();
-    // Answering a choice card: remember which option was picked.
-    if let (Some(mid), Some(opt)) = (v["answer"]["messageId"].as_i64(), v["answer"]["option"].as_u64())
-        && let Some(mut q) = app.db.message(mid).filter(|m| m.bot_id == id).and_then(|m| m.question)
-    {
-        q["picked"] = json!(opt);
-        app.db.set_question(mid, &q);
-    }
-    // Answering a handoff card the Bot is still waiting on: hand the answer to it directly.
-    if let Some(tx) = v["answer"]["messageId"].as_i64().and_then(|mid| app.take_handoff(mid)) {
-        let msg = app.db.add_message(&id, "user", &text, None, false, Some("done"));
-        app.push_message(&msg);
-        let _ = tx.send(text);
-        return Ok((StatusCode::ACCEPTED, Json(json!(msg))));
-    }
+    // Answering a choice or handoff card: decided once, and the answer is the option's own text.
+    let text = if let Some(mid) = mid {
+        let option = v["answer"]["option"].as_u64().ok_or_else(|| bad("option is required"))?;
+        let q = match app.db.pick_question(&id, mid, option) {
+            Settle::Missing => return Err(bad("No such card or option")),
+            Settle::Already(_) => return Err(ApiError(StatusCode::CONFLICT, "This card was already answered".into())),
+            Settle::Done(q) => q,
+        };
+        app.push_card(mid);
+        let text = q["options"][option as usize].as_str().unwrap_or_default().to_string();
+        // The Bot is still waiting on this handoff: hand the answer to it directly.
+        if let Some(tx) = app.take_handoff(mid) {
+            let msg = app.db.add_message(&id, "user", &text, None, false, Some("done"));
+            app.push_message(&msg);
+            let _ = tx.send(text);
+            return Ok((StatusCode::ACCEPTED, Json(json!(msg))));
+        }
+        text
+    } else {
+        let text = v["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("Text is required"))?;
+        text.chars().take(100_000).collect()
+    };
     let msg = app.db.add_message(&id, "user", &text, None, false, Some("queued"));
     app.push_message(&msg);
     app.enqueue(msg.clone());

@@ -3204,3 +3204,32 @@ fn web_files_are_the_built_app_with_an_etag_that_answers_304() {
         assert!(raw(path, "If-None-Match: \"other\"\r\n").0.contains(" 200 "), "{path} with another ETag");
     }
 }
+
+/// Two pages answer the same card at once: one wins, the other gets 409, and only one answer goes to the Bot.
+#[test]
+fn a_question_is_answered_once() {
+    let s = Server::start();
+    let (p, a) = (s.primary(), s.bot("Ann"));
+    s.script(&a, r#"case "$PROMPT" in pick) say 'Pick one\n```question\n{\"title\":\"Which?\",\"options\":[\"A\",\"B\"]}\n```';; *) say ok;; esac"#);
+    s.user(&a, "pick");
+    s.idle();
+    let card = s.messages(&a).into_iter().find(|m| !m["question"].is_null()).unwrap();
+    let path = format!("/api/bots/{a}/messages");
+    let body = |k: u64| json!({ "text": "my own words", "answer": { "messageId": card["id"], "option": k } });
+    assert_eq!(s.http("POST", &path, body(2)).0, 400, "no such option");
+    assert_eq!(s.http("POST", &format!("/api/bots/{p}/messages"), body(0)).0, 400, "another Bot's card");
+    let mut codes: Vec<(u16, u64)> = std::thread::scope(|t| {
+        let all: Vec<_> = [0, 1].map(|k| { let (s, path, b) = (&s, &path, body(k)); t.spawn(move || (s.http("POST", path, b).0, k)) }).into();
+        all.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    codes.sort();
+    assert_eq!(codes.iter().map(|c| c.0).collect::<Vec<_>>(), [202, 409]);
+    let won = codes[0].1;
+    s.idle();
+    let answers: Vec<_> = s.role(&a, "user").into_iter().filter(|m| m["text"] != "pick").collect();
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(answers[0]["text"], json!(["A", "B"][won as usize]), "the option's text, not the client's");
+    let after = s.messages(&a).into_iter().find(|m| m["id"] == card["id"]).unwrap();
+    assert_eq!(after["question"]["picked"], json!(won));
+    assert_eq!(s.http("POST", &path, body(won)).0, 409, "answered already");
+}
