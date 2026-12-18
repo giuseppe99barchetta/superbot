@@ -23,7 +23,8 @@
     return () => clearInterval(t);
   });
   const left = $derived(q.expiresAt ? Math.max(0, q.expiresAt - now) : 0);
-  const share = $derived(q.expiresAt && at ? Math.min(1, left / Math.max(1, q.expiresAt - at)) : 1);
+  // Without the card's time (Needs you) the ring is full at 15 minutes or more.
+  const share = $derived(q.expiresAt ? Math.min(1, left / (at ? Math.max(1, q.expiresAt - at) : 15 * 60_000)) : 1);
   const clock = (ms: number) => { const s = Math.ceil(ms / 1000); return s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s / 60) % 60} min` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
   const hhmm = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
@@ -42,10 +43,10 @@
   }
 </script>
 
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<article class="ask" data-state={phase} aria-labelledby="ask-{id}" style:view-transition-name="ask-{id}" onkeydown={keydown}>
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
+<article class="ask" data-state={phase} aria-labelledby="ask-{id}" tabindex={from ? 0 : undefined} style:view-transition-name="ask-{id}" onkeydown={keydown}>
   <header class="ask-head">
-    {#if from}<Avatar bot={from.bot} size={28} state={phase === "wait" ? "wait" : ""} /><span class="ask-from"><b>{from.bot.name}</b><span>{from.where}</span></span>{/if}
+    {#if from}<Avatar bot={from.bot} size={28} state={phase === "wait" ? "wait" : ""} /><span class="ask-from"><button type="button" class="link" onclick={() => store.openChat(botId)}><b>{from.bot.name}</b></button><span>{from.where}</span></span>{/if}
     <span class="ask-kind" data-kind={kind}>{kind}</span>
     {#if phase === "wait" && q.expiresAt}
       <span class="ask-timer" style:--left={share} title="Expires at {hhmm(q.expiresAt)}"><span class="ring" aria-hidden="true"></span>{clock(left)}<span class="sr-only"> left, expires at {hhmm(q.expiresAt)}</span><span aria-hidden="true"> left</span></span>
