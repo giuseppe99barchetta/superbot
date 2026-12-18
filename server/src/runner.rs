@@ -183,6 +183,13 @@ pub struct App {
     closing: AtomicBool,
 }
 
+/// The server's local midnight (ms) and today's date as YYYYMMDD.
+pub fn today() -> (i64, i64) {
+    let day = Local::now().date_naive();
+    let midnight = day.and_hms_opt(0, 0, 0).and_then(|t| t.and_local_timezone(Local).earliest()).map_or(0, |t| t.timestamp_millis());
+    (midnight, day.format("%Y%m%d").to_string().parse().unwrap_or(0))
+}
+
 impl App {
     pub fn new(db: Db, cfg: Config, screens: Option<Screens>) -> Arc<App> {
         Arc::new(App { db, cfg, tx: broadcast::channel(1024).0, screens, state: Mutex::default(), waiters: Mutex::default(), git: Default::default(), closing: AtomicBool::new(false) })
@@ -255,12 +262,21 @@ impl App {
 
     /// After a run's cost: the first time today the Bot reaches its daily budget, tell Telegram and the pages.
     fn check_budget(&self, bot: &Bot) {
-        let day = Local::now().date_naive();
-        let midnight = day.and_hms_opt(0, 0, 0).and_then(|t| t.and_local_timezone(Local).earliest()).map_or(0, |t| t.timestamp_millis());
-        let today = day.format("%Y%m%d").to_string().parse().unwrap_or(0);
+        let (midnight, today) = today();
         let Some((spent, budget)) = self.db.budget_due(&bot.id, midnight, today) else { return };
         crate::telegram::notice(&self.db, &format!("Budget alert: {} spent ${spent:.2} today (API-equivalent), over its ${budget:.2} daily budget.", bot.name));
         self.send(json!({ "type": "budget", "botId": bot.id, "spentUsd": spent, "budgetUsd": budget }));
+    }
+
+    /// What each Bot spent today (API-equivalent), from midnight local time.
+    pub fn spent_today(&self) -> HashMap<String, f64> {
+        let mut by_bot = HashMap::new();
+        for u in self.db.usage(today().0, None) {
+            if let (Some(bot), Some(c)) = (u["botId"].as_str(), u["costUsd"].as_f64()) {
+                *by_bot.entry(bot.to_string()).or_default() += c;
+            }
+        }
+        by_bot
     }
 
     // What goes out about a Bot, a task, or a routine is read and sent under the state lock: the last update

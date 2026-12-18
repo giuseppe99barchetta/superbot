@@ -4079,3 +4079,39 @@ fn a_bot_over_its_daily_budget_is_told_once_on_telegram() {
     let (code, body) = put(USER, json!({ "usd": null }));
     assert_eq!((code, serde_json::from_str::<Value>(&body).unwrap()["budgetUsd"].clone()), (200, Value::Null));
 }
+
+// Telegram: how things are
+
+#[test]
+fn telegram_status_limits_and_tasks_only_read() {
+    let s = telegram();
+    let main = s.primary();
+    let b = s.bot("my_bot");
+    let st = s.bot("Status"); // a Bot named like a command: the command wins
+    s.script(&b, "echo broke >&2; exit 1");
+    let id = task_id(&s.ok(&main, &["delegate", "--title", "Fix *it*", "my_bot", "do"]));
+    assert!(s.delivered(&main, id).starts_with("Task failed: "));
+    s.idle();
+    let messages = |bot: &str| s.db().query_row("SELECT count(*) FROM messages WHERE bot_id = ?", [bot], |r| r.get::<_, i64>(0)).unwrap();
+    let before = (messages(&main), messages(&b), messages(&st));
+    let mut other = text_update(9, 777, "/status");
+    other["message"]["chat"]["id"] = json!(777);
+    let cmds = ["/status", "/stato", "/limits", "/limiti", "/tasks", "/task", &format!("/task {id}"), "/task 999999"];
+    let list: Vec<Value> = cmds.iter().enumerate().map(|(i, c)| text_update(10 + i as i64, CHAT, c)).chain([other]).collect();
+    s.updates(json!(list));
+    until("answers", || s.sent("sendMessage").len() == cmds.len());
+    let sent = s.sent("sendMessage");
+    assert!(sent.iter().all(|m| m["chat_id"] == json!(CHAT)), "the other chat gets nothing");
+    let text = |i: usize| sent[i]["text"].as_str().unwrap().to_string();
+    // Markdown: names in bold, an underscore stays.
+    assert!(text(0).contains("<b>my_bot</b> — idle") && text(0).contains("<b>Status</b> — idle") && text(0).contains("Queue: 0 queued, 0 running"), "{}", text(0));
+    assert_eq!(text(0), text(1), "Italian alias");
+    assert!(text(2).contains("Cost today: $0.00") && text(2) == text(3), "{}", text(2));
+    assert!(text(4).contains(&format!("#{id} my_bot — failed — Fix *it* (")) && text(4) == text(5), "{}", text(4));
+    assert!(text(6).starts_with(&format!("<b>#{id} Fix *it*</b> — failed\nBot: my_bot")) && text(6).contains("broke"), "{}", text(6));
+    assert_eq!(text(7), "No task #999999.");
+    assert!(sent.iter().all(|m| m["parse_mode"] == "HTML"));
+    // Nothing reached a Bot.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!((messages(&main), messages(&b), messages(&st)), before);
+}

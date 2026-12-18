@@ -95,6 +95,17 @@ fn verdict(disk: Option<(u64, u64)>, mem: Option<(u64, u64)>, backup: Option<i64
     (level, w)
 }
 
+/// A warning in words, for Telegram.
+pub fn words(code: &str) -> &'static str {
+    match code {
+        "disk_low" => "disk low",
+        "mem_low" => "memory low",
+        "backup_old" => "last backup over a week old",
+        "telegram_down" => "Telegram not answering",
+        _ => "unknown",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

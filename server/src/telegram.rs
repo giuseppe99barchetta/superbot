@@ -25,7 +25,15 @@ const FOLLOW_MS: i64 = 24 * 3_600_000;
 pub static ON: AtomicBool = AtomicBool::new(false);
 /// When getUpdates last answered (ms), 0 never: for the health check.
 pub static LAST_OK: AtomicI64 = AtomicI64::new(0);
-const HELP: &str = "Write a message for the main Bot, or /name text for another Bot. /bots lists them.";
+const HELP: &str = "Write a message for the main Bot, or /name text for another Bot. /bots lists them. /status, /limits, /tasks [id] show how things are (these names win over a Bot's).";
+
+/// What to answer: plain text, Markdown, or a report read off the async threads.
+enum Reply {
+    Plain(String),
+    Md(String),
+    Status,
+    Limits,
+}
 
 #[derive(Clone)]
 struct Tg {
@@ -310,7 +318,19 @@ async fn handle(app: &Arc<App>, tg: &Tg, update: i64, u: &Value, bridge_mid: i64
         log("ignored an update from another chat or of another kind");
     }
     let text = deliver.as_ref().map(|(bot, t)| (bot.as_str(), format!("{PREFIX}{t}")));
-    let replies: Vec<_> = reply.into_iter().map(|r| (html::split(&html::escape(&r)), None)).collect();
+    // Reports read files and may run a harness: off the async threads.
+    let report = |f: fn(&App) -> String| {
+        let app = app.clone();
+        async move { tokio::task::spawn_blocking(move || f(&app)).await.unwrap_or_default() }
+    };
+    let parts = match reply {
+        Some(Reply::Plain(t)) => Some(html::split(&html::escape(&t))),
+        Some(Reply::Md(t)) => Some(html::split(&html::to_html(&t))),
+        Some(Reply::Status) => Some(html::split(&html::to_html(&report(status).await))),
+        Some(Reply::Limits) => Some(html::split(&html::to_html(&report(limits).await))),
+        None => None,
+    };
+    let replies: Vec<_> = parts.into_iter().map(|p| (p, None)).collect();
     if let Some(Some(msg)) = app.db.tg_deliver(update, text.as_ref().map(|(b, t)| (*b, t.as_str())), &replies) {
         app.push_message(&msg);
         app.enqueue(msg);
@@ -318,7 +338,7 @@ async fn handle(app: &Arc<App>, tg: &Tg, update: i64, u: &Value, bridge_mid: i64
 }
 
 /// Where a message goes: (Bot, text), or a reply for the user.
-fn route(app: &App, m: &Value) -> (Option<(String, String)>, Option<String>) {
+fn route(app: &App, m: &Value) -> (Option<(String, String)>, Option<Reply>) {
     let text = m["text"].as_str().unwrap_or("").trim();
     let bots = app.db.bots();
     let (bot, text) = match text.strip_prefix('/') {
@@ -330,19 +350,142 @@ fn route(app: &App, m: &Value) -> (Option<(String, String)>, Option<String>) {
             let (cmd, rest) = cmd.split_once(char::is_whitespace).unwrap_or((cmd, ""));
             let cmd = slug(cmd.split('@').next().unwrap_or(""));
             let found: Vec<_> = bots.iter().filter(|b| slug(&b.name) == cmd).collect();
+            let plain = |t: String| (None, Some(Reply::Plain(t)));
             match (cmd.as_str(), found.as_slice(), rest.trim()) {
-                ("start" | "help", _, _) => return (None, Some(HELP.into())),
+                ("start" | "help", _, _) => return plain(HELP.into()),
                 ("bots", _, _) => {
                     let line = |b: &crate::db::Bot| format!("/{}{}", slug(&b.name), if app.bot_view(b)["active"] != json!(0) { " (working)" } else { "" });
-                    return (None, Some(bots.iter().map(line).collect::<Vec<_>>().join("\n")));
+                    return plain(bots.iter().map(line).collect::<Vec<_>>().join("\n"));
+                }
+                // Read only. These names win over a Bot called the same.
+                ("status" | "stato", _, _) => return (None, Some(Reply::Status)),
+                ("limits" | "limiti", _, _) => return (None, Some(Reply::Limits)),
+                ("tasks" | "task", _, "") => return (None, Some(Reply::Md(tasks(app)))),
+                ("tasks" | "task", _, id) => {
+                    let id = id.trim_start_matches('#');
+                    return match id.parse::<i64>().ok().and_then(|id| app.db.task(id)) {
+                        Some(t) => {
+                            let phase = app.all_tasks(None).into_iter().find(|v| v["id"] == t.id).and_then(|v| v["phase"].as_str().map(String::from));
+                            (None, Some(Reply::Md(task(&t, phase))))
+                        }
+                        None => plain(format!("No task #{id}.")),
+                    };
                 }
                 (_, [b], rest) if !rest.is_empty() => (*b, rest),
-                (_, [_], _) => return (None, Some(format!("Write the message after the name: /{cmd} text"))),
-                _ => return (None, Some("No Bot by that name. /bots lists them.".into())),
+                (_, [_], _) => return plain(format!("Write the message after the name: /{cmd} text")),
+                _ => return plain("No Bot by that name. /bots lists them.".into()),
             }
         }
     };
     ((!text.is_empty()).then(|| (bot.id.clone(), text.to_string())), None)
+}
+
+/// Text that Markdown shows as it is.
+fn md(s: &str) -> String {
+    s.chars().fold(String::new(), |mut o, c| {
+        if "\\`*_[]()<>#+-.!|~".contains(c) {
+            o.push('\\');
+        }
+        o.push(c);
+        o
+    })
+}
+
+/// "5m", "3h", "2d".
+fn age(ms: i64) -> String {
+    let m = ms.max(0) / 60_000;
+    match m {
+        0..60 => format!("{m}m"),
+        60..1440 => format!("{}h", m / 60),
+        _ => format!("{}d", m / 1440),
+    }
+}
+
+/// /status: each visible Bot, the queue, and health warnings.
+fn status(app: &App) -> String {
+    let mut out: Vec<String> = app.db.bots().iter().filter(|b| !b.hidden).take(20).map(|b| {
+        let v = app.bot_view(b);
+        let n = v["active"].as_i64().unwrap_or(0);
+        let state = match () {
+            _ if v["attention"] == "wait" => "waiting for you".to_string(),
+            _ if n > 0 => format!("working ({n} task{})", if n == 1 { "" } else { "s" }),
+            _ => "idle".into(),
+        };
+        format!("**{}** — {state}", md(&b.name))
+    }).collect();
+    let open: Vec<_> = app.db.all_tasks(None).into_iter().filter(|t| t.finished_at.is_none()).collect();
+    let running = open.iter().filter(|t| t.status == "running").count();
+    out.push(format!("Queue: {} queued, {running} running", open.len() - running));
+    let h = crate::health::check(&app.cfg.data_dir);
+    out.extend(h["warnings"].as_array().into_iter().flatten().filter_map(|w| Some(format!("⚠ {}", crate::health::words(w.as_str()?)))));
+    out.join("\n")
+}
+
+/// /limits: each harness's usage windows, paused harnesses, today's cost and budgets.
+fn limits(app: &App) -> String {
+    let window = |w: &Value, name: &str| {
+        let used = w["used_percent"].as_f64()?;
+        let resets = match (w["resets"].as_str(), w["resets_at"].as_i64()) {
+            (Some(r), _) => format!(" (resets {})", md(r)),
+            (_, Some(at)) => chrono::DateTime::from_timestamp_millis(at).map(|t| format!(" (resets {})", t.with_timezone(&chrono::Local).format("%H:%M"))).unwrap_or_default(),
+            _ => String::new(),
+        };
+        Some(format!("{name}: {used:.0}%{resets}"))
+    };
+    let mut out = vec![];
+    for h in crate::adapters::installed() {
+        if let Some(l) = crate::adapters::limits(h) {
+            let w: Vec<String> = [("five_hour", "5h"), ("week", "7d")].iter().filter_map(|(k, n)| window(&l[*k], n)).collect();
+            if !w.is_empty() {
+                out.push(format!("{h} — {}", w.join(" · ")));
+            }
+        }
+    }
+    for (h, until) in app.paused() {
+        let at = chrono::DateTime::from_timestamp_millis(until).map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string()).unwrap_or_default();
+        out.push(format!("{h} paused until {at}"));
+    }
+    if out.is_empty() {
+        out.push("No harness tells its limits.".into());
+    }
+    let spent = app.spent_today();
+    out.push(format!("Cost today: ${:.2}", spent.values().fold(0.0, |a, b| a + b)));
+    for b in app.db.bots() {
+        if let Some(budget) = app.db.kv(&format!("budget:{}", b.id)) {
+            out.push(format!("{} ${:.2}/${:.2}", md(&b.name), spent.get(&b.id).copied().unwrap_or(0.0), budget as f64 / 100.0));
+        }
+    }
+    out.join("\n")
+}
+
+/// /tasks: the last 8, open or finished in the last 24 hours.
+fn tasks(app: &App) -> String {
+    let mut list = app.db.all_tasks(Some(now() - 24 * 3_600_000));
+    list.sort_by_key(|t| -t.id);
+    let lines: Vec<String> = list.iter().take(8).map(|t| {
+        let at = t.finished_at.or(t.started_at).unwrap_or(t.created_at);
+        format!("#{} {} — {} — {} ({})", t.id, md(t.bot_name.as_deref().unwrap_or("deleted Bot")), t.status, md(t.title.as_deref().unwrap_or("")), age(now() - at))
+    }).collect();
+    if lines.is_empty() { "No tasks in the last 24 hours.".into() } else { lines.join("\n") }
+}
+
+/// /task <id>: its state, phase, time, cost, and the start of its result or error.
+fn task(t: &crate::db::Task, phase: Option<String>) -> String {
+    let mut out = vec![format!("**#{} {}** — {}", t.id, md(t.title.as_deref().unwrap_or("")), t.status), format!("Bot: {}", md(t.bot_name.as_deref().unwrap_or("deleted Bot")))];
+    if let Some(p) = phase.filter(|p| !p.is_empty()) {
+        out.push(format!("Now: {}", md(&p)));
+    }
+    if let Some(start) = t.started_at {
+        out.push(format!("Took: {}", age(t.finished_at.unwrap_or_else(now) - start)));
+    }
+    if let Some(c) = t.cost_usd {
+        out.push(format!("Cost: ${c:.2}"));
+    }
+    if let Some(text) = t.error.as_deref().or(t.result.as_deref()).filter(|s| !s.is_empty()) {
+        out.push(String::new());
+        out.push(md(&text.chars().take(300).collect::<String>()));
+    }
+    out.join("\n")
 }
 
 /// A button on an approval card: answers it. None if the press isn't the user's.
