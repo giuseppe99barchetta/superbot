@@ -13,6 +13,7 @@
   import type { IconName } from "../lib/icons.ts";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
+  import { move } from "../lib/motion.ts";
   import ModelPicker from "./ModelPicker.svelte";
   import Updates from "./Updates.svelte";
 
@@ -107,7 +108,7 @@
         <legend>Theme <span>This device only</span></legend>
         {#each THEMES as [value, v, label, help] (v)}
           <label class="theme-opt" data-v={v}>
-            <input type="radio" name="theme" {value} checked={store.scheme === value} onchange={() => store.setScheme(value)} />
+            <input type="radio" name="theme" {value} checked={store.scheme === value} onchange={() => move("theme", () => store.setScheme(value))} />
             <span class="theme-prev" aria-hidden="true"><i></i><i></i><i></i></span>
             <span>{label}{#if help}<small>{help}</small>{/if}</span>
           </label>

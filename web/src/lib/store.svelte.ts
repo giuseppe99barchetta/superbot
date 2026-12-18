@@ -3,6 +3,7 @@
 import * as api from "./api.ts";
 import type { BotPatch } from "./api.ts";
 import type { Bot, Limits, Message, PendingCard, Routine, ServerEvent, Task, TaskDetail } from "./types.ts";
+import { move } from "./motion.ts";
 
 export type View = "chat" | "inbox" | "tasks"; // what the middle column shows
 export type Pane = "list" | "main" | "panel"; // phone: the one pane on screen
@@ -608,7 +609,7 @@ export class Store {
     addEventListener("storage", this.applyPrefs); // another tab changed them
     addEventListener("storage", this.followDraft); // and drafts
     const phone = matchMedia("(max-width: 720px)");
-    addEventListener("popstate", () => { if (this.phone) this.followHistory(); });
+    addEventListener("popstate", () => { if (this.phone) move("view", () => this.followHistory()); });
     phone.addEventListener("change", () => {
       this.phone = phone.matches;
       if (!phone.matches) { if (depth()) history.go(-depth()); return; } // or Back would first walk through views that aren't there

@@ -8,6 +8,7 @@
   import type { Task } from "../lib/types.ts";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
+  import { focusBack, move } from "../lib/motion.ts";
   import ModelPicker from "./ModelPicker.svelte";
 
   const b = $derived(store.bot(store.details.bot));
@@ -22,8 +23,8 @@
   $effect(() => { if (!live) return; const t = setInterval(() => (now = Date.now()), 1000); return () => clearInterval(t); });
 
   let closeBtn = $state<HTMLButtonElement>();
-  onMount(() => closeBtn?.focus({ preventScroll: true }));
-  const onkey = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented && !store.settingsOpen && !document.querySelector("dialog[open]")) store.closePanel(); };
+  onMount(() => { const back = focusBack('.chat-head [aria-label="Details"]'); closeBtn?.focus({ preventScroll: true }); return back; });
+  const onkey = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented && !store.settingsOpen && !document.querySelector("dialog[open]")) move("panel", store.closePanel); };
 
   const title = (t: Task) => t.title || t.text || `Task #${t.id}`;
   const stateText = (t: Task) => (t.status !== "queued" ? STATES[t.status] ?? t.status : t.waitsFor ? `Waiting for task #${t.waitsFor}` : "Waiting for a free slot or folder");
@@ -78,9 +79,9 @@
 {#if b}
   <aside class="panel" aria-label="{b.name} details">
     <header class="panel-top">
-      <button type="button" class="btn-icon only-phone" aria-label="Back" onclick={() => store.closePanel()}><Icon name="back" /></button>
+      <button type="button" class="btn-icon only-phone" aria-label="Back" onclick={() => move("panel", store.closePanel)}><Icon name="back" /></button>
       <span class="grow"></span>
-      <button type="button" class="btn-icon" aria-label="Close details" title="Close" bind:this={closeBtn} onclick={() => store.closePanel()}><Icon name="close" /></button>
+      <button type="button" class="btn-icon" aria-label="Close details" title="Close" bind:this={closeBtn} onclick={() => move("panel", store.closePanel)}><Icon name="close" /></button>
     </header>
     <div class="hero">
       <Avatar bot={b} size={88} />
