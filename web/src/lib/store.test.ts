@@ -270,6 +270,20 @@ test("after an unsure send, Enter or Send never POST it again; only Send again d
   assert.equal(calls.filter((c) => c.startsWith("POST")).length, 2);
 });
 
+test("two tabs: the confirmed send clears only what still holds the sent text", async () => {
+  const s = fresh();
+  await s.load();
+  s.input = "hello";
+  const slow = deferred<unknown>();
+  routes["/api/bots/p/messages"] = slow.promise;
+  const sending = s.send();
+  saved.set("draft:p", "new draft"); // the other tab wrote it meanwhile
+  slow.resolve(msg(9, "p", { role: "user", text: "hello" }));
+  assert.equal(await sending, true);
+  assert.equal(saved.get("draft:p"), "new draft", "the other tab's draft stays in storage");
+  assert.equal(new Store().draftOf("p"), "new draft", "after a reload it is in the field");
+});
+
 test("a refusal (4xx) is certain: a normal Retry", async () => {
   const s = fresh();
   await s.load();

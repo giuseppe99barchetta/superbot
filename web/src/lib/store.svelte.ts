@@ -380,7 +380,9 @@ export class Store {
       return false;
     }
     delete this.sending[id];
-    if (this.draftOf(id).trim() === text) this.setDraft(id, "");
+    // Memory and storage apart: another tab may have written a new draft for this Bot meanwhile.
+    if (this.inputs[id]?.trim() === text) this.inputs[id] = "";
+    if (ls.get(`draft:${id}`)?.trim() === text) ls.set(`draft:${id}`, null);
     return true;
   }
   /** Retry, or Send again: only the text that didn't go, of that Bot. */
@@ -589,6 +591,7 @@ export class Store {
   start() {
     this.applyPrefs();
     addEventListener("storage", this.applyPrefs); // another tab changed them
+    addEventListener("storage", (e) => { if (e.key?.startsWith("draft:")) this.inputs[e.key.slice(6)] = e.newValue ?? ""; }); // and drafts
     const phone = matchMedia("(max-width: 720px)");
     addEventListener("popstate", () => { if (this.phone) this.followHistory(); });
     phone.addEventListener("change", () => {
