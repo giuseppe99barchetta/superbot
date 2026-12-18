@@ -66,6 +66,8 @@ g worktree remove --force "$W" 2>/dev/null || true
 g worktree add --detach "$W" "$TIP"
 export CARGO_TARGET_DIR=$STATE/target SUPERBOT_COMMIT=$TIP
 cd "$W"
+# The UI goes into botd (include_bytes! of web/dist): build it first. Lockfile + --ignore-scripts; a failed check or build stops here, before any artifact.
+nice -n 10 flock /tmp/superbot-cargo.lock sh -c 'npm --prefix web ci --ignore-scripts --no-audit --no-fund --prefer-offline && NODE_OPTIONS=--max-old-space-size=1024 npm --prefix web run build' 9>&-
 nice -n 10 flock /tmp/superbot-cargo.lock cargo build --release --offline -j2 9>&-
 nice -n 10 flock /tmp/superbot-cargo.lock cargo test --release --offline -j2 9>&-
 # A fresh folder of our own per run; checksums of the copies; COMMIT last, so a set without it is never complete.

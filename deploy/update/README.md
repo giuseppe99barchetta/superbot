@@ -12,7 +12,7 @@ Copy `update.conf.example` to `~/.config/superbot/update.conf` and fill in the p
 
 ## Commands
 
-- `prepare.sh --expect <sha>`: `<sha>` is the full sha of `origin/main` that was reviewed and approved. It fetches `origin` in `SRC`, and stops before building anything if `origin/main` is not that sha, if the checkout is dirty, or if `origin/main` does not descend from the installed commit. Nothing new: "already up to date", exit 0. Otherwise it builds and tests in a separate worktree, writes `botd`, `botctl`, `SHA256SUMS` and `COMMIT` into a new folder and publishes it as `NEW_DIR`, then runs `deploy.sh --dry-run`. It never arms. It holds `STATE/deploy.lock` for the whole run and refuses to start while a deploy is armed or pending.
+- `prepare.sh --expect <sha>`: `<sha>` is the full sha of `origin/main` that was reviewed and approved. It fetches `origin` in `SRC`, and stops before building anything if `origin/main` is not that sha, if the checkout is dirty, or if `origin/main` does not descend from the installed commit. Nothing new: "already up to date", exit 0. Otherwise it builds the web app (`npm ci --ignore-scripts` + `npm run build`: type check, tests, Vite) and then builds and tests in a separate worktree, writes `botd`, `botctl`, `SHA256SUMS` and `COMMIT` into a new folder and publishes it as `NEW_DIR`, then runs `deploy.sh --dry-run`. It never arms. It holds `STATE/deploy.lock` for the whole run and refuses to start while a deploy is armed or pending.
 - `deploy.sh [--dry-run]`: arms the swap (one cron line, removed when done). Run it only after the owner approves.
 - `rollback.sh [--dry-run]`: arms the return to the previous version.
 - `test-prepare.sh`: tests `prepare.sh` on throwaway git repos with stub cargo, crontab and `deploy.sh`.
@@ -21,7 +21,7 @@ Order: read the diff `installed..origin/main` → `prepare.sh --expect <that sha
 
 State (`run.json`, `installed.json`, `deploy.log`, `deploy.lock`, DB backups) lives in `STATE`.
 
-The build runs the new code (build scripts, tests) as the calling user, with its access to the data and credentials: that is why only an approved sha is built.
+The build runs the new code (npm and build scripts, tests) as the calling user, with its access to the data and credentials: that is why only an approved sha is built.
 
 ## Queue
 

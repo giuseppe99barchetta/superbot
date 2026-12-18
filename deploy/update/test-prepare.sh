@@ -11,13 +11,19 @@ cat > "$T/bin/cargo" <<'S'
 #!/bin/sh
 echo "$1" >> "$HOME/cargo-calls"
 case "$1" in
-  build) mkdir -p "$CARGO_TARGET_DIR/release"; echo "botd-$SUPERBOT_COMMIT" > "$CARGO_TARGET_DIR/release/botd"; echo ctl > "$CARGO_TARGET_DIR/release/botctl"; chmod +x "$CARGO_TARGET_DIR/release/"*;;
+  build) [ -e "$HOME/ui-built" ] || { echo "web/dist missing" >&2; exit 1; }; mkdir -p "$CARGO_TARGET_DIR/release"; echo "botd-$SUPERBOT_COMMIT" > "$CARGO_TARGET_DIR/release/botd"; echo ctl > "$CARGO_TARGET_DIR/release/botctl"; chmod +x "$CARGO_TARGET_DIR/release/"*;;
   test) sleep 3 </dev/null >/dev/null 2>&1 &  # a child that outlives the tests, like real test daemons
         [ -z "${FAKE_TEST_FAIL:-}" ];;
 esac
 S
 printf '#!/bin/sh\n[ -e "$HOME/cron" ] && cat "$HOME/cron" || { echo "no crontab for t" >&2; exit 1; }\n' > "$T/bin/crontab"
-chmod +x "$T/bin/cargo" "$T/bin/crontab"
+# Stub npm: records the calls, "run build" fails with FAKE_UI_FAIL; cargo build refuses to run before the UI is built, like include_bytes! would.
+cat > "$T/bin/npm" <<'S'
+#!/bin/sh
+echo "$*" >> "$HOME/npm-calls"
+case "$*" in *"run build"*) [ -z "${FAKE_UI_FAIL:-}" ] || exit 1; touch "$HOME/ui-built";; esac
+S
+chmod +x "$T/bin/cargo" "$T/bin/crontab" "$T/bin/npm"
 cp "$HERE/prepare.sh" "$HERE/deploy.py" "$T/tool/"
 printf '#!/bin/sh\necho "$@" >> "%s/deploy-calls"\n' "$T" > "$T/tool/deploy.sh"; chmod +x "$T/tool/deploy.sh"
 export PATH="$T/bin:$PATH"
@@ -78,6 +84,12 @@ check "lock free as soon as prepare.sh exits (children do not inherit it)" 'floc
 check "build worktree and staging removed" '[ -z "$(git -C $H/src worktree list | sed 1d)" ] && [ -z "$(ls -d $H/state/new.* 2>/dev/null)" ]'
 push_new; echo "{\"commit\": \"$(git -C "$H/src" rev-parse --short HEAD~1)\"}" > "$H/state/installed.json"; rm -f "$T/deploy-calls"; run --expect "$(tip)"
 check "second run replaces the previous artifacts" '[ "$(rc)" = 0 ] && [ "$(cat $H/state/new/COMMIT)" = "$(tip)" ] && grep -q "botd-$(tip)" $H/state/new/botd'
+
+echo "AC4 UI build"
+mk u1; push_new; run --expect "$(tip)"
+check "npm ci --ignore-scripts then run build, both before cargo" '[ "$(rc)" = 0 ] && sed -n 1p $H/npm-calls | grep -q "^--prefix web ci --ignore-scripts" && sed -n 2p $H/npm-calls | grep -q "^--prefix web run build"'
+mk u2; push_new; FAKE_UI_FAIL=1 run --expect "$(tip)"
+check "UI build fails: exit != 0, no cargo, no artifacts, no deploy.sh" '[ "$(rc)" != 0 ] && no_build && [ ! -e $H/state/new ] && [ ! -e $T/deploy-calls ] && [ -z "$(ls -d $H/state/new.* 2>/dev/null)" ]'
 
 echo "AC25.3 failures arm nothing"
 mk c; push_new; FAKE_TEST_FAIL=1 run --expect "$(tip)"
