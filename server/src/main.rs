@@ -156,6 +156,7 @@ async fn main() {
         .route("/bots/{id}/messages", get(list_messages).post(send_message))
         .route("/bots/{id}/memory", post(remember))
         .route("/bots/{id}/read", post(mark_read))
+        .route("/bots/{id}/away", get(away))
         .route("/bots/{id}/stop", post(stop_bot))
         .route("/bots/{id}/routines", get(list_routines).post(create_routine))
         .route("/routines/{id}", patch(update_routine).delete(delete_routine))
@@ -550,11 +551,23 @@ async fn remember(State(app): State<AppState>, Path(id): Path<String>, Json(v): 
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn mark_read(State(app): State<AppState>, Path(id): Path<String>) -> Res {
+async fn mark_read(State(app): State<AppState>, Path(id): Path<String>, headers: header::HeaderMap) -> Res {
     need_bot(&app, &id)?;
+    // The user's visit, for "while you were away"; a Bot reading doesn't move it.
+    if by_user(&headers) {
+        app.db.set_kv(&format!("seen:{id}"), db::now());
+    }
     app.db.update_bot(&id, BotPatch { unread: Some(false), ..Default::default() });
     app.push_bot(&id);
     Ok(Json(json!({ "ok": true })))
+}
+
+/// What happened since the user's last visit, if that was 30 minutes ago or more; else null.
+async fn away(State(app): State<AppState>, Path(id): Path<String>, headers: header::HeaderMap) -> Res {
+    user_only(&headers)?;
+    need_bot(&app, &id)?;
+    let since = app.db.kv(&format!("seen:{id}")).filter(|s| db::now() - s >= 30 * 60_000);
+    Ok(Json(json!(since.and_then(|s| app.db.away(&id, s)))))
 }
 
 async fn stop_bot(State(app): State<AppState>, Path(id): Path<String>) -> Res {
