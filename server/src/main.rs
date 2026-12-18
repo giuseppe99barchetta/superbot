@@ -6,6 +6,7 @@ mod cron;
 mod db;
 mod runner;
 mod screen;
+mod settings;
 mod telegram;
 
 use axum::extract::{Path, Query, Request, State};
@@ -118,8 +119,8 @@ async fn main() {
     let workspace = workspace.canonicalize().expect("resolve WORKSPACE_DIR");
     let db = Db::open(&data_dir.join("app.sqlite")).expect("open database");
 
-    let limit = |k: &str, d: usize| env(k, "").parse().unwrap_or(d).max(1);
     let screens = screen::Screens::from_env(data_dir.join("screens"));
+    let limits = Limits::read(&db);
     let app = App::new(db, Config {
         data_dir,
         workspace,
@@ -133,7 +134,7 @@ async fn main() {
         quota_pause: Duration::from_secs(60 * env("QUOTA_PAUSE_MINUTES", "30").parse::<u64>().unwrap_or(30)),
         ask_timeout: Duration::from_secs(env("ASK_TIMEOUT_SECONDS", "540").parse().unwrap_or(540)),
         default_harness,
-        limits: Limits { workers: limit("MAX_WORKERS", 3), per_bot: limit("MAX_WORKERS_PER_BOT", 2), per_harness: limit("MAX_WORKERS_PER_HARNESS", 3) },
+        limits,
     }, screens);
 
     // First start: create the primary Bot.
@@ -161,6 +162,7 @@ async fn main() {
         .route("/tasks/{id}", get(show_task))
         .route("/tasks/{id}/cancel", post(cancel_task))
         .route("/usage", get(usage))
+        .route("/settings", get(get_settings).put(put_settings))
         .route("/handoff", post(handoff))
         .route("/approve", post(approve));
     let router = Router::new()
@@ -430,9 +432,13 @@ async fn create_bot(State(app): State<AppState>, Json(v): Json<Value>) -> Res<(S
     Ok((StatusCode::CREATED, Json(app.bot_view(&bot))))
 }
 
-async fn update_bot(State(app): State<AppState>, Path(id): Path<String>, Json(v): Json<Value>) -> Res {
+async fn update_bot(State(app): State<AppState>, Path(id): Path<String>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res {
     let bot = need_bot(&app, &id)?;
     let mut p = bot_patch(&v)?;
+    // A Bot must not pick its own model or effort with its token.
+    if !by_user(&headers) && (p.model.is_some() || p.effort.is_some()) {
+        return Err(ApiError(StatusCode::FORBIDDEN, "Only the user, logged in with AUTH_PASSWORD, can change a Bot's model or effort.".into()));
+    }
     if p.harness.as_ref().is_some_and(|h| *h != bot.harness) {
         p.session_id = Some(None); // sessions don't carry across harnesses
     }
@@ -578,6 +584,38 @@ async fn usage(State(app): State<AppState>, Query(q): Query<HashMap<String, Stri
         None => db::now() - 24 * 3_600_000,
     };
     Ok(Json(json!(app.db.usage(since, q.get("bot").map(String::as_str)))))
+}
+
+// Settings: only the user, never a Bot with its token, reads or changes them.
+
+fn user_only(headers: &header::HeaderMap) -> Result<(), ApiError> {
+    match by_user(headers) {
+        true => Ok(()),
+        false => Err(ApiError(StatusCode::FORBIDDEN, "Only the user, logged in with AUTH_PASSWORD, can change settings.".into())),
+    }
+}
+
+fn settings_view(app: &App) -> Json<Value> {
+    Json(json!({ "settings": settings::list(&app.db), "telegram": { "on": telegram::ON.load(std::sync::atomic::Ordering::Relaxed) } }))
+}
+
+async fn get_settings(State(app): State<AppState>, headers: header::HeaderMap) -> Res {
+    user_only(&headers)?;
+    Ok(settings_view(&app))
+}
+
+/// `{key: value}`, null removes the saved value. All of it is checked before anything is saved.
+async fn put_settings(State(app): State<AppState>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res {
+    user_only(&headers)?;
+    let list = settings::parse(&v).map_err(bad)?;
+    let before: Vec<i64> = list.iter().map(|(k, _)| settings::get(&app.db, k)).collect();
+    app.db.set_settings(&list).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't save: {e}")))?;
+    for ((key, _), old) in list.iter().zip(before) {
+        eprintln!("settings: {key} {old} -> {}", settings::get(&app.db, key));
+    }
+    app.apply_settings();
+    app.send(json!({ "type": "settings" }));
+    Ok(settings_view(&app))
 }
 
 async fn cancel_task(State(app): State<AppState>, Path(id): Path<i64>, body: Option<Json<Value>>) -> Res {

@@ -865,6 +865,20 @@ impl Db {
         self.c().execute("DELETE FROM kv WHERE key = ?", [key]).unwrap();
     }
 
+    /// Saves settings as `set:<key>`, all or none; None removes the saved value.
+    pub fn set_settings(&self, list: &[(&str, Option<i64>)]) -> rusqlite::Result<()> {
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        for (key, value) in list {
+            let key = format!("set:{key}");
+            match value {
+                Some(v) => tx.execute("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", params![key, v])?,
+                None => tx.execute("DELETE FROM kv WHERE key = ?", [key])?,
+            };
+        }
+        tx.commit()
+    }
+
     /// Takes the bridge's offset and last delivered message, once, together.
     pub fn tg_import(&self, offset: Option<i64>, last_mid: i64) {
         let mut c = self.c();

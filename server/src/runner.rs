@@ -6,12 +6,13 @@ use crate::adapters::{self, AbortReason, AgentEvent, RunInput};
 use crate::db::{now, reply_text, Bot, BotPatch, Db, Message, Options, Settle, Task};
 use crate::screen::{self, Screens};
 use crate::NoSecrets;
+use crate::settings;
 use chrono::format::{self, Parsed, StrftimeItems};
 use chrono::{DateTime, Local, NaiveDate};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{broadcast, oneshot, watch};
@@ -19,11 +20,23 @@ use tokio::sync::{broadcast, oneshot, watch};
 /// What `botctl approve` says when the user didn't answer.
 const NO_ANSWER: &str = "No answer: do not proceed";
 
-/// How many tasks may run at once.
+/// How many tasks may run at once. The user can change them while the server runs.
 pub struct Limits {
-    pub workers: usize,
-    pub per_bot: usize,
-    pub per_harness: usize,
+    workers: AtomicUsize,
+    per_bot: AtomicUsize,
+    per_harness: AtomicUsize,
+}
+
+impl Limits {
+    pub fn new(workers: usize, per_bot: usize, per_harness: usize) -> Limits {
+        Limits { workers: workers.into(), per_bot: per_bot.into(), per_harness: per_harness.into() }
+    }
+
+    /// From the saved settings, the environment, or the defaults.
+    pub fn read(db: &Db) -> Limits {
+        let get = |k| settings::get(db, k) as usize;
+        Limits::new(get("max_workers"), get("max_workers_per_bot"), get("max_workers_per_harness"))
+    }
 }
 
 pub struct Config {
@@ -121,17 +134,18 @@ impl State {
     }
 
     /// May this task start now? `primary` is the Bot whose chat must never wait, so it takes no place.
-    fn admits(&self, new: &Worker, primary: &str, max: &Limits) -> bool {
+    fn admits(&self, new: &Worker, primary: &str, limits: &Limits) -> bool {
         let overlap = |w: &Worker| w.dir.starts_with(&new.dir) || new.dir.starts_with(&w.dir) || (w.lock.is_some() && w.lock == new.lock);
         if self.workers.values().any(overlap) || self.paused.get(&new.harness).is_some_and(|until| *until > now()) {
             return false;
         }
         let count = |f: &dyn Fn(&Worker) -> bool| self.workers.values().filter(|w| !w.nested && f(w)).count();
         let chats = self.chats.iter().filter(|(id, c)| *id != primary && c.run.is_some()).count();
+        let max = |m: &AtomicUsize| m.load(Ordering::Relaxed);
         new.nested
-            || (count(&|_| true) + chats < max.workers
-                && count(&|w| w.bot == new.bot) < max.per_bot
-                && count(&|w| w.harness == new.harness) < max.per_harness)
+            || (count(&|_| true) + chats < max(&limits.workers)
+                && count(&|w| w.bot == new.bot) < max(&limits.per_bot)
+                && count(&|w| w.harness == new.harness) < max(&limits.per_harness))
     }
 
     /// How many things this Bot is doing.
@@ -353,6 +367,15 @@ impl App {
                 self.db.set_status(msg.id, "done");
             } // else left "running": the next start reports it
         }
+    }
+
+    /// Puts saved settings in force. A higher limit starts queued tasks now; a lower one stops nothing.
+    pub fn apply_settings(self: &Arc<Self>) {
+        let new = Limits::read(&self.db);
+        for (cur, new) in [(&self.cfg.limits.workers, new.workers), (&self.cfg.limits.per_bot, new.per_bot), (&self.cfg.limits.per_harness, new.per_harness)] {
+            cur.store(new.into_inner(), Ordering::Relaxed);
+        }
+        self.schedule();
     }
 
     /// Starts the queued tasks that have room. One that doesn't never holds up the others.
@@ -1362,7 +1385,7 @@ mod tests {
         let worker = |bot: &str, harness: &str, dir: &str, lock: Option<&str>, nested| Worker {
             bot: bot.into(), harness: harness.into(), dir: dir.into(), lock: lock.map(String::from), nested, run: Run::new(0, false), answers: HashMap::new(),
         };
-        let max = Limits { workers: 3, per_bot: 2, per_harness: 2 };
+        let max = Limits::new(3, 2, 2);
         let mut st = State::default();
         let ok = |st: &State, bot, harness, dir, lock, nested| st.admits(&worker(bot, harness, dir, lock, nested), "main", &max);
         st.workers.insert(1, worker("a", "claude", "/w/1", Some("x"), false));

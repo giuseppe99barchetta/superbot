@@ -8,8 +8,10 @@ mod html;
 use crate::db::{now, Message};
 use crate::runner::App;
 use crate::NoSecrets;
+use crate::settings;
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
@@ -19,6 +21,8 @@ use tokio::sync::Notify;
 pub const PREFIX: &str = "[da Telegram] ";
 /// How long answers to a message from Telegram still go there.
 const FOLLOW_MS: i64 = 24 * 3_600_000;
+/// Whether Telegram is set up: a valid token and chat id. Only this leaves the module.
+pub static ON: AtomicBool = AtomicBool::new(false);
 const HELP: &str = "Write a message for the main Bot, or /name text for another Bot. /bots lists them.";
 
 #[derive(Clone)]
@@ -66,6 +70,7 @@ pub fn start(app: Arc<App>) {
     let (Some(token), Some(chat)) = (token, chat) else {
         return log("off: TELEGRAM_ENV_FILE lacks a valid TELEGRAM_BOT_TOKEN or a private TELEGRAM_CHAT_ID");
     };
+    ON.store(true, Ordering::Relaxed);
     tokio::spawn(async move {
         let Some(lock) = take_over(&app).await else { return };
         // Before any update is taken, so no answer can be born before the cursor exists.
@@ -374,12 +379,13 @@ async fn send_loop(app: Arc<App>, tg: Tg, wake: Arc<Notify>) {
 }
 
 /// What goes to Telegram for a Bot bubble, as HTML: answers to a request from Telegram, up to a
-/// day later, and every approval card, with buttons. The Bot's text is Markdown; the rest is ours.
+/// day later, and approval cards, with buttons: all of them, or with the setting
+/// `telegram_approvals` off only those for a request from Telegram. The Bot's text is Markdown; the rest is ours.
 fn outgoing(app: &App, m: &Message, request: Option<&Message>) -> Option<Out> {
     let q = m.question.as_ref();
     let approval = q.is_some_and(|q| q["approval"] == json!(true) && q["picked"].is_null());
     let from_tg = request.is_some_and(|r| r.role == "user" && now() - r.created_at < FOLLOW_MS && app.db.came_from_telegram(r.id));
-    if !approval && !from_tg {
+    if !from_tg && !(approval && settings::get(&app.db, "telegram_approvals") == 1) {
         return None;
     }
     let bot = app.db.bot(&m.bot_id)?;

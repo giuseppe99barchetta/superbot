@@ -76,9 +76,15 @@ impl Server {
     }
 
     fn http(&self, method: &str, path: &str, body: Value) -> (u16, String) {
+        self.http_as(method, path, USER, body)
+    }
+
+    /// With this Authorization header; "" sends none.
+    fn http_as(&self, method: &str, path: &str, auth: &str, body: Value) -> (u16, String) {
         let body = if body.is_null() { String::new() } else { body.to_string() };
+        let auth = if auth.is_empty() { String::new() } else { format!("Authorization: {auth}\r\n") };
         let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
-        write!(s, "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nAuthorization: Basic dTpwdw==\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", self.port, body.len()).unwrap();
+        write!(s, "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{}\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", self.port, body.len()).unwrap();
         let mut res = String::new();
         s.read_to_string(&mut res).unwrap();
         let (head, body) = res.split_once("\r\n\r\n").unwrap();
@@ -234,6 +240,8 @@ fn spawn(dir: &Path, port: u16, envs: &[(&str, &str)]) -> Child {
         .envs([("HOME", dir), ("FAKE_DIR", dir), ("DATA_DIR", &dir.join("data")), ("WORKSPACE_DIR", &dir.join("workspace"))])
         .envs(envs.iter().copied())
         .stdout(Stdio::null())
+        // A test that reads the log creates the file first.
+        .stderr(std::fs::OpenOptions::new().append(true).open(dir.join("stderr")).map_or(Stdio::inherit(), Stdio::from))
         .spawn()
         .unwrap()
 }
@@ -1474,7 +1482,7 @@ fn updates(s: &Server) -> std::sync::Arc<std::sync::Mutex<Vec<Value>>> {
     use std::io::{BufRead, BufReader};
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut stream = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
-    write!(stream, "GET /api/events HTTP/1.0\r\nHost: 127.0.0.1:{}\r\n\r\n", s.port).unwrap();
+    write!(stream, "GET /api/events HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nAuthorization: {USER}\r\n\r\n", s.port).unwrap();
     let mut lines = BufReader::new(stream).lines().map_while(Result::ok);
     lines.find(|l| l.is_empty()).unwrap(); // the headers went out: it listens
     let out = seen.clone();
@@ -1974,12 +1982,16 @@ fn telegram() -> Server {
 }
 
 fn telegram_in(dir: PathBuf) -> Server {
+    telegram_with(dir, &[])
+}
+
+fn telegram_with(dir: PathBuf, envs: &[(&'static str, &'static str)]) -> Server {
     let curl = dir.join("bin/curl");
     std::fs::write(&curl, FAKE_CURL).unwrap();
     assert!(Command::new("chmod").arg("+x").arg(&curl).status().unwrap().success());
     std::fs::write(dir.join("telegram.env"), format!("TELEGRAM_BOT_TOKEN=tok:EN-123\nTELEGRAM_CHAT_ID=\"{CHAT}\"\n")).unwrap();
     let file: &'static str = Box::leak(dir.join("telegram.env").display().to_string().into_boxed_str());
-    Server::with(dir, &[("TELEGRAM_ENV_FILE", file)])
+    Server::with(dir, &[&[("TELEGRAM_ENV_FILE", file)], envs].concat())
 }
 
 impl Server {
@@ -2666,4 +2678,193 @@ fn usage_is_recorded_per_run_and_shown() {
     assert!(out.contains("\nBen (claude): 2 runs, 80k in (23k cached), 150 out, 0m, $0.50 API equivalent\n"), "{out}");
     assert!(out.ends_with("Dan (codex): 1 runs, 12k in (9k cached), 87 out, 0m"), "{out}");
     assert!(!s.botctl(&a, &["usage", "--since", "soon"]).output().unwrap().status.success());
+}
+
+// Settings
+
+/// Runs one message so the Bot's token shows up in `token`, and returns it as a header.
+fn bot_auth(s: &Server) -> String {
+    let a = s.primary();
+    s.script(&a, r#"echo "$BOT_TOKEN" > "$FAKE_DIR/token"; say ok"#);
+    s.user(&a, "token");
+    s.idle();
+    format!("Bearer {}", s.read("token").trim())
+}
+
+fn setting(s: &Server, key: &str) -> Value {
+    s.json("GET", "/api/settings", Value::Null)["settings"].as_array().unwrap().iter().find(|x| x["key"] == key).unwrap().clone()
+}
+
+#[test]
+fn settings_are_for_the_logged_in_user_only() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let bearer = bot_auth(&s);
+    for (method, body) in [("GET", Value::Null), ("PUT", json!({ "max_workers": 2 }))] {
+        assert_eq!(s.http_as(method, "/api/settings", "", body.clone()).0, 401, "{method} without login");
+        let (code, text) = s.http_as(method, "/api/settings", &bearer, body.clone());
+        assert_eq!(code, 403, "{method} with the Bots' token: {text}");
+        assert_eq!(s.http_as(method, "/api/settings", USER, body).0, 200, "{method} as the user");
+    }
+    // A Bot can't pick its own model or effort; the user can. Other fields stay open.
+    let a = s.primary();
+    for body in [json!({ "model": "opus" }), json!({ "effort": "high" }), json!({ "model": null }), json!({ "hidden": false, "effort": null })] {
+        assert_eq!(s.http_as("PATCH", &format!("/api/bots/{a}"), &bearer, body.clone()).0, 403, "{body}");
+    }
+    assert_eq!(s.json("GET", "/api/bots", Value::Null)[0]["model"], Value::Null);
+    assert_eq!(s.http_as("PATCH", &format!("/api/bots/{a}"), &bearer, json!({ "hidden": false })).0, 200);
+    let bot = s.json("PATCH", &format!("/api/bots/{a}"), json!({ "model": "opus", "effort": "high" }));
+    assert_eq!((&bot["model"], &bot["effort"]), (&json!("opus"), &json!("high")));
+    drop(s);
+
+    // Without a password nobody is identified: no settings, no model changes.
+    let s = Server::start();
+    assert_eq!(s.http("GET", "/api/settings", Value::Null).0, 403);
+    assert_eq!(s.http("PUT", "/api/settings", json!({ "max_workers": 2 })).0, 403);
+    assert_eq!(s.http("PATCH", &format!("/api/bots/{}", s.primary()), json!({ "model": "opus" })).0, 403);
+}
+
+#[test]
+fn a_saved_setting_wins_over_the_env_until_removed() {
+    let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("MAX_WORKERS", "5")]);
+    let v = s.json("GET", "/api/settings", Value::Null);
+    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals")]);
+    assert_eq!(setting(&s, "max_workers"), json!({ "key": "max_workers", "value": 5, "source": "env", "default": 5, "min": 1, "max": 6, "type": "int" }));
+    assert_eq!(setting(&s, "max_workers_per_bot"), json!({ "key": "max_workers_per_bot", "value": 2, "source": "default", "default": 2, "min": 1, "max": 4, "type": "int" }));
+    assert_eq!(setting(&s, "telegram_approvals"), json!({ "key": "telegram_approvals", "value": 1, "source": "default", "default": 1, "min": 0, "max": 1, "type": "bool" }));
+    assert_eq!(v["telegram"], json!({ "on": false }));
+
+    let v = s.json("PUT", "/api/settings", json!({ "max_workers": 2, "telegram_approvals": false }));
+    assert_eq!(v["settings"][0]["value"], json!(2), "the answer is the new state");
+    assert_eq!((setting(&s, "max_workers")["value"].clone(), setting(&s, "max_workers")["source"].clone()), (json!(2), json!("db")));
+    assert_eq!(setting(&s, "telegram_approvals")["value"], json!(0));
+    s.restart("TERM");
+    assert_eq!((setting(&s, "max_workers")["value"].clone(), setting(&s, "max_workers")["source"].clone()), (json!(2), json!("db")));
+    s.json("PUT", "/api/settings", json!({ "max_workers": null }));
+    assert_eq!((setting(&s, "max_workers")["value"].clone(), setting(&s, "max_workers")["source"].clone()), (json!(5), json!("env")));
+}
+
+#[test]
+fn settings_are_checked_whole_before_saving() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    for (body, key) in [
+        (json!({ "max_workers": 0 }), "max_workers"),
+        (json!({ "max_workers": 7 }), "max_workers"),
+        (json!({ "max_workers": 2.5 }), "max_workers"),
+        (json!({ "max_workers": "3" }), "max_workers"),
+        (json!({ "telegram_approvals": 1 }), "telegram_approvals"),
+        (json!({ "nope": 1 }), "Unknown setting: nope"),
+        (json!({ "max_workers": 2, "max_workers_per_bot": 9 }), "max_workers_per_bot"),
+        (json!({ "max_workers": 2, "nope": 1 }), "nope"),
+        (json!({}), "at least one"),
+        (json!([1]), "JSON object"),
+        (json!(3), "JSON object"),
+    ] {
+        let (code, text) = s.http("PUT", "/api/settings", body.clone());
+        assert_eq!(code, 400, "{body}");
+        assert!(text.contains(key), "{body}: {text}");
+    }
+    let saved: i64 = s.db().query_row("SELECT count(*) FROM kv WHERE key LIKE 'set:%'", [], |r| r.get(0)).unwrap();
+    assert_eq!(saved, 0, "nothing saved, not even the valid half");
+    assert_eq!(setting(&s, "max_workers")["source"], json!("default"));
+}
+
+#[test]
+fn worker_limits_change_without_a_restart() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    s.json("PUT", "/api/settings", json!({ "max_workers": 1 }));
+    let a = s.primary();
+    for name in ["Ben", "Cat", "Dan", "Eve"] {
+        let b = s.bot(name);
+        s.script(&b, r#"case "$PROMPT" in "(Task"*) mark "at-$BOT_RUN"; until [ -e "$FAKE_DIR/go-$BOT_RUN" ]; do sleep 0.02; done;; esac; say ok"#);
+    }
+    let count = |status: &str| s.db().query_row("SELECT count(*) FROM tasks WHERE status = ?", [status], |r| r.get::<_, i64>(0)).unwrap();
+    let ids = || -> Vec<i64> {
+        let db = s.db();
+        let mut q = db.prepare("SELECT id FROM tasks ORDER BY id").unwrap();
+        q.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    };
+    s.script(&a, r#"case "$PROMPT" in three) for b in Ben Cat Dan; do botctl delegate $b work > /dev/null; done;; "one more") botctl delegate Eve work > /dev/null;; esac; say ok"#);
+    s.user(&a, "three");
+    until("three tasks", || ids().len() == 3);
+    until("one runs", || count("running") == 1);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!((count("running"), count("queued")), (1, 2), "the limit of 1 holds");
+
+    let t = Instant::now();
+    s.json("PUT", "/api/settings", json!({ "max_workers": 3 }));
+    while count("running") < 3 {
+        assert!(t.elapsed() < Duration::from_secs(2), "raised limit started the queue within 2 s");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for id in ids() {
+        s.await_mark(&format!("at-{id}"));
+    }
+
+    // Lowered: nothing running stops; the next one waits until fewer than 1 run.
+    s.json("PUT", "/api/settings", json!({ "max_workers": 1 }));
+    s.user(&a, "one more");
+    until("four tasks", || ids().len() == 4);
+    let (first, eve) = (ids()[..3].to_vec(), ids()[3]);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!((count("running"), s.task(eve).0.as_str()), (3, "queued"));
+    assert!(first.iter().all(|id| !s.read("log").contains(&format!("end {id}\n"))), "no running task was stopped");
+    for id in &first[..2] {
+        s.mark(&format!("go-{id}"));
+    }
+    until("two done", || count("done") == 2);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(s.task(eve).0, "queued", "one still runs: not below 1");
+    s.mark(&format!("go-{}", first[2]));
+    s.await_mark(&format!("at-{eve}"));
+    s.mark(&format!("go-{eve}"));
+    s.idle();
+    let tasks = ids();
+    for now in s.overlaps() {
+        assert!(now.iter().filter(|id| tasks.contains(id)).count() <= 3, "{now:?}");
+    }
+}
+
+#[test]
+fn approvals_reach_telegram_only_if_the_setting_says_so() {
+    let s = telegram_with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let a = s.primary();
+    assert_eq!(s.json("GET", "/api/settings", Value::Null)["telegram"], json!({ "on": true }));
+    s.json("PUT", "/api/settings", json!({ "telegram_approvals": false }));
+    let card = approval(&s, &a);
+    std::thread::sleep(Duration::from_millis(500));
+    let queued = |s: &Server| s.db().query_row("SELECT count(*) FROM telegram_out", [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(queued(&s), 0, "a card for a request from the app stays out of Telegram");
+    assert!(s.sent("sendMessage").is_empty());
+    assert_eq!(answer(&s, &a, &card, 0, USER).0, 202);
+    s.idle();
+
+    // A request from Telegram gets its card there.
+    let _ = std::fs::remove_file(s.dir.join("exit"));
+    s.updates(json!([text_update(1, CHAT, "clean up")]));
+    until("the card in Telegram", || s.sent("sendMessage").iter().any(|m| m.get("reply_markup").is_some()));
+    assert_eq!(s.sent("sendMessage")[0]["text"], json!("Approval needed: Delete the old backups"));
+    let card = s.messages(&a).into_iter().rfind(|m| m["question"]["approval"] == json!(true)).unwrap();
+    assert_eq!(answer(&s, &a, &card, 1, USER).0, 202);
+    s.idle();
+}
+
+#[test]
+fn settings_never_show_secrets() {
+    let dir = new_dir();
+    std::fs::write(dir.join("stderr"), "").unwrap();
+    let s = telegram_with(dir, &[("AUTH_PASSWORD", "pw"), ("MAX_WORKERS", "5")]);
+    let seen = updates(&s);
+    let get = s.http("GET", "/api/settings", Value::Null).1;
+    let put = s.http("PUT", "/api/settings", json!({ "max_workers": 4, "telegram_approvals": false })).1;
+    until("the event", || seen.lock().unwrap().iter().any(|e| e["type"] == "settings"));
+    let event = seen.lock().unwrap().iter().find(|e| e["type"] == "settings").unwrap().clone();
+    assert_eq!(event, json!({ "type": "settings" }), "only says that something changed");
+    let log: String = s.read("stderr").lines().filter(|l| l.starts_with("settings:")).map(|l| format!("{l}\n")).collect();
+    assert_eq!(log, "settings: max_workers 5 -> 4\nsettings: telegram_approvals 1 -> 0\n");
+    let dir = s.dir.display().to_string();
+    for text in [&get, &put, &log] {
+        for secret in ["tok:EN-123", "4242", "telegram.env", "TELEGRAM", dir.as_str(), "\"pw\"", "dTpwdw"] {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+    }
 }

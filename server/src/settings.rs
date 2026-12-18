@@ -1,0 +1,100 @@
+//! Server settings the user changes in the app. Saved in the `kv` table as `set:<key>`; a saved
+//! value wins over the environment, which wins over the default. Only these keys exist.
+
+use crate::db::Db;
+use serde_json::{json, Value};
+
+pub struct Setting {
+    pub key: &'static str,
+    env: Option<&'static str>,
+    default: i64,
+    min: i64,
+    max: i64,
+    bool: bool,
+}
+
+const fn int(key: &'static str, env: &'static str, default: i64, max: i64) -> Setting {
+    Setting { key, env: Some(env), default, min: 1, max, bool: false }
+}
+
+/// The caps fit a 4 CPU, 4 GB machine: past 6 runs with their browsers it swaps.
+pub const ALL: [Setting; 4] = [
+    int("max_workers", "MAX_WORKERS", 3, 6),
+    int("max_workers_per_bot", "MAX_WORKERS_PER_BOT", 2, 4),
+    int("max_workers_per_harness", "MAX_WORKERS_PER_HARNESS", 3, 6),
+    Setting { key: "telegram_approvals", env: None, default: 1, min: 0, max: 1, bool: true },
+];
+
+fn find(key: &str) -> Option<&'static Setting> {
+    ALL.iter().find(|s| s.key == key)
+}
+
+/// Without a saved value: the environment, read as before (at least 1, no cap), or the default.
+fn base(s: &Setting) -> (i64, &'static str) {
+    match s.env.and_then(|e| std::env::var(e).ok()?.parse::<i64>().ok()) {
+        Some(v) => (v.max(1), "env"),
+        None => (s.default, "default"),
+    }
+}
+
+fn current(db: &Db, s: &Setting) -> (i64, &'static str) {
+    db.kv(&format!("set:{}", s.key)).map(|v| (v, "db")).unwrap_or_else(|| base(s))
+}
+
+/// The value in force. Panics on a key that isn't listed: a typo in our own code.
+pub fn get(db: &Db, key: &str) -> i64 {
+    current(db, find(key).expect("listed setting")).0
+}
+
+/// Every setting with its value, where it comes from, and what removing the saved value goes back to.
+pub fn list(db: &Db) -> Vec<Value> {
+    ALL.iter()
+        .map(|s| {
+            let (value, source) = current(db, s);
+            json!({ "key": s.key, "value": value, "source": source, "default": base(s).0, "min": s.min, "max": s.max, "type": if s.bool { "bool" } else { "int" } })
+        })
+        .collect()
+}
+
+/// Checks a whole change before anything is saved: `{key: value}`, null removes the saved value.
+pub fn parse(body: &Value) -> Result<Vec<(&'static str, Option<i64>)>, String> {
+    let map = body.as_object().ok_or("Send the settings as a JSON object")?;
+    if map.is_empty() {
+        return Err("Send at least one setting".into());
+    }
+    map.iter()
+        .map(|(k, v)| {
+            let s = find(k).ok_or_else(|| format!("Unknown setting: {k}"))?;
+            let value = match v {
+                Value::Null => None,
+                Value::Bool(b) if s.bool => Some(*b as i64),
+                v if !s.bool => Some(v.as_i64().filter(|n| (s.min..=s.max).contains(n)).ok_or_else(|| format!("{k} must be a whole number from {} to {}", s.min, s.max))?),
+                _ => return Err(format!("{k} must be true or false")),
+            };
+            Ok((s.key, value))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_takes_all_or_nothing() {
+        assert_eq!(parse(&json!({ "max_workers": 4, "telegram_approvals": false, "max_workers_per_bot": null })).unwrap().len(), 3);
+        for (body, key) in [
+            (json!({ "max_workers": 0 }), "max_workers"),
+            (json!({ "max_workers": 7 }), "max_workers"),
+            (json!({ "max_workers": 2.5 }), "max_workers"),
+            (json!({ "max_workers": "3" }), "max_workers"),
+            (json!({ "max_workers": true }), "max_workers"),
+            (json!({ "max_workers_per_bot": 5 }), "max_workers_per_bot"),
+            (json!({ "telegram_approvals": 1 }), "telegram_approvals"),
+            (json!({ "max_workers": 2, "nope": 1 }), "nope"),
+        ] {
+            assert!(parse(&body).unwrap_err().contains(key), "{body}");
+        }
+        assert!(parse(&json!({})).is_err() && parse(&json!([1])).is_err() && parse(&json!(3)).is_err());
+    }
+}
