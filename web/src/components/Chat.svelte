@@ -3,6 +3,7 @@
   import { tick } from "svelte";
   import { store, botState } from "../lib/store.svelte.ts";
   import { md } from "../lib/md.ts";
+  import { retryTarget } from "../lib/msg.ts";
   import { HARNESS_NAMES } from "../lib/format.ts";
   import { ICONS } from "../lib/icons.ts";
   import type { Message } from "../lib/types.ts";
@@ -74,18 +75,38 @@
     if (store.phone && store.pane === "main" && store.view === "chat" && b?.id) tick().then(() => backBtn?.focus({ preventScroll: true }));
   });
 
-  // Copy: a code block, or a whole answer. The icon turns into a check for a moment.
-  function click(e: MouseEvent) {
+  const retry = $derived(retryTarget(list, !!b?.working));
+  const done = (btn: HTMLElement) => { btn.classList.add("is-done"); setTimeout(() => btn.classList.remove("is-done"), 1200); };
+  const copy = (btn: HTMLElement, text: string) =>
+    navigator.clipboard?.writeText(text).then(() => done(btn), () => store.toast("Couldn't copy: the browser said no."));
+
+  // Copy a code block; and a message's actions: Copy (what you read), Copy Markdown, Quote, Retry. Icons turn into a check for a moment.
+  async function click(e: MouseEvent) {
+    const act = (e.target as Element).closest<HTMLButtonElement>("button.act");
+    if (act) {
+      const msg = act.closest<HTMLElement>("[data-mid]"), m = list?.find((x) => x.id === Number(msg?.dataset.mid));
+      if (!msg || !m || !b) return;
+      if (act.dataset.act === "copy") copy(act, msg.querySelector<HTMLElement>(".msg-body, .bubble")?.innerText ?? m.text);
+      else if (act.dataset.act === "md") copy(act, m.text);
+      else if (act.dataset.act === "quote") { if (store.addQuote(m.text)) { await tick(); document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus(); } }
+      else if (act.dataset.act === "retry" && retry?.id === m.id) await store.retryText(b.id, retry.text);
+      return;
+    }
     const btn = (e.target as Element).closest<HTMLButtonElement>("button.copy");
     if (!btn) return;
-    const text = btn.dataset.text ?? btn.parentElement?.querySelector("code")?.textContent ?? "";
-    navigator.clipboard?.writeText(text).then(() => {
-      btn.classList.add("is-done");
-      setTimeout(() => btn.classList.remove("is-done"), 1200);
-    }, () => store.toast("Couldn't copy: the browser said no."));
+    copy(btn, btn.parentElement?.querySelector("code")?.textContent ?? "");
   }
   const from = (m: Message) => store.bot(m.fromBot);
 </script>
+
+{#snippet actions(m: Message, md: boolean)}
+  <div class="msg-actions" role="group" aria-label="Message actions">
+    <button type="button" class="act" data-act="copy" aria-label="Copy message" title="Copy"><Icon name="copy" /></button>
+    {#if md}<button type="button" class="act" data-act="md" aria-label="Copy as Markdown" title="Copy as Markdown"><Icon name="markdown" /></button>{/if}
+    <button type="button" class="act" data-act="quote" aria-label="Quote" title="Quote"><Icon name="quote" /></button>
+    {#if retry?.id === m.id}<button type="button" class="act" data-act="retry" aria-label="Retry" title="Retry" disabled={store.sending[b!.id]?.state === "busy"}><Icon name="retry" /></button>{/if}
+  </div>
+{/snippet}
 
 <main class="main chat" id="main">
   {#if b}
@@ -133,22 +154,23 @@
           {#each list as m, i (m.id)}
             {#if i === 0 || dayOf(m.at) !== dayOf(list[i - 1].at)}<div class="day"><span>{dayLabel(m.at)}</span></div>{/if}
             {#if m.role === "user"}
-              <div class="msg you" class:fresh={fresh(m)}><div class="bubble prose">{#each m.text.split("\n") as line, j (j)}{#if j}<br />{/if}{line}{/each}</div><time datetime={new Date(m.at).toISOString()}>{hhmm(m.at)}</time></div>
+              <div class="msg you" class:fresh={fresh(m)} data-mid={m.id}><div class="bubble prose">{#each m.text.split("\n") as line, j (j)}{#if j}<br />{/if}{line}{/each}</div><time datetime={new Date(m.at).toISOString()}>{hhmm(m.at)}</time>{@render actions(m, false)}</div>
             {:else if m.role === "routine"}
               <div class="event" data-kind="routine" class:fresh={fresh(m)}><Icon name="routine" /><span><b>Routine</b> · {m.text}</span><span class="event-meta">{hhmm(m.at)}</span></div>
             {:else if m.role === "peer" || m.role === "reply"}
               {@const who = from(m)}
-              <div class="msg bot peer" class:fresh={fresh(m)}>
+              <div class="msg bot peer" class:fresh={fresh(m)} data-mid={m.id}>
                 <div class="msg-meta">{#if who}<Avatar bot={who} size={24} state="" label={false} />{/if}<span class="msg-name">{m.role === "peer" ? "From" : "Reply from"} {who?.name ?? "another Bot"}</span><time>{hhmm(m.at)}</time></div>
                 <div class="msg-body prose">{@html rich(m.text)}</div>
+                {@render actions(m, true)}
               </div>
             {:else}
               {#if m.text}
-                <div class="msg bot" class:is-error={m.error} class:fresh={fresh(m)}>
+                <div class="msg bot" class:is-error={m.error} class:fresh={fresh(m)} data-mid={m.id}>
                   <div class="msg-meta"><Avatar bot={b} size={24} state="" label={false} /><span class="msg-name">{b.name}</span><time>{hhmm(m.at)}</time>
-                    {#if m.error}<span class="msg-flag"><Icon name="off" />Failed</span>{/if}
-                    <button type="button" class="copy msg-copy" aria-label="Copy answer" title="Copy" data-text={m.text}><Icon name="copy" /></button></div>
+                    {#if m.error}<span class="msg-flag"><Icon name="off" />Failed</span>{/if}</div>
                   <div class="msg-body prose">{@html rich(m.text)}</div>
+                  {@render actions(m, true)}
                 </div>
               {/if}
               {#if m.question}<QuestionCard botId={b.id} id={m.id} q={m.question} at={m.at} fresh={fresh(m)} />{/if}
@@ -183,8 +205,14 @@
 
 <style>
   .who-text { display: grid; min-width: 0; }
-  .msg-meta :global(.msg-copy) { margin-left: auto; opacity: 0; transition: opacity var(--d-1); }
-  .msg.bot:hover :global(.msg-copy), .msg.bot :global(.msg-copy:focus-visible) { opacity: 1; }
+  .msg-actions { display: flex; gap: 2px; margin-left: 32px; }
+  .msg.you .msg-actions { margin-left: 0; }
+  :global(.messages button.act) { min-width: 28px; height: 28px; padding: 0 4px; display: inline-grid; place-items: center; border-radius: var(--r-xs); color: var(--fg-dim); font-size: var(--t-xs); font-weight: var(--w-semi); }
+  :global(.messages button.act:hover:not(:disabled)) { background: var(--bg-hover); color: var(--fg); }
+  :global(.messages button.act:disabled) { opacity: .5; }
+  :global(.messages button.act .ic) { width: 16px; height: 16px; }
+  :global(.messages button.act.is-done) { color: var(--live-ink); }
+  @container main (max-width: 600px) { .msg-actions { margin-left: 0; } }
   .msg-body { overflow-wrap: anywhere; }
   .msg-body :global(pre) { overflow-wrap: normal; }
   :global(.messages button.copy) { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--r-xs); color: var(--fg-dim); }

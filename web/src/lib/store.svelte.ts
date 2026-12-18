@@ -4,6 +4,7 @@ import * as api from "./api.ts";
 import type { BotPatch } from "./api.ts";
 import type { Bot, Limits, Message, PendingCard, Routine, ServerEvent, Task, TaskDetail } from "./types.ts";
 import { move } from "./motion.ts";
+import { quote } from "./msg.ts";
 
 export type View = "chat" | "inbox" | "tasks"; // what the middle column shows
 export type Pane = "list" | "main" | "panel"; // phone: the one pane on screen
@@ -441,6 +442,22 @@ export class Store {
     this.input = text;
     if (this.phone && this.panel) this.closePanel(); // the composer is behind it
     return true;
+  }
+
+  /** Puts a quote of `text` above what is written; the text stays. False while a message is on its way. */
+  addQuote(text: string) {
+    const id = this.activeId;
+    if (!id || this.sending[id]?.state === "busy") return false;
+    this.input = `${quote(text)}\n\n${this.input}`;
+    if (this.phone && this.panel) this.closePanel();
+    return true;
+  }
+  /** Sends `text` again, from an empty composer only: a draft is never replaced. */
+  async retryText(id: string, text: string) {
+    if (this.sending[id]?.state === "busy") return false;
+    if (this.draftOf(id).trim() && this.draftOf(id).trim() !== text) { this.toast("Send or clear what you are writing first."); return false; }
+    this.setDraft(id, text);
+    return this.send(id, text);
   }
 
   stopChat = () => api.stopBot(this.activeId!).catch(() => {});

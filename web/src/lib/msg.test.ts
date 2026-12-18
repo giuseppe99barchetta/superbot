@@ -1,0 +1,24 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { quote, retryTarget } from "./msg.ts";
+import type { Message } from "./types.ts";
+
+const m = (id: number, role: Message["role"], text = "t", error = false): Message =>
+  ({ id, botId: "b", role, text, question: null, error, fromBot: null, replyTo: null, at: id });
+
+test("quote: every line, blank lines kept, cut after 20", () => {
+  assert.equal(quote("a\n\nb"), "> a\n>\n> b");
+  const long = Array.from({ length: 25 }, (_, i) => `l${i}`).join("\n");
+  const out = quote(long).split("\n");
+  assert.equal(out.length, 21);
+  assert.equal(out[19], "> l19");
+  assert.equal(out[20], "> …");
+});
+
+test("retry: last unanswered user message, or the failed answer; never while working", () => {
+  assert.deepEqual(retryTarget([m(1, "user", "hi")], false), { id: 1, text: "hi" });
+  assert.deepEqual(retryTarget([m(1, "user", "hi"), m(2, "bot", "oops", true)], false), { id: 2, text: "hi" });
+  assert.equal(retryTarget([m(1, "user", "hi"), m(2, "bot", "ok")], false), null);
+  assert.equal(retryTarget([m(1, "user", "hi")], true), null);
+  assert.equal(retryTarget(undefined, false), null);
+});
