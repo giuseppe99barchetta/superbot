@@ -163,16 +163,15 @@ impl Updater {
     async fn run(&self, sha: &str) -> Job {
         let failed = |why| Job::Failed(sha.into(), why);
         let path = self.state.join("update.log");
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let log = || std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(&path);
-        // A fresh log per update, only for this user; output goes to the file, never to a pipe a leftover test
-        // process could keep open.
-        let fresh = log().and_then(|f| f.set_len(0).and(f.set_permissions(std::fs::Permissions::from_mode(0o600))));
-        if fresh.is_err() {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A fresh log per update, only for this user: unlink whatever is there (a link is removed, never followed),
+        // then create it exclusively. Output goes to this one file, never to a pipe a leftover test process could keep open.
+        let _ = std::fs::remove_file(&path);
+        let Ok(log) = std::fs::OpenOptions::new().create_new(true).append(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&path) else {
             return failed("Couldn't write update.log in the update state folder");
-        }
+        };
         let ok = |script: &str, args: &[&str]| {
-            let child = log().and_then(|f| Ok((f.try_clone()?, f))).and_then(|(g, f)| {
+            let child = log.try_clone().and_then(|f| Ok((f.try_clone()?, f))).and_then(|(g, f)| {
                 tokio::process::Command::new(self.dir.join(script)).args(args).current_dir("/").stdin(Stdio::null()).stdout(f).stderr(g).no_secrets().spawn()
             });
             async move {
