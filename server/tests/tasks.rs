@@ -3180,3 +3180,27 @@ fn manifest_and_icons_need_no_login_and_nothing_else_opens() {
     assert_eq!(s.http("GET", "/icon-1024.png", Value::Null).0, 404);
     assert_eq!(s.http("GET", "/", Value::Null).0, 200);
 }
+
+#[test]
+fn web_files_are_the_built_app_with_an_etag_that_answers_304() {
+    let s = Server::with(new_dir(), &[]);
+    let raw = |path: &str, extra: &str| {
+        let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+        write!(c, "GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{}\r\n{extra}\r\n", s.port).unwrap();
+        let mut res = Vec::new();
+        c.read_to_end(&mut res).unwrap();
+        let at = res.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        (String::from_utf8_lossy(&res[..at]).to_ascii_lowercase(), res[at + 4..].to_vec())
+    };
+    let header = |head: &str, name: &str| head.lines().find_map(|l| l.strip_prefix(name).map(|v| v.trim().to_string()));
+    for (path, file) in [("/", "index.html"), ("/app.js", "app.js"), ("/styles.css", "styles.css")] {
+        let (head, body) = raw(path, "");
+        assert!(head.starts_with("http/1.0 200") || head.starts_with("http/1.1 200"), "{path}: {head}");
+        assert_eq!(body, std::fs::read(format!("{}/../web/dist/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap(), "{path} is web/dist/{file}");
+        assert_eq!(header(&head, "cache-control:").as_deref(), Some("no-cache"), "{path}");
+        let tag = header(&head, "etag:").expect("etag");
+        let (again, body) = raw(path, &format!("If-None-Match: {tag}\r\n"));
+        assert!(again.contains(" 304 ") && body.is_empty(), "{path} with its ETag: {again}");
+        assert!(raw(path, "If-None-Match: \"other\"\r\n").0.contains(" 200 "), "{path} with another ETag");
+    }
+}

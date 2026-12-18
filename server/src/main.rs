@@ -321,7 +321,7 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
 
 // Web app: web/dist (built by `npm --prefix web run build`), embedded in the binary. Set WEB_DIR to serve from disk while editing it.
 
-async fn web(uri: axum::http::Uri) -> Response {
+async fn web(uri: axum::http::Uri, headers: axum::http::HeaderMap) -> Response {
     let (file, body): (&str, &'static [u8]) = match uri.path() {
         "/" | "/index.html" => ("index.html", include_bytes!("../../web/dist/index.html")),
         "/app.js" => ("app.js", include_bytes!("../../web/dist/app.js")),
@@ -346,7 +346,14 @@ async fn web(uri: axum::http::Uri) -> Response {
         Some(dir) => std::fs::read(dir.join(file)).unwrap_or_default(),
         None => body.to_vec(),
     };
-    ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-cache")], body).into_response()
+    // Fixed names (no hash in them): the browser asks again every time and gets a 304 while the file is the same.
+    let tag = format!("\"{:016x}\"", body.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3))); // FNV-1a
+    let same = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(',').any(|t| t.trim() == tag));
+    let head = [(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-cache"), (header::ETAG, &tag)];
+    if same {
+        return (StatusCode::NOT_MODIFIED, head).into_response();
+    }
+    (head, body).into_response()
 }
 
 // Live updates: one Server-Sent Events stream with everything.
