@@ -47,13 +47,13 @@
   }
   function closeSearch() { searching = false; filter = ""; searchBtn?.focus(); }
 
-  // Shortcuts: never a bare key outside a field. Ctrl/Cmd+K searches, Alt+Up/Down changes Bot.
+  // The New Bot window can be asked for from the command palette.
+  $effect(() => { if (store.newBotOpen) { store.newBotOpen = false; newBot?.open(); } });
+
+  // Shortcuts: never a bare key outside a field. Alt+Up/Down changes Bot (Ctrl/Cmd+K is the command palette).
   function keydown(e: KeyboardEvent) {
     if (e.isComposing || e.defaultPrevented || document.querySelector("dialog[open]")) return;
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
-      e.preventDefault();
-      openSearch();
-    } else if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+    if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
       e.preventDefault();
       const ids = list.map((b) => b.id);
       const next = ids[ids.indexOf(store.activeId ?? "") + (e.key === "ArrowDown" ? 1 : -1)];
@@ -70,7 +70,8 @@
       <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="var(--signal)" /><rect x="6" y="10" width="20" height="13" rx="6.5" fill="var(--on-signal)" /><circle cx="12.5" cy="16.5" r="2.2" fill="var(--signal)" /><circle cx="19.5" cy="16.5" r="2.2" fill="var(--signal)" /></svg>
       <span>SuperBot</span>
     </span>
-    <button type="button" class="btn-icon" bind:this={searchBtn} aria-label="Search Bots" aria-keyshortcuts="Control+K Meta+K" title="Search  Ctrl K" aria-expanded={searching} onclick={() => (searching ? closeSearch() : openSearch())}><Icon name="search" /></button>
+    <button type="button" class="btn-icon" bind:this={searchBtn} aria-label="Search Bots" title="Search Bots" aria-expanded={searching} onclick={() => (searching ? closeSearch() : openSearch())}><Icon name="search" /></button>
+    <button type="button" class="btn-icon" aria-label="Commands" aria-keyshortcuts="Control+K Meta+K" title="Commands  Ctrl K" aria-haspopup="dialog" onclick={() => (store.paletteOpen = true)}><Icon name="command" /></button>
     <button type="button" class="btn-icon" aria-label="New Bot" title="New Bot" onclick={() => newBot?.open()}><Icon name="plus" /></button>
   </header>
   {#if searching}

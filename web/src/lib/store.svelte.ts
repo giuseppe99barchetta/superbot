@@ -83,6 +83,9 @@ export class Store {
   phone = $state(isPhone());
   focused = $state(true); // the window has the focus
   settingsOpen = $state(false); // the Settings dialog
+  paletteOpen = $state(false); // the command palette (Ctrl+K)
+  newBotOpen = $state(false); // asks the Sidebar to open the New Bot window
+  tasksSel = $state<number | null>(null); // the task the Tasks view shows in detail
 
   // ---- Chat ----
   inputs = $state<Record<string, string>>({}); // botId -> unsent text, also kept in this browser
@@ -322,6 +325,17 @@ export class Store {
   back() { history.back(); }
   /** On a phone, Back closes what covers the view. */
   #closeOr(hide: () => void) { if (this.phone && depth() === 2) history.back(); else hide(); }
+
+  /** Tasks, with one task open (even one that is not on the board: its detail is read). */
+  openTask(id: number) {
+    const t = this.board?.find((x) => x.id === id);
+    this.tasksSel = id;
+    if (this.phone && t) { this.openChat(t.bot); this.openDetails(); } else this.go("tasks");
+  }
+  toggleTheme() {
+    const dark = this.scheme === "dark" || (this.scheme === "light dark" && typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches);
+    this.setScheme(dark ? "light" : "dark");
+  }
 
   /** Shows a view in the middle column: Needs you, Tasks, or the open chat. */
   go(view: View) {

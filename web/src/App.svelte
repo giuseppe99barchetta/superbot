@@ -9,6 +9,7 @@
   import Details from "./components/Details.svelte";
   import Screen from "./components/Screen.svelte";
   import SettingsView from "./components/SettingsView.svelte";
+  import CommandPalette from "./components/CommandPalette.svelte";
   import Toasts from "./components/Toasts.svelte";
   import Login from "./components/Login.svelte";
 </script>
@@ -22,5 +23,6 @@
   {#if store.panel === "details"}<Details />{:else if store.panel === "screen"}<Screen />{/if}
 </div>
 <SettingsView />
+<CommandPalette />
 {/if}
 <Toasts />
