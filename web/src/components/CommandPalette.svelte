@@ -5,14 +5,20 @@
   import { store } from "../lib/store.svelte.ts";
   import { items, search, type Ctx, type Item } from "../lib/palette.ts";
   import { move } from "../lib/motion.ts";
+  import { savePrompt } from "../lib/prompts.svelte.ts";
+  import TextDialog from "./TextDialog.svelte";
 
   let dialog = $state<HTMLDialogElement>();
   let list = $state<HTMLUListElement>();
   let q = $state("");
   let active = $state(0);
+  let saveDlg = $state<TextDialog>();
+  let saveFor = "";
 
   const ctx = $derived<Ctx>({
     bots: store.bots, cards: store.cards, board: store.board,
+    // "Save message as prompt…": only with something written that is not itself a command
+    save: store.activeId && store.input.trim() && !store.input.trimStart().startsWith("/") ? () => { saveFor = store.activeId!; saveDlg?.open({ text: store.input.trim() }); } : undefined,
     chat: (id) => move(store.view === "chat" ? "bot" : "view", () => store.openChat(id)),
     view: (v) => move("view", () => store.go(v)),
     settings: () => (store.settingsOpen = true),
@@ -64,6 +70,8 @@
 </script>
 
 <svelte:window onkeydown={onkey} />
+<TextDialog bind:this={saveDlg} title="Save as prompt" submit="Save" nameLabel="Name" textLabel="Prompt" hint="Type / and its name in this Bot's message box to use it."
+  onsubmit={async ({ name, text }) => { await savePrompt(saveFor, name, text); store.toast(`Saved /${name}.`); }} />
 
 <dialog class="cp" bind:this={dialog} aria-label="Commands" closedby="any" onclose={() => { if (!dialog?.open) store.paletteOpen = false; }}
   onclick={(e) => { if (e.target === dialog) dialog?.close(); }}>

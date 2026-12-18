@@ -10,6 +10,7 @@
   import Icon from "./Icon.svelte";
   import { focusBack, move } from "../lib/motion.ts";
   import ModelPicker from "./ModelPicker.svelte";
+  import PromptsTab from "./PromptsTab.svelte";
 
   const b = $derived(store.bot(store.details.bot));
   const everyone = $derived(store.allTasks());
@@ -50,7 +51,7 @@
   }
 
   // Tabs: arrows move between them (APG tabs, selection follows focus).
-  const TABS = [["activity", "Activity"], ["settings", "Settings"]] as const;
+  const TABS = [["activity", "Activity"], ["prompts", "Prompts"], ["settings", "Settings"]] as const;
   function tabKey(e: KeyboardEvent) {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     const i = TABS.findIndex(([k]) => k === store.details.tab);
@@ -185,6 +186,8 @@
           {:else}<p class="d-empty">No usage yet today.</p>{/if}
         </section>
       </div>
+    {:else if store.details.tab === "prompts"}
+      <div class="panel-body" role="tabpanel" aria-labelledby="tab-prompts"><PromptsTab bot={b} /></div>
     {:else}
       <div class="panel-body" role="tabpanel" aria-labelledby="tab-settings">
         <section class="d-form">
