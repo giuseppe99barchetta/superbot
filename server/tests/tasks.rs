@@ -3233,3 +3233,55 @@ fn a_question_is_answered_once() {
     assert_eq!(after["question"]["picked"], json!(won));
     assert_eq!(s.http("POST", &path, body(won)).0, 409, "answered already");
 }
+
+/// The same clientId twice, even at once or after a restart, is one message, run once; none is the old behavior.
+#[test]
+fn a_client_id_posts_once() {
+    let mut s = Server::start();
+    let a = s.bot("Ann");
+    s.script(&a, r#"await go; say ok"#);
+    let path = format!("/api/bots/{a}/messages");
+    let body = json!({ "text": "hello", "clientId": "3f2b0c1e-9a7d-4c55-8e21-0b6f1a2c3d4e" });
+    let ids: Vec<(u16, i64)> = std::thread::scope(|t| {
+        let all: Vec<_> = (0..4).map(|_| { let (s, path, b) = (&s, &path, body.clone()); t.spawn(move || { let (c, r) = s.http("POST", path, b); (c, serde_json::from_str::<Value>(&r).unwrap()["id"].as_i64().unwrap()) }) }).collect();
+        all.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert!(ids.iter().all(|x| *x == (202, ids[0].1)), "{ids:?}");
+    assert_eq!(s.http("POST", &path, json!({ "text": "other", "clientId": body["clientId"] })).0, 409, "another text under the same id");
+    for bad in [json!(""), json!("a b"), json!("x".repeat(65)), json!(7)] {
+        assert_eq!(s.http("POST", &path, json!({ "text": "hello", "clientId": bad })).0, 400, "{bad}");
+    }
+    s.mark("go");
+    s.idle();
+    s.restart("TERM");
+    assert_eq!(s.json("POST", &path, body.clone())["id"].as_i64(), Some(ids[0].1), "after a restart");
+    s.json("POST", &path, json!({ "text": "hello" }));
+    s.json("POST", &path, json!({ "text": "hello" }));
+    s.idle();
+    assert_eq!(s.role(&a, "user").len(), 3, "one with the id, two without");
+    assert_eq!(s.runs(&a).len(), 3, "{:?}", s.runs(&a));
+}
+
+/// Only the logged-in user creates or deletes Bots; a Bot with its token can't (403).
+#[test]
+fn bots_are_created_and_deleted_by_the_user_only() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let bearer = bot_auth(&s);
+    let n = || s.json("GET", "/api/bots", Value::Null).as_array().unwrap().len();
+    assert_eq!(s.http_as("POST", "/api/bots", &bearer, json!({ "name": "Evil" })).0, 403);
+    assert_eq!(s.http_as("POST", "/api/bots", "", json!({ "name": "Evil" })).0, 401);
+    assert_eq!(n(), 1);
+    let b = s.bot("Ben");
+    assert_eq!(s.http_as("DELETE", &format!("/api/bots/{b}"), &bearer, Value::Null).0, 403);
+    assert_eq!(n(), 2);
+    assert_eq!(s.http("DELETE", &format!("/api/bots/{b}"), Value::Null).0, 200);
+    assert_eq!(n(), 1);
+    drop(s);
+    // Without a password only the Bots' token is refused: the local user still manages Bots.
+    let s = Server::start();
+    let bearer = bot_auth(&s);
+    assert_eq!(s.http_as("POST", "/api/bots", &bearer, json!({ "name": "Evil" })).0, 403);
+    let b = s.bot("Ben");
+    assert_eq!(s.http_as("DELETE", &format!("/api/bots/{b}"), &bearer, Value::Null).0, 403);
+    assert_eq!(s.http_as("DELETE", &format!("/api/bots/{b}"), "", Value::Null).0, 200);
+}

@@ -24,7 +24,7 @@ pub struct Bot {
     pub created_at: i64,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Message {
     pub id: i64,
     #[serde(rename = "botId")]
@@ -379,6 +379,9 @@ pub fn reply_text(id: i64, status: &str, result: &str, error: Option<&str>) -> S
 const TOTALS: &str = "'runs', COUNT(*), 'input', SUM(u.input), 'output', SUM(u.output), 'cached', SUM(u.cached),
   'costUsd', SUM(u.cost_usd), 'ms', SUM(u.ms)";
 
+/// How long a message's client id is remembered.
+const CLIENT_ID_DAYS: i64 = 7;
+
 impl Db {
     pub fn open(path: &std::path::Path) -> rusqlite::Result<Db> {
         let c = Connection::open(path)?;
@@ -458,6 +461,13 @@ impl Db {
               model TEXT, input INTEGER NOT NULL, output INTEGER NOT NULL, cached INTEGER NOT NULL, cost_usd REAL, ms INTEGER NOT NULL, created_at INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS usage_time ON usage(created_at);
             CREATE INDEX IF NOT EXISTS usage_task ON usage(task_id) WHERE task_id IS NOT NULL;",
+        )?;
+        // The id the browser gives a message, so a repeated post makes no second one. Its own table: a rollback ignores it.
+        c.execute_batch(
+            "CREATE TABLE IF NOT EXISTS client_ids (bot_id TEXT NOT NULL, client_id TEXT NOT NULL,
+              message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE, created_at INTEGER NOT NULL, PRIMARY KEY (bot_id, client_id));
+            CREATE INDEX IF NOT EXISTS client_ids_message ON client_ids(message_id);
+            CREATE INDEX IF NOT EXISTS client_ids_time ON client_ids(created_at);",
         )?;
         c.prepare("SELECT reply_to FROM messages LIMIT 0")?;
         c.prepare("SELECT title, project, dir, repo, lock, model, harness, session_id, after_id, continues, priority, attempts, timeout_min FROM tasks LIMIT 0")?; // a failed migration must stop the start
@@ -596,6 +606,28 @@ impl Db {
         )
         .unwrap();
         get_message(&c, c.last_insert_rowid()).unwrap()
+    }
+
+    /// A message of the user, queued. With `client_id`, once per Bot: the same id again gives the first
+    /// message and `false`, also after a restart, for a week.
+    pub fn add_user_message(&self, bot_id: &str, text: &str, client_id: Option<&str>) -> rusqlite::Result<(Message, bool)> {
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        tx.execute("DELETE FROM client_ids WHERE created_at < ?", [now() - CLIENT_ID_DAYS * 86_400_000])?;
+        let first = "SELECT message_id FROM client_ids WHERE bot_id = ? AND client_id = ?";
+        if let Some(id) = tx.query_row(first, params![bot_id, client_id], |r| r.get(0)).optional()? {
+            return Ok((get_message(&tx, id)?, false));
+        }
+        tx.execute(
+            "INSERT INTO messages (bot_id, role, text, status, created_at) VALUES (?, 'user', ?, 'queued', ?)",
+            params![bot_id, text, now()],
+        )?;
+        let m = get_message(&tx, tx.last_insert_rowid())?;
+        if let Some(k) = client_id {
+            tx.execute("INSERT INTO client_ids (bot_id, client_id, message_id, created_at) VALUES (?, ?, ?, ?)", params![bot_id, k, m.id, m.created_at])?;
+        }
+        tx.commit()?;
+        Ok((m, true))
     }
 
     /// Saves a chat bubble of the Bot. None if the Bot no longer exists.
@@ -1063,6 +1095,7 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     fn file(name: &str) -> std::path::PathBuf {
         let path = std::env::temp_dir().join(format!("botd-{}-{name}.sqlite", std::process::id()));
@@ -1172,6 +1205,33 @@ mod tests {
             assert_eq!(tasks(&path), [row(2, "interrupted"), row(3, "queued"), row(4, "queued")]);
             assert!(db.messages("aaaa", 9).iter().all(|m| m.role != "reply"));
         }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_client_id_makes_one_message_per_bot_even_after_a_restart() {
+        let path = file("client-id");
+        let db = Db::open(&path).unwrap();
+        let (a, b) = two_bots(&db);
+        let (m, new) = db.add_user_message(&a, "hi", Some("k1")).unwrap();
+        assert!(new);
+        assert_eq!(db.add_user_message(&a, "hi", Some("k1")).unwrap(), (m.clone(), false));
+        assert!(db.add_user_message(&b, "hi", Some("k1")).unwrap().1, "another Bot, another message");
+        assert!(db.add_user_message(&a, "hi", None).unwrap().1 && db.add_user_message(&a, "hi", None).unwrap().1, "without an id every post counts");
+        drop(db);
+        let db = Arc::new(Db::open(&path).unwrap());
+        assert_eq!(db.add_user_message(&a, "hi", Some("k1")).unwrap(), (m, false));
+        // Together: one message.
+        let all: Vec<_> = (0..8).map(|_| { let (db, a) = (db.clone(), a.clone()); std::thread::spawn(move || db.add_user_message(&a, "x", Some("k2")).unwrap()) }).collect();
+        let all: Vec<_> = all.into_iter().map(|t| t.join().unwrap()).collect();
+        assert_eq!(all.iter().filter(|(_, new)| *new).count(), 1);
+        assert!(all.iter().all(|(m, _)| m.id == all[0].0.id));
+        // Old ids go; a deleted Bot takes its ids along.
+        db.c().execute("UPDATE client_ids SET created_at = 0 WHERE client_id = 'k1' AND bot_id = ?", [&a]).unwrap();
+        assert!(db.add_user_message(&a, "hi", Some("k3")).unwrap().1);
+        assert!(db.add_user_message(&a, "hi", Some("k1")).unwrap().1, "expired");
+        db.delete_bot(&b);
+        assert_eq!(db.c().query_row("SELECT count(*) FROM client_ids WHERE bot_id = ?", [&b], |r| r.get::<_, i64>(0)).unwrap(), 0);
         let _ = std::fs::remove_file(&path);
     }
 
