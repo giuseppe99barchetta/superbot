@@ -112,6 +112,7 @@ export class Store {
   #loadRetry: ReturnType<typeof setTimeout> | undefined;
   #toOpen: string | null = null; // a new Bot, opened as soon as it's known
   #es: EventSource | null = null;
+  #reconnect: ReturnType<typeof setTimeout> | undefined;
   #screenTimer: ReturnType<typeof setInterval> | undefined;
   #toastId = 0;
 
@@ -195,10 +196,15 @@ export class Store {
     else this.bots.push(b);
   }
 
+  /** One stream at a time: nothing new while one is open or connecting. */
   connect() {
+    clearTimeout(this.#reconnect);
+    if (this.#es && this.#es.readyState !== EventSource.CLOSED) return;
     const es = (this.#es = new EventSource("/api/events"));
-    es.onopen = () => { this.online = true; this.load(); }; // also after a reconnect, in case updates were missed
+    const old = () => this.#es !== es; // a stream that was replaced says nothing more
+    es.onopen = () => { if (old()) return; this.online = true; this.load(); }; // also after a reconnect, in case updates were missed
     es.onmessage = (ev) => {
+      if (old()) return;
       const e = JSON.parse(ev.data) as ServerEvent;
       if (e.type === "resync") return void this.load();
       if (this.#reading) return void this.#waiting.push(e);
@@ -206,15 +212,16 @@ export class Store {
     };
     // The browser reconnects on its own, but not after an error page, e.g. from a proxy while the server restarts.
     es.onerror = () => {
+      if (old()) return;
       this.online = false;
       if (!this.bots.length) this.loadError ??= "trying again…";
-      if (es.readyState === EventSource.CLOSED) setTimeout(() => this.connect(), 2000);
+      if (es.readyState === EventSource.CLOSED) this.#reconnect = setTimeout(() => this.connect(), 2000);
     };
   }
 
   /** "Retry now": a new stream if the old one gave up, and a new load. */
   retry() {
-    if (this.#es?.readyState === EventSource.CLOSED) this.connect();
+    this.connect();
     this.load();
   }
 

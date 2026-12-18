@@ -191,3 +191,28 @@ test("a Bot update without `attention` clears the old one (the server leaves the
   s.apply({ type: "bot", bot: bot("p", { primary: true }) });
   assert.equal(botState(s.bots[0]), "");
 });
+
+// ---- Review A ----
+test("Retry now during the 2 s wait: one new stream, the old timer opens none, old callbacks are ignored", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const s = fresh();
+    s.connect();
+    const old = FakeES.all[0];
+    old.readyState = FakeES.CLOSED;
+    old.onerror!();
+    s.retry();
+    assert.equal(FakeES.all.length, 2);
+    mock.timers.tick(2000);
+    assert.equal(FakeES.all.length, 2, "the old timer was cancelled");
+    s.retry();
+    assert.equal(FakeES.all.length, 2, "one stream is open: no second one");
+    FakeES.all[1].onopen!();
+    s.online = false;
+    old.onopen!();
+    assert.equal(s.online, false, "the old stream's callback does nothing");
+    old.onerror!();
+    mock.timers.tick(2000);
+    assert.equal(FakeES.all.length, 2);
+  } finally { mock.timers.reset(); }
+});
