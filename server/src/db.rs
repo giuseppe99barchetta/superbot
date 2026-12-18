@@ -612,8 +612,9 @@ impl Db {
     /// message and `false`, also after a restart, for a week.
     pub fn add_user_message(&self, bot_id: &str, text: &str, client_id: Option<&str>) -> rusqlite::Result<(Message, bool)> {
         let mut c = self.c();
+        // On its own: a repeated id, that commits nothing, still clears the expired ones.
+        c.execute("DELETE FROM client_ids WHERE created_at < ?", [now() - CLIENT_ID_DAYS * 86_400_000])?;
         let tx = c.transaction()?;
-        tx.execute("DELETE FROM client_ids WHERE created_at < ?", [now() - CLIENT_ID_DAYS * 86_400_000])?;
         let first = "SELECT message_id FROM client_ids WHERE bot_id = ? AND client_id = ?";
         if let Some(id) = tx.query_row(first, params![bot_id, client_id], |r| r.get(0)).optional()? {
             return Ok((get_message(&tx, id)?, false));
@@ -1230,6 +1231,10 @@ mod tests {
         db.c().execute("UPDATE client_ids SET created_at = 0 WHERE client_id = 'k1' AND bot_id = ?", [&a]).unwrap();
         assert!(db.add_user_message(&a, "hi", Some("k3")).unwrap().1);
         assert!(db.add_user_message(&a, "hi", Some("k1")).unwrap().1, "expired");
+        // A repeated id commits nothing, yet clears the expired ones.
+        db.c().execute("UPDATE client_ids SET created_at = 0 WHERE client_id = 'k2'", []).unwrap();
+        assert!(!db.add_user_message(&a, "hi", Some("k3")).unwrap().1);
+        assert_eq!(db.c().query_row("SELECT count(*) FROM client_ids WHERE client_id = 'k2'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
         db.delete_bot(&b);
         assert_eq!(db.c().query_row("SELECT count(*) FROM client_ids WHERE bot_id = ?", [&b], |r| r.get::<_, i64>(0)).unwrap(), 0);
         let _ = std::fs::remove_file(&path);

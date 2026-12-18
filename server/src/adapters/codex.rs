@@ -165,15 +165,25 @@ fn last_totals(home: &Path, id: &str) -> Option<Totals> {
 /// shortcut: a turn that wrote more than this since its last totals reads as none; read back by blocks if that turns up.
 const SESSION_TAIL: u64 = 4 << 20;
 
-/// Every session file: sessions/YYYY/MM/DD/*.jsonl, real folders and files only, never through a link.
+/// The most entries, folders and files, looked at in one scan of the sessions.
+const MAX_SCAN: usize = 20_000;
+
+/// Every session file: sessions/YYYY/MM/DD/*.jsonl, real folders and files only, never through a
+/// link, sessions itself included. At most MAX_SCAN entries in all.
 fn session_files(home: &Path) -> impl Iterator<Item = PathBuf> {
-    let list = |dirs: bool| {
+    let root = home.join("sessions");
+    let real_root = std::fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir());
+    let left = std::rc::Rc::new(std::cell::Cell::new(if real_root { MAX_SCAN } else { 0 }));
+    let list = move |dirs: bool| {
+        let left = left.clone();
         move |p: PathBuf| {
+            let left = left.clone();
+            let room = move |_: &_| left.replace(left.get().saturating_sub(1)) > 0;
             let real = move |e: &std::fs::DirEntry| e.file_type().is_ok_and(|t| if dirs { t.is_dir() } else { t.is_file() && e.path().extension().is_some_and(|x| x == "jsonl") });
-            std::fs::read_dir(p).into_iter().flatten().take(MAX_ENTRIES).flatten().filter(real).map(|e| e.path())
+            std::fs::read_dir(p).into_iter().flatten().take(MAX_ENTRIES).take_while(room).flatten().filter(real).map(|e| e.path())
         }
     };
-    list(true)(home.join("sessions")).flat_map(list(true)).flat_map(list(true)).flat_map(list(false))
+    list(true)(root).flat_map(list(true)).flat_map(list(true)).flat_map(list(false))
 }
 
 /// The usage windows in the last line with `rate_limits` of the newest of the last 20 session files
@@ -311,6 +321,31 @@ mod tests {
         std::fs::create_dir(home.join("sessions/2026/12/18")).unwrap();
         std::fs::write(&file, "mine\n").unwrap();
         assert_eq!(read_capped(&file, 99, true, Some(&root)).as_deref(), Some(&b"mine\n"[..]));
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// Reviewer's cases: sessions itself a link is never followed, and a scan stops at MAX_SCAN entries.
+    #[test]
+    fn the_sessions_root_is_no_link_and_a_scan_is_capped() {
+        let home = std::env::temp_dir().join(format!("codex-root-link-{}", std::process::id()));
+        let day = home.join("outside/2026/12/18");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(day.join("rollout-x-t8.jsonl"), format!("{LINE}\n")).unwrap();
+        std::os::unix::fs::symlink(home.join("outside"), home.join("sessions")).unwrap();
+        assert_eq!(session_files(&home).count(), 0);
+        assert_eq!(last_limits(&home, 0), None);
+        let root = home.join("sessions");
+        assert_eq!(read_capped(&root.join("2026/12/18/rollout-x-t8.jsonl"), 9999, true, Some(&root)), None);
+        std::fs::remove_file(&root).unwrap();
+        for d in 0..5 {
+            let day = home.join(format!("sessions/2026/12/{d:02}"));
+            std::fs::create_dir_all(&day).unwrap();
+            for i in 0..4100 {
+                std::fs::File::create(day.join(format!("{i}.jsonl"))).unwrap();
+            }
+        }
+        // 20 500 files under 2 + 5 folders: the folders count too.
+        assert_eq!(session_files(&home).count(), MAX_SCAN - 7);
         std::fs::remove_dir_all(&home).unwrap();
     }
 
