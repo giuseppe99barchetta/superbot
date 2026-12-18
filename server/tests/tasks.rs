@@ -2066,3 +2066,81 @@ fn without_telegram_no_curl_runs() {
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(s.read("curl-log"), "");
 }
+
+// Approvals
+
+/// Starts `botctl approve` the way a Bot does, from its run, and returns its card.
+fn approval(s: &Server, bot: &str) -> Value {
+    s.script(bot, r#"echo "$BOT_TOKEN" > "$FAKE_DIR/token"; botctl approve "Delete the old backups"; echo $? > "$FAKE_DIR/exit"; say finished"#);
+    s.user(bot, "clean up");
+    let open = || s.messages(bot).into_iter().find(|m| m["question"]["approval"] == json!(true) && m["question"]["picked"].is_null());
+    until("the card", || open().is_some());
+    open().unwrap()
+}
+
+fn answer(s: &Server, bot: &str, card: &Value, option: u64, auth: &str) -> (u16, String) {
+    let body = json!({ "text": "x", "answer": { "messageId": card["id"], "option": option } }).to_string();
+    let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    write!(c, "POST /api/bots/{bot}/messages HTTP/1.0\r\nAuthorization: {auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    let mut res = String::new();
+    c.read_to_string(&mut res).unwrap();
+    let (head, body) = res.split_once("\r\n\r\n").unwrap();
+    (head.split_whitespace().nth(1).unwrap().parse().unwrap(), body.into())
+}
+
+const USER: &str = "Basic dTpwdw=="; // u:pw
+
+#[test]
+fn approve_waits_for_the_user_only() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let a = s.primary();
+    let card = approval(&s, &a);
+    assert_eq!(card["question"]["options"], json!(["Approve", "Deny"]));
+    // A Bot with its token can't answer; the user can.
+    let token = s.read("token");
+    assert_eq!(answer(&s, &a, &card, 0, &format!("Bearer {}", token.trim())).0, 403);
+    assert!(s.read("exit").is_empty());
+    assert_eq!(answer(&s, &a, &card, 0, USER).0, 202);
+    until("approve exits", || !s.read("exit").is_empty());
+    assert_eq!(s.read("exit").trim(), "0");
+    assert_eq!(answer(&s, &a, &card, 1, USER).0, 409, "answered once");
+
+    let _ = std::fs::remove_file(s.dir.join("exit"));
+    s.idle();
+    let card = approval(&s, &a);
+    assert_eq!(answer(&s, &a, &card, 1, USER).0, 202);
+    until("deny exits", || !s.read("exit").is_empty());
+    assert_eq!(s.read("exit").trim(), "1");
+}
+
+#[test]
+fn approve_without_an_answer_is_a_no() {
+    let s = Server::with(new_dir(), &[("ASK_TIMEOUT_SECONDS", "1")]);
+    let a = s.primary();
+    let card = approval(&s, &a);
+    until("approve exits", || !s.read("exit").is_empty());
+    assert_eq!(s.read("exit").trim(), "1");
+    let card = s.messages(&a).into_iter().find(|m| m["id"] == card["id"]).unwrap();
+    assert_eq!((&card["question"]["options"], &card["question"]["picked"]), (&json!(["Expired, not approved"]), &json!(0)));
+}
+
+#[test]
+fn approval_buttons_in_telegram() {
+    let s = telegram();
+    let a = s.primary();
+    let card = approval(&s, &a);
+    until("the card in Telegram", || s.sent("sendMessage").iter().any(|m| m.get("reply_markup").is_some()));
+    let msg = s.sent("sendMessage").into_iter().find(|m| m.get("reply_markup").is_some()).unwrap();
+    assert_eq!(msg["text"], json!("Approval needed: Delete the old backups"));
+    let data = msg["reply_markup"]["inline_keyboard"][0][0]["callback_data"].clone();
+    // Someone else's press does nothing.
+    let press = |from: i64| json!({ "update_id": 50 + from, "callback_query": { "id": "q", "from": { "id": from }, "data": data, "message": { "message_id": 9, "chat": { "id": from } } } });
+    s.updates(json!([press(7)]));
+    s.updates(json!([press(CHAT)]));
+    until("approve exits", || !s.read("exit").is_empty());
+    assert_eq!(s.read("exit").trim(), "0");
+    until("buttons gone", || !s.sent("editMessageReplyMarkup").is_empty());
+    let card = s.messages(&a).into_iter().find(|m| m["id"] == card["id"]).unwrap();
+    assert_eq!(card["question"]["picked"], json!(0));
+    assert_eq!(s.sent("answerCallbackQuery").len(), 1);
+}

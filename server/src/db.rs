@@ -248,7 +248,7 @@ const GET_TASK: &str = "SELECT t.*, m.text, b.name AS bot_name, t.origin_id IS N
 
 /// Messages the user sees in a Bot's chat. A task's own messages stay out of it, except the
 /// cards that need the user.
-const IN_CHAT: &str = "(role NOT IN ('peer', 'bot') OR coalesce(json_extract(question, '$.handoff'), 0)
+const IN_CHAT: &str = "(role NOT IN ('peer', 'bot') OR coalesce(json_extract(question, '$.handoff'), 0) OR coalesce(json_extract(question, '$.approval'), 0)
     OR coalesce(CASE role WHEN 'peer' THEN id ELSE reply_to END, 0) NOT IN (SELECT id FROM tasks WHERE dir IS NOT NULL))";
 
 /// A queued message from another Bot: "peer" or "reply".

@@ -95,17 +95,18 @@ All JSON. Browser auth: HTTP Basic with `AUTH_PASSWORD`.
 - `GET /api/tasks/:id`: one task with its full text, result, and error
 - `POST /api/tasks/:id/cancel` `{from?}`: with `from`, only the asker can cancel
 - `POST /api/handoff` `{from, text, run?}`: `botctl handoff`; waits for the user's answer
+- `POST /api/approve` `{from, text, run?}`: `botctl approve`; posts a card with Approve and Deny and answers `Approved`, `Denied`, or `No answer: do not proceed` after `ASK_TIMEOUT_SECONDS` (the card then shows "Expired, not approved"). Only the user answers it: an answer with the Bots' token gets 403, a late one 409
 
 ## Telegram
 
 Optional. Set `TELEGRAM_ENV_FILE` to a file with `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` (the user's private chat). The token stays in botd: it never goes in the environment that harnesses inherit, nor in process arguments (`curl -K -` reads it from stdin). botd long-polls `getUpdates` through the system `curl`: no open port, no webhook.
 
 - In: only text from that private chat. Plain text goes to the main Bot, `/name text` to another Bot, `/bots` lists them. Messages get the `[da Telegram] ` prefix. The offset is saved in `DATA_DIR/telegram-offset` before delivery: after a restart nothing arrives twice.
-- Out: for 24 hours, the Bots' answers to a message from Telegram, including answers to the results of tasks it led to; cut at 4096 UTF-16 units.
+- Out: for 24 hours, the Bots' answers to a message from Telegram, including answers to the results of tasks it led to; cut at 4096 UTF-16 units. Every open approval card goes there too, with Approve and Deny buttons.
 - Only one program may poll a bot token: Telegram answers 409 to the second, and botd logs it.
 
 ## Not built yet
 
-Approvals before risky actions, Vault for secrets, per-Bot resource limits, Slack.
+Approvals enforced by the harness, Vault for secrets, per-Bot resource limits, Slack.
 
 Computer use (each Bot's screen, browser, and live view) is in [computer.md](computer.md).

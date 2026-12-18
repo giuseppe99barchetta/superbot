@@ -15,6 +15,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{broadcast, oneshot, watch};
 
+/// What `botctl approve` says when the user didn't answer.
+const NO_ANSWER: &str = "No answer: do not proceed";
+
 /// How many tasks may run at once.
 pub struct Limits {
     pub workers: usize,
@@ -846,6 +849,60 @@ impl App {
         answer
     }
 
+    /// The Bot asks the user before something risky: a card with Approve and Deny. Only the user can
+    /// answer it (see `answer_approval`). No answer within `wait` means no.
+    pub async fn approve(&self, bot: &Bot, caller: Caller, text: &str, wait: Duration) -> &'static str {
+        let q = json!({ "title": text, "options": ["Approve", "Deny"], "approval": true });
+        let Some(m) = self.db.add_bubble(&bot.id, caller.run, "", Some(&q), false) else { return NO_ANSWER };
+        let (tx, rx) = oneshot::channel();
+        self.waiters.lock().unwrap().insert(m.id, tx);
+        self.push_message(&m);
+        match tokio::time::timeout(wait, rx).await.ok().and_then(Result::ok) {
+            Some(a) if a == "Approve" => "Approved",
+            Some(_) => "Denied",
+            None => {
+                self.expire_approval(m.id);
+                NO_ANSWER
+            }
+        }
+    }
+
+    /// Ends an approval card that nobody waits for anymore. Its only option says so.
+    fn expire_approval(&self, id: i64) {
+        let waiting = self.waiters.lock().unwrap().remove(&id);
+        let Some(mut q) = self.db.message(id).and_then(|m| m.question).filter(|q| q["picked"].is_null()) else { return };
+        drop(waiting);
+        q["options"] = json!(["Expired, not approved"]);
+        q["picked"] = json!(0);
+        q["expired"] = json!(true);
+        self.db.set_question(id, &q);
+        if let Some(m) = self.db.message(id) {
+            self.push_message(&m);
+        }
+    }
+
+    /// The user answers an approval card, in the app or in Telegram. Returns their answer as a message.
+    pub fn answer_approval(&self, bot_id: &str, id: i64, option: u64) -> Result<Message, String> {
+        let card = self.db.message(id).filter(|m| m.bot_id == bot_id).and_then(|m| m.question).filter(|q| q["approval"] == json!(true));
+        let mut q = card.ok_or("No such approval card")?;
+        let answer = q["options"].get(option as usize).and_then(Value::as_str).filter(|_| q["picked"].is_null()).map(String::from);
+        let answer = answer.ok_or("This card was already answered")?;
+        let Some(tx) = self.waiters.lock().unwrap().remove(&id) else {
+            self.expire_approval(id); // left by a restart
+            return Err("This approval has expired".into());
+        };
+        q["picked"] = json!(option);
+        q["answeredAt"] = json!(now());
+        self.db.set_question(id, &q);
+        if let Some(card) = self.db.message(id) {
+            self.push_message(&card);
+        }
+        let msg = self.db.add_message(bot_id, "user", &answer, None, false, Some("done"));
+        self.push_message(&msg);
+        let _ = tx.send(answer);
+        Ok(msg)
+    }
+
     /// Takes the waiter for a handoff card, if its Bot is still waiting.
     pub fn take_handoff(&self, message_id: i64) -> Option<oneshot::Sender<String>> {
         let is_handoff = self.db.message(message_id).and_then(|m| m.question).is_some_and(|q| q["handoff"] == json!(true));
@@ -1036,6 +1093,7 @@ They talk to you in a chat app, like messaging a coworker. Finish work end to en
 - Reply like a teammate in chat: short, plain English. Markdown is fine.
 - Each separate text block you write is shown as its own chat bubble. Before long work, send a one-line heads-up.
 - Ask before anything you can't undo: sending messages, publishing, deleting, paying.
+- Before an action your rules say needs approval, run: {botctl} approve "<what you will do, in one line>". It waits for the user, so give it a 10 minute timeout. Go on only if it prints Approved; never act on No answer.
 - To ask a multiple-choice question, end your reply with this block, and nothing after it:
 ```question
 {{"title": "Your question?", "options": ["First", "Second", "Third"]}}

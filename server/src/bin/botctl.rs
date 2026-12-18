@@ -29,6 +29,7 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
   botctl cancel <id>                               Cancel a task you handed out
   botctl remember "<one line>"                     Add a dated line to your memory file
   botctl handoff "<what you need>"                 Ask the user to take over your screen; waits for "Done"
+  botctl approve "<what you will do>"              Ask the user to approve an action; waits. Exit 0 only if approved
 
 Cron has 5 fields in the server's local time: minute hour day month weekday.
   "30 7 * * *"    every day at 07:30
@@ -38,7 +39,7 @@ When a routine fires, you get "<what to do>" as a message and your reply goes to
 Confirm the schedule with the user in plain words.
 
 After `delegate`, finish your turn: don't wait for the task or check on it in a loop.
-`ask --wait` and `handoff` can take minutes: run them with a long command timeout (10 minutes).
+`ask --wait`, `handoff`, and `approve` can take minutes: run them with a long command timeout (10 minutes).
 If the other Bot takes longer, its reply arrives later as a new message."#;
 
 fn api(method: &str, path: &str, body: Option<String>) -> Result<String, String> {
@@ -157,6 +158,11 @@ fn run(args: &[String]) -> Result<String, String> {
         ["handoff", text] => {
             let body = format!("{{\"from\":{},\"text\":{}{}}}", json_str(&bot), json_str(text), run_field());
             api("POST", "/api/handoff", Some(body))
+        }
+        ["approve", text] => {
+            let body = format!("{{\"from\":{},\"text\":{}{}}}", json_str(&bot), json_str(text), run_field());
+            // Anything but a yes is a no.
+            api("POST", "/api/approve", Some(body)).and_then(|a| if a == "Approved" { Ok(a) } else { Err(a) })
         }
         _ => Ok(HELP.into()),
     }

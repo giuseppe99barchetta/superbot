@@ -122,7 +122,8 @@ async fn main() {
         .route("/tasks", get(list_tasks))
         .route("/tasks/{id}", get(show_task))
         .route("/tasks/{id}/cancel", post(cancel_task))
-        .route("/handoff", post(handoff));
+        .route("/handoff", post(handoff))
+        .route("/approve", post(approve));
     let router = Router::new()
         .nest("/api", api)
         .fallback(get(web))
@@ -392,8 +393,19 @@ async fn list_messages(State(app): State<AppState>, Path(id): Path<String>) -> R
     Ok(Json(json!(app.db.messages(&id, 200))))
 }
 
-async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
+async fn send_message(State(app): State<AppState>, Path(id): Path<String>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
     need_bot(&app, &id)?;
+    // Approval cards: only the user answers them, never a Bot with its token.
+    let mid = v["answer"]["messageId"].as_i64();
+    if mid.and_then(|mid| app.db.message(mid)).and_then(|m| m.question).is_some_and(|q| q["approval"] == json!(true)) {
+        let by_bot = headers.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).is_some_and(|h| h.starts_with("Bearer "));
+        if by_bot {
+            return Err(ApiError(StatusCode::FORBIDDEN, "Only the user can answer an approval".into()));
+        }
+        let option = v["answer"]["option"].as_u64().ok_or_else(|| bad("option is required"))?;
+        let msg = app.answer_approval(&id, mid.unwrap(), option).map_err(|e| ApiError(StatusCode::CONFLICT, e))?;
+        return Ok((StatusCode::ACCEPTED, Json(json!(msg))));
+    }
     let text = v["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("Text is required"))?;
     let text: String = text.chars().take(100_000).collect();
     // Answering a choice card: remember which option was picked.
@@ -510,6 +522,16 @@ async fn handoff(State(app): State<AppState>, Json(v): Json<Value>) -> Result<St
         None if caller.worker => "The user hasn't answered yet. Run the same command again to keep waiting, or finish and say what you need.".into(),
         None => "The user hasn't answered yet. Stop here and tell them in one line what you need. You'll get their answer as a new message.".into(),
     })
+}
+
+// A Bot asks the user before a risky action: `botctl approve`. Says Approved, Denied, or No answer.
+
+async fn approve(State(app): State<AppState>, Json(v): Json<Value>) -> Result<String, ApiError> {
+    let bot = v["from"].as_str().and_then(|id| app.db.bot(id)).ok_or_else(|| bad("Unknown Bot (BOT_ID)"))?;
+    let text = v["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("Say what you will do"))?;
+    let text: String = text.chars().take(300).collect();
+    let caller = app.caller(&bot.id, v["run"].as_i64()).map_err(bad)?;
+    Ok(app.approve(&bot, caller, &text, app.cfg.ask_timeout).await.into())
 }
 
 // Routines

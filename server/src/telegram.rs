@@ -108,7 +108,7 @@ async fn poll_loop(app: Arc<App>, tg: Tg, out: mpsc::UnboundedSender<Out>) {
     let file = offset_file(&app);
     let mut offset: Option<i64> = std::fs::read_to_string(&file).ok().and_then(|s| s.trim().parse().ok());
     loop {
-        let mut body = json!({ "timeout": 50, "allowed_updates": ["message"] });
+        let mut body = json!({ "timeout": 50, "allowed_updates": ["message", "callback_query"] });
         if let Some(o) = offset {
             body["offset"] = json!(o);
         }
@@ -128,6 +128,11 @@ async fn poll_loop(app: Arc<App>, tg: Tg, out: mpsc::UnboundedSender<Out>) {
             return;
         }
         let ignored = list.iter().filter(|u| !handle(&app, &tg, &out, u)).count();
+        for u in &list {
+            if let Some(q) = u.get("callback_query") {
+                answer_button(&app, &tg, q).await;
+            }
+        }
         if ignored > 0 {
             log(&format!("ignored {ignored} updates from other chats or of other kinds"));
         }
@@ -170,6 +175,9 @@ fn slug(name: &str) -> String {
 
 /// Delivers a message, or answers a command. False if the update isn't for us.
 fn handle(app: &Arc<App>, tg: &Tg, out: &mpsc::UnboundedSender<Out>, u: &Value) -> bool {
+    if let Some(q) = u.get("callback_query") {
+        return q["from"]["id"].as_i64() == Some(tg.chat) && q["message"]["chat"]["id"].as_i64() == Some(tg.chat);
+    }
     let m = &u["message"];
     if !mine(tg, m) {
         return false;
@@ -209,6 +217,25 @@ fn handle(app: &Arc<App>, tg: &Tg, out: &mpsc::UnboundedSender<Out>, u: &Value) 
     true
 }
 
+/// A button on an approval card: answers it, then takes the buttons away.
+async fn answer_button(app: &Arc<App>, tg: &Tg, q: &Value) {
+    if q["from"]["id"].as_i64() != Some(tg.chat) || q["message"]["chat"]["id"].as_i64() != Some(tg.chat) {
+        return;
+    }
+    let data = q["data"].as_str().unwrap_or("");
+    let picked = data.strip_prefix("approval:").and_then(|d| d.split_once(':')).and_then(|(m, o)| Some((m.parse::<i64>().ok()?, o.parse::<u64>().ok()?)));
+    let note = match picked.and_then(|(mid, opt)| Some((app.db.message(mid)?, opt))) {
+        Some((m, opt)) => match app.answer_approval(&m.bot_id, m.id, opt) {
+            Ok(_) => "Done".to_string(),
+            Err(e) => e,
+        },
+        None => "Unknown card".into(),
+    };
+    let _ = call(tg, "answerCallbackQuery", &json!({ "callback_query_id": q["id"], "text": note }), 20).await;
+    let clear = json!({ "chat_id": tg.chat, "message_id": q["message"]["message_id"], "reply_markup": { "inline_keyboard": [] } });
+    let _ = call(tg, "editMessageReplyMarkup", &clear, 20).await;
+}
+
 /// Sends what the poller hands over and the Bots' answers that belong in Telegram.
 async fn send_loop(app: Arc<App>, tg: Tg, mut direct: mpsc::UnboundedReceiver<Out>) {
     let mut cursor = app.db.last_id();
@@ -228,22 +255,33 @@ async fn send_loop(app: Arc<App>, tg: Tg, mut direct: mpsc::UnboundedReceiver<Ou
     }
 }
 
-/// What goes to Telegram for a Bot bubble: answers to a request from Telegram, up to a day later.
+/// What goes to Telegram for a Bot bubble: answers to a request from Telegram, up to a day
+/// later, and every approval card, with buttons.
 fn outgoing(app: &App, m: &Message, request: Option<&Message>) -> Option<Out> {
     let q = m.question.as_ref();
-    if !request.is_some_and(|r| r.role == "user" && r.text.starts_with(PREFIX) && now() - r.created_at < FOLLOW_MS) {
+    let approval = q.is_some_and(|q| q["approval"] == json!(true) && q["picked"].is_null());
+    let from_tg = request.is_some_and(|r| r.role == "user" && r.text.starts_with(PREFIX) && now() - r.created_at < FOLLOW_MS);
+    if !approval && !from_tg {
         return None;
     }
     let bot = app.db.bot(&m.bot_id)?;
     let label = if bot.primary { String::new() } else { format!("[{}] ", bot.name) };
     let card = q.map(|q| {
         let title = q["title"].as_str().unwrap_or("");
-        let options = q["options"].as_array().into_iter().flatten().enumerate();
-        let options: Vec<String> = options.map(|(i, o)| format!("{}. {}", i + 1, o.as_str().unwrap_or(""))).collect();
-        format!("{title}\n{}\n(Answer in the app.)", options.join("\n"))
+        if approval {
+            format!("Approval needed: {title}")
+        } else {
+            let options = q["options"].as_array().into_iter().flatten().enumerate();
+            let options: Vec<String> = options.map(|(i, o)| format!("{}. {}", i + 1, o.as_str().unwrap_or(""))).collect();
+            format!("{title}\n{}\n(Answer in the app.)", options.join("\n"))
+        }
     });
     let text = [m.text.trim(), card.as_deref().unwrap_or("").trim()].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join("\n\n");
-    Some((label + &text, None))
+    let buttons = approval.then(|| {
+        let b = |i: usize, t: &str| json!({ "text": t, "callback_data": format!("approval:{}:{i}", m.id) });
+        json!({ "inline_keyboard": [[b(0, "Approve"), b(1, "Deny")]] })
+    });
+    Some((label + &text, buttons))
 }
 
 /// Sends one text, in parts that fit. Waits when Telegram asks to; drops a part after 3 failures.

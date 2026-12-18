@@ -415,7 +415,9 @@ function read(fetchAndStore) {
 function apply(e) {
   if (e.type === "message") {
     const list = messages[e.message.botId];
-    if (list && !list.some((m) => m.id === e.message.id)) list.push(e.message), list.sort((a, b) => a.id - b.id);
+    const i = list ? list.findIndex((m) => m.id === e.message.id) : -1;
+    if (i >= 0) list[i] = e.message; // an answered or expired card
+    else if (list) list.push(e.message), list.sort((a, b) => a.id - b.id);
     if (e.message.role === "bot") delete drafts[e.message.botId];
     if (e.bot) upsertBot(e.bot);
     if (e.message.botId === activeId) markRead();
