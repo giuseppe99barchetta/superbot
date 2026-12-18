@@ -2688,6 +2688,9 @@ fn usage_is_recorded_per_run_and_shown() {
     let task = s.json("GET", &format!("/api/tasks/{ben}"), Value::Null);
     assert_eq!((task["usage"]["runs"].clone(), task["usage"]["input"].clone(), task["usage"]["output"].clone()), (json!(2), json!(2 * 40172), json!(150)));
     assert_eq!(task["usage"]["costUsd"], json!(0.5));
+    let all = s.json("GET", "/api/tasks?all", Value::Null);
+    let cost = |id: i64| all.as_array().unwrap().iter().find(|t| t["id"] == id).unwrap()["costUsd"].clone();
+    assert_eq!((task["costUsd"].clone(), cost(ben), cost(dan)), (json!(0.5), json!(0.5), Value::Null), "per task, in one query");
     assert!(task["usage"]["ms"].as_i64().unwrap() >= 0);
     assert_eq!(s.json("GET", &format!("/api/tasks/{dan}"), Value::Null)["usage"]["cached"], json!(9472));
 
@@ -3839,4 +3842,91 @@ fn only_the_users_input_keeps_a_session_alive() {
     back();
     rusqlite::Connection::open(s.dir.join("data/app.sqlite")).unwrap().execute("UPDATE sessions SET used_at = used_at - 86400000", []).unwrap();
     assert_eq!(get("/api/limits", &["X-SuperBot-Idle: 0"]), 401, "7 days without input: over, even with input now");
+
+// Tasks you can follow and run again
+
+const DELTA: &str = r#"delta() { printf '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"%s"}}}\n' "$1"; }"#;
+
+#[test]
+fn a_running_task_streams_the_end_of_its_draft() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&b, &format!(r#"{DELTA}; delta a; delta b; mark "at-$BOT_RUN"; await "go-$BOT_RUN"; sleep 0.35; delta "$(head -c 9000 /dev/zero | tr '\0' y)"; mark "long-$BOT_RUN"; await "end-$BOT_RUN"; say done"#));
+    let seen = updates(&s);
+    let id = task_id(&s.ok(&a, &["delegate", "Ben", "write"]));
+    s.await_mark(&format!("at-{id}"));
+    until("the draft", || s.json("GET", &format!("/api/tasks/{id}"), Value::Null)["draft"] == "ab");
+    let listed = s.json("GET", "/api/tasks?all", Value::Null);
+    assert_eq!(listed.as_array().unwrap().iter().find(|t| t["id"] == id).unwrap()["draft"], "ab", "in the list too");
+    s.mark(&format!("go-{id}"));
+    s.await_mark(&format!("long-{id}"));
+    let drafts = || seen.lock().unwrap().iter().filter(|e| e["type"] == "taskDraft").cloned().collect::<Vec<_>>();
+    until("the long draft", || drafts().len() == 2);
+    let long = s.json("GET", &format!("/api/tasks/{id}"), Value::Null)["draft"].as_str().unwrap().to_string();
+    assert_eq!((long.chars().count(), long.starts_with('…')), (8001, true));
+    s.mark(&format!("end-{id}"));
+    assert_eq!(s.delivered(&a, id), "done");
+    let texts: Vec<String> = drafts().iter().map(|e| e["text"].as_str().unwrap().into()).collect();
+    // "ab" came within 300 ms of "a": it waited, and the bubble came first.
+    assert_eq!(texts, ["a".to_string(), long, String::new()]);
+    assert!(drafts().iter().all(|e| e["id"] == id && e["bot"] == b));
+    assert!(seen.lock().unwrap().iter().all(|e| e["type"] != "draft"), "the chat gets no draft of a task");
+    assert_eq!(s.json("GET", &format!("/api/tasks/{id}"), Value::Null)["draft"], Value::Null);
+}
+
+#[test]
+fn a_finished_task_runs_again_as_a_new_one() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let bearer = bot_auth(&s);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    let dir = s.dir.join("proj");
+    std::fs::create_dir_all(&dir).unwrap();
+    s.script(&b, r#"echo "$PWD" > "$FAKE_DIR/pwd-$BOT_RUN"; case "$PROMPT" in *fail*) echo nope >&2; exit 1;; *hold*) mark "held-$BOT_RUN"; await "go-$BOT_RUN"; say held;; *) say did;; esac"#);
+    let id = task_id(&s.ok(&a, &["delegate", "--title", "Fix", "--dir", dir.to_str().unwrap(), "Ben", "please fail"]));
+    assert!(s.delivered(&a, id).starts_with("Task failed: "));
+    let retry = |id: i64, auth: &str, body: Value| s.http_as("POST", &format!("/api/tasks/{id}/retry"), auth, body);
+    assert_eq!(retry(id, &bearer, Value::Null).0, 403);
+    assert_eq!(retry(999_999, USER, Value::Null).0, 404);
+    for bad in [json!({ "text": "  " }), json!({ "text": 5 }), json!({ "text": "x".repeat(100_001) })] {
+        assert_eq!(retry(id, USER, bad.clone()).0, 400, "{bad}");
+    }
+
+    // The same task again: same Bot, asker, folder, title, and text; the asker gets its result.
+    let (code, body) = retry(id, USER, json!({}));
+    assert_eq!(code, 201, "{body}");
+    let again = serde_json::from_str::<Value>(&body).unwrap()["id"].as_i64().unwrap();
+    assert_ne!(again, id);
+    assert!(s.delivered(&a, again).starts_with("Task failed: "));
+    let task = |id: i64| s.json("GET", &format!("/api/tasks/{id}"), Value::Null);
+    let (old, new) = (task(id), task(again));
+    for k in ["bot", "asker", "dir", "title", "text", "project"] {
+        assert_eq!(old[k], new[k], "{k}");
+    }
+    assert_eq!(s.read(&format!("pwd-{again}")).trim(), dir.canonicalize().unwrap().to_str().unwrap());
+
+    // With changes: the new task has the new text; the old one stays as it was.
+    let (code, body) = retry(id, USER, json!({ "text": "  please do it  " }));
+    assert_eq!(code, 201);
+    let changed = serde_json::from_str::<Value>(&body).unwrap()["id"].as_i64().unwrap();
+    assert_eq!(s.delivered(&a, changed), "did");
+    assert_eq!((task(changed)["text"].as_str(), task(id)["text"].as_str()), (Some("please do it"), Some("please fail")));
+
+    // An open task can't; a task of its own folder gets a new one.
+    let open = task_id(&s.ok(&a, &["delegate", "Ben", "hold on"]));
+    s.await_mark(&format!("held-{open}"));
+    assert_eq!(retry(open, USER, Value::Null), (409, json!({ "error": "Task is still open" }).to_string()));
+    s.mark(&format!("go-{open}"));
+    s.delivered(&a, open);
+    let (_, body) = retry(open, USER, Value::Null);
+    let next = serde_json::from_str::<Value>(&body).unwrap()["id"].as_i64().unwrap();
+    s.mark(&format!("go-{next}"));
+    s.delivered(&a, next);
+    assert!(s.read(&format!("pwd-{next}")).trim().ends_with(&format!("/tasks/{next}")));
+
+    // Every task in the list has its cost: none from this harness.
+    assert!(s.json("GET", "/api/tasks?all", Value::Null).as_array().unwrap().iter().all(|t| t.get("costUsd") == Some(&Value::Null)));
+
+    // A deleted Bot can't.
+    assert_eq!(s.http("DELETE", &format!("/api/bots/{b}"), Value::Null).0, 200);
+    assert_eq!(retry(id, USER, Value::Null).0, 400);
 }
