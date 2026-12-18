@@ -12,6 +12,13 @@ let seq = 0;
 export function move(kind: "view" | "bot" | "panel" | "theme", update: () => void) {
   if (calm()) return update();
   const root = document.documentElement, mine = ++seq;
+  if (kind === "bot") {
+    // Same view, other Bot: change at once (what you type next must reach the new Bot's composer), then fade the column in.
+    update(); flushSync();
+    const ms = parseFloat(getComputedStyle(root).getPropertyValue("--motion-enter")) || 0;
+    document.querySelector(".app > .main")?.animate({ opacity: [0.3, 1] }, { duration: ms, easing: "cubic-bezier(.16, 1, .3, 1)" });
+    return;
+  }
   root.dataset.vt = kind;
   const t = document.startViewTransition(() => { update(); flushSync(); });
   t.ready.catch(() => {}); // skipped by a newer one: the update still ran
