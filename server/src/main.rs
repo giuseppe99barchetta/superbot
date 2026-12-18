@@ -159,6 +159,7 @@ async fn main() {
         .route("/bots/{id}/memory", post(remember))
         .route("/bots/{id}/read", post(mark_read))
         .route("/bots/{id}/away", get(away))
+        .route("/bots/{id}/budget", axum::routing::put(put_budget))
         .route("/bots/{id}/stop", post(stop_bot))
         .route("/bots/{id}/routines", get(list_routines).post(create_routine))
         .route("/routines/{id}", patch(update_routine).delete(delete_routine))
@@ -575,6 +576,28 @@ async fn away(State(app): State<AppState>, Path(id): Path<String>, headers: head
     Ok(Json(json!(since.and_then(|s| app.db.away(&id, s)))))
 }
 
+/// `{usd}`: the Bot's daily budget, 0.01 to 10000 with at most 2 decimals; null removes it. Only the user.
+async fn put_budget(State(app): State<AppState>, Path(id): Path<String>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res {
+    user_only(&headers)?;
+    let bot = need_bot(&app, &id)?;
+    match v.get("usd").and_then(budget_cents).ok_or_else(|| bad("usd must be a number from 0.01 to 10000 with at most 2 decimals, or null"))? {
+        Some(c) => app.db.set_kv(&format!("budget:{id}"), c),
+        None => app.db.del_kv(&format!("budget:{id}")),
+    }
+    app.push_bot(&id);
+    Ok(Json(app.bot_view(&bot)))
+}
+
+/// Cents of a budget: `Some(None)` for null, None if it isn't a valid amount.
+fn budget_cents(v: &Value) -> Option<Option<i64>> {
+    if v.is_null() {
+        return Some(None);
+    }
+    let usd = v.as_f64()?;
+    let cents = (usd * 100.0).round();
+    ((1.0..=1_000_000.0).contains(&cents) && (usd * 100.0 - cents).abs() < 1e-6).then_some(Some(cents as i64))
+}
+
 async fn stop_bot(State(app): State<AppState>, Path(id): Path<String>) -> Res {
     need_bot(&app, &id)?;
     app.stop(&id);
@@ -980,5 +1003,20 @@ async fn delete_prompt(State(app): State<AppState>, Path(id): Path<i64>, headers
     match app.db.delete_prompt(id) {
         true => Ok(Json(json!({ "ok": true }))),
         false => Err(not_found("Prompt")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn budgets_are_cents_in_range() {
+        for (v, want) in [(json!(null), Some(None)), (json!(5), Some(Some(500))), (json!(0.01), Some(Some(1))), (json!(10000), Some(Some(1_000_000))), (json!(3.1), Some(Some(310)))] {
+            assert_eq!(budget_cents(&v), want, "{v}");
+        }
+        for v in [json!(0), json!(-1), json!(10000.01), json!(1.005), json!("5"), json!(true)] {
+            assert_eq!(budget_cents(&v), None, "{v}");
+        }
     }
 }

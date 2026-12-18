@@ -4042,3 +4042,40 @@ fn prompts_are_saved_per_bot_by_the_user_only() {
     assert_eq!(s.http("DELETE", &format!("/api/bots/{b}"), Value::Null).0, 200);
     assert_eq!(s.db().query_row("SELECT COUNT(*) FROM prompts", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
 }
+
+// Daily budget
+
+#[test]
+fn a_bot_over_its_daily_budget_is_told_once_on_telegram() {
+    let s = telegram_with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let bearer = bot_auth(&s);
+    let a = s.primary();
+    let put = |auth: &str, body: Value| s.http_as("PUT", &format!("/api/bots/{a}/budget"), auth, body);
+    assert_eq!(put(&bearer, json!({ "usd": 5 })).0, 403);
+    for bad in [json!({ "usd": -1 }), json!({ "usd": "5" }), json!({ "usd": 10001 }), json!({ "usd": 0.001 }), json!({})] {
+        assert_eq!(put(USER, bad.clone()).0, 400, "{bad}");
+    }
+    let (code, body) = put(USER, json!({ "usd": 0.01 }));
+    assert_eq!((code, serde_json::from_str::<Value>(&body).unwrap()["budgetUsd"].clone()), (200, json!(0.01)));
+    assert_eq!(s.json("GET", "/api/state", Value::Null)["bots"][0]["budgetUsd"], json!(0.01));
+
+    let seen = updates(&s);
+    s.script(&a, r#"say hi; echo '{"type":"result","is_error":false,"result":"hi","total_cost_usd":0.25,"usage":{"input_tokens":2,"output_tokens":5}}'"#);
+    let alerts = || s.db().query_row("SELECT count(*) FROM telegram_out WHERE source IS NULL AND text LIKE 'Budget alert:%'", [], |r| r.get::<_, i64>(0)).unwrap();
+    s.user(&a, "one");
+    s.idle();
+    until("the alert", || alerts() == 1);
+    until("it went out", || s.sent("sendMessage").iter().any(|m| m["text"].as_str().is_some_and(|t| t.starts_with("Budget alert: "))));
+    let ev: Vec<Value> = seen.lock().unwrap().iter().filter(|e| e["type"] == "budget").cloned().collect();
+    assert_eq!(ev, [json!({ "type": "budget", "botId": a, "spentUsd": 0.25, "budgetUsd": 0.01 })]);
+    let text = s.db().query_row("SELECT text FROM telegram_out WHERE source IS NULL AND text LIKE 'Budget alert:%'", [], |r| r.get::<_, String>(0)).unwrap();
+    assert!(text.ends_with("spent $0.25 today (API-equivalent), over its $0.01 daily budget."), "{text}");
+
+    // The same day: no other alert.
+    s.user(&a, "two");
+    s.idle();
+    assert_eq!(alerts(), 1);
+    assert_eq!(seen.lock().unwrap().iter().filter(|e| e["type"] == "budget").count(), 1);
+    let (code, body) = put(USER, json!({ "usd": null }));
+    assert_eq!((code, serde_json::from_str::<Value>(&body).unwrap()["budgetUsd"].clone()), (200, Value::Null));
+}

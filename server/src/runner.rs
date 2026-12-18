@@ -236,6 +236,7 @@ impl App {
             "primary": b.primary, "hidden": b.hidden, "unread": b.unread, "preview": preview.unwrap_or_default(), "working": false,
         });
         v["active"] = json!(st.active(&b.id));
+        v["budgetUsd"] = json!(self.db.kv(&format!("budget:{}", b.id)).map(|c| c as f64 / 100.0));
         // What the avatar shows: a card waits for the user, or the last answer was an error.
         let pending = self.db.open_cards(&b.id, now());
         if !pending.is_empty() {
@@ -250,6 +251,16 @@ impl App {
             v["draft"] = json!(run.draft);
         }
         v
+    }
+
+    /// After a run's cost: the first time today the Bot reaches its daily budget, tell Telegram and the pages.
+    fn check_budget(&self, bot: &Bot) {
+        let day = Local::now().date_naive();
+        let midnight = day.and_hms_opt(0, 0, 0).and_then(|t| t.and_local_timezone(Local).earliest()).map_or(0, |t| t.timestamp_millis());
+        let today = day.format("%Y%m%d").to_string().parse().unwrap_or(0);
+        let Some((spent, budget)) = self.db.budget_due(&bot.id, midnight, today) else { return };
+        crate::telegram::notice(&self.db, &format!("Budget alert: {} spent ${spent:.2} today (API-equivalent), over its ${budget:.2} daily budget.", bot.name));
+        self.send(json!({ "type": "budget", "botId": bot.id, "spentUsd": spent, "budgetUsd": budget }));
     }
 
     // What goes out about a Bot, a task, or a routine is read and sent under the state lock: the last update
@@ -636,6 +647,7 @@ impl App {
             if heard {
                 let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
                 self.db.add_usage(&id, dir.map(|_| msg.id), &bot.harness, model.as_deref(), used, cost, ms);
+                self.check_budget(&bot);
             }
             // The stream may have ended without a final block: keep what was streamed.
             let draft = self.with_run(msg.id, |r| std::mem::take(&mut r.draft));

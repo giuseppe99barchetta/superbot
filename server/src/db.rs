@@ -550,6 +550,7 @@ impl Db {
         let c = self.c();
         c.execute("DELETE FROM bots WHERE id = ?", [id]).unwrap();
         c.execute("DELETE FROM prompts WHERE bot_id = ?", [id]).unwrap();
+        c.execute("DELETE FROM kv WHERE key IN ('seen:' || ?1, 'budget:' || ?1, 'budget_sent:' || ?1)", [id]).unwrap();
     }
 
     // Messages
@@ -972,6 +973,23 @@ impl Db {
         }))
     }
 
+    /// A Bot's daily budget over the line, once a day: `(spent, budget)` in USD the first time its cost
+    /// since `midnight` reaches its budget on `today` (YYYYMMDD), and marks the day as told. Under one lock.
+    pub fn budget_due(&self, bot: &str, midnight: i64, today: i64) -> Option<(f64, f64)> {
+        let c = self.c();
+        let get = |k: String| c.query_row("SELECT value FROM kv WHERE key = ?", [k], |r| r.get::<_, i64>(0)).optional().unwrap();
+        let budget = get(format!("budget:{bot}"))? as f64 / 100.0;
+        if get(format!("budget_sent:{bot}")) == Some(today) {
+            return None;
+        }
+        let spent: f64 = c.query_row("SELECT coalesce(SUM(cost_usd), 0) FROM usage WHERE bot_id = ? AND created_at >= ?", params![bot, midnight], |r| r.get(0)).unwrap();
+        if spent < budget {
+            return None;
+        }
+        c.execute("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", params![format!("budget_sent:{bot}"), today]).unwrap();
+        Some((spent, budget))
+    }
+
     // Telegram
 
     pub fn kv(&self, key: &str) -> Option<i64> {
@@ -1088,6 +1106,11 @@ impl Db {
         tg_queue(&t, Some(source), parts, markup).unwrap();
         t.execute("INSERT INTO kv (key, value) VALUES ('tg_cursor', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [source]).unwrap();
         t.commit().unwrap();
+    }
+
+    /// Queues a notice of botd's own, not a bubble: no source, and the cursor stays.
+    pub fn tg_notice(&self, parts: &[String]) {
+        tg_queue(&self.c(), None, parts, None).unwrap();
     }
 
     /// The next part to send: id, text, buttons, and whether the text is HTML.
@@ -1550,5 +1573,27 @@ mod tests {
         assert_eq!((items[0]["status"].as_str(), items[0]["title"].clone()), (Some("done"), "f".into()), "newest first");
         assert_eq!((a["approvalsExpired"].clone(), a["errors"].clone(), a["newMessages"].clone(), a["costUsd"].clone()), (1.into(), 1.into(), 3.into(), 0.25.into()));
         assert!(db.away(&ben, now() + 60_000).is_none(), "nothing after");
+    }
+
+    #[test]
+    fn a_budget_alert_comes_once_a_day() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        let (ann, ben) = two_bots(&db);
+        db.add_usage(&ann, None, "claude", None, [1, 1, 0], Some(2.0), 1);
+        assert_eq!(db.budget_due(&ann, 0, 20261218), None, "no budget");
+        db.set_kv(&format!("budget:{ann}"), 300);
+        db.set_kv(&format!("budget:{ben}"), 1);
+        assert_eq!(db.budget_due(&ann, 0, 20261218), None, "under it");
+        assert_eq!(db.budget_due(&ben, 0, 20261218), None, "no cost");
+        db.add_usage(&ann, None, "claude", None, [1, 1, 0], Some(1.25), 1);
+        db.add_usage(&ann, None, "claude", None, [1, 1, 0], None, 1);
+        assert_eq!(db.budget_due(&ann, now() + 1, 20261218), None, "only since midnight");
+        assert_eq!(db.budget_due(&ann, 0, 20261218), Some((3.25, 3.0)));
+        assert_eq!(db.budget_due(&ann, 0, 20261218), None, "once that day");
+        db.set_kv(&format!("budget:{ann}"), 100);
+        assert_eq!(db.budget_due(&ann, 0, 20261218), None, "a new budget the same day too");
+        assert_eq!(db.budget_due(&ann, 0, 20261219), Some((3.25, 1.0)), "the next day again");
+        db.delete_bot(&ann);
+        assert_eq!(db.kv(&format!("budget_sent:{ann}")), None);
     }
 }
