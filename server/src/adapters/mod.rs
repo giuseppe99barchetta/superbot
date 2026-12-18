@@ -29,6 +29,9 @@ pub enum AgentEvent {
     Error(String),
     /// The harness got past its earlier errors, e.g. by retrying: they no longer count.
     Recovered,
+    /// Tokens this run used: `input` counts every input token, `cached` the part of it read from cache.
+    /// `cost_usd` is what the API would charge, not what a subscription pays. Not activity: nothing ran.
+    Usage { input: u64, output: u64, cached: u64, cost_usd: Option<f64> },
 }
 
 pub struct RunInput {
@@ -108,7 +111,7 @@ pub const NAMES: [&str; 3] = ["claude", "codex", "pi"];
 pub fn get(name: &str) -> Option<Box<dyn Adapter>> {
     match name {
         "claude" => Some(Box::new(claude::Claude::default())),
-        "codex" => Some(Box::new(codex::Codex)),
+        "codex" => Some(Box::new(codex::Codex::default())),
         "pi" => Some(Box::new(pi::Pi)),
         _ => None,
     }
@@ -247,6 +250,11 @@ pub fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
+/// A token count; missing or odd = 0, so a new harness version never breaks a run.
+pub fn num(v: &Value, key: &str) -> u64 {
+    v.get(key).and_then(Value::as_u64).unwrap_or(0)
+}
+
 pub fn new_uuid() -> String {
     let mut b = crate::random_bytes(16);
     b[6] = (b[6] & 0x0f) | 0x40;
@@ -294,6 +302,8 @@ mod tests {
             ("claude", r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"hm"},{"type":"text","text":"hi"}]}}"#),
             ("claude", r#"{"type":"result","is_error":true,"result":"rate limit reached"}"#),
             ("claude", r#"{"type":"result","is_error":false,"result":"hi"}"#),
+            ("claude", CLAUDE_RESULT),
+            ("codex", CODEX_TURN),
             ("pi", r#"{"type":"session","id":"s"}"#),
             ("pi", r#"{"type":"agent_start"}"#),
             ("pi", r#"{"type":"turn_start"}"#),
@@ -312,6 +322,63 @@ mod tests {
         for (h, l) in text {
             assert!(!acted(h, &[l]), "{h}: {l}");
         }
+    }
+
+    // Usage as Claude Code 2.1 and Codex 0.178 wrote it in real sessions here (values and keys
+    // copied; the result line around it follows the stream-json format, see 02-implementazione-P4-C1.md).
+    const CLAUDE_RESULT: &str = r#"{"type":"result","subtype":"success","is_error":false,"duration_ms":4210,"num_turns":1,"result":"hi","session_id":"x","total_cost_usd":0.1834,"usage":{"input_tokens":2,"cache_creation_input_tokens":28318,"cache_read_input_tokens":11852,"output_tokens":75,"output_tokens_details":{"thinking_tokens":21},"server_tool_use":{"web_search_requests":0,"web_fetch_requests":0},"service_tier":"standard","cache_creation":{"ephemeral_1h_input_tokens":28318,"ephemeral_5m_input_tokens":0}}}"#;
+    const CODEX_TURN: &str = r#"{"type":"turn.completed","usage":{"input_tokens":12840,"cached_input_tokens":9472,"output_tokens":87}}"#;
+
+    fn usage(a: &mut Box<dyn Adapter>, line: &str) -> Vec<(u64, u64, u64, Option<f64>)> {
+        let mut out = Vec::new();
+        a.on_event(&serde_json::from_str(line).unwrap(), &mut out);
+        out.into_iter()
+            .filter_map(|e| match e {
+                AgentEvent::Usage { input, output, cached, cost_usd } => Some((input, output, cached, cost_usd)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn usage_from_real_lines() {
+        let mut claude = get("claude").unwrap();
+        assert_eq!(usage(&mut claude, CLAUDE_RESULT), [(2 + 28318 + 11852, 75, 11852, Some(0.1834))]);
+        // An error result still used tokens; a result without usage tells nothing.
+        let failed = CLAUDE_RESULT.replace(r#""is_error":false"#, r#""is_error":true"#);
+        assert_eq!(usage(&mut claude, &failed).len(), 1);
+        assert!(usage(&mut claude, r#"{"type":"result","is_error":false}"#).is_empty());
+
+        let mut codex = get("codex").unwrap();
+        assert_eq!(usage(&mut codex, CODEX_TURN), [(12840, 87, 9472, None)]);
+        assert_eq!(usage(&mut codex, r#"{"type":"turn.completed","usage":{}}"#), [(0, 0, 0, None)]);
+    }
+
+    /// A resumed Codex thread reports its running totals: a run counts only what it added.
+    /// The session file holds the real token_count lines of the thread's first run.
+    #[test]
+    fn resumed_codex_counts_only_its_own_tokens() {
+        let home = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/codex-home");
+        let input = |session: Option<&str>| RunInput {
+            prompt: "go".into(),
+            system: String::new(),
+            session_id: session.map(String::from),
+            cwd: home.clone(),
+            model: None,
+            effort: None,
+            env: HashMap::from([("CODEX_HOME".to_string(), home.display().to_string())]),
+            state_dir: home.clone(),
+        };
+        let mut codex = get("codex").unwrap();
+        codex.args(&input(Some("01a283a4-53ad-7391-ae66-8081678542a8")), &mut Vec::new());
+        // The next run's real totals, then a second turn in the same run.
+        let turn = |i: u64, c: u64, o: u64| format!(r#"{{"type":"turn.completed","usage":{{"input_tokens":{i},"cached_input_tokens":{c},"output_tokens":{o}}}}}"#);
+        assert_eq!(usage(&mut codex, &turn(41049, 35295, 131)), [(41049 - 25829, 131 - 123, 35295 - 22309, None)]);
+        assert_eq!(usage(&mut codex, &turn(56431, 40000, 140)), [(56431 - 41049, 9, 40000 - 35295, None)]);
+        // A thread with no session file here: its totals are all new.
+        let mut codex = get("codex").unwrap();
+        codex.args(&input(Some("no-such-thread")), &mut Vec::new());
+        assert_eq!(usage(&mut codex, &turn(100, 50, 5)), [(100, 5, 50, None)]);
     }
 
     #[test]

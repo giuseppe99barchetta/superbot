@@ -25,6 +25,7 @@ One Rust binary, `botd`. It serves the web app, stores everything in SQLite, and
   - A worker can't delegate, only `ask --wait`, and whoever answers it can't ask further. If 9 minutes aren't enough, the same command keeps waiting. It has one open question at a time. What it asked ends with it.
 - **Limits**: at most `MAX_WORKERS` tasks run at once, with lower caps per Bot and per harness. The rest wait, `--urgent` ones first and those from routines last. Conversations never wait for room, but they take a place, except the main Bot's.
 - **Subscription limits**: when a harness says its limit is reached, its tasks wait until the time the error names (else `QUOTA_PAUSE_MINUTES`, at most a week), then start on their own. A task that met the limit before doing anything goes back to the queue, at most 3 times; one that already used a tool fails, as it may have done something. A Pi task is never run again: it fails. Conversations still run and show the error. The web app's Activity panel and `botctl tasks` say until when. The pause lives in memory: after a restart the first task finds the limit again. The texts it looks for are in `LIMIT_WORDS` in `runner.rs`: update them when a harness changes its own.
+- **Usage**: every harness run leaves one row in the `usage` table, chats and routines included: input, cached, and output tokens, the API-equivalent cost when the harness tells it (a subscription pays a fixed price), and how long it ran. `botctl usage [--since 24h]`, `GET /api/usage`, a task's `usage`, and "Today: N tokens" in the Bot's panel show it. Tokens alone are not activity: a run at the limit that only wrote text still goes back to the queue. Claude counts cache writes and reads apart, so its input here is the sum of the three. Codex reports the thread's running total, also across `exec resume`: the adapter takes the last total from the thread's session file (`$CODEX_HOME/sessions/`) and counts only what is new. Pi: not counted yet.
 - **Folders**: a task runs in `WORKSPACE_DIR/tasks/<id>`, removed at the end if it's empty. Two tasks in the same folder, or in one inside the other, never run together. If a task's folder is moved or replaced by a link while it waits, the task fails without running.
   - `--repo PATH`: that folder is a git worktree of the repository, on the new branch `task/<id>`. It's never removed for you, since it may hold work: `git worktree remove <folder>`.
   - `--dir PATH`: an existing folder, e.g. the one of a task to review.
@@ -41,7 +42,7 @@ One Rust binary, `botd`. It serves the web app, stores everything in SQLite, and
 
 ## Harness adapters
 
-Each adapter is one file in `server/src/adapters/`. It builds the command line and maps the CLI's JSON lines to five events: session, text delta, text, tool, error.
+Each adapter is one file in `server/src/adapters/`. It builds the command line and maps the CLI's JSON lines to events: session, text delta, text, tool, error, and usage.
 
 - **Claude Code**: `claude -p --output-format stream-json --resume <id>`. System prompt via `--append-system-prompt`, fresh every run.
 - **Codex**: `codex exec --json`, then `codex exec resume <id>`. Instructions via `-c developer_instructions=...`. Codex only reads them when a session starts, so later memory edits reach it through the memory file.
@@ -93,7 +94,8 @@ All JSON. Browser auth: HTTP Basic with `AUTH_PASSWORD`.
 - `POST /api/bots/:id/memory` `{text}`: `botctl remember`
 - `POST /api/ask` `{from, to, text, wait?, run?}`: `botctl delegate` (`wait: false`) and `botctl ask`. Without `wait`, only the main Bot's conversation doesn't wait. `run` is the message the command belongs to (`BOT_RUN`); without it, the conversation's. With `wait: false` also `title`, `project`, `dir`, `repo`, `lock`, `model`, `after`, `continue`, `urgent`
 - `GET /api/tasks?from=<bot>` or `?bot=<bot>`: the tasks a Bot asked for, or was given: open ones plus the last 20 finished. Without the result, and with `text` and `error` cut. `phase` is what it's doing now, `updatedAt` when it last did something, `waitsFor` the open task it waits for
-- `GET /api/tasks/:id`: one task with its full text, result, and error
+- `GET /api/tasks/:id`: one task with its full text, result, and error, and `usage` (`{runs, input, output, cached, costUsd, ms}` over all its runs, or null)
+- `GET /api/usage?since=<ms>&bot=<id>`: tokens per Bot and harness since then (default: the last 24 hours), the biggest first: `botctl usage`
 - `POST /api/tasks/:id/cancel` `{from?}`: with `from`, only the asker can cancel
 - `POST /api/handoff` `{from, text, run?}`: `botctl handoff`; waits for the user's answer
 - `POST /api/approve` `{from, text, run?}`: `botctl approve`; posts a card with Approve and Deny and answers `Approved`, `Denied`, or `No answer: do not proceed` after `ASK_TIMEOUT_SECONDS` (the card then shows "Expired, not approved"). Only the user answers it: an answer with the Bots' token gets 403, a late one 409

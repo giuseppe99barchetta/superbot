@@ -160,6 +160,7 @@ async fn main() {
         .route("/tasks", get(list_tasks))
         .route("/tasks/{id}", get(show_task))
         .route("/tasks/{id}/cancel", post(cancel_task))
+        .route("/usage", get(usage))
         .route("/handoff", post(handoff))
         .route("/approve", post(approve));
     let router = Router::new()
@@ -565,7 +566,18 @@ async fn list_tasks(State(app): State<AppState>, Query(q): Query<HashMap<String,
 }
 
 async fn show_task(State(app): State<AppState>, Path(id): Path<i64>) -> Res {
-    Ok(Json(json!(app.db.task(id).ok_or_else(|| not_found("Task"))?)))
+    let mut v = json!(app.db.task(id).ok_or_else(|| not_found("Task"))?);
+    v["usage"] = json!(app.db.task_usage(id));
+    Ok(Json(v))
+}
+
+/// Tokens used per Bot and harness since `since` (ms; default: the last 24 hours), optionally for one `bot`.
+async fn usage(State(app): State<AppState>, Query(q): Query<HashMap<String, String>>) -> Res {
+    let since = match q.get("since") {
+        Some(s) => s.parse().map_err(|_| bad("since must be a time in milliseconds"))?,
+        None => db::now() - 24 * 3_600_000,
+    };
+    Ok(Json(json!(app.db.usage(since, q.get("bot").map(String::as_str)))))
 }
 
 async fn cancel_task(State(app): State<AppState>, Path(id): Path<i64>, body: Option<Json<Value>>) -> Res {

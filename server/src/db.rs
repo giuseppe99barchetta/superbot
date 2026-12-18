@@ -376,6 +376,9 @@ pub fn reply_text(id: i64, status: &str, result: &str, error: Option<&str>) -> S
     }
 }
 
+const TOTALS: &str = "'runs', COUNT(*), 'input', SUM(u.input), 'output', SUM(u.output), 'cached', SUM(u.cached),
+  'costUsd', SUM(u.cost_usd), 'ms', SUM(u.ms)";
+
 impl Db {
     pub fn open(path: &std::path::Path) -> rusqlite::Result<Db> {
         let c = Connection::open(path)?;
@@ -449,6 +452,13 @@ impl Db {
         )?;
         let _ = c.execute("ALTER TABLE telegram_out ADD COLUMN html INTEGER NOT NULL DEFAULT 0", []);
         c.prepare("SELECT html FROM telegram_out LIMIT 0")?;
+        // Tokens used, one row per harness run (chats too). No foreign keys: it outlives a deleted Bot.
+        c.execute_batch(
+            "CREATE TABLE IF NOT EXISTS usage (id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id TEXT NOT NULL, task_id INTEGER, harness TEXT NOT NULL,
+              model TEXT, input INTEGER NOT NULL, output INTEGER NOT NULL, cached INTEGER NOT NULL, cost_usd REAL, ms INTEGER NOT NULL, created_at INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS usage_time ON usage(created_at);
+            CREATE INDEX IF NOT EXISTS usage_task ON usage(task_id) WHERE task_id IS NOT NULL;",
+        )?;
         c.prepare("SELECT reply_to FROM messages LIMIT 0")?;
         c.prepare("SELECT title, project, dir, repo, lock, model, harness, session_id, after_id, continues, priority, attempts, timeout_min FROM tasks LIMIT 0")?; // a failed migration must stop the start
         // One primary Bot: the oldest stays.
@@ -808,6 +818,39 @@ impl Db {
         ids.into_iter().filter(|id| matches!(self.settle_approval(*id, None, now()), Settle::Done(_))).collect()
     }
 
+    // Usage
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_usage(&self, bot_id: &str, task_id: Option<i64>, harness: &str, model: Option<&str>, [input, output, cached]: [u64; 3], cost_usd: Option<f64>, ms: u64) {
+        let n = |x: u64| i64::try_from(x).unwrap_or(i64::MAX);
+        self.c()
+            .execute(
+                "INSERT INTO usage (bot_id, task_id, harness, model, input, output, cached, cost_usd, ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params![bot_id, task_id, harness, model, n(input), n(output), n(cached), cost_usd, n(ms), now()],
+            )
+            .unwrap();
+    }
+
+    /// Totals per Bot and harness since `since` (ms), the biggest first.
+    pub fn usage(&self, since: i64, bot: Option<&str>) -> Vec<Value> {
+        let c = self.c();
+        let mut s = c
+            .prepare(&format!(
+                "SELECT json_object('botId', u.bot_id, 'botName', b.name, 'harness', u.harness, {TOTALS}) FROM usage u LEFT JOIN bots b ON b.id = u.bot_id
+                  WHERE u.created_at >= ?1 AND (?2 IS NULL OR u.bot_id = ?2) GROUP BY u.bot_id, u.harness
+                  ORDER BY SUM(u.input) + SUM(u.output) DESC, u.bot_id, u.harness"
+            ))
+            .unwrap();
+        s.query_map(params![since, bot], |r| r.get::<_, String>(0)).unwrap().filter_map(|j| serde_json::from_str(&j.ok()?).ok()).collect()
+    }
+
+    /// A task's totals over all its runs, or None before its first run.
+    pub fn task_usage(&self, id: i64) -> Option<Value> {
+        let sql = format!("SELECT json_object({TOTALS}) FROM usage u WHERE u.task_id = ?");
+        let v: Value = serde_json::from_str(&self.c().query_row(&sql, [id], |r| r.get::<_, String>(0)).unwrap()).unwrap();
+        (v["runs"] != 0).then_some(v)
+    }
+
     // Telegram
 
     pub fn kv(&self, key: &str) -> Option<i64> {
@@ -1070,6 +1113,27 @@ mod tests {
             assert_eq!(tasks(&path), [row(2, "interrupted"), row(3, "queued"), row(4, "queued")]);
             assert!(db.messages("aaaa", 9).iter().all(|m| m.role != "reply"));
         }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn usage_totals() {
+        let path = file("usage");
+        let db = Db::open(&path).unwrap();
+        let ben = db.create_bot("Ben", "#f5f5f5", "drop", "codex", None, false);
+        db.add_usage(&ben.id, Some(7), "codex", None, [12840, 87, 9472], None, 1000);
+        db.add_usage(&ben.id, Some(7), "codex", Some("gpt"), [15220, 8, 12986], None, 2000);
+        db.add_usage(&ben.id, None, "claude", None, [40172, 75, 11852], Some(0.25), 500);
+        db.add_usage("gone", None, "claude", None, [1, 1, 0], Some(0.5), 1);
+        assert_eq!(db.task_usage(7).unwrap(), serde_json::json!({"runs": 2, "input": 28060, "output": 95, "cached": 22458, "costUsd": null, "ms": 3000}));
+        assert_eq!(db.task_usage(8), None);
+        let all = db.usage(0, None);
+        let rows: Vec<_> = all.iter().map(|u| (u["botName"].as_str(), u["harness"].as_str().unwrap(), u["runs"].as_i64().unwrap(), u["costUsd"].as_f64())).collect();
+        assert_eq!(rows, [(Some("Ben"), "claude", 1, Some(0.25)), (Some("Ben"), "codex", 2, None), (None, "claude", 1, Some(0.5))]);
+        assert_eq!(db.usage(0, Some("gone")).len(), 1);
+        assert!(db.usage(now() + 1000, None).is_empty());
+        // Opening again keeps the rows: the table is only added once.
+        assert_eq!(Db::open(&path).unwrap().usage(0, None).len(), 3);
         let _ = std::fs::remove_file(&path);
     }
 

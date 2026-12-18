@@ -893,7 +893,7 @@ fn task_shows_everything() {
 #[test]
 fn tasks_need_a_login() {
     let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "secret")]);
-    for (method, path) in [("GET", "/api/tasks?from=x"), ("GET", "/api/tasks/1"), ("POST", "/api/tasks/1/cancel")] {
+    for (method, path) in [("GET", "/api/tasks?from=x"), ("GET", "/api/tasks/1"), ("POST", "/api/tasks/1/cancel"), ("GET", "/api/usage")] {
         assert_eq!(s.http(method, path, Value::Null).0, 401);
     }
 }
@@ -2618,4 +2618,52 @@ fn only_known_host_names_are_answered() {
     let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
     assert_eq!(s.status_with_host("/api/state", "bots.example.test", USER), 403);
     assert_eq!(s.status_with_host("/api/state", &format!("localhost:{}", s.port), USER), 200);
+}
+
+/// C1: every run leaves its tokens; tokens alone are not activity, so a run at the limit still goes back to the queue.
+#[test]
+fn usage_is_recorded_per_run_and_shown() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    let d = s.json("POST", "/api/bots", json!({ "name": "Dan", "harness": "codex" }))["id"].as_str().unwrap().to_string();
+    // The usage of a real Claude Code 2.1 run (see adapters' tests), on a failed and on a good result.
+    let usage = r#""total_cost_usd":0.25,"usage":{"input_tokens":2,"cache_creation_input_tokens":28318,"cache_read_input_tokens":11852,"output_tokens":75}"#;
+    // "...|<epoch>": the limit ends 2 seconds from now.
+    let text = r#"Claude AI usage limit reached|'$(($(date +%s) + 2))'"#;
+    let limit = format!(
+        r#"printf '%s\n' '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"{text}"}}]}},"error":"rate_limit"}}' '{{"type":"result","is_error":true,"result":"{text}",{usage}}}'; exit 1"#
+    );
+    s.script(&b, &format!(r#"if [ ! -e "$FAKE_DIR/hit" ]; then mark hit; {limit}; fi; say ben; echo '{{"type":"result","is_error":false,"result":"ben",{usage}}}'"#));
+    s.script(&d, r#"echo '{"type":"item.completed","item":{"type":"agent_message","text":"dan"}}'; echo '{"type":"turn.completed","usage":{"input_tokens":12840,"cached_input_tokens":9472,"output_tokens":87}}'"#);
+    s.script(&a, &format!(r#"say hi; echo '{{"type":"result","is_error":false,"result":"hi",{usage}}}'"#));
+
+    let ben = task_id(&s.ok(&a, &["delegate", "Ben", "one"]));
+    assert_eq!(s.delivered_later(&a, ben), "ben");
+    assert_eq!(s.attempts(ben), 1, "the run at the limit only wrote text and used tokens: it ran again");
+    let dan = task_id(&s.ok(&a, &["delegate", "Dan", "two"]));
+    assert_eq!(s.delivered_later(&a, dan), "dan");
+    s.user(&a, "hello");
+    s.idle();
+
+    let task = s.json("GET", &format!("/api/tasks/{ben}"), Value::Null);
+    assert_eq!((task["usage"]["runs"].clone(), task["usage"]["input"].clone(), task["usage"]["output"].clone()), (json!(2), json!(2 * 40172), json!(150)));
+    assert_eq!(task["usage"]["costUsd"], json!(0.5));
+    assert!(task["usage"]["ms"].as_i64().unwrap() >= 0);
+    assert_eq!(s.json("GET", &format!("/api/tasks/{dan}"), Value::Null)["usage"]["cached"], json!(9472));
+
+    let rows = s.json("GET", "/api/usage", Value::Null);
+    let rows: Vec<_> = rows.as_array().unwrap().iter().map(|u| (u["botName"].as_str().unwrap().to_string(), u["harness"].clone(), u["runs"].clone(), u["input"].clone())).collect();
+    // The primary Bot runs for the user's message and for each of the two results; the biggest first.
+    let primary = s.json("GET", "/api/bots", Value::Null)[0]["name"].as_str().unwrap().to_string();
+    assert_eq!(rows, [(primary, json!("claude"), json!(3), json!(120516)), ("Ben".into(), json!("claude"), json!(2), json!(80344)), ("Dan".into(), json!("codex"), json!(1), json!(12840))]);
+    assert_eq!(s.json("GET", &format!("/api/usage?bot={d}"), Value::Null).as_array().unwrap().len(), 1);
+    assert_eq!(s.json("GET", &format!("/api/usage?since={}", db_now() + 60_000), Value::Null), json!([]));
+    assert_eq!(s.http("GET", "/api/usage?since=soon", Value::Null).0, 400);
+    let chat_rows: i64 = s.db().query_row("SELECT count(*) FROM usage WHERE task_id IS NULL", [], |r| r.get(0)).unwrap();
+    assert_eq!(chat_rows, 3, "the chat counts too, with no task");
+
+    let out = s.ok(&a, &["usage", "--since", "1h"]);
+    assert!(out.contains("\nBen (claude): 2 runs, 80k in (23k cached), 150 out, 0m, $0.50 API equivalent\n"), "{out}");
+    assert!(out.ends_with("Dan (codex): 1 runs, 12k in (9k cached), 87 out, 0m"), "{out}");
+    assert!(!s.botctl(&a, &["usage", "--since", "soon"]).output().unwrap().status.success());
 }

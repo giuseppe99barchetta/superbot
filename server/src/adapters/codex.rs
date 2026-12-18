@@ -2,10 +2,18 @@
 //! Limitation: Codex fixes its instructions when a session starts, so later memory
 //! changes reach it only through its memory file, not the system prompt.
 
-use super::{output, short, str_of, Adapter, AgentEvent, ModelOption, RunInput};
+use super::{num, output, short, str_of, Adapter, AgentEvent, ModelOption, RunInput};
 use serde_json::Value;
+use std::path::{Path, PathBuf};
 
-pub struct Codex;
+/// Input, cached input, and output tokens.
+type Totals = [u64; 3];
+
+#[derive(Default)]
+pub struct Codex {
+    /// The thread's running token totals so far: Codex reports them, not each run's own.
+    seen: Totals,
+}
 
 impl Adapter for Codex {
     fn bin(&self) -> &'static str {
@@ -13,6 +21,11 @@ impl Adapter for Codex {
     }
 
     fn args(&mut self, input: &RunInput, _out: &mut Vec<AgentEvent>) -> Vec<String> {
+        if let Some(id) = &input.session_id {
+            let home = input.env.get("CODEX_HOME").cloned().or(std::env::var("CODEX_HOME").ok()).map(PathBuf::from);
+            let home = home.or(std::env::var("HOME").ok().map(|h| Path::new(&h).join(".codex")));
+            self.seen = home.map(|h| last_totals(&h, id)).unwrap_or_default();
+        }
         let mut a: Vec<String> = vec!["exec".into()];
         if input.session_id.is_some() {
             a.push("resume".into());
@@ -54,7 +67,18 @@ impl Adapter for Codex {
                 out.push(AgentEvent::Tool { name: kind.into(), detail })
             }
             "turn.started" => {}
-            "turn.completed" => out.push(AgentEvent::Recovered),
+            "turn.completed" => {
+                // Running totals of the whole thread, resumed runs included: count only what is new.
+                // A total below the last one (unknown thread start) is taken as this run's own.
+                let now = totals(&e["usage"]);
+                let new = match now.iter().zip(self.seen).all(|(n, s)| *n >= s) {
+                    true => [now[0] - self.seen[0], now[1] - self.seen[1], now[2] - self.seen[2]],
+                    false => now,
+                };
+                self.seen = now;
+                out.push(AgentEvent::Usage { input: new[0], cached: new[1], output: new[2], cost_usd: None });
+                out.push(AgentEvent::Recovered)
+            }
             // "error" may be temporary ("Reconnecting..."): only a completed turn tells.
             "turn.failed" | "error" => {
                 let msg = e["error"]["message"].as_str().or(e["message"].as_str()).unwrap_or("Codex failed");
@@ -86,6 +110,29 @@ impl Adapter for Codex {
             })
             .collect()
     }
+}
+
+fn totals(u: &Value) -> Totals {
+    [num(u, "input_tokens"), num(u, "cached_input_tokens"), num(u, "output_tokens")]
+}
+
+/// The last running totals in the thread's session file (sessions/YYYY/MM/DD/rollout-...-<id>.jsonl), or zeros.
+/// shortcut: reads the whole file and walks every day's folder on each resume; fine at a few MB and a few hundred files.
+fn last_totals(home: &Path, id: &str) -> Totals {
+    let suffix = format!("-{id}.jsonl");
+    let list = |p: PathBuf| std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path());
+    let file = list(home.join("sessions"))
+        .flat_map(list)
+        .flat_map(list)
+        .flat_map(list)
+        .find(|f| f.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(&suffix)));
+    let text = file.and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+    text.lines()
+        .rev()
+        .filter(|l| l.contains("\"token_count\""))
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find_map(|v| Some(totals(v["payload"]["info"].get("total_token_usage")?)))
+        .unwrap_or_default()
 }
 
 /// "/bin/bash -lc 'echo hi'" -> "echo hi"

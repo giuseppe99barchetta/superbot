@@ -742,11 +742,20 @@ const switching = {};
 
 function showDetails() {
   const id = activeId;
-  Object.assign(details, { open: true, bot: id, routines: null });
+  Object.assign(details, { open: true, bot: id, routines: null, usage: null });
   if (!$("screen").hidden) hideScreen(); // one right-hand panel at a time
   tasks = null;
   loadTasks();
   loadRoutines();
+  loadUsage();
+}
+// Today's tokens, read when the panel opens. Nothing on a failed read: it is only a hint.
+async function loadUsage() {
+  const id = details.bot;
+  const rows = await get(`/api/usage?since=${new Date().setHours(0, 0, 0, 0)}&bot=${encodeURIComponent(id)}`).catch(() => null);
+  if (!rows || details.bot !== id) return;
+  details.usage = rows.reduce((s, u) => ({ tokens: s.tokens + u.input + u.output, runs: s.runs + u.runs }), { tokens: 0, runs: 0 });
+  renderDetails();
 }
 function hideDetails() {
   const inside = $("details").contains(document.activeElement);
@@ -818,6 +827,8 @@ function renderDetails() {
       <input class="d-name" id="d-name" value="${esc(b.name)}" maxlength="60" title="Rename" aria-label="Bot name" spellcheck="false" />`);
   for (const t of $("d-tabs").children) t.classList.toggle("on", t.dataset.tab === details.tab);
   write($("d-stale"), stale ? "Couldn't refresh. Trying again…" : "");
+  const u = details.usage;
+  write($("d-usage"), u ? `Today: ${tokens(u.tokens)} tokens, ${u.runs} ${u.runs === 1 ? "run" : "runs"}` : "");
   $("d-activity").hidden = details.tab !== "activity";
   $("d-settings").hidden = details.tab !== "settings";
   $("d-scope").hidden = !b.primary;
@@ -857,6 +868,7 @@ const stops = {}; // the same -> true while stopping, or why it couldn't
 const results = {}; // task id -> the full task, "loading", or "failed"
 
 const durations = Intl.DurationFormat && new Intl.DurationFormat("en", { style: "narrow", secondsDisplay: "always" });
+const tokens = (n) => new Intl.NumberFormat("en", { notation: "compact" }).format(n);
 function duration(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));
   const parts = { hours: Math.floor(s / 3600), minutes: Math.floor(s / 60) % 60, seconds: s % 60 };
@@ -906,6 +918,7 @@ function taskRow(t, b, all) {
     Model: t.model || b.model || "Default model",
     Phase: t.phase,
     Updated: t.finishedAt ? when(t.updatedAt) : `${duration(Date.now() - t.updatedAt)} ago`,
+    Tokens: full?.usage && `${tokens(full.usage.input)} in · ${tokens(full.usage.output)} out · ${duration(full.usage.ms)}`,
     Error: full?.error || t.error,
   };
   write(part("t-facts"), Object.entries(facts).filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join(""));

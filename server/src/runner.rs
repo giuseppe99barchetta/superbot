@@ -511,8 +511,9 @@ impl App {
 
             let mut errors: Vec<String> = Vec::new();
             let (mut replies, mut acted) = (0, 0);
+            let (started, mut heard, mut used, mut cost) = (std::time::Instant::now(), false, [0u64; 3], None::<f64>);
             let id = bot.id.clone();
-            adapters::run(adapters::get(&bot.harness).unwrap(), input, abort.clone(), |e| match e {
+            adapters::run(adapters::get(&bot.harness).unwrap(), input, abort.clone(), |e| { heard = true; match e {
                 AgentEvent::Session(s) => {
                     if session.as_ref() != Some(&s) {
                         save_session(Some(s.clone()));
@@ -548,8 +549,18 @@ impl App {
                 AgentEvent::Error(m) if !errors.contains(&m) => errors.push(m), // Codex says it twice
                 AgentEvent::Error(_) => {}
                 AgentEvent::Recovered => errors.clear(),
-            })
+                // Not activity: tokens alone change nothing (P1 M1).
+                AgentEvent::Usage { input, output, cached, cost_usd } => {
+                    used = [used[0] + input, used[1] + output, used[2] + cached];
+                    cost = cost_usd.map(|c| c + cost.unwrap_or(0.0)).or(cost);
+                }
+            }})
             .await;
+            // One row per run, chats included; a run stopped before it began has none.
+            if heard {
+                let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                self.db.add_usage(&id, dir.map(|_| msg.id), &bot.harness, model.as_deref(), used, cost, ms);
+            }
             // The stream may have ended without a final block: keep what was streamed.
             let draft = self.with_run(msg.id, |r| std::mem::take(&mut r.draft));
             if !draft.trim().is_empty() {

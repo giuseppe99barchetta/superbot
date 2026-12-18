@@ -27,6 +27,7 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
   botctl tasks --all                               List every Bot's open tasks and the last 50 finished, one line each
   botctl task <id>                                 Show one task with its full result
   botctl cancel <id>                               Cancel a task you handed out
+  botctl usage [--since 24h]                       Tokens used per Bot and harness (since: 30m, 24h, 7d)
   botctl remember "<one line>"                     Add a dated line to your memory file
   botctl handoff "<what you need>"                 Ask the user to take over your screen; waits for "Done"
   botctl approve "<what you will do>"              Ask the user to approve an action; waits. Exit 0 only if approved
@@ -152,6 +153,8 @@ fn run(args: &[String]) -> Result<String, String> {
             let (id, body) = (id.trim_start_matches('#'), format!("{{\"from\":{}}}", json_str(&bot)));
             api("POST", &format!("/api/tasks/{id}/cancel"), Some(body)).map(|_| format!("Cancelling task #{id}. Its outcome arrives as a new message."))
         }
+        ["usage"] => usage("24h"),
+        ["usage", "--since", since] => usage(since),
         ["remember", text] => {
             api("POST", &format!("/api/bots/{bot}/memory"), Some(format!("{{\"text\":{}}}", json_str(text)))).map(|_| "Saved.".into())
         }
@@ -166,6 +169,43 @@ fn run(args: &[String]) -> Result<String, String> {
         }
         _ => Ok(HELP.into()),
     }
+}
+
+fn usage(since: &str) -> Result<String, String> {
+    let ms = ago(since).ok_or("--since needs a time like 30m, 24h, or 7d")?;
+    api("GET", &format!("/api/usage?since={}", chrono::Utc::now().timestamp_millis() - ms), None).map(|list| usage_lines(&list))
+}
+
+/// "30m", "24h", "7d" -> milliseconds.
+fn ago(s: &str) -> Option<i64> {
+    let unit = match s.chars().last()? {
+        'm' => 60_000,
+        'h' => 3_600_000,
+        'd' => 86_400_000,
+        _ => return None,
+    };
+    s[..s.len() - 1].parse::<i64>().ok().filter(|n| *n > 0)?.checked_mul(unit)
+}
+
+/// One line per Bot and harness: "Ben (codex): 12 runs, 1.2M in (900k cached), 34k out, 1h 5m, $3.10 API equivalent".
+fn usage_lines(list: &str) -> String {
+    let list: Vec<serde_json::Value> = serde_json::from_str(list).unwrap_or_default();
+    let n = |v: &serde_json::Value| match v.as_i64().unwrap_or(0) {
+        x if x >= 1_000_000 => format!("{:.1}M", x as f64 / 1e6),
+        x if x >= 1_000 => format!("{}k", x / 1_000),
+        x => x.to_string(),
+    };
+    let line = |u: &serde_json::Value| {
+        let mins = u["ms"].as_i64().unwrap_or(0) / 60_000;
+        let time = if mins >= 60 { format!("{}h {}m", mins / 60, mins % 60) } else { format!("{mins}m") };
+        // A subscription pays a fixed price: this is only what the API would charge.
+        let cost = u["costUsd"].as_f64().map(|c| format!(", ${c:.2} API equivalent")).unwrap_or_default();
+        format!(
+            "{} ({}): {} runs, {} in ({} cached), {} out, {time}{cost}",
+            u["botName"].as_str().unwrap_or("a deleted Bot"), u["harness"].as_str().unwrap_or("?"), u["runs"], n(&u["input"]), n(&u["cached"]), n(&u["output"])
+        )
+    };
+    if list.is_empty() { "No runs in this time.".into() } else { list.iter().map(line).collect::<Vec<_>>().join("\n") }
 }
 
 /// "#12 Ben running: Fix the login (5m ago)".
@@ -216,6 +256,21 @@ mod tests {
         let list = r#"[{"id":7,"botName":"Ben","status":"running","title":"Fix it","createdAt":0},{"id":8,"botName":null,"status":"done","title":"Old","createdAt":0}]"#;
         assert_eq!(task_lines(list, 3 * 3_600_000), "#7 Ben running: Fix it (3h ago)\n#8 a deleted Bot done: Old (3h ago)");
         assert_eq!(task_lines("[]", 0), "");
+    }
+
+    #[test]
+    fn usage_per_bot() {
+        let list = r#"[{"botId":"a","botName":"Ben","harness":"codex","runs":12,"input":1234567,"output":34000,"cached":900000,"costUsd":null,"ms":3900000},
+            {"botId":"b","botName":null,"harness":"claude","runs":1,"input":40172,"output":75,"cached":11852,"costUsd":0.1834,"ms":4210}]"#;
+        assert_eq!(
+            usage_lines(list),
+            "Ben (codex): 12 runs, 1.2M in (900k cached), 34k out, 1h 5m\na deleted Bot (claude): 1 runs, 40k in (11k cached), 75 out, 0m, $0.18 API equivalent"
+        );
+        assert_eq!(usage_lines("[]"), "No runs in this time.");
+        assert_eq!((ago("30m"), ago("24h"), ago("7d")), (Some(1_800_000), Some(86_400_000), Some(604_800_000)));
+        for bad in ["", "h", "0h", "-1d", "1w", "1.5h", "99999999999999999d"] {
+            assert_eq!(ago(bad), None, "{bad}");
+        }
     }
 
     #[test]

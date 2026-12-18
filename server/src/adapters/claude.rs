@@ -1,7 +1,7 @@
 //! Claude Code CLI: `claude -p --output-format stream-json`.
 //! Resumes with `--resume <session id>`. The system prompt is applied fresh every run.
 
-use super::{describe, new_uuid, str_of, Adapter, AgentEvent, ModelOption, RunInput};
+use super::{describe, new_uuid, num, str_of, Adapter, AgentEvent, ModelOption, RunInput};
 use serde_json::Value;
 
 #[derive(Default)]
@@ -66,11 +66,20 @@ impl Adapter for Claude {
                     }
                 }
             }
-            "result" if e["is_error"].as_bool() == Some(true) => {
-                let msg = e["result"].as_str().unwrap_or("Claude Code failed");
-                out.push(AgentEvent::Error(msg.into()));
+            "result" => {
+                if e["is_error"].as_bool() == Some(true) {
+                    let msg = e["result"].as_str().unwrap_or("Claude Code failed");
+                    out.push(AgentEvent::Error(msg.into()));
+                }
+                // The run's totals. Claude counts cache writes and reads apart from the rest of the input.
+                let u = &e["usage"];
+                if u.is_object() {
+                    let cached = num(u, "cache_read_input_tokens");
+                    let input = num(u, "input_tokens") + num(u, "cache_creation_input_tokens") + cached;
+                    out.push(AgentEvent::Usage { input, output: num(u, "output_tokens"), cached, cost_usd: e["total_cost_usd"].as_f64() });
+                }
             }
-            "result" | "rate_limit_event" => {}
+            "rate_limit_event" => {}
             "system" if matches!(str_of(e, "subtype"), "init" | "api_retry") => {}
             // Tool results ("user"), hooks, and anything unknown: something may have run.
             _ => out.push(AgentEvent::Activity),
