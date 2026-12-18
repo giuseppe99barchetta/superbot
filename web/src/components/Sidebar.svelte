@@ -49,7 +49,7 @@
 <aside class="side" aria-label="SuperBot">
   <header class="side-top">
     <span class="brand">
-      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="var(--signal)" /><rect x="6" y="10" width="20" height="13" rx="6.5" fill="var(--visor)" /><circle cx="12.5" cy="16.5" r="2.2" fill="var(--signal)" /><circle cx="19.5" cy="16.5" r="2.2" fill="var(--signal)" /></svg>
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="var(--signal)" /><rect x="6" y="10" width="20" height="13" rx="6.5" fill="var(--on-signal)" /><circle cx="12.5" cy="16.5" r="2.2" fill="var(--signal)" /><circle cx="19.5" cy="16.5" r="2.2" fill="var(--signal)" /></svg>
       <span>SuperBot</span>
     </span>
     <button type="button" class="btn-icon" bind:this={searchBtn} aria-label="Search Bots" aria-keyshortcuts="Control+K Meta+K" title="Search  Ctrl K" aria-expanded={searching} onclick={() => (searching ? closeSearch() : openSearch())}><Icon name="search" /></button>

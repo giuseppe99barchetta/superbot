@@ -101,7 +101,7 @@ input[role="switch"]:disabled { opacity: .45; cursor: not-allowed; }
 .tl-bar button span { display: block; overflow: hidden; text-overflow: ellipsis; }
 @container (max-width: 52px) { .tl-bar button span { display: none; } }
 .tl-bar[data-st="run"] button::before { content: ""; position: absolute; inset: 0 -24px 0 0; z-index: -1; pointer-events: none;
-  background: repeating-linear-gradient(-45deg, transparent 0 6px, oklch(0.22 0.04 125 / .09) 6px 12px); }
+  background: repeating-linear-gradient(-45deg, transparent 0 6px, color-mix(in oklch, var(--on-signal) 26%, transparent) 6px 12px); }
 @media (prefers-reduced-motion: no-preference) {
   html:not([data-motion-off]) .tl-bar[data-st="run"] button::before { animation: stripes 1s linear infinite; }
 }

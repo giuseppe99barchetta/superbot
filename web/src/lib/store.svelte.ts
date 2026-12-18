@@ -48,7 +48,7 @@ export function groupTasks(all: Task[], everyone: boolean) {
 }
 
 // The tab shows what needs you: a dot on the mark.
-const FAVICON = (dot: number) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="#c6e84d"/><rect x="6" y="10" width="20" height="13" rx="6.5" fill="#1a1714"/><circle cx="12.5" cy="16.5" r="2.2" fill="#c6e84d"/><circle cx="19.5" cy="16.5" r="2.2" fill="#c6e84d"/>${dot ? '<circle cx="25" cy="7" r="7" fill="#d4462f" stroke="#fff" stroke-width="2"/>' : ""}</svg>`)}`;
+const FAVICON = (dot: number) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="#ececec"/><rect x="6" y="10" width="20" height="13" rx="6.5" fill="#1a1714"/><circle cx="12.5" cy="16.5" r="2.2" fill="#ececec"/><circle cx="19.5" cy="16.5" r="2.2" fill="#ececec"/>${dot ? '<circle cx="25" cy="7" r="7" fill="#d4462f" stroke="#fff" stroke-width="2"/>' : ""}</svg>`)}`;
 
 export class Store {
   // ---- From the server ----
