@@ -427,7 +427,7 @@ export class Store {
     this.sending[id] = { text, state: "busy", error: "", clientId };
     try {
       // botd confirms with the queued message (202); anything else, e.g. a proxy's 200 login page, isn't a confirmation.
-      const m = (await api.sendMessage(id, text, undefined, clientId)) as Partial<Message> | null;
+      const m = (await api.sendMessage(id, text.startsWith("//") ? text.slice(1) : text, undefined, clientId)) as Partial<Message> | null; // "//x" sends "/x" as written
       if (typeof m?.id !== "number" || m.botId !== id) throw new Error("no confirmation");
     } catch (err) {
       const s = status(err);
