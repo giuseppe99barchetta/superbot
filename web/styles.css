@@ -15,14 +15,14 @@
     &:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
     &:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }
 
-    /* Tier 1: today's palette for dark, its mirror for light. Changed for AA: muted text, star, control borders. */
+    /* Tier 1: main's palette for dark, its mirror for light. Changed for AA only: muted text (#6b6b6b, 3.4:1) uses #9a9a9a; the star on amber is #111. */
     --n-side: light-dark(#f7f7f7, #0d0d0d);
     --n-main: light-dark(#ffffff, #171717);
     --n-raised: light-dark(#f0f0f0, #212121);
     --n-hover: light-dark(#ebebeb, #1c1c1c);
     --n-active: light-dark(#e2e2e2, #262626);
     --n-border: light-dark(#e0e0e0, #2a2a2a);
-    --n-control: light-dark(#858585, #6f6f6f);
+    --n-control: light-dark(#858585, #6b6b6b);
     --n-text: light-dark(#171717, #ececec);
     --n-dim: light-dark(#5e5e5e, #9a9a9a);
     --n-strong: light-dark(#000000, #ffffff);
@@ -45,24 +45,22 @@
     --shadow-2: 0 24px 80px light-dark(#00000029, #0000008c);
     --visor: #141414;
     --edge: light-dark(#8a8a8a, transparent); /* outline of light avatars */
-
-    --bot: var(--blue);
   }
-  /* Tier 2: what things are. The open Bot's color (--bot, set on .app) tints the surfaces, so they resolve there too. */
-  :root, .app {
-    --bg-side: color-mix(in oklab, var(--bot) 4%, var(--n-side));
-    --bg-main: color-mix(in oklab, var(--bot) 6%, var(--n-main));
-    --raised: color-mix(in oklab, var(--bot) 8%, var(--n-raised));
-    --hover: color-mix(in oklab, var(--bot) 8%, var(--n-hover));
-    --selected: color-mix(in oklab, var(--bot) 22%, var(--n-main));
-    --border: color-mix(in oklab, var(--bot) 14%, var(--n-border));
+  /* Tier 2: what things are. Bot colors stay on avatars; surfaces and accent never take them. */
+  :root {
+    --bg-side: var(--n-side);
+    --bg-main: var(--n-main);
+    --raised: var(--n-raised);
+    --hover: var(--n-hover);
+    --selected: var(--n-active);
+    --border: var(--n-border);
     --control: var(--n-control);
     --text: var(--n-text);
     --dim: var(--n-dim);
     --accent: var(--blue);
     --on-accent: var(--on-blue);
     --accent-text: var(--blue-text);
-    --bubble-me: color-mix(in oklab, var(--bot) 26%, var(--n-main));
+    --bubble-me: var(--blue);
     --focus: var(--blue-text);
     --scrollbar: light-dark(#c4c4c4, #2c2c2c);
     --busy: var(--blue-text);
@@ -189,7 +187,6 @@
     &:hover { background: var(--hover); }
     &.active { background: var(--selected); }
     &:focus-visible { outline-offset: -3px; } /* inside the row: the scrolling list clips anything outside */
-    &.active .preview { color: var(--text); } /* a light Bot's tint is too bright for the muted gray */
     .meta { min-width: 0; flex: 1; }
     .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .preview { font-size: var(--fs-14); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -278,7 +275,7 @@
   }
   /* The Bot speaks on the page; people and other Bots in bubbles */
   .msg-row.user .bubble, .msg-row.peer .bubble { max-width: 85%; padding: var(--s2) var(--s4); border-radius: var(--r-l) var(--r-l) var(--s1) var(--r-l); }
-  .msg-row.user .bubble { background: var(--bubble-me); }
+  .msg-row.user .bubble { background: var(--bubble-me); color: var(--on-accent); a { color: inherit; } }
   .msg-row.peer .bubble { background: var(--peer); border: 1px solid var(--peer-border); }
   .bubble .from { font-size: var(--fs-12); color: var(--dim); margin-bottom: 2px; }
   .bubble.error { border: 1px solid var(--red-border); border-radius: var(--r-m); padding: var(--s2) var(--s3); color: var(--red-text); }
