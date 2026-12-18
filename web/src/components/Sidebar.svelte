@@ -1,6 +1,10 @@
 <script lang="ts">
   // Developer A: the bar. Views on top, Bots (search, hidden ones), then limits (Limits.svelte, Developer B) and the user.
+  import { tick } from "svelte";
+  import { flip } from "svelte/animate";
+  import { fade } from "svelte/transition";
   import { store } from "../lib/store.svelte.ts";
+  import { calm, move } from "../lib/motion.ts";
   import BotRow from "./BotRow.svelte";
   import Icon from "./Icon.svelte";
   import Limits from "./Limits.svelte";
@@ -21,6 +25,20 @@
     return showHidden ? rest : [...store.bots.filter((b) => b.primary && match(b)), ...rest];
   });
 
+  // One highlight under the open Bot that slides to the next one (transform only); rows reorder with FLIP.
+  const outExpo = (t: number) => (t === 1 ? 1 : 1 - 2 ** (-10 * t));
+  let listEl = $state<HTMLUListElement>();
+  let sel = $state<{ y: number; h: number; ready: boolean } | null>(null);
+  $effect(() => {
+    void [store.activeId, store.view, list];
+    tick().then(() => {
+      const row = listEl?.querySelector<HTMLElement>(".bot-row.is-sel");
+      if (!row) { sel = null; return; }
+      const li = row.parentElement!; // its <li>: offsetTop ignores the FLIP transform, so the highlight goes straight to the end
+      sel = { y: li.offsetTop, h: li.offsetHeight, ready: !!sel };
+    });
+  });
+
   async function openSearch() {
     if (store.phone && store.pane !== "list") store.back(); // the bar is behind the chat
     searching = true;
@@ -39,7 +57,7 @@
       e.preventDefault();
       const ids = list.map((b) => b.id);
       const next = ids[ids.indexOf(store.activeId ?? "") + (e.key === "ArrowDown" ? 1 : -1)];
-      if (next) store.openChat(next);
+      if (next) move("bot", () => store.openChat(next));
     }
   }
 </script>
@@ -59,21 +77,22 @@
     <div class="side-search">
       <Icon name="search" />
       <input type="search" bind:this={searchEl} bind:value={filter} placeholder="Search Bots" aria-label="Search Bots" autocomplete="off" spellcheck="false"
-        onkeydown={(e) => { if (e.key === "Escape") { e.preventDefault(); closeSearch(); } else if (e.key === "Enter" && list[0]) { e.preventDefault(); store.openChat(list[0].id); closeSearch(); } }} />
+        onkeydown={(e) => { if (e.key === "Escape") { e.preventDefault(); closeSearch(); } else if (e.key === "Enter" && list[0]) { e.preventDefault(); const id = list[0].id; move("bot", () => store.openChat(id)); closeSearch(); } }} />
       <kbd aria-hidden="true">Esc</kbd>
     </div>
   {/if}
   <nav class="side-nav" aria-label="Views">
-    <button type="button" class="nav-item" aria-current={store.view === "inbox" ? "page" : undefined} onclick={() => store.go("inbox")}>
+    <button type="button" class="nav-item" aria-current={store.view === "inbox" ? "page" : undefined} onclick={() => move("view", () => store.go("inbox"))}>
       <Icon name="inbox" /><span>Needs you</span>{#if store.cards.length}<span class="count attn">{store.cards.length}<span class="sr-only"> waiting</span></span>{/if}
     </button>
-    <button type="button" class="nav-item" aria-current={store.view === "tasks" ? "page" : undefined} onclick={() => store.go("tasks")}>
+    <button type="button" class="nav-item" aria-current={store.view === "tasks" ? "page" : undefined} onclick={() => move("view", () => store.go("tasks"))}>
       <Icon name="tasks" /><span>Tasks</span>{#if store.running}<span class="nav-meta"><span class="live-dot" aria-hidden="true"></span>{store.running} running</span>{/if}
     </button>
   </nav>
   <div class="side-label"><span id="bots-label">{showHidden ? "Hidden Bots" : "Bots"}</span><span class="num">{list.length}</span></div>
-  <ul class="bot-list" aria-labelledby="bots-label">
-    {#each list as bot (bot.id)}<BotRow {bot} />{/each}
+  <ul class="bot-list" aria-labelledby="bots-label" bind:this={listEl}>
+    {#if sel}<li class="sel-bg" class:is-ready={sel.ready} aria-hidden="true" style:height="{sel.h}px" style:transform="translateY({sel.y}px)"></li>{/if}
+    {#each list as bot (bot.id)}<li animate:flip={{ duration: calm() ? 0 : 260, easing: outExpo }} in:fade={{ duration: calm() ? 0 : 180 }}><BotRow {bot} /></li>{/each}
     {#if !list.length}<li class="side-empty">{filter ? `No Bot matches “${filter}”.` : showHidden ? "No hidden Bots." : "No Bots yet."}</li>{/if}
   </ul>
   {#if hidden || showHidden}

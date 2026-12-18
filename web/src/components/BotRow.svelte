@@ -4,6 +4,7 @@
   import type { Bot } from "../lib/types.ts";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
+  import { move } from "../lib/motion.ts";
   let { bot }: { bot: Bot } = $props();
   const current = $derived(bot.id === store.activeId && store.view === "chat");
   const st = $derived(botState(bot));
@@ -13,8 +14,7 @@
   const time = $derived(last ? (Date.now() - last < 86_400_000 ? new Date(last).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : new Date(last).toLocaleDateString([], { weekday: "short" })) : "");
 </script>
 
-<li>
-  <button type="button" class="bot-row" class:is-sel={current} aria-current={current ? "page" : undefined} data-st={st || undefined} data-id={bot.id} onclick={() => store.openChat(bot.id)}>
+  <button type="button" class="bot-row" class:is-sel={current} aria-current={current ? "page" : undefined} data-st={st || undefined} data-id={bot.id} onclick={() => move(store.view === "chat" ? "bot" : "view", () => store.openChat(bot.id))}>
     <Avatar {bot} size={44} />
     <span class="bot-main">
       <span class="bot-name">{bot.name}{#if bot.primary}<span class="lead" title="Lead Bot"><Icon name="star" /><span class="sr-only">, lead Bot</span></span>{/if}</span>
@@ -25,7 +25,6 @@
       {#if !store.isRead(bot)}<span class="unread dot"><span class="sr-only">Unread</span></span>{/if}
     </span>
   </button>
-</li>
 
 <style>
   .dot { min-width: 10px; width: 10px; height: 10px; padding: 0; margin-top: 4px; }
