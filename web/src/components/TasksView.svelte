@@ -1,17 +1,184 @@
 <script lang="ts">
-  // Developer B: the tasks dashboard (stats, timeline per Bot, detail). Data: store.board, refreshed on task updates.
+  // Developer B: the tasks dashboard. Stats, a timeline with one row per Bot (overlapping tasks stack), the selected
+  // task's steps, tokens and cost. 6 h and Today come from store.board (24 h, re-read on task updates); 7 days reads
+  // its own list each time the board changes.
   import { store } from "../lib/store.svelte.ts";
+  import * as api from "../lib/api.ts";
+  import { HARNESS_NAMES, duration, tokens } from "../lib/format.ts";
+  import type { Task, UsageRow } from "../lib/types.ts";
+  import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
+
+  type Range = "6h" | "today" | "7d";
+  const H = 3_600_000;
+  let range = $state<Range>("6h");
+  let now = $state(Date.now());
+  $effect(() => { const t = setInterval(() => (now = Date.now()), 30_000); return () => clearInterval(t); }); // running bars grow
+  const midnight = () => new Date().setHours(0, 0, 0, 0);
+  const from = $derived(range === "6h" ? now - 6 * H : range === "today" ? midnight() : now - 7 * 24 * H);
+  const to = $derived(now + (now - from) * 0.06);
+
+  let week = $state<Task[] | null>(null);
+  let weekFailed = $state(false);
+  $effect(() => {
+    if (range !== "7d") return;
+    void store.board; // read again on every task update
+    weekFailed = false;
+    api.getTasks(null, Date.now() - 7 * 24 * H).then((l) => (week = l), () => (weekFailed = !week));
+  });
+  let usage = $state<UsageRow[] | null>(null);
+  $effect(() => { void store.board; api.getUsage(midnight()).then((u) => (usage = u), () => {}); });
+
+  const source = $derived(range === "7d" ? week : store.board);
+  const failed = $derived(range === "7d" ? weekFailed : store.boardFailed);
+  const end = (t: Task) => t.finishedAt ?? now;
+  const start = (t: Task) => t.startedAt ?? t.createdAt;
+  const inRange = $derived((source ?? []).filter((t) => end(t) >= from));
+
+  const ST = (t: Task) => {
+    if (t.status === "queued") return "queue";
+    if (t.status === "running") return store.bot(t.bot)?.attention === "wait" ? "wait" : "run";
+    return t.status === "done" ? "done" : t.status === "cancelled" ? "off" : "fail";
+  };
+  const LABEL: Record<string, string> = { run: "Running", queue: "Queued", done: "Done", fail: "Failed", wait: "Waiting for you", off: "Cancelled" };
+
+  const stats = $derived.by(() => {
+    const c = { run: 0, queue: 0, done: 0, fail: 0 };
+    for (const t of inRange) { const s = ST(t); if (s === "run" || s === "wait") c.run++; else if (s in c) c[s as keyof typeof c]++; }
+    const ds = inRange.filter((t) => t.status === "done" && t.startedAt).map((t) => t.finishedAt! - t.startedAt!).sort((a, b) => a - b);
+    return { ...c, median: ds.length ? ds[ds.length >> 1] : null, bots: new Set(inRange.filter((t) => t.status === "running").map((t) => t.bot)).size };
+  });
+  const todayTokens = $derived(usage ? usage.reduce((s, u) => s + u.input + u.output, 0) : null);
+  const perBot = (id: string) => usage?.filter((u) => u.botId === id).reduce((s, u) => ({ tokens: s.tokens + u.input + u.output, runs: s.runs + u.runs }), { tokens: 0, runs: 0 });
+
+  // One row per Bot, the lead first; overlapping tasks go on extra sub-rows.
+  const lanes = $derived.by(() => {
+    const by = new Map<string, Task[]>();
+    for (const t of [...inRange].sort((a, b) => start(a) - start(b) || a.id - b.id)) by.set(t.bot, [...(by.get(t.bot) ?? []), t]);
+    const order = (id: string) => { const i = store.bots.findIndex((b) => b.id === id); return store.bots[i]?.primary ? -1 : i < 0 ? 1e9 : i; };
+    return [...by.entries()].sort(([a], [b]) => order(a) - order(b)).map(([id, ts]) => {
+      const ends: number[] = [];
+      const bars = ts.map((t) => { let i = ends.findIndex((e) => e <= start(t)); if (i < 0) i = ends.length; ends[i] = end(t); return { t, i }; });
+      return { id, name: store.bot(id)?.name ?? ts[0].botName ?? "Deleted Bot", bars, n: ends.length };
+    });
+  });
+  const pct = (ts: number) => `${(((Math.min(Math.max(ts, from), to) - from) / (to - from)) * 100).toFixed(2)}%`;
+
+  // Axis: the first step that gives at most 7 ticks, on round local hours (or days).
+  const STEPS = [H, 2 * H, 3 * H, 6 * H, 12 * H, 24 * H];
+  const ticks = $derived.by(() => {
+    const step = STEPS.find((s) => (to - from) / s <= 7) ?? 24 * H;
+    const first = new Date(from); first.setMinutes(0, 0, 0);
+    if (step >= 24 * H) first.setHours(0); else first.setHours(Math.ceil(first.getHours() / (step / H)) * (step / H));
+    const out: { x: string; label: string }[] = [];
+    for (let t = +first; t <= now - step / 3; t += step) if (t >= from) out.push({ x: pct(t), label: step >= 24 * H ? new Date(t).toLocaleDateString([], { weekday: "short" }) : new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) });
+    return { out, grid: `${((step / (to - from)) * 100).toFixed(3)}%`, off: out[0]?.x ?? "0%" };
+  });
+  const clock = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const hours = $derived(range === "6h" ? "Last 6 hours" : range === "today" ? "Today" : "Last 7 days");
+
+  // The selected task (desktop: the detail column; phone: the Bot's panel).
+  let sel = $state<number | null>(null);
+  const task = $derived(sel == null ? null : (source ?? []).find((t) => t.id === sel) ?? null);
+  const full = $derived(task ? store.results[task.id] : undefined);
+  const detail = $derived(typeof full === "object" ? full : null);
+  $effect(() => { if (task && !store.results[task.id]) store.loadResult(task.id); });
+  $effect(() => { if (task?.finishedAt && detail && !detail.finishedAt) store.loadResult(task.id); }); // it ended: read the totals again
+  function select(t: Task) {
+    if (store.phone) { store.openChat(t.bot); store.openDetails(); return; }
+    sel = t.id;
+  }
+  const label = (t: Task, name: string) => `#${t.id} ${t.title || t.text || "Task"}, ${name}, ${LABEL[ST(t)].toLowerCase()}, ${duration(end(t) - start(t))}${t.project ? `, project ${t.project}` : ""}`;
+  const steps = (t: Task) => [
+    { st: "done", what: "Queued", at: t.createdAt },
+    { st: t.startedAt ? "done" : "todo", what: "Started", at: t.startedAt },
+    t.finishedAt ? { st: "done", what: LABEL[ST(t)], at: t.finishedAt } : t.startedAt ? { st: "run", what: t.phase || "Working", at: null } : { st: "todo", what: "Waiting for a free slot", at: null },
+  ];
+  const money = (usd: number) => new Intl.NumberFormat("en", { style: "currency", currency: "USD", maximumFractionDigits: 2 }).format(usd);
 </script>
 
-<main class="main view" id="main">
+<main class="main view tasks" id="main" class:no-detail={!task}>
   <header class="view-head">
     <button type="button" class="btn-icon only-phone" aria-label="Back" onclick={() => store.back()}><Icon name="back" /></button>
-    <div><h1>Tasks</h1><p class="view-sub">{store.running} running</p></div>
+    <div><h1>Tasks</h1><p class="view-sub">{hours} · {clock(from)} → now{#if todayTokens != null} · {tokens(todayTokens)} tokens today{/if}</p></div>
+    <div class="seg" role="radiogroup" aria-label="Range">
+      {#each [["6h", "6 h"], ["today", "Today"], ["7d", "7 days"]] as [k, l] (k)}
+        <button type="button" role="radio" aria-checked={range === k} onclick={() => (range = k as Range)}>{l}</button>
+      {/each}
+    </div>
   </header>
   <div class="view-body">
-    {#if store.boardFailed}<p class="placeholder">Couldn't load tasks.</p>
-    {:else if !store.board}<p class="placeholder">Loading…</p>
-    {:else}<p class="placeholder">{store.board.length} tasks in the last 24 hours.</p>{/if}
+    <dl class="stats">
+      <div data-k="run"><dt>Running</dt><dd class="num">{stats.run}</dd><dd class="stat-sub">{stats.bots === 1 ? "1 Bot" : `${stats.bots} Bots`}</dd></div>
+      <div data-k="queue"><dt>Queued</dt><dd class="num">{stats.queue}</dd><dd class="stat-sub">{stats.queue ? "wait for a free slot" : "none waiting"}</dd></div>
+      <div><dt>Done</dt><dd class="num">{stats.done}</dd><dd class="stat-sub">{stats.median != null ? `median ${duration(stats.median)}` : hours.toLowerCase()}</dd></div>
+      <div data-k="fail"><dt>Failed</dt><dd class="num">{stats.fail}</dd><dd class="stat-sub">{hours.toLowerCase()}</dd></div>
+    </dl>
+    {#each Object.entries(store.paused) as [h, until] (h)}
+      <p class="notice" role="status"><Icon name="clock" /><span><b>{HARNESS_NAMES[h] ?? h} is paused</b> until {clock(until)} (plan limit). Its tasks wait in the queue.</span></p>
+    {/each}
+    {#if store.stale && source}<p class="d-stale" role="status">Couldn't refresh. Showing what we had; trying again…</p>{/if}
+
+    {#if failed}
+      <div class="tl-state"><p>Couldn't load tasks.</p><button type="button" class="btn" onclick={() => (range === "7d" ? (week = null, store.loadBoard()) : store.loadBoard())}><Icon name="retry" /><span>Try again</span></button></div>
+    {:else if !source}
+      <div class="tl-state" role="status"><span class="spin" aria-hidden="true"></span><p>Loading tasks…</p></div>
+    {:else if !lanes.length}
+      <div class="tl-state"><span class="inbox-empty-ic" aria-hidden="true"><Icon name="tasks" /></span><p>No tasks {range === "today" ? "today" : `in the ${hours.toLowerCase()}`}.</p></div>
+    {:else}
+      <div class="tl-wrap">
+        <section class="timeline" aria-label="Timeline, one row per Bot" style:--grid={ticks.grid} style:--off={ticks.off}>
+          <div class="tl-axis" aria-hidden="true"><span></span><div class="tl-ticks">{#each ticks.out as k (k.x)}<span style:--x={k.x}>{k.label}</span>{/each}</div></div>
+          {#each lanes as l (l.id)}
+            {@const b = store.bot(l.id)}
+            {@const u = perBot(l.id)}
+            <div class="tl-row" style:--n={l.n}>
+              <div class="tl-who">{#if b}<Avatar bot={b} size={28} />{/if}<span class="tl-name"><span>{l.name}</span>{#if u?.runs}<small>{tokens(u.tokens)} today</small>{/if}</span></div>
+              <ol class="tl-track" aria-label="{l.name}'s tasks">
+                {#each l.bars as { t, i } (t.id)}
+                  <li class="tl-bar" class:is-sel={t.id === sel} data-st={ST(t)} style:--a={pct(start(t))} style:--b={pct(end(t))} style:--i={i}>
+                    <button type="button" aria-label={label(t, l.name)} title={label(t, l.name)} aria-pressed={t.id === sel} onclick={() => select(t)}><span>{t.title || t.text || `#${t.id}`}</span></button>
+                  </li>
+                {/each}
+              </ol>
+            </div>
+          {/each}
+          <div class="tl-now" aria-hidden="true" style:--now={(now - from) / (to - from)}><span>now</span></div>
+        </section>
+      </div>
+      <section class="tl-legend" aria-label="Legend"><span data-st="run">Running</span><span data-st="queue">Queued</span><span data-st="done">Done</span><span data-st="wait">Waiting for you</span><span data-st="fail">Failed</span></section>
+    {/if}
   </div>
+  {#if task}
+    {@const st = ST(task)}
+    {@const b = store.bot(task.bot)}
+    <aside class="task-detail" aria-label="Task details">
+      <header>
+        <span class="pill" data-st={st}>{#if st === "run"}<span class="live-dot" aria-hidden="true"></span>{/if}{LABEL[st]} · {duration(end(task) - start(task))}</span>
+        <button type="button" class="btn-icon sm" aria-label="Close task details" onclick={() => (sel = null)}><Icon name="close" /></button>
+      </header>
+      <h2>{task.title || task.text || `Task #${task.id}`}</h2>
+      <p class="who">{#if b}<Avatar bot={b} size={20} />{/if}{b?.name ?? task.botName ?? "Deleted Bot"}{#if task.project} · project <code>{task.project}</code>{/if}</p>
+      <ol class="steps">
+        {#each steps(task) as s, i (i)}<li data-st={s.st}><span><b>{s.what}</b></span>{#if s.at}<time>{clock(s.at)}</time>{/if}</li>{/each}
+      </ol>
+      <dl class="facts">
+        <dt>Task</dt><dd>#{task.id}{task.attempts > 1 ? ` · attempt ${task.attempts}` : ""}</dd>
+        <dt>Model</dt><dd>{task.model || b?.model || "Default model"}</dd>
+        {#if detail?.usage}
+          <dt>Tokens</dt><dd class="num">{tokens(detail.usage.input)} in · {tokens(detail.usage.output)} out</dd>
+          {#if detail.usage.costUsd != null}<dt>Cost</dt><dd>≈ {money(detail.usage.costUsd)} API-equivalent</dd>{/if}
+        {:else if full === "loading"}<dt>Tokens</dt><dd>Loading…</dd>{/if}
+        {#if detail?.error || task.error}<dt>Error</dt><dd class="t-err">{detail?.error || task.error}</dd>{/if}
+      </dl>
+      <div class="row-btns">
+        <button type="button" class="btn" onclick={() => store.openChat(task.bot)}>Open chat</button>
+        {#if !task.finishedAt}
+          <button type="button" class="btn danger-quiet" aria-disabled={store.stops[task.id] === true} onclick={() => store.stopRun(String(task.id))}><Icon name="stop" /><span>{store.stops[task.id] === true ? "Stopping…" : "Stop"}</span></button>
+        {/if}
+      </div>
+      {#if typeof store.stops[task.id] === "string"}<p class="t-error" role="status">Couldn't stop it: {store.stops[task.id]}</p>{/if}
+      {#if detail?.usage}<p class="fine">Your plan is flat; the cost is only a guide.</p>{/if}
+    </aside>
+  {/if}
 </main>

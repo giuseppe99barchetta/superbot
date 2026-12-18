@@ -1,39 +1,215 @@
 <script lang="ts">
-  // Developer B: the Settings dialog. Done here: theme and animations (this browser). B adds notifications, workers,
-  // approvals, usage, skills/MCP from /api/settings, /api/usage, /api/tools (store.settingsRev changes on every update).
+  // Developer B: the Settings dialog. This browser: theme, animations, notifications. The server (user only):
+  // worker limits and Telegram approvals (/api/settings), each Bot's model and effort, skills and MCP (read only).
+  // Every control saves on change: no Save button, Esc loses nothing.
+  import "../ui-b.css";
   import { store, type Scheme } from "../lib/store.svelte.ts";
+  import * as api from "../lib/api.ts";
+  import * as notify from "../lib/notify.ts";
+  import { HARNESS_NAMES } from "../lib/format.ts";
+  import type { Snippet } from "svelte";
+  import type { Setting, SettingsView, Tools } from "../lib/types.ts";
+  import type { IconName } from "../lib/icons.ts";
+  import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
+  import ModelPicker from "./ModelPicker.svelte";
+
+  notify.watch(store);
+
   let dialog: HTMLDialogElement;
   $effect(() => {
     if (store.settingsOpen && !dialog.open) dialog.showModal();
     else if (!store.settingsOpen && dialog.open) dialog.close();
   });
   const THEMES: [Scheme, string, string, string][] = [["light dark", "auto", "Auto", "Follows the system"], ["light", "light", "Light", ""], ["dark", "dark", "Dark", ""]];
+  const SECTIONS: [string, string, IconName][] = [["general", "General", "sliders"], ["notifications", "Notifications", "bell"], ["workers", "Workers", "users"], ["bots", "Bots", "star"], ["tools", "Skills & tools", "bolt"]];
+  let section = $state("general");
+  const shown = (s: string) => store.phone || section === s; // a phone has no side nav: everything, one under the other
+
+  // ---- Server settings ----
+  let server = $state<SettingsView | null>(null);
+  let serverError = $state<string | null>(null); // "user" = no password on this server
+  let status = $state<Record<string, { ok?: boolean; text: string }>>({});
+  async function loadServer() {
+    serverError = null;
+    try { server = await api.getSettings(); } catch (err) {
+      const m = err instanceof Error ? err.message : String(err);
+      serverError = /only the user|AUTH_PASSWORD|403/i.test(m) ? "user" : m;
+    }
+  }
+  $effect(() => { void store.settingsRev; if (store.settingsOpen) loadServer(); }); // opened, or changed in another tab
+  const setting = (k: string) => server?.settings.find((s) => s.key === k);
+
+  async function save(s: Setting, value: number | boolean | null, input?: HTMLInputElement) {
+    if (typeof value === "number" && (!Number.isInteger(value) || value < s.min || value > s.max)) {
+      status[s.key] = { text: `Use a whole number from ${s.min} to ${s.max}.` };
+      if (input) input.value = String(s.value);
+      return;
+    }
+    status[s.key] = { ok: true, text: "Saving…" };
+    try {
+      server = await api.putSettings({ [s.key]: value });
+      status[s.key] = { ok: true, text: "Saved" };
+    } catch (err) {
+      status[s.key] = { text: err instanceof Error ? err.message : String(err) };
+      if (input) input.type === "checkbox" ? (input.checked = !!s.value) : (input.value = String(s.value));
+    }
+  }
+  const WORKERS: [string, string, string][] = [
+    ["max_workers", "At the same time", "Runs on this computer, all Bots together. Recommended 3."],
+    ["max_workers_per_bot", "Per Bot", "Keeps one Bot from taking every slot. Recommended 2."],
+    ["max_workers_per_harness", "Per harness", "Runs of one harness, e.g. Claude Code. Recommended 3."],
+  ];
+  const SOURCE: Record<string, string> = { env: "from .env", default: "default" };
+
+  // ---- Notifications ----
+  let notifyOn = $state(notify.enabled() && notify.supported() && Notification.permission === "granted");
+  let notifyWhy = $state(notify.supported() ? "" : "Not supported in this browser");
+  async function setNotify(e: Event & { currentTarget: HTMLInputElement }) {
+    const el = e.currentTarget;
+    if (!el.checked) { notify.turnOff(); notifyOn = false; notifyWhy = ""; return; }
+    const r = await notify.turnOn();
+    notifyOn = el.checked = r.on;
+    notifyWhy = r.why ?? "";
+  }
+
+  // ---- Skills & tools (per harness) ----
+  let toolsFor = $state("");
+  let tools = $state<Record<string, Tools | "loading" | "failed">>({});
+  $effect(() => { if (!toolsFor && store.harnesses.length) toolsFor = store.harnesses[0]; });
+  $effect(() => { if (store.settingsOpen && shown("tools") && toolsFor && !tools[toolsFor]) loadTools(toolsFor); });
+  const t = $derived(tools[toolsFor]);
+  async function loadTools(h: string) {
+    tools[h] = "loading";
+    try { tools[h] = await api.getTools(h); } catch { tools[h] = "failed"; }
+  }
+  const sortedBots = $derived([...store.bots].sort((a, b) => Number(b.primary) - Number(a.primary) || a.name.localeCompare(b.name)));
 </script>
 
 <dialog class="dialog" bind:this={dialog} aria-labelledby="set-title" onclose={() => (store.settingsOpen = false)}>
   <nav class="set-nav" aria-label="Settings sections">
     <h2 id="set-title">Settings</h2>
-    <a href="#set-general" aria-current="true"><Icon name="sliders" /><span>General</span></a>
+    {#each SECTIONS as [k, label, icon] (k)}
+      <a href="#set-{k}" aria-current={section === k ? "true" : undefined} onclick={(e) => { e.preventDefault(); section = k; }}><Icon name={icon} /><span>{label}</span></a>
+    {/each}
   </nav>
-  <div class="set-body" id="set-general">
+  <div class="set-body">
     <header class="set-head">
-      <h3>General</h3>
+      <h3>{store.phone ? "Settings" : SECTIONS.find(([k]) => k === section)?.[1]}</h3>
       <button type="button" class="btn-icon" aria-label="Close settings" onclick={() => (store.settingsOpen = false)}><Icon name="close" /></button>
     </header>
-    <fieldset class="themes">
-      <legend>Theme <span>This device only</span></legend>
-      {#each THEMES as [value, v, label, help] (v)}
-        <label class="theme-opt" data-v={v}>
-          <input type="radio" name="theme" {value} checked={store.scheme === value} onchange={() => store.setScheme(value)} />
-          <span class="theme-prev" aria-hidden="true"><i></i><i></i><i></i></span>
-          <span>{label}{#if help}<small>{help}</small>{/if}</span>
-        </label>
-      {/each}
-    </fieldset>
-    <div class="field-switch">
-      <label for="set-motion"><b>Animations</b><span>Bots move while they work. Off also when your system asks for less motion.</span></label>
-      <input type="checkbox" role="switch" id="set-motion" checked={store.motion} onchange={(e) => store.setMotion(e.currentTarget.checked)} />
-    </div>
+
+    <section id="set-general" class="set-sec" hidden={!shown("general")} aria-label="General">
+      {@render head("General", "")}
+      <fieldset class="themes">
+        <legend>Theme <span>This device only</span></legend>
+        {#each THEMES as [value, v, label, help] (v)}
+          <label class="theme-opt" data-v={v}>
+            <input type="radio" name="theme" {value} checked={store.scheme === value} onchange={() => store.setScheme(value)} />
+            <span class="theme-prev" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span>{label}{#if help}<small>{help}</small>{/if}</span>
+          </label>
+        {/each}
+      </fieldset>
+      <div class="field-switch">
+        <label for="set-motion"><b>Animations</b><span>Bots move while they work. Off also when your system asks for less motion.</span></label>
+        <input type="checkbox" role="switch" id="set-motion" checked={store.motion} onchange={(e) => store.setMotion(e.currentTarget.checked)} />
+      </div>
+    </section>
+
+    <section id="set-notifications" class="set-sec" hidden={!shown("notifications")} aria-label="Notifications">
+      {@render head("Notifications", "When this tab is in the background")}
+      <div class="field-switch">
+        <label for="set-notify"><b>Browser notifications</b><span>A Bot that needs you or replies. This browser only; nothing when the page is closed.</span>{#if notifyWhy}<span class="field-err" role="status">{notifyWhy}</span>{/if}</label>
+        <input type="checkbox" role="switch" id="set-notify" checked={notifyOn} disabled={!notify.supported()} onchange={setNotify} />
+      </div>
+      {@render serverPart(tg)}
+    </section>
+
+    <section id="set-workers" class="set-sec" hidden={!shown("workers")} aria-label="Workers">
+      {@render head("Workers", "All Bots, saved on the server")}
+      {@render serverPart(workers)}
+    </section>
+
+    <section id="set-bots" class="set-sec" hidden={!shown("bots")} aria-label="Bots">
+      {@render head("Bots", "Model and effort for each Bot, hidden ones too")}
+      <ul class="set-bots">
+        {#each sortedBots as b (b.id)}
+          <li>
+            <Avatar bot={b} size={28} />
+            <span class="t-main"><b>{b.name}{#if b.hidden}<span class="tag">hidden</span>{/if}</b><span>{HARNESS_NAMES[b.harness] ?? b.harness}</span></span>
+            <span class="pick"><ModelPicker bot={b} idp="set-{b.id}" /></span>
+          </li>
+        {/each}
+      </ul>
+    </section>
+
+    <section id="set-tools" class="set-sec" hidden={!shown("tools")} aria-label="Skills and tools">
+      {@render head("Skills & tools", "Read only")}
+      {#if store.harnesses.length > 1}
+        <div class="seg" role="radiogroup" aria-label="Harness">
+          {#each store.harnesses as h (h)}<button type="button" role="radio" aria-checked={toolsFor === h} onclick={() => (toolsFor = h)}>{HARNESS_NAMES[h] ?? h}</button>{/each}
+        </div>
+      {/if}
+      <p class="fine">Shared by every Bot on {HARNESS_NAMES[toolsFor] ?? toolsFor}. Change them on the computer.</p>
+      {#if t === "loading" || !t}<p class="d-empty">Loading…</p>
+      {:else if t === "failed"}<p class="d-empty">Couldn't load them. <button type="button" class="link" onclick={() => loadTools(toolsFor)}>Try again</button></p>
+      {:else if !t.skills.length && !t.mcp.length}<p class="d-empty">No skills or tools found for {HARNESS_NAMES[toolsFor] ?? toolsFor}.</p>
+      {:else}
+        {#if t.skills.length}
+          <h5 id="set-skills">Skills <span class="num">{t.skills.length}</span></h5>
+          <ul class="tool-list" aria-labelledby="set-skills">{#each t.skills as s (s.name)}<li><b>{s.name}</b>{#if s.description}<span>{s.description}</span>{/if}</li>{/each}</ul>
+        {/if}
+        {#if t.mcp.length}
+          <h5 id="set-mcp">MCP servers <span class="num">{t.mcp.length}</span></h5>
+          <ul class="tool-list" aria-labelledby="set-mcp">{#each t.mcp as m (m.name)}<li class="row"><b>{m.name}</b><span class="tag">{m.kind === "url" ? "URL" : "command"}</span></li>{/each}</ul>
+        {/if}
+      {/if}
+    </section>
   </div>
 </dialog>
+
+<!-- What the server holds: loading, error, "no password", or the controls. -->
+{#snippet serverPart(body: Snippet)}
+  {#if serverError === "user"}<p class="d-empty">Set AUTH_PASSWORD on the server to change these settings.</p>
+  {:else if serverError}<p class="d-empty">Couldn't load: {serverError}. <button type="button" class="link" onclick={loadServer}>Try again</button></p>
+  {:else if !server}<p class="d-empty">Loading…</p>
+  {:else}{@render body()}{/if}
+{/snippet}
+
+{#snippet tg()}
+  {@const s = setting("telegram_approvals")}
+  {#if s}<div class="field-switch">
+    <label for="set-tg"><b>Approval cards on Telegram</b>
+      <span>{server!.telegram.on ? "Answer from your phone when the browser is closed. Off: only for requests sent from Telegram." : "Telegram is not set up on this server."}</span>
+      {@render note(s)}</label>
+    <input type="checkbox" role="switch" id="set-tg" checked={!!s.value} disabled={!server!.telegram.on} onchange={(e) => save(s, e.currentTarget.checked, e.currentTarget)} />
+  </div>{/if}
+{/snippet}
+
+{#snippet workers()}
+  {#each WORKERS as [key, label, help] (key)}
+    {@const s = setting(key)}
+    {#if s}
+      <div class="field-step">
+        <label for="w-{key}"><b>{label}</b><span>{help}</span><span class="range">{s.min}–{s.max}{s.source !== "db" ? ` · ${SOURCE[s.source] ?? s.source}` : " · saved here"}</span>{@render note(s)}</label>
+        {#if s.source === "db"}<button type="button" class="btn-ghost sm" onclick={() => save(s, null)} title="Back to {s.default}">Reset</button>{/if}
+        <div class="stepper">
+          <button type="button" aria-label="Fewer: {label}" disabled={s.value <= s.min} onclick={() => save(s, s.value - 1)}>−</button>
+          <input id="w-{key}" type="number" inputmode="numeric" min={s.min} max={s.max} step="1" value={s.value} onchange={(e) => save(s, e.currentTarget.valueAsNumber, e.currentTarget)} />
+          <button type="button" aria-label="More: {label}" disabled={s.value >= s.max} onclick={() => save(s, s.value + 1)}>+</button>
+        </div>
+      </div>
+    {/if}
+  {/each}
+  <p class="fine">Lowering a limit doesn't stop running work; new runs wait for a free slot.</p>
+{/snippet}
+
+{#snippet head(name: string, sub: string)}
+  {#if store.phone}<h4>{name}{#if sub} <span>{sub}</span>{/if}</h4>{:else if sub}<p class="set-sub">{sub}</p>{/if}
+{/snippet}
+
+{#snippet note(s: Setting)}
+  {@const st = status[s.key]}
+  <span class={st && !st.ok ? "field-err" : "saved"} role="status" aria-live="polite">{#if st}{#if st.ok && st.text === "Saved"}<Icon name="check" />{/if}{st.text}{/if}</span>
+{/snippet}
