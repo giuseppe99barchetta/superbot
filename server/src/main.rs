@@ -162,6 +162,8 @@ async fn main() {
         .route("/bots/{id}/stop", post(stop_bot))
         .route("/bots/{id}/routines", get(list_routines).post(create_routine))
         .route("/routines/{id}", patch(update_routine).delete(delete_routine))
+        .route("/bots/{id}/prompts", get(list_prompts).post(create_prompt))
+        .route("/prompts/{id}", patch(update_prompt).delete(delete_prompt))
         .route("/bots/{id}/screen", get(screen_info))
         .route("/ask", post(ask))
         .route("/tasks", get(list_tasks))
@@ -921,4 +923,62 @@ async fn delete_routine(State(app): State<AppState>, Path(id): Path<String>) -> 
     app.db.delete_routine(&id);
     app.push_routine(&bot_id, &id);
     Ok(Json(json!({ "ok": true })))
+}
+
+// Prompts: saved texts per Bot, typed after `/` in the composer. Only the user.
+
+const MAX_PROMPTS: i64 = 100;
+
+/// A prompt's name or text from the body: None when absent, else trimmed and checked.
+fn prompt_field(v: &Value, key: &str) -> Result<Option<String>, ApiError> {
+    let Some(x) = v.get(key).filter(|x| !x.is_null()) else { return Ok(None) };
+    let x = x.as_str().map(str::trim).unwrap_or_default();
+    let ok = match key {
+        "name" => (1..=40).contains(&x.chars().count()) && x.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_'),
+        _ => (1..=20_000).contains(&x.chars().count()),
+    };
+    match ok {
+        true => Ok(Some(x.into())),
+        false if key == "name" => Err(bad("name must be 1-40 letters, digits, - or _")),
+        false => Err(bad("text must be 1 to 20000 characters")),
+    }
+}
+
+fn prompt_saved(r: rusqlite::Result<Option<Value>>, none: ApiError) -> Res {
+    match r {
+        Ok(Some(p)) => Ok(Json(p)),
+        Ok(None) => Err(none),
+        Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::ConstraintViolation => Err(ApiError(StatusCode::CONFLICT, "This Bot already has a prompt with that name".into())),
+        Err(e) => Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't save: {e}"))),
+    }
+}
+
+async fn list_prompts(State(app): State<AppState>, Path(id): Path<String>, headers: header::HeaderMap) -> Res {
+    user_only(&headers)?;
+    need_bot(&app, &id)?;
+    Ok(Json(json!(app.db.prompts(&id))))
+}
+
+async fn create_prompt(State(app): State<AppState>, Path(id): Path<String>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
+    user_only(&headers)?;
+    need_bot(&app, &id)?;
+    let (Some(name), Some(text)) = (prompt_field(&v, "name")?, prompt_field(&v, "text")?) else {
+        return Err(bad("name and text are required"));
+    };
+    let full = bad(format!("A Bot can have at most {MAX_PROMPTS} prompts"));
+    Ok((StatusCode::CREATED, prompt_saved(app.db.add_prompt(&id, &name, &text, MAX_PROMPTS), full)?))
+}
+
+async fn update_prompt(State(app): State<AppState>, Path(id): Path<i64>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res {
+    user_only(&headers)?;
+    let (name, text) = (prompt_field(&v, "name")?, prompt_field(&v, "text")?);
+    prompt_saved(app.db.update_prompt(id, name.as_deref(), text.as_deref()), not_found("Prompt"))
+}
+
+async fn delete_prompt(State(app): State<AppState>, Path(id): Path<i64>, headers: header::HeaderMap) -> Res {
+    user_only(&headers)?;
+    match app.db.delete_prompt(id) {
+        true => Ok(Json(json!({ "ok": true }))),
+        false => Err(not_found("Prompt")),
+    }
 }

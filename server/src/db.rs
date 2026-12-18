@@ -478,6 +478,12 @@ impl Db {
         c.execute_batch(
             "CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, created_at INTEGER NOT NULL, used_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);",
         )?;
+        // Saved prompts, per Bot. Its own table: a rollback ignores it.
+        c.execute_batch(
+            "CREATE TABLE IF NOT EXISTS prompts (id INTEGER PRIMARY KEY, bot_id TEXT NOT NULL, name TEXT NOT NULL, text TEXT NOT NULL,
+              created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+            CREATE UNIQUE INDEX IF NOT EXISTS prompts_name ON prompts(bot_id, name COLLATE NOCASE);",
+        )?;
         c.prepare("SELECT reply_to FROM messages LIMIT 0")?;
         c.prepare("SELECT title, project, dir, repo, lock, model, harness, session_id, after_id, continues, priority, attempts, timeout_min FROM tasks LIMIT 0")?; // a failed migration must stop the start
         // One primary Bot: the oldest stays.
@@ -541,7 +547,9 @@ impl Db {
     }
 
     pub fn delete_bot(&self, id: &str) {
-        self.c().execute("DELETE FROM bots WHERE id = ?", [id]).unwrap();
+        let c = self.c();
+        c.execute("DELETE FROM bots WHERE id = ?", [id]).unwrap();
+        c.execute("DELETE FROM prompts WHERE bot_id = ?", [id]).unwrap();
     }
 
     // Messages
@@ -1152,7 +1160,49 @@ impl Db {
     pub fn delete_routine(&self, id: &str) {
         self.c().execute("DELETE FROM routines WHERE id = ?", [id]).unwrap();
     }
+
+    // Prompts
+
+    /// A Bot's prompts by name.
+    pub fn prompts(&self, bot: &str) -> Vec<Value> {
+        let c = self.c();
+        let mut s = c.prepare(&format!("SELECT {PROMPT} FROM prompts WHERE bot_id = ? ORDER BY name COLLATE NOCASE, id")).unwrap();
+        s.query_map([bot], |r| r.get::<_, String>(0)).unwrap().filter_map(|j| serde_json::from_str(&j.ok()?).ok()).collect()
+    }
+
+    pub fn prompt(&self, id: i64) -> Option<Value> {
+        let j: Option<String> = self.c().query_row(&format!("SELECT {PROMPT} FROM prompts WHERE id = ?"), [id], |r| r.get(0)).optional().unwrap();
+        j.and_then(|j| serde_json::from_str(&j).ok())
+    }
+
+    /// Saves a prompt. None if the Bot has `max` already; a name it has (in any case) is a constraint error.
+    pub fn add_prompt(&self, bot: &str, name: &str, text: &str, max: i64) -> rusqlite::Result<Option<Value>> {
+        let id = {
+            let c = self.c();
+            if c.query_row("SELECT COUNT(*) FROM prompts WHERE bot_id = ?", [bot], |r| r.get::<_, i64>(0))? >= max {
+                return Ok(None);
+            }
+            c.execute("INSERT INTO prompts (bot_id, name, text, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)", params![bot, name, text, now()])?;
+            c.last_insert_rowid()
+        };
+        Ok(self.prompt(id))
+    }
+
+    /// Renames it or changes its text. None if it doesn't exist.
+    pub fn update_prompt(&self, id: i64, name: Option<&str>, text: Option<&str>) -> rusqlite::Result<Option<Value>> {
+        let sql = "UPDATE prompts SET name = coalesce(?2, name), text = coalesce(?3, text), updated_at = ?4 WHERE id = ?1";
+        if self.c().execute(sql, params![id, name, text, now()])? == 0 {
+            return Ok(None);
+        }
+        Ok(self.prompt(id))
+    }
+
+    pub fn delete_prompt(&self, id: i64) -> bool {
+        self.c().execute("DELETE FROM prompts WHERE id = ?", [id]).unwrap() > 0
+    }
 }
+
+const PROMPT: &str = "json_object('id', id, 'botId', bot_id, 'name', name, 'text', text, 'updatedAt', updated_at)";
 
 #[cfg(test)]
 mod tests {
