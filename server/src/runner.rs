@@ -67,13 +67,16 @@ struct Run {
     /// When it last did something, in ms.
     active_at: i64,
     draft: String,
+    /// A task's draft: when it last went out (ms), and whether pages show one.
+    draft_sent_at: i64,
+    draft_shown: bool,
     /// Uses the Bot's screen and browser. One run at a time does; the others get a browser of their own.
     screen: bool,
 }
 
 impl Run {
     fn new(message: i64, screen: bool) -> Run {
-        Run { message, screen, abort: watch::channel(None).0, status: "Thinking".into(), active_at: now(), draft: String::new() }
+        Run { message, screen, abort: watch::channel(None).0, status: "Thinking".into(), active_at: now(), draft: String::new(), draft_sent_at: 0, draft_shown: false }
     }
 
     /// The first reason stays.
@@ -89,6 +92,9 @@ const DELETED: &str = "The Bot was deleted.";
 /// How many times a task may find its harness at the limit before it fails.
 const MAX_ATTEMPTS: i64 = 3;
 const CHANGED: &str = "Its folder was moved or replaced while it waited, so it didn't run.";
+/// A task's draft goes out at most this often (ms), and only its end: every open page gets every one.
+const DRAFT_EVERY: i64 = 300;
+const DRAFT_TAIL: usize = 8000;
 const ARRIVES: &str = "Finish your turn now: don't wait or check on it. The result will arrive as a new message.";
 
 /// A Bot's conversation.
@@ -266,11 +272,24 @@ impl App {
         v["error"] = json!(cut(&t.error, 300));
         let run = st.workers.get(&t.id).map(|w| &w.run).filter(|_| t.status == "running");
         v["phase"] = json!(run.map(|r| &r.status));
+        v["draft"] = json!(run.map(|r| tail(&r.draft, DRAFT_TAIL)).filter(|d| !d.is_empty()));
         v["updatedAt"] = json!(run.map(|r| r.active_at).or(t.finished_at).or(t.started_at).unwrap_or(t.created_at));
         // The task it still waits for may be another Bot's, so only the server knows how that one is doing.
         let open = |id: &i64| self.db.task(*id).is_some_and(|t| t.finished_at.is_none());
         v["waitsFor"] = json!(t.after_id.filter(|_| t.status == "queued").filter(open));
         v
+    }
+
+    /// The end of what a running task is writing, if anything.
+    pub fn task_draft(&self, id: i64) -> Option<String> {
+        self.state().workers.get(&id).map(|w| tail(&w.run.draft, DRAFT_TAIL)).filter(|d| !d.is_empty())
+    }
+
+    /// A task's draft became a bubble, or its run ended: pages drop the one they show.
+    fn clear_task_draft(&self, id: i64, bot: &str) {
+        if self.with_run(id, |r| std::mem::take(&mut r.draft_shown)) {
+            self.send(json!({ "type": "taskDraft", "id": id, "bot": bot, "text": "" }));
+        }
     }
 
     /// See `Db::tasks`.
@@ -562,13 +581,29 @@ impl App {
                     }
                 }
                 AgentEvent::TextDelta(t) => {
-                    let draft = self.with_run(msg.id, |r| { r.draft.push_str(&t); r.draft.clone() });
-                    if dir.is_none() {
-                        self.send(json!({ "type": "draft", "botId": id, "text": draft }));
+                    let at = now();
+                    let out = self.with_run(msg.id, |r| {
+                        r.draft.push_str(&t);
+                        match dir {
+                            None => Some(r.draft.clone()),
+                            Some(_) if at - r.draft_sent_at >= DRAFT_EVERY => {
+                                (r.draft_sent_at, r.draft_shown) = (at, true);
+                                Some(tail(&r.draft, DRAFT_TAIL))
+                            }
+                            Some(_) => None,
+                        }
+                    });
+                    match (out, dir) {
+                        (Some(text), None) => self.send(json!({ "type": "draft", "botId": id, "text": text })),
+                        (Some(text), Some(_)) => self.send(json!({ "type": "taskDraft", "id": msg.id, "bot": id, "text": text })),
+                        _ => {}
                     }
                 }
                 AgentEvent::Text(t) => {
                     self.with_run(msg.id, |r| r.draft.clear());
+                    if dir.is_some() {
+                        self.clear_task_draft(msg.id, &id);
+                    }
                     replies += 1;
                     self.say(&id, msg.id, &t, false);
                     if dir.is_some() {
@@ -604,6 +639,9 @@ impl App {
             }
             // The stream may have ended without a final block: keep what was streamed.
             let draft = self.with_run(msg.id, |r| std::mem::take(&mut r.draft));
+            if dir.is_some() {
+                self.clear_task_draft(msg.id, &id);
+            }
             if !draft.trim().is_empty() {
                 replies += 1;
                 self.say(&id, msg.id, &draft, false);
@@ -760,6 +798,22 @@ impl App {
         };
         let dir = task.dir.unwrap_or_default();
         Ok(joined.unwrap_or_else(|| format!("Task #{id} is with {}, in {dir}.{queued} {ARRIVES}", to.name)))
+    }
+
+    /// Runs a finished task again as a new one: same Bot, asker, title, project, folder or repository,
+    /// model, and time limit, with `text` or the same text. No waiter: the result reaches the asker as a
+    /// new message. An identical task still open is joined, not doubled.
+    pub fn retry_task(self: &Arc<Self>, t: &Task, text: Option<String>) -> Result<i64, String> {
+        let (Some(to), Some(from)) = (self.db.bot(&t.bot_id), self.db.bot(&t.asker_id)) else {
+            return Err("The Bot that did this task, or the one that asked for it, was deleted".into());
+        };
+        let text = text.or_else(|| t.text.clone()).ok_or("The task's text is gone")?;
+        // A task's own folder stays its own: the new task gets a new one.
+        let dir = t.dir.clone().filter(|d| t.repo.is_none() && Path::new(d) != self.task_dirs().join(t.id.to_string()));
+        let o = Options { title: t.title.clone(), project: t.project.clone(), dir, repo: t.repo.clone(), model: t.model.clone(), timeout: t.timeout_min, ..Default::default() };
+        let caller = Caller { run: None, worker: false };
+        let o = self.check(&from, caller, &to, o)?;
+        Ok(self.add_task(&from, caller, &to, &text, &o, None)?.0)
     }
 
     /// Checks the options of a new task and fills in what follows from them.
@@ -1251,6 +1305,14 @@ fn clock(text: &str, now: DateTime<Local>) -> Option<i64> {
     Some(at.timestamp_millis())
 }
 
+/// The last `n` characters, after "…" when cut.
+fn tail(s: &str, n: usize) -> String {
+    match s.char_indices().rev().nth(n.saturating_sub(1)) {
+        Some((i, _)) if i > 0 => format!("…{}", &s[i..]),
+        _ => s.to_string(),
+    }
+}
+
 /// The user goes first, routines last. Same class: first come, first served.
 fn rank(m: &Message) -> u8 {
     match m.role.as_str() {
@@ -1435,6 +1497,17 @@ mod tests {
             insert(&mut q, msg(id, role));
         }
         assert_eq!(q.iter().map(|m| m.id).collect::<Vec<_>>(), [3, 6, 2, 4, 7, 1, 5]);
+    }
+
+    #[test]
+    fn a_draft_keeps_its_end_on_char_boundaries() {
+        assert_eq!(tail("abc", 3), "abc");
+        assert_eq!(tail("abcd", 3), "…bcd");
+        assert_eq!(tail("", 3), "");
+        let s = "é😀".repeat(5000); // two and four bytes
+        let t = tail(&s, 8000);
+        assert_eq!((t.chars().count(), t.starts_with('…'), t.ends_with('😀')), (8001, true, true));
+        assert!(s.ends_with(t.trim_start_matches('…')));
     }
 }
 

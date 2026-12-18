@@ -104,6 +104,9 @@ pub struct Task {
     pub started_at: Option<i64>,
     #[serde(rename = "finishedAt")]
     pub finished_at: Option<i64>,
+    /// API-equivalent cost of all its runs; None without runs or a harness that tells.
+    #[serde(rename = "costUsd")]
+    pub cost_usd: Option<f64>,
 }
 
 /// How a task runs, as `botctl delegate` says it.
@@ -230,6 +233,7 @@ fn task_row(r: &Row) -> rusqlite::Result<Task> {
         created_at: r.get("created_at")?,
         started_at: r.get("started_at")?,
         finished_at: r.get("finished_at")?,
+        cost_usd: r.get("cost_usd")?,
     })
 }
 
@@ -250,7 +254,8 @@ fn get_message(c: &Connection, id: i64) -> rusqlite::Result<Message> {
     c.query_row("SELECT * FROM messages WHERE id = ?", [id], message_row)
 }
 
-const GET_TASK: &str = "SELECT t.*, m.text, b.name AS bot_name, t.origin_id IS NOT NULL AND t.origin_id IN (SELECT id FROM tasks) AS nested
+const GET_TASK: &str = "SELECT t.*, m.text, b.name AS bot_name, t.origin_id IS NOT NULL AND t.origin_id IN (SELECT id FROM tasks) AS nested,
+    (SELECT SUM(u.cost_usd) FROM usage u WHERE u.task_id = t.id) AS cost_usd
     FROM tasks t LEFT JOIN messages m ON m.id = t.id LEFT JOIN bots b ON b.id = t.bot_id";
 
 /// Messages the user sees in a Bot's chat. A task's own messages stay out of it, except the

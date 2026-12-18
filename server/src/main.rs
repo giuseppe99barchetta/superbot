@@ -164,6 +164,7 @@ async fn main() {
         .route("/tasks", get(list_tasks))
         .route("/tasks/{id}", get(show_task))
         .route("/tasks/{id}/cancel", post(cancel_task))
+        .route("/tasks/{id}/retry", post(retry_task))
         .route("/usage", get(usage))
         .route("/limits", get(usage_limits))
         .route("/tools", get(tools))
@@ -678,6 +679,7 @@ async fn list_tasks(State(app): State<AppState>, Query(q): Query<HashMap<String,
 async fn show_task(State(app): State<AppState>, Path(id): Path<i64>) -> Res {
     let mut v = json!(app.db.task(id).ok_or_else(|| not_found("Task"))?);
     v["usage"] = json!(app.db.task_usage(id));
+    v["draft"] = json!(app.task_draft(id));
     Ok(Json(v))
 }
 
@@ -710,7 +712,7 @@ async fn tools(Query(q): Query<HashMap<String, String>>) -> Res {
 fn user_only(User(user): User) -> Result<(), ApiError> {
     match user {
         true => Ok(()),
-        false => Err(ApiError(StatusCode::FORBIDDEN, "Only the user, logged in with AUTH_PASSWORD, can change settings.".into())),
+        false => Err(ApiError(StatusCode::FORBIDDEN, "Only the user, logged in with AUTH_PASSWORD, can do this.".into())),
     }
 }
 
@@ -743,6 +745,24 @@ async fn cancel_task(State(app): State<AppState>, Path(id): Path<i64>, body: Opt
     }
     app.cancel(id).map_err(bad)?;
     Ok(Json(json!({ "ok": true })))
+}
+
+/// A finished task again, as a new task: `{text?}` replaces its text. Only the user.
+async fn retry_task(State(app): State<AppState>, Path(id): Path<i64>, headers: header::HeaderMap, body: axum::body::Bytes) -> Res<(StatusCode, Json<Value>)> {
+    user_only(&headers)?;
+    // Read here, after the check: no body, `{}`, or `{text}`.
+    let body: Value = if body.is_empty() { Value::Null } else { serde_json::from_slice(&body).map_err(|_| bad("Body must be JSON"))? };
+    let task = app.db.task(id).ok_or_else(|| not_found("Task"))?;
+    if task.finished_at.is_none() {
+        return Err(ApiError(StatusCode::CONFLICT, "Task is still open".into()));
+    }
+    let text = match &body["text"] {
+        Value::Null => None,
+        Value::String(t) if (1..=100_000).contains(&t.trim().chars().count()) => Some(t.trim().to_string()),
+        _ => return Err(bad("text must be 1 to 100000 characters")),
+    };
+    let new = app.retry_task(&task, text).map_err(bad)?;
+    Ok((StatusCode::CREATED, Json(json!({ "id": new }))))
 }
 
 // Screens: the live view of a Bot's screen. Opening it starts the screen.
