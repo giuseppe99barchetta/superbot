@@ -181,6 +181,7 @@ export type ServerEvent =
   | { type: "task"; id: number; bot: string; status: TaskStatus }
   | { type: "routine"; botId: string; id: string; enabled: boolean | null }
   | { type: "settings" }
+  | { type: "session" }
   | { type: "resync" };
 
 /** GET /api/update, and `state` of /api/version: deploy/update's phase. */

@@ -155,3 +155,5 @@ input[role="switch"]:disabled { opacity: .45; cursor: not-allowed; }
   .set-bots .pick { width: 100%; justify-content: stretch; } .set-bots .pick select { flex: 1; max-width: none; }
   .input { width: 100%; }
 }
+.field-switch > .field-text { flex: 1; display: grid; gap: 2px; margin: 0; }
+.field-switch > .field-text b { font-weight: var(--w-semi); } .field-switch > .field-text span { font-size: var(--t-sm); color: var(--fg-dim); }

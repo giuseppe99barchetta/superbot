@@ -25,7 +25,8 @@
     else if (!store.settingsOpen && dialog.open) dialog.close();
   });
   const THEMES: [Scheme, string, string, string][] = [["light dark", "auto", "Auto", "Follows the system"], ["light", "light", "Light", ""], ["dark", "dark", "Dark", ""]];
-  const SECTIONS: [string, string, IconName][] = [["general", "General", "sliders"], ["notifications", "Notifications", "bell"], ["workers", "Workers", "users"], ["bots", "Bots", "star"], ["tools", "Skills & tools", "bolt"], ["updates", "Updates", "down"]];
+  const ALL_SECTIONS: [string, string, IconName][] = [["general", "General", "sliders"], ["notifications", "Notifications", "bell"], ["workers", "Workers", "users"], ["bots", "Bots", "star"], ["tools", "Skills & tools", "bolt"], ["updates", "Updates", "down"], ["account", "Account", "shield"]];
+  const SECTIONS = $derived(ALL_SECTIONS.filter(([k]) => k !== "account" || store.password)); // no password, no login to end
   let section = $state("general");
   const shown = (s: string) => store.phone || section === s; // a phone has no side nav: everything, one under the other
 
@@ -62,6 +63,10 @@
     ["max_workers", "At the same time", "Runs on this computer, all Bots together. Recommended 3."],
     ["max_workers_per_bot", "Per Bot", "Keeps one Bot from taking every slot. Recommended 2."],
     ["max_workers_per_harness", "Per harness", "Runs of one harness, e.g. Claude Code. Recommended 3."],
+  ];
+  const SESSIONS: [string, string, string][] = [
+    ["session_days", "Sign-in lasts", "Days, then every device signs in again. Recommended 30."],
+    ["session_idle_days", "Unused for", "Days without use that end a sign-in. Recommended 7."],
   ];
   const SOURCE: Record<string, string> = { env: "from .env", default: "default" };
 
@@ -147,6 +152,15 @@
       </ul>
     </section>
 
+    <section id="set-account" class="set-sec" hidden={!store.password || !shown("account")} aria-label="Account">
+      {@render head("Account", "Sign-ins, saved on the server")}
+      <div class="field-switch">
+        <p class="field-text"><b>Sign out</b><span>Ends the sign-in of this browser. Other devices stay signed in.</span></p>
+        <button type="button" class="btn danger-quiet" onclick={() => store.logout()}>Sign out</button>
+      </div>
+      {@render serverPart(sessions)}
+    </section>
+
     <section id="set-tools" class="set-sec" hidden={!shown("tools")} aria-label="Skills and tools">
       {@render head("Skills & tools", "Read only")}
       {#if store.harnesses.length > 1}
@@ -196,7 +210,17 @@
 {/snippet}
 
 {#snippet workers()}
-  {#each WORKERS as [key, label, help] (key)}
+  {@render steps(WORKERS)}
+  <p class="fine">Lowering a limit doesn't stop running work; new runs wait for a free slot.</p>
+{/snippet}
+
+{#snippet sessions()}
+  {@render steps(SESSIONS)}
+  <p class="fine">Shorter limits end the sign-ins already past them.</p>
+{/snippet}
+
+{#snippet steps(list: [string, string, string][])}
+  {#each list as [key, label, help] (key)}
     {@const s = setting(key)}
     {#if s}
       <div class="field-step">
@@ -210,7 +234,6 @@
       </div>
     {/if}
   {/each}
-  <p class="fine">Lowering a limit doesn't stop running work; new runs wait for a free slot.</p>
 {/snippet}
 
 {#snippet head(name: string, sub: string)}

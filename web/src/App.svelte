@@ -10,8 +10,11 @@
   import Screen from "./components/Screen.svelte";
   import SettingsView from "./components/SettingsView.svelte";
   import Toasts from "./components/Toasts.svelte";
+  import Login from "./components/Login.svelte";
 </script>
 
+{#if store.auth === "login"}<Login />
+{:else if store.auth === "in"}
 <ConnBanner />
 <div class="app" class:is-stale={!store.online || store.stale} data-view={store.pane}>
   <Sidebar />
@@ -19,4 +22,5 @@
   {#if store.panel === "details"}<Details />{:else if store.panel === "screen"}<Screen />{/if}
 </div>
 <SettingsView />
+{/if}
 <Toasts />

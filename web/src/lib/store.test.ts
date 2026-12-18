@@ -32,6 +32,7 @@ class FakeES {
   onerror?: () => void;
   constructor(_url: string) { FakeES.all.push(this); }
   send(e: object) { this.onmessage!({ data: JSON.stringify(e) }); }
+  close() { this.readyState = FakeES.CLOSED; }
 }
 (globalThis as any).EventSource = FakeES;
 
@@ -49,7 +50,7 @@ const tick = () => new Promise((r) => setImmediate(r));
 function deferred<T>() { let resolve!: (v: T) => void; const promise = new Promise<T>((r) => (resolve = r)); return { promise, resolve }; }
 
 function fresh() {
-  routes = { "/api/state": state([bot("p", { primary: true }), bot("b")]), "/api/bots/p/messages": [msg(1)], "/api/bots/b/messages": [msg(5, "b")] };
+  routes = { "/api/state": state([bot("p", { primary: true }), bot("b")]), "/api/bots/p/messages": [msg(1)], "/api/bots/b/messages": [msg(5, "b")], "/api/session": { password: true, ok: true } };
   calls.length = 0;
   saved.clear();
   FakeES.all = [];
@@ -140,6 +141,7 @@ test("a closed stream reconnects after 2 s and reloads on open", async () => {
     assert.equal(s.online, false);
     assert.equal(s.loadError, "trying again…", "nothing loaded yet: say so");
     mock.timers.tick(2000);
+    await tick(); await tick(); // the session check comes first
     assert.equal(FakeES.all.length, 2);
     FakeES.all[1].onopen!();
     assert.equal(s.online, true);
@@ -433,4 +435,58 @@ test("Retry now during the 2 s wait: one new stream, the old timer opens none, o
     mock.timers.tick(2000);
     assert.equal(FakeES.all.length, 2);
   } finally { mock.timers.reset(); }
+});
+
+// ---- Login ----
+
+test("a stream closed by the end of the session shows the login instead of reconnecting", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const s = fresh();
+    s.enter();
+    routes["/api/session"] = { password: true, ok: false };
+    const es = FakeES.all[0];
+    es.readyState = FakeES.CLOSED;
+    es.onerror!();
+    mock.timers.tick(2000);
+    await tick(); await tick();
+    assert.equal(s.auth, "login");
+    assert.equal(FakeES.all.length, 1, "no new stream");
+    // Server down instead: it can't tell, so it tries again as before.
+    const t = fresh();
+    t.enter();
+    routes["/api/session"] = new TypeError("Failed to fetch");
+    FakeES.all[0].readyState = FakeES.CLOSED;
+    FakeES.all[0].onerror!();
+    mock.timers.tick(2000);
+    await tick(); await tick();
+    assert.equal(t.auth, "in");
+    assert.equal(FakeES.all.length, 2);
+  } finally { mock.timers.reset(); }
+});
+
+test("a 401 shows the login and keeps the draft and the text that didn't go", async () => {
+  const s = fresh();
+  s.enter();
+  await s.load();
+  s.setDraft("p", "half written");
+  routes["/api/bots/p/messages"] = refuse(401, "Login required");
+  assert.equal(await s.send("p", "half written"), false);
+  assert.equal(s.auth, "login");
+  assert.equal(s.sending.p?.state, "failed", "Retry after the login");
+  assert.equal(s.draftOf("p"), "half written");
+  assert.equal(saved.get("draft:p"), "half written", "kept in this browser too");
+  assert.equal(FakeES.all[0].readyState, FakeES.CLOSED, "the stream is closed");
+});
+
+test("a logout anywhere makes every tab check its session", async () => {
+  const s = fresh();
+  s.enter();
+  await s.load();
+  routes["/api/session"] = { password: true, ok: false };
+  calls.length = 0;
+  FakeES.all[0].send({ type: "session" });
+  await tick(); await tick();
+  assert.deepEqual(calls, ["GET /api/session"]);
+  assert.equal(s.auth, "login");
 });
