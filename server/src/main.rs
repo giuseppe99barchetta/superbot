@@ -442,12 +442,12 @@ async fn create_bot(State(app): State<AppState>, Json(v): Json<Value>) -> Res<(S
 }
 
 async fn update_bot(State(app): State<AppState>, Path(id): Path<String>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res {
+    // A Bot must not change itself (its harness, model, or effort) with its token.
+    if !by_user(&headers) {
+        return Err(ApiError(StatusCode::FORBIDDEN, "Only the user, logged in with AUTH_PASSWORD, can change a Bot.".into()));
+    }
     let bot = need_bot(&app, &id)?;
     let mut p = bot_patch(&v)?;
-    // A Bot must not pick its own model or effort with its token.
-    if !by_user(&headers) && (p.model.is_some() || p.effort.is_some()) {
-        return Err(ApiError(StatusCode::FORBIDDEN, "Only the user, logged in with AUTH_PASSWORD, can change a Bot's model or effort.".into()));
-    }
     if p.harness.as_ref().is_some_and(|h| *h != bot.harness) {
         p.session_id = Some(None); // sessions don't carry across harnesses
     }

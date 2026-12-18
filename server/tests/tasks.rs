@@ -151,7 +151,10 @@ impl Server {
 
     fn botctl(&self, bot: &str, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_botctl"));
-        c.args(args).env_clear().envs([("BOT_ID", bot), ("BOT_TOKEN", "-"), ("BOT_API", &format!("http://127.0.0.1:{}", self.port))]);
+        // The Bots' real token once a run wrote it (see `bot_auth`): servers with a password need it.
+        let token = self.read("token").trim().to_string();
+        let token = if token.is_empty() { "-" } else { &token };
+        c.args(args).env_clear().envs([("BOT_ID", bot), ("BOT_TOKEN", token), ("BOT_API", &format!("http://127.0.0.1:{}", self.port))]);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         c
     }
@@ -1184,7 +1187,9 @@ fn a_chain_runs_on_its_own_and_breaks_alone() {
 
 #[test]
 fn a_finished_task_can_go_on() {
-    let s = Server::start();
+    // Changing a Bot's harness takes the user's login.
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    bot_auth(&s);
     let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cat"));
     s.script(&b, "echo x >> file; say ok");
     let first = s.delegate(&a, &["--model", "small", "--lock", "l", "--project", "shop", "Ben", "write"]);
@@ -1645,7 +1650,7 @@ fn updates_dont_carry_private_text() {
     let ids = [&args[..], &["delegate", "Ben", "SECRET-first-line fail"]].map(|args| task_id(&s.ok(&a, args)));
     until("both to end", || ids.iter().all(|id| ["done", "failed"].contains(&s.task(*id).0.as_str())));
     s.idle();
-    s.json("PATCH", &format!("/api/bots/{b}"), json!({ "name": "Last" }));
+    s.bot("Last");
     until("the last update", || seen.lock().unwrap().iter().any(|e| e["bot"]["name"] == "Last"));
 
     let seen = seen.lock().unwrap();
@@ -1681,7 +1686,7 @@ fn a_paused_harness_sends_no_text() {
 
 #[test]
 fn hidden_bots_stay_out_of_prompts() {
-    let s = Server::start();
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
     let (a, b) = (s.primary(), s.bot("Ben"));
     s.bot("Cat");
     // The prompt of the Bot is the argument after --append-system-prompt.
@@ -2709,22 +2714,25 @@ fn settings_are_for_the_logged_in_user_only() {
         assert_eq!(code, 403, "{method} with the Bots' token: {text}");
         assert_eq!(s.http_as(method, "/api/settings", USER, body).0, 200, "{method} as the user");
     }
-    // A Bot can't pick its own model or effort; the user can. Other fields stay open.
+    // A Bot can't change itself, nor another Bot, with its token: not its harness, model, effort, or anything else. The user can.
     let a = s.primary();
-    for body in [json!({ "model": "opus" }), json!({ "effort": "high" }), json!({ "model": null }), json!({ "hidden": false, "effort": null })] {
+    let before = s.json("GET", "/api/bots", Value::Null)[0].clone();
+    for body in [json!({ "harness": "codex" }), json!({ "model": "opus" }), json!({ "effort": "high" }), json!({ "model": null }), json!({ "hidden": true }), json!({ "name": "Me" })] {
         assert_eq!(s.http_as("PATCH", &format!("/api/bots/{a}"), &bearer, body.clone()).0, 403, "{body}");
     }
-    assert_eq!(s.json("GET", "/api/bots", Value::Null)[0]["model"], Value::Null);
-    assert_eq!(s.http_as("PATCH", &format!("/api/bots/{a}"), &bearer, json!({ "hidden": false })).0, 200);
-    let bot = s.json("PATCH", &format!("/api/bots/{a}"), json!({ "model": "opus", "effort": "high" }));
-    assert_eq!((&bot["model"], &bot["effort"]), (&json!("opus"), &json!("high")));
+    let after = s.json("GET", "/api/bots", Value::Null)[0].clone();
+    assert_eq!((&after["harness"], &after["model"], &after["effort"], &after["hidden"], &after["name"]), (&before["harness"], &before["model"], &before["effort"], &before["hidden"], &before["name"]), "nothing changed");
+    let bot = s.json("PATCH", &format!("/api/bots/{a}"), json!({ "harness": "codex", "model": "opus", "effort": "high" }));
+    assert_eq!((&bot["harness"], &bot["model"], &bot["effort"]), (&json!("codex"), &json!("opus"), &json!("high")));
     drop(s);
 
     // Without a password nobody is identified: no settings, no model changes.
     let s = Server::start();
     assert_eq!(s.http("GET", "/api/settings", Value::Null).0, 403);
     assert_eq!(s.http("PUT", "/api/settings", json!({ "max_workers": 2 })).0, 403);
-    assert_eq!(s.http("PATCH", &format!("/api/bots/{}", s.primary()), json!({ "model": "opus" })).0, 403);
+    for body in [json!({ "model": "opus" }), json!({ "harness": "codex" }), json!({ "hidden": true })] {
+        assert_eq!(s.http("PATCH", &format!("/api/bots/{}", s.primary()), body.clone()).0, 403, "{body}");
+    }
 }
 
 #[test]
