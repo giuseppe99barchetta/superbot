@@ -3305,6 +3305,14 @@ fn bots_are_created_and_deleted_by_the_user_only() {
     assert_eq!(n_of(&s), 2);
     assert_eq!(s.http_as("DELETE", &format!("/api/bots/{b}"), "basic dTpwdw==", Value::Null).0, 200);
     assert_eq!(n_of(&s), 1);
+    // The app's login cookie is the user too (review 1843, 3).
+    let cookie = s.cookie();
+    let (o, c) = (format!("Origin: http://127.0.0.1:{}", s.port), format!("Cookie: {cookie}"));
+    let (code, _, body) = s.raw("POST", "/api/bots", &[&c, &o, PAGE[0], PAGE[1], PAGE[2]], r#"{"name":"Dan"}"#);
+    assert_eq!(code, 201, "{body}");
+    let d = serde_json::from_str::<Value>(&body).unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(s.with_cookie("DELETE", &format!("/api/bots/{d}"), &cookie).0, 200);
+    assert_eq!(n_of(&s), 1);
     // Without a password the local user isn't identified: nobody manages Bots.
     let b = s.bot("Cat");
     s.stop("TERM");
@@ -3752,4 +3760,73 @@ fn without_a_password_nothing_changes() {
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!({ "password": false, "ok": true }));
     assert_eq!(s.login(json!({ "password": "" }), &[]).0, 400);
     assert_eq!(s.http_as("GET", "/api/settings", "", Value::Null).0, 403, "still nobody is the user");
+}
+
+/// Review 1843 (1): a browser keeps a Basic it once had and sends it by itself. From a browser
+/// (Fetch Metadata) Basic is no login, so a logout really ends the access; curl and botctl keep it.
+#[test]
+fn a_browsers_cached_basic_is_no_login() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let basic = format!("Authorization: {USER}");
+    let browser = [basic.as_str(), "Sec-Fetch-Site: same-origin", "Sec-Fetch-Mode: cors"];
+    let cookie = s.cookie();
+    let c = format!("Cookie: {cookie}");
+    assert_eq!(s.raw("GET", "/api/settings", &[&c, browser[0], browser[1], browser[2]], "").0, 200, "the cookie counts");
+    assert_eq!(s.with_cookie("POST", "/api/logout", &cookie).0, 200);
+    for path in ["/api/state", "/api/settings", "/api/limits"] {
+        assert_eq!(s.raw("GET", path, &browser, "").0, 401, "{path} after the logout");
+        assert_eq!(s.raw("GET", path, &[&c, browser[0], browser[1]], "").0, 401, "{path} with the ended cookie");
+    }
+    assert_eq!(s.raw("GET", "/api/state", &[basic.as_str(), "Sec-Fetch-Mode: cors"], "").0, 200, "Node's fetch sends only Sec-Fetch-Mode: not a browser");
+    let (_, _, body) = s.raw("GET", "/api/session", &browser, "");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!({ "password": true, "ok": false }));
+    // A write with the browser's Basic gets no CSRF bypass.
+    let a = s.primary();
+    assert_eq!(s.raw("POST", &format!("/api/bots/{a}/read"), &browser, "{}").0, 401);
+    // Without Fetch Metadata (curl, botctl, scripts) Basic is still the user.
+    assert_eq!(s.raw("GET", "/api/settings", &[&basic], "").0, 200);
+    let (_, _, body) = s.raw("GET", "/api/session", &[&basic], "");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!({ "password": true, "ok": true }));
+}
+
+/// Review 1843 (2): only the user's input renews a session. The page says how long ago that was
+/// (X-SuperBot-Idle, seconds); polls carry the same old time, the live stream and other clients none.
+#[test]
+fn only_the_users_input_keeps_a_session_alive() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let cookie = s.cookie();
+    let six_days = 6 * 86_400_000i64;
+    let back = || rusqlite::Connection::open(s.dir.join("data/app.sqlite")).unwrap().execute("UPDATE sessions SET used_at = used_at - ?", [six_days]).unwrap();
+    let used = || s.db().query_row("SELECT used_at FROM sessions", [], |r| r.get::<_, i64>(0)).unwrap();
+    back();
+    let before = used();
+    let c = format!("Cookie: {cookie}");
+    let get = |path: &str, extra: &[&str]| {
+        let head: Vec<&str> = [c.as_str(), PAGE[1]].into_iter().chain(extra.iter().copied()).collect();
+        s.raw("GET", path, &head, "").0
+    };
+    // No header, a bad one, an input older than the last use: nothing changes.
+    for extra in [&[][..], &["X-SuperBot-Idle: -5"], &["X-SuperBot-Idle: soon"], &["X-SuperBot-Idle: 600000"]] {
+        assert_eq!(get("/api/limits", extra), 200);
+        assert_eq!(used(), before, "{extra:?}");
+    }
+    assert_eq!(get("/api/session", &["X-SuperBot-Idle: 0"]), 200);
+    assert_eq!(used(), before, "the session check doesn't renew");
+    // The live stream (EventSource sends no header) doesn't either.
+    let mut ev = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    write!(ev, "GET /api/events HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nCookie: {cookie}\r\n\r\n", s.port).unwrap();
+    let mut first = [0u8; 12];
+    ev.read_exact(&mut first).unwrap();
+    assert_eq!(used(), before, "the stream");
+    // Input 301 s ago: the session counts as used then, not now.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    assert_eq!(get("/api/limits", &["X-SuperBot-Idle: 301"]), 200);
+    let u = used();
+    assert!((now - 301_000 - 2_000..=now - 301_000 + 2_000).contains(&u), "{} s ago", (now - u) / 1000);
+    // A poll still carrying that input doesn't move it on; idle past the limit ends the session.
+    assert_eq!(get("/api/state", &["X-SuperBot-Idle: 330"]), 200);
+    assert_eq!(used(), u);
+    back();
+    rusqlite::Connection::open(s.dir.join("data/app.sqlite")).unwrap().execute("UPDATE sessions SET used_at = used_at - 86400000", []).unwrap();
+    assert_eq!(get("/api/limits", &["X-SuperBot-Idle: 0"]), 401, "7 days without input: over, even with input now");
 }

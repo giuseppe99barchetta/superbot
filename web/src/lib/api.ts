@@ -3,6 +3,10 @@ import type { Bot, Limits, Message, Model, Routine, SettingsView, StateResponse,
 
 // The login cookie counts on writes only with this header (botd's CSRF check): another site can't send it.
 const OURS = { "x-requested-with": "SuperBot" };
+// Only the user's own input keeps the login alive: every request says how long ago it was, so polls renew nothing new.
+let lastInput = Date.now(); // loading the page is the user's doing
+for (const e of ["pointerdown", "keydown", "wheel"]) globalThis.addEventListener?.(e, () => { lastInput = Date.now(); }, { capture: true, passive: true });
+const ours = () => ({ ...OURS, "x-superbot-idle": String(Math.floor((Date.now() - lastInput) / 1000)) });
 let loggedOut = () => {};
 /** Called on every 401: the session is over, the app shows the login. */
 export const onLoggedOut = (f: () => void) => { loggedOut = f; };
@@ -11,7 +15,7 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   const res = await fetch(path, {
     method,
     signal,
-    headers: body ? { ...OURS, "content-type": "application/json" } : OURS,
+    headers: body ? { ...ours(), "content-type": "application/json" } : ours(),
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
@@ -59,7 +63,7 @@ export const startUpdate = (expect: string) => api<UpdateState>("POST", "/api/up
 // Login: the password goes in the body, never in the URL. A wrong one is a 401 that doesn't mean "logged out".
 export const getSession = () => get<{ password: boolean; ok: boolean }>("/api/session");
 export async function login(password: string, remember: boolean) {
-  const res = await fetch("/api/login", { method: "POST", headers: { ...OURS, "content-type": "application/json" }, body: JSON.stringify({ password, remember }) });
+  const res = await fetch("/api/login", { method: "POST", headers: { ...ours(), "content-type": "application/json" }, body: JSON.stringify({ password, remember }) });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status, retryAfter: data.retryAfter as number | undefined });
 }
