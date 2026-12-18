@@ -3965,3 +3965,21 @@ fn away_tells_the_user_what_happened_since_their_last_visit() {
     assert_eq!((v["since"].as_i64(), v["tasks"]["failed"].clone(), v["tasks"]["items"][0]["id"].as_i64()), (Some(back), json!(1), Some(id)));
     assert_eq!(s.http_as("GET", &format!("/api/bots/{a}/away"), USER, Value::Null), (200, "null".into()), "only that Bot");
 }
+
+// Health
+
+#[test]
+fn health_is_for_the_user_only_and_names_no_paths() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let bearer = bot_auth(&s);
+    assert_eq!(s.http_as("GET", "/api/health", &bearer, Value::Null).0, 403);
+    let (code, body) = s.http_as("GET", "/api/health", USER, Value::Null);
+    assert_eq!(code, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    for k in ["checkedAt", "level", "disk", "mem", "backup", "telegram", "warnings"] {
+        assert!(v.get(k).is_some(), "{k}");
+    }
+    assert_eq!((v["backup"].clone(), v["telegram"].clone()), (Value::Null, json!({ "on": false, "lastOkAt": null })), "no updates, no Telegram");
+    assert!(v["disk"]["total"].as_u64().unwrap() > 0);
+    assert!(!body.contains('/') && !body.contains("127.0.0.1"), "{body}");
+}
