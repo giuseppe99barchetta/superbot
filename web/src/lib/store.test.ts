@@ -199,6 +199,66 @@ test("a Bot update without `attention` clears the old one (the server leaves the
 });
 
 // ---- Review A ----
+test("sending is per Bot: the reply clears only the text that was sent, even after switching Bot", async () => {
+  const s = fresh();
+  await s.load();
+  s.setDraft("b", "private note for b");
+  s.input = "hello p";
+  const slow = deferred<unknown>();
+  routes["/api/bots/p/messages"] = slow.promise;
+  const sending = s.send();
+  assert.equal(s.sending.p?.state, "busy");
+  await s.open("b"); // the composer now shows b
+  assert.equal(s.input, "private note for b");
+  assert.equal(s.sending.b, undefined, "b isn't busy");
+  slow.resolve({});
+  assert.equal(await sending, true);
+  assert.equal(s.inputs.p, "", "p's sent text is gone");
+  assert.equal(saved.get("draft:p"), undefined);
+  assert.equal(s.inputs.b, "private note for b", "b's draft untouched");
+  assert.equal(saved.get("draft:b"), "private note for b");
+  assert.equal(s.sending.p, undefined);
+});
+
+test("Retry sends only the text that failed, for that Bot; never another Bot's draft", async () => {
+  const s = fresh();
+  await s.load();
+  s.setDraft("b", "b secret");
+  s.input = "for p";
+  routes["/api/bots/p/messages"] = refuse(400, "Text is required");
+  assert.equal(await s.send(), false);
+  assert.equal(s.sending.p?.state, "failed");
+  await s.open("b");
+  calls.length = 0;
+  assert.equal(await s.resend("b"), false, "nothing failed on b");
+  assert.equal(calls.length, 0);
+  routes["/api/bots/p/messages"] = {};
+  assert.equal(await s.resend("p"), true);
+  assert.deepEqual(calls, ["POST /api/bots/p/messages"]);
+  assert.equal(s.inputs.b, "b secret");
+  assert.equal(s.inputs.p, "");
+});
+
+test("a refusal (4xx) is certain: a normal Retry", async () => {
+  const s = fresh();
+  await s.load();
+  s.input = "x";
+  routes["/api/bots/p/messages"] = refuse(403, "Forbidden");
+  await s.send();
+  assert.equal(s.sending.p?.state, "failed");
+  assert.match(s.sending.p!.error, /Couldn't send: Forbidden/);
+});
+
+test("editing the text drops the old error and its Retry", async () => {
+  const s = fresh();
+  await s.load();
+  s.input = "x";
+  routes["/api/bots/p/messages"] = refuse(400);
+  await s.send();
+  s.input = "xy";
+  assert.equal(s.sending.p, undefined);
+});
+
 test("a card answered elsewhere (409): this one reloads and says so; confirmed answers leave `answering`", async () => {
   const s = fresh();
   const q = { title: "Which?", options: ["A", "B"] };

@@ -76,8 +76,8 @@ export class Store {
   settingsOpen = $state(false); // the Settings dialog
 
   // ---- Chat ----
-  input = $state(""); // the composer's text: others can prefill it
-  sendError = $state("");
+  inputs = $state<Record<string, string>>({}); // botId -> unsent text, also kept in this browser
+  sending = $state<Record<string, Sending>>({}); // botId -> the message on its way, or why it didn't go
   answering = $state<Record<number, number>>({}); // card message id -> option sent from here
   toasts = $state<{ id: number; text: string }[]>([]);
 
@@ -348,18 +348,36 @@ export class Store {
 
   // =================== Chat ===================
 
-  /** True when the server took it. A failure is shown and nothing is lost: the caller keeps the text. */
-  async send(text: string) {
-    const b = this.bot(this.activeId);
-    if (!b || !text) return false;
-    this.sendError = "";
+  // ---- Unsent text, per Bot, kept in this browser: switching Bot, closing the chat or reloading never loses it ----
+  draftOf = (id: string | null) => (id ? this.inputs[id] ?? ls.get(`draft:${id}`) ?? "" : "");
+  setDraft(id: string, v: string) {
+    this.inputs[id] = v;
+    ls.set(`draft:${id}`, v || null);
+    if (this.sending[id]?.state !== "busy") delete this.sending[id]; // the text changed: the old error is about another one
+  }
+  /** The open Bot's composer text. */
+  get input() { return this.draftOf(this.activeId); }
+  set input(v: string) { if (this.activeId) this.setDraft(this.activeId, v); }
+
+  /** Sends the Bot's draft. True when the server took it; then only that text leaves the draft. Never sends twice at once. */
+  async send(id = this.activeId) {
+    const text = this.draftOf(id).trim();
+    if (!id || !this.bot(id) || !text || this.sending[id]?.state === "busy") return false;
+    this.sending[id] = { text, state: "busy", error: "" };
     try {
-      await api.sendMessage(b.id, text);
-      return true;
+      await api.sendMessage(id, text);
     } catch (err) {
-      this.sendError = `Couldn't send: ${message(err)}. Your message is still here.`;
+      this.sending[id] = { text, state: "failed", error: `Couldn't send: ${message(err)}. Your message is still here.` };
       return false;
     }
+    delete this.sending[id];
+    if (this.draftOf(id).trim() === text) this.setDraft(id, "");
+    return true;
+  }
+  /** Retry, or Send again: only the text that didn't go, of that Bot. */
+  resend(id: string) {
+    const s = this.sending[id];
+    return s && (s.state === "failed" || s.state === "unsure") && this.draftOf(id).trim() === s.text ? this.send(id) : Promise.resolve(false);
   }
 
   /** Picks option `k` of a card, from the chat or from Needs you. Not sent: the card stays open. */

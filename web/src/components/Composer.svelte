@@ -7,7 +7,6 @@
 
 <script lang="ts">
   // Developer A: what you write to the Bot. Enter sends, Shift+Enter adds a line, the text is never lost.
-  import { untrack } from "svelte";
   import { store } from "../lib/store.svelte.ts";
   import { HARNESS_NAMES, cap } from "../lib/format.ts";
   import Icon from "./Icon.svelte";
@@ -15,34 +14,19 @@
   let form = $state<HTMLFormElement>();
   let area = $state<HTMLTextAreaElement>();
   let dock = $state<HTMLElement>();
-  let busy = $state(false);
   const b = $derived(store.active);
+  // Sending, its error and the text are the store's, per Bot: they outlive this component and never mix Bots.
+  const out = $derived(b ? store.sending[b.id] : undefined);
+  const busy = $derived(out?.state === "busy");
 
-  // ---- Unsent text, per Bot, kept in this browser: switching Bot or reloading never loses it ----
-  const key = (id: string) => `draft:${id}`;
-  const keep = (id: string, v: string) => { try { v ? localStorage.setItem(key(id), v) : localStorage.removeItem(key(id)); } catch { /* not kept */ } };
-  const kept = (id: string) => { try { return localStorage.getItem(key(id)) ?? ""; } catch { return ""; } };
-  let shownFor: string | null = null;
-  $effect(() => {
-    const id = store.activeId;
-    untrack(() => {
-      if (id === shownFor) return;
-      if (shownFor) keep(shownFor, store.input);
-      shownFor = id;
-      if (id) store.input = kept(id);
-    });
-  });
-  $effect(() => { const v = store.input; if (shownFor) untrack(() => keep(shownFor!, v)); });
-
-  // The text goes only after the server took it; meanwhile the field is read-only, so a second Enter can't send it twice.
+  // Meanwhile the field is read-only, so a second Enter can't send it twice.
   async function submit(e?: SubmitEvent) {
     e?.preventDefault();
-    const text = store.input.trim();
-    if (!text || busy) return;
-    busy = true;
-    const sent = await store.send(text);
-    busy = false;
-    if (sent) store.input = "";
+    await store.send();
+    area?.focus();
+  }
+  async function again() {
+    if (b) await store.resend(b.id);
     area?.focus();
   }
   // Enter sends, Shift+Enter adds a line. Not while an IME is composing (keyCode 229 covers Safari). MWG ime-safe-enter-submit.
@@ -95,14 +79,14 @@
 </script>
 
 <div class="dock" bind:this={dock}>
-  {#if store.sendError}
-    <p class="send-error" role="alert"><Icon name="off" /><span>{store.sendError}</span>
-      <button type="button" class="btn-ghost sm" disabled={busy} onclick={() => submit()}><Icon name="retry" /><span>Retry</span></button></p>
+  {#if out?.error}
+    <p class="send-error" role="alert"><Icon name="off" /><span>{out.error}</span>
+      {#if out.state !== "toolong"}<button type="button" class="btn-ghost sm" onclick={again}><Icon name="retry" /><span>Retry</span></button>{/if}</p>
   {/if}
   {#if slash}<p class="slash-hint"><kbd>/</kbd><span>Sent to {HARNESS_NAMES[b?.harness ?? ""] ?? "the harness"} as written: its commands and skills run there.</span></p>{/if}
   <form class="composer" bind:this={form} onsubmit={submit}>
     <textarea bind:this={area} rows="1" autocomplete="off" enterkeyhint="send" aria-label="Message {b?.name ?? ''}" placeholder="Message {b?.name ?? ''}…"
-      readonly={busy} bind:value={store.input} onkeydown={keydown} oninput={() => (store.sendError = "")}></textarea>
+      readonly={busy} bind:value={store.input} onkeydown={keydown}></textarea>
     <div class="composer-bar">
       {#if b && list.length}
         {#key rev}
