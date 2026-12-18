@@ -211,7 +211,7 @@ test("sending is per Bot: the reply clears only the text that was sent, even aft
   await s.open("b"); // the composer now shows b
   assert.equal(s.input, "private note for b");
   assert.equal(s.sending.b, undefined, "b isn't busy");
-  slow.resolve({});
+  slow.resolve(msg(9, "p", { role: "user", text: "hello p" }));
   assert.equal(await sending, true);
   assert.equal(s.inputs.p, "", "p's sent text is gone");
   assert.equal(saved.get("draft:p"), undefined);
@@ -232,7 +232,7 @@ test("Retry sends only the text that failed, for that Bot; never another Bot's d
   calls.length = 0;
   assert.equal(await s.resend("b"), false, "nothing failed on b");
   assert.equal(calls.length, 0);
-  routes["/api/bots/p/messages"] = {};
+  routes["/api/bots/p/messages"] = msg(9, "p", { role: "user", text: "for p" });
   assert.equal(await s.resend("p"), true);
   assert.deepEqual(calls, ["POST /api/bots/p/messages"]);
   assert.equal(s.inputs.b, "b secret");
@@ -250,7 +250,7 @@ test("no answer after the POST: unsure, nothing sent again by itself, text kept"
   assert.equal(s.input, "deploy now");
   await tick(); await tick();
   assert.equal(calls.filter((c) => c.startsWith("POST")).length, 1, "no automatic resend");
-  routes["/api/bots/p/messages"] = {};
+  routes["/api/bots/p/messages"] = msg(9, "p", { role: "user", text: "deploy now" });
   assert.equal(await s.resend("p"), true, "Send again is the user's choice");
   assert.equal(calls.filter((c) => c.startsWith("POST")).length, 2);
 });
@@ -282,6 +282,17 @@ test("two tabs: the confirmed send clears only what still holds the sent text", 
   assert.equal(await sending, true);
   assert.equal(saved.get("draft:p"), "new draft", "the other tab's draft stays in storage");
   assert.equal(new Store().draftOf("p"), "new draft", "after a reload it is in the field");
+});
+
+test("a 2xx that isn't botd's confirmation (a proxy's login page) is unsure: text kept", async () => {
+  const s = fresh();
+  await s.load();
+  s.input = "lost";
+  routes["/api/bots/p/messages"] = {}; // what a 200 HTML page parses to
+  assert.equal(await s.send(), false);
+  assert.equal(s.sending.p?.state, "unsure");
+  assert.equal(s.input, "lost");
+  assert.equal(saved.get("draft:p"), "lost");
 });
 
 test("a refusal (4xx) is certain: a normal Retry", async () => {
