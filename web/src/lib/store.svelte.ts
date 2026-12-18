@@ -63,6 +63,11 @@ export class Store {
   limits = $state<Limits>({});
   settingsRev = $state(0); // +1 on every "settings" update: SettingsView reads again
 
+  // ---- Login ----
+  /** "checking" at start; "login" when the server wants a password this browser hasn't given, or its session ended. */
+  auth = $state<"checking" | "login" | "in">("checking");
+  password = $state(false); // the server has AUTH_PASSWORD: Settings shows Sign out
+
   // ---- Connection ----
   online = $state(true); // the live stream is up
   stale = $state(false); // a read failed: what shows may be old until the next load
@@ -197,6 +202,8 @@ export class Store {
         break;
       }
       case "settings": this.settingsRev++; break;
+      case "session": this.checkSession(); break; // someone logged out: maybe this browser
+
     }
   }
 
@@ -220,12 +227,13 @@ export class Store {
       if (this.#reading) return void this.#waiting.push(e);
       this.apply(e);
     };
-    // The browser reconnects on its own, but not after an error page, e.g. from a proxy while the server restarts.
+    // The browser reconnects on its own, but not after an error page, e.g. from a proxy while the server restarts,
+    // or botd's 401 once the session is over: the stream can't tell which, the session check can.
     es.onerror = () => {
       if (old()) return;
       this.online = false;
       if (!this.bots.length) this.loadError ??= "trying again…";
-      if (es.readyState === EventSource.CLOSED) this.#reconnect = setTimeout(() => this.connect(), 2000);
+      if (es.readyState === EventSource.CLOSED) this.#reconnect = setTimeout(() => this.checkSession().then((ok) => ok && this.connect()), 2000);
     };
   }
 
@@ -604,6 +612,41 @@ export class Store {
 
   // =================== Start (browser) ===================
 
+  /** Is this browser still logged in? If not, the login shows. True when it can't tell (server down): the caller tries again. */
+  async checkSession(): Promise<boolean> {
+    try {
+      const s = await api.getSession();
+      this.password = s.password;
+      if (!s.ok) this.loggedOut();
+      return s.ok;
+    } catch { return true; }
+  }
+
+  /** The session is over: the login shows over everything. Drafts, unsent text and the open Bot stay for after it. */
+  loggedOut = () => {
+    if (this.auth === "login") return;
+    this.auth = "login";
+    this.settingsOpen = false;
+    clearTimeout(this.#reconnect);
+    this.#es?.close();
+    this.#es = null;
+  };
+
+  /** Logged in (or no password needed): the live stream and the first load. */
+  enter() {
+    api.onLoggedOut(this.loggedOut);
+    this.auth = "in";
+    this.connect();
+    this.load();
+    this.loadLimits();
+  }
+
+  /** Ends this browser's session; the reload drops what was loaded. */
+  async logout() {
+    try { await api.logout(); } catch (err) { this.toast(`Couldn't sign out: ${message(err)}`); return; }
+    location.reload();
+  }
+
   start() {
     this.applyPrefs();
     addEventListener("storage", this.applyPrefs); // another tab changed them
@@ -628,9 +671,9 @@ export class Store {
         (document.getElementById("favicon") as HTMLLinkElement).href = FAVICON(n);
       });
     });
-    this.connect();
-    this.loadLimits();
-    setInterval(this.loadLimits, 5 * 60_000); // the server caches them; this only picks up the new values
+    setInterval(() => this.auth === "in" && this.loadLimits(), 5 * 60_000); // the server caches them; this only picks up the new values
+    // Server down: start as before; its reconnects ask again, and a 401 shows the login.
+    api.getSession().then((s) => { this.password = s.password; if (s.ok) this.enter(); else this.auth = "login"; }, () => this.enter());
   }
 }
 

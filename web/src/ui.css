@@ -487,3 +487,27 @@ dialog.dialog { padding: 0; border: 0; color: inherit; max-width: none; max-heig
 dialog.dialog:not([open]) { display: none; }
 dialog.dialog::backdrop { background: var(--bg-scrim); backdrop-filter: blur(2px); }
 .placeholder { margin: auto; padding: 24px; color: var(--fg-dim); text-align: center; }
+
+/* Login page (Login.svelte) */
+.login { flex: 1; display: grid; place-items: center; padding: var(--s-6) var(--s-4); background: var(--bg-side); min-height: 100dvh; }
+.login .card { width: min(100%, 380px); display: grid; gap: var(--s-3); padding: var(--s-8) var(--s-6) var(--s-6); border-radius: var(--r-xl);
+  background: var(--bg-raised); box-shadow: var(--float); }
+.login .mark { width: 48px; height: 48px; margin-bottom: var(--s-2); }
+.login h1 { margin: 0; font-size: var(--t-xl); font-weight: var(--w-bold); line-height: var(--lh-tight); letter-spacing: -.01em; }
+.login .sub { margin: 0 0 var(--s-3); color: var(--fg-dim); font-size: var(--t-sm); line-height: var(--lh-ui); }
+.login label[for] { font-weight: var(--w-semi); font-size: var(--t-sm); }
+.login .pw { display: flex; align-items: center; gap: var(--s-1); padding-right: var(--s-1); border-radius: var(--r-sm);
+  background: var(--bg); box-shadow: inset 0 0 0 1px var(--line-strong); }
+.login .pw:focus-within { box-shadow: inset 0 0 0 2px var(--focus); }
+.login .pw:has([aria-invalid="true"]) { box-shadow: inset 0 0 0 2px var(--fail); }
+.login .pw input { flex: 1; min-width: 0; min-height: var(--tap); padding: 0 var(--s-3); border: 0; background: none; color: inherit; font: inherit; font-size: 1rem; outline: none; }
+.login .pw .btn-ghost { min-width: 56px; justify-content: center; }
+.login .remember { display: flex; align-items: center; gap: var(--s-2); min-height: var(--tap); font-size: var(--t-sm); color: var(--fg-dim); cursor: pointer; }
+.login .remember input { width: 18px; height: 18px; margin: 0; accent-color: var(--fg); }
+/* Room for two lines of error at all times: nothing moves when one shows. */
+.login .err { margin: 0; min-height: calc(var(--t-sm) * var(--lh-ui) * 2); font-size: var(--t-sm); line-height: var(--lh-ui); color: var(--fail-ink); }
+.login .go { min-height: var(--tap); border-radius: var(--r-sm); background: var(--signal); color: var(--on-signal); font-weight: var(--w-semi); font-size: var(--t-md);
+  font-variant-numeric: tabular-nums; transition: filter var(--d-1); }
+.login .go:hover:not(:disabled) { filter: brightness(.96); }
+.login .go:disabled { cursor: not-allowed; opacity: .6; }
+@media (forced-colors: active) { .login .go { border: 1px solid ButtonText; } .login .pw { border: 1px solid CanvasText; } }

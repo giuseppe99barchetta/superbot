@@ -1,15 +1,22 @@
 // The server's HTTP API, typed. Errors throw with the server's message and `status`; none when no answer came.
 import type { Bot, Limits, Message, Model, Routine, SettingsView, StateResponse, Task, TaskDetail, Tools, UpdateState, UsageRow, VersionView } from "./types.ts";
 
+// The login cookie counts on writes only with this header (botd's CSRF check): another site can't send it.
+const OURS = { "x-requested-with": "SuperBot" };
+let loggedOut = () => {};
+/** Called on every 401: the session is over, the app shows the login. */
+export const onLoggedOut = (f: () => void) => { loggedOut = f; };
+
 export async function api<T = unknown>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(path, {
     method,
     signal,
-    headers: body ? { "content-type": "application/json" } : {},
+    headers: body ? { ...OURS, "content-type": "application/json" } : OURS,
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status });
+  if (res.status === 401) loggedOut();
+  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status, retryAfter: data.retryAfter });
   return data as T;
 }
 /** For `read`: updates wait for it, so it can't take forever. */
@@ -48,3 +55,12 @@ export const getVersion = () => api<VersionView>("GET", "/api/version");
 export const getUpdate = () => get<UpdateState>("/api/update");
 /** `expect`: the full sha of origin/main the user saw. Only the user, logged in. */
 export const startUpdate = (expect: string) => api<UpdateState>("POST", "/api/update", { expect });
+
+// Login: the password goes in the body, never in the URL. A wrong one is a 401 that doesn't mean "logged out".
+export const getSession = () => get<{ password: boolean; ok: boolean }>("/api/session");
+export async function login(password: string, remember: boolean) {
+  const res = await fetch("/api/login", { method: "POST", headers: { ...OURS, "content-type": "application/json" }, body: JSON.stringify({ password, remember }) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status, retryAfter: data.retryAfter as number | undefined });
+}
+export const logout = () => api("POST", "/api/logout");
