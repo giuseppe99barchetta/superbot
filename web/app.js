@@ -639,7 +639,7 @@ $("nb-form").addEventListener("submit", async (e) => {
 });
 
 // Bot details: a right-hand panel, opened by clicking the name at the top of the chat.
-const TRASH = '<svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>';
+const TRASH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>';
 const details = { open: false, tab: "activity", bot: null, routines: null, all: false }; // routines: null = not loaded. all: every Bot's tasks
 // Only the primary Bot's panel can show every Bot's tasks.
 const allTasks = () => details.all && !!bot(details.bot)?.primary;
@@ -724,7 +724,7 @@ function renderDetails() {
   if (!open) return;
 
   if (document.activeElement?.id !== "d-name") write($("d-hero"), `${avatar(b.color, b.shape, 120)}
-      <input class="d-name" id="d-name" value="${esc(b.name)}" maxlength="60" title="Rename" spellcheck="false" />`);
+      <input class="d-name" id="d-name" value="${esc(b.name)}" maxlength="60" title="Rename" aria-label="Bot name" spellcheck="false" />`);
   for (const t of $("d-tabs").children) t.classList.toggle("on", t.dataset.tab === details.tab);
   write($("d-stale"), stale ? "Couldn't refresh. Trying again…" : "");
   $("d-activity").hidden = details.tab !== "activity";
@@ -733,10 +733,10 @@ function renderDetails() {
   for (const s of $("d-scope").children) s.setAttribute("aria-pressed", (s.dataset.scope === "all") === allTasks());
   if (details.tab === "activity") renderTasks(b);
 
-  const toggle = (on, attrs) => `<button type="button" class="switch ${on ? "on" : ""}" ${attrs}><span></span></button>`;
+  const toggle = (on, attrs) => `<button type="button" class="switch ${on ? "on" : ""}" role="switch" aria-checked="${!!on}" ${attrs}><span></span></button>`;
   const routine = (r) => switching[r.id]
-    ? `<button type="button" class="switch unknown" data-routine="${r.id}" title="Checking…" aria-disabled="true"><span></span></button>`
-    : toggle(r.enabled, `data-routine="${r.id}" title="${r.enabled ? "Pause" : "Resume"}"`);
+    ? `<button type="button" class="switch unknown" data-routine="${r.id}" title="Checking…" aria-label="${esc(r.name)}: checking…" aria-disabled="true"><span></span></button>`
+    : toggle(r.enabled, `data-routine="${r.id}" title="${r.enabled ? "Pause" : "Resume"}" aria-label="${esc(r.name)}"`);
   write($("d-routines"), routinesFailed ? `<div class="d-item"><span class="d-text">Couldn't load routines.</span><button type="button" class="t-retry" data-load="routines">Try again</button></div>`
     : !details.routines ? '<div class="d-item d-sub">Loading…</div>'
     : details.routines.map((r) => `<div class="d-item"><div class="d-text"><div>${esc(r.name)}</div><div class="d-sub">${esc(r.cron)}</div></div>${routine(r)}</div>`).join("")
@@ -748,11 +748,11 @@ function renderDetails() {
     </div>`);
   const list = harnesses.length ? harnesses : Object.keys(HARNESS_NAMES);
   write($("d-settings"), `
-    <div class="d-section"><span>Bot</span></div>
+    <h3 class="d-section">Bot</h3>
     <div class="d-card">
       <label class="d-item"><span class="d-text">Runs on</span>
         <select id="d-harness">${list.map((h) => `<option value="${h}" ${h === b.harness ? "selected" : ""}>${HARNESS_NAMES[h] || h}</option>`).join("")}</select></label>
-      <div class="d-item"><span class="d-text">Hide from sidebar</span>${toggle(b.hidden, 'id="d-hide"')}</div>
+      <div class="d-item"><span class="d-text" id="d-hide-label">Hide from sidebar</span>${toggle(b.hidden, 'id="d-hide" aria-labelledby="d-hide-label"')}</div>
     </div>
     ${b.primary ? "" : `<div class="d-card"><button class="d-item d-link d-danger" id="d-delete">${TRASH}<span>Delete Bot</span></button></div>`}`);
 }
@@ -850,9 +850,9 @@ function renderTasks(b) {
     place($(id).querySelector("ul"), rows);
   }
   if (focused !== document.activeElement) (focused.isConnected ? focused : $("d-close")).focus({ preventScroll: true });
-  write($("d-no-tasks"), tasksFailed ? `<div class="d-section"><span>Tasks</span></div><div class="d-card"><div class="d-item"><span class="d-text">Couldn't load tasks.</span><button type="button" class="t-retry">Try again</button></div></div>`
+  write($("d-no-tasks"), tasksFailed ? `<h3 class="d-section">Tasks</h3><div class="d-card"><div class="d-item"><span class="d-text">Couldn't load tasks.</span><button type="button" class="t-retry">Try again</button></div></div>`
     : tasks && (active.length || queued.length || recent.length) ? ""
-    : `<div class="d-section"><span>Tasks</span></div><div class="d-card"><div class="d-item d-sub">${tasks ? "No tasks yet." : "Loading…"}</div></div>`);
+    : `<h3 class="d-section">Tasks</h3><div class="d-card"><div class="d-item d-sub">${tasks ? "No tasks yet." : "Loading…"}</div></div>`);
 }
 
 async function stopRun(key) {

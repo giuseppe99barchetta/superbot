@@ -93,7 +93,7 @@
     </main>
 
     <aside class="details" id="details" aria-label="Bot details" hidden>
-      <button class="d-close" id="d-close" title="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <button class="d-close" id="d-close" title="Close" aria-label="Close details"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       <div class="d-hero" id="d-hero"></div>
       <div class="d-tabs" id="d-tabs">
         <button data-tab="activity">Activity</button>
@@ -110,14 +110,14 @@
         <section id="d-queued" hidden><h3 class="d-section" id="d-queued-title"></h3><ul class="d-card" aria-labelledby="d-queued-title"></ul></section>
         <section id="d-recent" hidden><h3 class="d-section" id="d-recent-title">Recent</h3><ul class="d-card" aria-labelledby="d-recent-title"></ul></section>
         <div id="d-no-tasks"></div>
-        <div class="d-section"><span>Suggested</span></div>
+        <h3 class="d-section">Suggested</h3>
         <div class="d-card">
-          <button class="d-item d-link" data-prefill="Set up a routine to "><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg><span>Create a routine</span><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
-          <button class="d-item d-link" data-prefill="Your job: "><svg viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="12" rx="2"/><path d="M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7"/></svg><span>Give it a job</span><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
+          <button class="d-item d-link" data-prefill="Set up a routine to "><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg><span>Create a routine</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+          <button class="d-item d-link" data-prefill="Your job: "><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="7" width="16" height="12" rx="2"/><path d="M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7"/></svg><span>Give it a job</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
         </div>
-        <div class="d-section"><span>Routines</span></div>
+        <h3 class="d-section">Routines</h3>
         <div class="d-card" id="d-routines"></div>
-        <div class="d-section"><span>Computer</span></div>
+        <h3 class="d-section">Computer</h3>
         <div class="d-card" id="d-computer"></div>
       </div>
       <div id="d-settings"></div>
