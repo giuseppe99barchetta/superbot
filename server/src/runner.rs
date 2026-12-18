@@ -5,6 +5,8 @@
 use crate::adapters::{self, AbortReason, AgentEvent, RunInput};
 use crate::db::{now, reply_text, Bot, BotPatch, Db, Message, Options, Task};
 use crate::screen::{self, Screens};
+use chrono::format::{self, Parsed, StrftimeItems};
+use chrono::{DateTime, Local, NaiveDate};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -29,6 +31,8 @@ pub struct Config {
     pub api_url: String,
     pub bot_token: String,
     pub run_timeout: Duration,
+    /// How long a harness at its limit rests when its error doesn't say until when.
+    pub quota_pause: Duration,
     /// How long `botctl ask` and `handoff` wait. Harnesses stop a command after 10 minutes at most.
     pub ask_timeout: Duration,
     pub default_harness: String,
@@ -63,6 +67,8 @@ impl Run {
 type End = (&'static str, Option<String>);
 
 const DELETED: &str = "The Bot was deleted.";
+/// How many times a task may find its harness at the limit before it fails.
+const MAX_ATTEMPTS: i64 = 3;
 const CHANGED: &str = "Its folder was moved or replaced while it waited, so it didn't run.";
 const ARRIVES: &str = "Finish your turn now: don't wait or check on it. The result will arrive as a new message.";
 
@@ -91,6 +97,9 @@ struct Worker {
 struct State {
     chats: HashMap<String, Chat>,
     workers: HashMap<i64, Worker>,
+    /// Harnesses at their subscription's limit: until when, in ms. Only in memory: after a restart
+    /// the first task finds the limit again.
+    paused: HashMap<String, i64>,
 }
 
 impl State {
@@ -108,7 +117,7 @@ impl State {
     /// May this task start now? `primary` is the Bot whose chat must never wait, so it takes no place.
     fn admits(&self, new: &Worker, primary: &str, max: &Limits) -> bool {
         let overlap = |w: &Worker| w.dir.starts_with(&new.dir) || new.dir.starts_with(&w.dir) || (w.lock.is_some() && w.lock == new.lock);
-        if self.workers.values().any(overlap) {
+        if self.workers.values().any(overlap) || self.paused.get(&new.harness).is_some_and(|until| *until > now()) {
             return false;
         }
         let count = |f: &dyn Fn(&Worker) -> bool| self.workers.values().filter(|w| !w.nested && f(w)).count();
@@ -389,7 +398,9 @@ impl App {
             let _ = std::fs::remove_dir(&dir); // only if empty
         }
         let closing = self.closing.load(Ordering::SeqCst); // then it's left "running": the next start reports it
-        if !closing {
+        if end.0 == "queued" {
+            self.push_task(msg.id);
+        } else if !closing {
             self.finish_task(msg.id, end, false);
         }
         self.state().workers.remove(&msg.id);
@@ -404,7 +415,7 @@ impl App {
     }
 
     /// Runs one message on the Bot's harness, within the time limit. `dir` is the folder of a task.
-    async fn work(&self, bot_id: &str, msg: &Message, dir: Option<&Path>, abort: watch::Sender<AbortReason>) -> End {
+    async fn work(self: &Arc<Self>, bot_id: &str, msg: &Message, dir: Option<&Path>, abort: watch::Sender<AbortReason>) -> End {
         let timeout = self.cfg.run_timeout;
         let timer = tokio::spawn({
             let abort = abort.clone();
@@ -422,7 +433,7 @@ impl App {
         end
     }
 
-    async fn run_one(&self, bot: Bot, msg: &Message, dir: Option<&Path>, abort: watch::Receiver<AbortReason>) -> End {
+    async fn run_one(self: &Arc<Self>, bot: Bot, msg: &Message, dir: Option<&Path>, abort: watch::Receiver<AbortReason>) -> End {
         if adapters::get(&bot.harness).is_none() {
             return self.fail(&bot.id, msg.id, "failed", format!("Unknown harness \"{}\".", bot.harness));
         }
@@ -486,7 +497,7 @@ impl App {
             };
 
             let mut errors: Vec<String> = Vec::new();
-            let mut replies = 0;
+            let (mut replies, mut tools) = (0, 0);
             let id = bot.id.clone();
             adapters::run(adapters::get(&bot.harness).unwrap(), input, abort.clone(), |e| match e {
                 AgentEvent::Session(s) => {
@@ -511,6 +522,7 @@ impl App {
                     }
                 }
                 AgentEvent::Tool { name, detail } => {
+                    tools += 1;
                     let status = tool_label(&name, &detail);
                     self.with_run(msg.id, |r| (r.status, r.active_at) = (status.clone(), now()));
                     if dir.is_none() {
@@ -519,7 +531,8 @@ impl App {
                         self.push_task(msg.id);
                     }
                 }
-                AgentEvent::Error(m) => errors.push(m),
+                AgentEvent::Error(m) if !errors.contains(&m) => errors.push(m), // Codex says it twice
+                AgentEvent::Error(_) => {}
                 AgentEvent::Recovered => errors.clear(),
             })
             .await;
@@ -551,7 +564,16 @@ impl App {
                     let mins = self.cfg.run_timeout.as_secs() / 60;
                     self.fail(&id, msg.id, "failed", format!("I hit the {mins} minute limit for one task and stopped."))
                 }
-                _ if !errors.is_empty() => self.fail(&id, msg.id, "failed", errors.join("\n\n")),
+                _ if !errors.is_empty() => {
+                    if limit_hit(&errors) {
+                        self.pause(&bot.harness, resume_at(&errors, Local::now(), self.cfg.quota_pause));
+                        // The harness did nothing yet, so running the task again repeats nothing.
+                        if dir.is_some() && replies == 0 && tools == 0 && self.db.requeue(msg.id, MAX_ATTEMPTS) {
+                            return ("queued", None);
+                        }
+                    }
+                    self.fail(&id, msg.id, "failed", errors.join("\n\n"))
+                }
                 _ => {
                     if replies == 0 {
                         self.say(&id, msg.id, "Done.", false);
@@ -561,6 +583,34 @@ impl App {
             };
         }
         unreachable!("the second attempt always returns")
+    }
+
+    /// The harness is at its limit: its tasks wait until `until`, then start again on their own.
+    fn pause(self: &Arc<Self>, harness: &str, until: i64) {
+        self.state().paused.insert(harness.to_string(), until);
+        self.send(json!({ "type": "harness_paused", "harness": harness, "until": until }));
+        let app = self.clone();
+        let harness = harness.to_string();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis((until - now()).max(0) as u64)).await;
+            let ended = {
+                let mut st = app.state();
+                let ended = st.paused.get(&harness) == Some(&until); // a later pause has its own timer
+                if ended {
+                    st.paused.remove(&harness);
+                }
+                ended
+            };
+            if ended {
+                app.send(json!({ "type": "harness_paused", "harness": harness, "until": null }));
+                app.schedule();
+            }
+        });
+    }
+
+    /// Harnesses at their limit, and until when.
+    pub fn paused(&self) -> HashMap<String, i64> {
+        self.state().paused.clone()
     }
 
     fn fail(&self, bot_id: &str, message: i64, status: &'static str, why: String) -> End {
@@ -1014,6 +1064,62 @@ fn unchanged(dir: &Path) -> bool {
     real.as_deref() == Some(dir)
 }
 
+/// Words of the harnesses' errors when the subscription's limit is reached, in lower case. The harnesses
+/// change them: when a limit goes unnoticed, add its text here and to the tests. Unknown texts fail as before.
+const LIMIT_WORDS: [&str; 7] = ["usage limit", "rate limit", "hit your", "limit reached", "quota", "too many requests", "429"];
+
+fn limit_hit(errors: &[String]) -> bool {
+    errors.iter().any(|e| {
+        let e = e.to_lowercase();
+        LIMIT_WORDS.iter().any(|w| e.contains(w))
+    })
+}
+
+/// When the harness takes work again, in ms: the time its error names, else after `pause`. At most a week away.
+fn resume_at(errors: &[String], now: DateTime<Local>, pause: Duration) -> i64 {
+    let (text, now_ms) = (errors.join("\n").to_lowercase(), now.timestamp_millis());
+    match epoch(&text).or_else(|| clock(&text, now)) {
+        Some(at) if at > now_ms => at.min(now_ms + 7 * 24 * 3_600_000),
+        _ => now_ms + pause.as_millis() as i64,
+    }
+}
+
+/// "...limit reached|1734567890": seconds.
+fn epoch(text: &str) -> Option<i64> {
+    text.split('|').skip(1).find_map(|s| {
+        let digits: String = s.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse::<i64>().ok().filter(|_| digits.len() >= 9).map(|s| s * 1000)
+    })
+}
+
+/// "resets 7:40pm", "try again at 3:15 pm", "try again at dec 19th, 2026 3:15 pm", "resets 20:05": local time,
+/// tomorrow if today's has passed.
+fn clock(text: &str, now: DateTime<Local>) -> Option<i64> {
+    let after = ["resets ", "try again at "].iter().find_map(|k| text.find(k).map(|i| &text[i + k.len()..]))?;
+    let mut s: String = after.chars().take(40).collect();
+    for ordinal in ["st,", "nd,", "rd,", "th,"] {
+        s = s.replace(ordinal, ",");
+    }
+    let (date, rest) = match NaiveDate::parse_and_remainder(&s, "%b %d, %Y ") {
+        Ok((d, rest)) => (Some(d), rest),
+        Err(_) => (None, s.as_str()),
+    };
+    let time = ["%I:%M %p", "%I %p", "%H:%M"].iter().find_map(|f| {
+        let mut p = Parsed::new();
+        format::parse_and_remainder(&mut p, rest, StrftimeItems::new(f)).ok()?;
+        if p.minute().is_none() {
+            p.set_minute(0).ok()?; // "9pm"
+        }
+        p.to_naive_time().ok()
+    })?;
+    let at = |d: NaiveDate| d.and_time(time).and_local_timezone(Local).earliest();
+    let at = match date {
+        Some(d) => at(d)?,
+        None => at(now.date_naive()).filter(|t| *t > now).or_else(|| at(now.date_naive().succ_opt()?))?,
+    };
+    Some(at.timestamp_millis())
+}
+
 /// The user goes first, routines last. Same class: first come, first served.
 fn rank(m: &Message) -> u8 {
     match m.role.as_str() {
@@ -1123,6 +1229,43 @@ fn screen_prompt(botctl: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
+
+    /// Real texts: Claude Code 2.1.351 (a session of 17/12/2026, time zone changed) and Codex 0.178 (its binary).
+    const CLAUDE: &str = "You've hit your 5-hour limit \u{b7} resets 7:40pm (Europe/Paris)";
+    const CODEX: &str = "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:15 PM.";
+
+    #[test]
+    fn limits_are_recognized() {
+        let hit = |e: &str| limit_hit(&[e.to_string()]);
+        for e in [CLAUDE, CODEX, "Quota exceeded. Check your plan and billing details.", "You've hit your usage limit", "API Error: 429 Too Many Requests", "Rate limit reached"] {
+            assert!(hit(e), "{e}");
+        }
+        for e in ["no credit", "Reconnecting... 1/5", "session not found", "permission denied"] {
+            assert!(!hit(e), "{e}");
+        }
+        assert!(!limit_hit(&[]));
+    }
+
+    #[test]
+    fn resume_times() {
+        let at = |y, mo, d, h, mi| Local.with_ymd_and_hms(y, mo, d, h, mi, 0).unwrap().timestamp_millis();
+        let now = Local.with_ymd_and_hms(2026, 12, 17, 19, 6, 0).unwrap();
+        let pause = Duration::from_secs(30 * 60);
+        let r = |e: &str| resume_at(&[e.to_string()], now, pause);
+        assert_eq!(r(CLAUDE), at(2026, 12, 17, 19, 40));
+        assert_eq!(r(CODEX), at(2026, 12, 18, 15, 15), "already past today: tomorrow");
+        assert_eq!(r("You've hit your limit \u{b7} resets 9pm"), at(2026, 12, 17, 21, 0));
+        assert_eq!(r("limit reached, try again at 20:05"), at(2026, 12, 17, 20, 5));
+        assert_eq!(r("You've hit your usage limit. Try again at Dec 19th, 2026 3:15 PM."), at(2026, 12, 19, 15, 15));
+        assert_eq!(r("Claude AI usage limit reached|1797532800"), 1_797_532_800_000);
+        assert_eq!(r("Quota exceeded."), now.timestamp_millis() + 30 * 60_000);
+        assert_eq!(r("try again at soon"), now.timestamp_millis() + 30 * 60_000);
+        let week = now.timestamp_millis() + 7 * 24 * 3_600_000;
+        assert_eq!(r("usage limit reached|1999999999"), week, "at most 7 days");
+        assert_eq!(r("You've hit your usage limit. Try again at Jan 9th, 2027 3:15 PM."), week);
+        assert_eq!(r("usage limit reached|1000000000"), now.timestamp_millis() + 30 * 60_000, "a time in the past");
+    }
 
     #[test]
     fn admission() {

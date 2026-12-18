@@ -88,6 +88,8 @@ pub struct Task {
     /// The finished task whose session it resumes.
     pub continues: Option<i64>,
     pub priority: i64,
+    /// Times it went back to the queue because its harness was at its limit.
+    pub attempts: i64,
     /// Asked from inside another task, which waits for it.
     pub nested: bool,
     #[serde(rename = "createdAt")]
@@ -206,6 +208,7 @@ fn task_row(r: &Row) -> rusqlite::Result<Task> {
         after_id: r.get("after_id")?,
         continues: r.get("continues")?,
         priority: r.get("priority")?,
+        attempts: r.get("attempts")?,
         nested: r.get("nested")?,
         created_at: r.get("created_at")?,
         started_at: r.get("started_at")?,
@@ -407,12 +410,12 @@ impl Db {
         let _ = c.execute("ALTER TABLE messages ADD COLUMN reply_to INTEGER", []);
         for col in [
             "title TEXT", "project TEXT", "dir TEXT", "repo TEXT", "lock TEXT", "model TEXT", "harness TEXT", "session_id TEXT",
-            "after_id INTEGER", "continues INTEGER", "priority INTEGER NOT NULL DEFAULT 0",
+            "after_id INTEGER", "continues INTEGER", "priority INTEGER NOT NULL DEFAULT 0", "attempts INTEGER NOT NULL DEFAULT 0",
         ] {
             let _ = c.execute(&format!("ALTER TABLE tasks ADD COLUMN {col}"), []);
         }
         c.prepare("SELECT reply_to FROM messages LIMIT 0")?;
-        c.prepare("SELECT title, project, dir, repo, lock, model, harness, session_id, after_id, continues, priority FROM tasks LIMIT 0")?; // a failed migration must stop the start
+        c.prepare("SELECT title, project, dir, repo, lock, model, harness, session_id, after_id, continues, priority, attempts FROM tasks LIMIT 0")?; // a failed migration must stop the start
         // One primary Bot: the oldest stays.
         c.execute_batch(
             "UPDATE bots SET primary_bot = 0 WHERE primary_bot = 1
@@ -642,6 +645,16 @@ impl Db {
         tx.execute("UPDATE messages SET status = 'running' WHERE id = ?", [id])?;
         tx.commit()?;
         Ok(true)
+    }
+
+    /// Puts a running task back in the queue, as it was, unless it was put back `max` times already.
+    pub fn requeue(&self, id: i64, max: i64) -> bool {
+        let mut c = self.c();
+        let tx = c.transaction().unwrap();
+        let back = tx.execute("UPDATE tasks SET status = 'queued', attempts = attempts + 1 WHERE id = ? AND status = 'running' AND attempts < ?", params![id, max]).unwrap();
+        tx.execute("UPDATE messages SET status = 'queued' WHERE id = ? AND ?", params![id, back == 1]).unwrap();
+        tx.commit().unwrap();
+        back == 1
     }
 
     pub fn set_task_session(&self, id: i64, session: Option<&str>) {

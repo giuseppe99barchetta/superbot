@@ -985,7 +985,8 @@ fn limits_hold_and_every_task_runs_once() {
 fn tasks_from_a_routine_go_last() {
     let s = Server::serial();
     let (a, b) = (s.primary(), s.bot("Ben"));
-    s.script(&b, r#"mark started; await go; say ok"#);
+    // The routine may take 15 seconds to fire: "first" must not give up waiting (await does after 20) and end before "last" is there.
+    s.script(&b, r#"mark started; until [ -e "$FAKE_DIR/go" ]; do sleep 0.02; done; say ok"#);
     let first = task_id(&s.ok(&a, &["delegate", "Ben", "first"]));
     s.await_mark("started");
     s.script(&a, r#"case "$PROMPT" in "(Scheduled"*) botctl delegate Ben daily; mark daily;; esac"#);
@@ -1512,7 +1513,7 @@ fn every_change_of_a_task_is_sent() {
     shows(id, json!(["done", null, null]));
     shows(next, json!(["done", null, null]));
     for id in [id, next] {
-        assert_eq!(statuses(id), json!(["queued", "running", "done"]));
+        until("every update", || statuses(id) == json!(["queued", "running", "done"])); // the list can be read before they arrive
     }
     let queued = seen.lock().unwrap().iter().filter(|e| e["id"] == next && e["status"] == "queued").count();
     assert_eq!(queued, 2, "created, and no longer waiting for the first");
@@ -1524,7 +1525,7 @@ fn every_change_of_a_task_is_sent() {
     s.json("POST", &format!("/api/tasks/{id}/cancel"), json!({}));
     shows(id, json!(["cancelled", null, null]));
     shows(next, json!(["cancelled", null, null]));
-    assert_eq!((statuses(id), statuses(next)), (json!(["queued", "running", "cancelled"]), json!(["queued", "cancelled"])));
+    until("every update", || (statuses(id), statuses(next)) == (json!(["queued", "running", "cancelled"]), json!(["queued", "cancelled"])));
 
     // Failed, and one that ends because its Bot is deleted.
     let id = task_id(&s.ok(&a, &["delegate", "Ben", "crash"]));
@@ -1660,4 +1661,114 @@ fn hidden_bots_stay_out_of_prompts() {
     s.user(&a, "hi again");
     s.idle();
     assert!(!listed("Ben") && listed("Cat"));
+}
+
+// Subscription limits. The texts are real: Claude Code 2.1.351 (a session of 17/12/2026, time zone changed) and Codex 0.178 (its binary).
+
+const CLAUDE_LIMIT: &str = "You've hit your 5-hour limit · resets 7:40pm (Europe/Paris)";
+const CODEX_LIMIT: &str = "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:15 PM.";
+
+/// For inside '...' in the fake harness.
+fn quoted(text: &str) -> String {
+    text.replace('\'', r"'\''")
+}
+
+/// The fake harness ends like Claude Code at its limit: its own message with the error, then a failed result.
+fn claude_limit(text: &str) -> String {
+    format!(
+        r#"printf '%s\n' '{{"type":"assistant","message":{{"model":"<synthetic>","content":[{{"type":"text","text":"{text}"}}]}},"error":"rate_limit"}}' '{{"type":"result","is_error":true,"result":"{text}"}}'; exit 1"#
+    )
+}
+
+impl Server {
+    fn attempts(&self, id: i64) -> i64 {
+        self.db().query_row("SELECT attempts FROM tasks WHERE id = ?", [id], |r| r.get(0)).unwrap()
+    }
+
+    fn paused(&self) -> Value {
+        self.json("GET", "/api/state", Value::Null)["paused"].clone()
+    }
+}
+
+#[test]
+fn a_task_that_meets_the_limit_waits_for_it() {
+    let s = Server::start();
+    let (a, b, c, d) = (s.primary(), s.bot("Ben"), s.bot("Cat"), s.json("POST", "/api/bots", json!({ "name": "Dan", "harness": "codex" })));
+    let d = d["id"].as_str().unwrap().to_string();
+    // "...|<epoch>": the time it names, 4 seconds from now.
+    let limit = claude_limit(r#"Claude AI usage limit reached|'$(($(date +%s) + 4))'"#);
+    s.script(&b, &format!(r#"if [ ! -e "$FAKE_DIR/hit" ]; then mark hit; {limit}; fi; say ben"#));
+    s.script(&c, "say cat");
+    s.script(&d, r#"echo '{"type":"item.completed","item":{"type":"agent_message","text":"dan"}}'; echo '{"type":"turn.completed"}'"#);
+    let seen = updates(&s);
+    let ben = task_id(&s.ok(&a, &["delegate", "Ben", "one"]));
+    until("back in the queue", || s.attempts(ben) == 1);
+    assert_eq!(s.task(ben).0, "queued");
+    assert!(s.paused()["claude"].as_i64().unwrap() > db_now());
+    let (cat, dan) = (task_id(&s.ok(&a, &["delegate", "Cat", "two"])), task_id(&s.ok(&a, &["delegate", "Dan", "three"])));
+    assert_eq!(s.delivered_later(&a, dan), "dan", "another harness goes on");
+    assert_eq!((s.task(ben).0, s.task(cat).0), ("queued".into(), "queued".into()), "Claude waits");
+    assert!(s.paused()["claude"].is_i64());
+    assert_eq!(s.delivered_later(&a, ben), "ben");
+    assert_eq!(s.delivered_later(&a, cat), "cat");
+    s.idle();
+    assert_eq!(s.runs(&b).len(), 2);
+    assert!(s.role(&b, "bot").iter().all(|m| m["error"] == false && m["text"] == "ben"), "no trace of the limit in the result");
+    assert_eq!(s.role(&a, "reply").iter().filter(|m| m["replyTo"] == ben).count(), 1);
+    assert_eq!(s.paused(), json!({}));
+    let paused: Vec<Value> = seen.lock().unwrap().iter().filter(|e| e["type"] == "harness_paused").map(|e| e["until"].clone()).collect();
+    assert!(paused.len() == 2 && paused[0].is_i64() && paused[1].is_null(), "{paused:?}");
+}
+
+#[test]
+fn a_task_that_did_something_is_never_repeated() {
+    let s = Server::with(new_dir(), &[("QUOTA_PAUSE_MINUTES", "0")]);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    let tool = r#"printf '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}\n'"#;
+    s.script(&b, &format!("{tool}; {}", claude_limit(&quoted(CLAUDE_LIMIT))));
+    let id = task_id(&s.ok(&a, &["delegate", "Ben", "one"]));
+    assert_eq!(s.delivered(&a, id), format!("Task failed: {CLAUDE_LIMIT}"));
+    assert_eq!((s.runs(&b).len(), s.attempts(id)), (1, 0));
+}
+
+#[test]
+fn a_task_fails_at_the_fourth_limit() {
+    let s = Server::with(new_dir(), &[("QUOTA_PAUSE_MINUTES", "0")]);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&b, &claude_limit("Rate limit reached"));
+    let id = task_id(&s.ok(&a, &["delegate", "Ben", "one"]));
+    assert_eq!(s.delivered(&a, id), "Task failed: Rate limit reached");
+    assert_eq!((s.runs(&b).len(), s.attempts(id)), (4, 3));
+    // Only one error, though Claude Code says it twice.
+    assert_eq!(s.role(&b, "bot").iter().map(|m| (m["text"].clone(), m["error"].clone())).collect::<Vec<_>>(), [(json!("Rate limit reached"), json!(true))]);
+}
+
+#[test]
+fn a_conversation_at_the_limit_fails_and_pauses_its_harness() {
+    let s = Server::start();
+    let (b, c) = (s.bot("Ben"), s.json("POST", "/api/bots", json!({ "name": "Dan", "harness": "codex" })));
+    let c = c["id"].as_str().unwrap().to_string();
+    s.script(&b, &claude_limit(&quoted(CLAUDE_LIMIT)));
+    s.user(&b, "hello");
+    s.idle();
+    assert_eq!(s.role(&b, "bot").iter().map(|m| (m["text"].clone(), m["error"].clone())).collect::<Vec<_>>(), [(json!(CLAUDE_LIMIT), json!(true))]);
+    let until_ms = s.paused()["claude"].as_i64().unwrap();
+    assert!(until_ms > db_now() && until_ms <= db_now() + 24 * 3_600_000, "the next 7:40pm");
+    s.user(&b, "again");
+    until("the conversation goes on", || s.runs(&b).len() == 2);
+
+    // Codex says it twice too, and its task goes back to the queue.
+    let text = quoted(CODEX_LIMIT);
+    s.script(&c, &format!(r#"echo '{{"type":"error","message":"{text}"}}'; echo '{{"type":"turn.failed","error":{{"message":"{text}"}}}}'; exit 1"#));
+    let id = task_id(&s.ok(&s.primary(), &["delegate", "Dan", "one"]));
+    until("back in the queue", || s.attempts(id) == 1);
+    assert!(s.paused()["codex"].as_i64().unwrap() > db_now());
+    assert!(s.role(&c, "bot").is_empty());
+    let list = s.ok(&s.primary(), &["tasks"]);
+    let lines: Vec<&str> = list.lines().take(2).map(|l| l.split(" is paused until ").next().unwrap()).collect();
+    assert_eq!(lines, ["claude", "codex"], "{list}");
+}
+
+fn db_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64
 }

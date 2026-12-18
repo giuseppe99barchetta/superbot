@@ -48,8 +48,11 @@ impl Adapter for Claude {
                     self.saw_turn = true;
                     out.push(AgentEvent::Session(self.id.clone()));
                 }
+                // An API error, e.g. "You've hit your 5-hour limit · resets 7:40pm", comes as a message of Claude Code's own.
+                let error = e["error"].is_string();
                 for c in e["message"]["content"].as_array().into_iter().flatten() {
                     match str_of(c, "type") {
+                        "text" if error => out.push(AgentEvent::Error(str_of(c, "text").into())),
                         "text" if !str_of(c, "text").trim().is_empty() => out.push(AgentEvent::Text(str_of(c, "text").into())),
                         "tool_use" => out.push(AgentEvent::Tool { name: str_of(c, "name").into(), detail: describe(&c["input"]) }),
                         _ => {}

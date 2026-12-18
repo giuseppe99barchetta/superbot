@@ -1,6 +1,6 @@
 //! `botctl`: the CLI Bots use for routines, tasks for other Bots, and handing their screen to the user. Works with any harness,
 //! because every harness can run a shell command. Talks to botd over local HTTP.
-//! No dependencies: a tiny HTTP/1.0 client over a TCP socket.
+//! A tiny HTTP/1.0 client over a TCP socket.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -140,7 +140,7 @@ fn run(args: &[String]) -> Result<String, String> {
             let body = format!("{{\"from\":{},\"to\":{},\"text\":{}{wait}{}}}", json_str(&bot), json_str(to), json_str(message), run_field());
             api("POST", "/api/ask", Some(body))
         }
-        ["tasks"] => api("GET", &format!("/api/tasks?from={bot}"), None),
+        ["tasks"] => api("GET", &format!("/api/tasks?from={bot}"), None).map(|list| paused() + &list),
         ["task", id] => api("GET", &format!("/api/tasks/{}", id.trim_start_matches('#')), None),
         ["cancel", id] => {
             let (id, body) = (id.trim_start_matches('#'), format!("{{\"from\":{}}}", json_str(&bot)));
@@ -155,6 +155,18 @@ fn run(args: &[String]) -> Result<String, String> {
         }
         _ => Ok(HELP.into()),
     }
+}
+
+/// A line for each harness at its subscription's limit: its tasks wait until then.
+fn paused() -> String {
+    use chrono::TimeZone;
+    let state: serde_json::Value = api("GET", "/api/state", None).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let line = |(harness, until): (&String, &serde_json::Value)| {
+        let at = chrono::Local.timestamp_millis_opt(until.as_i64()?).single()?;
+        let day = if at.date_naive() == chrono::Local::now().date_naive() { "" } else { "%b %-d " };
+        Some(format!("{harness} is paused until {} (limit reached): its tasks wait.\n", at.format(&format!("{day}%H:%M"))))
+    };
+    state["paused"].as_object().into_iter().flatten().filter_map(line).collect()
 }
 
 fn main() {

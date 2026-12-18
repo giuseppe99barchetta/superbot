@@ -106,6 +106,7 @@ let me = { name: "" };
 let harnesses = [];
 let defaultHarness = "claude";
 let bots = [];
+let paused = {}; // harness -> until when it takes no tasks, in ms
 const messages = {}; // botId -> array, loaded on first open
 const drafts = {}; // botId -> streaming text
 let activeId = localStorage.getItem("activeBot");
@@ -431,6 +432,9 @@ function apply(e) {
     if (b) Object.assign(b, { working: e.working, status: e.status, active: e.active ?? b.active });
     if (!e.working) delete drafts[e.botId];
     if ("active" in e) delete stops[`chat-${e.botId}`]; // that run is over: this is the next one, or none
+  } else if (e.type === "harness_paused") {
+    if (e.until) paused[e.harness] = e.until;
+    else delete paused[e.harness];
   } else if (e.type === "task") {
     if (e.bot === details.bot) refresh(fetchTasks);
   } else if (e.type === "routine") {
@@ -487,7 +491,7 @@ async function load() {
       const ids = state.bots.map((b) => b.id).filter((id) => messages[id] || id === activeId);
       if (details.open && state.bots.some((b) => b.id === details.bot)) { await fetchTasks(); await fetchRoutines(); }
       const lists = await Promise.all(ids.map((id) => get(`/api/bots/${id}/messages`)));
-      ({ me, harnesses, defaultHarness, bots } = state);
+      ({ me, harnesses, defaultHarness, bots, paused } = state);
       ids.forEach((id, i) => { messages[id] = lists[i]; delete stops[`chat-${id}`]; });
       for (const b of bots) drafts[b.id] = b.draft;
       stale = false;
@@ -807,6 +811,8 @@ function renderTasks(b) {
   const focused = document.activeElement;
   $("d-active-title").textContent = `Active (${b.active})`;
   $("d-queued-title").textContent = `Queued (${queued.length})`;
+  const until = paused[b.harness];
+  write($("d-paused"), until ? `${esc(HARNESS_NAMES[b.harness] || b.harness)} is paused until ${when(until).replace(/^Today /, "")} (limit reached). Its tasks wait.` : "");
   for (const [id, rows] of Object.entries({ "d-active": active, "d-queued": queued, "d-recent": recent })) {
     $(id).hidden = !rows.length;
     place($(id).querySelector("ul"), rows);
