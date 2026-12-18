@@ -359,10 +359,18 @@ export class Store {
   get input() { return this.draftOf(this.activeId); }
   set input(v: string) { if (this.activeId) this.setDraft(this.activeId, v); }
 
-  /** Sends the Bot's draft. True when the server took it; then only that text leaves the draft. Never sends twice at once. */
-  async send(id = this.activeId, again = false) {
-    const text = this.draftOf(id).trim();
-    if (!id || !this.bot(id) || !text || this.sending[id]?.state === "busy") return false;
+  /** The Bot whose Enter key is down in this tab: another tab's draft doesn't replace its text meanwhile. */
+  enterHeld: string | null = null;
+  /** Another tab wrote a draft: follow it, unless this tab is sending that Bot's text or its Enter is down. */
+  followDraft = (e: StorageEvent) => {
+    const id = e.key?.startsWith("draft:") ? e.key.slice(6) : null;
+    if (id && this.sending[id]?.state !== "busy" && this.enterHeld !== id) this.inputs[id] = e.newValue ?? "";
+  };
+
+  /** Sends `text`, the Bot's draft as it was at the user's gesture; if the draft has changed since, nothing goes.
+   *  True when the server took it; then only that text leaves the draft. Never sends twice at once. */
+  async send(id = this.activeId, text = this.draftOf(id).trim(), again = false) {
+    if (!id || !this.bot(id) || !text || this.draftOf(id).trim() !== text || this.sending[id]?.state === "busy") return false;
     if (this.sending[id]?.state === "unsure" && this.sending[id]!.text === text && !again) return false; // it may have arrived: only Send again repeats it
     const n = [...text].length;
     if (n > MAX_TEXT) {
@@ -383,14 +391,14 @@ export class Store {
     }
     delete this.sending[id];
     // Memory and storage apart: another tab may have written a new draft for this Bot meanwhile.
-    if (this.inputs[id]?.trim() === text) this.inputs[id] = "";
+    if (this.inputs[id]?.trim() === text) delete this.inputs[id]; // then the field shows what storage holds
     if (ls.get(`draft:${id}`)?.trim() === text) ls.set(`draft:${id}`, null);
     return true;
   }
   /** Retry, or Send again: only the text that didn't go, of that Bot. */
   resend(id: string) {
     const s = this.sending[id];
-    return s && (s.state === "failed" || s.state === "unsure") && this.draftOf(id).trim() === s.text ? this.send(id, true) : Promise.resolve(false);
+    return s && (s.state === "failed" || s.state === "unsure") && this.draftOf(id).trim() === s.text ? this.send(id, s.text, true) : Promise.resolve(false);
   }
 
   /** Picks option `k` of a card, from the chat or from Needs you. Not sent: the card stays open. */
@@ -593,7 +601,7 @@ export class Store {
   start() {
     this.applyPrefs();
     addEventListener("storage", this.applyPrefs); // another tab changed them
-    addEventListener("storage", (e) => { if (e.key?.startsWith("draft:")) this.inputs[e.key.slice(6)] = e.newValue ?? ""; }); // and drafts
+    addEventListener("storage", this.followDraft); // and drafts
     const phone = matchMedia("(max-width: 720px)");
     addEventListener("popstate", () => { if (this.phone) this.followHistory(); });
     phone.addEventListener("change", () => {

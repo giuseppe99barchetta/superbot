@@ -213,7 +213,7 @@ test("sending is per Bot: the reply clears only the text that was sent, even aft
   assert.equal(s.sending.b, undefined, "b isn't busy");
   slow.resolve(msg(9, "p", { role: "user", text: "hello p" }));
   assert.equal(await sending, true);
-  assert.equal(s.inputs.p, "", "p's sent text is gone");
+  assert.equal(s.draftOf("p"), "", "p's sent text is gone");
   assert.equal(saved.get("draft:p"), undefined);
   assert.equal(s.inputs.b, "private note for b", "b's draft untouched");
   assert.equal(saved.get("draft:b"), "private note for b");
@@ -236,7 +236,7 @@ test("Retry sends only the text that failed, for that Bot; never another Bot's d
   assert.equal(await s.resend("p"), true);
   assert.deepEqual(calls, ["POST /api/bots/p/messages"]);
   assert.equal(s.inputs.b, "b secret");
-  assert.equal(s.inputs.p, "");
+  assert.equal(s.draftOf("p"), "");
 });
 
 test("no answer after the POST: unsure, nothing sent again by itself, text kept", async () => {
@@ -283,6 +283,29 @@ test("two tabs: the confirmed send clears only what still holds the sent text", 
   assert.equal(saved.get("draft:p"), "new draft", "the other tab's draft stays in storage");
   assert.equal(new Store().draftOf("p"), "new draft", "after a reload it is in the field");
 });
+
+for (const [label, reply] of [["202", msg(9, "p", { role: "user", text: "first" })], ["503", refuse(503)]] as const) {
+  test(`review A ter: Enter held in tab 1, tab 2 writes a private draft, ${label}: never a second POST`, async () => {
+    const s = fresh();
+    await s.load();
+    s.input = "first";
+    const slow = deferred<unknown>();
+    routes["/api/bots/p/messages"] = slow.promise;
+    s.enterHeld = "p"; // the key went down: this gesture captured "first"
+    const sending = s.send("p", "first");
+    saved.set("draft:p", "private draft"); // the other tab
+    s.followDraft({ key: "draft:p", newValue: "private draft" } as StorageEvent);
+    assert.equal(s.inputs.p, "first", "no overwrite while sending");
+    slow.resolve(reply);
+    await sending;
+    s.followDraft({ key: "draft:p", newValue: "private draft" } as StorageEvent);
+    assert.notEqual(s.inputs.p, "private draft", "nor while Enter is still down");
+    assert.equal(await s.send("p", "first"), false, "the old gesture's text is not what is in the field now");
+    assert.equal(await s.send("p", "private draft"), label === "202", "a fresh gesture on the new text is fine");
+    assert.equal(calls.filter((c) => c.startsWith("POST") && c.includes("/p/")).length, label === "202" ? 2 : 1);
+    s.enterHeld = null;
+  });
+}
 
 test("a 2xx that isn't botd's confirmation (a proxy's login page) is unsure: text kept", async () => {
   const s = fresh();

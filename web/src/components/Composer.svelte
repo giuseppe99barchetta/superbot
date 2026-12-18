@@ -24,7 +24,7 @@
   // Meanwhile the field is read-only, so a second Enter can't send it twice.
   async function submit(e?: SubmitEvent) {
     e?.preventDefault();
-    await store.send();
+    if (b) await store.send(b.id, store.input.trim()); // the text of this gesture, read once
     area?.focus();
   }
   async function again() {
@@ -35,8 +35,11 @@
   function keydown(e: KeyboardEvent) {
     if (e.key !== "Enter" || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
     e.preventDefault();
-    if (!e.isComposing && e.keyCode !== 229) form?.requestSubmit();
+    if (e.repeat || e.isComposing || e.keyCode === 229) return; // a held key sends once: the next send needs a fresh press
+    store.enterHeld = b?.id ?? null;
+    form?.requestSubmit();
   }
+  const release = (e: Event) => { if (!(e instanceof KeyboardEvent) || e.key === "Enter") store.enterHeld = null; };
   // Without field-sizing the height follows the text by hand (up to the CSS maximum).
   const sizes = typeof CSS !== "undefined" && CSS.supports("field-sizing", "content");
   $effect(() => {
@@ -88,7 +91,7 @@
   {#if slash}<p class="slash-hint"><kbd>/</kbd><span>Sent to {HARNESS_NAMES[b?.harness ?? ""] ?? "the harness"} as written: its commands and skills run there.</span></p>{/if}
   <form class="composer" bind:this={form} onsubmit={submit}>
     <textarea bind:this={area} rows="1" autocomplete="off" enterkeyhint="send" aria-label="Message {b?.name ?? ''}" placeholder="Message {b?.name ?? ''}…"
-      readonly={busy} bind:value={store.input} onkeydown={keydown}></textarea>
+      readonly={busy} bind:value={store.input} onkeydown={keydown} onkeyup={release} onblur={release}></textarea>
     <div class="composer-bar">
       {#if b && list.length}
         {#key rev}
