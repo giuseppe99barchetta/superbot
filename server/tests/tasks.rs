@@ -3777,7 +3777,17 @@ fn a_browsers_cached_basic_is_no_login() {
         assert_eq!(s.raw("GET", path, &browser, "").0, 401, "{path} after the logout");
         assert_eq!(s.raw("GET", path, &[&c, browser[0], browser[1]], "").0, 401, "{path} with the ended cookie");
     }
-    assert_eq!(s.raw("GET", "/api/state", &[basic.as_str(), "Sec-Fetch-Mode: cors"], "").0, 200, "Node's fetch sends only Sec-Fetch-Mode: not a browser");
+    // Review 1875: Chromium over plain HTTP outside loopback sends no Fetch Metadata; its User-Agent or Origin says browser.
+    let chromium = "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    for (what, extra) in [("UA Mozilla", chromium), ("Origin", "Origin: http://bots.lan"), ("Sec-Fetch-Dest", "Sec-Fetch-Dest: empty")] {
+        assert_eq!(s.raw("GET", "/api/settings", &[&basic, extra], "").0, 401, "{what} after the logout");
+        let (_, _, body) = s.raw("GET", "/api/session", &[&basic, extra], "");
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!({ "password": true, "ok": false }), "{what}");
+    }
+    assert_eq!(s.raw("GET", "/api/state", &[basic.as_str(), "Sec-Fetch-Mode: cors", "User-Agent: node"], "").0, 200, "Node's fetch sends only Sec-Fetch-Mode: not a browser");
+    for ua in ["User-Agent: curl/8.14.1", "User-Agent: Python-urllib/3.13"] {
+        assert_eq!(s.raw("GET", "/api/settings", &[&basic, ua], "").0, 200, "{ua}");
+    }
     let (_, _, body) = s.raw("GET", "/api/session", &browser, "");
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!({ "password": true, "ok": false }));
     // A write with the browser's Basic gets no CSRF bypass.
