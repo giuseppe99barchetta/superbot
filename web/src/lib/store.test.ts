@@ -275,6 +275,19 @@ test("editing the text drops the old error and its Retry", async () => {
   assert.equal(s.sending.p, undefined);
 });
 
+test("over 100,000 characters: refused here with a clear error, draft kept, nothing sent", async () => {
+  const s = fresh();
+  await s.load();
+  const long = "a".repeat(100_001);
+  s.input = long;
+  calls.length = 0;
+  assert.equal(await s.send(), false);
+  assert.equal(calls.length, 0);
+  assert.equal(s.sending.p?.state, "toolong");
+  assert.match(s.sending.p!.error, /100,000/);
+  assert.equal(s.input, long);
+});
+
 test("a card answered elsewhere (409): this one reloads and says so; confirmed answers leave `answering`", async () => {
   const s = fresh();
   const q = { title: "Which?", options: ["A", "B"] };

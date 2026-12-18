@@ -363,6 +363,11 @@ export class Store {
   async send(id = this.activeId) {
     const text = this.draftOf(id).trim();
     if (!id || !this.bot(id) || !text || this.sending[id]?.state === "busy") return false;
+    const n = [...text].length;
+    if (n > MAX_TEXT) {
+      this.sending[id] = { text, state: "toolong", error: `Too long to send: ${n.toLocaleString("en")} characters, the limit is ${MAX_TEXT.toLocaleString("en")}. Shorten it or send it in parts.` };
+      return false;
+    }
     this.sending[id] = { text, state: "busy", error: "" };
     try {
       await api.sendMessage(id, text);
