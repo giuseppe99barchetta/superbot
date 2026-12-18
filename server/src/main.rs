@@ -172,6 +172,12 @@ async fn main() {
         .fallback(get(web))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .route("/healthz", get(|| async { Json(json!({ "ok": true })) }))
+        // Outside the login: the browser and home screens fetch them without credentials, and they hold nothing private.
+        .route("/manifest.webmanifest", get(web))
+        .route("/icon-192.png", get(web))
+        .route("/icon-512.png", get(web))
+        .route("/icon-maskable-512.png", get(web))
+        .route("/apple-touch-icon.png", get(web))
         .with_state(app.clone());
 
     app.recover();
@@ -316,26 +322,27 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
 // Web app: embedded in the binary. Set WEB_DIR to serve from disk while editing it.
 
 async fn web(uri: axum::http::Uri) -> Response {
-    let path = uri.path();
-    let file = match path {
-        "/" | "/index.html" => "index.html",
-        "/app.js" => "app.js",
-        "/styles.css" => "styles.css",
+    let (file, body): (&str, &'static [u8]) = match uri.path() {
+        "/" | "/index.html" => ("index.html", include_bytes!("../../web/index.html")),
+        "/app.js" => ("app.js", include_bytes!("../../web/app.js")),
+        "/styles.css" => ("styles.css", include_bytes!("../../web/styles.css")),
+        "/manifest.webmanifest" => ("manifest.webmanifest", include_bytes!("../../web/manifest.webmanifest")),
+        "/icon-192.png" => ("icon-192.png", include_bytes!("../../web/icon-192.png")),
+        "/icon-512.png" => ("icon-512.png", include_bytes!("../../web/icon-512.png")),
+        "/icon-maskable-512.png" => ("icon-maskable-512.png", include_bytes!("../../web/icon-maskable-512.png")),
+        "/apple-touch-icon.png" => ("apple-touch-icon.png", include_bytes!("../../web/apple-touch-icon.png")),
         _ => return (StatusCode::NOT_FOUND, "Not found").into_response(),
     };
     let kind = match file.rsplit('.').next() {
         Some("html") => "text/html; charset=utf-8",
         Some("js") => "text/javascript; charset=utf-8",
-        _ => "text/css; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("webmanifest") => "application/manifest+json",
+        _ => "image/png",
     };
     let body = match WEB_DIR.get().unwrap() {
-        Some(dir) => std::fs::read_to_string(dir.join(file)).unwrap_or_default(),
-        None => match file {
-            "index.html" => include_str!("../../web/index.html"),
-            "app.js" => include_str!("../../web/app.js"),
-            _ => include_str!("../../web/styles.css"),
-        }
-        .to_string(),
+        Some(dir) => std::fs::read(dir.join(file)).unwrap_or_default(),
+        None => body.to_vec(),
     };
     ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-cache")], body).into_response()
 }

@@ -3133,3 +3133,40 @@ fn tools_list_names_and_never_config_values() {
         assert_eq!(s.json("GET", &format!("/api/tools?harness={h}"), Value::Null), json!({ "skills": [], "mcp": [] }));
     }
 }
+
+// Installing the app
+
+/// (status, content type, body) of a GET with no login.
+fn get_raw(s: &Server, path: &str) -> (u16, String, Vec<u8>) {
+    let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    write!(c, "GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{}\r\n\r\n", s.port).unwrap();
+    let mut res = Vec::new();
+    c.read_to_end(&mut res).unwrap();
+    let at = res.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&res[..at]).to_string();
+    let kind = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-type: ").map(String::from)).unwrap_or_default();
+    (head.split_whitespace().nth(1).unwrap().parse().unwrap(), kind, res[at + 4..].to_vec())
+}
+
+#[test]
+fn manifest_and_icons_need_no_login_and_nothing_else_opens() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let (code, kind, body) = get_raw(&s, "/manifest.webmanifest");
+    assert_eq!((code, kind.as_str()), (200, "application/manifest+json"));
+    let m: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!((&m["name"], &m["start_url"], &m["display"]), (&json!("SuperBot"), &json!("/"), &json!("standalone")));
+    let mut icons: Vec<&str> = m["icons"].as_array().unwrap().iter().map(|i| i["src"].as_str().unwrap()).collect();
+    icons.push("/apple-touch-icon.png");
+    for (icon, size) in icons.iter().zip([192, 512, 512, 180]) {
+        let (code, kind, png) = get_raw(&s, icon);
+        assert_eq!((code, kind.as_str(), &png[1..4]), (200, "image/png", &b"PNG"[..]), "{icon}");
+        assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), size, "{icon} width");
+    }
+    assert_eq!(m["icons"][2]["purpose"], json!("maskable"));
+    for path in ["/", "/index.html", "/app.js", "/api/state", "/qualcosa", "/icon-1024.png"] {
+        assert_eq!(get_raw(&s, path).0, 401, "{path} stays behind the login");
+    }
+    assert_eq!(s.http("GET", "/qualcosa", Value::Null).0, 404);
+    assert_eq!(s.http("GET", "/icon-1024.png", Value::Null).0, 404);
+    assert_eq!(s.http("GET", "/", Value::Null).0, 200);
+}

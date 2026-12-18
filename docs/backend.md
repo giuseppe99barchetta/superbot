@@ -76,6 +76,7 @@ Settings are in [.env.example](../.env.example). Keep `botctl` next to `botd`: t
 - Set `TZ` to the user's time zone. Routines use it.
 - Back up `DATA_DIR`. `WORKSPACE_DIR` is the Bots' scratch and files.
 - `GET /healthz` returns `{"ok":true}` without auth.
+- `/manifest.webmanifest`, `/icon-192.png`, `/icon-512.png`, `/icon-maskable-512.png`, and `/apple-touch-icon.png` are served without auth too, so the app can be installed: they hold nothing private. The page, its scripts, and `/api` stay behind the login. The icons are drawn from the favicon once (`web/`), not at build time.
 
 ## API
 
