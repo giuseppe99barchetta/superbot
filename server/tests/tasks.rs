@@ -2389,6 +2389,25 @@ fn telegram_shows_markdown_as_html() {
     assert_eq!(sends(&s).last().unwrap(), &json!({ "chat_id": CHAT, "parse_mode": "HTML", "text": "No Bot by that name. /bots lists them." }));
 }
 
+/// Review: an image with no alt text rendered to no parts, the cursor moved on and the answer was lost.
+#[test]
+fn telegram_markdown_with_nothing_visible_still_arrives() {
+    let mut s = telegram();
+    let main = s.primary();
+    s.script(&main, r#"say "$(cat "$FAKE_DIR/reply")""#);
+    let texts = |s: &Server| s.sent("sendMessage").iter().map(|m| m["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    answer_with(&s, "![](https://example.org/a.png)");
+    s.updates(json!([text_update(1, CHAT, "img")]));
+    until("the answer", || texts(&s).len() == 1);
+    assert_eq!(texts(&s), ["![](https://example.org/a.png)"]);
+    s.stop("KILL");
+    s.start_again();
+    answer_with(&s, "[doc]: https://example.org");
+    s.updates(json!([text_update(2, CHAT, "def")]));
+    until("the second", || texts(&s).len() == 2);
+    assert_eq!(texts(&s)[1], "[doc]: https://example.org");
+}
+
 #[test]
 fn telegram_html_refused_goes_once_as_plain_text() {
     let s = telegram();

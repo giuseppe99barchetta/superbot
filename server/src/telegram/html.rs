@@ -51,6 +51,7 @@ pub fn to_html(md: &str) -> String {
     let mut lists: Vec<Option<u64>> = Vec::new();
     let mut links: Vec<bool> = Vec::new();
     let mut table: Option<Vec<Vec<String>>> = None;
+    let mut quotes = 0; // Telegram can't nest quotes: only the outer one is a tag
     let mut fenced = false; // the open code block has a language, so a <code> inside
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     for event in Parser::new_ext(md, options) {
@@ -87,11 +88,17 @@ pub fn to_html(md: &str) -> String {
             Event::End(TagEnd::Paragraph | TagEnd::HtmlBlock) => end_block(&mut out, !lists.is_empty()),
             Event::Start(Tag::BlockQuote(_)) => {
                 new_line(&mut out);
-                out.push_str("<blockquote>");
+                quotes += 1;
+                if quotes == 1 {
+                    out.push_str("<blockquote>");
+                }
             }
             Event::End(TagEnd::BlockQuote(_)) => {
                 out.truncate(out.trim_end_matches('\n').len());
-                out.push_str("</blockquote>");
+                quotes -= 1;
+                if quotes == 0 {
+                    out.push_str("</blockquote>");
+                }
                 end_block(&mut out, !lists.is_empty());
             }
             Event::Start(Tag::CodeBlock(kind)) => {
@@ -161,6 +168,11 @@ pub fn to_html(md: &str) -> String {
             Event::TaskListMarker(done) => out.push_str(if done { "[x] " } else { "[ ] " }),
             _ => {}
         }
+    }
+    // An image without alt text, a lone link definition, a comment: the rendering shows nothing,
+    // so the Markdown goes as written rather than not at all.
+    if plain(&out).trim().is_empty() {
+        return escape(md.trim());
     }
     out.trim_end().to_string()
 }
@@ -301,6 +313,99 @@ mod tests {
         // Entities stay whole.
         let parts = split(&"&amp;".repeat(1000));
         assert!(parts.iter().all(|p| units(p) <= MAX_LEN && p.matches("&amp;").count() * 5 == p.len()), "{:?}", parts.iter().map(|p| p.len()).collect::<Vec<_>>());
+    }
+
+    /// The review's case: an image with no alt text rendered to nothing and the answer was lost.
+    #[test]
+    fn markdown_with_nothing_visible_is_sent_as_written() {
+        assert_eq!(split(&to_html("![](https://example.org/a.png)")), ["![](https://example.org/a.png)"]);
+        assert_eq!(split(&to_html("[doc]: https://example.org")), ["[doc]: https://example.org"]);
+        assert_eq!(split(&to_html("<!-- a < b -->")), ["&lt;!-- a &lt; b --&gt;"]);
+    }
+
+    fn balanced(p: &str) -> bool {
+        let mut open: Vec<&str> = Vec::new();
+        for t in tokens(p) {
+            if let Some(name) = t.strip_prefix("</") {
+                match open.pop() {
+                    Some(top) if top.starts_with(&format!("<{}", name.trim_end_matches('>'))) => {}
+                    _ => return false,
+                }
+            } else if t.starts_with('<') {
+                open.push(t);
+            }
+        }
+        open.is_empty()
+    }
+
+    #[test]
+    fn pathological_markdown_always_gives_valid_parts() {
+        let squash = |s: &str| s.split_whitespace().collect::<String>();
+        let deep_quote = format!("{} deep", "> ".repeat(300));
+        let deep_list: String = (0..100).map(|i| format!("{}- level {i}\n", "  ".repeat(i))).collect();
+        let deep_emph = format!("{}x{}", "*_".repeat(200), "_*".repeat(200));
+        let deep_link = format!("{}x{}", "[".repeat(200), "](https://e.com)".repeat(200));
+        let inputs = [
+            "![](https://example.org/a.png)".to_string(),
+            "![](https://example.org/a.png)\n![]()".into(),
+            "text ![](https://example.org/a.png)".into(),
+            "[doc]: https://example.org".into(),
+            "[](https://example.org)".into(),
+            "[]()".into(),
+            "<span>a</span> <b></b>".into(),
+            "<b>   </b>".into(),
+            "<div>\n\n</div>".into(),
+            "<!-- comment -->".into(),
+            "<!---->".into(),
+            "---".into(),
+            "***\n\n___\n\n- - -".into(),
+            "```\n```".into(),
+            "> ".into(),
+            "-".into(),
+            "1.".into(),
+            "#".into(),
+            "**".into(),
+            "``".into(),
+            "&amp; &lt; &#65; &#x1F600; &nbsp; &bogus;".into(),
+            "| |\n|-|\n| |".into(),
+            "| a |\n|---|".into(),
+            "\u{0}\u{1}\u{7}\u{8}\u{1b}[31m\u{7f}".into(),
+            "😀🎉👍🏽👨‍👩‍👧".into(),
+            "😀".repeat(3000),
+            "x".repeat(10_000),
+            "&".repeat(10_000),
+            "<".repeat(10_000),
+            format!("`{}`", "y".repeat(10_000)),
+            format!("**{}**", "z".repeat(10_000)),
+            format!("[{}](https://e.com)", "w".repeat(10_000)),
+            format!("```rust\n{}\n```", "v".repeat(10_000)),
+            format!("| {} |\n|---|\n| a |", "c".repeat(5000)),
+            deep_quote,
+            deep_list,
+            deep_emph,
+            deep_link,
+        ];
+        for md in &inputs {
+            let html = to_html(md);
+            let parts = split(&html);
+            let name = md.chars().take(40).collect::<String>();
+            assert!(!parts.is_empty(), "no parts for {name:?}");
+            for p in &parts {
+                assert!(!plain(p).trim().is_empty(), "empty part for {name:?}");
+                assert!(p.encode_utf16().count() <= MAX_LEN, "too long for {name:?}");
+                assert!(balanced(p), "unbalanced for {name:?}: {p:.200}");
+            }
+            let seen: String = parts.iter().map(|p| plain(p)).collect();
+            assert_eq!(squash(&seen), squash(&plain(&html)), "text lost for {name:?}");
+            // The input's text survives the rendering: every letter and digit, in order, link targets aside.
+            let letters = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+            let without_urls = md.split("https://e.com").collect::<String>();
+            if !md.contains("example.org") && !md.contains("&") && !md.contains("```rust") {
+                let shown = letters(&seen);
+                let mut shown = shown.chars();
+                assert!(letters(&without_urls).chars().all(|c| shown.any(|s| s == c)), "letters lost for {name:?}");
+            }
+        }
     }
 
     #[test]
