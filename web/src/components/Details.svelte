@@ -51,7 +51,7 @@
   }
 
   // Tabs: arrows move between them (APG tabs, selection follows focus).
-  const TABS = [["activity", "Activity"], ["prompts", "Prompts"], ["settings", "Settings"]] as const;
+  const TABS = [["activity", "Activity"], ["settings", "Settings"], ["prompts", "Prompts"]] as const;
   function tabKey(e: KeyboardEvent) {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     const i = TABS.findIndex(([k]) => k === store.details.tab);
