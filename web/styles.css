@@ -143,7 +143,7 @@
     &.on span { transform: translateX(16px); background: var(--on-accent); }
     &.unknown { cursor: default; border-style: dashed; }
     &.unknown span { transform: translateX(8px); }
-    &::after { content: ""; position: absolute; inset: -10px -2px; } /* a 44 px tall target, MWG form-factor-adaptation */
+    &::after { content: ""; position: absolute; inset: -11px -2px; } /* a 44 px tall target (inset from inside the border), MWG form-factor-adaptation */
   }
 
   select.pill-select, .details select, .nb-runs select {
@@ -199,6 +199,7 @@
     display: flex; justify-content: space-between; padding: var(--s2) var(--s3); border-radius: var(--r-m);
     font-size: var(--fs-14); color: var(--dim);
     &:hover { color: var(--text); background: var(--hover); }
+    &[hidden] { display: none; }
   }
   .empty { color: var(--dim); padding: var(--s3); font-size: var(--fs-14); }
 
@@ -220,6 +221,8 @@
   }
 
   /* Chat */
+  /* Where the composer sits: clear of the home indicator on phones (MWG form-factor-adaptation) */
+  .chat { --dock: max(var(--s4), env(safe-area-inset-bottom, 0px)); }
   .chat { flex: 1; display: flex; flex-direction: column; position: relative; min-width: 0; background: var(--bg-main); }
   .chat-header {
     min-height: 64px; flex-shrink: 0; display: flex; align-items: center; gap: var(--s2);
@@ -251,7 +254,7 @@
   .screen-msg { position: absolute; inset: 0; display: grid; place-items: center; padding: var(--s5); text-align: center; color: var(--white); }
 
   .messages {
-    flex: 1; overflow-y: auto; padding: var(--s5) var(--s4) 160px;
+    flex: 1; overflow-y: auto; padding: var(--s5) var(--s4) calc(140px + var(--dock)); scroll-padding-bottom: calc(140px + var(--dock));
     display: flex; flex-direction: column; gap: var(--s4);
   }
   #history { display: contents; }
@@ -281,6 +284,7 @@
 
   .actions { display: flex; gap: var(--s1); color: var(--dim); opacity: 0; transition: opacity .15s; }
   .msg-row:hover .actions, .actions:focus-within { opacity: 1; }
+  @media (hover: none) { .actions { opacity: 1; } } /* touch has no hover to reveal them */
   .actions button { width: 32px; height: 32px; display: grid; place-items: center; border-radius: var(--r-s); }
   .actions button:hover { background: var(--hover); color: var(--text); }
   .actions svg { width: 18px; height: 18px; }
@@ -312,14 +316,14 @@
   }
 
   .scroll-down {
-    position: absolute; left: 50%; bottom: 132px; transform: translateX(-50%);
+    position: absolute; left: 50%; bottom: calc(112px + var(--dock)); transform: translateX(-50%);
     width: 40px; height: 40px; border-radius: var(--r-full); background: var(--bg-main); border: 1px solid var(--control);
     display: none; place-items: center; box-shadow: var(--shadow-1);
     &.show { display: grid; }
   }
 
   .composer {
-    position: absolute; left: var(--s4); right: var(--s4); bottom: 36px; max-width: 720px; margin: 0 auto;
+    position: absolute; left: var(--s4); right: var(--s4); bottom: var(--dock); max-width: 720px; margin: 0 auto;
     display: flex; align-items: center; gap: var(--s2);
     background: var(--n-main); border: 1px solid var(--control); border-radius: var(--r-l); padding: var(--s2);
     box-shadow: var(--shadow-1);
@@ -331,12 +335,10 @@
   .composer-plus:hover, .composer-mic:hover { color: var(--text); background: var(--hover); }
   .composer-voice { width: 40px; height: 40px; border-radius: var(--r-full); display: grid; place-items: center; background: var(--accent); color: var(--on-accent); }
 
-  .footnote { position: absolute; left: 0; right: 0; bottom: 10px; text-align: center; font-size: var(--fs-12); color: var(--dim); }
-  .footnote b { font-weight: 600; }
 
   /* Model and effort picker: faint, above the input */
   .model-bar {
-    position: absolute; left: var(--s4); right: var(--s4); bottom: 100px; z-index: 1;
+    position: absolute; left: var(--s4); right: var(--s4); bottom: calc(64px + var(--dock)); z-index: 1;
     max-width: 720px; margin: 0 auto; display: flex; gap: 2px;
   }
   .model-bar[hidden], .model-bar select[hidden] { display: none; }
@@ -469,7 +471,12 @@
 
     .messages { padding-inline: var(--s3); }
     .composer, .model-bar { left: var(--s3); right: var(--s3); }
-    .model-bar select { min-width: 0; max-width: 50%; text-overflow: ellipsis; }
+    .model-bar select { min-width: 0; max-width: 50%; min-height: 44px; text-overflow: ellipsis; }
+    .model-bar { bottom: calc(66px + var(--dock)); }
+    .actions button { width: 44px; height: 44px; }
+    .hidden-bots, .d-name { min-height: 44px; }
+    .nb-colors { gap: var(--s3); }
+    .nb-color { width: 44px; height: 44px; }
 
     .icon-btn, .d-close, .composer-plus, .composer-mic, .composer-voice { width: 44px; height: 44px; }
     .t-stop, .t-retry, .typing .stop, .screen-take, .d-scope button, .d-tabs button { min-height: 44px; }

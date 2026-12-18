@@ -217,6 +217,7 @@ function renderSidebar() {
   const hidden = bots.filter((b) => b.hidden).length;
   $("hidden-label").textContent = showHidden ? "Back to Bots" : "Hidden Bots";
   $("hidden-count").textContent = showHidden ? "" : hidden;
+  $("hidden-btn").hidden = !showHidden && !hidden; // nothing to show
   $("me-name").textContent = me.name;
   $("me-avatar").textContent = (me.name || "?")[0].toUpperCase();
 }
