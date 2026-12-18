@@ -199,7 +199,7 @@ fn windows(line: &Value, mtime: i64, now: i64) -> Option<Value> {
             Some(10080) => "week",
             _ => continue,
         };
-        let (Some(used), Some(resets)) = (w["used_percent"].as_f64(), w["resets_at"].as_i64().map(|s| s * 1000)) else { continue };
+        let (Some(used), Some(resets)) = (w["used_percent"].as_f64(), w["resets_at"].as_i64().and_then(|s| s.checked_mul(1000))) else { continue };
         if resets > now {
             v[key] = json!({ "used_percent": used, "resets_at": resets });
         }
@@ -242,6 +242,9 @@ mod tests {
         let mut bare = line.clone();
         bare.as_object_mut().unwrap().remove("timestamp");
         assert_eq!(windows(&bare, 5, 0).unwrap()["seen_at"], json!(5));
+        // A reset time too big for milliseconds is left out, not wrapped around.
+        let huge: Value = serde_json::from_str(&LINE.replace("1797617593", &i64::MAX.to_string())).unwrap();
+        assert_eq!(windows(&huge, 1, 0).unwrap()["five_hour"], Value::Null);
     }
 
     #[test]
