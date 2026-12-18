@@ -1,11 +1,50 @@
 <script lang="ts">
-  // Developer A: the bar. Views on top, Bots, then limits (Limits.svelte, Developer B) and the user.
+  // Developer A: the bar. Views on top, Bots (search, hidden ones), then limits (Limits.svelte, Developer B) and the user.
   import { store } from "../lib/store.svelte.ts";
   import BotRow from "./BotRow.svelte";
   import Icon from "./Icon.svelte";
   import Limits from "./Limits.svelte";
-  const list = $derived([...store.bots.filter((b) => b.primary), ...store.bots.filter((b) => !b.primary && !b.hidden)]);
+  import NewBot from "./NewBot.svelte";
+
+  let searching = $state(false);
+  let filter = $state("");
+  let showHidden = $state(false);
+  let searchEl = $state<HTMLInputElement>();
+  let searchBtn = $state<HTMLButtonElement>();
+  let newBot = $state<NewBot>();
+
+  const hidden = $derived(store.bots.filter((b) => b.hidden).length);
+  const list = $derived.by(() => {
+    const q = filter.trim().toLowerCase();
+    const match = (b: (typeof store.bots)[number]) => !q || b.name.toLowerCase().includes(q) || (b.preview || "").toLowerCase().includes(q);
+    const rest = store.bots.filter((b) => !b.primary && b.hidden === showHidden && match(b));
+    return showHidden ? rest : [...store.bots.filter((b) => b.primary && match(b)), ...rest];
+  });
+
+  async function openSearch() {
+    if (store.phone && store.pane !== "list") store.back(); // the bar is behind the chat
+    searching = true;
+    await Promise.resolve();
+    searchEl?.focus();
+  }
+  function closeSearch() { searching = false; filter = ""; searchBtn?.focus(); }
+
+  // Shortcuts: never a bare key outside a field. Ctrl/Cmd+K searches, Alt+Up/Down changes Bot.
+  function keydown(e: KeyboardEvent) {
+    if (e.isComposing || e.defaultPrevented || document.querySelector("dialog[open]")) return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      openSearch();
+    } else if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      e.preventDefault();
+      const ids = list.map((b) => b.id);
+      const next = ids[ids.indexOf(store.activeId ?? "") + (e.key === "ArrowDown" ? 1 : -1)];
+      if (next) store.openChat(next);
+    }
+  }
 </script>
+
+<svelte:window onkeydown={keydown} />
 
 <aside class="side" aria-label="SuperBot">
   <header class="side-top">
@@ -13,7 +52,17 @@
       <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="var(--signal)" /><rect x="6" y="10" width="20" height="13" rx="6.5" fill="var(--visor)" /><circle cx="12.5" cy="16.5" r="2.2" fill="var(--signal)" /><circle cx="19.5" cy="16.5" r="2.2" fill="var(--signal)" /></svg>
       <span>SuperBot</span>
     </span>
+    <button type="button" class="btn-icon" bind:this={searchBtn} aria-label="Search Bots" aria-keyshortcuts="Control+K Meta+K" title="Search  Ctrl K" aria-expanded={searching} onclick={() => (searching ? closeSearch() : openSearch())}><Icon name="search" /></button>
+    <button type="button" class="btn-icon" aria-label="New Bot" title="New Bot" onclick={() => newBot?.open()}><Icon name="plus" /></button>
   </header>
+  {#if searching}
+    <div class="side-search">
+      <Icon name="search" />
+      <input type="search" bind:this={searchEl} bind:value={filter} placeholder="Search Bots" aria-label="Search Bots" autocomplete="off" spellcheck="false"
+        onkeydown={(e) => { if (e.key === "Escape") { e.preventDefault(); closeSearch(); } else if (e.key === "Enter" && list[0]) { e.preventDefault(); store.openChat(list[0].id); closeSearch(); } }} />
+      <kbd aria-hidden="true">Esc</kbd>
+    </div>
+  {/if}
   <nav class="side-nav" aria-label="Views">
     <button type="button" class="nav-item" aria-current={store.view === "inbox" ? "page" : undefined} onclick={() => store.go("inbox")}>
       <Icon name="inbox" /><span>Needs you</span>{#if store.cards.length}<span class="count attn">{store.cards.length}<span class="sr-only"> waiting</span></span>{/if}
@@ -22,10 +71,16 @@
       <Icon name="tasks" /><span>Tasks</span>{#if store.running}<span class="nav-meta"><span class="live-dot" aria-hidden="true"></span>{store.running} running</span>{/if}
     </button>
   </nav>
-  <div class="side-label"><span id="bots-label">Bots</span><span class="num">{list.length}</span></div>
+  <div class="side-label"><span id="bots-label">{showHidden ? "Hidden Bots" : "Bots"}</span><span class="num">{list.length}</span></div>
   <ul class="bot-list" aria-labelledby="bots-label">
     {#each list as bot (bot.id)}<BotRow {bot} />{/each}
+    {#if !list.length}<li class="side-empty">{filter ? `No Bot matches “${filter}”.` : showHidden ? "No hidden Bots." : "No Bots yet."}</li>{/if}
   </ul>
+  {#if hidden || showHidden}
+    <button type="button" class="side-hidden" onclick={() => (showHidden = !showHidden)}>
+      {#if showHidden}<Icon name="back" /><span>Back to Bots</span>{:else}<span>Hidden Bots</span><span class="num">{hidden}</span>{/if}
+    </button>
+  {/if}
   <footer class="side-foot">
     <Limits />
     <div class="me">
@@ -34,3 +89,20 @@
     </div>
   </footer>
 </aside>
+<NewBot bind:this={newBot} />
+
+<style>
+  .side-search { display: flex; align-items: center; gap: 8px; margin: 2px 12px 6px; padding: 0 8px 0 12px; min-height: 40px; border-radius: var(--r-sm);
+    background: var(--bg-raised); box-shadow: inset 0 0 0 1px var(--line-strong); }
+  .side-search:focus-within { box-shadow: 0 0 0 2px var(--focus); }
+  .side-search :global(.ic) { width: 16px; height: 16px; color: var(--fg-dim); }
+  .side-search input { flex: 1; min-width: 0; border: 0; background: none; outline: none; padding: 0; }
+  .side-search input::-webkit-search-cancel-button { display: none; }
+  .side-empty { padding: 16px 12px; font-size: var(--t-sm); color: var(--fg-dim); }
+  .side-hidden { display: flex; align-items: center; gap: 8px; margin: 0 8px 8px; padding: 0 12px; min-height: 36px; border-radius: var(--r-sm);
+    font-size: var(--t-sm); font-weight: var(--w-med); color: var(--fg-dim); }
+  .side-hidden:hover { background: var(--bg-hover); color: var(--fg); }
+  .side-hidden .num { margin-left: auto; }
+  .side-hidden :global(.ic) { width: 16px; height: 16px; }
+  @media (max-width: 720px) { .side-search input { font-size: 16px; } }
+</style>

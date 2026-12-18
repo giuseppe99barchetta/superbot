@@ -1,0 +1,67 @@
+<script lang="ts">
+  // Developer A: a question, an approval or a handoff from a Bot. In its chat, and (with `from`) in Needs you.
+  // The answer goes through store.answer: shown at once, put back with a toast if it couldn't be sent, never sent twice.
+  import { tick } from "svelte";
+  import { store } from "../lib/store.svelte.ts";
+  import type { Bot, Question } from "../lib/types.ts";
+  import Avatar from "./Avatar.svelte";
+  import Icon from "./Icon.svelte";
+
+  let { botId, id, q, at, from }: { botId: string; id: number; q: Question; at?: number; from?: { bot: Bot; where: string } } = $props();
+
+  const sent = $derived(store.answering[id]);
+  const picked = $derived(q.picked ?? sent ?? null);
+  const phase = $derived(q.expired ? "expired" : picked != null ? "done" : "wait");
+  const kind = $derived(q.approval ? "Approval" : q.handoff ? "Handoff" : "Question");
+  const KEYS = "ABCDEF";
+
+  // Expiry ring: what is left of the time between the card and its deadline.
+  let now = $state(Date.now());
+  $effect(() => {
+    if (phase !== "wait" || !q.expiresAt) return;
+    const t = setInterval(() => (now = Date.now()), 1000);
+    return () => clearInterval(t);
+  });
+  const left = $derived(q.expiresAt ? Math.max(0, q.expiresAt - now) : 0);
+  const share = $derived(q.expiresAt && at ? Math.min(1, left / Math.max(1, q.expiresAt - at)) : 1);
+  const clock = (ms: number) => { const s = Math.ceil(ms / 1000); return s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s / 60) % 60} min` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+  const hhmm = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+  const calm = () => document.documentElement.hasAttribute("data-motion-off") || matchMedia("(prefers-reduced-motion: reduce)").matches;
+  function pick(k: number) {
+    if (phase !== "wait") return;
+    // The card settles in place with a view transition where movement is allowed; elsewhere it just changes.
+    if (document.startViewTransition && !calm()) document.startViewTransition(async () => { store.answer(botId, id, k); await tick(); });
+    else store.answer(botId, id, k);
+  }
+  // A to F pick an option while the focus is inside the card (never a bare key elsewhere).
+  function keydown(e: KeyboardEvent) {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || phase !== "wait") return;
+    const k = KEYS.indexOf(e.key.toUpperCase());
+    if (e.key.length === 1 && k >= 0 && k < q.options.length) { e.preventDefault(); pick(k); }
+  }
+</script>
+
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<article class="ask" data-state={phase} aria-labelledby="ask-{id}" style:view-transition-name="ask-{id}" onkeydown={keydown}>
+  <header class="ask-head">
+    {#if from}<Avatar bot={from.bot} size={28} state={phase === "wait" ? "wait" : ""} /><span class="ask-from"><b>{from.bot.name}</b><span>{from.where}</span></span>{/if}
+    <span class="ask-kind" data-kind={kind}>{kind}</span>
+    {#if phase === "wait" && q.expiresAt}
+      <span class="ask-timer" style:--left={share} title="Expires at {hhmm(q.expiresAt)}"><span class="ring" aria-hidden="true"></span>{clock(left)}<span class="sr-only"> left, expires at {hhmm(q.expiresAt)}</span><span aria-hidden="true"> left</span></span>
+    {/if}
+  </header>
+  <p class="ask-q" id="ask-{id}">{q.title}</p>
+  {#if phase === "wait"}
+    {#if q.handoff}<div class="row-btns"><button type="button" class="btn" onclick={() => { if (store.activeId !== botId) store.openChat(botId); store.openScreen(); }}><Icon name="monitor" /><span>Open screen</span></button></div>{/if}
+    <div class="ask-opts" role="group" aria-label="Answer">
+      {#each q.options as o, k (k)}
+        <button type="button" class="opt" class:primary={q.approval && k === 0} aria-keyshortcuts={KEYS[k]} onclick={() => pick(k)}><kbd aria-hidden="true">{KEYS[k]}</kbd><span>{o}</span></button>
+      {/each}
+    </div>
+  {:else if phase === "done"}
+    <p class="ask-result"><Icon name="check" /><span>{sent != null && q.picked == null ? "Sending" : "You picked"} <b>{q.options[picked!] ?? ""}</b>{sent != null && q.picked == null ? "…" : ""}</span></p>
+  {:else}
+    <p class="ask-result"><Icon name="clock" /><span>Expired{q.expiresAt ? ` at ${hhmm(q.expiresAt)}` : ""}. {from?.bot.name ?? store.bot(botId)?.name ?? "The Bot"} was told “no answer”.</span></p>
+  {/if}
+</article>

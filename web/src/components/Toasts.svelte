@@ -1,11 +1,18 @@
 <script lang="ts">
-  // Developer A: toasts with avatar and action (mockup .toast). Skeleton: text and close, in one live region.
+  // Developer A: messages that stay until closed (MWG persistent-toast-notifications), in one live region.
   import { store } from "../lib/store.svelte.ts";
   import Icon from "./Icon.svelte";
 </script>
 
 <div class="toasts" role="region" aria-label="Notifications" aria-live="polite">
   {#each store.toasts as t (t.id)}
-    <div class="toast"><span>{t.text}</span><button type="button" class="btn-icon sm" aria-label="Close message" onclick={() => store.dismiss(t.id)}><Icon name="close" /></button></div>
+    <div class="toast" role="status"><Icon name="info" /><span>{t.text}</span><button type="button" class="btn-icon sm" aria-label="Close message" onclick={() => store.dismiss(t.id)}><Icon name="close" /></button></div>
   {/each}
 </div>
+
+<style>
+  .toasts { position: fixed; right: 20px; top: 76px; z-index: 20; display: grid; justify-items: end; gap: 8px; pointer-events: none; }
+  .toasts .toast { position: static; pointer-events: auto; }
+  .toast > :global(.ic:first-child) { width: 18px; height: 18px; color: var(--fg-dim); margin-left: 2px; }
+  @media (max-width: 720px) { .toasts { left: 12px; right: 12px; top: auto; bottom: calc(var(--dock-h, 96px) + 8px); } .toasts .toast { max-width: none; width: 100%; } }
+</style>

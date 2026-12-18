@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Developer A: one Bot in the sidebar.
+  // Developer A: one Bot in the sidebar. What it does (or waits for), and whether there is something new.
   import { store, activity, botState } from "../lib/store.svelte.ts";
   import type { Bot } from "../lib/types.ts";
   import Avatar from "./Avatar.svelte";
@@ -7,15 +7,26 @@
   let { bot }: { bot: Bot } = $props();
   const current = $derived(bot.id === store.activeId && store.view === "chat");
   const st = $derived(botState(bot));
+  const sub = $derived(st === "wait" ? (bot.pending[0]?.title ?? "Waiting for you") : activity(bot) || (st === "err" ? "Last answer failed" : bot.preview));
+  // The time of the newest message, when its chat was opened here.
+  const last = $derived(store.messages[bot.id]?.at(-1)?.at);
+  const time = $derived(last ? (Date.now() - last < 86_400_000 ? new Date(last).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : new Date(last).toLocaleDateString([], { weekday: "short" })) : "");
 </script>
 
 <li>
-  <button type="button" class="bot-row" class:is-sel={current} aria-current={current ? "page" : undefined} data-st={st || undefined} onclick={() => store.openChat(bot.id)}>
+  <button type="button" class="bot-row" class:is-sel={current} aria-current={current ? "page" : undefined} data-st={st || undefined} data-id={bot.id} onclick={() => store.openChat(bot.id)}>
     <Avatar {bot} size={44} />
     <span class="bot-main">
-      <span class="bot-name">{bot.name}{#if bot.primary}<span class="lead" title="Lead Bot"><Icon name="star" /></span>{/if}</span>
-      <span class="bot-sub">{st === "wait" ? "Waiting for you" : activity(bot) || bot.preview}</span>
+      <span class="bot-name">{bot.name}{#if bot.primary}<span class="lead" title="Lead Bot"><Icon name="star" /><span class="sr-only">, lead Bot</span></span>{/if}</span>
+      <span class="bot-sub">{#if st === "wait"}<span class="sr-only">Waiting for you: </span>{/if}{sub}</span>
     </span>
-    <span class="bot-aside">{#if !store.isRead(bot)}<span class="unread"><span class="sr-only">Unread</span>•</span>{/if}</span>
+    <span class="bot-aside">
+      {#if time}<span class="bot-time">{time}</span>{/if}
+      {#if !store.isRead(bot)}<span class="unread dot"><span class="sr-only">Unread</span></span>{/if}
+    </span>
   </button>
 </li>
+
+<style>
+  .dot { min-width: 10px; width: 10px; height: 10px; padding: 0; margin-top: 4px; }
+</style>
