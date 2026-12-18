@@ -26,3 +26,11 @@ export const money = (usd: number) => new Intl.NumberFormat("en", { style: "curr
 export const sumCost = (xs: (number | null | undefined)[]) => xs.reduce<number | null>((s, c) => (c == null ? s : (s ?? 0) + c), null);
 /** What a budget field accepts: 0.01 to 10 000, two decimals at most. null: not valid. */
 export const parseBudget = (v: string) => { const n = Number(v.trim().replace(",", ".")); return /^\d+([.,]\d{1,2})?$/.test(v.trim()) && n >= 0.01 && n <= 10000 ? n : null; };
+/** "1 min ago", "2 days ago", "just now". */
+export function ago(ts: number, now = Date.now()) {
+  const s = Math.max(0, Math.round((now - ts) / 1000)), r = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
+  if (s < 45) return "just now";
+  return s < 3600 ? r.format(-Math.round(s / 60), "minute") : s < 86400 ? r.format(-Math.round(s / 3600), "hour") : r.format(-Math.round(s / 86400), "day");
+}
+/** Bytes as GB with one decimal: "70.0 GB". */
+export const gb = (b: number) => `${(b / 1e9).toFixed(1)} GB`;

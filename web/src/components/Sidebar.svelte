@@ -7,6 +7,7 @@
   import { calm, move } from "../lib/motion.ts";
   import BotRow from "./BotRow.svelte";
   import Icon from "./Icon.svelte";
+  import HealthDot from "./HealthDot.svelte";
   import Limits from "./Limits.svelte";
   import NewBot from "./NewBot.svelte";
 
@@ -105,6 +106,7 @@
     <Limits />
     <div class="me">
       <span class="me-av" aria-hidden="true">{(store.me.name || "?")[0].toUpperCase()}</span><span class="me-name">{store.me.name}</span>
+      <HealthDot />
       <button type="button" class="btn-icon" aria-label="Settings" title="Settings" onclick={() => (store.settingsOpen = true)}><Icon name="sliders" /></button>
     </div>
   </footer>
