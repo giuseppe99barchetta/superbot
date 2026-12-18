@@ -2477,7 +2477,7 @@ fn telegram_sends_survive_restarts_and_never_repeat() {
 
 #[test]
 fn harnesses_do_not_inherit_the_secrets() {
-    let deny = "DEPLOY_SECRET, OTHER_SECRET,PATH,HOME,BOT_EXTRA,AGENT_BROWSER_EXTRA,BAD=NAME";
+    let deny = "DEPLOY_SECRET, OTHER_SECRET,PATH,HOME,BOT_EXTRA,AGENT_BROWSER_EXTRA";
     let s = Server::with(
         new_dir(),
         &[("AUTH_PASSWORD", "pw"), ("CHILD_ENV_DENY", deny), ("DEPLOY_SECRET", "deploy-marker-6a1"), ("OTHER_SECRET", "other-marker-6a1"), ("KEPT_VAR", "kept"), ("BOT_EXTRA", "bot-extra"), ("AGENT_BROWSER_EXTRA", "ab-extra")],
@@ -2498,6 +2498,85 @@ fn harnesses_do_not_inherit_the_secrets() {
     assert!(var("PATH").is_some_and(|p| p.contains("/usr/bin")));
     assert_eq!((var("BOT_ID"), var("BOT_EXTRA"), var("AGENT_BROWSER_EXTRA"), var("KEPT_VAR")), (Some(a.clone()), Some("bot-extra".into()), Some("ab-extra".into()), Some("kept".into())));
     assert_eq!(s.read("botctl").trim(), "ok", "botctl works inside the run");
+}
+
+/// Writes an executable into the test's bin folder, ahead of the system's on PATH.
+fn fake_bin(dir: &Path, name: &str, sh: &str) {
+    let bin = dir.join("bin").join(name);
+    std::fs::write(&bin, format!("#!/bin/sh\n{sh}\n")).unwrap();
+    assert!(Command::new("chmod").arg("+x").arg(&bin).status().unwrap().success());
+}
+
+#[test]
+fn no_child_inherits_the_secrets() {
+    let dir = new_dir();
+    // Each fake saves its environment, then does what botd expects of it.
+    let dump = |name: &str| format!("env > \"$FAKE_DIR/env-{name}\"");
+    let display = 700 + (std::process::id() % 250) as u16; // away from real screens
+    let sock = format!("/tmp/.X11-unix/X{}", display + 1);
+    fake_bin(&dir, "Xvfb", &format!("{}\ntouch /tmp/.X11-unix/X${{1#:}}\nexec sleep 60", dump("xvfb")));
+    for name in ["openbox", "dbus-daemon", "voxl"] {
+        fake_bin(&dir, name, &format!("{}\nexec sleep 60", dump(name)));
+    }
+    fake_bin(&dir, "agent-browser", &dump("agent-browser"));
+    fake_bin(&dir, "git", &format!("{}\nexec /usr/bin/git \"$@\"", dump("git")));
+    fake_bin(&dir, "sh", &format!("{}\nexec /bin/sh \"$@\"", dump("sh")));
+    fake_bin(&dir, "curl", &format!("{}\n{}", dump("curl"), FAKE_CURL.trim_start_matches("#!/bin/sh\n")));
+    std::fs::write(dir.join("telegram.env"), format!("TELEGRAM_BOT_TOKEN=tok:EN-123\nTELEGRAM_CHAT_ID=\"{CHAT}\"\n")).unwrap();
+    let file: &'static str = Box::leak(dir.join("telegram.env").display().to_string().into_boxed_str());
+    let base: &'static str = Box::leak(display.to_string().into_boxed_str());
+    let s = Server::with(
+        dir,
+        &[("AUTH_PASSWORD", "pw"), ("CHILD_ENV_DENY", "DEPLOY_SECRET"), ("DEPLOY_SECRET", "deploy-marker-m6"), ("SCREENS", "on"), ("SCREEN_BASE", base), ("TELEGRAM_ENV_FILE", file)],
+    );
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    // Harness and git: a task in a repository.
+    s.script(&b, r#"env > "$FAKE_DIR/env-harness"; say ok"#);
+    let repo = s.repo("shop");
+    let (code, out) = s.http("POST", "/api/ask", json!({ "from": a, "to": "Ben", "text": "x", "wait": false, "repo": repo }));
+    assert_eq!(code, 200, "{out}");
+    s.delivered(&a, task_id(&out));
+    // Screen: Xvfb, D-Bus, Openbox, voxl; agent-browser closes it when the Bot goes.
+    assert_eq!(s.http("GET", &format!("/api/bots/{b}/screen"), Value::Null).0, 200);
+    assert_eq!(s.http("DELETE", &format!("/api/bots/{b}"), Value::Null).0, 200);
+    // curl: Telegram's poller.
+    until("curl", || !s.read("env-curl").is_empty());
+    until("agent-browser", || !s.read("env-agent-browser").is_empty());
+    let _ = std::fs::remove_file(&sock);
+    for name in ["harness", "git", "xvfb", "openbox", "dbus-daemon", "voxl", "agent-browser", "curl", "sh"] {
+        let env = s.read(&format!("env-{name}"));
+        assert!(env.lines().any(|l| l.starts_with("PATH=")), "{name} didn't run: {env}");
+        assert!(!env.contains("marker-m6") && !env.lines().any(|l| l.starts_with("AUTH_PASSWORD=")), "{name} inherited a secret");
+    }
+}
+
+struct DropKill(Child);
+
+impl Drop for DropKill {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn a_malformed_deny_list_stops_botd_without_printing_it() {
+    let dir = new_dir();
+    let botd = Path::new(env!("CARGO_BIN_EXE_botd"));
+    let out = Command::new(botd)
+        .env_clear()
+        .envs([("PATH", "/usr/bin:/bin"), ("PORT", &free_port().to_string()), ("SCREENS", "off"), ("CHILD_ENV_DENY", "OK_NAME,LEAK=marker-m6x")])
+        .envs([("HOME", &dir), ("DATA_DIR", &dir.join("data")), ("WORKSPACE_DIR", &dir.join("workspace"))])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut child = DropKill(out);
+    until("botd refuses to start", || child.0.try_wait().unwrap().is_some());
+    let out = std::mem::replace(&mut child.0, Command::new("true").spawn().unwrap()).wait_with_output().unwrap();
+    let all = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(1), "{all}");
+    assert!(all.contains("CHILD_ENV_DENY") && !all.contains("marker-m6x"), "{all}");
 }
 
 impl Server {
@@ -2530,6 +2609,10 @@ fn only_known_host_names_are_answered() {
     // The Host check comes first, the login still counts.
     assert_eq!(s.status_with_host("/api/state", "bots.example.test", "Basic dTp3cm9uZw=="), 401); // u:wrong
     assert_eq!(s.status_with_host("/healthz", "attacker.example", ""), 200);
+    // Two Host headers: refused in either order, not decided by the first one.
+    for host in [format!("127.0.0.1:{p}\r\nHost: attacker.example"), format!("attacker.example\r\nHost: 127.0.0.1:{p}"), format!("127.0.0.1:{p}\r\nHost: 127.0.0.1:{p}")] {
+        assert_eq!(s.status_with_host("/api/state", &host, USER), 403, "{host:?}");
+    }
     drop(s);
     // Without ALLOWED_HOSTS the proxy's name is foreign too.
     let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);

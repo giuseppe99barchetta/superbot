@@ -7,6 +7,7 @@ mod html;
 
 use crate::db::{now, Message};
 use crate::runner::App;
+use crate::NoSecrets;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -159,6 +160,7 @@ async fn call(tg: &Tg, method: &str, body: &Value, max_time: u64) -> Result<Valu
         tg.token
     );
     let mut child = tokio::process::Command::new("curl")
+        .no_secrets()
         .args(["-q", "-K", "-"]) // -q first: no ~/.curlrc, which could trace the token
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

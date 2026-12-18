@@ -5,6 +5,7 @@
 use crate::adapters::{self, AbortReason, AgentEvent, RunInput};
 use crate::db::{now, reply_text, Bot, BotPatch, Db, Message, Options, Settle, Task};
 use crate::screen::{self, Screens};
+use crate::NoSecrets;
 use chrono::format::{self, Parsed, StrftimeItems};
 use chrono::{DateTime, Local, NaiveDate};
 use serde_json::{json, Value};
@@ -776,7 +777,7 @@ impl App {
             let _one = self.git.lock().await; // git locks the repository, and fails if it's taken
             let branch = format!("task/{id}");
             let mut git = tokio::process::Command::new("git");
-            git.args(["-C", &repo, "worktree", "add", "-b", &branch]).arg(dir).stdin(std::process::Stdio::null());
+            git.no_secrets().args(["-C", &repo, "worktree", "add", "-b", &branch]).arg(dir).stdin(std::process::Stdio::null());
             let out = git.output().await.map_err(|e| failed(dir, &e))?;
             return if out.status.success() { Ok(()) } else { Err(failed(dir, &String::from_utf8_lossy(&out.stderr).trim())) };
         }

@@ -9,6 +9,7 @@ mod pi;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use crate::NoSecrets;
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
@@ -90,6 +91,7 @@ pub fn models(name: &str) -> Vec<ModelOption> {
 /// Runs a command and returns its stdout, or "" if it fails.
 pub fn output(bin: &str, args: &[&str]) -> String {
     std::process::Command::new(bin)
+        .no_secrets()
         .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -119,6 +121,7 @@ pub fn installed() -> Vec<&'static str> {
         .filter(|n| {
             let bin = get(n).unwrap().bin();
             std::process::Command::new("sh")
+                .no_secrets()
                 .args(["-c", &format!("command -v {bin}")])
                 .stdout(Stdio::null())
                 .status()
@@ -145,6 +148,7 @@ pub async fn run(
     out.drain(..).for_each(&mut emit);
 
     let mut child = match Command::new(adapter.bin())
+        .no_secrets()
         .args(&args)
         .current_dir(&input.cwd)
         .envs(&input.env)
@@ -216,6 +220,7 @@ pub async fn run(
 
 fn kill_group(pid: u32, signal: &str) {
     let _ = std::process::Command::new("kill")
+        .no_secrets()
         .args([format!("-{signal}"), "--".into(), format!("-{pid}")])
         .stderr(Stdio::null())
         .status();

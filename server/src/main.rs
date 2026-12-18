@@ -32,6 +32,28 @@ type AppState = Arc<App>;
 static PASSWORD: OnceLock<String> = OnceLock::new();
 /// Host headers botd answers to, lowercase.
 static HOSTS: OnceLock<Vec<String>> = OnceLock::new();
+/// Variables no process botd starts inherits: AUTH_PASSWORD and the names in CHILD_ENV_DENY.
+static SECRETS: OnceLock<Vec<String>> = OnceLock::new();
+
+/// Every command botd runs goes through this. botd never edits its own environment: that isn't
+/// safe once the runtime's threads run.
+pub trait NoSecrets {
+    fn no_secrets(&mut self) -> &mut Self;
+}
+
+macro_rules! no_secrets {
+    ($($t:ty),*) => {$(
+        impl NoSecrets for $t {
+            fn no_secrets(&mut self) -> &mut Self {
+                for k in SECRETS.get_or_init(|| vec!["AUTH_PASSWORD".into()]) {
+                    self.env_remove(k);
+                }
+                self
+            }
+        }
+    )*};
+}
+no_secrets!(std::process::Command, tokio::process::Command);
 static WEB_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 const COLORS: [&str; 11] = ["#f5f5f5", "#9a6b3f", "#e5484d", "#e8702e", "#e9a23b", "#4cc06a", "#4fb5a5", "#3b82f6", "#8b5cf6", "#e64a9c", "#7a7a7a"];
@@ -61,19 +83,19 @@ async fn main() {
     let port: u16 = env("PORT", "3000").parse().expect("PORT must be a number");
     let host = env("HOST", "127.0.0.1");
     let password = env("AUTH_PASSWORD", "");
-    // Harnesses, and so Bots, inherit the environment: the password must not be there, or a Bot
-    // could log in as the user. shortcut: Bots run as the same system user and can still read the
-    // file it came from (.env, systemd unit); real isolation needs another user for the Bots.
-    // CHILD_ENV_DENY: more secrets to keep from them. botd doesn't see them either.
+    // The processes botd starts, harnesses and so Bots too, must not get the password, or a Bot
+    // could log in as the user, nor the names in CHILD_ENV_DENY. shortcut: Bots run as the same
+    // system user and can still read the file they came from (.env, systemd unit); real isolation
+    // needs another user for the Bots.
     let deny_list = env("CHILD_ENV_DENY", "");
-    let (deny, kept) = child_env_deny(&deny_list);
+    let Some((deny, kept)) = child_env_deny(&deny_list) else {
+        eprintln!("CHILD_ENV_DENY must be variable names separated by commas.");
+        std::process::exit(1);
+    };
     for k in kept {
-        eprintln!("CHILD_ENV_DENY: keeping {k}, the harnesses need it or it isn't a variable name.");
+        eprintln!("CHILD_ENV_DENY: keeping {k}, the harnesses need it.");
     }
-    for k in ["AUTH_PASSWORD"].into_iter().chain(deny) {
-        // SAFETY: nothing has read or written the environment on another thread yet.
-        unsafe { std::env::remove_var(k) };
-    }
+    SECRETS.set(std::iter::once("AUTH_PASSWORD").chain(deny).map(String::from).collect()).unwrap();
     let default_harness = env("DEFAULT_HARNESS", "claude");
     if password.is_empty() && !["127.0.0.1", "localhost", "::1"].contains(&host.as_str()) {
         eprintln!("Refusing to listen on a public address without AUTH_PASSWORD.");
@@ -206,11 +228,16 @@ type Res<T = Json<Value>> = Result<T, ApiError>;
 
 // Auth: browser login with AUTH_PASSWORD (any username), or the Bots' token for `botctl`.
 
-/// CHILD_ENV_DENY (comma separated) split into the names to remove and those kept: what the
-/// harnesses need (HOME, PATH, BOT_*, AGENT_BROWSER_*) and what can't be a variable name.
-fn child_env_deny(list: &str) -> (Vec<&str>, Vec<&str>) {
-    let needed = |k: &str| ["HOME", "PATH"].contains(&k) || k.starts_with("BOT_") || k.starts_with("AGENT_BROWSER_") || k.contains(['=', '\0']);
-    list.split(',').map(str::trim).filter(|k| !k.is_empty()).partition(|k| !needed(k))
+/// CHILD_ENV_DENY (comma separated) split into the names to keep from the children and those
+/// the harnesses need (HOME, PATH, BOT_*, AGENT_BROWSER_*). None if an entry isn't a name: it
+/// could be a value, so it isn't printed.
+fn child_env_deny(list: &str) -> Option<(Vec<&str>, Vec<&str>)> {
+    let names: Vec<&str> = list.split(',').map(str::trim).filter(|k| !k.is_empty()).collect();
+    if !names.iter().all(|k| k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')) {
+        return None;
+    }
+    let needed = |k: &str| ["HOME", "PATH"].contains(&k) || k.starts_with("BOT_") || k.starts_with("AGENT_BROWSER_");
+    Some(names.into_iter().partition(|k| !needed(k)))
 }
 
 /// `host:port`, with brackets for IPv6.
@@ -232,7 +259,12 @@ fn allowed_hosts(host: &str, port: u16, extra: &str) -> Vec<String> {
 
 async fn auth(State(app): State<AppState>, req: Request, next: Next) -> Response {
     // Only answer to our own names, so a web page can't reach us through DNS rebinding.
-    let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    // Exactly one Host: with two, a proxy and botd could read different ones.
+    let mut all = req.headers().get_all(header::HOST).iter();
+    let host = match (all.next(), all.next()) {
+        (Some(h), None) => h.to_str().unwrap_or(""),
+        _ => "",
+    };
     if !HOSTS.get().unwrap().iter().any(|h| h.eq_ignore_ascii_case(host)) {
         return (StatusCode::FORBIDDEN, "Unknown Host. Add it to ALLOWED_HOSTS.").into_response();
     }

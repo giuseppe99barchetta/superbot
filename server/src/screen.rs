@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use crate::NoSecrets;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::process::{Child, Command};
@@ -40,7 +41,7 @@ pub fn on_path(bin: &str) -> bool {
 }
 
 fn spawn(cmd: &mut Command) -> std::io::Result<Child> {
-    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).spawn()
+    cmd.no_secrets().stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).spawn()
 }
 
 /// The agent-browser session that belongs to a Bot.
@@ -170,7 +171,7 @@ pub fn run_session(run: i64) -> String {
 
 pub async fn close_browser(session: &str) {
     if on_path("agent-browser") {
-        let close = Command::new("agent-browser").args(["--session", session, "close"]).stdin(Stdio::null()).output();
+        let close = Command::new("agent-browser").no_secrets().args(["--session", session, "close"]).stdin(Stdio::null()).output();
         let _ = tokio::time::timeout(Duration::from_secs(10), close).await;
     }
 }
