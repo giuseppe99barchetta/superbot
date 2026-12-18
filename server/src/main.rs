@@ -90,6 +90,7 @@ async fn main() {
         api_url: format!("http://127.0.0.1:{port}"),
         bot_token: random_bytes(24).iter().map(|x| format!("{x:02x}")).collect(),
         run_timeout: Duration::from_secs(60 * env("RUN_TIMEOUT_MINUTES", "60").parse::<u64>().unwrap_or(60)),
+        max_task_timeout: env("MAX_TASK_TIMEOUT_MINUTES", "240").parse().unwrap_or(240),
         quota_pause: Duration::from_secs(60 * env("QUOTA_PAUSE_MINUTES", "30").parse::<u64>().unwrap_or(30)),
         ask_timeout: Duration::from_secs(env("ASK_TIMEOUT_SECONDS", "540").parse().unwrap_or(540)),
         default_harness,
@@ -414,7 +415,7 @@ async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Json(
 }
 
 /// Options of `botctl delegate`, see `db::Options`.
-const OPTIONS: [&str; 9] = ["title", "project", "dir", "repo", "lock", "model", "after", "continue", "urgent"];
+const OPTIONS: [&str; 10] = ["title", "project", "dir", "repo", "lock", "model", "after", "continue", "urgent", "timeout"];
 
 // Bot to Bot: `botctl delegate` and `botctl ask`. Answers in plain text. With `wait`, the text is
 // the reply. Without it, only the primary Bot doesn't wait: it has to stay free for the user.

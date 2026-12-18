@@ -1772,3 +1772,31 @@ fn a_conversation_at_the_limit_fails_and_pauses_its_harness() {
 fn db_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64
 }
+
+#[test]
+fn a_task_can_have_its_own_time_limit() {
+    let s = Server::with(new_dir(), &[("RUN_TIMEOUT_MINUTES", "0")]);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&b, "sleep 90");
+    let rows = || s.db().query_row("SELECT count(*) FROM tasks", [], |r| r.get::<_, i64>(0)).unwrap();
+    for bad in ["0", "241"] {
+        assert!(refused(&s, &a, &["delegate", "--timeout", bad, "Ben", "slow"]).contains("--timeout must be between 1 and 240 minutes (HTTP 400)"));
+    }
+    assert_eq!(rows(), 0);
+    let usual = task_id(&s.ok(&a, &["delegate", "Ben", "usual"]));
+    let own = task_id(&s.ok(&a, &["delegate", "--timeout", "1", "Ben", "own"]));
+    assert_eq!(s.json("GET", &format!("/api/tasks/{own}"), Value::Null)["timeout"], 1);
+    assert_eq!(s.delivered_later(&a, usual), "Task failed: I hit the 0 minute limit for one task and stopped.");
+    let started = Instant::now();
+    assert_eq!(s.task(own).0, "running");
+    let end = Instant::now() + Duration::from_secs(80);
+    while s.task(own).0 == "running" && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(s.task(own), ("failed".into(), "".into(), "I hit the 1 minute limit for one task and stopped.".into()));
+    assert!(started.elapsed() > Duration::from_secs(50));
+    // More work for it runs with the usual limit again. Once the main Bot has read the results, or it would ask from inside one.
+    s.idle();
+    let more = task_id(&s.ok(&a, &["delegate", "--continue", &own.to_string(), "Ben", "more"]));
+    assert_eq!(s.json("GET", &format!("/api/tasks/{more}"), Value::Null)["timeout"], Value::Null);
+}

@@ -19,6 +19,7 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
       --lock NAME      Never together with another task that uses the same name
       --after ID       Once that task is done, and with its result
       --continue ID    More work for a finished task: same session and folder
+      --timeout MIN    Stop it after MIN minutes. Default: the server's limit (RUN_TIMEOUT_MINUTES)
       --model M, --title T, --project P, --urgent
   botctl ask [--wait] "<Bot name or id>" "<message>"
                                                    Ask another Bot; prints its reply. The primary Bot needs --wait for that
@@ -92,9 +93,11 @@ fn delegate_options<'a>(args: &[&'a str]) -> Result<(String, [&'a str; 2]), Stri
     while let Some(arg) = it.next() {
         let value = match *arg {
             "--urgent" => "true".to_string(),
-            "--title" | "--project" | "--dir" | "--repo" | "--lock" | "--model" | "--after" | "--continue" => {
+            "--title" | "--project" | "--dir" | "--repo" | "--lock" | "--model" | "--after" | "--continue" | "--timeout" => {
                 let v = it.next().ok_or(format!("{arg} needs a value"))?;
-                if matches!(*arg, "--after" | "--continue") {
+                if *arg == "--timeout" {
+                    v.parse::<i64>().map_err(|_| "--timeout needs a number of minutes".to_string())?.to_string()
+                } else if matches!(*arg, "--after" | "--continue") {
                     v.trim_start_matches('#').parse::<i64>().map_err(|_| format!("{arg} needs a task number"))?.to_string()
                 } else {
                     json_str(v)
@@ -176,6 +179,19 @@ fn main() {
         Err(e) => {
             eprintln!("Error: {e}");
             std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeout_is_a_number_of_minutes() {
+        assert_eq!(delegate_options(&["--timeout", "30", "Ben", "go"]).unwrap(), (",\"timeout\":30".into(), ["Ben", "go"]));
+        for bad in [&["--timeout", "soon", "Ben", "go"][..], &["--timeout", "1.5", "Ben", "go"], &["Ben", "go", "--timeout"]] {
+            assert!(delegate_options(bad).is_err(), "{bad:?}");
         }
     }
 }

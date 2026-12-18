@@ -31,6 +31,8 @@ pub struct Config {
     pub api_url: String,
     pub bot_token: String,
     pub run_timeout: Duration,
+    /// The most minutes `botctl delegate --timeout` may give a task.
+    pub max_task_timeout: i64,
     /// How long a harness at its limit rests when its error doesn't say until when.
     pub quota_pause: Duration,
     /// How long `botctl ask` and `handoff` wait. Harnesses stop a command after 10 minutes at most.
@@ -416,7 +418,8 @@ impl App {
 
     /// Runs one message on the Bot's harness, within the time limit. `dir` is the folder of a task.
     async fn work(self: &Arc<Self>, bot_id: &str, msg: &Message, dir: Option<&Path>, abort: watch::Sender<AbortReason>) -> End {
-        let timeout = self.cfg.run_timeout;
+        let own = dir.and_then(|_| self.db.task(msg.id)?.timeout_min);
+        let timeout = own.map_or(self.cfg.run_timeout, |m| Duration::from_secs(60 * m as u64));
         let timer = tokio::spawn({
             let abort = abort.clone();
             async move {
@@ -425,7 +428,7 @@ impl App {
             }
         });
         let end = match self.db.bot(bot_id) {
-            Some(bot) => self.run_one(bot, msg, dir, abort.subscribe()).await,
+            Some(bot) => self.run_one(bot, msg, dir, abort.subscribe(), timeout).await,
             None => ("failed", Some(DELETED.into())),
         };
         timer.abort();
@@ -433,7 +436,7 @@ impl App {
         end
     }
 
-    async fn run_one(self: &Arc<Self>, bot: Bot, msg: &Message, dir: Option<&Path>, abort: watch::Receiver<AbortReason>) -> End {
+    async fn run_one(self: &Arc<Self>, bot: Bot, msg: &Message, dir: Option<&Path>, abort: watch::Receiver<AbortReason>, timeout: Duration) -> End {
         if adapters::get(&bot.harness).is_none() {
             return self.fail(&bot.id, msg.id, "failed", format!("Unknown harness \"{}\".", bot.harness));
         }
@@ -561,7 +564,7 @@ impl App {
                 Some("deleted") => ("failed", Some(DELETED.into())),
                 Some("stopped") => self.fail(&id, msg.id, "cancelled", "Stopped.".into()),
                 Some("timeout") => {
-                    let mins = self.cfg.run_timeout.as_secs() / 60;
+                    let mins = timeout.as_secs() / 60;
                     self.fail(&id, msg.id, "failed", format!("I hit the {mins} minute limit for one task and stopped."))
                 }
                 _ if !errors.is_empty() => {
@@ -699,6 +702,9 @@ impl App {
     fn check(&self, from: &Bot, caller: Caller, to: &Bot, mut o: Options) -> Result<Options, String> {
         for s in [&mut o.title, &mut o.project, &mut o.dir, &mut o.repo, &mut o.lock, &mut o.model] {
             *s = s.take().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        }
+        if o.timeout.is_some_and(|m| !(1..=self.cfg.max_task_timeout).contains(&m)) {
+            return Err(format!("--timeout must be between 1 and {} minutes", self.cfg.max_task_timeout));
         }
         if [o.dir.is_some(), o.repo.is_some(), o.continues.is_some()].iter().filter(|x| **x).count() > 1 {
             return Err("Use only one of --dir, --repo, and --continue".into());
@@ -1183,7 +1189,7 @@ fn delegate_prompt(botctl: &str, primary: bool) -> String {
     format!(
         r#"- To hand another Bot a task, run: {botctl} delegate "<Bot name or id>" "<task>". It returns at once. Then finish your turn: the result arrives later as a new message.{free}
 - The Bot does each task in a new session, next to its own chat: it sees its memory and your text, nothing else. Put all the context it needs in the text.
-- Options go before the Bot's name. `--repo PATH` gives the task its own git worktree and branch; `--dir PATH` runs it in an existing folder, e.g. to review what another task did there. `--after ID` starts it when that task is done, with its result if both serve the same request. `--continue ID` sends more work to a finished task, in the same session and folder, e.g. corrections after a review. Only within the same request from the user and the same project; for a later request, give a new task with the context it needs, and `--dir` if it may use the same files. `--lock NAME` is for something only one task may use at a time. Also `--model`, `--title`, `--project`, `--urgent`.
+- Options go before the Bot's name. `--repo PATH` gives the task its own git worktree and branch; `--dir PATH` runs it in an existing folder, e.g. to review what another task did there. `--after ID` starts it when that task is done, with its result if both serve the same request. `--continue ID` sends more work to a finished task, in the same session and folder, e.g. corrections after a review. Only within the same request from the user and the same project; for a later request, give a new task with the context it needs, and `--dir` if it may use the same files. `--lock NAME` is for something only one task may use at a time. `--timeout MINUTES` for a task that needs more, or less, than the usual limit. Also `--model`, `--title`, `--project`, `--urgent`.
 - Never wait for a task or check on it in a loop. `{botctl} tasks` lists what you handed out, `{botctl} task <id>` shows one in full, `{botctl} cancel <id>` stops it.
 - Only for a quick question you need answered right now: {botctl} ask --wait "<Bot name or id>" "<message>". It prints their reply. Give the command a long timeout (10 minutes). If they take longer, their reply arrives later as a new message."#
     )

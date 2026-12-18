@@ -29,6 +29,7 @@ One Rust binary, `botd`. It serves the web app, stores everything in SQLite, and
   - `--repo PATH`: that folder is a git worktree of the repository, on the new branch `task/<id>`. It's never removed for you, since it may hold work: `git worktree remove <folder>`.
   - `--dir PATH`: an existing folder, e.g. the one of a task to review.
   - `--lock NAME`: never together with another task that names the same lock.
+- **Time limit**: a task stops after `RUN_TIMEOUT_MINUTES`, or the minutes `--timeout` gives it, from 1 to `MAX_TASK_TIMEOUT_MINUTES`. `--continue` doesn't keep it.
 - **Chains**: `--after <id>` starts a task once another is done, with its result. If that one doesn't end well, everything waiting for it is cancelled, and one message tells about all of them. If the two serve different requests from the user, the later one doesn't get the result, and each request only hears about its own tasks. `--continue <id>` gives a finished task more work in the same session and folder, within the same request and project. For example: a plan, then the code `--after` it, then a review `--after` that, then `--continue` on the code with the corrections.
 - **Memory from workers**: they add lines with `botctl remember "<line>"` and don't edit the file. If the conversation rewrites the file at that very moment, a line can get lost.
 - **Stop** in the chat ends the conversation's running message and drops its queue, except for results from other Bots. Tasks go on: the Stop next to each one, or `botctl cancel`, ends those.

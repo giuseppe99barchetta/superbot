@@ -88,6 +88,9 @@ pub struct Task {
     /// The finished task whose session it resumes.
     pub continues: Option<i64>,
     pub priority: i64,
+    /// Minutes it may run. None = RUN_TIMEOUT_MINUTES.
+    #[serde(rename = "timeout")]
+    pub timeout_min: Option<i64>,
     /// Times it went back to the queue because its harness was at its limit.
     pub attempts: i64,
     /// Asked from inside another task, which waits for it.
@@ -114,6 +117,8 @@ pub struct Options {
     #[serde(rename = "continue")]
     pub continues: Option<i64>,
     pub urgent: bool,
+    /// Minutes it may run. None = RUN_TIMEOUT_MINUTES.
+    pub timeout: Option<i64>,
 }
 
 /// A task's outcome: what to tell the asker, the "reply" message if one was queued, those of
@@ -209,6 +214,7 @@ fn task_row(r: &Row) -> rusqlite::Result<Task> {
         continues: r.get("continues")?,
         priority: r.get("priority")?,
         attempts: r.get("attempts")?,
+        timeout_min: r.get("timeout_min")?,
         nested: r.get("nested")?,
         created_at: r.get("created_at")?,
         started_at: r.get("started_at")?,
@@ -410,12 +416,12 @@ impl Db {
         let _ = c.execute("ALTER TABLE messages ADD COLUMN reply_to INTEGER", []);
         for col in [
             "title TEXT", "project TEXT", "dir TEXT", "repo TEXT", "lock TEXT", "model TEXT", "harness TEXT", "session_id TEXT",
-            "after_id INTEGER", "continues INTEGER", "priority INTEGER NOT NULL DEFAULT 0", "attempts INTEGER NOT NULL DEFAULT 0",
+            "after_id INTEGER", "continues INTEGER", "priority INTEGER NOT NULL DEFAULT 0", "attempts INTEGER NOT NULL DEFAULT 0", "timeout_min INTEGER",
         ] {
             let _ = c.execute(&format!("ALTER TABLE tasks ADD COLUMN {col}"), []);
         }
         c.prepare("SELECT reply_to FROM messages LIMIT 0")?;
-        c.prepare("SELECT title, project, dir, repo, lock, model, harness, session_id, after_id, continues, priority, attempts FROM tasks LIMIT 0")?; // a failed migration must stop the start
+        c.prepare("SELECT title, project, dir, repo, lock, model, harness, session_id, after_id, continues, priority, attempts, timeout_min FROM tasks LIMIT 0")?; // a failed migration must stop the start
         // One primary Bot: the oldest stays.
         c.execute_batch(
             "UPDATE bots SET primary_bot = 0 WHERE primary_bot = 1
@@ -572,9 +578,9 @@ impl Db {
         let routine = request(&tx, origin).is_some_and(|m| m.role == "routine");
         let priority = if o.urgent { 1 } else { -i64::from(routine) };
         tx.execute(
-            "INSERT INTO tasks (id, bot_id, asker_id, origin_id, status, title, project, dir, repo, lock, model, after_id, continues, priority, created_at)
-              VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            params![m.id, to, from, origin, title(o.title.as_deref().unwrap_or(text)), o.project, dir, o.repo, o.lock, o.model, o.after, o.continues, priority, m.created_at],
+            "INSERT INTO tasks (id, bot_id, asker_id, origin_id, status, title, project, dir, repo, lock, model, after_id, continues, priority, timeout_min, created_at)
+              VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![m.id, to, from, origin, title(o.title.as_deref().unwrap_or(text)), o.project, dir, o.repo, o.lock, o.model, o.after, o.continues, priority, o.timeout, m.created_at],
         )?;
         if let Some(id) = o.continues {
             tx.execute("UPDATE tasks SET (session_id, harness) = (SELECT session_id, harness FROM tasks WHERE id = ?) WHERE id = ?", [id, m.id])?;
