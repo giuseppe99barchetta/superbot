@@ -38,7 +38,8 @@ fn base(s: &Setting) -> (i64, &'static str) {
 }
 
 fn current(db: &Db, s: &Setting) -> (i64, &'static str) {
-    db.kv(&format!("set:{}", s.key)).map(|v| (v, "db")).unwrap_or_else(|| base(s))
+    // One out of range (a database changed by hand) counts as not saved.
+    db.kv(&format!("set:{}", s.key)).filter(|v| (s.min..=s.max).contains(v)).map(|v| (v, "db")).unwrap_or_else(|| base(s))
 }
 
 /// The value in force. Panics on a key that isn't listed: a typo in our own code.
@@ -96,5 +97,21 @@ mod tests {
             assert!(parse(&body).unwrap_err().contains(key), "{body}");
         }
         assert!(parse(&json!({})).is_err() && parse(&json!([1])).is_err() && parse(&json!(3)).is_err());
+    }
+
+    /// A saved value out of range (a database changed by hand) counts as not saved.
+    #[test]
+    fn a_saved_value_out_of_range_falls_back() {
+        let dir = std::env::temp_dir().join(format!("settings-range-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("app.sqlite")).unwrap();
+        for (v, want) in [(0, 3), (-1, 3), (7, 3), (6, 6)] {
+            db.set_kv("set:max_workers", v);
+            assert_eq!(get(&db, "max_workers"), want, "{v}");
+        }
+        db.set_kv("set:telegram_approvals", 2);
+        assert_eq!(get(&db, "telegram_approvals"), 1);
+        assert_eq!(list(&db)[1]["source"], json!("default"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
