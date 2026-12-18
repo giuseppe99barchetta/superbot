@@ -223,7 +223,7 @@ function renderSidebar() {
 
 // Chat
 const ACTIONS = `<div class="actions">
-  <button title="Copy" data-act="copy"><svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></svg></button>
+  <button title="Copy" aria-label="Copy" data-act="copy"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></svg></button>
 </div>`;
 
 function when(ts) {
@@ -580,16 +580,17 @@ $("composer").addEventListener("submit", (e) => {
 
 // New Bot window
 const COLORS = ["#f5f5f5", "#9a6b3f", "#e5484d", "#e8702e", "#e9a23b", "#4cc06a", "#4fb5a5", "#3b82f6", "#8b5cf6", "#e64a9c", "#7a7a7a"];
+const COLOR_NAMES = ["White", "Brown", "Red", "Orange", "Amber", "Green", "Teal", "Blue", "Violet", "Pink", "Gray"];
 const HARNESS_NAMES = { claude: "Claude Code", codex: "Codex", pi: "Pi" };
 const nb = { color: COLORS[0], shape: "waddle", harness: "claude" };
 const pickOne = (a) => a[Math.floor(Math.random() * a.length)];
 
 function renderNewBot() {
   $("nb-preview").innerHTML = avatar(nb.color, nb.shape, 150);
-  $("nb-shapes").innerHTML = Object.keys(SHAPES).map((s) =>
-    `<button type="button" class="nb-shape" data-shape="${s}" title="${s}">${avatar(nb.color, s, 60, s === nb.shape)}</button>`).join("");
-  $("nb-colors").innerHTML = COLORS.map((c) =>
-    `<button type="button" class="nb-color ${c === nb.color ? "on" : ""}" data-color="${c}" style="background:${c}" title="${c}"></button>`).join("");
+  write($("nb-shapes"), Object.keys(SHAPES).map((s) =>
+    `<button type="button" class="nb-shape" data-shape="${s}" title="${s}" aria-label="${cap(s)}" aria-pressed="${s === nb.shape}">${avatar(nb.color, s, 60, s === nb.shape)}</button>`).join("")); // write keeps the focus on the picked one
+  write($("nb-colors"), COLORS.map((c, i) =>
+    `<button type="button" class="nb-color ${c === nb.color ? "on" : ""}" data-color="${c}" style="background:${c}" title="${COLOR_NAMES[i]}" aria-label="${COLOR_NAMES[i]}" aria-pressed="${c === nb.color}"></button>`).join(""));
   const list = harnesses.length ? harnesses : Object.keys(HARNESS_NAMES);
   $("nb-harness").innerHTML = list.map((h) =>
     `<option value="${h}" ${h === nb.harness ? "selected" : ""}>${HARNESS_NAMES[h] || h}</option>`).join("");
@@ -601,16 +602,15 @@ function openNewBot() {
   $("nb-name").value = "";
   $("nb-error").hidden = true;
   renderNewBot();
-  $("nb").hidden = false;
-  $("nb-name").focus();
+  $("nb").showModal(); // focus goes to the name (autofocus), Esc closes, and the focus returns to "+"
 }
-const closeNewBot = () => { $("nb").hidden = true; };
+const closeNewBot = () => $("nb").close();
 
 $("new-btn").addEventListener("click", openNewBot);
 $("nb-close").addEventListener("click", closeNewBot);
 $("nb-cancel").addEventListener("click", closeNewBot);
-$("nb").addEventListener("mousedown", (e) => { if (e.target === $("nb")) closeNewBot(); });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("nb").hidden) closeNewBot(); });
+// A click outside closes it: closedby="any", and by hand where that isn't supported (Safari). The form fills the dialog.
+if (!("closedBy" in HTMLDialogElement.prototype)) $("nb").addEventListener("click", (e) => { if (e.target === $("nb")) closeNewBot(); });
 $("nb-name").addEventListener("input", () => { $("nb-create").disabled = !$("nb-name").value.trim(); });
 $("nb-form").addEventListener("click", (e) => {
   const t = e.target.closest("[data-shape], [data-color]");
@@ -918,7 +918,7 @@ $("details").addEventListener("focusout", (e) => {
   if (name && name !== bot(activeId)?.name) patchBot({ name });
   else e.target.value = bot(activeId)?.name ?? "";
 });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && details.open && $("nb").hidden) closeDetails(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && details.open && !$("nb").open) closeDetails(); });
 
 $("hidden-btn").addEventListener("click", () => { showHidden = !showHidden; renderSidebar(); });
 $("search-btn").addEventListener("click", () => {

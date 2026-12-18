@@ -55,7 +55,7 @@
 
     <main class="chat">
       <header class="chat-header">
-        <button class="icon-btn back-btn" id="back-btn" title="Back to Bots"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+        <button class="icon-btn back-btn" id="back-btn" title="Back to Bots" aria-label="Back to Bots"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
         <button class="bot-pill" id="bot-pill" aria-expanded="false" aria-controls="details"></button>
         <button class="share-btn screen-btn" id="screen-btn" title="Watch this Bot's screen">Screen</button>
         <button class="share-btn" id="share-btn">Share</button>
@@ -68,27 +68,27 @@
           <em class="status" id="typing-status"></em><button class="stop" id="stop">Stop</button></div></div>
       </section>
 
-      <button class="scroll-down" id="scroll-down" title="Scroll to bottom">
-        <svg viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></svg>
+      <button class="scroll-down" id="scroll-down" title="Scroll to bottom" aria-label="Scroll to bottom">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg>
       </button>
 
       <form class="composer" id="composer">
-        <button type="button" class="composer-plus" title="Attach">
-          <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+        <button type="button" class="composer-plus" title="Attach" aria-label="Attach">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
         </button>
-        <input id="input" autocomplete="off" />
-        <button type="button" class="composer-mic" title="Voice note">
-          <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
+        <input id="input" autocomplete="off" aria-label="Message" />
+        <button type="button" class="composer-mic" title="Voice note" aria-label="Voice note">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
         </button>
-        <button type="submit" class="composer-voice" title="Send">
-          <svg viewBox="0 0 24 24"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></svg>
+        <button type="submit" class="composer-voice" title="Send" aria-label="Send">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
         </button>
       </form>
       <div class="footnote"><b>SuperBot</b> · open source, self-hosted</div>
 
       <div class="model-bar" id="model-bar" hidden>
-        <select id="model-select" title="Model"></select>
-        <select id="effort-select" title="Reasoning effort"></select>
+        <select id="model-select" title="Model" aria-label="Model"></select>
+        <select id="effort-select" title="Reasoning effort" aria-label="Reasoning effort"></select>
       </div>
     </main>
 
@@ -127,8 +127,8 @@
       <div class="screen-bar">
         <span id="screen-title"></span>
         <button class="screen-take" id="screen-take">Take over</button>
-        <button class="icon-btn" id="screen-close" title="Close">
-          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        <button class="icon-btn" id="screen-close" title="Close" aria-label="Close screen">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
         </button>
       </div>
       <div class="screen-view">
@@ -138,20 +138,20 @@
       </div>
     </aside>
   </div>
-  <div class="modal-backdrop" id="nb" hidden>
-    <form class="modal" id="nb-form" autocomplete="off">
+  <dialog class="modal" id="nb" closedby="any" aria-labelledby="nb-title">
+    <form id="nb-form" autocomplete="off">
       <div class="modal-head">
-        <h3>Create New Bot</h3>
-        <button type="button" class="modal-close" id="nb-close" title="Close">
-          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        <h2 id="nb-title">Create New Bot</h2>
+        <button type="button" class="modal-close" id="nb-close" title="Close" aria-label="Close">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
         </button>
       </div>
       <div class="modal-body">
         <div class="nb-preview" id="nb-preview"></div>
-        <input class="nb-input" id="nb-name" maxlength="60" placeholder="Name your Bot" />
-        <div class="nb-shapes" id="nb-shapes"></div>
-        <div class="nb-colors" id="nb-colors"></div>
-        <div class="nb-error" id="nb-error" hidden></div>
+        <input class="nb-input" id="nb-name" maxlength="60" placeholder="Name your Bot" aria-label="Bot name" autofocus />
+        <div class="nb-shapes" id="nb-shapes" role="group" aria-label="Shape"></div>
+        <div class="nb-colors" id="nb-colors" role="group" aria-label="Color"></div>
+        <div class="nb-error" id="nb-error" role="alert" hidden></div>
       </div>
       <div class="modal-foot">
         <label class="nb-runs">Runs on <select id="nb-harness"></select></label>
@@ -159,7 +159,7 @@
         <button type="submit" class="nb-btn primary" id="nb-create">Create</button>
       </div>
     </form>
-  </div>
+  </dialog>
   <script src="app.js"></script>
 </body>
 </html>

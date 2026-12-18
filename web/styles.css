@@ -350,11 +350,14 @@
   .model-bar option { background: var(--n-main); color: var(--text); }
 
   /* New Bot window */
-  .modal-backdrop { position: fixed; inset: 0; background: var(--scrim); display: grid; place-items: center; z-index: 50; }
-  .modal-backdrop[hidden] { display: none; }
-  .modal { width: 620px; max-width: calc(100vw - 32px); max-height: calc(100vh - 32px); overflow-y: auto; background: var(--n-main); border: 1px solid var(--border); border-radius: var(--r-l); box-shadow: var(--shadow-2); }
+  /* Native modal <dialog>: top layer, focus kept inside, Esc. MWG dialog: no page scroll behind it. */
+  .modal {
+    width: 620px; max-width: calc(100vw - 32px); max-height: calc(100dvh - 32px); overflow-y: auto; overscroll-behavior: contain;
+    padding: 0; color: var(--text); background: var(--n-main); border: 1px solid var(--border); border-radius: var(--r-l); box-shadow: var(--shadow-2);
+    &::backdrop { background: var(--scrim); overflow: hidden; overscroll-behavior: contain; }
+  }
   .modal-head { display: flex; align-items: center; justify-content: space-between; padding: var(--s5) var(--s5) var(--s4) var(--s6); border-bottom: 1px solid var(--border); }
-  .modal-head h3 { margin: 0; font-size: var(--fs-22); font-weight: 600; }
+  .modal-head h2 { margin: 0; font-size: var(--fs-22); font-weight: 600; }
   .modal-close { width: 40px; height: 40px; display: grid; place-items: center; color: var(--dim); border-radius: var(--r-s); }
   .modal-close:hover { color: var(--text); background: var(--hover); }
   .modal-body { padding: var(--s5) var(--s6) var(--s6); display: flex; flex-direction: column; align-items: center; }
