@@ -6,6 +6,7 @@ mod cron;
 mod db;
 mod runner;
 mod screen;
+mod telegram;
 
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, StatusCode};
@@ -131,6 +132,7 @@ async fn main() {
 
     app.recover();
     cron::start(app.clone());
+    telegram::start(app.clone());
     if app.screens.is_some() {
         let app = app.clone();
         tokio::spawn(async move {

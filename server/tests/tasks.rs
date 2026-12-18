@@ -69,7 +69,7 @@ impl Server {
     fn http(&self, method: &str, path: &str, body: Value) -> (u16, String) {
         let body = if body.is_null() { String::new() } else { body.to_string() };
         let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
-        write!(s, "{method} {path} HTTP/1.0\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        write!(s, "{method} {path} HTTP/1.0\r\nAuthorization: Basic dTpwdw==\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
         let mut res = String::new();
         s.read_to_string(&mut res).unwrap();
         let (head, body) = res.split_once("\r\n\r\n").unwrap();
@@ -1930,4 +1930,139 @@ fn a_task_that_may_have_done_something_is_never_repeated() {
         assert!(s.delivered(&a, id).starts_with("Task failed: "), "case {i}");
         assert_eq!((s.read(&format!("effects-{b}")), s.attempts(id)), ("w\n".into(), 0), "case {i}: one write, never requeued");
     }
+}
+
+// Telegram: a fake `curl` plays the Bot API. It logs each call as "<method> <json body>"; the
+// test puts updates for getUpdates in `updates`, one file per batch.
+
+const FAKE_CURL: &str = r#"#!/bin/sh
+echo "$*" >> "$FAKE_DIR/curl-args"
+cfg=$(cat)
+url=$(printf '%s\n' "$cfg" | sed -n 's/^url = "\(.*\)"$/\1/p')
+data=$(printf '%s\n' "$cfg" | sed -n 's/^data-binary = "\(.*\)"$/\1/p' | sed 's/\\"/"/g; s/\\\\/\\/g')
+method=${url##*/}
+printf '%s %s\n' "$method" "$data" >> "$FAKE_DIR/curl-log"
+case "$url" in https://api.telegram.org/bottok:EN-123/*) ;; *) printf '{"ok":false}\n401'; exit 0;; esac
+if [ "$method" = getUpdates ]; then
+  if [ -e "$FAKE_DIR/updates" ]; then cat "$FAKE_DIR/updates"; rm "$FAKE_DIR/updates"; printf '\n200'; exit 0; fi
+  sleep 0.1; printf '{"ok":true,"result":[]}\n200'; exit 0
+fi
+printf '{"ok":true,"result":{"message_id":9}}\n200'
+"#;
+
+const CHAT: i64 = 4242;
+
+fn telegram() -> Server {
+    let dir = new_dir();
+    let curl = dir.join("bin/curl");
+    std::fs::write(&curl, FAKE_CURL).unwrap();
+    assert!(Command::new("chmod").arg("+x").arg(&curl).status().unwrap().success());
+    std::fs::write(dir.join("telegram.env"), format!("TELEGRAM_BOT_TOKEN=tok:EN-123\nTELEGRAM_CHAT_ID=\"{CHAT}\"\n")).unwrap();
+    let file: &'static str = Box::leak(dir.join("telegram.env").display().to_string().into_boxed_str());
+    Server::with(dir, &[("TELEGRAM_ENV_FILE", file)])
+}
+
+impl Server {
+    /// Hands Telegram updates to the poller and waits until it took them.
+    fn updates(&self, list: Value) {
+        std::fs::write(self.dir.join("updates.tmp"), json!({ "ok": true, "result": list }).to_string()).unwrap();
+        std::fs::rename(self.dir.join("updates.tmp"), self.dir.join("updates")).unwrap();
+        until("the poller", || !self.dir.join("updates").exists());
+    }
+
+    /// Calls to the fake Bot API of this method, with their bodies.
+    fn sent(&self, method: &str) -> Vec<Value> {
+        let log = self.read("curl-log");
+        log.lines().filter_map(|l| l.strip_prefix(&format!("{method} "))).map(|b| serde_json::from_str(b).unwrap()).collect()
+    }
+}
+
+fn text_update(id: i64, chat: i64, text: &str) -> Value {
+    json!({ "update_id": id, "message": { "message_id": id, "chat": { "id": chat, "type": "private" }, "from": { "id": chat }, "text": text } })
+}
+
+#[test]
+fn telegram_messages_reach_the_main_bot_and_answers_go_back() {
+    let s = telegram();
+    let main = s.primary();
+    let long = "x".repeat(10_000);
+    s.script(&main, &format!(r#"case "$PROMPT" in *long*) say "{long}";; *) say "hi back";; esac"#));
+    s.updates(json!([text_update(1, CHAT, "hello"), text_update(2, 999, "intruder")]));
+    until("the answer", || s.sent("sendMessage").len() == 1);
+    let users: Vec<_> = s.role(&main, "user").iter().map(|m| m["text"].as_str().unwrap().to_string()).collect();
+    assert_eq!(users, ["[da Telegram] hello"]);
+    assert_eq!(s.sent("sendMessage")[0], json!({ "chat_id": CHAT, "text": "hi back" }));
+
+    // Long answers come in parts, in order.
+    s.updates(json!([text_update(3, CHAT, "long one")]));
+    until("the parts", || s.sent("sendMessage").len() == 4);
+    let parts: Vec<String> = s.sent("sendMessage")[1..].iter().map(|m| m["text"].as_str().unwrap().into()).collect();
+    assert_eq!(parts.iter().map(|p| p.len()).collect::<Vec<_>>(), [4096, 4096, 1808]);
+    assert_eq!(parts.concat(), long);
+
+    // A message written in the app stays there.
+    s.user(&main, "from the app");
+    s.idle();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(s.sent("sendMessage").len(), 4);
+
+    // The token is never in arguments, nor in what the harness inherits.
+    s.script(&main, r#"env > "$FAKE_DIR/env"; ps -o args= -e > "$FAKE_DIR/ps"; say ok"#);
+    s.user(&main, "show env");
+    s.idle();
+    for f in ["env", "ps", "curl-args"] {
+        assert!(!s.read(f).is_empty() && !s.read(f).contains("tok:EN-123"), "{f}");
+    }
+}
+
+#[test]
+fn telegram_commands_and_delegated_results() {
+    let s = telegram();
+    let (main, ben) = (s.primary(), s.bot("Ben"));
+    s.script(&ben, "say from-ben");
+    s.updates(json!([text_update(1, CHAT, "/bots"), text_update(2, CHAT, "/ben do it"), text_update(3, CHAT, "/nobody hi")]));
+    until("answers", || s.sent("sendMessage").len() == 3);
+    let texts: Vec<_> = s.sent("sendMessage").iter().map(|m| m["text"].as_str().unwrap().to_string()).collect();
+    assert!(texts.contains(&"/assistant\n/ben".into()), "{texts:?}");
+    assert!(texts.contains(&"[Ben] from-ben".into()), "{texts:?}");
+    assert!(texts.contains(&"No Bot by that name. /bots lists them.".into()), "{texts:?}");
+
+    // The main Bot delegates; its answer to the result goes to Telegram too.
+    s.script(&main, r#"case "$PROMPT" in "(Result"*) say "result: got it";; *) botctl delegate Ben "work" > /dev/null; say "delegated";; esac"#);
+    s.script(&ben, "say done-by-ben");
+    s.updates(json!([text_update(4, CHAT, "please delegate")]));
+    until("the result", || s.sent("sendMessage").iter().any(|m| m["text"].as_str().unwrap().starts_with("result:")));
+    s.idle();
+    let before = s.sent("sendMessage").len();
+    s.user(&main, "from the app");
+    s.idle();
+    until("the app's result", || s.role(&main, "bot").iter().filter(|m| m["text"].as_str().unwrap().starts_with("result:")).count() == 2);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(s.sent("sendMessage").len(), before, "nothing from the app's request");
+}
+
+#[test]
+fn telegram_offset_survives_a_restart() {
+    let mut s = telegram();
+    let main = s.primary();
+    s.updates(json!([text_update(7, CHAT, "once")]));
+    until("delivered", || s.role(&main, "user").len() == 1);
+    s.idle();
+    s.restart("TERM");
+    until("polled again", || s.sent("getUpdates").last().is_some_and(|b| b["offset"] == json!(8)));
+    // Telegram would send it again only without the offset.
+    assert_eq!(s.role(&main, "user").len(), 1);
+}
+
+#[test]
+fn without_telegram_no_curl_runs() {
+    let s = Server::start();
+    let curl = s.dir.join("bin/curl");
+    std::fs::write(&curl, FAKE_CURL).unwrap();
+    assert!(Command::new("chmod").arg("+x").arg(&curl).status().unwrap().success());
+    let main = s.primary();
+    s.user(&main, "hello");
+    s.idle();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(s.read("curl-log"), "");
 }

@@ -723,6 +723,18 @@ impl Db {
         request(&self.c(), id)
     }
 
+    /// Bot bubbles after `after`, oldest first, each with the request it answers.
+    pub fn bubbles_after(&self, after: i64) -> Vec<(Message, Option<Message>)> {
+        let c = self.c();
+        let mut s = c.prepare("SELECT * FROM messages WHERE id > ? AND role = 'bot' ORDER BY id").unwrap();
+        let list: Vec<Message> = s.query_map([after], message_row).unwrap().filter_map(Result::ok).collect();
+        list.into_iter().map(|m| { let r = request(&c, m.reply_to); (m, r) }).collect()
+    }
+
+    pub fn last_id(&self) -> i64 {
+        self.c().query_row("SELECT coalesce(max(id), 0) FROM messages", [], |r| r.get(0)).unwrap_or(0)
+    }
+
     pub fn set_status(&self, id: i64, status: &str) {
         self.c().execute("UPDATE messages SET status = ? WHERE id = ?", params![status, id]).unwrap();
     }
