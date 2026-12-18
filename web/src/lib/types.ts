@@ -182,3 +182,16 @@ export type ServerEvent =
   | { type: "routine"; botId: string; id: string; enabled: boolean | null }
   | { type: "settings" }
   | { type: "resync" };
+
+/** GET /api/update, and `state` of /api/version: deploy/update's phase. */
+export interface UpdateState {
+  phase: "idle" | "preparing" | "failed" | "up_to_date" | "armed" | "installing" | "done" | "rolling_back" | "rolled_back";
+  commit: string | null;
+  error?: string;
+}
+export interface VersionView {
+  commit: string; // "dev" for a build by hand
+  /** null: updates are off on this server. */
+  update: { available: boolean; tip?: string; count?: number; commits?: { sha: string; subject: string }[]; checked_at: number; error?: string } | null;
+  state: UpdateState | null;
+}
