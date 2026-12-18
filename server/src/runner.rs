@@ -552,14 +552,15 @@ impl App {
                 self.say(&id, msg.id, &draft, false);
             }
 
-            // The harness lost its session (e.g. its files were wiped): start fresh once.
+            // The harness lost its session (e.g. its files were wiped): start fresh once, but only if
+            // nothing ran (D5) and the harness is not at its limit (the pause comes first).
             let lost = errors.iter().any(|m| {
                 let m = m.to_lowercase();
                 m.contains("no conversation found")
                     || ((m.contains("session") || m.contains("conversation"))
                         && (m.contains("not found") || m.contains("no such") || m.contains("does not exist")))
             });
-            if lost && session.is_some() && replies == 0 && attempt == 0 {
+            if lost && session.is_some() && replies == 0 && tools == 0 && attempt == 0 && !limit_hit(&errors) {
                 save_session(None);
                 session = None;
                 continue;

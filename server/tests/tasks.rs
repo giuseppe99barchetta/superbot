@@ -1623,7 +1623,7 @@ fn updates_dont_carry_private_text() {
     s.json("DELETE", &path, Value::Null);
 
     s.script(&b, r#"printf '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"login LEAK-command"}}]}}\n'
-        case "$PROMPT" in *fail*) echo LEAK-error >&2; exit 1;; esac; say done"#);
+        case "$PROMPT" in *fail*) echo LEAK-error >&2; exit 1;; esac; say LEAK-result"#);
     let args = ["delegate", "--title", "SECRET-title", "--project", "SECRET-project", "--lock", "SECRET-lock", "Ben", "SECRET-prompt"];
     let ids = [&args[..], &["delegate", "Ben", "SECRET-first-line fail"]].map(|args| task_id(&s.ok(&a, args)));
     until("both to end", || ids.iter().all(|id| ["done", "failed"].contains(&s.task(*id).0.as_str())));
@@ -1642,6 +1642,24 @@ fn updates_dont_carry_private_text() {
         }
     }
     assert_eq!(seen.iter().filter(|e| e["type"] == "routine").count(), 5);
+}
+
+/// P1 adds one event to the stream: a harness at its limit, with its name and until when, nothing else.
+#[test]
+fn a_paused_harness_sends_no_text() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    let seen = updates(&s);
+    s.script(&b, &claude_limit("LEAK rate limit reached"));
+    let id = task_id(&s.ok(&a, &["delegate", "--title", "SECRET-title", "Ben", "SECRET-prompt"]));
+    until("back in the queue", || s.attempts(id) == 1);
+    until("the pause", || seen.lock().unwrap().iter().any(|e| e["type"] == "harness_paused"));
+    for e in seen.lock().unwrap().iter() {
+        assert!(!e.to_string().contains("SECRET") && !e.to_string().contains("LEAK"), "{e}");
+        if e["type"] == "harness_paused" {
+            assert_eq!(e.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(), ["harness", "type", "until"]);
+        }
+    }
 }
 
 #[test]
@@ -1729,6 +1747,30 @@ fn a_task_that_did_something_is_never_repeated() {
     let id = task_id(&s.ok(&a, &["delegate", "Ben", "one"]));
     assert_eq!(s.delivered(&a, id), format!("Task failed: {CLAUDE_LIMIT}"));
     assert_eq!((s.runs(&b).len(), s.attempts(id)), (1, 0));
+}
+
+/// "session not found" alone starts a fresh session once; with a limit, or after a tool, it must not.
+#[test]
+fn a_lost_session_at_the_limit_is_never_repeated() {
+    let s = Server::with(new_dir(), &[("QUOTA_PAUSE_MINUTES", "0")]);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    let tool = r#"printf '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}\n'"#;
+    s.script(&b, &format!("{tool}; {}", claude_limit("session not found: rate limit reached")));
+    let id = task_id(&s.ok(&a, &["delegate", "Ben", "one"]));
+    assert_eq!(s.delivered(&a, id), "Task failed: session not found: rate limit reached");
+    assert_eq!((s.runs(&b).len(), s.attempts(id)), (1, 0));
+}
+
+#[test]
+fn a_lost_session_at_the_limit_waits_for_it() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&b, &claude_limit("session not found: rate limit reached"));
+    let id = task_id(&s.ok(&a, &["delegate", "Ben", "one"]));
+    until("back in the queue", || s.attempts(id) == 1);
+    assert!(s.paused()["claude"].as_i64().unwrap() > db_now());
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(s.runs(&b).len(), 1, "no fresh session while the harness is paused");
 }
 
 #[test]
