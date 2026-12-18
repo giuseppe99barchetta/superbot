@@ -360,9 +360,10 @@ export class Store {
   set input(v: string) { if (this.activeId) this.setDraft(this.activeId, v); }
 
   /** Sends the Bot's draft. True when the server took it; then only that text leaves the draft. Never sends twice at once. */
-  async send(id = this.activeId) {
+  async send(id = this.activeId, again = false) {
     const text = this.draftOf(id).trim();
     if (!id || !this.bot(id) || !text || this.sending[id]?.state === "busy") return false;
+    if (this.sending[id]?.state === "unsure" && this.sending[id]!.text === text && !again) return false; // it may have arrived: only Send again repeats it
     const n = [...text].length;
     if (n > MAX_TEXT) {
       this.sending[id] = { text, state: "toolong", error: `Too long to send: ${n.toLocaleString("en")} characters, the limit is ${MAX_TEXT.toLocaleString("en")}. Shorten it or send it in parts.` };
@@ -385,7 +386,7 @@ export class Store {
   /** Retry, or Send again: only the text that didn't go, of that Bot. */
   resend(id: string) {
     const s = this.sending[id];
-    return s && (s.state === "failed" || s.state === "unsure") && this.draftOf(id).trim() === s.text ? this.send(id) : Promise.resolve(false);
+    return s && (s.state === "failed" || s.state === "unsure") && this.draftOf(id).trim() === s.text ? this.send(id, true) : Promise.resolve(false);
   }
 
   /** Picks option `k` of a card, from the chat or from Needs you. Not sent: the card stays open. */

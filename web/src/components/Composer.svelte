@@ -18,6 +18,8 @@
   // Sending, its error and the text are the store's, per Bot: they outlive this component and never mix Bots.
   const out = $derived(b ? store.sending[b.id] : undefined);
   const busy = $derived(out?.state === "busy");
+  // After an unsure send the same text goes again only with "Send again", never with Enter or this button.
+  const held = $derived(out?.state === "unsure" && out.text === store.input.trim());
 
   // Meanwhile the field is read-only, so a second Enter can't send it twice.
   async function submit(e?: SubmitEvent) {
@@ -104,7 +106,7 @@
         {/key}
       {/if}
       <span class="composer-hint hide-narrow"><kbd>Enter</kbd> send · <kbd>Shift</kbd> <kbd>Enter</kbd> new line</span>
-      <button type="submit" class="send" aria-label="Send" disabled={busy || !store.input.trim()}><Icon name="up" /></button>
+      <button type="submit" class="send" aria-label="Send" disabled={busy || held || !store.input.trim()}><Icon name="up" /></button>
     </div>
   </form>
 </div>

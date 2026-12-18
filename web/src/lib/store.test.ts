@@ -255,6 +255,21 @@ test("no answer after the POST: unsure, nothing sent again by itself, text kept"
   assert.equal(calls.filter((c) => c.startsWith("POST")).length, 2);
 });
 
+test("after an unsure send, Enter or Send never POST it again; only Send again does", async () => {
+  const s = fresh();
+  await s.load();
+  s.input = "deploy now";
+  routes["/api/bots/p/messages"] = new TypeError("Failed to fetch");
+  assert.equal(await s.send(), false);
+  routes["/api/bots/p/messages"] = msg(9, "p", { role: "user", text: "deploy now" });
+  assert.equal(await s.send(), false, "a held Enter repeats the ordinary send");
+  assert.equal(await s.send(), false);
+  assert.equal(calls.filter((c) => c.startsWith("POST")).length, 1, "no second POST without Send again");
+  assert.equal(s.sending.p?.state, "unsure");
+  assert.equal(await s.resend("p"), true);
+  assert.equal(calls.filter((c) => c.startsWith("POST")).length, 2);
+});
+
 test("a refusal (4xx) is certain: a normal Retry", async () => {
   const s = fresh();
   await s.load();
