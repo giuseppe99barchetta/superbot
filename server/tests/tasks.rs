@@ -1905,7 +1905,9 @@ fn a_task_that_may_have_done_something_is_never_repeated() {
     const PI_END: &str = r#"{"type":"tool_execution_end","toolName":"bash","result":{}}"#;
     const PI_NEW: &str = r#"{"type":"something_new"}"#;
     const PI_LIMIT: &str = r#"{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"rate limit reached"}}"#;
-    let cases: [(&str, &[&str]); 10] = [
+    // Review P1-3: a result told only in agent_end. Pi is never run again at all, even after plain text alone.
+    const PI_AGENT_END: &str = r#"{"type":"agent_end","messages":[{"role":"toolResult","toolCallId":"a","toolName":"bash","content":[{"type":"text","text":"ok"}],"isError":false}]}"#;
+    let cases: [(&str, &[&str]); 12] = [
         ("codex", &[THREAD, WRITE, LIMIT]),
         ("codex", &[THREAD, WRITE, LOST]),
         ("codex", &[THREAD, SHELL, LIMIT]),
@@ -1916,6 +1918,8 @@ fn a_task_that_may_have_done_something_is_never_repeated() {
         ("claude", &[CLAUDE_RESULT, CLAUDE_LIMIT]),
         ("claude", &[CLAUDE_NEW, CLAUDE_LIMIT]),
         ("pi", &[PI_END, PI_NEW, PI_LIMIT]),
+        ("pi", &[PI_LIMIT, PI_AGENT_END]),
+        ("pi", &[PI_LIMIT]),
     ];
     for (i, (harness, lines)) in cases.iter().enumerate() {
         let name = format!("Ben{i}");

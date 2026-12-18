@@ -65,7 +65,13 @@ impl Adapter for Pi {
                 out.push(AgentEvent::Tool { name: str_of(e, "toolName").into(), detail: describe(&e["args"]) })
             }
             "turn_end" if e["toolResults"].as_array().is_none_or(|r| r.is_empty()) => {}
-            "session" | "agent_start" | "agent_end" | "turn_start" | "auto_retry_start" | "auto_retry_end"
+            // The summary may hold results not told before (review P1-3).
+            "agent_end" if e["messages"].as_array().into_iter().flatten().all(|m| match str_of(m, "role") {
+                "user" => true,
+                "assistant" => only_text(m),
+                _ => false,
+            }) => {}
+            "session" | "agent_start" | "turn_start" | "auto_retry_start" | "auto_retry_end"
             | "auto_compaction_start" | "auto_compaction_end" => {}
             // Tool runs and results, tool calls, and anything unknown: something may have run.
             _ => out.push(AgentEvent::Activity),
@@ -86,6 +92,11 @@ impl Adapter for Pi {
                 Some(ModelOption { label: id.clone(), id, efforts: if thinks { efforts.clone() } else { vec![] }, aliases: vec![] })
             })
             .collect()
+    }
+
+    /// Its events are not proven complete (review P1-3) and no Bot here uses it: never run twice.
+    fn may_repeat(&self) -> bool {
+        false
     }
 }
 

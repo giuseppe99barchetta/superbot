@@ -443,9 +443,9 @@ impl App {
     }
 
     async fn run_one(self: &Arc<Self>, bot: Bot, msg: &Message, dir: Option<&Path>, abort: watch::Receiver<AbortReason>, timeout: Duration) -> End {
-        if adapters::get(&bot.harness).is_none() {
+        let Some(may_repeat) = adapters::get(&bot.harness).map(|a| a.may_repeat()) else {
             return self.fail(&bot.id, msg.id, "failed", format!("Unknown harness \"{}\".", bot.harness));
-        }
+        };
         self.init_bot_files(&bot);
         let from = || msg.from_bot.as_deref().and_then(|id| self.db.bot(id)).map(|b| format!("{} (id {})", b.name, b.id)).unwrap_or("another Bot".into());
         let task = dir.and_then(|_| self.db.task(msg.id));
@@ -561,7 +561,7 @@ impl App {
                     || ((m.contains("session") || m.contains("conversation"))
                         && (m.contains("not found") || m.contains("no such") || m.contains("does not exist")))
             });
-            if lost && session.is_some() && replies == 0 && acted == 0 && attempt == 0 && !limit_hit(&errors) {
+            if lost && may_repeat && session.is_some() && replies == 0 && acted == 0 && attempt == 0 && !limit_hit(&errors) {
                 save_session(None);
                 session = None;
                 continue;
@@ -579,7 +579,7 @@ impl App {
                     if limit_hit(&errors) {
                         self.pause(&bot.harness, resume_at(&errors, Local::now(), self.cfg.quota_pause));
                         // Only plain text came, so running the task again repeats nothing.
-                        if dir.is_some() && replies == 0 && acted == 0 && self.db.requeue(msg.id, MAX_ATTEMPTS) {
+                        if may_repeat && dir.is_some() && replies == 0 && acted == 0 && self.db.requeue(msg.id, MAX_ATTEMPTS) {
                             return ("queued", None);
                         }
                     }

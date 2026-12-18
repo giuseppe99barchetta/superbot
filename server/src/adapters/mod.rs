@@ -53,6 +53,10 @@ pub trait Adapter: Send {
     fn on_event(&mut self, e: &Value, out: &mut Vec<AgentEvent>);
     /// Models this harness can run here, with their reasoning efforts. Blocking.
     fn models(&self) -> Vec<ModelOption>;
+    /// Whether a run that only wrote text may run again (at the limit, or with its session lost).
+    fn may_repeat(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -298,6 +302,7 @@ mod tests {
             ("pi", r#"{"type":"turn_end","message":{},"toolResults":[]}"#),
             ("pi", r#"{"type":"auto_retry_start","attempt":1}"#),
             ("pi", r#"{"type":"agent_end","messages":[]}"#),
+            ("pi", r#"{"type":"agent_end","messages":[{"role":"user","content":[{"type":"text","text":"go"}]},{"role":"assistant","content":[{"type":"text","text":"hi"}]}]}"#),
         ];
         for (h, l) in text {
             assert!(!acted(h, &[l]), "{h}: {l}");
@@ -332,6 +337,8 @@ mod tests {
             ("pi", r#"{"type":"message_end","message":{"role":"toolResult","content":[]}}"#),
             ("pi", r#"{"type":"turn_end","message":{},"toolResults":[{}]}"#),
             ("pi", r#"{"type":"something_new"}"#),
+            ("pi", r#"{"type":"agent_end","messages":[{"role":"toolResult","toolName":"bash","content":[]}]}"#),
+            ("pi", r#"{"type":"agent_end","messages":[{"role":"assistant","content":[{"type":"toolCall","name":"bash"}]}]}"#),
         ];
         for (h, l) in ran {
             assert!(acted(h, &[l]), "{h}: {l}");
