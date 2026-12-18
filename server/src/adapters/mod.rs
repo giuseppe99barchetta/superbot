@@ -79,10 +79,12 @@ pub fn tool_list(dir: &Path, mut mcp: Vec<(String, bool)>) -> Value {
     let mut skills: Vec<(String, String)> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
+        .take(MAX_ENTRIES)
         .flatten()
         .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
         .filter_map(|e| {
-            let text = std::fs::read_to_string(e.path().join("SKILL.md")).ok()?;
+            // The front matter is at the top: 64 KB is plenty.
+            let text = String::from_utf8_lossy(&read_capped(&e.path().join("SKILL.md"), 64 << 10, false)?).into_owned();
             let name = front_matter(&text, "name").unwrap_or_else(|| e.file_name().to_string_lossy().into());
             Some((name, front_matter(&text, "description").unwrap_or_default().chars().take(300).collect()))
         })
@@ -92,6 +94,27 @@ pub fn tool_list(dir: &Path, mut mcp: Vec<(String, bool)>) -> Value {
     let skills: Vec<Value> = skills.into_iter().map(|(name, description)| json!({ "name": name, "description": description })).collect();
     let mcp: Vec<Value> = mcp.into_iter().map(|(name, url)| json!({ "name": name, "kind": if url { "url" } else { "command" } })).collect();
     json!({ "skills": skills, "mcp": mcp })
+}
+
+/// The most entries read from one folder of skills or sessions.
+pub const MAX_ENTRIES: usize = 5000;
+
+/// The most bytes of a harness config read; one cut short fails to parse and lists nothing.
+pub const CONFIG_MAX: u64 = 8 << 20;
+
+/// At most `max` bytes of a regular file: its start, or with `tail` its end. Never through a link
+/// as the file itself, never waiting on a FIFO, never reading a device.
+pub fn read_capped(path: &Path, max: u64, tail: bool) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()?;
+    let len = f.metadata().ok().filter(|m| m.is_file())?.len();
+    if tail {
+        f.seek(SeekFrom::Start(len.saturating_sub(max))).ok()?;
+    }
+    let mut buf = Vec::new();
+    f.take(max).read_to_end(&mut buf).ok()?;
+    Some(buf)
 }
 
 /// One key of a SKILL.md's front matter: its line, or with `>` or `|` the indented lines after it.
@@ -548,5 +571,30 @@ mod tests {
         for (h, l) in ran {
             assert!(acted(h, &[l]), "{h}: {l}");
         }
+    }
+}
+
+#[cfg(test)]
+mod bounded_reads {
+    use super::*;
+
+    /// A FIFO, a link to /dev/zero, and a huge sparse SKILL.md are never waited on nor read whole.
+    #[test]
+    fn special_and_huge_skill_files_are_skipped_or_cut() {
+        let dir = std::env::temp_dir().join(format!("skills-special-{}", std::process::id()));
+        for d in ["fifo", "zero", "big", "ok"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        assert!(std::process::Command::new("mkfifo").arg(dir.join("fifo/SKILL.md")).status().unwrap().success());
+        std::os::unix::fs::symlink("/dev/zero", dir.join("zero/SKILL.md")).unwrap();
+        let big = std::fs::File::create(dir.join("big/SKILL.md")).unwrap();
+        std::os::unix::fs::FileExt::write_at(&big, b"---\nname: big\ndescription: d\n---\n", 0).unwrap();
+        big.set_len(8 << 30).unwrap();
+        std::fs::write(dir.join("ok/SKILL.md"), "---\nname: ok\ndescription: fine\n---\n").unwrap();
+        let started = std::time::Instant::now();
+        let names: Vec<Value> = tool_list(&dir, vec![])["skills"].as_array().unwrap().iter().map(|s| s["name"].clone()).collect();
+        assert_eq!(names, [json!("big"), json!("ok")]);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

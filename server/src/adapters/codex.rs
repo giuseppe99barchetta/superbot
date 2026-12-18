@@ -2,7 +2,7 @@
 //! Limitation: Codex fixes its instructions when a session starts, so later memory
 //! changes reach it only through its memory file, not the system prompt.
 
-use super::{output, short, str_of, tool_list, Adapter, AgentEvent, ModelOption, RunInput};
+use super::{output, read_capped, short, str_of, tool_list, CONFIG_MAX, MAX_ENTRIES, Adapter, AgentEvent, ModelOption, RunInput};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -129,7 +129,8 @@ impl Adapter for Codex {
     /// Skills in $CODEX_HOME/skills, MCP servers from config.toml.
     fn tools(&self) -> Value {
         let home = home().unwrap_or_default();
-        tool_list(&home.join("skills"), mcp_servers(&std::fs::read_to_string(home.join("config.toml")).unwrap_or_default()))
+        let config = read_capped(&home.join("config.toml"), CONFIG_MAX, false).unwrap_or_default();
+        tool_list(&home.join("skills"), mcp_servers(&String::from_utf8_lossy(&config)))
     }
 }
 
@@ -167,12 +168,12 @@ fn mcp_servers(toml: &str) -> Vec<(String, bool)> {
 
 /// The last running totals in the thread's session file (sessions/YYYY/MM/DD/rollout-...-<id>.jsonl),
 /// from the last line that has all three as numbers; none if there is no such file or line.
-/// shortcut: reads the whole file and walks every day's folder on each resume; fine at a few MB and a few hundred files.
+/// shortcut: walks every day's folder on each resume; fine at a few hundred files.
 fn last_totals(home: &Path, id: &str) -> Option<Totals> {
     let suffix = format!("-{id}.jsonl");
     let file = session_files(home).find(|f| f.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(&suffix)))?;
-    // Bytes, line by line: a cut last line (even mid UTF-8) must not hide the valid ones before it.
-    let bytes = std::fs::read(file).ok()?;
+    // Bytes, line by line: a cut first or last line (even mid UTF-8) must not hide the valid ones.
+    let bytes = read_capped(&file, SESSION_TAIL, true)?;
     bytes.split(|b| *b == b'\n').rev().filter_map(|l| serde_json::from_slice::<Value>(l).ok()).find_map(|v| {
         let u = &v["payload"]["info"]["total_token_usage"];
         (v["payload"]["type"] == "token_count").then_some(())?;
@@ -180,10 +181,19 @@ fn last_totals(home: &Path, id: &str) -> Option<Totals> {
     })
 }
 
-/// Every session file: sessions/YYYY/MM/DD/*.
+/// How much of the end of a session file is read. Codex writes totals and limits after every turn.
+/// shortcut: a turn that wrote more than this since its last totals reads as none; read back by blocks if that turns up.
+const SESSION_TAIL: u64 = 4 << 20;
+
+/// Every session file: sessions/YYYY/MM/DD/*.jsonl, real folders and files only, never through a link.
 fn session_files(home: &Path) -> impl Iterator<Item = PathBuf> {
-    let list = |p: PathBuf| std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path());
-    list(home.join("sessions")).flat_map(list).flat_map(list).flat_map(list)
+    let list = |dirs: bool| {
+        move |p: PathBuf| {
+            let real = move |e: &std::fs::DirEntry| e.file_type().is_ok_and(|t| if dirs { t.is_dir() } else { t.is_file() && e.path().extension().is_some_and(|x| x == "jsonl") });
+            std::fs::read_dir(p).into_iter().flatten().take(MAX_ENTRIES).flatten().filter(real).map(|e| e.path())
+        }
+    };
+    list(true)(home.join("sessions")).flat_map(list(true)).flat_map(list(true)).flat_map(list(false))
 }
 
 /// The usage windows in the last line with `rate_limits` of the newest of the last 20 session files
@@ -192,7 +202,7 @@ fn last_limits(home: &Path, now: i64) -> Option<Value> {
     let mut files: Vec<(std::time::SystemTime, PathBuf)> = session_files(home).filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f))).collect();
     files.sort_by_key(|f| std::cmp::Reverse(f.0));
     files.into_iter().take(20).find_map(|(mtime, f)| {
-        let bytes = std::fs::read(f).ok()?;
+        let bytes = read_capped(&f, SESSION_TAIL, true)?;
         let line = bytes.split(|b| *b == b'\n').rev().filter_map(|l| serde_json::from_slice::<Value>(l).ok()).find(|v| v["payload"]["rate_limits"].is_object())?;
         let mtime = mtime.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
         Some(windows(&line, mtime, now))
@@ -260,6 +270,29 @@ mod tests {
             [mcp_servers.\"web.site\"]\nurl = \"https://example.test/mcp\"\n[mcp_servers.only.env]\nTOKEN = \"s\"\n[profiles.mcp_servers.x]\nurl = \"y\"\n";
         assert_eq!(mcp_servers(toml), [("files".into(), false), ("web.site".into(), true), ("only".into(), false)]);
         assert!(mcp_servers("").is_empty());
+    }
+
+    /// Reviewer's case: a FIFO, a link to /dev/zero, and a huge sparse file among the sessions are
+    /// never waited on nor read whole; the valid line at the end of the huge one still counts.
+    #[test]
+    fn special_and_huge_session_files_are_skipped_or_read_at_the_tail() {
+        let home = std::env::temp_dir().join(format!("codex-special-{}", std::process::id()));
+        let day = home.join("sessions/2026/12/18");
+        std::fs::create_dir_all(&day).unwrap();
+        let fifo = day.join("rollout-fifo-t1.jsonl");
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+        std::os::unix::fs::symlink("/dev/zero", day.join("rollout-zero-t2.jsonl")).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", home.join("sessions/2026/12/17")).unwrap();
+        let big = std::fs::File::create(day.join("rollout-big-t3.jsonl")).unwrap();
+        big.set_len(8 << 30).unwrap();
+        let tail = format!("\n{LINE}\n{{\"payload\":{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":5,\"cached_input_tokens\":1,\"output_tokens\":2}}}}}}}}\n");
+        std::os::unix::fs::FileExt::write_at(&big, tail.as_bytes(), 8 << 30).unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(last_limits(&home, 0).unwrap()["five_hour"]["used_percent"], json!(28.0));
+        assert_eq!(last_totals(&home, "t3"), Some([5, 1, 2]));
+        assert_eq!((last_totals(&home, "t1"), last_totals(&home, "t2")), (None, None));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

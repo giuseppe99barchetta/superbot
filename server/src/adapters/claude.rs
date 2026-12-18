@@ -1,7 +1,7 @@
 //! Claude Code CLI: `claude -p --output-format stream-json`.
 //! Resumes with `--resume <session id>`. The system prompt is applied fresh every run.
 
-use super::{describe, new_uuid, num, str_of, tool_list, Adapter, AgentEvent, ModelOption, RunInput};
+use super::{describe, new_uuid, num, read_capped, str_of, tool_list, CONFIG_MAX, Adapter, AgentEvent, ModelOption, RunInput};
 use crate::NoSecrets;
 use serde_json::{json, Value};
 
@@ -104,7 +104,7 @@ impl Adapter for Claude {
     /// Skills in ~/.claude/skills, MCP servers from `mcpServers` in ~/.claude.json.
     fn tools(&self) -> Value {
         let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-        let cfg: Value = std::fs::read_to_string(home.join(".claude.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let cfg: Value = read_capped(&home.join(".claude.json"), CONFIG_MAX, false).and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
         let mcp = cfg["mcpServers"].as_object().into_iter().flatten().map(|(name, v)| (name.clone(), v.get("url").is_some())).collect();
         tool_list(&home.join(".claude/skills"), mcp)
     }
