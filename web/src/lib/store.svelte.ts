@@ -5,6 +5,7 @@ import type { BotPatch } from "./api.ts";
 import type { Bot, Limits, Message, PendingCard, Routine, ServerEvent, Task, TaskDetail } from "./types.ts";
 import { move } from "./motion.ts";
 import { quote } from "./msg.ts";
+import { taskDraft } from "./taskdraft.svelte.ts";
 
 export type View = "chat" | "inbox" | "tasks"; // what the middle column shows
 export type Pane = "list" | "main" | "panel"; // phone: the one pane on screen
@@ -191,7 +192,9 @@ export class Store {
         if (e.until) this.paused[e.harness] = e.until;
         else delete this.paused[e.harness];
         break;
+      case "taskDraft": taskDraft[e.id] = e.text; break; // "" (the answer is final) replaces too: a stale tail never comes back
       case "task":
+        if (e.status !== "running" && e.status !== "queued") delete taskDraft[e.id];
         if (e.bot === this.details.bot || this.allTasks()) this.refresh(this.fetchTasks);
         if (this.view === "tasks") this.refresh(this.fetchBoard);
         break;
@@ -576,6 +579,14 @@ export class Store {
   async loadResult(id: number) {
     this.results[id] = "loading";
     try { this.results[id] = await api.getTask(id); } catch { this.results[id] = "failed"; }
+  }
+
+  /** A new task from a finished one, with `text` changed or as it was. Returns its id (toast, and selected in Tasks); throws the message. */
+  async retryTask(id: number, text?: string) {
+    const { id: n } = await api.retryTask(id, text);
+    this.toast(`Task #${n} started.`);
+    this.tasksSel = n;
+    return n;
   }
 
   /** key: a task id, or "chat-" and the Bot's id. */

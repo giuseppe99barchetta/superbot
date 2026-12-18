@@ -1,5 +1,5 @@
 // The server's HTTP API, typed. Errors throw with the server's message and `status`; none when no answer came.
-import type { Bot, Limits, Message, Model, Routine, SettingsView, StateResponse, Task, TaskDetail, Tools, UpdateState, UsageRow, VersionView } from "./types.ts";
+import type { Away, Bot, Health, Limits, Message, Model, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Tools, UpdateState, UsageRow, VersionView } from "./types.ts";
 
 // The login cookie counts on writes only with this header (botd's CSRF check): another site can't send it.
 const OURS = { "x-requested-with": "SuperBot" };
@@ -68,3 +68,15 @@ export async function login(password: string, remember: boolean) {
   if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status, retryAfter: data.retryAfter as number | undefined });
 }
 export const logout = () => api("POST", "/api/logout");
+
+// Ondata 4: contracts of 01-specifica-ondata4.md §2. An older server answers 404: the callers cope.
+/** A task of its own from a finished one: the same text, or `text` changed. The new task's id. */
+export const retryTask = (id: number, text?: string) => api<{ id: number }>("POST", `/api/tasks/${id}/retry`, text == null ? {} : { text });
+/** What happened while you were away; null when nothing, or on first visit. Short timeout: it only decorates. */
+export const getAway = (bot: string) => api<Away | null>("GET", `/api/bots/${q(bot)}/away`, undefined, AbortSignal.timeout(5000));
+export const putBudget = (bot: string, usd: number | null) => api<Bot>("PUT", `/api/bots/${q(bot)}/budget`, { usd });
+export const getHealth = () => api<Health>("GET", "/api/health", undefined, AbortSignal.timeout(10000));
+export const getPrompts = (bot: string) => get<Prompt[]>(`/api/bots/${q(bot)}/prompts`);
+export const createPrompt = (bot: string, name: string, text: string) => api<Prompt>("POST", `/api/bots/${q(bot)}/prompts`, { name, text });
+export const patchPrompt = (id: number, body: { name?: string; text?: string }) => api<Prompt>("PATCH", `/api/prompts/${id}`, body);
+export const deletePrompt = (id: number) => api("DELETE", `/api/prompts/${id}`);
