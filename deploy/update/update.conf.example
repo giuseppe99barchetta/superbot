@@ -1,0 +1,25 @@
+# Copy to $HOME/.config/superbot/update.conf and adjust. KEY=VALUE, read without running anything; $HOME is replaced.
+# All paths absolute. <...> are placeholders.
+SERVICE=superbot.service
+SYSTEMCTL=/usr/bin/systemctl
+CRONTAB=/usr/bin/crontab
+# Where the running botd and botctl live, and where its .env and database are.
+BIN_DIR=$HOME/<install-dir>/target/release
+ENV_FILE=$HOME/<install-dir>/.env
+DB=$HOME/<install-dir>/data/app.sqlite
+URL=http://127.0.0.1:3000
+# Git checkout used as the source of new versions (clean, with an origin remote). prepare.sh only fetches in it.
+SRC=$HOME/<source-checkout>
+# State of the updater: run.json, installed.json, deploy.log, DB backups, build worktree and target.
+STATE=$HOME/.local/state/superbot-update
+# Artifacts written by prepare.sh and installed by deploy.sh.
+NEW_DIR=$HOME/.local/state/superbot-update/new
+# Notification command: called with one argument, the message.
+NOTIFY=$HOME/.local/bin/<notify-command>
+# The Telegram bridge is gone (botd does it): BRIDGE_SKIP defaults to 1, these keys are only validated.
+BRIDGE=$HOME/.local/bin/superbot-telegram
+BRIDGE_LOCK=$HOME/.local/state/superbot-telegram.lock
+BRIDGE_STATE=$HOME/.local/state/superbot-telegram/state.json
+WAIT_MAX_MIN=120
+VERIFY_SEC=120
+TAG=superbot-update
