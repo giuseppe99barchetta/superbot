@@ -3052,8 +3052,10 @@ fn usage_limits_need_a_login_and_start_claude_once() {
         })
         .collect();
     let answers: Vec<Value> = both.into_iter().map(|t| t.join().unwrap()).collect();
-    assert_eq!(answers[0], answers[1]);
-    let mut v = answers[0].clone();
+    // The page that comes while claude is read doesn't wait for it: it gets the rest, at once.
+    let (mut v, other) = if answers[0]["claude"].is_object() { (answers[0].clone(), answers[1].clone()) } else { (answers[1].clone(), answers[0].clone()) };
+    assert!(other["claude"].is_null() || other == v, "{other}");
+    assert_eq!(other["codex"], v["codex"]);
     let seen = (v["claude"]["seen_at"].take(), v["codex"]["seen_at"].take());
     assert!(seen.0.as_i64().unwrap() > db_now() - 60_000, "read now");
     assert_eq!(seen.1, json!(1797609442550i64), "when Codex wrote it");
@@ -3071,7 +3073,7 @@ fn usage_limits_need_a_login_and_start_claude_once() {
     assert!(runs.ends_with(" -p /usage --output-format json --no-session-persistence\n"), "{runs}");
     assert!(!runs.contains(&s.dir.join("workspace").display().to_string()), "not in a Bot's folder");
     assert!(!s.read("usage-env").contains("AUTH_PASSWORD"));
-    s.json("GET", "/api/limits", Value::Null);
+    assert!(s.json("GET", "/api/limits", Value::Null)["claude"].is_object());
     assert_eq!(s.read("usage-runs").lines().count(), 1, "cached");
     assert_eq!(s.db().query_row("SELECT (SELECT count(*) FROM tasks) + (SELECT count(*) FROM usage)", [], |r| r.get::<_, i64>(0)).unwrap(), 0, "not a run");
 }

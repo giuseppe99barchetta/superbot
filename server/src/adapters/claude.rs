@@ -1,7 +1,7 @@
 //! Claude Code CLI: `claude -p --output-format stream-json`.
 //! Resumes with `--resume <session id>`. The system prompt is applied fresh every run.
 
-use super::{describe, new_uuid, num, read_capped, str_of, tool_list, CONFIG_MAX, Adapter, AgentEvent, ModelOption, RunInput};
+use super::{describe, new_uuid, num, read_capped, run_limited, str_of, tool_list, CONFIG_MAX, Adapter, AgentEvent, ModelOption, RunInput};
 use crate::NoSecrets;
 use serde_json::{json, Value};
 
@@ -111,15 +111,10 @@ impl Adapter for Claude {
 
     /// `claude -p /usage` uses no tokens. `timeout` stops its whole process group after 40 s.
     fn limits(&self) -> Option<Value> {
-        let out = std::process::Command::new("timeout")
-            .args(["-k", "5", "40", "claude", "-p", "/usage", "--output-format", "json", "--no-session-persistence"])
-            .no_secrets()
-            .current_dir(std::env::temp_dir())
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()?;
-        let v: Value = serde_json::from_slice(&out.stdout).ok()?;
+        let mut cmd = std::process::Command::new("claude");
+        cmd.args(["-p", "/usage", "--output-format", "json", "--no-session-persistence"]).no_secrets().current_dir(std::env::temp_dir());
+        let out = run_limited(cmd, std::time::Duration::from_secs(40))?;
+        let v: Value = serde_json::from_slice(&out).ok()?;
         usage_windows(v["result"].as_str()?, crate::db::now())
     }
 }

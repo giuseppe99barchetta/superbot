@@ -161,22 +161,77 @@ pub fn models(name: &str) -> Vec<ModelOption> {
 }
 
 /// Usage windows, cached for 5 minutes per harness, also when there are none. One reader at a
-/// time: two pages opening together start one `claude`.
+/// time: two pages opening together start one `claude`, and the second doesn't wait for it.
 pub fn limits(name: &str) -> Option<Value> {
+    cached_limits(name, || get(name).and_then(|a| a.limits()))
+}
+
+/// The lock is never held while reading: whoever comes during a refresh gets what was there
+/// before, or nothing, at once.
+fn cached_limits(name: &str, read: impl FnOnce() -> Option<Value>) -> Option<Value> {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
-    type Cache = HashMap<String, (Instant, Option<Value>)>;
+    /// Per harness: when last read, what, and whether a read is going on.
+    type Cache = HashMap<String, (Option<Instant>, Option<Value>, bool)>;
     static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let cache = cache.get_or_insert_default();
-    if let Some((at, v)) = cache.get(name)
-        && at.elapsed() < Duration::from_secs(300)
+    let lock = || CACHE.lock().unwrap_or_else(|e| e.into_inner());
     {
-        return v.clone();
+        let mut cache = lock();
+        let entry = cache.get_or_insert_default().entry(name.into()).or_default();
+        if entry.2 || entry.0.is_some_and(|at| at.elapsed() < Duration::from_secs(300)) {
+            return entry.1.clone();
+        }
+        entry.2 = true;
     }
-    let v = get(name).and_then(|a| a.limits());
-    cache.insert(name.into(), (Instant::now(), v.clone()));
+    // A panic counts as no data, so the read always ends and the next one may start.
+    let v = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).ok().flatten();
+    lock().get_or_insert_default().insert(name.into(), (Some(Instant::now()), v.clone(), false));
     v
+}
+
+/// The stdout of a command that ended within `limit`, at most 1 MB; None otherwise. It runs in a
+/// group of its own, killed whole at the end, and stdout is read with the deadline: a child left
+/// holding it never keeps us waiting.
+pub fn run_limited(mut cmd: std::process::Command, limit: std::time::Duration) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    use std::time::{Duration, Instant};
+    const MAX: usize = 1 << 20;
+    let mut child = cmd.process_group(0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    let deadline = Instant::now() + limit;
+    let (mut buf, mut chunk) = (Vec::new(), [0u8; 8192]);
+    let done = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break false;
+        }
+        let mut p = libc::pollfd { fd: out.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: one valid pollfd, for the length of the call.
+        let ready = unsafe { libc::poll(&mut p, 1, left.min(Duration::from_millis(100)).as_millis() as i32) };
+        if ready < 0 {
+            continue; // interrupted: poll again, never a read that could block
+        }
+        if ready == 0 {
+            // Nothing to read: if the command has ended, what it wrote is all here.
+            match child.try_wait() {
+                Ok(Some(_)) => break true,
+                Ok(None) => continue,
+                Err(_) => break false,
+            }
+        }
+        match out.read(&mut chunk) {
+            Ok(0) => break true,
+            Ok(n) if buf.len() + n <= MAX => buf.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            _ => break false,
+        }
+    };
+    // SAFETY: a plain signal to the group the command leads.
+    unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+    let _ = child.wait();
+    done.then_some(buf)
 }
 
 /// Runs a command and returns its stdout, or "" if it fails.
@@ -596,5 +651,46 @@ mod bounded_reads {
         assert_eq!(names, [json!("big"), json!("ok")]);
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Reviewer's case: the command leaves a child holding its stdout. What it wrote comes back
+    /// at once; one that outlives the limit comes back empty within it, its whole group gone.
+    #[test]
+    fn a_limited_run_never_waits_for_a_child_holding_stdout() {
+        let sh = |script: &str| {
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", script]);
+            c
+        };
+        let started = std::time::Instant::now();
+        let out = run_limited(sh("echo done; sleep 1 &"), std::time::Duration::from_secs(5));
+        assert_eq!(out.as_deref(), Some(&b"done\n"[..]));
+        assert!(started.elapsed() < std::time::Duration::from_millis(800), "{:?}", started.elapsed());
+
+        let pid_file = std::env::temp_dir().join(format!("limited-{}", std::process::id()));
+        let started = std::time::Instant::now();
+        let script = format!("sleep 3 & echo $! > {}; echo partial; wait", pid_file.display());
+        assert_eq!(run_limited(sh(&script), std::time::Duration::from_millis(200)), None);
+        assert!(started.elapsed() < std::time::Duration::from_millis(800), "{:?}", started.elapsed());
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        std::fs::remove_file(&pid_file).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let state = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).unwrap_or_default();
+        assert!(state.is_empty() || state.contains(") Z"), "the child is gone: {state}");
+    }
+
+    /// A refresh that takes long holds up nobody: others get what was there before, or nothing.
+    #[test]
+    fn a_slow_refresh_blocks_no_one() {
+        let slow = std::thread::spawn(|| cached_limits("slow-test", || {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            Some(json!(1))
+        }));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let started = std::time::Instant::now();
+        assert_eq!(cached_limits("slow-test", || Some(json!(2))), None);
+        assert!(started.elapsed() < std::time::Duration::from_millis(200), "{:?}", started.elapsed());
+        assert_eq!(slow.join().unwrap(), Some(json!(1)));
+        assert_eq!(cached_limits("slow-test", || Some(json!(3))), Some(json!(1)), "then the cache");
     }
 }
