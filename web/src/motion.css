@@ -59,3 +59,11 @@ dialog:is(.dialog, .nb)[open]::backdrop {
 :is(.btn, .btn-icon, .btn-ghost, .seg button):active:not(:disabled, [aria-disabled="true"]) { transform: scale(.96); }
 :is(.nav-item, .bot-row):active { transform: scale(.985); }
 
+/* ---------- Bot list: one highlight slides under the open Bot (Sidebar.svelte) ---------- */
+.bot-list { position: relative; }
+.bot-list > li { position: relative; }
+.bot-list .bot-row.is-sel { background: transparent; box-shadow: none; }
+.sel-bg { position: absolute; top: 0; left: 8px; right: 8px; border-radius: var(--r-md); background: var(--bg-raised); box-shadow: var(--edge), var(--lift); pointer-events: none; }
+.sel-bg.is-ready { transition: transform var(--motion-panel) var(--motion-ease-out); }
+@media (forced-colors: active) { .sel-bg { outline: 2px solid Highlight; } }
+
