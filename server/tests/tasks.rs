@@ -3851,6 +3851,7 @@ const DELTA: &str = r#"delta() { printf '{"type":"stream_event","event":{"type":
 #[test]
 fn a_running_task_streams_the_end_of_its_draft() {
     let s = Server::start();
+    let bearer = bot_auth(&s);
     let (a, b) = (s.primary(), s.bot("Ben"));
     s.script(&b, &format!(r#"{DELTA}; delta a; delta b; mark "at-$BOT_RUN"; await "go-$BOT_RUN"; sleep 0.35; delta "$(head -c 9000 /dev/zero | tr '\0' y)"; mark "long-$BOT_RUN"; await "end-$BOT_RUN"; say done"#));
     let seen = updates(&s);
@@ -3859,6 +3860,11 @@ fn a_running_task_streams_the_end_of_its_draft() {
     until("the draft", || s.json("GET", &format!("/api/tasks/{id}"), Value::Null)["draft"] == "ab");
     let listed = s.json("GET", "/api/tasks?all", Value::Null);
     assert_eq!(listed.as_array().unwrap().iter().find(|t| t["id"] == id).unwrap()["draft"], "ab", "in the list too");
+    // A Bot's token, even without AUTH_PASSWORD: no draft, no stream.
+    let (_, one) = s.http_as("GET", &format!("/api/tasks/{id}"), &bearer, Value::Null);
+    let (_, all) = s.http_as("GET", "/api/tasks?all", &bearer, Value::Null);
+    assert!(!one.contains("draft") && !all.contains("draft") && all.contains(&format!("\"id\":{id}")), "{one} {all}");
+    assert_eq!(s.status_with_host("/api/events", &format!("127.0.0.1:{}", s.port), &bearer), 403);
     s.mark(&format!("go-{id}"));
     s.await_mark(&format!("long-{id}"));
     let drafts = || seen.lock().unwrap().iter().filter(|e| e["type"] == "taskDraft").cloned().collect::<Vec<_>>();
@@ -3873,6 +3879,17 @@ fn a_running_task_streams_the_end_of_its_draft() {
     assert!(drafts().iter().all(|e| e["id"] == id && e["bot"] == b));
     assert!(seen.lock().unwrap().iter().all(|e| e["type"] != "draft"), "the chat gets no draft of a task");
     assert_eq!(s.json("GET", &format!("/api/tasks/{id}"), Value::Null)["draft"], Value::Null);
+}
+
+/// The live stream carries drafts: with AUTH_PASSWORD only the logged-in user gets it.
+#[test]
+fn the_stream_is_the_users_only() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let bearer = bot_auth(&s);
+    let host = format!("127.0.0.1:{}", s.port);
+    for (auth, code) in [(bearer.as_str(), 403), (&bearer.replacen("Bearer", "bearer", 1), 403), ("", 401), (USER, 200)] {
+        assert_eq!(s.status_with_host("/api/events", &host, auth), code, "{auth}");
+    }
 }
 
 #[test]
@@ -4089,8 +4106,8 @@ fn telegram_status_limits_and_tasks_only_read() {
     let main = s.primary();
     let b = s.bot("my_bot");
     let st = s.bot("Status"); // a Bot named like a command: the command wins
-    s.script(&b, "echo broke >&2; exit 1");
-    let id = task_id(&s.ok(&main, &["delegate", "--title", "Fix *it*", "my_bot", "do"]));
+    s.script(&b, "echo ERRORCANARY >&2; exit 1");
+    let id = task_id(&s.ok(&main, &["delegate", "my_bot", "PROMPTCANARY do"]));
     assert!(s.delivered(&main, id).starts_with("Task failed: "));
     s.idle();
     let messages = |bot: &str| s.db().query_row("SELECT count(*) FROM messages WHERE bot_id = ?", [bot], |r| r.get::<_, i64>(0)).unwrap();
@@ -4108,8 +4125,10 @@ fn telegram_status_limits_and_tasks_only_read() {
     assert!(text(0).contains("<b>my_bot</b> — idle") && text(0).contains("<b>Status</b> — idle") && text(0).contains("Queue: 0 queued, 0 running"), "{}", text(0));
     assert_eq!(text(0), text(1), "Italian alias");
     assert!(text(2).contains("Cost today: $0.00") && text(2) == text(3), "{}", text(2));
-    assert!(text(4).contains(&format!("#{id} my_bot — failed — Fix *it* (")) && text(4) == text(5), "{}", text(4));
-    assert!(text(6).starts_with(&format!("<b>#{id} Fix *it*</b> — failed\nBot: my_bot")) && text(6).contains("broke"), "{}", text(6));
+    assert!(text(4).contains(&format!("#{id} my_bot — failed (")) && text(4) == text(5), "{}", text(4));
+    assert!(text(6).starts_with(&format!("<b>#{id}</b> — failed\nBot: my_bot\nTook: ")), "{}", text(6));
+    // Only metadata: no prompt, title, error, or result.
+    assert!(sent.iter().all(|m| !m["text"].as_str().unwrap().contains("CANARY")), "{sent:?}");
     assert_eq!(text(7), "No task #999999.");
     assert!(sent.iter().all(|m| m["parse_mode"] == "HTML"));
     // Nothing reached a Bot.
