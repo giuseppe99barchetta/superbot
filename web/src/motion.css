@@ -5,20 +5,19 @@
 /* ---------- View transitions (lib/motion.ts sets html[data-vt] for the kind) ---------- */
 :root { view-transition-name: none; } /* only the regions below move; the rest changes in place */
 ::view-transition { pointer-events: none; } /* clicks reach the live page underneath */
-html:is([data-vt="view"], [data-vt="bot"], [data-vt="panel"]) .app > .main { view-transition-name: main-view; }
+html:is([data-vt="view"], [data-vt="panel"]) .app > .main { view-transition-name: main-view; }
 html:is([data-vt="view"], [data-vt="panel"]) .app > .side { view-transition-name: side; } /* phone: list <-> chat */
-html:is([data-vt="view"], [data-vt="bot"], [data-vt="panel"]) .app > .panel { view-transition-name: side-panel; }
+html:is([data-vt="view"], [data-vt="panel"]) .app > .panel { view-transition-name: side-panel; }
 html[data-vt="panel"] .task-detail { view-transition-name: task-detail; }
 html[data-vt="theme"] { view-transition-name: root; } /* the whole page cross-fades */
+html[data-vt] .ask { view-transition-name: none !important; } /* cards ride with their view; their own names are for answering */
 
 ::view-transition-group(*) { animation-duration: var(--motion-view); animation-timing-function: var(--motion-ease-out); }
 /* Views: the new one rises into place over the canvas; the old one steps aside at once (one layer to blend, not two:
    keeps 60 fps with 12 Bots at work). */
-html:is([data-vt="view"], [data-vt="bot"])::view-transition-group(main-view), html[data-vt="view"]::view-transition-group(side) { animation: none; }
-html:is([data-vt="view"], [data-vt="bot"])::view-transition-old(main-view), html[data-vt="view"]::view-transition-old(side) { display: none; }
+html[data-vt="view"]::view-transition-group(main-view), html[data-vt="view"]::view-transition-group(side) { animation: none; }
+html[data-vt="view"]::view-transition-old(main-view), html[data-vt="view"]::view-transition-old(side) { display: none; }
 html[data-vt="view"]::view-transition-new(main-view), html[data-vt="view"]::view-transition-new(side) { animation: var(--motion-view) var(--motion-ease-out) both vt-in; }
-/* Another Bot in the same chat: a quick fade, no slide. */
-html[data-vt="bot"]::view-transition-new(main-view) { animation: var(--motion-enter) var(--motion-ease-out) both vt-fade-in; }
 /* Right panel: slides in from its edge; the chat takes its new width at once (no stretched snapshot). */
 html[data-vt="panel"]::view-transition-group(main-view) { animation: none; }
 html[data-vt="panel"]::view-transition-old(main-view) { display: none; }
@@ -29,7 +28,6 @@ html[data-vt="theme"]::view-transition-group(root) { animation-duration: var(--m
 html[data-vt="theme"]::view-transition-old(root), html[data-vt="theme"]::view-transition-new(root) { animation-duration: var(--motion-panel); animation-timing-function: ease; }
 
 @keyframes vt-in { from { opacity: 0; transform: translateY(var(--motion-shift)); } }
-@keyframes vt-fade-in { from { opacity: 0; } }
 @keyframes vt-panel-in { from { opacity: 0; transform: translateX(calc(var(--motion-shift) * 3)); } }
 @keyframes vt-panel-out { to { opacity: 0; transform: translateX(calc(var(--motion-shift) * 3)); } }
 
@@ -61,9 +59,9 @@ dialog:is(.dialog, .nb)[open]::backdrop {
 
 /* ---------- Bot list: one highlight slides under the open Bot (Sidebar.svelte) ---------- */
 .bot-list { position: relative; }
-.bot-list > li { position: relative; }
 .bot-list .bot-row.is-sel { background: transparent; box-shadow: none; }
-.sel-bg { position: absolute; top: 0; left: 8px; right: 8px; border-radius: var(--r-md); background: var(--bg-raised); box-shadow: var(--edge), var(--lift); pointer-events: none; }
+.bot-list > li { position: relative; } /* rows paint over the highlight */
+.bot-list > li.sel-bg { position: absolute; top: 0; left: 8px; right: 8px; border-radius: var(--r-md); background: var(--bg-raised); box-shadow: var(--edge), var(--lift); pointer-events: none; }
 .sel-bg.is-ready { transition: transform var(--motion-panel) var(--motion-ease-out); }
 @media (forced-colors: active) { .sel-bg { outline: 2px solid Highlight; } }
 
