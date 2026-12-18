@@ -57,13 +57,22 @@ impl Server {
 
     /// Stops botd with `signal`, kills what the harness left behind, and starts it again.
     fn restart(&mut self, signal: &str) {
+        self.stop(signal);
+        self.start_again();
+    }
+
+    fn start_again(&mut self) {
+        self.child = spawn(&self.dir, self.port, &self.envs);
+        self.wait_up();
+    }
+
+    /// Stops botd with `signal` and kills what the harness left behind.
+    fn stop(&mut self, signal: &str) {
         kill(signal, &self.child.id().to_string());
         self.child.wait().unwrap();
         for pid in self.read("pids").lines() {
             kill("KILL", &format!("-{pid}"));
         }
-        self.child = spawn(&self.dir, self.port, &self.envs);
-        self.wait_up();
     }
 
     fn http(&self, method: &str, path: &str, body: Value) -> (u16, String) {
@@ -1948,7 +1957,9 @@ if [ "$method" = sendMessage ]; then
   if [ -e "$FAKE_DIR/send-429" ]; then rm "$FAKE_DIR/send-429"; printf '{"ok":false,"parameters":{"retry_after":2}}\n429'; exit 0; fi
   if [ -e "$FAKE_DIR/send-lost" ]; then rm "$FAKE_DIR/send-lost"; exit 28; fi
 fi
+if [ "$method" = answerCallbackQuery ] && [ -e "$FAKE_DIR/button-hold" ]; then sleep 5; fi
 if [ "$method" = getUpdates ]; then
+  if [ -e "$FAKE_DIR/get-429" ]; then rm "$FAKE_DIR/get-429"; printf '{"ok":false,"parameters":{"retry_after":3}}\n429'; exit 0; fi
   if [ -e "$FAKE_DIR/updates" ]; then cat "$FAKE_DIR/updates"; rm "$FAKE_DIR/updates"; printf '\n200'; exit 0; fi
   sleep 0.1; printf '{"ok":true,"result":[]}\n200'; exit 0
 fi
@@ -2056,9 +2067,12 @@ fn telegram_offset_survives_a_restart() {
     s.updates(json!([text_update(7, CHAT, "once")]));
     until("delivered", || s.role(&main, "user").len() == 1);
     s.idle();
+    // The next poll confirms it; once nothing is left the offset is dropped, as the bridge does,
+    // since after a week of silence update ids start again at random.
+    until("confirmed", || s.sent("getUpdates").iter().any(|b| b["offset"] == json!(8)));
+    until("dropped", || s.sent("getUpdates").last().is_some_and(|b| b["offset"].is_null()));
     s.restart("TERM");
-    until("polled again", || s.sent("getUpdates").last().is_some_and(|b| b["offset"] == json!(8)));
-    // Telegram would send it again only without the offset.
+    std::thread::sleep(Duration::from_millis(300));
     assert_eq!(s.role(&main, "user").len(), 1);
 }
 
@@ -2204,16 +2218,31 @@ fn an_approval_clicked_at_its_deadline_gets_one_answer() {
     }
 }
 
+/// A home with the external bridge's state file, private as the bridge leaves it.
+fn bridge_home(state: &str) -> (PathBuf, PathBuf) {
+    let dir = new_dir();
+    let file = dir.join(".local/state/superbot-telegram/state.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, state).unwrap();
+    assert!(Command::new("chmod").arg("600").arg(&file).status().unwrap().success());
+    (dir, file)
+}
+
+fn unchanged(file: &Path, before: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(std::fs::read_to_string(file).unwrap(), before, "botd never writes the bridge's file");
+    assert_eq!(std::fs::metadata(file).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+const BRIDGE: &str = r#"{"ready":true,"offset":20,"last_mid":19,"inbox":[],"outbox":[],"chats":{}}"#;
+
 #[test]
 fn telegram_takes_turns_with_the_bridge() {
-    let dir = new_dir();
-    let state = dir.join(".local/state/superbot-telegram");
-    std::fs::create_dir_all(&state).unwrap();
-    std::fs::write(state.join("state.json"), r#"{"ready":true,"offset":20,"last_mid":19,"inbox":[],"outbox":[],"chats":{}}"#).unwrap();
+    let (dir, file) = bridge_home(BRIDGE);
     let lock = dir.join(".local/state/superbot-telegram.lock");
     let mut bridge = Command::new("flock").arg("-o").arg(&lock).args(["sleep", "60"]).spawn().unwrap();
     std::thread::sleep(Duration::from_millis(200));
-    let s = telegram_in(dir);
+    let mut s = telegram_in(dir);
     std::thread::sleep(Duration::from_millis(800));
     assert!(s.sent("getUpdates").is_empty(), "the bridge holds the lock");
     bridge.kill().unwrap();
@@ -2221,15 +2250,99 @@ fn telegram_takes_turns_with_the_bridge() {
     until("botd polls from the bridge's offset", || s.sent("getUpdates").first().is_some_and(|b| b["offset"] == json!(20)));
     // While botd reads, cron can't start the bridge.
     assert!(!Command::new("flock").args(["-n"]).arg(&lock).arg("true").status().unwrap().success());
-    // Already delivered by the bridge (message 19): skipped. Then the offset goes back to its file.
+    // Already delivered by the bridge (message 19): skipped.
     let mut old = text_update(20, CHAT, "old");
     old["message"]["message_id"] = json!(19);
     s.updates(json!([old, text_update(21, CHAT, "new")]));
     let main = s.primary();
     until("delivered", || s.role(&main, "user").len() == 1);
     assert_eq!(s.role(&main, "user")[0]["text"], json!("[da Telegram] new"));
-    let back: Value = serde_json::from_str(&std::fs::read_to_string(state.join("state.json")).unwrap()).unwrap();
-    assert_eq!((&back["offset"], &back["last_mid"], &back["inbox"]), (&json!(22), &json!(21), &json!([])));
+    unchanged(&file, BRIDGE);
+    // Read once: a later change to the file is ignored.
+    s.idle();
+    s.stop("TERM");
+    let later = BRIDGE.replace("20", "100").replace("19", "99");
+    std::fs::write(&file, &later).unwrap();
+    std::fs::write(s.dir.join("curl-log"), "").unwrap();
+    s.start_again();
+    until("polled", || !s.sent("getUpdates").is_empty());
+    assert_ne!(s.sent("getUpdates")[0]["offset"], json!(100));
+    s.updates(json!([text_update(23, CHAT, "after")]));
+    until("delivered after", || s.role(&main, "user").len() == 2);
+    unchanged(&file, &later);
+}
+
+#[test]
+fn telegram_a_stop_mid_batch_loses_nothing() {
+    let (dir, file) = bridge_home(BRIDGE);
+    std::fs::write(dir.join("button-hold"), "").unwrap();
+    let mut s = telegram_in(dir);
+    let button = json!({ "update_id": 20, "callback_query": { "id": "a", "from": { "id": CHAT }, "message": { "chat": { "id": CHAT }, "message_id": 9 }, "data": "approval:981:0" } });
+    s.updates(json!([button, text_update(21, CHAT, "/bots")]));
+    until("answering the button", || !s.sent("answerCallbackQuery").is_empty());
+    s.stop("KILL");
+    std::fs::remove_file(s.dir.join("button-hold")).unwrap();
+    s.start_again();
+    until("the list", || s.sent("sendMessage").iter().any(|m| m["text"].as_str().unwrap().starts_with('/')));
+    unchanged(&file, BRIDGE);
+}
+
+#[test]
+fn telegram_other_chats_dont_hide_the_users_messages() {
+    let (dir, _) = bridge_home(BRIDGE);
+    let mut s = telegram_in(dir);
+    let mut other = text_update(22, 777, "/bots");
+    other["message"]["message_id"] = json!(99999);
+    s.updates(json!([other]));
+    s.restart("TERM");
+    s.updates(json!([text_update(23, CHAT, "hello")]));
+    let main = s.primary();
+    until("delivered", || s.role(&main, "user").len() == 1);
+    assert!(s.sent("sendMessage").iter().all(|m| m["chat_id"] == json!(CHAT)));
+}
+
+#[test]
+fn telegram_a_bad_bridge_state_keeps_telegram_off() {
+    for bad in ["{\"offset\":", r#"{"ready":true,"offset":"20","last_mid":19,"inbox":[],"outbox":[],"chats":{}}"#, r#"{"ready":true,"offset":20,"inbox":[],"outbox":[],"chats":{}}"#] {
+        let (dir, file) = bridge_home(bad);
+        let s = telegram_in(dir);
+        std::thread::sleep(Duration::from_millis(800));
+        assert!(s.sent("getUpdates").is_empty(), "{bad}");
+        assert!(!s.primary().is_empty(), "the rest works");
+        unchanged(&file, bad);
+    }
+}
+
+#[test]
+fn telegram_the_first_answer_survives_a_restart() {
+    let mut s = telegram();
+    let main = s.primary();
+    until("polling", || !s.sent("getUpdates").is_empty());
+    s.stop("KILL");
+    // As if botd stopped right after the first answer to a message from Telegram was saved.
+    let db = rusqlite::Connection::open(s.dir.join("data/app.sqlite")).unwrap();
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    db.execute("INSERT INTO messages (bot_id, role, text, status, created_at) VALUES (?, 'user', '[da Telegram] hi', 'done', ?)", rusqlite::params![main, at]).unwrap();
+    let request = db.last_insert_rowid();
+    db.execute("INSERT INTO telegram_in (update_id, body, done, message_id) VALUES (5, '{}', 1, ?)", [request]).unwrap();
+    db.execute("INSERT INTO messages (bot_id, role, text, reply_to, created_at) VALUES (?, 'bot', 'first reply', ?, ?)", rusqlite::params![main, request, at]).unwrap();
+    drop(db);
+    s.start_again();
+    until("sent", || s.sent("sendMessage").iter().any(|m| m["text"] == json!("first reply")));
+}
+
+#[test]
+fn telegram_waits_out_a_429_across_restarts() {
+    let dir = new_dir();
+    std::fs::write(dir.join("get-429"), "").unwrap();
+    let mut s = telegram_in(dir);
+    until("told to wait", || s.sent("getUpdates").len() == 1);
+    std::thread::sleep(Duration::from_millis(300)); // botd has the answer
+    s.stop("KILL");
+    s.start_again();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(s.sent("getUpdates").len(), 1, "still waiting after the restart");
+    until("polls again", || s.sent("getUpdates").len() > 1);
 }
 
 #[test]

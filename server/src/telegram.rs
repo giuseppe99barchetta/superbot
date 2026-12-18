@@ -64,11 +64,20 @@ pub fn start(app: Arc<App>) {
         return log("off: TELEGRAM_ENV_FILE lacks a valid TELEGRAM_BOT_TOKEN or a private TELEGRAM_CHAT_ID");
     };
     tokio::spawn(async move {
-        let (lock, bridge_mid) = take_over(&app).await;
+        let Some(lock) = take_over(&app).await else { return };
+        // Before any update is taken, so no answer can be born before the cursor exists.
+        if app.db.kv("tg_cursor").is_none() {
+            app.db.set_kv("tg_cursor", app.db.last_id());
+        }
+        // A 429 from before a restart still holds.
+        let wait = app.db.kv("tg_wait_until").unwrap_or(0) - now();
+        if wait > 0 {
+            tokio::time::sleep(Duration::from_millis(wait as u64)).await;
+        }
         let tg = Tg { token, chat };
         let wake = Arc::new(Notify::new());
         tokio::spawn(send_loop(app.clone(), tg.clone(), wake.clone()));
-        poll_loop(app, tg, wake, bridge_mid).await;
+        poll_loop(app, tg, wake).await;
         drop(lock);
     });
     println!("Telegram: on.");
@@ -81,25 +90,30 @@ fn bridge_paths() -> (PathBuf, PathBuf) {
 }
 
 /// One reader at a time: waits for the bridge's lock and holds it while botd runs, so cron can't
-/// start the bridge. Takes the bridge's offset, only once it has nothing left to deliver or send.
-/// Returns the lock and the last message id the bridge delivered.
-async fn take_over(app: &App) -> (std::fs::File, i64) {
+/// start the bridge. The first time only, reads the bridge's state, once it has nothing left to
+/// deliver or send, and keeps its offset and last delivered message in the database. Never writes
+/// that file. None, with a log line, if the file can't be trusted: Telegram stays off.
+async fn take_over(app: &App) -> Option<std::fs::File> {
     let (lock, state) = bridge_paths();
     let _ = std::fs::create_dir_all(lock.parent().unwrap());
     let mut told = false;
     loop {
         let held = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock).ok().filter(|f| f.try_lock().is_ok());
         if let Some(f) = held {
-            let s: Value = std::fs::read_to_string(&state).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-            let pending = |k: &str| s[k].as_array().is_some_and(|a| !a.is_empty());
-            let following = s["chats"].as_object().is_some_and(|c| c.values().any(|c| c["mine"].as_array().is_some_and(|m| !m.is_empty())));
-            if !(pending("inbox") || pending("outbox") || following) {
-                if s["ready"] == true && let Some(o) = s["offset"].as_i64() {
-                    app.db.tg_store(&[], o).ok(); // keeps the larger one
-                }
-                return (f, s["last_mid"].as_i64().unwrap_or(0));
+            if app.db.kv("tg_import_mid").is_some() {
+                return Some(f);
             }
-            drop(f); // let the bridge finish its work first
+            match bridge_state(&state) {
+                Ok(Some((offset, last_mid))) => {
+                    app.db.tg_import(offset, last_mid);
+                    return Some(f);
+                }
+                Ok(None) => drop(f), // let the bridge finish its work first
+                Err(e) => {
+                    log(&format!("off: the bridge's state.json {e}; fix it or remove it, then restart"));
+                    return None;
+                }
+            }
         }
         if !told {
             log("waiting: the bridge is running or still has work (superbot-telegram.lock, state.json)");
@@ -109,21 +123,30 @@ async fn take_over(app: &App) -> (std::fs::File, i64) {
     }
 }
 
-/// Gives the offset back to the bridge, for when botd stops or is rolled back.
-fn hand_back(offset: i64, last_mid: i64) {
-    let (_, state) = bridge_paths();
-    let Some(mut s) = std::fs::read_to_string(&state).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return };
-    s["offset"] = offset.into();
-    s["ready"] = true.into();
-    s["last_mid"] = s["last_mid"].as_i64().unwrap_or(0).max(last_mid).into();
-    let tmp = state.with_extension("tmp");
-    let ok = std::fs::File::create(&tmp).and_then(|mut f| {
-        std::io::Write::write_all(&mut f, s.to_string().as_bytes())?;
-        f.sync_all()
-    });
-    if ok.and_then(|_| std::fs::rename(&tmp, &state)).is_err() {
-        log("can't update the bridge's state file");
+/// The bridge's (offset, last delivered message id); None while it has work left. No file: there
+/// was never a bridge here.
+fn bridge_state(file: &std::path::Path) -> Result<Option<(Option<i64>, i64)>, String> {
+    let text = match std::fs::read_to_string(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            log("no bridge state found: starting without it");
+            return Ok(Some((None, 0)));
+        }
+        r => r.map_err(|e| format!("can't be read ({})", e.kind()))?,
+    };
+    let s: Value = serde_json::from_str(&text).map_err(|_| "isn't valid JSON")?;
+    let offset = &s["offset"];
+    let valid = s["ready"] == json!(true)
+        && (offset.is_null() || offset.is_i64())
+        && s["last_mid"].as_i64().is_some_and(|m| m >= 0)
+        && s["inbox"].is_array()
+        && s["outbox"].is_array()
+        && s["chats"].is_object();
+    if !valid {
+        return Err("doesn't look like the bridge's (ready, offset, last_mid, inbox, outbox, chats)".into());
     }
+    let pending = |k: &str| s[k].as_array().is_some_and(|a| !a.is_empty());
+    let following = s["chats"].as_object().is_some_and(|c| c.values().any(|c| c["mine"].as_array().is_some_and(|m| !m.is_empty())));
+    Ok((!(pending("inbox") || pending("outbox") || following)).then(|| (offset.as_i64(), s["last_mid"].as_i64().unwrap())))
 }
 
 /// One Bot API call through curl. The config, token included, goes on stdin.
@@ -166,7 +189,9 @@ async fn call(tg: &Tg, method: &str, body: &Value, max_time: u64) -> Result<Valu
 /// Reads updates. Each is recorded by id, with the next offset, before it is handled; handling
 /// marks it done in the same transaction that delivers it. So after a crash nothing is lost and
 /// nothing runs twice, even if Telegram sends it again.
-async fn poll_loop(app: Arc<App>, tg: Tg, wake: Arc<Notify>, bridge_mid: i64) {
+async fn poll_loop(app: Arc<App>, tg: Tg, wake: Arc<Notify>) {
+    // The bridge delivered up to this message before botd took over. Fixed: botd never moves it.
+    let bridge_mid = app.db.kv("tg_import_mid").unwrap_or(0);
     loop {
         for (id, u) in app.db.tg_todo() {
             handle(&app, &tg, id, &u, bridge_mid).await;
@@ -179,25 +204,32 @@ async fn poll_loop(app: Arc<App>, tg: Tg, wake: Arc<Notify>, bridge_mid: i64) {
         let updates = match call(&tg, "getUpdates", &body, 70).await {
             Ok(u) => u,
             Err(f) => {
-                pause(&f, "getUpdates").await;
+                pause(&app, &f, "getUpdates").await;
                 continue;
             }
         };
         let list: Vec<(i64, String)> = updates.as_array().into_iter().flatten().filter_map(|u| Some((u["update_id"].as_i64()?, u.to_string()))).collect();
-        let Some(last) = list.iter().map(|u| u.0).max() else { continue };
+        let Some(last) = list.iter().map(|u| u.0).max() else {
+            // All confirmed. Dropped as the bridge does: after a week of silence ids restart at random.
+            if body["offset"].is_i64() {
+                app.db.del_kv("tg_offset");
+            }
+            continue;
+        };
         if app.db.tg_store(&list, last + 1).is_err() {
             log("can't record updates: stopping, so nothing is lost or delivered twice");
             return;
         }
-        let mid = updates.as_array().into_iter().flatten().filter_map(|u| u["message"]["message_id"].as_i64()).max().unwrap_or(0);
-        hand_back(app.db.kv("tg_offset").unwrap_or(last + 1), mid);
     }
 }
 
 /// Waits as the failure asks. Never logs texts, URLs, or the token.
-async fn pause(f: &Fail, what: &str) {
+async fn pause(app: &App, f: &Fail, what: &str) {
     let secs = match f {
-        Fail::Wait(s) => *s,
+        Fail::Wait(s) => {
+            app.db.set_kv("tg_wait_until", now() + *s as i64 * 1000); // holds across a restart
+            *s
+        }
         Fail::Denied => {
             log(&format!("{what}: access denied, waiting 15 minutes"));
             900
@@ -311,7 +343,7 @@ async fn send_loop(app: Arc<App>, tg: Tg, wake: Arc<Notify>) {
     if unsure > 0 {
         log(&format!("{unsure} parts were being sent at the last stop; they may not have arrived: check by hand (telegram_out, state 'uncertain')"));
     }
-    let mut cursor = app.db.kv("tg_cursor").unwrap_or_else(|| app.db.last_id());
+    let mut cursor = app.db.kv("tg_cursor").unwrap_or_default(); // set before the loops start
     let mut events = app.tx.subscribe();
     loop {
         for (m, request) in app.db.bubbles_after(cursor) {
@@ -380,7 +412,7 @@ async fn send(app: &App, tg: &Tg, id: i64, text: String, markup: Option<String>)
     if matches!(f, Fail::Unsure(_)) {
         log(&format!("sendMessage: part {id} may not have arrived; not sent again, check by hand"));
     }
-    pause(&f, "sendMessage").await;
+    pause(app, &f, "sendMessage").await;
 }
 
 /// Cuts at MAX_LEN UTF-16 units, at the end of a line or word when there is one in the second half.

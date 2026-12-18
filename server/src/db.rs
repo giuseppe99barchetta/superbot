@@ -815,6 +815,21 @@ impl Db {
         self.c().execute("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", params![key, value]).unwrap();
     }
 
+    pub fn del_kv(&self, key: &str) {
+        self.c().execute("DELETE FROM kv WHERE key = ?", [key]).unwrap();
+    }
+
+    /// Takes the bridge's offset and last delivered message, once, together.
+    pub fn tg_import(&self, offset: Option<i64>, last_mid: i64) {
+        let mut c = self.c();
+        let t = c.transaction().unwrap();
+        t.execute("INSERT INTO kv (key, value) VALUES ('tg_import_mid', ?)", [last_mid]).unwrap();
+        if let Some(o) = offset {
+            t.execute("INSERT INTO kv (key, value) VALUES ('tg_offset', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [o]).unwrap();
+        }
+        t.commit().unwrap();
+    }
+
     /// Records a batch of updates, each once, with the offset that follows it.
     pub fn tg_store(&self, updates: &[(i64, String)], offset: i64) -> rusqlite::Result<()> {
         let mut c = self.c();
@@ -822,7 +837,7 @@ impl Db {
         for (id, body) in updates {
             t.execute("INSERT OR IGNORE INTO telegram_in (update_id, body) VALUES (?, ?)", params![id, body])?;
         }
-        t.execute("INSERT INTO kv (key, value) VALUES ('tg_offset', ?) ON CONFLICT (key) DO UPDATE SET value = max(value, excluded.value)", [offset])?;
+        t.execute("INSERT INTO kv (key, value) VALUES ('tg_offset', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [offset])?;
         t.commit()
     }
 
