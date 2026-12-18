@@ -331,6 +331,7 @@ async fn web(uri: axum::http::Uri) -> Response {
         "/icon-512.png" => ("icon-512.png", include_bytes!("../../web/dist/icon-512.png")),
         "/icon-maskable-512.png" => ("icon-maskable-512.png", include_bytes!("../../web/dist/icon-maskable-512.png")),
         "/apple-touch-icon.png" => ("apple-touch-icon.png", include_bytes!("../../web/dist/apple-touch-icon.png")),
+        "/font.woff2" => ("font.woff2", include_bytes!("../../web/dist/font.woff2")),
         _ => return (StatusCode::NOT_FOUND, "Not found").into_response(),
     };
     let kind = match file.rsplit('.').next() {
@@ -338,6 +339,7 @@ async fn web(uri: axum::http::Uri) -> Response {
         Some("js") => "text/javascript; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
         Some("webmanifest") => "application/manifest+json",
+        Some("woff2") => "font/woff2",
         _ => "image/png",
     };
     let body = match WEB_DIR.get().unwrap() {

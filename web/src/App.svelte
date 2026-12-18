@@ -1,0 +1,22 @@
+<script lang="ts">
+  // The only file both Developers touch: one component per line.
+  import { store } from "./lib/store.svelte.ts";
+  import ConnBanner from "./components/ConnBanner.svelte";
+  import Sidebar from "./components/Sidebar.svelte";
+  import Chat from "./components/Chat.svelte";
+  import InboxView from "./components/InboxView.svelte";
+  import TasksView from "./components/TasksView.svelte";
+  import Details from "./components/Details.svelte";
+  import Screen from "./components/Screen.svelte";
+  import SettingsView from "./components/SettingsView.svelte";
+  import Toasts from "./components/Toasts.svelte";
+</script>
+
+<ConnBanner />
+<div class="app" class:is-stale={!store.online || store.stale} data-view={store.pane}>
+  <Sidebar />
+  {#if store.view === "inbox"}<InboxView />{:else if store.view === "tasks"}<TasksView />{:else}<Chat />{/if}
+  {#if store.panel === "details"}<Details />{:else if store.panel === "screen"}<Screen />{/if}
+</div>
+<SettingsView />
+<Toasts />

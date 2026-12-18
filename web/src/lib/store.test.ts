@@ -1,0 +1,184 @@
+// The store's ordering rules, on the real store with a fake server: load, live updates during a read,
+// message order, reconnect and retry, task lists.
+import { test, mock } from "node:test";
+import assert from "node:assert/strict";
+import type { Bot, Message, Task } from "./types.ts";
+
+// ---- A fake server: path -> JSON (or a promise of it), recorded calls ----
+let routes: Record<string, unknown> = {};
+const calls: string[] = [];
+globalThis.fetch = (async (path: string, init?: RequestInit) => {
+  calls.push(`${init?.method ?? "GET"} ${path}`);
+  path = path.replace(/since=\d+/, "since=");
+  if (!(path in routes)) return { ok: false, status: 404, json: async () => ({ error: "Not found" }) };
+  const body = await routes[path];
+  if (body instanceof Error) return { ok: false, status: 500, json: async () => ({ error: body.message }) };
+  return { ok: true, status: 200, json: async () => body };
+}) as typeof fetch;
+
+class FakeES {
+  static CLOSED = 2;
+  static all: FakeES[] = [];
+  readyState = 1;
+  onopen?: () => void;
+  onmessage?: (ev: { data: string }) => void;
+  onerror?: () => void;
+  constructor(_url: string) { FakeES.all.push(this); }
+  send(e: object) { this.onmessage!({ data: JSON.stringify(e) }); }
+}
+(globalThis as any).EventSource = FakeES;
+
+const { Store, groupTasks, botState } = await import("./store.svelte.ts");
+
+const bot = (id: string, more: Partial<Bot> = {}): Bot => ({
+  id, name: id, color: "#3b82f6", shape: "waddle", harness: "claude", model: null, effort: null, primary: false, hidden: false,
+  unread: false, preview: "", working: false, active: 0, pending: [], ...more,
+});
+const msg = (id: number, botId = "p", more: Partial<Message> = {}): Message => ({
+  id, botId, role: "bot", text: `m${id}`, question: null, error: false, fromBot: null, replyTo: null, at: id, ...more,
+});
+const state = (bots: Bot[]) => ({ me: { name: "Ann" }, harnesses: ["claude"], defaultHarness: "claude", bots, paused: {} });
+const tick = () => new Promise((r) => setImmediate(r));
+function deferred<T>() { let resolve!: (v: T) => void; const promise = new Promise<T>((r) => (resolve = r)); return { promise, resolve }; }
+
+function fresh() {
+  routes = { "/api/state": state([bot("p", { primary: true }), bot("b")]), "/api/bots/p/messages": [msg(1)], "/api/bots/b/messages": [msg(5, "b")] };
+  calls.length = 0;
+  FakeES.all = [];
+  return new Store();
+}
+
+test("load: state, then the open Bot's messages; opens the primary Bot", async () => {
+  const s = fresh();
+  await s.load();
+  assert.equal(s.me.name, "Ann");
+  assert.deepEqual(s.bots.map((b) => b.id), ["p", "b"]);
+  assert.equal(s.activeId, "p");
+  assert.deepEqual(s.messages.p.map((m) => m.id), [1]);
+  assert.equal(s.stale, false);
+  assert.ok(s.syncedAt);
+});
+
+test("updates that cross a read wait for it and go on top", async () => {
+  const s = fresh();
+  await s.load();
+  const slow = deferred<unknown>();
+  routes["/api/state"] = slow.promise;
+  routes["/api/bots/p/messages"] = [msg(1)]; // read before the new message
+  const loading = s.load();
+  s.connect();
+  FakeES.all[0].send({ type: "message", message: msg(2), bot: bot("p", { primary: true, preview: "m2" }) });
+  await tick();
+  assert.deepEqual(s.messages.p.map((m) => m.id), [1], "held back while reading");
+  slow.resolve(state([bot("p", { primary: true }), bot("b")]));
+  await loading;
+  assert.deepEqual(s.messages.p.map((m) => m.id), [1, 2]);
+  assert.equal(s.bot("p")!.preview, "m2");
+});
+
+test("messages stay in id order; a known id is replaced (answered card)", async () => {
+  const s = fresh();
+  await s.load();
+  s.apply({ type: "message", message: msg(4) });
+  s.apply({ type: "message", message: msg(3) });
+  s.apply({ type: "message", message: msg(3, "p", { text: "answered" }) });
+  assert.deepEqual(s.messages.p.map((m) => [m.id, m.text]), [[1, "m1"], [3, "answered"], [4, "m4"]]);
+  s.apply({ type: "message", message: msg(9, "b") }); // chat not loaded: nothing to keep
+  assert.equal(s.messages.b, undefined);
+});
+
+test("status ends a draft and the chat's stop; a Bot's state shows a waiting card first", async () => {
+  const s = fresh();
+  await s.load();
+  s.apply({ type: "draft", botId: "p", text: "hal" });
+  s.stops["chat-p"] = true;
+  s.apply({ type: "status", botId: "p", working: false, active: 0 });
+  assert.equal(s.drafts.p, undefined);
+  assert.equal(s.stops["chat-p"], undefined);
+  assert.equal(botState(bot("x", { working: true, attention: "wait" })), "wait");
+  assert.equal(botState(bot("x", { active: 1, attention: "err" })), "work");
+  assert.equal(botState(bot("x", { attention: "err" })), "err");
+});
+
+test("a failed load marks the state stale and tries again in 2 s; resync loads", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const s = fresh();
+    routes["/api/state"] = new Error("down");
+    await s.load();
+    assert.equal(s.stale, true);
+    assert.equal(s.loadError, "down");
+    routes["/api/state"] = state([bot("p", { primary: true })]);
+    mock.timers.tick(2000);
+    await tick(); await tick(); await tick();
+    assert.equal(s.stale, false);
+    assert.equal(s.activeId, "p");
+    s.connect();
+    const before = calls.filter((c) => c === "GET /api/state").length;
+    FakeES.all[0].send({ type: "resync" });
+    await tick();
+    assert.equal(calls.filter((c) => c === "GET /api/state").length, before + 1);
+  } finally { mock.timers.reset(); }
+});
+
+test("a closed stream reconnects after 2 s and reloads on open", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const s = fresh();
+    s.connect();
+    const es = FakeES.all[0];
+    es.readyState = FakeES.CLOSED;
+    es.onerror!();
+    assert.equal(s.online, false);
+    assert.equal(s.loadError, "trying again…", "nothing loaded yet: say so");
+    mock.timers.tick(2000);
+    assert.equal(FakeES.all.length, 2);
+    FakeES.all[1].onopen!();
+    assert.equal(s.online, true);
+    await tick(); await tick();
+    assert.ok(calls.includes("GET /api/state"));
+  } finally { mock.timers.reset(); }
+});
+
+test("task updates read the list once for all that came together", async () => {
+  const s = fresh();
+  await s.load();
+  s.view = "tasks";
+  const slow = deferred<unknown>();
+  routes["/api/state"] = slow.promise;
+  const loading = s.load(); // keeps the reads busy
+  routes["/api/tasks?all=1&since="] = [];
+  for (let i = 0; i < 3; i++) s.apply({ type: "task", id: i, bot: "b", status: "running" });
+  await tick();
+  slow.resolve(state([bot("p", { primary: true })]));
+  await loading;
+  await tick();
+  assert.equal(calls.filter((c) => c.startsWith("GET /api/tasks?all=1")).length, 2, "one in load, one for the three updates");
+});
+
+test("a card answered from Needs you; a failed send opens it again", async () => {
+  const s = fresh();
+  routes["/api/state"] = state([bot("p", { primary: true, attention: "wait", pending: [{ id: 1, title: "Deploy?", options: ["Approve", "Reject"], approval: true, expiresAt: 5 }] })]);
+  routes["/api/bots/p/messages"] = [msg(1, "p", { question: { title: "Deploy?", options: ["Approve", "Reject"], approval: true } })];
+  await s.load();
+  assert.deepEqual(s.cards.map((c) => [c.botId, c.id]), [["p", 1]]);
+  routes["/api/bots/p/messages"] = new Error("nope");
+  assert.equal(await s.answer("p", 1, 0), false);
+  assert.equal(s.messages.p[0].question!.picked, null);
+  assert.equal(s.toasts.length, 1);
+  routes["/api/bots/p/messages"] = {};
+  assert.equal(await s.answer("p", 1, 0), true);
+  assert.equal(s.messages.p[0].question!.picked, 0);
+  assert.equal(await s.answer("p", 1, 1), false, "never twice");
+});
+
+test("task lists: running, queued by priority then age, finished newest first", () => {
+  const t = (id: number, status: Task["status"], more: Partial<Task> = {}) => ({ id, status, priority: 0, finishedAt: null, ...more }) as Task;
+  const g = groupTasks([t(1, "queued"), t(2, "queued", { priority: 5 }), t(3, "running"), t(4, "done", { finishedAt: 10 }), t(5, "failed", { finishedAt: 20 }), t(6, "queued")], false);
+  assert.deepEqual(g.active.map((x) => x.id), [3]);
+  assert.deepEqual(g.queued.map((x) => x.id), [2, 1, 6]);
+  assert.deepEqual(g.recent.map((x) => x.id), [5, 4]);
+  const many = Array.from({ length: 60 }, (_, i) => t(i, "done", { finishedAt: i }));
+  assert.equal(groupTasks(many, false).recent.length, 5);
+  assert.equal(groupTasks(many, true).recent.length, 50);
+});

@@ -1,0 +1,184 @@
+// What the server sends (server/src). Field names are the server's.
+
+/** A card waiting for the user, as bot_view lists it (newest 20). */
+export interface PendingCard {
+  id: number; // the message that carries it
+  title: string;
+  options: string[];
+  approval?: boolean;
+  handoff?: boolean;
+  expiresAt?: number; // ms; approvals only
+}
+
+/** bot_view in runner.rs */
+export interface Bot {
+  id: string;
+  name: string;
+  color: string;
+  shape: string;
+  harness: string;
+  model: string | null;
+  effort: string | null;
+  primary: boolean;
+  hidden: boolean;
+  unread: boolean;
+  preview: string;
+  working: boolean; // its chat runs
+  active: number; // chat + tasks running
+  attention?: "wait" | "err"; // a card waits for the user, or the last answer was an error
+  pending: PendingCard[];
+  status?: string; // while working
+  draft?: string; // while working
+}
+
+export interface Question {
+  title: string;
+  options: string[];
+  picked?: number | null;
+  expired?: boolean;
+  approval?: boolean;
+  handoff?: boolean;
+  expiresAt?: number;
+}
+
+export interface Message {
+  id: number;
+  botId: string;
+  role: "user" | "bot" | "routine" | "peer" | "reply";
+  text: string;
+  question: Question | null;
+  error: boolean;
+  fromBot: string | null;
+  replyTo: number | null;
+  at: number;
+}
+
+export type TaskStatus = "queued" | "running" | "done" | "failed" | "cancelled" | "interrupted";
+
+/** task_view: no result, text and error cut. */
+export interface Task {
+  id: number;
+  bot: string;
+  botName: string | null;
+  asker: string;
+  origin: number | null;
+  status: TaskStatus;
+  text: string | null;
+  error: string | null;
+  title: string | null;
+  project: string | null;
+  dir: string | null;
+  repo: string | null;
+  lock: string | null;
+  model: string | null;
+  harness: string | null;
+  session: string | null;
+  after: number | null;
+  continues: number | null;
+  priority: number;
+  timeout: number | null;
+  attempts: number;
+  nested: boolean;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+  phase: string | null; // what the run is doing
+  updatedAt: number;
+  waitsFor?: number | null;
+}
+
+export interface UsageTotals {
+  runs: number;
+  input: number;
+  output: number;
+  cached: number;
+  costUsd: number | null;
+  ms: number;
+}
+
+/** GET /api/tasks/{id} */
+export interface TaskDetail extends Omit<Task, "phase" | "updatedAt" | "waitsFor"> {
+  result: string | null;
+  usage: UsageTotals | null;
+}
+
+/** GET /api/usage?since=&bot= : one row per Bot and harness. */
+export interface UsageRow extends UsageTotals {
+  botId: string;
+  botName: string | null;
+  harness: string;
+}
+
+export interface LimitWindow {
+  used_percent: number;
+  resets?: string; // Claude: as Claude Code wrote it
+  resets_at?: number; // Codex: ms
+}
+export interface HarnessLimits {
+  five_hour?: LimitWindow;
+  week?: LimitWindow;
+  seen_at: number;
+}
+/** GET /api/limits: harness -> windows. Harnesses that can't tell are left out. */
+export type Limits = Record<string, HarnessLimits>;
+
+export interface Setting {
+  key: string;
+  value: number;
+  source: string; // "default" | "env" | "saved" ...
+  default: number;
+  min: number;
+  max: number;
+  type: "bool" | "int";
+}
+/** GET/PUT /api/settings (user only) */
+export interface SettingsView {
+  settings: Setting[];
+  telegram: { on: boolean };
+}
+
+/** GET /api/tools?harness= */
+export interface Tools {
+  skills: { name: string; description: string }[];
+  mcp: { name: string; kind: "url" | "command" }[];
+}
+
+export interface Model {
+  id: string;
+  label: string;
+  efforts: string[];
+  aliases?: string[];
+}
+
+export interface Routine {
+  id: string;
+  bot_id: string;
+  name: string;
+  cron: string;
+  instruction: string;
+  enabled: boolean;
+  last_run_at: number | null;
+  created_at: number;
+}
+
+/** GET /api/state */
+export interface StateResponse {
+  me: { name: string };
+  harnesses: string[];
+  defaultHarness: string;
+  bots: Bot[];
+  paused: Record<string, number>; // harness -> until (ms)
+}
+
+/** /api/events */
+export type ServerEvent =
+  | { type: "message"; message: Message; bot?: Bot }
+  | { type: "bot"; bot: Bot }
+  | { type: "botDeleted"; botId: string }
+  | { type: "draft"; botId: string; text: string }
+  | { type: "status"; botId: string; working: boolean; status?: string; active?: number }
+  | { type: "harness_paused"; harness: string; until: number | null }
+  | { type: "task"; id: number; bot: string; status: TaskStatus }
+  | { type: "routine"; botId: string; id: string; enabled: boolean | null }
+  | { type: "settings" }
+  | { type: "resync" };

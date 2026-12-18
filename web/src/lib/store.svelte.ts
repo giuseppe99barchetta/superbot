@@ -1,0 +1,574 @@
+// The one store. All state lives on the server; live updates come over /api/events.
+// Ported from the old web/app.js: same reads, same order rules, same retries.
+import * as api from "./api.ts";
+import type { BotPatch } from "./api.ts";
+import type { Bot, Limits, Message, PendingCard, Routine, ServerEvent, Task, TaskDetail } from "./types.ts";
+
+export type View = "chat" | "inbox" | "tasks"; // what the middle column shows
+export type Pane = "list" | "main" | "panel"; // phone: the one pane on screen
+export type Panel = "details" | "screen" | null; // the right-hand column
+export type Scheme = "light dark" | "light" | "dark";
+export type BotState = "wait" | "work" | "err" | "";
+export type Card = PendingCard & { botId: string };
+
+// Browser storage can throw (site data blocked): then nothing is kept.
+const ls = {
+  get(k: string): string | null { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k: string, v: string | null) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* not kept */ } },
+};
+const isPhone = () => typeof matchMedia === "function" && matchMedia("(max-width: 720px)").matches;
+/** 0 the list, 1 a view, 2 the panel or the screen over it. Phone only. */
+const depth = (): number => (typeof history !== "undefined" && history.state?.depth) || 0;
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+/** One signal per Bot: a card waiting for the user comes first; an error shows only once the Bot stopped. */
+export function botState(b: Bot): BotState {
+  if (b.attention === "wait") return "wait";
+  if (b.working || b.active > 0) return "work";
+  return b.attention === "err" ? "err" : "";
+}
+/** What a Bot is doing, in a few words. Its tasks run next to its chat, and `active` counts both. */
+export const activity = (b: Bot) => (b.working ? `${b.status || "Working"}…` : b.active > 1 ? `${b.active} active…` : b.active ? "Working on a task…" : "");
+
+/** The panel's lists: running, queued (priority, then oldest), finished (newest; 5, or 50 for every Bot). */
+export function groupTasks(all: Task[], everyone: boolean) {
+  return {
+    active: all.filter((t) => t.status === "running"),
+    queued: all.filter((t) => t.status === "queued").sort((x, y) => y.priority - x.priority || x.id - y.id),
+    recent: all.filter((t) => t.finishedAt).sort((x, y) => y.finishedAt! - x.finishedAt! || y.id - x.id).slice(0, everyone ? 50 : 5),
+  };
+}
+
+// The tab shows what needs you: a dot on the mark.
+const FAVICON = (dot: number) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="#c6e84d"/><rect x="6" y="10" width="20" height="13" rx="6.5" fill="#1a1714"/><circle cx="12.5" cy="16.5" r="2.2" fill="#c6e84d"/><circle cx="19.5" cy="16.5" r="2.2" fill="#c6e84d"/>${dot ? '<circle cx="25" cy="7" r="7" fill="#d4462f" stroke="#fff" stroke-width="2"/>' : ""}</svg>`)}`;
+
+export class Store {
+  // ---- From the server ----
+  me = $state({ name: "" });
+  harnesses = $state<string[]>([]);
+  defaultHarness = $state("claude");
+  bots = $state<Bot[]>([]);
+  paused = $state<Record<string, number>>({}); // harness -> until when it takes no tasks, in ms
+  messages = $state<Record<string, Message[]>>({}); // botId -> list, loaded on first open
+  drafts = $state<Record<string, string | undefined>>({}); // botId -> streaming text
+  limits = $state<Limits>({});
+  settingsRev = $state(0); // +1 on every "settings" update: SettingsView reads again
+
+  // ---- Connection ----
+  online = $state(true); // the live stream is up
+  stale = $state(false); // a read failed: what shows may be old until the next load
+  syncedAt = $state<number | null>(null); // last good load ("As of …")
+  loadError = $state<string | null>(null); // nothing loaded yet: why
+
+  // ---- Navigation (no router) ----
+  activeId = $state<string | null>(ls.get("activeBot"));
+  view = $state<View>("chat");
+  pane = $state<Pane>("list");
+  panel = $state<Panel>(null);
+  phone = $state(isPhone());
+  focused = $state(true); // the window has the focus
+  settingsOpen = $state(false); // the Settings dialog
+
+  // ---- Chat ----
+  input = $state(""); // the composer's text: others can prefill it
+  sendError = $state("");
+  answering = $state<Record<number, number>>({}); // card message id -> option sent from here
+  toasts = $state<{ id: number; text: string }[]>([]);
+
+  // ---- Bot panel (details) and screen ----
+  details = $state({ bot: null as string | null, tab: "activity", all: false, routines: null as Routine[] | null, usage: null as { tokens: number; runs: number } | null });
+  tasks = $state<Record<number, Task> | null>(null); // the panel Bot's (or everyone's), null = not loaded
+  tasksFailed = $state(false);
+  routinesFailed = $state(false);
+  switching = $state<Record<string, { to: boolean; answered?: boolean }>>({}); // routines being switched, until confirmed
+  stops = $state<Record<string, true | string>>({}); // task id or "chat-<bot>" -> true while stopping, or why it couldn't
+  results = $state<Record<number, TaskDetail | "loading" | "failed">>({});
+  screen = $state({ url: null as string | null, error: null as string | null });
+
+  // ---- Tasks view ----
+  board = $state<Task[] | null>(null); // every Bot's tasks of the last 24 h
+  boardFailed = $state(false);
+
+  // ---- Preferences (this browser) ----
+  scheme = $state<Scheme>("light dark");
+  motion = $state(true);
+
+  // ---- Derived ----
+  primary = $derived(this.bots.find((b) => b.primary));
+  active = $derived(this.bots.find((b) => b.id === this.activeId));
+  /** Every card that waits for the user, from every Bot: soonest to expire first. */
+  cards = $derived<Card[]>(this.bots.flatMap((b) => (b.pending ?? []).map((c) => ({ ...c, botId: b.id })))
+    .sort((x, y) => (x.expiresAt ?? Infinity) - (y.expiresAt ?? Infinity) || x.id - y.id));
+  running = $derived(this.bots.reduce((n, b) => n + b.active, 0));
+  /** Bots with something unread or waiting for an answer: the tab title and favicon. */
+  attentionCount = $derived(this.bots.filter((b) => !this.isRead(b) || botState(b) === "wait").length);
+
+  // ---- Not shown: how reads and updates are ordered ----
+  #reads: Promise<unknown> = Promise.resolve();
+  #reading = 0;
+  #waiting: ServerEvent[] = [];
+  #refreshes = new Set<() => Promise<void>>(); // not started yet
+  #loading: Promise<void> | null = null; // the load that hasn't started yet: one is enough
+  #loadRetry: ReturnType<typeof setTimeout> | undefined;
+  #toOpen: string | null = null; // a new Bot, opened as soon as it's known
+  #es: EventSource | null = null;
+  #screenTimer: ReturnType<typeof setInterval> | undefined;
+  #toastId = 0;
+
+  bot = (id: string | null | undefined) => this.bots.find((b) => b.id === id);
+  allTasks = () => this.details.all && !!this.bot(this.details.bot)?.primary; // only the primary Bot's panel shows everyone's
+
+  // =================== Reads and live updates ===================
+  // A read and the updates that cross it can arrive in any order, so reads go one at a time, and the updates that
+  // come meanwhile wait and go on top. Every change sends an update: what was read ends up current.
+  // The answer to a write is never stored: it can come after newer updates. Only updates and `read` change the state.
+
+  read<T>(fetchAndStore: () => Promise<T>): Promise<T> {
+    this.#reading++;
+    const done = this.#reads.then(fetchAndStore).finally(() => {
+      if (--this.#reading) return;
+      this.#waiting.splice(0).forEach((e) => this.apply(e));
+    });
+    this.#reads = done.catch(() => {});
+    return done;
+  }
+
+  /** Updates about tasks and routines don't carry the details: one new read gets them for all that came together. */
+  refresh(fetchAndStore: () => Promise<void>) {
+    if (this.#refreshes.has(fetchAndStore)) return;
+    this.#refreshes.add(fetchAndStore);
+    this.read(() => { this.#refreshes.delete(fetchAndStore); return fetchAndStore(); }).catch(this.loadLater);
+  }
+
+  /** One update from /api/events (or held back by a read). */
+  apply(e: ServerEvent) {
+    switch (e.type) {
+      case "message": {
+        const m = e.message, list = this.messages[m.botId];
+        const i = list ? list.findIndex((x) => x.id === m.id) : -1;
+        if (i >= 0) list[i] = m; // an answered or expired card
+        else if (list) { list.push(m); list.sort((a, b) => a.id - b.id); }
+        if (m.role === "bot") delete this.drafts[m.botId];
+        if (e.bot) this.upsertBot(e.bot);
+        if (m.botId === this.activeId) this.markRead();
+        break;
+      }
+      case "bot": this.upsertBot(e.bot); break;
+      case "botDeleted":
+        this.bots = this.bots.filter((b) => b.id !== e.botId);
+        delete this.messages[e.botId];
+        if (this.activeId === e.botId) this.open(this.primary?.id ?? null);
+        break;
+      case "draft": this.drafts[e.botId] = e.text; break;
+      case "status": {
+        const b = this.bot(e.botId);
+        if (b) Object.assign(b, { working: e.working, status: e.status, active: e.active ?? b.active });
+        if (!e.working) delete this.drafts[e.botId];
+        if ("active" in e) delete this.stops[`chat-${e.botId}`]; // that run is over: this is the next one, or none
+        break;
+      }
+      case "harness_paused":
+        if (e.until) this.paused[e.harness] = e.until;
+        else delete this.paused[e.harness];
+        break;
+      case "task":
+        if (e.bot === this.details.bot || this.allTasks()) this.refresh(this.fetchTasks);
+        if (this.view === "tasks") this.refresh(this.fetchBoard);
+        break;
+      case "routine": {
+        if (e.botId !== this.details.bot) return;
+        const known = this.details.routines?.find((r) => r.id === e.id);
+        if (known) {
+          known.enabled = e.enabled as boolean;
+          this.setRoutines(this.details.routines!.filter((r) => e.id !== r.id || e.enabled !== null)); // null: deleted
+        }
+        this.refresh(this.fetchRoutines);
+        break;
+      }
+      case "settings": this.settingsRev++; break;
+    }
+  }
+
+  upsertBot(b: Bot) {
+    const i = this.bots.findIndex((x) => x.id === b.id);
+    if (i >= 0) this.bots[i] = { ...this.bots[i], ...b };
+    else this.bots.push(b);
+  }
+
+  connect() {
+    const es = (this.#es = new EventSource("/api/events"));
+    es.onopen = () => { this.online = true; this.load(); }; // also after a reconnect, in case updates were missed
+    es.onmessage = (ev) => {
+      const e = JSON.parse(ev.data) as ServerEvent;
+      if (e.type === "resync") return void this.load();
+      if (this.#reading) return void this.#waiting.push(e);
+      this.apply(e);
+    };
+    // The browser reconnects on its own, but not after an error page, e.g. from a proxy while the server restarts.
+    es.onerror = () => {
+      this.online = false;
+      if (!this.bots.length) this.loadError ??= "trying again…";
+      if (es.readyState === EventSource.CLOSED) setTimeout(() => this.connect(), 2000);
+    };
+  }
+
+  /** "Retry now": a new stream if the old one gave up, and a new load. */
+  retry() {
+    if (this.#es?.readyState === EventSource.CLOSED) this.connect();
+    this.load();
+  }
+
+  loadLater = () => {
+    this.stale = true;
+    clearTimeout(this.#loadRetry);
+    this.#loadRetry = setTimeout(() => this.load(), 2000);
+  };
+
+  async load() {
+    clearTimeout(this.#loadRetry);
+    this.#waiting.length = 0; // older than what comes now
+    const first = !this.bots.length;
+    try {
+      await (this.#loading ??= this.read(async () => {
+        this.#loading = null;
+        const state = await api.getState();
+        const ids = state.bots.map((b) => b.id).filter((id) => this.messages[id] || id === this.activeId);
+        if (this.panel === "details" && state.bots.some((b) => b.id === this.details.bot)) { await this.fetchTasks(); await this.fetchRoutines(); }
+        if (this.view === "tasks") await this.fetchBoard();
+        const lists = await Promise.all(ids.map((id) => api.getMessages(id)));
+        this.me = state.me;
+        this.harnesses = state.harnesses;
+        this.defaultHarness = state.defaultHarness;
+        this.bots = state.bots;
+        this.paused = state.paused;
+        ids.forEach((id, i) => { this.messages[id] = lists[i]; delete this.stops[`chat-${id}`]; });
+        for (const b of state.bots) this.drafts[b.id] = b.draft;
+        this.stale = false;
+        this.loadError = null;
+        this.syncedAt = Date.now();
+      }));
+    } catch (err) {
+      if (first) this.loadError = message(err);
+      return this.loadLater();
+    }
+    if (first) {
+      this.activeId = this.bot(this.activeId)?.id ?? this.primary?.id ?? null;
+      if (this.phone) this.followHistory(); // a reload keeps its entry
+      else if (depth()) history.go(-depth());
+    }
+    if (this.#toOpen) this.openChat(this.#toOpen);
+    else if (first || !this.bot(this.activeId)) await this.open(this.activeId);
+    else this.markRead();
+  }
+
+  loadLimits = async () => {
+    try { this.limits = await api.getLimits(); } catch { /* only a hint: keep what was there */ }
+  };
+
+  // =================== Navigation ===================
+  // On a phone one pane shows at a time. Each step in is a history entry, so the system's Back does what the
+  // buttons do. Wide windows show everything and add no entries.
+
+  isRead = (b: Bot) => !b.unread || (b.id === this.activeId && this.chatVisible());
+  chatVisible = () => this.view === "chat" && (!this.phone || this.pane === "main");
+
+  goTo(level: number, panel: Panel = null) {
+    if (level) this.pane = level === 1 ? "main" : "panel";
+    if (this.phone) history[depth() < level ? "pushState" : "replaceState"]({ depth: level, panel, view: this.view }, "");
+  }
+
+  /** Phone: shows what the history entry says. True when the pane changed. */
+  followHistory() {
+    const { depth: level = 0, panel = null, view } = history.state ?? {};
+    const was = this.pane;
+    this.pane = level === 0 ? "list" : level === 1 ? "main" : "panel";
+    if (view) this.view = view;
+    if (panel !== "details" && this.panel === "details") this.hideDetails();
+    if (panel !== "screen" && this.panel === "screen") this.hideScreen();
+    if (panel === "details" && this.panel !== "details") this.showDetails();
+    if (panel === "screen" && this.panel !== "screen") this.showScreen();
+    this.markRead();
+    return was !== this.pane;
+  }
+
+  /** Back, on a phone; on a wide window nothing is under the view. */
+  back() { history.back(); }
+  /** On a phone, Back closes what covers the view. */
+  #closeOr(hide: () => void) { if (this.phone && depth() === 2) history.back(); else hide(); }
+
+  /** Shows a view in the middle column: Needs you, Tasks, or the open chat. */
+  go(view: View) {
+    this.view = view;
+    this.goTo(1);
+    if (view === "tasks") this.loadBoard();
+    if (view === "chat") this.markRead();
+  }
+
+  async open(id: string | null) {
+    if (!this.bot(id)) id = this.primary?.id ?? null;
+    if (!id) return;
+    this.activeId = id;
+    ls.set("activeBot", id);
+    const loaded = this.messages[id] || this.read(async () => { this.messages[id] ??= await api.getMessages(id); }).catch(this.loadLater);
+    if (this.panel === "details" && this.details.bot !== id) this.showDetails(); // the new Bot's
+    await loaded;
+    this.markRead();
+    if (this.panel === "screen") this.loadScreen();
+  }
+
+  openChat(id: string | null | undefined) {
+    this.#toOpen = null;
+    this.view = "chat";
+    this.goTo(1);
+    this.open(id ?? null);
+  }
+
+  markRead() {
+    const b = this.bot(this.activeId);
+    if (b?.unread && this.focused && this.chatVisible()) {
+      b.unread = false;
+      api.markRead(b.id).catch(() => {});
+    }
+  }
+
+  // =================== Chat ===================
+
+  /** True when the server took it. A failure is shown and nothing is lost: the caller keeps the text. */
+  async send(text: string) {
+    const b = this.bot(this.activeId);
+    if (!b || !text) return false;
+    this.sendError = "";
+    try {
+      await api.sendMessage(b.id, text);
+      return true;
+    } catch (err) {
+      this.sendError = `Couldn't send: ${message(err)}. Your message is still here.`;
+      return false;
+    }
+  }
+
+  /** Picks option `k` of a card, from the chat or from Needs you. Not sent: the card stays open. */
+  async answer(botId: string, messageId: number, k: number) {
+    const m = this.messages[botId]?.find((x) => x.id === messageId);
+    const card = m?.question ?? this.bot(botId)?.pending.find((c) => c.id === messageId);
+    if (!card || m?.question?.picked != null || this.answering[messageId] != null) return false;
+    this.answering[messageId] = k;
+    if (m?.question) m.question.picked = k;
+    try {
+      await api.sendMessage(botId, card.options[k], { messageId, option: k });
+      return true;
+    } catch (err) {
+      this.toast(`Couldn't send: ${message(err)}`);
+      delete this.answering[messageId];
+      if (m?.question && m.question.picked === k) m.question.picked = null;
+      return false;
+    }
+  }
+
+  /** Fills the composer, e.g. from a suggestion in the panel. */
+  prefill(text: string) {
+    this.input = text;
+    if (this.phone && this.panel) this.closePanel(); // the composer is behind it
+  }
+
+  stopChat = () => api.stopBot(this.activeId!).catch(() => {});
+
+  /** What changed comes as an update. False on failure: the control goes back to what is true. */
+  async patchBot(body: BotPatch, id = this.activeId!) {
+    try { await api.patchBot(id, body); return true; } catch (err) { this.toast(message(err)); return false; }
+  }
+
+  async createBot(b: { name: string; color: string; shape: string; harness: string }) {
+    const { id } = await api.createBot(b); // throws: the dialog shows why
+    if (this.bot(id)) return this.openChat(id);
+    this.#toOpen = id; // its update isn't here yet
+    this.load();
+  }
+
+  async deleteBot(id: string) {
+    try { await api.deleteBot(id); this.closePanel(); } catch (err) { this.toast(message(err)); }
+  }
+
+  toast(text: string) { this.toasts.push({ id: ++this.#toastId, text }); }
+  dismiss(id: number) { this.toasts = this.toasts.filter((t) => t.id !== id); }
+
+  // =================== Bot panel ===================
+
+  showDetails() {
+    const id = this.activeId;
+    if (this.panel === "screen") this.hideScreen(); // one right-hand panel at a time
+    this.panel = "details";
+    Object.assign(this.details, { bot: id, routines: null, usage: null });
+    this.tasks = null;
+    this.loadTasks();
+    this.loadRoutines();
+    this.loadUsage();
+  }
+  hideDetails() {
+    if (this.panel === "details") this.panel = null;
+    this.details.bot = null;
+  }
+  openDetails() { this.showDetails(); this.goTo(2, "details"); }
+  closePanel = () => this.#closeOr(() => (this.panel === "screen" ? this.hideScreen() : this.hideDetails()));
+  toggleDetails() { if (this.panel === "details") this.closePanel(); else this.openDetails(); }
+
+  setTab(tab: string) { this.details.tab = tab; }
+  setAll(all: boolean) {
+    if (all === this.details.all) return;
+    this.details.all = all;
+    this.tasks = null; // the two lists never mix
+    this.loadTasks();
+  }
+
+  /** Today's tokens, read when the panel opens. Nothing on a failed read: it is only a hint. */
+  async loadUsage() {
+    const id = this.details.bot;
+    if (!id) return;
+    const rows = await api.getUsage(new Date().setHours(0, 0, 0, 0), id).catch(() => null);
+    if (!rows || this.details.bot !== id) return;
+    this.details.usage = rows.reduce((s, u) => ({ tokens: s.tokens + u.input + u.output, runs: s.runs + u.runs }), { tokens: 0, runs: 0 });
+  }
+
+  setRoutines(list: Routine[], confirmed: string[] = []) {
+    this.details.routines = list;
+    for (const r of list) if (this.switching[r.id]?.to === r.enabled) delete this.switching[r.id];
+    for (const id of confirmed) delete this.switching[id];
+    if (!Object.values(this.switching).some((s) => s.answered)) this.routinesFailed = false;
+  }
+  fetchRoutines = async () => {
+    const id = this.details.bot;
+    if (!id) return; // closed while this waited its turn
+    const answered = Object.keys(this.switching).filter((r) => this.switching[r].answered); // this read comes after them
+    const list = await api.getRoutines(id);
+    if (this.details.bot === id) this.setRoutines(list, answered);
+  };
+  async loadRoutines() {
+    this.routinesFailed = false;
+    try { await this.read(this.fetchRoutines); } catch { this.routinesFailed = !this.details.routines || Object.values(this.switching).some((s) => s.answered); }
+  }
+  async switchRoutine(id: string) {
+    if (this.switching[id]) return;
+    const to = !this.details.routines!.find((r) => r.id === id)!.enabled;
+    this.switching[id] = { to };
+    try { await api.patchRoutine(id, { enabled: to }); } catch (err) { this.toast(message(err)); }
+    if (!this.switching[id]) return; // an update confirmed it
+    this.switching[id].answered = true;
+    if (this.panel === "details") this.loadRoutines(); // never repeats the write
+  }
+
+  fetchTasks = async () => {
+    const id = this.details.bot;
+    if (!id) return; // closed while this waited its turn
+    const all = this.allTasks();
+    const list = await api.getTasks(all ? null : id);
+    if (this.details.bot !== id || this.allTasks() !== all) return; // another read follows
+    this.tasks = Object.fromEntries(list.map((t) => [t.id, t]));
+    this.tasksFailed = false;
+  };
+  async loadTasks() {
+    this.tasksFailed = false;
+    try { await this.read(this.fetchTasks); } catch { this.tasksFailed = !this.tasks; }
+  }
+
+  async loadResult(id: number) {
+    this.results[id] = "loading";
+    try { this.results[id] = await api.getTask(id); } catch { this.results[id] = "failed"; }
+  }
+
+  /** key: a task id, or "chat-" and the Bot's id. */
+  async stopRun(key: string) {
+    if (this.stops[key] === true) return;
+    this.stops[key] = true;
+    try { await (key.startsWith("chat-") ? api.stopBot(key.slice(5)) : api.cancelTask(+key)); }
+    catch (err) { if (this.stops[key]) this.stops[key] = message(err); } // unless that run is already over
+  }
+
+  // =================== Tasks view ===================
+
+  fetchBoard = async () => {
+    const list = await api.getTasks(null, Date.now() - 24 * 3_600_000);
+    this.board = list;
+    this.boardFailed = false;
+  };
+  async loadBoard() {
+    this.boardFailed = false;
+    try { await this.read(this.fetchBoard); } catch { this.boardFailed = !this.board; }
+  }
+
+  // =================== Screen ===================
+  // The Bot's own desktop, streamed by voxl. Opening it also keeps it running while you watch.
+
+  async loadScreen() {
+    const id = this.activeId;
+    if (!id) return;
+    try {
+      const { url } = await api.getScreen(id);
+      if (id !== this.activeId || this.panel !== "screen") return;
+      this.screen.url = url;
+      this.screen.error = null;
+    } catch (err) {
+      this.screen.url = null;
+      this.screen.error = message(err);
+    }
+  }
+  showScreen() {
+    if (this.panel === "details") this.hideDetails();
+    this.panel = "screen";
+    this.loadScreen();
+    clearInterval(this.#screenTimer);
+    this.#screenTimer = setInterval(() => this.loadScreen(), 60000);
+  }
+  hideScreen() {
+    if (this.panel === "screen") this.panel = null;
+    clearInterval(this.#screenTimer);
+    this.screen.url = null;
+  }
+  openScreen() { this.showScreen(); this.goTo(2, "screen"); }
+  toggleScreen() { if (this.panel === "screen") this.closePanel(); else this.openScreen(); }
+
+  // =================== Preferences ===================
+  // Kept in this browser: theme (Auto follows the system) and the Bots' animations.
+
+  applyPrefs = () => {
+    this.scheme = (ls.get("color-scheme") as Scheme | null) ?? "light dark";
+    this.motion = ls.get("motion") !== "off";
+    applyScheme(this.scheme); // index.html
+    document.documentElement.toggleAttribute("data-motion-off", !this.motion);
+  };
+  setScheme(v: Scheme) { ls.set("color-scheme", v === "light dark" ? null : v); this.applyPrefs(); }
+  setMotion(on: boolean) { ls.set("motion", on ? null : "off"); this.applyPrefs(); }
+
+  // =================== Start (browser) ===================
+
+  start() {
+    this.applyPrefs();
+    addEventListener("storage", this.applyPrefs); // another tab changed them
+    const phone = matchMedia("(max-width: 720px)");
+    addEventListener("popstate", () => { if (this.phone) this.followHistory(); });
+    phone.addEventListener("change", () => {
+      this.phone = phone.matches;
+      if (!phone.matches) { if (depth()) history.go(-depth()); return; } // or Back would first walk through views that aren't there
+      const panel = this.panel;
+      if (panel || this.pane !== "list") this.goTo(1);
+      if (panel) this.goTo(2, panel);
+    });
+    addEventListener("focus", () => { this.focused = true; this.markRead(); });
+    addEventListener("blur", () => { this.focused = false; });
+    this.focused = document.hasFocus();
+    if (this.phone && depth()) this.pane = "main"; // a reload starts where it was
+    $effect.root(() => {
+      $effect(() => {
+        const n = this.attentionCount;
+        document.title = n ? `(${n}) SuperBot` : "SuperBot";
+        (document.getElementById("favicon") as HTMLLinkElement).href = FAVICON(n);
+      });
+    });
+    this.connect();
+    this.loadLimits();
+    setInterval(this.loadLimits, 5 * 60_000); // the server caches them; this only picks up the new values
+  }
+}
+
+declare function applyScheme(v: string): void; // index.html, inline: runs before the CSS
+
+export const store = new Store();

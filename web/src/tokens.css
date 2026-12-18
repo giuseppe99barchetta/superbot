@@ -1,0 +1,106 @@
+/* SuperBot design tokens: "Graphite & Signal".
+   Warm graphite chrome, one signal color (lime) that means "alive / working",
+   amber for "needs you", red for "failed". The Bots bring every other color.
+   Theme: color-scheme on <html> (light dark | light | dark); every color is light-dark(). */
+
+@font-face {
+  font-family: "Bricolage Grotesque";
+  src: url("/font.woff2") format("woff2"); /* web/public, served by botd; license: public/OFL-font.txt */
+  font-weight: 200 800;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+
+  /* ---------- Neutrals (hue 75, almost no chroma: warm, never beige) ---------- */
+  --bg:         light-dark(oklch(0.985 0.003 85), oklch(0.185 0.006 75)); /* main canvas */
+  --bg-side:    light-dark(oklch(0.958 0.005 85), oklch(0.155 0.005 75)); /* sidebar, rails */
+  --bg-raised:  light-dark(oklch(1 0 0),          oklch(0.228 0.007 75)); /* cards, composer, dialogs */
+  --bg-sunken:  light-dark(oklch(0.940 0.006 85), oklch(0.140 0.005 75)); /* wells, code, tracks */
+  --bg-bubble:  light-dark(oklch(0.925 0.008 85), oklch(0.275 0.008 75)); /* your messages */
+  --bg-hover:   color-mix(in oklch, var(--fg) 6%, transparent);
+  --bg-active:  color-mix(in oklch, var(--fg) 10%, transparent);
+  --bg-scrim:   light-dark(oklch(0.2 0.01 75 / .28), oklch(0 0 0 / .55));
+
+  --line:        light-dark(oklch(0.895 0.006 85), oklch(0.300 0.008 75)); /* dividers: decorative only */
+  --line-strong: light-dark(oklch(0.600 0.010 80), oklch(0.560 0.010 80)); /* field and control edges: >= 3:1 */
+
+  --fg:       light-dark(oklch(0.215 0.012 70), oklch(0.950 0.005 85)); /* text */
+  --fg-dim:   light-dark(oklch(0.455 0.012 70), oklch(0.745 0.010 80)); /* secondary text: >= 4.5:1 on every surface */
+  --fg-faint: light-dark(oklch(0.560 0.010 70), oklch(0.620 0.010 80)); /* icons, large meta: >= 3:1 */
+
+  /* ---------- Signal: the brand. Fill only (buttons, bars); never as text on light ---------- */
+  --signal:    oklch(0.885 0.185 124);
+  --on-signal: oklch(0.220 0.040 125);
+
+  /* ---------- Status (dot, ring, text). Pairs measured in contrasti.mjs ---------- */
+  --live:     light-dark(oklch(0.505 0.140 145), oklch(0.870 0.185 126)); /* working */
+  --on-live:  light-dark(oklch(1 0 0),           oklch(0.200 0.040 125));
+  --attn:     light-dark(oklch(0.555 0.150 55),  oklch(0.815 0.140 75));  /* needs you */
+  --on-attn:  light-dark(oklch(1 0 0),           oklch(0.220 0.040 60));
+  --fail:     light-dark(oklch(0.530 0.190 27),  oklch(0.730 0.160 25));  /* failed, lost */
+  --on-fail:  light-dark(oklch(1 0 0),           oklch(0.200 0.040 25));
+  /* Status as TEXT (>= 4.5:1 on bg, bg-side, bg-raised and on its own -soft tint) */
+  --live-ink: light-dark(oklch(0.465 0.130 145), var(--live));
+  --attn-ink: light-dark(oklch(0.495 0.130 55),  oklch(0.840 0.125 75));
+  --fail-ink: light-dark(oklch(0.500 0.190 27),  oklch(0.770 0.140 25));
+  --live-soft: color-mix(in oklch, var(--live) 14%, transparent);
+  --attn-soft: color-mix(in oklch, var(--attn) 14%, transparent);
+  --fail-soft: color-mix(in oklch, var(--fail) 12%, transparent);
+
+  --focus: light-dark(oklch(0.215 0.012 70), var(--signal));
+  --visor: oklch(0.180 0.010 70);  /* avatar visor, same in both themes */
+
+  /* ---------- Type ---------- */
+  --font: "Bricolage Grotesque", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace;
+  /* Scale: 1.125 below body, 1.25 above. rem so the OS text size is respected. */
+  --t-xs: .75rem;   /* 12  meta, kbd */
+  --t-sm: .8125rem; /* 13  secondary, labels */
+  --t-md: .9375rem; /* 15  body, UI */
+  --t-lg: 1.0625rem;/* 17  chat header, card titles */
+  --t-xl: 1.3125rem;/* 21  panel titles */
+  --t-2xl: 1.75rem; /* 28  empty-state, dashboard numbers */
+  --t-3xl: 2.25rem; /* 36  hero numbers */
+  --lh-tight: 1.15; --lh-ui: 1.35; --lh-read: 1.55;
+  --w-reg: 400; --w-med: 520; --w-semi: 620; --w-bold: 720;
+  --measure: 68ch;
+
+  /* ---------- Space: 4px base ---------- */
+  --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-5: 20px; --s-6: 24px; --s-8: 32px; --s-10: 40px; --s-12: 48px;
+
+  /* ---------- Shape: concentric (child radius = parent radius - padding) ---------- */
+  --r-xs: 6px; --r-sm: 10px; --r-md: 14px; --r-lg: 20px; --r-xl: 28px; --r-pill: 999px;
+
+  /* ---------- Depth: hairlines first, shadow only for things that float ---------- */
+  --edge: inset 0 0 0 1px var(--line);
+  --sh-1: light-dark(oklch(0.2 0.01 70 / .07), oklch(0 0 0 / .35));
+  --sh-2: light-dark(oklch(0.2 0.01 70 / .16), oklch(0 0 0 / .6));
+  --lift: inset 0 1px 0 light-dark(oklch(1 0 0 / .9), oklch(1 0 0 / .04)), 0 1px 2px var(--sh-1);
+  --float: 0 0 0 1px var(--line), 0 16px 40px -12px var(--sh-2), 0 2px 6px var(--sh-1);
+
+  /* ---------- Layout ---------- */
+  --side-w: 288px; --panel-w: 380px; --tap: 44px; --row-h: 60px;
+
+  /* ---------- Motion ---------- */
+  --ease-out: cubic-bezier(.2, .8, .2, 1);   /* things arriving */
+  --ease-in-out: cubic-bezier(.6, 0, .3, 1); /* things moving */
+  --spring: linear(0, .35 12%, .8 28%, 1.03 45%, 1.01 62%, 1);
+  --d-1: 120ms; --d-2: 200ms; --d-3: 320ms; --d-live: 1.6s;
+}
+
+/* Theme: <meta name="color-scheme"> holds the choice (index.html sets it before paint; MWG dark-mode-toggle). Without JS: Auto. */
+:root:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }
+:root:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
+
+/* Animations off: system setting OR the in-app switch. Static fallbacks stay meaningful (dot + text). */
+@media (prefers-reduced-motion: reduce) { :root { --d-1: 0ms; --d-2: 0ms; --d-3: 0ms; } }
+html[data-motion-off] { --d-1: 0ms; --d-2: 0ms; --d-3: 0ms; }
+
+@media (forced-colors: active) {
+  :root { --line: CanvasText; --line-strong: CanvasText; --focus: Highlight; --live: Highlight; --attn: Mark; --fail: Mark; }
+}
+@media (prefers-contrast: more) {
+  :root { --line: var(--line-strong); --fg-dim: var(--fg); }
+}

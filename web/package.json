@@ -6,9 +6,10 @@
     "node": ">=22.12"
   },
   "scripts": {
-    "build": "svelte-check --tsconfig ./tsconfig.json && node --test src/lib/*.test.ts && vite build",
+    "build": "svelte-check --tsconfig ./tsconfig.json && npm test && vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "dev": "vite"
+    "dev": "vite",
+    "test": "node --import ./test-hooks.mjs --test src/lib/*.test.ts"
   },
   "devDependencies": {
     "@sveltejs/ts-content-mapper": "0.2.1",

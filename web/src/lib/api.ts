@@ -1,0 +1,45 @@
+// The server's HTTP API, typed. Errors throw with the server's message.
+import type { Bot, Limits, Message, Model, Routine, SettingsView, StateResponse, Task, TaskDetail, Tools, UsageRow } from "./types.ts";
+
+export async function api<T = unknown>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    signal,
+    headers: body ? { "content-type": "application/json" } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data as T;
+}
+/** For `read`: updates wait for it, so it can't take forever. */
+export const get = <T>(path: string) => api<T>("GET", path, undefined, AbortSignal.timeout(15000));
+
+const q = encodeURIComponent;
+export type BotPatch = Partial<Pick<Bot, "name" | "color" | "shape" | "harness" | "model" | "effort" | "hidden">>;
+
+export const getState = () => get<StateResponse>("/api/state");
+export const getMessages = (bot: string) => get<Message[]>(`/api/bots/${q(bot)}/messages`);
+/** `answer` picks an option of a card. */
+export const sendMessage = (bot: string, text: string, answer?: { messageId: number; option: number }) =>
+  api<unknown>("POST", `/api/bots/${q(bot)}/messages`, { text, answer });
+export const markRead = (bot: string) => api("POST", `/api/bots/${q(bot)}/read`);
+export const stopBot = (bot: string) => api("POST", `/api/bots/${q(bot)}/stop`);
+export const createBot = (b: { name: string; color: string; shape: string; harness: string }) => api<{ id: string }>("POST", "/api/bots", b);
+export const patchBot = (bot: string, body: BotPatch) => api("PATCH", `/api/bots/${q(bot)}`, body);
+export const deleteBot = (bot: string) => api("DELETE", `/api/bots/${q(bot)}`);
+export const getModels = (harness: string) => api<Model[]>("GET", `/api/harnesses/${q(harness)}/models`);
+export const getRoutines = (bot: string) => get<Routine[]>(`/api/bots/${q(bot)}/routines`);
+export const patchRoutine = (id: string, body: { enabled: boolean }) => api("PATCH", `/api/routines/${q(id)}`, body);
+/** One Bot's tasks, or everyone's (`since` in ms, for the dashboard). */
+export const getTasks = (bot: string | null, since?: number) =>
+  get<Task[]>(bot ? `/api/tasks?bot=${q(bot)}` : `/api/tasks?all=1${since != null ? `&since=${since}` : ""}`);
+export const getTask = (id: number) => api<TaskDetail>("GET", `/api/tasks/${id}`);
+export const cancelTask = (id: number) => api("POST", `/api/tasks/${id}/cancel`);
+export const getUsage = (since: number, bot?: string) => get<UsageRow[]>(`/api/usage?since=${since}${bot ? `&bot=${q(bot)}` : ""}`);
+export const getLimits = () => get<Limits>("/api/limits");
+export const getTools = (harness: string) => get<Tools>(`/api/tools?harness=${q(harness)}`);
+export const getSettings = () => get<SettingsView>("/api/settings");
+/** `{key: value}`, null removes the saved value. */
+export const putSettings = (body: Record<string, number | boolean | null>) => api<SettingsView>("PUT", "/api/settings", body);
+export const getScreen = (bot: string) => api<{ url: string }>("GET", `/api/bots/${q(bot)}/screen`);

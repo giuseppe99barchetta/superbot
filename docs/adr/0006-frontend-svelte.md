@@ -6,10 +6,11 @@ Date: 2026-12-18. Status: accepted.
 
 - The browser UI in `web/` moves to Svelte 5 + TypeScript, compiled by Vite. No SvelteKit, no router, no UI or state library.
 - This is an exception to "Rust first": server, adapters, computer daemon and CLI stay Rust. The browser is still the only place with JS, now compiled from Svelte/TS.
-- Node is needed only to build. `npm --prefix web ci --ignore-scripts && npm --prefix web run build` writes `web/dist/` (fixed names: `index.html`, `app.js`, `styles.css`, plus `public/`). `botd` embeds `web/dist/` with `include_bytes!` and needs no Node at run time.
+- Node is needed only to build. `npm --prefix web ci --ignore-scripts && npm --prefix web run build` writes `web/dist/` (fixed names: `index.html`, `app.js`, `styles.css`, plus `public/`, including the UI font `font.woff2`, OFL). `botd` embeds `web/dist/` with `include_bytes!` and needs no Node at run time.
 - `web/dist/` is not committed. `cargo build` without it fails on the missing path, on purpose. `prepare.sh` builds the UI before cargo, under the same lock.
 - Versions are pinned exactly in `package.json`, `package-lock.json` is committed, installs run with `--ignore-scripts`. Updates are their own commit, reviewed.
-- Same look and behavior as before: same ids, classes and `data-*`/ARIA, same CSS. A visual or behavior difference is a defect, not a choice.
+- Same behavior as before: the store (`web/src/lib/store.svelte.ts`) ports the old client's reads, update order, reconnects and retries one to one.
+- New look, decided 2026-12-18: "Graphite & Signal". `web/src/tokens.css` + `web/src/ui.css` are the one global stylesheet; components use their classes, no `<style>` blocks.
 
 ## Why
 
