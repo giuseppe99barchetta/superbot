@@ -1,6 +1,7 @@
 <script lang="ts">
   // Developer B: the Settings dialog. This browser: theme, animations, notifications. The server (user only):
-  // worker limits and Telegram approvals (/api/settings), each Bot's model and effort, skills and MCP (read only).
+  // worker limits and Telegram approvals (/api/settings), each Bot's model and effort, skills and MCP (read only),
+  // updates (Updates.svelte).
   // Every control saves on change: no Save button, Esc loses nothing.
   import "../ui-b.css";
   import { store, type Scheme } from "../lib/store.svelte.ts";
@@ -13,6 +14,7 @@
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
   import ModelPicker from "./ModelPicker.svelte";
+  import Updates from "./Updates.svelte";
 
   notify.watch(store);
 
@@ -22,7 +24,7 @@
     else if (!store.settingsOpen && dialog.open) dialog.close();
   });
   const THEMES: [Scheme, string, string, string][] = [["light dark", "auto", "Auto", "Follows the system"], ["light", "light", "Light", ""], ["dark", "dark", "Dark", ""]];
-  const SECTIONS: [string, string, IconName][] = [["general", "General", "sliders"], ["notifications", "Notifications", "bell"], ["workers", "Workers", "users"], ["bots", "Bots", "star"], ["tools", "Skills & tools", "bolt"]];
+  const SECTIONS: [string, string, IconName][] = [["general", "General", "sliders"], ["notifications", "Notifications", "bell"], ["workers", "Workers", "users"], ["bots", "Bots", "star"], ["tools", "Skills & tools", "bolt"], ["updates", "Updates", "down"]];
   let section = $state("general");
   const shown = (s: string) => store.phone || section === s; // a phone has no side nav: everything, one under the other
 
@@ -165,6 +167,11 @@
           <ul class="tool-list" aria-labelledby="set-mcp">{#each t.mcp as m (m.name)}<li class="row"><b>{m.name}</b><span class="tag">{m.kind === "url" ? "URL" : "command"}</span></li>{/each}</ul>
         {/if}
       {/if}
+    </section>
+
+    <section id="set-updates" class="set-sec" hidden={!shown("updates")} aria-label="Updates">
+      {@render head("Updates", "This server's version, from origin/main of its source checkout")}
+      <Updates active={store.settingsOpen && shown("updates")} />
     </section>
   </div>
 </dialog>

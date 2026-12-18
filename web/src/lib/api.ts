@@ -1,5 +1,5 @@
 // The server's HTTP API, typed. Errors throw with the server's message and `status`; none when no answer came.
-import type { Bot, Limits, Message, Model, Routine, SettingsView, StateResponse, Task, TaskDetail, Tools, UsageRow } from "./types.ts";
+import type { Bot, Limits, Message, Model, Routine, SettingsView, StateResponse, Task, TaskDetail, Tools, UpdateState, UsageRow, VersionView } from "./types.ts";
 
 export async function api<T = unknown>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(path, {
@@ -43,3 +43,8 @@ export const getSettings = () => get<SettingsView>("/api/settings");
 /** `{key: value}`, null removes the saved value. */
 export const putSettings = (body: Record<string, number | boolean | null>) => api<SettingsView>("PUT", "/api/settings", body);
 export const getScreen = (bot: string) => api<{ url: string }>("GET", `/api/bots/${q(bot)}/screen`);
+/** The server may fetch origin/main first (at most once an hour): no short timeout. */
+export const getVersion = () => api<VersionView>("GET", "/api/version");
+export const getUpdate = () => get<UpdateState>("/api/update");
+/** `expect`: the full sha of origin/main the user saw. Only the user, logged in. */
+export const startUpdate = (expect: string) => api<UpdateState>("POST", "/api/update", { expect });
