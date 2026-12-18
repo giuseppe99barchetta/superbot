@@ -23,6 +23,10 @@ State (`run.json`, `installed.json`, `deploy.log`, `deploy.lock`, DB backups) li
 
 The build runs the new code (npm and build scripts, tests) as the calling user, with its access to the data and credentials: that is why only an approved sha is built.
 
+## From the app (botd)
+
+Set `UPDATE_DIR` in botd's `.env` to this folder (absolute path); botd reads `STATE` and `SRC` from the same `update.conf`. Settings → Updates shows the running commit, the new commits on `origin/main` (checked at most once an hour) and an Update button; `botctl update` asks the user with an approval card first. Either way botd runs `prepare.sh --expect <the sha shown>`, then `deploy.sh`, and shows the phase (`GET /api/update`). Output goes to `STATE/update.log`. The build runs inside the service's cgroup: a restart of the service while it prepares stops it, and nothing is armed.
+
 ## Queue
 
 The previous version does not know tasks: a queued `peer` message would run in the Bot's main conversation. If a rollback stops because of the queue:
