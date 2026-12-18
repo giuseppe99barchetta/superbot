@@ -96,14 +96,17 @@ All JSON. Browser auth: HTTP Basic with `AUTH_PASSWORD`.
 - `POST /api/tasks/:id/cancel` `{from?}`: with `from`, only the asker can cancel
 - `POST /api/handoff` `{from, text, run?}`: `botctl handoff`; waits for the user's answer
 - `POST /api/approve` `{from, text, run?}`: `botctl approve`; posts a card with Approve and Deny and answers `Approved`, `Denied`, or `No answer: do not proceed` after `ASK_TIMEOUT_SECONDS` (the card then shows "Expired, not approved"). Only the user answers it: an answer with the Bots' token gets 403, a late one 409
+- Who answers an approval: only the user logged in with `AUTH_PASSWORD` (HTTP Basic) in the app, or the user's own presses in Telegram. Without `AUTH_PASSWORD` the app can't answer approvals (403): any local process could post. botd removes `AUTH_PASSWORD` from its own environment at start, so harnesses don't inherit it. Limit: Bots run as the same system user and can still read the file the password came from (`.env`, systemd unit) and the user's other files; real isolation needs a separate system user for the Bots.
+- The card keeps its deadline (`expiresAt`) and the decision; the database decides once, so the Bot gets what the card shows. At start, cards left open by a restart close as expired: nothing the Bot asked for runs again.
 
 ## Telegram
 
 Optional. Set `TELEGRAM_ENV_FILE` to a file with `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` (the user's private chat). The token stays in botd: it never goes in the environment that harnesses inherit, nor in process arguments (`curl -K -` reads it from stdin). botd long-polls `getUpdates` through the system `curl`: no open port, no webhook.
 
-- In: only text from that private chat. Plain text goes to the main Bot, `/name text` to another Bot, `/bots` lists them. Messages get the `[da Telegram] ` prefix. The offset is saved in `DATA_DIR/telegram-offset` before delivery: after a restart nothing arrives twice.
+- In: only text from that private chat. Plain text goes to the main Bot, `/name text` to another Bot, `/bots` lists them. Messages get the `[da Telegram] ` prefix. Each update is recorded by id in the database, with the next offset, before it is handled; handling marks it done in the same transaction that delivers it. After a crash nothing is lost and nothing arrives twice.
 - Out: for 24 hours, the Bots' answers to a message from Telegram, including answers to the results of tasks it led to; cut at 4096 UTF-16 units. Every open approval card goes there too, with Approve and Deny buttons.
-- Only one program may poll a bot token: Telegram answers 409 to the second, and botd logs it.
+- Out goes through a queue in the database (`telegram_out`), one row per message part, with a cursor: a restart skips nothing. A part is sent again only when it surely didn't arrive (429 after `retry_after`, curl couldn't connect). With no clear answer it's marked `uncertain`, logged, and never sent again: check it by hand. Refused parts (4xx) are `failed`.
+- One reader at a time, shared with the external bridge (`superbot-telegram`): before polling, botd takes `~/.local/state/superbot-telegram.lock`, the lock of the bridge's cron line, and holds it while it runs. It waits while the bridge has work left in `~/.local/state/superbot-telegram/state.json` (inbox, outbox, followed chats), then takes its offset and skips messages up to its `last_mid`. After every batch it writes its offset and `last_mid` back to that file (only if it exists), so the bridge goes on from there after a stop or a rollback.
 
 ## Not built yet
 

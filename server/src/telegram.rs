@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
-use tokio::sync::mpsc;
+use tokio::sync::Notify;
 
 /// Marks a message that came from Telegram. Answers to it, and to what it led to, go back there.
 pub const PREFIX: &str = "[da Telegram] ";
@@ -33,10 +33,15 @@ enum Fail {
     Denied,
     /// 409: another poller uses the same token.
     Conflict,
-    Other(String),
+    /// Curl could not reach Telegram: nothing was sent.
+    NotSent(String),
+    /// Telegram refused it, with this status: nothing was sent, and trying again won't help.
+    Refused(u16),
+    /// No clear answer: it may have arrived.
+    Unsure(String),
 }
 
-/// Something to send: text and, on its last part, buttons.
+/// Text and, on its last part, buttons.
 type Out = (String, Option<Value>);
 
 fn log(what: &str) {
@@ -58,11 +63,67 @@ pub fn start(app: Arc<App>) {
     let (Some(token), Some(chat)) = (token, chat) else {
         return log("off: TELEGRAM_ENV_FILE lacks a valid TELEGRAM_BOT_TOKEN or a private TELEGRAM_CHAT_ID");
     };
-    let tg = Tg { token, chat };
-    let (out, rx) = mpsc::unbounded_channel();
-    tokio::spawn(send_loop(app.clone(), tg.clone(), rx));
-    tokio::spawn(poll_loop(app, tg, out));
+    tokio::spawn(async move {
+        let (lock, bridge_mid) = take_over(&app).await;
+        let tg = Tg { token, chat };
+        let wake = Arc::new(Notify::new());
+        tokio::spawn(send_loop(app.clone(), tg.clone(), wake.clone()));
+        poll_loop(app, tg, wake, bridge_mid).await;
+        drop(lock);
+    });
     println!("Telegram: on.");
+}
+
+/// The external bridge's state, in the user's home: the same lock as its cron line, and its file.
+fn bridge_paths() -> (PathBuf, PathBuf) {
+    let state = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state");
+    (state.join("superbot-telegram.lock"), state.join("superbot-telegram/state.json"))
+}
+
+/// One reader at a time: waits for the bridge's lock and holds it while botd runs, so cron can't
+/// start the bridge. Takes the bridge's offset, only once it has nothing left to deliver or send.
+/// Returns the lock and the last message id the bridge delivered.
+async fn take_over(app: &App) -> (std::fs::File, i64) {
+    let (lock, state) = bridge_paths();
+    let _ = std::fs::create_dir_all(lock.parent().unwrap());
+    let mut told = false;
+    loop {
+        let held = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock).ok().filter(|f| f.try_lock().is_ok());
+        if let Some(f) = held {
+            let s: Value = std::fs::read_to_string(&state).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            let pending = |k: &str| s[k].as_array().is_some_and(|a| !a.is_empty());
+            let following = s["chats"].as_object().is_some_and(|c| c.values().any(|c| c["mine"].as_array().is_some_and(|m| !m.is_empty())));
+            if !(pending("inbox") || pending("outbox") || following) {
+                if s["ready"] == true && let Some(o) = s["offset"].as_i64() {
+                    app.db.tg_store(&[], o).ok(); // keeps the larger one
+                }
+                return (f, s["last_mid"].as_i64().unwrap_or(0));
+            }
+            drop(f); // let the bridge finish its work first
+        }
+        if !told {
+            log("waiting: the bridge is running or still has work (superbot-telegram.lock, state.json)");
+            told = true;
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
+/// Gives the offset back to the bridge, for when botd stops or is rolled back.
+fn hand_back(offset: i64, last_mid: i64) {
+    let (_, state) = bridge_paths();
+    let Some(mut s) = std::fs::read_to_string(&state).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return };
+    s["offset"] = offset.into();
+    s["ready"] = true.into();
+    s["last_mid"] = s["last_mid"].as_i64().unwrap_or(0).max(last_mid).into();
+    let tmp = state.with_extension("tmp");
+    let ok = std::fs::File::create(&tmp).and_then(|mut f| {
+        std::io::Write::write_all(&mut f, s.to_string().as_bytes())?;
+        f.sync_all()
+    });
+    if ok.and_then(|_| std::fs::rename(&tmp, &state)).is_err() {
+        log("can't update the bridge's state file");
+    }
 }
 
 /// One Bot API call through curl. The config, token included, goes on stdin.
@@ -73,17 +134,18 @@ async fn call(tg: &Tg, method: &str, body: &Value, max_time: u64) -> Result<Valu
         tg.token
     );
     let mut child = tokio::process::Command::new("curl")
-        .args(["-K", "-"])
+        .args(["-q", "-K", "-"]) // -q first: no ~/.curlrc, which could trace the token
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|e| Fail::Other(format!("can't run curl: {}", e.kind())))?;
+        .map_err(|e| Fail::NotSent(format!("can't run curl: {}", e.kind())))?;
     let mut stdin = child.stdin.take().unwrap();
     let _ = stdin.write_all(config.as_bytes()).await;
     drop(stdin);
-    let out = child.wait_with_output().await.map_err(|e| Fail::Other(e.kind().to_string()))?;
+    let out = child.wait_with_output().await.map_err(|e| Fail::Unsure(e.kind().to_string()))?;
+    let exit = out.status.code();
     let out = String::from_utf8_lossy(&out.stdout);
     let (body, code) = out.rsplit_once('\n').unwrap_or(("", &out));
     let code: u16 = code.trim().parse().unwrap_or(0);
@@ -93,23 +155,25 @@ async fn call(tg: &Tg, method: &str, body: &Value, max_time: u64) -> Result<Valu
         429 => Err(Fail::Wait(v["parameters"]["retry_after"].as_u64().unwrap_or(10))),
         401 | 403 | 404 => Err(Fail::Denied),
         409 => Err(Fail::Conflict),
-        0 => Err(Fail::Other("no response".into())),
-        c => Err(Fail::Other(format!("HTTP {c}"))),
+        // Couldn't resolve or connect: the request never left.
+        0 if matches!(exit, Some(5..=7)) => Err(Fail::NotSent(format!("curl exit {}", exit.unwrap_or(0)))),
+        400..=499 => Err(Fail::Refused(code)),
+        0 => Err(Fail::Unsure(format!("no response (curl exit {})", exit.map_or("?".into(), |e| e.to_string())))),
+        c => Err(Fail::Unsure(format!("HTTP {c}"))),
     }
 }
 
-fn offset_file(app: &App) -> PathBuf {
-    app.cfg.data_dir.join("telegram-offset")
-}
-
-/// Reads updates and hands them on. The offset is saved before anything is delivered, so after a
-/// restart no update arrives twice; one that was being delivered may be lost.
-async fn poll_loop(app: Arc<App>, tg: Tg, out: mpsc::UnboundedSender<Out>) {
-    let file = offset_file(&app);
-    let mut offset: Option<i64> = std::fs::read_to_string(&file).ok().and_then(|s| s.trim().parse().ok());
+/// Reads updates. Each is recorded by id, with the next offset, before it is handled; handling
+/// marks it done in the same transaction that delivers it. So after a crash nothing is lost and
+/// nothing runs twice, even if Telegram sends it again.
+async fn poll_loop(app: Arc<App>, tg: Tg, wake: Arc<Notify>, bridge_mid: i64) {
     loop {
+        for (id, u) in app.db.tg_todo() {
+            handle(&app, &tg, id, &u, bridge_mid).await;
+            wake.notify_one();
+        }
         let mut body = json!({ "timeout": 50, "allowed_updates": ["message", "callback_query"] });
-        if let Some(o) = offset {
+        if let Some(o) = app.db.kv("tg_offset") {
             body["offset"] = json!(o);
         }
         let updates = match call(&tg, "getUpdates", &body, 70).await {
@@ -119,23 +183,14 @@ async fn poll_loop(app: Arc<App>, tg: Tg, out: mpsc::UnboundedSender<Out>) {
                 continue;
             }
         };
-        let list = updates.as_array().cloned().unwrap_or_default();
-        let Some(last) = list.iter().filter_map(|u| u["update_id"].as_i64()).max() else { continue };
-        offset = Some(last + 1);
-        let tmp = file.with_extension("tmp");
-        if std::fs::write(&tmp, (last + 1).to_string()).and_then(|_| std::fs::rename(&tmp, &file)).is_err() {
-            log("can't save the offset: stopping, so nothing is delivered twice");
+        let list: Vec<(i64, String)> = updates.as_array().into_iter().flatten().filter_map(|u| Some((u["update_id"].as_i64()?, u.to_string()))).collect();
+        let Some(last) = list.iter().map(|u| u.0).max() else { continue };
+        if app.db.tg_store(&list, last + 1).is_err() {
+            log("can't record updates: stopping, so nothing is lost or delivered twice");
             return;
         }
-        let ignored = list.iter().filter(|u| !handle(&app, &tg, &out, u)).count();
-        for u in &list {
-            if let Some(q) = u.get("callback_query") {
-                answer_button(&app, &tg, q).await;
-            }
-        }
-        if ignored > 0 {
-            log(&format!("ignored {ignored} updates from other chats or of other kinds"));
-        }
+        let mid = updates.as_array().into_iter().flatten().filter_map(|u| u["message"]["message_id"].as_i64()).max().unwrap_or(0);
+        hand_back(app.db.kv("tg_offset").unwrap_or(last + 1), mid);
     }
 }
 
@@ -151,8 +206,12 @@ async fn pause(f: &Fail, what: &str) {
             log(&format!("{what}: another program reads this bot's updates (409)"));
             60
         }
-        Fail::Other(e) => {
+        Fail::NotSent(e) | Fail::Unsure(e) => {
             log(&format!("{what}: {e}"));
+            5
+        }
+        Fail::Refused(c) => {
+            log(&format!("{what}: refused, HTTP {c}"));
             5
         }
     };
@@ -173,84 +232,102 @@ fn slug(name: &str) -> String {
     name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
-/// Delivers a message, or answers a command. False if the update isn't for us.
-fn handle(app: &Arc<App>, tg: &Tg, out: &mpsc::UnboundedSender<Out>, u: &Value) -> bool {
+/// Handles a recorded update once: delivers a message, answers a command or a button.
+async fn handle(app: &Arc<App>, tg: &Tg, update: i64, u: &Value, bridge_mid: i64) {
     if let Some(q) = u.get("callback_query") {
-        return q["from"]["id"].as_i64() == Some(tg.chat) && q["message"]["chat"]["id"].as_i64() == Some(tg.chat);
+        // Deciding twice is harmless: the card is decided once, in the database.
+        let note = answer_button(app, tg, q);
+        app.db.tg_deliver(update, None, &[]);
+        if let Some(note) = note {
+            let _ = call(tg, "answerCallbackQuery", &json!({ "callback_query_id": q["id"], "text": note }), 20).await;
+            let clear = json!({ "chat_id": tg.chat, "message_id": q["message"]["message_id"], "reply_markup": { "inline_keyboard": [] } });
+            let _ = call(tg, "editMessageReplyMarkup", &clear, 20).await;
+        }
+        return;
     }
     let m = &u["message"];
-    if !mine(tg, m) {
-        return false;
+    // The bridge delivered up to bridge_mid before botd took over.
+    let (deliver, reply) = if mine(tg, m) && m["message_id"].as_i64().unwrap_or(0) > bridge_mid { route(app, m) } else { (None, None) };
+    if deliver.is_none() && reply.is_none() && !mine(tg, m) {
+        log("ignored an update from another chat or of another kind");
     }
+    let text = deliver.as_ref().map(|(bot, t)| (bot.as_str(), format!("{PREFIX}{t}")));
+    let replies: Vec<_> = reply.into_iter().map(|r| (split(&r), None)).collect();
+    if let Some(Some(msg)) = app.db.tg_deliver(update, text.as_ref().map(|(b, t)| (*b, t.as_str())), &replies) {
+        app.push_message(&msg);
+        app.enqueue(msg);
+    }
+}
+
+/// Where a message goes: (Bot, text), or a reply for the user.
+fn route(app: &App, m: &Value) -> (Option<(String, String)>, Option<String>) {
     let text = m["text"].as_str().unwrap_or("").trim();
-    let reply = |t: String| {
-        let _ = out.send((t, None));
-        true
-    };
     let bots = app.db.bots();
     let (bot, text) = match text.strip_prefix('/') {
         None => match bots.iter().find(|b| b.primary) {
             Some(b) => (b, text),
-            None => return true,
+            None => return (None, None),
         },
         Some(cmd) => {
             let (cmd, rest) = cmd.split_once(char::is_whitespace).unwrap_or((cmd, ""));
             let cmd = slug(cmd.split('@').next().unwrap_or(""));
             let found: Vec<_> = bots.iter().filter(|b| slug(&b.name) == cmd).collect();
             match (cmd.as_str(), found.as_slice(), rest.trim()) {
-                ("start" | "help", _, _) => return reply(HELP.into()),
+                ("start" | "help", _, _) => return (None, Some(HELP.into())),
                 ("bots", _, _) => {
                     let line = |b: &crate::db::Bot| format!("/{}{}", slug(&b.name), if app.bot_view(b)["active"] != json!(0) { " (working)" } else { "" });
-                    return reply(bots.iter().map(line).collect::<Vec<_>>().join("\n"));
+                    return (None, Some(bots.iter().map(line).collect::<Vec<_>>().join("\n")));
                 }
                 (_, [b], rest) if !rest.is_empty() => (*b, rest),
-                (_, [_], _) => return reply(format!("Write the message after the name: /{cmd} text")),
-                _ => return reply("No Bot by that name. /bots lists them.".into()),
+                (_, [_], _) => return (None, Some(format!("Write the message after the name: /{cmd} text"))),
+                _ => return (None, Some("No Bot by that name. /bots lists them.".into())),
             }
         }
     };
-    if !text.is_empty() {
-        let msg = app.db.add_message(&bot.id, "user", &format!("{PREFIX}{text}"), None, false, Some("queued"));
-        app.push_message(&msg);
-        app.enqueue(msg);
-    }
-    true
+    ((!text.is_empty()).then(|| (bot.id.clone(), text.to_string())), None)
 }
 
-/// A button on an approval card: answers it, then takes the buttons away.
-async fn answer_button(app: &Arc<App>, tg: &Tg, q: &Value) {
+/// A button on an approval card: answers it. None if the press isn't the user's.
+fn answer_button(app: &Arc<App>, tg: &Tg, q: &Value) -> Option<String> {
     if q["from"]["id"].as_i64() != Some(tg.chat) || q["message"]["chat"]["id"].as_i64() != Some(tg.chat) {
-        return;
+        return None;
     }
     let data = q["data"].as_str().unwrap_or("");
     let picked = data.strip_prefix("approval:").and_then(|d| d.split_once(':')).and_then(|(m, o)| Some((m.parse::<i64>().ok()?, o.parse::<u64>().ok()?)));
-    let note = match picked.and_then(|(mid, opt)| Some((app.db.message(mid)?, opt))) {
+    Some(match picked.and_then(|(mid, opt)| Some((app.db.message(mid)?, opt))) {
         Some((m, opt)) => match app.answer_approval(&m.bot_id, m.id, opt) {
             Ok(_) => "Done".to_string(),
             Err(e) => e,
         },
         None => "Unknown card".into(),
-    };
-    let _ = call(tg, "answerCallbackQuery", &json!({ "callback_query_id": q["id"], "text": note }), 20).await;
-    let clear = json!({ "chat_id": tg.chat, "message_id": q["message"]["message_id"], "reply_markup": { "inline_keyboard": [] } });
-    let _ = call(tg, "editMessageReplyMarkup", &clear, 20).await;
+    })
 }
 
-/// Sends what the poller hands over and the Bots' answers that belong in Telegram.
-async fn send_loop(app: Arc<App>, tg: Tg, mut direct: mpsc::UnboundedReceiver<Out>) {
-    let mut cursor = app.db.last_id();
+/// Queues the Bots' answers that belong in Telegram, then sends what is queued, part by part.
+/// The cursor and the queue live in the database: a restart skips nothing and resends nothing
+/// that may have arrived.
+async fn send_loop(app: Arc<App>, tg: Tg, wake: Arc<Notify>) {
+    let unsure = app.db.tg_unsure();
+    if unsure > 0 {
+        log(&format!("{unsure} parts were being sent at the last stop; they may not have arrived: check by hand (telegram_out, state 'uncertain')"));
+    }
+    let mut cursor = app.db.kv("tg_cursor").unwrap_or_else(|| app.db.last_id());
     let mut events = app.tx.subscribe();
     loop {
-        tokio::select! {
-            Some(o) = direct.recv() => send(&tg, o).await,
-            _ = events.recv() => {}
-            _ = tokio::time::sleep(Duration::from_secs(5)) => {}
-        }
         for (m, request) in app.db.bubbles_after(cursor) {
             cursor = m.id;
-            if let Some(o) = outgoing(&app, &m, request.as_ref()) {
-                send(&tg, o).await;
+            match outgoing(&app, &m, request.as_ref()) {
+                Some((text, buttons)) => app.db.tg_queue(m.id, &split(&text), buttons.map(|b| b.to_string()).as_deref()),
+                None => app.db.set_kv("tg_cursor", cursor),
             }
+        }
+        while let Some((id, text, markup)) = app.db.tg_next() {
+            send(&app, &tg, id, text, markup).await;
+        }
+        tokio::select! {
+            _ = wake.notified() => {}
+            _ = events.recv() => {}
+            _ = tokio::time::sleep(Duration::from_secs(5)) => {}
         }
     }
 }
@@ -260,7 +337,7 @@ async fn send_loop(app: Arc<App>, tg: Tg, mut direct: mpsc::UnboundedReceiver<Ou
 fn outgoing(app: &App, m: &Message, request: Option<&Message>) -> Option<Out> {
     let q = m.question.as_ref();
     let approval = q.is_some_and(|q| q["approval"] == json!(true) && q["picked"].is_null());
-    let from_tg = request.is_some_and(|r| r.role == "user" && r.text.starts_with(PREFIX) && now() - r.created_at < FOLLOW_MS);
+    let from_tg = request.is_some_and(|r| r.role == "user" && now() - r.created_at < FOLLOW_MS && app.db.came_from_telegram(r.id));
     if !approval && !from_tg {
         return None;
     }
@@ -284,27 +361,26 @@ fn outgoing(app: &App, m: &Message, request: Option<&Message>) -> Option<Out> {
     Some((label + &text, buttons))
 }
 
-/// Sends one text, in parts that fit. Waits when Telegram asks to; drops a part after 3 failures.
-async fn send(tg: &Tg, (text, buttons): Out) {
-    let parts = split(&text);
-    let n = parts.len();
-    for (i, part) in parts.into_iter().enumerate() {
-        let mut body = json!({ "chat_id": tg.chat, "text": part });
-        if let Some(b) = buttons.as_ref().filter(|_| i + 1 == n) {
-            body["reply_markup"] = b.clone();
-        }
-        let mut failures = 0;
-        while let Err(f) = call(tg, "sendMessage", &body, 30).await {
-            if !matches!(f, Fail::Wait(_)) {
-                failures += 1;
-            }
-            if failures == 3 {
-                log("sendMessage: giving up on one part after 3 failures");
-                break;
-            }
-            pause(&f, "sendMessage").await;
-        }
+/// Sends one part. Tries again only when it surely didn't arrive; when unsure, marks it for a check by hand.
+async fn send(app: &App, tg: &Tg, id: i64, text: String, markup: Option<String>) {
+    let mut body = json!({ "chat_id": tg.chat, "text": text });
+    if let Some(m) = markup.and_then(|m| serde_json::from_str::<Value>(&m).ok()) {
+        body["reply_markup"] = m;
     }
+    app.db.tg_set(id, "sending");
+    let f = match call(tg, "sendMessage", &body, 30).await {
+        Ok(_) => return app.db.tg_set(id, "sent"),
+        Err(f) => f,
+    };
+    app.db.tg_set(id, match f {
+        Fail::Refused(_) => "failed",
+        Fail::Unsure(_) => "uncertain",
+        _ => "pending",
+    });
+    if matches!(f, Fail::Unsure(_)) {
+        log(&format!("sendMessage: part {id} may not have arrived; not sent again, check by hand"));
+    }
+    pause(&f, "sendMessage").await;
 }
 
 /// Cuts at MAX_LEN UTF-16 units, at the end of a line or word when there is one in the second half.

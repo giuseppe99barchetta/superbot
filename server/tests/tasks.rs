@@ -1943,6 +1943,11 @@ data=$(printf '%s\n' "$cfg" | sed -n 's/^data-binary = "\(.*\)"$/\1/p' | sed 's/
 method=${url##*/}
 printf '%s %s\n' "$method" "$data" >> "$FAKE_DIR/curl-log"
 case "$url" in https://api.telegram.org/bottok:EN-123/*) ;; *) printf '{"ok":false}\n401'; exit 0;; esac
+if [ "$method" = sendMessage ]; then
+  if [ -e "$FAKE_DIR/send-hold" ]; then printf '{"ok":false,"parameters":{"retry_after":1}}\n429'; exit 0; fi
+  if [ -e "$FAKE_DIR/send-429" ]; then rm "$FAKE_DIR/send-429"; printf '{"ok":false,"parameters":{"retry_after":2}}\n429'; exit 0; fi
+  if [ -e "$FAKE_DIR/send-lost" ]; then rm "$FAKE_DIR/send-lost"; exit 28; fi
+fi
 if [ "$method" = getUpdates ]; then
   if [ -e "$FAKE_DIR/updates" ]; then cat "$FAKE_DIR/updates"; rm "$FAKE_DIR/updates"; printf '\n200'; exit 0; fi
   sleep 0.1; printf '{"ok":true,"result":[]}\n200'; exit 0
@@ -1953,7 +1958,10 @@ printf '{"ok":true,"result":{"message_id":9}}\n200'
 const CHAT: i64 = 4242;
 
 fn telegram() -> Server {
-    let dir = new_dir();
+    telegram_in(new_dir())
+}
+
+fn telegram_in(dir: PathBuf) -> Server {
     let curl = dir.join("bin/curl");
     std::fs::write(&curl, FAKE_CURL).unwrap();
     assert!(Command::new("chmod").arg("+x").arg(&curl).status().unwrap().success());
@@ -2143,4 +2151,111 @@ fn approval_buttons_in_telegram() {
     let card = s.messages(&a).into_iter().find(|m| m["id"] == card["id"]).unwrap();
     assert_eq!(card["question"]["picked"], json!(0));
     assert_eq!(s.sent("answerCallbackQuery").len(), 1);
+}
+
+#[test]
+fn approvals_need_the_logged_in_user() {
+    // Without a password nobody is identified: an anonymous post can't approve.
+    let s = Server::start();
+    let a = s.primary();
+    let card = approval(&s, &a);
+    assert_eq!(answer(&s, &a, &card, 0, "").0, 403);
+    assert!(s.messages(&a).iter().any(|m| m["id"] == card["id"] && m["question"]["picked"].is_null()));
+    drop(s);
+    // With one, the Bots don't inherit it.
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let a = s.primary();
+    s.script(&a, r#"env > "$FAKE_DIR/env"; say ok"#);
+    s.user(&a, "env");
+    s.idle();
+    assert!(!s.read("env").is_empty() && !s.read("env").contains("AUTH_PASSWORD"), "{}", s.read("env"));
+}
+
+#[test]
+fn an_approval_left_by_a_restart_is_closed_and_nothing_runs_again() {
+    let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let a = s.primary();
+    let card = approval(&s, &a);
+    s.restart("TERM");
+    let after = s.messages(&a).into_iter().find(|m| m["id"] == card["id"]).unwrap();
+    assert_eq!((&after["question"]["expired"], &after["question"]["picked"]), (&json!(true), &json!(0)), "closed at start, without a click");
+    assert_eq!(answer(&s, &a, &card, 0, USER).0, 409);
+    s.idle();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(s.read("exit").is_empty(), "the Bot's command never went on");
+}
+
+#[test]
+fn an_approval_clicked_at_its_deadline_gets_one_answer() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("ASK_TIMEOUT_SECONDS", "1")]);
+    let a = s.primary();
+    for shift in [-30i64, 0, 30] {
+        let _ = std::fs::remove_file(s.dir.join("exit"));
+        let card = approval(&s, &a);
+        let at = card["question"]["expiresAt"].as_i64().unwrap() + shift;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        std::thread::sleep(Duration::from_millis((at - now).max(0) as u64));
+        let code = answer(&s, &a, &card, 0, USER).0;
+        until("approve exits", || !s.read("exit").is_empty());
+        let q = s.messages(&a).into_iter().find(|m| m["id"] == card["id"]).unwrap()["question"].clone();
+        let approved = q["picked"] == json!(0) && q["expired"].is_null();
+        assert_eq!((code == 202, s.read("exit").trim() == "0"), (approved, approved), "shift {shift}: {code} {q}");
+        s.idle();
+    }
+}
+
+#[test]
+fn telegram_takes_turns_with_the_bridge() {
+    let dir = new_dir();
+    let state = dir.join(".local/state/superbot-telegram");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("state.json"), r#"{"ready":true,"offset":20,"last_mid":19,"inbox":[],"outbox":[],"chats":{}}"#).unwrap();
+    let lock = dir.join(".local/state/superbot-telegram.lock");
+    let mut bridge = Command::new("flock").arg("-o").arg(&lock).args(["sleep", "60"]).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let s = telegram_in(dir);
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(s.sent("getUpdates").is_empty(), "the bridge holds the lock");
+    bridge.kill().unwrap();
+    bridge.wait().unwrap();
+    until("botd polls from the bridge's offset", || s.sent("getUpdates").first().is_some_and(|b| b["offset"] == json!(20)));
+    // While botd reads, cron can't start the bridge.
+    assert!(!Command::new("flock").args(["-n"]).arg(&lock).arg("true").status().unwrap().success());
+    // Already delivered by the bridge (message 19): skipped. Then the offset goes back to its file.
+    let mut old = text_update(20, CHAT, "old");
+    old["message"]["message_id"] = json!(19);
+    s.updates(json!([old, text_update(21, CHAT, "new")]));
+    let main = s.primary();
+    until("delivered", || s.role(&main, "user").len() == 1);
+    assert_eq!(s.role(&main, "user")[0]["text"], json!("[da Telegram] new"));
+    let back: Value = serde_json::from_str(&std::fs::read_to_string(state.join("state.json")).unwrap()).unwrap();
+    assert_eq!((&back["offset"], &back["last_mid"], &back["inbox"]), (&json!(22), &json!(21), &json!([])));
+}
+
+#[test]
+fn telegram_sends_survive_restarts_and_never_repeat() {
+    let mut s = telegram();
+    let main = s.primary();
+    let texts = |s: &Server, t: &str| s.sent("sendMessage").iter().filter(|m| m["text"] == json!(t)).count();
+    let state = |s: &Server, t: &str| s.db().query_row("SELECT state FROM telegram_out WHERE text = ?", [t], |r| r.get::<_, String>(0)).unwrap_or_default();
+    s.script(&main, r#"say "re: $(printf '%s' "$PROMPT" | tail -c 3)""#);
+    // 429: waits as asked, then sends.
+    std::fs::write(s.dir.join("send-429"), "").unwrap();
+    s.updates(json!([text_update(1, CHAT, "aaa")]));
+    until("sent after the wait", || state(&s, "re: aaa") == "sent");
+    assert_eq!(texts(&s, "re: aaa"), 2);
+    // No response: it may have arrived, so it's never sent again.
+    std::fs::write(s.dir.join("send-lost"), "").unwrap();
+    s.updates(json!([text_update(2, CHAT, "bbb")]));
+    until("marked", || state(&s, "re: bbb") == "uncertain");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(texts(&s, "re: bbb"), 1);
+    // An answer still waiting at a restart goes out after it.
+    std::fs::write(s.dir.join("send-hold"), "").unwrap();
+    s.updates(json!([text_update(3, CHAT, "ccc")]));
+    until("tried", || texts(&s, "re: ccc") >= 1);
+    s.restart("TERM");
+    std::fs::remove_file(s.dir.join("send-hold")).unwrap();
+    until("sent after the restart", || state(&s, "re: ccc") == "sent");
+    assert!(s.read("curl-args").lines().all(|l| l.starts_with("-q ")), "-q first");
 }

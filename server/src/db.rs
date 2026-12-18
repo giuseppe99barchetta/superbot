@@ -128,6 +128,13 @@ pub struct Options {
 /// the tasks that went down with it but belong to other requests, and every task that waited for it.
 pub type Outcome = (String, Option<Message>, Vec<Message>, Vec<i64>);
 
+/// How `settle_approval` went: decided now, decided before, or no such card or option.
+pub enum Settle {
+    Done(Value),
+    Already(Value),
+    Missing,
+}
+
 /// Prompts are one process argument, which Linux limits to 128 KB.
 const MAX_REPLY: usize = 20_000;
 
@@ -264,6 +271,14 @@ fn add_reply(c: &Connection, id: i64, text: &str) -> rusqlite::Result<Option<Mes
     let of = "SELECT t.asker_id, t.bot_id FROM tasks t JOIN bots b ON b.id = t.asker_id WHERE t.id = ?";
     let ids: Option<(String, String)> = c.query_row(of, [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
     ids.map(|(asker, bot)| add_queued(c, &asker, "reply", text, &bot, Some(id))).transpose()
+}
+
+fn tg_queue(c: &Connection, source: Option<i64>, parts: &[String], markup: Option<&str>) -> rusqlite::Result<()> {
+    for (i, text) in parts.iter().enumerate() {
+        let m = markup.filter(|_| i + 1 == parts.len());
+        c.execute("INSERT OR IGNORE INTO telegram_out (source, part, text, markup) VALUES (?, ?, ?, ?)", params![source, i as i64, text, m])?;
+    }
+    Ok(())
 }
 
 /// A chat bubble of the Bot. If it shows in the chat, the user hasn't read it yet.
@@ -424,6 +439,13 @@ impl Db {
         ] {
             let _ = c.execute(&format!("ALTER TABLE tasks ADD COLUMN {col}"), []);
         }
+        // Telegram: updates by id until handled, what goes out by message and part, and cursors.
+        c.execute_batch(
+            "CREATE TABLE IF NOT EXISTS telegram_in (update_id INTEGER PRIMARY KEY, body TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, message_id INTEGER);
+            CREATE TABLE IF NOT EXISTS telegram_out (id INTEGER PRIMARY KEY AUTOINCREMENT, source INTEGER, part INTEGER NOT NULL, text TEXT NOT NULL,
+              markup TEXT, state TEXT NOT NULL DEFAULT 'pending', UNIQUE (source, part));
+            CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value INTEGER NOT NULL);",
+        )?;
         c.prepare("SELECT reply_to FROM messages LIMIT 0")?;
         c.prepare("SELECT title, project, dir, repo, lock, model, harness, session_id, after_id, continues, priority, attempts, timeout_min FROM tasks LIMIT 0")?; // a failed migration must stop the start
         // One primary Bot: the oldest stays.
@@ -743,6 +765,124 @@ impl Db {
         self.c().execute("UPDATE messages SET question = ? WHERE id = ?", params![q.to_string(), id]).unwrap();
     }
 
+    // Approvals
+
+    /// Decides an approval card once, atomically: `Some(option)` before its deadline picks it,
+    /// anything else ends it as expired. Later calls get what was decided.
+    pub fn settle_approval(&self, id: i64, option: Option<u64>, at: i64) -> Settle {
+        let c = self.c();
+        let Some(mut q) = get_message(&c, id).ok().and_then(|m| m.question).filter(|q| q["approval"] == true) else { return Settle::Missing };
+        if !q["picked"].is_null() {
+            return Settle::Already(q);
+        }
+        let valid = option.filter(|o| (*o as usize) < q["options"].as_array().map_or(0, Vec::len));
+        if option.is_some() && valid.is_none() {
+            return Settle::Missing;
+        }
+        match valid.filter(|_| at < q["expiresAt"].as_i64().unwrap_or(i64::MAX)) {
+            Some(o) => {
+                q["picked"] = o.into();
+                q["answeredAt"] = at.into();
+            }
+            None => {
+                q["options"] = serde_json::json!(["Expired, not approved"]);
+                q["picked"] = 0.into();
+                q["expired"] = true.into();
+            }
+        }
+        // Under the connection's lock, read and write are one step.
+        c.execute("UPDATE messages SET question = ? WHERE id = ?", params![q.to_string(), id]).unwrap();
+        Settle::Done(q)
+    }
+
+    /// At start: nobody waits for the cards still open. They end, and nothing runs again.
+    pub fn expire_open_approvals(&self) -> Vec<i64> {
+        let ids: Vec<i64> = {
+            let c = self.c();
+            let mut s = c.prepare("SELECT id FROM messages WHERE json_extract(question, '$.approval') AND json_extract(question, '$.picked') IS NULL").unwrap();
+            s.query_map([], |r| r.get(0)).unwrap().filter_map(Result::ok).collect()
+        };
+        ids.into_iter().filter(|id| matches!(self.settle_approval(*id, None, now()), Settle::Done(_))).collect()
+    }
+
+    // Telegram
+
+    pub fn kv(&self, key: &str) -> Option<i64> {
+        self.c().query_row("SELECT value FROM kv WHERE key = ?", [key], |r| r.get(0)).optional().unwrap()
+    }
+
+    pub fn set_kv(&self, key: &str, value: i64) {
+        self.c().execute("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", params![key, value]).unwrap();
+    }
+
+    /// Records a batch of updates, each once, with the offset that follows it.
+    pub fn tg_store(&self, updates: &[(i64, String)], offset: i64) -> rusqlite::Result<()> {
+        let mut c = self.c();
+        let t = c.transaction()?;
+        for (id, body) in updates {
+            t.execute("INSERT OR IGNORE INTO telegram_in (update_id, body) VALUES (?, ?)", params![id, body])?;
+        }
+        t.execute("INSERT INTO kv (key, value) VALUES ('tg_offset', ?) ON CONFLICT (key) DO UPDATE SET value = max(value, excluded.value)", [offset])?;
+        t.commit()
+    }
+
+    /// Updates not handled yet, oldest first.
+    pub fn tg_todo(&self) -> Vec<(i64, Value)> {
+        let c = self.c();
+        let mut s = c.prepare("SELECT update_id, body FROM telegram_in WHERE done = 0 ORDER BY update_id").unwrap();
+        s.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?))).unwrap().filter_map(Result::ok).map(|(i, b)| (i, serde_json::from_str(&b).unwrap_or_default())).collect()
+    }
+
+    /// Handles an update once: in one transaction marks it done, saves the user's message, if any,
+    /// and queues the replies. None if it was handled already.
+    pub fn tg_deliver(&self, update: i64, msg: Option<(&str, &str)>, replies: &[(Vec<String>, Option<String>)]) -> Option<Option<Message>> {
+        let mut c = self.c();
+        let t = c.transaction().unwrap();
+        if t.execute("UPDATE telegram_in SET done = 1 WHERE update_id = ? AND done = 0", [update]).unwrap() == 0 {
+            return None;
+        }
+        let msg = msg.map(|(bot, text)| {
+            t.execute("INSERT INTO messages (bot_id, role, text, status, created_at) VALUES (?, 'user', ?, 'queued', ?)", params![bot, text, now()]).unwrap();
+            let m = get_message(&t, t.last_insert_rowid()).unwrap();
+            t.execute("UPDATE telegram_in SET message_id = ? WHERE update_id = ?", params![m.id, update]).unwrap();
+            m
+        });
+        for (parts, markup) in replies {
+            tg_queue(&t, None, parts, markup.as_deref()).unwrap();
+        }
+        t.commit().unwrap();
+        Some(msg)
+    }
+
+    /// Did this message come from Telegram?
+    pub fn came_from_telegram(&self, id: i64) -> bool {
+        self.c().query_row("SELECT 1 FROM telegram_in WHERE message_id = ?", [id], |_| Ok(())).is_ok()
+    }
+
+    /// Queues the parts of a bubble for Telegram, once, and moves the cursor past it.
+    pub fn tg_queue(&self, source: i64, parts: &[String], markup: Option<&str>) {
+        let mut c = self.c();
+        let t = c.transaction().unwrap();
+        tg_queue(&t, Some(source), parts, markup).unwrap();
+        t.execute("INSERT INTO kv (key, value) VALUES ('tg_cursor', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [source]).unwrap();
+        t.commit().unwrap();
+    }
+
+    /// The next part to send.
+    pub fn tg_next(&self) -> Option<(i64, String, Option<String>)> {
+        self.c().query_row("SELECT id, text, markup FROM telegram_out WHERE state = 'pending' ORDER BY id LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().unwrap()
+    }
+
+    /// "sending", "sent", "uncertain" (may have arrived: check by hand), "failed" (refused), or back to "pending".
+    pub fn tg_set(&self, id: i64, state: &str) {
+        self.c().execute("UPDATE telegram_out SET state = ? WHERE id = ?", params![state, id]).unwrap();
+    }
+
+    /// At start: a part being sent when botd stopped may have arrived. Never sent again.
+    pub fn tg_unsure(&self) -> usize {
+        self.c().execute("UPDATE telegram_out SET state = 'uncertain' WHERE state = 'sending'", []).unwrap()
+    }
+
     pub fn pending(&self) -> Vec<Message> {
         let c = self.c();
         let mut s = c.prepare("SELECT * FROM messages WHERE status IN ('queued', 'running') ORDER BY id").unwrap();
@@ -814,6 +954,58 @@ mod tests {
     fn two_bots(db: &Db) -> (String, String) {
         let bot = |name| db.create_bot(name, "#f5f5f5", "drop", "claude", None, false).id;
         (bot("Ann"), bot("Ben"))
+    }
+
+    #[test]
+    fn an_approval_is_decided_once_and_never_after_its_deadline() {
+        let db = Db::open(&file("approval")).unwrap();
+        let (a, _) = two_bots(&db);
+        let card = |at: i64| {
+            let q = serde_json::json!({ "title": "t", "options": ["Approve", "Deny"], "approval": true, "expiresAt": at });
+            db.add_bubble(&a, None, "", Some(&q), false).unwrap().id
+        };
+        let picked = |s: Settle| match s { Settle::Done(q) => (q["picked"].clone(), q["expired"] == true), _ => panic!("not decided now") };
+        // A click just before the deadline wins; at the deadline it's expired.
+        let id = card(1000);
+        assert_eq!(picked(db.settle_approval(id, Some(0), 999)), (0.into(), false));
+        assert!(matches!(db.settle_approval(id, None, 2000), Settle::Already(q) if q["picked"] == 0 && q["expired"].is_null()), "the waiter sees the click");
+        let id = card(1000);
+        assert_eq!(picked(db.settle_approval(id, Some(0), 1000)), (0.into(), true));
+        assert!(matches!(db.settle_approval(id, Some(0), 1), Settle::Already(_)));
+        let open = card(1000);
+        assert!(matches!(db.settle_approval(open, Some(7), 1), Settle::Missing), "no such option");
+        // A restart ends open cards, and only those.
+        assert_eq!(db.expire_open_approvals(), [open]);
+        assert!(db.expire_open_approvals().is_empty());
+    }
+
+    #[test]
+    fn telegram_updates_are_handled_once_even_after_a_crash() {
+        let path = file("tg");
+        let db = Db::open(&path).unwrap();
+        let (a, _) = two_bots(&db);
+        let up = |id: i64| (id, format!("{{\"update_id\":{id}}}"));
+        db.tg_store(&[up(1), up(2), up(3)], 4).unwrap();
+        assert!(db.tg_deliver(1, Some((&a, "one")), &[]).unwrap().is_some());
+        assert!(db.tg_deliver(1, Some((&a, "one")), &[]).is_none(), "twice");
+        drop(db); // crash halfway through the batch
+        let db = Db::open(&path).unwrap();
+        db.tg_store(&[up(2), up(3)], 4).unwrap(); // Telegram sends them again
+        assert_eq!(db.tg_todo().iter().map(|u| u.0).collect::<Vec<_>>(), [2, 3]);
+        assert_eq!(db.kv("tg_offset"), Some(4));
+        let m = db.tg_deliver(2, Some((&a, "two")), &[(vec!["p1".into(), "p2".into()], Some("{}".into()))]).unwrap().unwrap();
+        assert!(db.came_from_telegram(m.id));
+        assert_eq!(db.messages(&a, 9).len(), 2);
+        // Parts go out in order; one being sent at a crash is never sent again.
+        let (p1, t, markup) = db.tg_next().unwrap();
+        assert_eq!((t.as_str(), markup), ("p1", None));
+        db.tg_set(p1, "sending");
+        assert_eq!(db.tg_unsure(), 1);
+        assert_eq!(db.tg_next().map(|n| (n.1, n.2)), Some(("p2".into(), Some("{}".into()))));
+        db.tg_queue(m.id, &["x".into()], None);
+        db.tg_queue(m.id, &["x".into()], None);
+        assert_eq!(db.kv("tg_cursor"), Some(m.id));
+        assert_eq!(Connection::open(&path).unwrap().query_row("SELECT count(*) FROM telegram_out WHERE source = ?", [m.id], |r| r.get::<_, i64>(0)).unwrap(), 1);
     }
 
     #[test]

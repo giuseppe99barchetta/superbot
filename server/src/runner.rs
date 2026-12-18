@@ -3,7 +3,7 @@
 //! prompt (identity, rules, memory), streams harness events to the web app, and saves replies.
 
 use crate::adapters::{self, AbortReason, AgentEvent, RunInput};
-use crate::db::{now, reply_text, Bot, BotPatch, Db, Message, Options, Task};
+use crate::db::{now, reply_text, Bot, BotPatch, Db, Message, Options, Settle, Task};
 use crate::screen::{self, Screens};
 use chrono::format::{self, Parsed, StrftimeItems};
 use chrono::{DateTime, Local, NaiveDate};
@@ -850,32 +850,28 @@ impl App {
     }
 
     /// The Bot asks the user before something risky: a card with Approve and Deny. Only the user can
-    /// answer it (see `answer_approval`). No answer within `wait` means no.
+    /// answer it (see `answer_approval`). No answer within `wait` means no. The card holds its deadline
+    /// and the decision; the database decides once, so the Bot gets exactly what the card shows.
     pub async fn approve(&self, bot: &Bot, caller: Caller, text: &str, wait: Duration) -> &'static str {
-        let q = json!({ "title": text, "options": ["Approve", "Deny"], "approval": true });
+        let q = json!({ "title": text, "options": ["Approve", "Deny"], "approval": true, "expiresAt": now() + wait.as_millis() as i64 });
         let Some(m) = self.db.add_bubble(&bot.id, caller.run, "", Some(&q), false) else { return NO_ANSWER };
         let (tx, rx) = oneshot::channel();
         self.waiters.lock().unwrap().insert(m.id, tx);
         self.push_message(&m);
-        match tokio::time::timeout(wait, rx).await.ok().and_then(Result::ok) {
-            Some(a) if a == "Approve" => "Approved",
-            Some(_) => "Denied",
-            None => {
-                self.expire_approval(m.id);
+        let _ = tokio::time::timeout(wait, rx).await;
+        self.waiters.lock().unwrap().remove(&m.id);
+        match self.db.settle_approval(m.id, None, now()) {
+            Settle::Already(q) if q["expired"].is_null() && q["picked"] == 0 => "Approved",
+            Settle::Already(q) if q["expired"].is_null() => "Denied",
+            Settle::Done(_) => {
+                self.push_card(m.id);
                 NO_ANSWER
             }
+            _ => NO_ANSWER,
         }
     }
 
-    /// Ends an approval card that nobody waits for anymore. Its only option says so.
-    fn expire_approval(&self, id: i64) {
-        let waiting = self.waiters.lock().unwrap().remove(&id);
-        let Some(mut q) = self.db.message(id).and_then(|m| m.question).filter(|q| q["picked"].is_null()) else { return };
-        drop(waiting);
-        q["options"] = json!(["Expired, not approved"]);
-        q["picked"] = json!(0);
-        q["expired"] = json!(true);
-        self.db.set_question(id, &q);
+    fn push_card(&self, id: i64) {
         if let Some(m) = self.db.message(id) {
             self.push_message(&m);
         }
@@ -883,23 +879,26 @@ impl App {
 
     /// The user answers an approval card, in the app or in Telegram. Returns their answer as a message.
     pub fn answer_approval(&self, bot_id: &str, id: i64, option: u64) -> Result<Message, String> {
-        let card = self.db.message(id).filter(|m| m.bot_id == bot_id).and_then(|m| m.question).filter(|q| q["approval"] == json!(true));
-        let mut q = card.ok_or("No such approval card")?;
-        let answer = q["options"].get(option as usize).and_then(Value::as_str).filter(|_| q["picked"].is_null()).map(String::from);
-        let answer = answer.ok_or("This card was already answered")?;
-        let Some(tx) = self.waiters.lock().unwrap().remove(&id) else {
-            self.expire_approval(id); // left by a restart
-            return Err("This approval has expired".into());
-        };
-        q["picked"] = json!(option);
-        q["answeredAt"] = json!(now());
-        self.db.set_question(id, &q);
-        if let Some(card) = self.db.message(id) {
-            self.push_message(&card);
+        if self.db.message(id).is_none_or(|m| m.bot_id != bot_id) {
+            return Err("No such approval card".into());
         }
-        let msg = self.db.add_message(bot_id, "user", &answer, None, false, Some("done"));
+        let q = match self.db.settle_approval(id, Some(option), now()) {
+            Settle::Missing => return Err("No such approval card".into()),
+            Settle::Already(q) if q["expired"] == true => return Err("This approval has expired".into()),
+            Settle::Already(_) => return Err("This card was already answered".into()),
+            Settle::Done(q) => q,
+        };
+        self.push_card(id);
+        if q["expired"] == true {
+            return Err("This approval has expired".into());
+        }
+        let answer = q["options"][option as usize].as_str().unwrap_or_default();
+        let msg = self.db.add_message(bot_id, "user", answer, None, false, Some("done"));
         self.push_message(&msg);
-        let _ = tx.send(answer);
+        // Only wakes the Bot: it reads the decision from the card.
+        if let Some(tx) = self.waiters.lock().unwrap().remove(&id) {
+            let _ = tx.send(answer.into());
+        }
         Ok(msg)
     }
 
@@ -1032,6 +1031,8 @@ impl App {
                 tokio::spawn(async move { clean_tmp(&e.path(), id).await });
             }
         }
+        // The Bots that waited on these are gone; nothing they asked for runs again.
+        self.db.expire_open_approvals();
         for id in self.db.open_nested() {
             self.db.finish_task(id, "cancelled", Some("A server restart ended the task that asked for it."), false, false).unwrap();
         }

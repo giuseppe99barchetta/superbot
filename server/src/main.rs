@@ -59,6 +59,11 @@ async fn main() {
     let port: u16 = env("PORT", "3000").parse().expect("PORT must be a number");
     let host = env("HOST", "127.0.0.1");
     let password = env("AUTH_PASSWORD", "");
+    // Harnesses, and so Bots, inherit the environment: the password must not be there, or a Bot
+    // could log in as the user. shortcut: Bots run as the same system user and can still read the
+    // file it came from (.env, systemd unit); real isolation needs another user for the Bots.
+    // SAFETY: nothing has read or written the environment on another thread yet.
+    unsafe { std::env::remove_var("AUTH_PASSWORD") };
     let default_harness = env("DEFAULT_HARNESS", "claude");
     if password.is_empty() && !["127.0.0.1", "localhost", "::1"].contains(&host.as_str()) {
         eprintln!("Refusing to listen on a public address without AUTH_PASSWORD.");
@@ -204,6 +209,12 @@ async fn auth(State(app): State<AppState>, req: Request, next: Next) -> Response
     } else {
         (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Basic realm=\"Bots\"")], "Login required").into_response()
     }
+}
+
+/// Did the user log in? `auth` already checked the password of any Basic header. Without
+/// AUTH_PASSWORD nobody is identified: any local process, a Bot too, could post.
+fn by_user(headers: &header::HeaderMap) -> bool {
+    !PASSWORD.get().unwrap().is_empty() && headers.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).is_some_and(|h| h.starts_with("Basic "))
 }
 
 /// Constant-time comparison.
@@ -398,9 +409,8 @@ async fn send_message(State(app): State<AppState>, Path(id): Path<String>, heade
     // Approval cards: only the user answers them, never a Bot with its token.
     let mid = v["answer"]["messageId"].as_i64();
     if mid.and_then(|mid| app.db.message(mid)).and_then(|m| m.question).is_some_and(|q| q["approval"] == json!(true)) {
-        let by_bot = headers.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).is_some_and(|h| h.starts_with("Bearer "));
-        if by_bot {
-            return Err(ApiError(StatusCode::FORBIDDEN, "Only the user can answer an approval".into()));
+        if !by_user(&headers) {
+            return Err(ApiError(StatusCode::FORBIDDEN, "Only the user, logged in with AUTH_PASSWORD, can answer an approval here. Without a password, answer in Telegram.".into()));
         }
         let option = v["answer"]["option"].as_u64().ok_or_else(|| bad("option is required"))?;
         let msg = app.answer_approval(&id, mid.unwrap(), option).map_err(|e| ApiError(StatusCode::CONFLICT, e))?;
