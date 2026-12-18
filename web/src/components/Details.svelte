@@ -68,7 +68,10 @@
   function del() {
     if (b && confirm(`Delete ${b.name}? This erases its chat, memory, and routines. Files on the computer stay.`)) store.deleteBot(b.id);
   }
-  const ask = (text: string) => { store.prefill(text); if (!store.phone) document.querySelector<HTMLElement>(".composer textarea")?.focus(); };
+  const ask = (text: string) => {
+    if (!store.prefill(text)) return store.toast("Your message box isn't empty: send or clear it first.");
+    if (!store.phone) document.querySelector<HTMLElement>(".composer textarea")?.focus();
+  };
 </script>
 
 <svelte:window onkeydown={onkey} />

@@ -40,7 +40,7 @@
     ["Set a routine", "Set up a routine to ", "“Every Friday at 9, summarize what shipped.”"],
   ];
   async function start(text: string) {
-    store.prefill(text);
+    if (!store.prefill(text)) return;
     await tick();
     document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus();
   }
@@ -115,11 +115,14 @@
           <div class="empty-av"><Avatar bot={b} size={112} label={false} /></div>
           <h1>{b.name} is ready.</h1>
           <p>It has its own computer and works on its own. Give it a job once, then hand it tasks. Risky steps come to <b>Needs you</b> first.</p>
+          <!-- Only on an empty composer: a suggestion never replaces what you wrote or what is on its way. -->
+          {#if !store.input.trim() && store.sending[b.id]?.state !== "busy"}
           <div class="starters" role="group" aria-label="Ways to start">
             {#each STARTERS as [title, text, example] (title)}
               <button type="button" class="starter" onclick={() => start(text)}><b>{title}</b><span>{example}</span></button>
             {/each}
           </div>
+          {/if}
         </div>
       {:else}
         <div class="thread">

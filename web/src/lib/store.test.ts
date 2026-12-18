@@ -288,6 +288,22 @@ test("over 100,000 characters: refused here with a clear error, draft kept, noth
   assert.equal(s.input, long);
 });
 
+test("a suggestion never overwrites a draft or a text being sent", async () => {
+  const s = fresh();
+  await s.load();
+  s.input = "my draft";
+  assert.equal(s.prefill("Your job: "), false);
+  assert.equal(s.input, "my draft");
+  s.input = "";
+  assert.equal(s.prefill("Your job: "), true);
+  assert.equal(s.input, "Your job: ");
+  routes["/api/bots/p/messages"] = deferred<unknown>().promise;
+  s.input = "going";
+  void s.send();
+  assert.equal(s.prefill("Your job: "), false, "busy");
+  assert.equal(s.input, "going");
+});
+
 test("a card answered elsewhere (409): this one reloads and says so; confirmed answers leave `answering`", async () => {
   const s = fresh();
   const q = { title: "Which?", options: ["A", "B"] };

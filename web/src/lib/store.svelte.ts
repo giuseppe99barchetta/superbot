@@ -407,10 +407,13 @@ export class Store {
     }
   }
 
-  /** Fills the composer, e.g. from a suggestion in the panel. */
+  /** Fills an empty composer, e.g. from a suggestion. Never over a draft or a message on its way: false then. */
   prefill(text: string) {
+    const id = this.activeId;
+    if (!id || this.input.trim() || this.sending[id]?.state === "busy") return false;
     this.input = text;
     if (this.phone && this.panel) this.closePanel(); // the composer is behind it
+    return true;
   }
 
   stopChat = () => api.stopBot(this.activeId!).catch(() => {});
