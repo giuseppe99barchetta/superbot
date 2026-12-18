@@ -282,8 +282,8 @@ async fn auth(State(app): State<AppState>, req: Request, next: Next) -> Response
     let h = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or("");
     let password = PASSWORD.get().unwrap();
     let ok = password.is_empty()
-        || h.strip_prefix("Bearer ").is_some_and(|t| same(t.as_bytes(), app.cfg.bot_token.as_bytes()))
-        || h.strip_prefix("Basic ").and_then(base64_decode).is_some_and(|creds| {
+        || credentials(h, "Bearer").is_some_and(|t| same(t.as_bytes(), app.cfg.bot_token.as_bytes()))
+        || credentials(h, "Basic").and_then(base64_decode).is_some_and(|creds| {
             let pass = creds.splitn(2, |b| *b == b':').nth(1).unwrap_or_default();
             same(pass, password.as_bytes())
         });
@@ -297,7 +297,13 @@ async fn auth(State(app): State<AppState>, req: Request, next: Next) -> Response
 /// Did the user log in? `auth` already checked the password of any Basic header. Without
 /// AUTH_PASSWORD nobody is identified: any local process, a Bot too, could post.
 fn by_user(headers: &header::HeaderMap) -> bool {
-    !PASSWORD.get().unwrap().is_empty() && headers.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).is_some_and(|h| h.starts_with("Basic "))
+    !PASSWORD.get().unwrap().is_empty() && headers.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).and_then(|h| credentials(h, "Basic")).is_some()
+}
+
+/// The credentials of an Authorization header in this scheme; schemes are case-insensitive.
+fn credentials<'a>(header: &'a str, scheme: &str) -> Option<&'a str> {
+    let (s, rest) = header.split_once(' ')?;
+    s.eq_ignore_ascii_case(scheme).then(|| rest.trim_start())
 }
 
 /// Constant-time comparison.
@@ -433,13 +439,12 @@ fn bot_patch(v: &Value) -> Res<BotPatch> {
     Ok(p)
 }
 
-/// Creating and deleting Bots is the user's: never with the Bots' token. Without a password the
-/// local user isn't identified, so there only the token is refused.
+/// Creating and deleting Bots is the user's, logged in with AUTH_PASSWORD: without a password any
+/// local process, a Bot too, could delete a Bot and its history.
 fn bots_by_user(headers: &header::HeaderMap) -> Result<(), ApiError> {
-    let bearer = headers.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).is_some_and(|h| h.starts_with("Bearer "));
-    match by_user(headers) || (PASSWORD.get().unwrap().is_empty() && !bearer) {
+    match by_user(headers) {
         true => Ok(()),
-        false => Err(ApiError(StatusCode::FORBIDDEN, "Only the user can create or delete Bots.".into())),
+        false => Err(ApiError(StatusCode::FORBIDDEN, "Only the user, logged in with AUTH_PASSWORD, can create or delete Bots.".into())),
     }
 }
 

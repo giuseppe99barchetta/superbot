@@ -103,7 +103,22 @@ impl Server {
     }
 
     fn bot(&self, name: &str) -> String {
-        self.json("POST", "/api/bots", json!({ "name": name, "harness": "claude" }))["id"].as_str().unwrap().into()
+        self.bot_on(name, "claude")
+    }
+
+    /// A Bot, written straight into the database: without AUTH_PASSWORD nobody may create one through
+    /// the API, and most tests run without it. What `init_bot_files` makes, minus the push to pages.
+    fn bot_on(&self, name: &str, harness: &str) -> String {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let id = format!("t{:07x}", N.fetch_add(1, Ordering::SeqCst));
+        let db = rusqlite::Connection::open(self.dir.join("data/app.sqlite")).unwrap();
+        db.busy_timeout(Duration::from_secs(5)).unwrap();
+        let row = "INSERT INTO bots (id, name, color, shape, harness, created_at) VALUES (?, ?, '#888888', 'bean', ?, ?)";
+        db.execute(row, rusqlite::params![id, name, harness, db_now()]).unwrap();
+        let dir = self.dir.join("data/bots").join(&id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("MEMORY.md"), format!("# {name}\n")).unwrap();
+        id
     }
 
     /// What the fake harness does when this Bot runs. `$PROMPT` holds the prompt.
@@ -407,7 +422,7 @@ fn errors_the_harness_recovered_from_do_not_fail_the_task() {
     ];
     for (i, (harness, script, status, error)) in cases.iter().enumerate() {
         let name = format!("Ben{i}");
-        let b = s.json("POST", "/api/bots", json!({ "name": name, "harness": harness }))["id"].as_str().unwrap().to_string();
+        let b = s.bot_on(&name, harness);
         s.script(&b, &script.join("\n"));
         let out = s.ok(&a, &["ask", &name, "go"]);
         let id = s.role(&b, "peer")[0]["id"].as_i64().unwrap();
@@ -558,7 +573,9 @@ fn stop_ends_the_conversation_only() {
 
 #[test]
 fn deleting_a_working_bot_tells_the_asker() {
-    let s = Server::serial();
+    // Only the logged-in user deletes Bots; then botctl needs the real token.
+    let s = Server::with(new_dir(), &[("MAX_WORKERS", "1"), ("AUTH_PASSWORD", "pw")]);
+    bot_auth(&s);
     let (a, b) = (s.bot("Ann"), s.bot("Ben"));
     s.script(&b, "say half; mark started; trap 'say bye; exit' TERM; await never");
     let running = ask_and_leave(&s, &a, &b, "one");
@@ -1503,7 +1520,9 @@ fn updates(s: &Server) -> std::sync::Arc<std::sync::Mutex<Vec<Value>>> {
 
 #[test]
 fn every_change_of_a_task_is_sent() {
-    let s = Server::with(new_dir(), &[("MAX_WORKERS", "2")]);
+    // Only the logged-in user deletes Bots; then botctl needs the real token.
+    let s = Server::with(new_dir(), &[("MAX_WORKERS", "2"), ("AUTH_PASSWORD", "pw")]);
+    bot_auth(&s);
     let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cat"));
     let tool = r#"printf '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}\n'"#;
     s.script(&b, &format!(r#"case "$PROMPT" in *crash) echo nope >&2; exit 1;; esac; {tool}; mark "at-$BOT_RUN"; await "go-$BOT_RUN"; say ok"#));
@@ -1634,7 +1653,9 @@ fn every_change_of_a_routine_is_sent() {
 /// Every open page gets every update, so those about tasks and routines only say what changed.
 #[test]
 fn updates_dont_carry_private_text() {
-    let s = Server::start();
+    // The last update is a Bot created by the logged-in user; then botctl needs the real token.
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    bot_auth(&s);
     let (a, b) = (s.primary(), s.bot("Ben"));
     let seen = updates(&s);
     let r = s.json("POST", &format!("/api/bots/{a}/routines"), json!({ "name": "SECRET-name", "cron": "0 7 1 1 *", "instruction": "use SECRET-instruction" }));
@@ -1650,7 +1671,7 @@ fn updates_dont_carry_private_text() {
     let ids = [&args[..], &["delegate", "Ben", "SECRET-first-line fail"]].map(|args| task_id(&s.ok(&a, args)));
     until("both to end", || ids.iter().all(|id| ["done", "failed"].contains(&s.task(*id).0.as_str())));
     s.idle();
-    s.bot("Last");
+    s.json("POST", "/api/bots", json!({ "name": "Last" }));
     until("the last update", || seen.lock().unwrap().iter().any(|e| e["bot"]["name"] == "Last"));
 
     let seen = seen.lock().unwrap();
@@ -1733,8 +1754,7 @@ impl Server {
 #[test]
 fn a_task_that_meets_the_limit_waits_for_it() {
     let s = Server::start();
-    let (a, b, c, d) = (s.primary(), s.bot("Ben"), s.bot("Cat"), s.json("POST", "/api/bots", json!({ "name": "Dan", "harness": "codex" })));
-    let d = d["id"].as_str().unwrap().to_string();
+    let (a, b, c, d) = (s.primary(), s.bot("Ben"), s.bot("Cat"), s.bot_on("Dan", "codex"));
     // "...|<epoch>": the time it names, 4 seconds from now.
     let limit = claude_limit(r#"Claude AI usage limit reached|'$(($(date +%s) + 4))'"#);
     s.script(&b, &format!(r#"if [ ! -e "$FAKE_DIR/hit" ]; then mark hit; {limit}; fi; say ben"#));
@@ -1810,8 +1830,7 @@ fn a_task_fails_at_the_fourth_limit() {
 #[test]
 fn a_conversation_at_the_limit_fails_and_pauses_its_harness() {
     let s = Server::start();
-    let (b, c) = (s.bot("Ben"), s.json("POST", "/api/bots", json!({ "name": "Dan", "harness": "codex" })));
-    let c = c["id"].as_str().unwrap().to_string();
+    let (b, c) = (s.bot("Ben"), s.bot_on("Dan", "codex"));
     s.script(&b, &claude_limit(&quoted(CLAUDE_LIMIT)));
     s.user(&b, "hello");
     s.idle();
@@ -1949,7 +1968,7 @@ fn a_task_that_may_have_done_something_is_never_repeated() {
     ];
     for (i, (harness, lines)) in cases.iter().enumerate() {
         let name = format!("Ben{i}");
-        let b = s.json("POST", "/api/bots", json!({ "name": name, "harness": harness }))["id"].as_str().unwrap().to_string();
+        let b = s.bot_on(&name, harness);
         let out: Vec<String> = lines.iter().map(|l| format!("echo '{l}'")).collect();
         s.script(&b, &format!("echo w >> \"$FAKE_DIR/effects-$BOT_ID\"\n{}\nexit 1", out.join("\n")));
         let id = task_id(&s.ok(&a, &["delegate", &name, "one"]));
@@ -2646,7 +2665,7 @@ fn only_known_host_names_are_answered() {
 fn usage_is_recorded_per_run_and_shown() {
     let s = Server::start();
     let (a, b) = (s.primary(), s.bot("Ben"));
-    let d = s.json("POST", "/api/bots", json!({ "name": "Dan", "harness": "codex" }))["id"].as_str().unwrap().to_string();
+    let d = s.bot_on("Dan", "codex");
     // The usage of a real Claude Code 2.1 run (see adapters' tests), on a failed and on a good result.
     let usage = r#""total_cost_usd":0.25,"usage":{"input_tokens":2,"cache_creation_input_tokens":28318,"cache_read_input_tokens":11852,"output_tokens":75}"#;
     // "...|<epoch>": the limit ends 2 seconds from now.
@@ -3262,26 +3281,41 @@ fn a_client_id_posts_once() {
     assert_eq!(s.runs(&a).len(), 3, "{:?}", s.runs(&a));
 }
 
-/// Only the logged-in user creates or deletes Bots; a Bot with its token can't (403).
+/// Only the logged-in user creates or deletes Bots: a Bot with its token can't (403), whatever the
+/// case of its scheme, and without AUTH_PASSWORD nobody can (403), not even without a header.
 #[test]
 fn bots_are_created_and_deleted_by_the_user_only() {
-    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
     let bearer = bot_auth(&s);
-    let n = || s.json("GET", "/api/bots", Value::Null).as_array().unwrap().len();
-    assert_eq!(s.http_as("POST", "/api/bots", &bearer, json!({ "name": "Evil" })).0, 403);
+    let lower = bearer.replacen("Bearer", "bearer", 1);
+    assert_eq!(s.http_as("GET", "/api/bots", &lower, Value::Null).0, 200, "the scheme in any case");
+    for auth in [&bearer, &lower] {
+        assert_eq!(s.http_as("POST", "/api/bots", auth, json!({ "name": "Evil" })).0, 403);
+    }
     assert_eq!(s.http_as("POST", "/api/bots", "", json!({ "name": "Evil" })).0, 401);
-    assert_eq!(n(), 1);
-    let b = s.bot("Ben");
-    assert_eq!(s.http_as("DELETE", &format!("/api/bots/{b}"), &bearer, Value::Null).0, 403);
-    assert_eq!(n(), 2);
-    assert_eq!(s.http("DELETE", &format!("/api/bots/{b}"), Value::Null).0, 200);
-    assert_eq!(n(), 1);
-    drop(s);
-    // Without a password only the Bots' token is refused: the local user still manages Bots.
-    let s = Server::start();
+    assert_eq!(n_of(&s), 1);
+    let b = s.json("POST", "/api/bots", json!({ "name": "Ben" }))["id"].as_str().unwrap().to_string();
+    for auth in [&bearer, &lower] {
+        assert_eq!(s.http_as("DELETE", &format!("/api/bots/{b}"), auth, Value::Null).0, 403);
+    }
+    assert_eq!(s.http_as("DELETE", &format!("/api/bots/{b}"), "", Value::Null).0, 401);
+    assert_eq!(n_of(&s), 2);
+    assert_eq!(s.http_as("DELETE", &format!("/api/bots/{b}"), "basic dTpwdw==", Value::Null).0, 200);
+    assert_eq!(n_of(&s), 1);
+    // Without a password the local user isn't identified: nobody manages Bots.
+    let b = s.bot("Cat");
+    s.stop("TERM");
+    s.envs = vec![("AUTH_PASSWORD", "")];
+    s.start_again();
     let bearer = bot_auth(&s);
-    assert_eq!(s.http_as("POST", "/api/bots", &bearer, json!({ "name": "Evil" })).0, 403);
-    let b = s.bot("Ben");
-    assert_eq!(s.http_as("DELETE", &format!("/api/bots/{b}"), &bearer, Value::Null).0, 403);
-    assert_eq!(s.http_as("DELETE", &format!("/api/bots/{b}"), "", Value::Null).0, 200);
+    let lower = bearer.replacen("Bearer", "bearer", 1);
+    for auth in ["", &bearer, &lower, USER] {
+        assert_eq!(s.http_as("POST", "/api/bots", auth, json!({ "name": "Evil" })).0, 403, "{auth}");
+        assert_eq!(s.http_as("DELETE", &format!("/api/bots/{b}"), auth, Value::Null).0, 403, "{auth}");
+    }
+    assert_eq!(n_of(&s), 2);
+}
+
+fn n_of(s: &Server) -> usize {
+    s.json("GET", "/api/bots", Value::Null).as_array().unwrap().len()
 }
