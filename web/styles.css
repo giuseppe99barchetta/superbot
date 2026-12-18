@@ -188,6 +188,7 @@
     padding: var(--s2); border-radius: var(--r-m); position: relative;
     &:hover { background: var(--hover); }
     &.active { background: var(--selected); }
+    &:focus-visible { outline-offset: -3px; } /* inside the row: the scrolling list clips anything outside */
     &.active .preview { color: var(--text); } /* a light Bot's tint is too bright for the muted gray */
     .meta { min-width: 0; flex: 1; }
     .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
