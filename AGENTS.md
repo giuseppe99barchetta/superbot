@@ -4,7 +4,7 @@ Open-source, self-hosted alternative to Grok Bot: AI teammates with their own co
 
 ## Rules
 - Make all answers very concise. Always answer in short, plain English.
-- Rust first. Build as much as possible in Rust: server, adapters, computer daemon, CLI. Use JS/TS/HTML/CSS only where the browser forces it, and keep that layer thin.
+- Rust first. Build as much as possible in Rust: server, adapters, computer daemon, CLI. Use TypeScript/Svelte only for the browser UI (`web/`, built by Vite into the binary; see ADR 0006), and keep that layer thin.
 - Stay harness agnostic. Harness-specific code lives only in its adapter.
 - The project is called SuperBot. Never use "Grok" (xAI's trademark) in our names, code, packages, Docker images, or domains.
 - This repo is public. Put private notes in `private/` (gitignored).

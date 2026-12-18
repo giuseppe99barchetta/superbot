@@ -319,18 +319,18 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-// Web app: embedded in the binary. Set WEB_DIR to serve from disk while editing it.
+// Web app: web/dist (built by `npm --prefix web run build`), embedded in the binary. Set WEB_DIR to serve from disk while editing it.
 
 async fn web(uri: axum::http::Uri) -> Response {
     let (file, body): (&str, &'static [u8]) = match uri.path() {
-        "/" | "/index.html" => ("index.html", include_bytes!("../../web/index.html")),
-        "/app.js" => ("app.js", include_bytes!("../../web/app.js")),
-        "/styles.css" => ("styles.css", include_bytes!("../../web/styles.css")),
-        "/manifest.webmanifest" => ("manifest.webmanifest", include_bytes!("../../web/manifest.webmanifest")),
-        "/icon-192.png" => ("icon-192.png", include_bytes!("../../web/icon-192.png")),
-        "/icon-512.png" => ("icon-512.png", include_bytes!("../../web/icon-512.png")),
-        "/icon-maskable-512.png" => ("icon-maskable-512.png", include_bytes!("../../web/icon-maskable-512.png")),
-        "/apple-touch-icon.png" => ("apple-touch-icon.png", include_bytes!("../../web/apple-touch-icon.png")),
+        "/" | "/index.html" => ("index.html", include_bytes!("../../web/dist/index.html")),
+        "/app.js" => ("app.js", include_bytes!("../../web/dist/app.js")),
+        "/styles.css" => ("styles.css", include_bytes!("../../web/dist/styles.css")),
+        "/manifest.webmanifest" => ("manifest.webmanifest", include_bytes!("../../web/dist/manifest.webmanifest")),
+        "/icon-192.png" => ("icon-192.png", include_bytes!("../../web/dist/icon-192.png")),
+        "/icon-512.png" => ("icon-512.png", include_bytes!("../../web/dist/icon-512.png")),
+        "/icon-maskable-512.png" => ("icon-maskable-512.png", include_bytes!("../../web/dist/icon-maskable-512.png")),
+        "/apple-touch-icon.png" => ("apple-touch-icon.png", include_bytes!("../../web/dist/apple-touch-icon.png")),
         _ => return (StatusCode::NOT_FOUND, "Not found").into_response(),
     };
     let kind = match file.rsplit('.').next() {

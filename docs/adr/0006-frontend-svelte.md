@@ -1,0 +1,24 @@
+# 0006: The web app is written in Svelte 5 and TypeScript, built by Vite
+
+Date: 2026-12-18. Status: accepted.
+
+## Decision
+
+- The browser UI in `web/` moves to Svelte 5 + TypeScript, compiled by Vite. No SvelteKit, no router, no UI or state library.
+- This is an exception to "Rust first": server, adapters, computer daemon and CLI stay Rust. The browser is still the only place with JS, now compiled from Svelte/TS.
+- Node is needed only to build. `npm --prefix web ci --ignore-scripts && npm --prefix web run build` writes `web/dist/` (fixed names: `index.html`, `app.js`, `styles.css`, plus `public/`). `botd` embeds `web/dist/` with `include_bytes!` and needs no Node at run time.
+- `web/dist/` is not committed. `cargo build` without it fails on the missing path, on purpose. `prepare.sh` builds the UI before cargo, under the same lock.
+- Versions are pinned exactly in `package.json`, `package-lock.json` is committed, installs run with `--ignore-scripts`. Updates are their own commit, reviewed.
+- Same look and behavior as before: same ids, classes and `data-*`/ARIA, same CSS. A visual or behavior difference is a defect, not a choice.
+
+## Why
+
+- The UI grew to hand-written string rendering and manual `render*()` calls. State bugs ("view not updated") and focus loss need `write()`/`place()` workarounds. Keyed `{#each}` and reactive state remove them.
+- TypeScript types the `/api/*` payloads.
+- Svelte compiles to small code (a few KB of runtime), with no virtual DOM.
+
+## Limits
+
+- Node and a npm supply chain are now needed to build. Mitigation: lockfile, exact versions, `--ignore-scripts`, build under `prepare.sh`.
+- The fork can no longer take `web/` changes from upstream. Upstream server changes are cherry-picked, web changes are rewritten by hand. UI contributions to upstream are no longer possible.
+- A worktree without `web/dist` does not compile `botd`. See the README.

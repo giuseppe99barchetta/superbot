@@ -1054,3 +1054,6 @@ window.addEventListener("focus", () => { markRead(); renderSidebar(); });
 
 if (phone.matches && depth()) $("app").dataset.view = "chat"; // a reload starts where it was
 connect();
+
+// Test hook: prova-ondata1 calls md() from the page. Bundled as a module, app.js no longer has globals; keep this line until md.ts replaces it.
+window.md = md;

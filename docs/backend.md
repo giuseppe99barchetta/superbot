@@ -55,6 +55,7 @@ Add a harness: write one adapter file and add it to `get()` and `NAMES` in `adap
 ## Run it
 
 ```sh
+npm --prefix web ci --ignore-scripts && npm --prefix web run build   # web app into web/dist (Node 22.12+)
 cargo build --release          # makes target/release/botd and target/release/botctl
 cp .env.example .env           # fill it in
 set -a; . ./.env; set +a

@@ -61,11 +61,14 @@ Every Bot gets a robot. Pick one of 12 shapes and 11 colors when you create it.
 ## Quick start
 
 ```sh
+npm --prefix web ci --ignore-scripts && npm --prefix web run build   # web app into web/dist (needs Node 22.12+)
 cargo build --release          # makes target/release/botd and target/release/botctl
 cp .env.example .env           # fill it in
 set -a; . ./.env; set +a
 ./target/release/botd
 ```
+
+To work on the web app: `npm --prefix web run dev` (proxies `/api` to `botd` on `PORT`), or `npm --prefix web run build -- --watch` with `WEB_DIR=web/dist`.
 
 Then open the web app and say hi to SuperBot. Install and log in to the agent CLIs you want (`claude`, `codex`, `pi`) as the same user that runs `botd`.
 
