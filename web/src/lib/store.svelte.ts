@@ -5,6 +5,7 @@ import type { BotPatch } from "./api.ts";
 import type { Bot, Limits, Message, PendingCard, Routine, ServerEvent, Task, TaskDetail } from "./types.ts";
 import { move } from "./motion.ts";
 import { quote } from "./msg.ts";
+import { money, sumCost } from "./format.ts";
 import { taskDraft } from "./taskdraft.svelte.ts";
 
 export type View = "chat" | "inbox" | "tasks"; // what the middle column shows
@@ -95,7 +96,7 @@ export class Store {
   toasts = $state<{ id: number; text: string }[]>([]);
 
   // ---- Bot panel (details) and screen ----
-  details = $state({ bot: null as string | null, tab: "activity", all: false, routines: null as Routine[] | null, usage: null as { tokens: number; runs: number } | null });
+  details = $state({ bot: null as string | null, tab: "activity", all: false, routines: null as Routine[] | null, usage: null as { tokens: number; runs: number; cost: number | null } | null });
   tasks = $state<Record<number, Task> | null>(null); // the panel Bot's (or everyone's), null = not loaded
   tasksFailed = $state(false);
   routinesFailed = $state(false);
@@ -208,6 +209,7 @@ export class Store {
         this.refresh(this.fetchRoutines);
         break;
       }
+      case "budget": this.toast(`Budget alert: ${this.bot(e.botId)?.name ?? "A Bot"} spent ${money(e.spentUsd)} today (API-equivalent), over its ${money(e.budgetUsd)} daily budget.`); break;
       case "settings": this.settingsRev++; break;
       case "session": this.checkSession(); break; // someone logged out: maybe this browser
 
@@ -484,6 +486,11 @@ export class Store {
     try { await api.patchBot(id, body); return true; } catch (err) { this.toast(message(err)); return false; }
   }
 
+  /** A Bot's daily budget in USD, or null to clear it. Throws the server's message; the Bot comes back updated. */
+  async setBudget(id: string, usd: number | null) {
+    this.upsertBot(await api.putBudget(id, usd));
+  }
+
   async createBot(b: { name: string; color: string; shape: string; harness: string }) {
     const { id } = await api.createBot(b); // throws: the dialog shows why
     if (this.bot(id)) return this.openChat(id);
@@ -532,7 +539,7 @@ export class Store {
     if (!id) return;
     const rows = await api.getUsage(new Date().setHours(0, 0, 0, 0), id).catch(() => null);
     if (!rows || this.details.bot !== id) return;
-    this.details.usage = rows.reduce((s, u) => ({ tokens: s.tokens + u.input + u.output, runs: s.runs + u.runs }), { tokens: 0, runs: 0 });
+    this.details.usage = { ...rows.reduce((s, u) => ({ tokens: s.tokens + u.input + u.output, runs: s.runs + u.runs }), { tokens: 0, runs: 0 }), cost: sumCost(rows.map((u) => u.costUsd)) };
   }
 
   setRoutines(list: Routine[], confirmed: string[] = []) {

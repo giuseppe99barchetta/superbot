@@ -4,7 +4,7 @@
   // its own list each time the board changes.
   import { store } from "../lib/store.svelte.ts";
   import * as api from "../lib/api.ts";
-  import { HARNESS_NAMES, duration, tokens } from "../lib/format.ts";
+  import { HARNESS_NAMES, duration, money, sumCost, tokens } from "../lib/format.ts";
   import { md } from "../lib/md.ts";
   const rich = (t: string) => md(t);
   import type { Task, TaskDetail, UsageRow } from "../lib/types.ts";
@@ -60,6 +60,7 @@
   $effect(() => { shown.target = kpi(); });
   const n = (k: keyof ReturnType<typeof kpi>) => Math.round(shown.current[k]);
 
+  const todayCost = $derived(usage ? sumCost(usage.map((u) => u.costUsd)) : undefined); // undefined: not loaded, null: no cost reported
   const todayTokens = $derived(usage ? usage.reduce((s, u) => s + u.input + u.output, 0) : null);
   const perBot = (id: string) => usage?.filter((u) => u.botId === id).reduce((s, u) => ({ tokens: s.tokens + u.input + u.output, runs: s.runs + u.runs }), { tokens: 0, runs: 0 });
 
@@ -102,7 +103,7 @@
     if (store.phone) { store.openChat(t.bot); store.openDetails(); return; }
     move("panel", () => (store.tasksSel = t.id));
   }
-  const label = (t: Task, name: string) => `#${t.id} ${t.title || t.text || "Task"}, ${name}, ${LABEL[ST(t)].toLowerCase()}, ${duration(end(t) - start(t))}${t.project ? `, project ${t.project}` : ""}`;
+  const label = (t: Task, name: string) => `#${t.id} ${t.title || t.text || "Task"}, ${name}, ${LABEL[ST(t)].toLowerCase()}, ${duration(end(t) - start(t))}${t.costUsd != null ? `, ≈ ${money(t.costUsd)}` : ""}${t.project ? `, project ${t.project}` : ""}`;
   const steps = (t: Task) => [
     { st: "done", what: "Queued", at: t.createdAt },
     { st: t.startedAt ? "done" : "todo", what: "Started", at: t.startedAt },
@@ -121,13 +122,12 @@
     try { await store.retryTask(t.id); } catch (err) { store.toast(err instanceof Error ? err.message : String(err)); }
     retrying = false;
   }
-  const money = (usd: number) => new Intl.NumberFormat("en", { style: "currency", currency: "USD", maximumFractionDigits: 2 }).format(usd);
 </script>
 
 <main class="main view tasks" id="main" class:no-detail={!task}>
   <header class="view-head">
     <button type="button" class="btn-icon only-phone" aria-label="Back" onclick={() => store.back()}><Icon name="back" /></button>
-    <div><h1>Tasks</h1><p class="view-sub">{hours} · {clock(from)} → now{todayTokens != null ? ` · ${tokens(todayTokens)} tokens today` : ""}</p></div>
+    <div><h1>Tasks</h1><p class="view-sub">{hours} · {clock(from)} → now{todayTokens != null ? ` · ${tokens(todayTokens)} tokens today` : ""}{todayCost !== undefined ? ` · cost today ${todayCost == null ? "—" : `≈ ${money(todayCost)}`}` : ""}</p></div>
     <div class="seg" role="radiogroup" aria-label="Range">
       {#each [["6h", "6 h"], ["today", "Today"], ["7d", "7 days"]] as [k, l] (k)}
         <button type="button" role="radio" aria-checked={range === k} onclick={() => (range = k as Range)}>{l}</button>

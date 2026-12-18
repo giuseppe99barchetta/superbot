@@ -7,7 +7,7 @@
   import { store, type Scheme } from "../lib/store.svelte.ts";
   import * as api from "../lib/api.ts";
   import * as notify from "../lib/notify.ts";
-  import { HARNESS_NAMES } from "../lib/format.ts";
+  import { HARNESS_NAMES, money, parseBudget } from "../lib/format.ts";
   import type { Snippet } from "svelte";
   import type { Setting, SettingsView, Tools } from "../lib/types.ts";
   import type { IconName } from "../lib/icons.ts";
@@ -25,7 +25,7 @@
     else if (!store.settingsOpen && dialog.open) dialog.close();
   });
   const THEMES: [Scheme, string, string, string][] = [["light dark", "auto", "Auto", "Follows the system"], ["light", "light", "Light", ""], ["dark", "dark", "Dark", ""]];
-  const ALL_SECTIONS: [string, string, IconName][] = [["general", "General", "sliders"], ["notifications", "Notifications", "bell"], ["workers", "Workers", "users"], ["bots", "Bots", "star"], ["tools", "Skills & tools", "bolt"], ["updates", "Updates", "down"], ["account", "Account", "shield"]];
+  const ALL_SECTIONS: [string, string, IconName][] = [["general", "General", "sliders"], ["notifications", "Notifications", "bell"], ["workers", "Workers", "users"], ["bots", "Bots", "star"], ["budget", "Budget", "chart"], ["tools", "Skills & tools", "bolt"], ["updates", "Updates", "down"], ["account", "Account", "shield"]];
   const SECTIONS = $derived(ALL_SECTIONS.filter(([k]) => k !== "account" || store.password)); // no password, no login to end
   let section = $state("general");
   const shown = (s: string) => store.phone || section === s; // a phone has no side nav: everything, one under the other
@@ -90,6 +90,20 @@
   async function loadTools(h: string) {
     tools[h] = "loading";
     try { tools[h] = await api.getTools(h); } catch { tools[h] = "failed"; }
+  }
+  // ---- Daily budget per Bot: saved when you leave the field or press Enter; empty or Clear removes it ----
+  let budgetNote = $state<Record<string, { ok?: boolean; text: string }>>({});
+  let costSeen = $state<Set<string> | null>(null); // Bots that ever reported a cost; null: not known
+  $effect(() => {
+    if (store.settingsOpen && shown("budget") && !costSeen) api.getUsage(0).then((rows) => (costSeen = new Set(rows.filter((r) => r.costUsd != null).map((r) => r.botId))), () => {});
+  });
+  async function saveBudget(id: string, el: HTMLInputElement) {
+    const raw = el.value.trim(), usd = raw ? parseBudget(raw) : null;
+    if (raw && usd == null) { budgetNote[id] = { text: "Use an amount from 0.01 to 10,000 with at most 2 decimals." }; return; }
+    if (usd === (store.bot(id)?.budgetUsd ?? null)) { delete budgetNote[id]; return; }
+    budgetNote[id] = { ok: true, text: "Saving…" };
+    try { await store.setBudget(id, usd); budgetNote[id] = { ok: true, text: usd == null ? "Cleared" : "Saved" }; if (usd == null) el.value = ""; }
+    catch (err) { budgetNote[id] = { text: err instanceof Error ? err.message : String(err) }; el.value = store.bot(id)?.budgetUsd?.toFixed(2) ?? ""; }
   }
   const sortedBots = $derived([...store.bots].sort((a, b) => Number(b.primary) - Number(a.primary) || a.name.localeCompare(b.name)));
 </script>
@@ -159,6 +173,26 @@
         <button type="button" class="btn danger-quiet" onclick={() => store.logout()}>Sign out</button>
       </div>
       {@render serverPart(sessions)}
+    </section>
+
+    <section id="set-budget" class="set-sec" hidden={!shown("budget")} aria-label="Budget">
+      {@render head("Daily budget per Bot", "A Telegram alert once a day when a Bot passes it")}
+      <ul class="set-bots set-budget">
+        {#each sortedBots as b (b.id)}
+          {@const n = budgetNote[b.id]}
+          <li>
+            <Avatar bot={b} size={28} />
+            <label class="t-main" for="bud-{b.id}"><b>{b.name}</b>
+              <span>{costSeen && !costSeen.has(b.id) ? `No cost reported by ${HARNESS_NAMES[b.harness] ?? b.harness} yet: a budget can't be reached` : "USD per day, API-equivalent"}</span>
+              <span class={n && !n.ok ? "field-err" : "saved"} role="status" aria-live="polite">{#if n}{#if n.ok && n.text === "Saved"}<Icon name="check" />{/if}{n.text}{/if}</span></label>
+            <span class="bud"><span aria-hidden="true">$</span>
+              <input id="bud-{b.id}" class="input" type="number" inputmode="decimal" min="0.01" max="10000" step="0.01" placeholder="No budget" value={b.budgetUsd ?? ""}
+                onchange={(e) => saveBudget(b.id, e.currentTarget)} onkeydown={(e) => e.key === "Enter" && e.currentTarget.blur()} /></span>
+            {#if b.budgetUsd != null}<button type="button" class="btn-ghost sm" aria-label="Clear budget of {b.name}" onclick={() => { const el = document.getElementById(`bud-${b.id}`) as HTMLInputElement; el.value = ""; saveBudget(b.id, el); }}>Clear</button>{/if}
+          </li>
+        {/each}
+      </ul>
+      <p class="fine">Alerts go to Telegram once a day. Cost is API-equivalent; your plan is flat.</p>
     </section>
 
     <section id="set-tools" class="set-sec" hidden={!shown("tools")} aria-label="Skills and tools">

@@ -3,7 +3,7 @@
   // (name, harness, model/effort, hidden, delete). Ported from the old app.js renderDetails/renderTasks.
   import { onMount } from "svelte";
   import { store, groupTasks, activity } from "../lib/store.svelte.ts";
-  import { HARNESS_NAMES, duration, tokens, when } from "../lib/format.ts";
+  import { HARNESS_NAMES, duration, money, tokens, when } from "../lib/format.ts";
   import { md } from "../lib/md.ts";
   import type { Task } from "../lib/types.ts";
   import Avatar from "./Avatar.svelte";
@@ -29,7 +29,7 @@
   const title = (t: Task) => t.title || t.text || `Task #${t.id}`;
   const stateText = (t: Task) => (t.status !== "queued" ? STATES[t.status] ?? t.status : t.waitsFor ? `Waiting for task #${t.waitsFor}` : "Waiting for a free slot or folder");
   const since = (t: Task) => (t.finishedAt && !t.startedAt ? "" : duration((t.finishedAt ?? now) - (t.startedAt ?? t.createdAt)));
-  const meta = (t: Task) => [everyone && (t.botName || "Deleted Bot"), t.project, stateText(t), since(t)].filter(Boolean).join(" · ");
+  const meta = (t: Task) => [everyone && (t.botName || "Deleted Bot"), t.project, stateText(t), since(t), t.costUsd != null && `≈ ${money(t.costUsd)}`].filter(Boolean).join(" · ");
   const pause = $derived(Object.entries(store.paused).filter(([h]) => everyone || h === b?.harness));
 
   function facts(t: Task) {
@@ -178,6 +178,7 @@
             <div class="usage">
               <div><b class="num">{tokens(store.details.usage.tokens)}</b><span>tokens</span></div>
               <div><b class="num">{store.details.usage.runs}</b><span>{store.details.usage.runs === 1 ? "run" : "runs"}</span></div>
+              {#if store.details.usage.cost != null}<div><b class="num">≈ {money(store.details.usage.cost)}</b><span>cost today</span></div>{/if}
               <div><b class="num">{b.active}</b><span>running now</span></div>
             </div>
             <p class="fine">Input and output tokens since midnight. Your plan is flat; this is only a guide.</p>

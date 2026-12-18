@@ -180,3 +180,9 @@ dialog.dlg::backdrop { background: var(--bg-scrim); backdrop-filter: blur(2px); 
 .live-out { margin-top: 14px; } .live-out h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); color: var(--fg-dim); }
 .live-text { max-height: 220px; overflow: auto; padding: 10px 12px; border-radius: var(--r-md); background: var(--bg-sunken); box-shadow: var(--edge); font-size: var(--t-sm); overflow-wrap: anywhere; scrollbar-width: thin; }
 .live-text:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* ---------- Daily budget per Bot (SettingsView) ---------- */
+.set-budget label.t-main { cursor: pointer; }
+.bud { display: inline-flex; align-items: center; gap: 4px; color: var(--fg-dim); }
+.bud input { width: 136px; text-align: right; }
+.set-budget .t-main { flex: 1; min-width: 0; } .set-budget .t-main span { white-space: normal; overflow: visible; text-overflow: clip; }
