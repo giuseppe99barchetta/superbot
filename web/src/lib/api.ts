@@ -20,9 +20,9 @@ export type BotPatch = Partial<Pick<Bot, "name" | "color" | "shape" | "harness" 
 
 export const getState = () => get<StateResponse>("/api/state");
 export const getMessages = (bot: string) => get<Message[]>(`/api/bots/${q(bot)}/messages`);
-/** `answer` picks an option of a card. */
-export const sendMessage = (bot: string, text: string, answer?: { messageId: number; option: number }) =>
-  api<unknown>("POST", `/api/bots/${q(bot)}/messages`, { text, answer });
+/** `answer` picks an option of a card. `clientId` names the message: posted again, it makes no second one. */
+export const sendMessage = (bot: string, text: string, answer?: { messageId: number; option: number }, clientId?: string) =>
+  api<unknown>("POST", `/api/bots/${q(bot)}/messages`, { text, answer, clientId });
 export const markRead = (bot: string) => api("POST", `/api/bots/${q(bot)}/read`);
 export const stopBot = (bot: string) => api("POST", `/api/bots/${q(bot)}/stop`);
 export const createBot = (b: { name: string; color: string; shape: string; harness: string }) => api<{ id: string }>("POST", "/api/bots", b);

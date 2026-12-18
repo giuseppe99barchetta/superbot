@@ -25,7 +25,9 @@ const status = (err: unknown) => (err as { status?: number })?.status;
 export const MAX_TEXT = 100_000;
 /** A message on its way, or why it didn't go: "busy" while the request is out; "failed" refused for sure (4xx),
  *  Retry; "unsure" no answer came, it may have arrived: check the chat first; "toolong" never sent. */
-export type Sending = { text: string; state: "busy" | "failed" | "unsure" | "toolong"; error: string };
+export type Sending = { text: string; state: "busy" | "failed" | "unsure" | "toolong"; error: string; clientId?: string };
+/** A message's own id, so the server takes it once. getRandomValues, unlike randomUUID, works on plain http too. */
+const newClientId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 
 /** One signal per Bot: a card waiting for the user comes first; an error shows only once the Bot stopped. */
 export function botState(b: Bot): BotState {
@@ -377,16 +379,19 @@ export class Store {
       this.sending[id] = { text, state: "toolong", error: `Too long to send: ${n.toLocaleString("en")} characters, the limit is ${MAX_TEXT.toLocaleString("en")}. Shorten it or send it in parts.` };
       return false;
     }
-    this.sending[id] = { text, state: "busy", error: "" };
+    // The same text again, after it failed or may have arrived, keeps its id: botd won't post it twice.
+    const prev = this.sending[id];
+    const clientId = (prev?.text === text && prev.clientId) || newClientId();
+    this.sending[id] = { text, state: "busy", error: "", clientId };
     try {
       // botd confirms with the queued message (202); anything else, e.g. a proxy's 200 login page, isn't a confirmation.
-      const m = (await api.sendMessage(id, text)) as Partial<Message> | null;
+      const m = (await api.sendMessage(id, text, undefined, clientId)) as Partial<Message> | null;
       if (typeof m?.id !== "number" || m.botId !== id) throw new Error("no confirmation");
     } catch (err) {
       const s = status(err);
       this.sending[id] = s && s < 500
-        ? { text, state: "failed", error: `Couldn't send: ${message(err)}. Your message is still here.` }
-        : { text, state: "unsure", error: "Not sure it was sent: check the chat first. Your message is still here." };
+        ? { text, state: "failed", error: `Couldn't send: ${message(err)}. Your message is still here.`, clientId }
+        : { text, state: "unsure", error: "Not sure it was sent: check the chat first. Your message is still here.", clientId };
       return false;
     }
     delete this.sending[id];
