@@ -1,4 +1,4 @@
-// The server's HTTP API, typed. Errors throw with the server's message.
+// The server's HTTP API, typed. Errors throw with the server's message and `status`; none when no answer came.
 import type { Bot, Limits, Message, Model, Routine, SettingsView, StateResponse, Task, TaskDetail, Tools, UsageRow } from "./types.ts";
 
 export async function api<T = unknown>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
@@ -9,7 +9,7 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status });
   return data as T;
 }
 /** For `read`: updates wait for it, so it can't take forever. */

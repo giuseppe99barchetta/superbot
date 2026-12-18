@@ -20,6 +20,12 @@ const isPhone = () => typeof matchMedia === "function" && matchMedia("(max-width
 /** 0 the list, 1 a view, 2 the panel or the screen over it. Phone only. */
 const depth = (): number => (typeof history !== "undefined" && history.state?.depth) || 0;
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+const status = (err: unknown) => (err as { status?: number })?.status;
+/** The server keeps at most this many characters of a message. */
+export const MAX_TEXT = 100_000;
+/** A message on its way, or why it didn't go: "busy" while the request is out; "failed" refused for sure (4xx),
+ *  Retry; "unsure" no answer came, it may have arrived: check the chat first; "toolong" never sent. */
+export type Sending = { text: string; state: "busy" | "failed" | "unsure" | "toolong"; error: string };
 
 /** One signal per Bot: a card waiting for the user comes first; an error shows only once the Bot stopped. */
 export function botState(b: Bot): BotState {
@@ -147,6 +153,7 @@ export class Store {
       case "message": {
         const m = e.message, list = this.messages[m.botId];
         const i = list ? list.findIndex((x) => x.id === m.id) : -1;
+        if (m.question?.picked != null) delete this.answering[m.id]; // the server's word replaces ours
         if (i >= 0) list[i] = m; // an answered or expired card
         else if (list) { list.push(m); list.sort((a, b) => a.id - b.id); }
         if (m.role === "bot") delete this.drafts[m.botId];
@@ -249,6 +256,7 @@ export class Store {
         this.bots = state.bots;
         this.paused = state.paused;
         ids.forEach((id, i) => { this.messages[id] = lists[i]; delete this.stops[`chat-${id}`]; });
+        for (const m of lists.flat()) if (m.question?.picked != null) delete this.answering[m.id];
         for (const b of state.bots) this.drafts[b.id] = b.draft;
         this.stale = false;
         this.loadError = null;
@@ -365,9 +373,10 @@ export class Store {
       await api.sendMessage(botId, card.options[k], { messageId, option: k });
       return true;
     } catch (err) {
-      this.toast(`Couldn't send: ${message(err)}`);
       delete this.answering[messageId];
       if (m?.question && m.question.picked === k) m.question.picked = null;
+      this.toast(status(err) === 409 ? message(err) : `Couldn't send: ${message(err)}`);
+      if (status(err) === 409) this.load(); // decided elsewhere: show what it got
       return false;
     }
   }

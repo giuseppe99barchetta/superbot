@@ -12,9 +12,14 @@ globalThis.fetch = (async (path: string, init?: RequestInit) => {
   path = path.replace(/since=\d+/, "since=");
   if (!(path in routes)) return { ok: false, status: 404, json: async () => ({ error: "Not found" }) };
   const body = await routes[path];
-  if (body instanceof Error) return { ok: false, status: 500, json: async () => ({ error: body.message }) };
+  if (body instanceof TypeError) throw body; // no answer at all: the request may or may not have arrived
+  if (body instanceof Error) return { ok: false, status: (body as Error & { status?: number }).status ?? 500, json: async () => ({ error: body.message }) };
   return { ok: true, status: 200, json: async () => body };
 }) as typeof fetch;
+
+const saved = new Map<string, string>();
+(globalThis as any).localStorage = { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v), removeItem: (k: string) => saved.delete(k) };
+const refuse = (status: number, text = "nope") => Object.assign(new Error(text), { status });
 
 class FakeES {
   static CLOSED = 2;
@@ -44,6 +49,7 @@ function deferred<T>() { let resolve!: (v: T) => void; const promise = new Promi
 function fresh() {
   routes = { "/api/state": state([bot("p", { primary: true }), bot("b")]), "/api/bots/p/messages": [msg(1)], "/api/bots/b/messages": [msg(5, "b")] };
   calls.length = 0;
+  saved.clear();
   FakeES.all = [];
   return new Store();
 }
@@ -193,6 +199,28 @@ test("a Bot update without `attention` clears the old one (the server leaves the
 });
 
 // ---- Review A ----
+test("a card answered elsewhere (409): this one reloads and says so; confirmed answers leave `answering`", async () => {
+  const s = fresh();
+  const q = { title: "Which?", options: ["A", "B"] };
+  routes["/api/bots/p/messages"] = [msg(1, "p", { question: q })];
+  await s.load();
+  routes["/api/bots/p/messages"] = refuse(409, "This card was already answered");
+  const before = calls.filter((c) => c === "GET /api/state").length;
+  routes["/api/state"] = state([bot("p", { primary: true }), bot("b")]);
+  assert.equal(await s.answer("p", 1, 0), false);
+  await tick(); await tick();
+  assert.equal(calls.filter((c) => c === "GET /api/state").length, before + 1, "reads the card again");
+  assert.match(s.toasts.at(-1)!.text, /already answered/);
+  assert.equal(s.answering[1], undefined);
+  // A successful answer, then the server's update with the card picked: nothing stays in `answering`.
+  s.messages.p = [msg(2, "p", { question: { ...q } })];
+  routes["/api/bots/p/messages"] = {};
+  assert.equal(await s.answer("p", 2, 1), true);
+  assert.equal(s.answering[2], 1);
+  s.apply({ type: "message", message: msg(2, "p", { question: { ...q, picked: 1 } }) });
+  assert.equal(s.answering[2], undefined);
+});
+
 test("Retry now during the 2 s wait: one new stream, the old timer opens none, old callbacks are ignored", async () => {
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
