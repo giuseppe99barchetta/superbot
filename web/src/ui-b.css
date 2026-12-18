@@ -76,7 +76,7 @@ input[role="switch"]:disabled { opacity: .45; cursor: not-allowed; }
 
 /* ---------- Needs you ---------- */
 .ask:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
-.ask-from .link { text-decoration: none; font-size: inherit; } .ask-from .link:hover b { text-decoration: underline; }
+.ask-from .link { text-decoration: none; font-size: inherit; justify-self: start; text-align: start; } .ask-from .link:hover b { text-decoration: underline; }
 .ask[data-state="done"] .ask-result .spin { width: 14px; height: 14px; }
 .inbox-empty { display: grid; justify-items: center; gap: 6px; margin-top: 8vh; text-align: center; max-width: 420px !important; }
 .inbox-empty h2 { margin: 10px 0 0; font-size: var(--t-2xl); font-weight: var(--w-bold); letter-spacing: -.025em; }

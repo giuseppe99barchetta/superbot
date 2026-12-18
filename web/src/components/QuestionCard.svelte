@@ -49,7 +49,7 @@
     {#if from}<Avatar bot={from.bot} size={28} state={phase === "wait" ? "wait" : ""} /><span class="ask-from"><button type="button" class="link" onclick={() => store.openChat(botId)}><b>{from.bot.name}</b></button><span>{from.where}</span></span>{/if}
     <span class="ask-kind" data-kind={kind}>{kind}</span>
     {#if phase === "wait" && q.expiresAt}
-      <span class="ask-timer" style:--left={share} title="Expires at {hhmm(q.expiresAt)}"><span class="ring" aria-hidden="true"></span>{clock(left)}<span class="sr-only"> left, expires at {hhmm(q.expiresAt)}</span><span aria-hidden="true"> left</span></span>
+      <span class="ask-timer" style:--left={share} title="Expires at {hhmm(q.expiresAt)}"><span class="ring" aria-hidden="true"></span><span aria-hidden="true">{clock(left)} left</span><span class="sr-only">{clock(left)} left, expires at {hhmm(q.expiresAt)}</span></span>
     {/if}
   </header>
   <p class="ask-q" id="ask-{id}">{q.title}</p>

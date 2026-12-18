@@ -100,7 +100,7 @@
 <main class="main view tasks" id="main" class:no-detail={!task}>
   <header class="view-head">
     <button type="button" class="btn-icon only-phone" aria-label="Back" onclick={() => store.back()}><Icon name="back" /></button>
-    <div><h1>Tasks</h1><p class="view-sub">{hours} · {clock(from)} → now{#if todayTokens != null} · {tokens(todayTokens)} tokens today{/if}</p></div>
+    <div><h1>Tasks</h1><p class="view-sub">{hours} · {clock(from)} → now{todayTokens != null ? ` · ${tokens(todayTokens)} tokens today` : ""}</p></div>
     <div class="seg" role="radiogroup" aria-label="Range">
       {#each [["6h", "6 h"], ["today", "Today"], ["7d", "7 days"]] as [k, l] (k)}
         <button type="button" role="radio" aria-checked={range === k} onclick={() => (range = k as Range)}>{l}</button>
