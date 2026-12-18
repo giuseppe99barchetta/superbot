@@ -250,6 +250,12 @@ impl App {
         self.db.tasks(bot, does).iter().map(|t| self.task_view(&st, t)).collect()
     }
 
+    /// See `Db::all_tasks`.
+    pub fn all_tasks(&self) -> Vec<Value> {
+        let st = self.state();
+        self.db.all_tasks().iter().map(|t| self.task_view(&st, t)).collect()
+    }
+
     fn push_task(&self, id: i64) {
         let _st = self.state();
         if let Some(t) = self.db.task(id) {

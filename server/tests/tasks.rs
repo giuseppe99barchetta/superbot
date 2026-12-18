@@ -1800,3 +1800,34 @@ fn a_task_can_have_its_own_time_limit() {
     let more = task_id(&s.ok(&a, &["delegate", "--continue", &own.to_string(), "Ben", "more"]));
     assert_eq!(s.json("GET", &format!("/api/tasks/{more}"), Value::Null)["timeout"], Value::Null);
 }
+
+#[test]
+fn every_task_of_every_bot_in_one_list() {
+    let s = Server::start();
+    let (a, b, c, d) = (s.primary(), s.bot("Ben"), s.bot("Cat"), s.bot("Dan"));
+    s.script(&b, "say done");
+    for bot in [&c, &d] {
+        s.script(bot, "mark at-$BOT_RUN; await never");
+    }
+    let done = task_id(&s.ok(&a, &["delegate", "Ben", "first"]));
+    s.delivered(&a, done);
+    let seen = updates(&s);
+    let (cat, dan) = (task_id(&s.ok(&a, &["delegate", "Cat", "second"])), task_id(&s.ok(&a, &["delegate", "Dan", "third"])));
+    s.await_mark(&format!("at-{cat}"));
+    s.await_mark(&format!("at-{dan}"));
+    let all = s.json("GET", "/api/tasks?all=1", Value::Null);
+    let rows: Vec<(i64, &str, &str)> = all.as_array().unwrap().iter().map(|t| (t["id"].as_i64().unwrap(), t["botName"].as_str().unwrap(), t["status"].as_str().unwrap())).collect();
+    assert_eq!(rows, [(cat, "Cat", "running"), (dan, "Dan", "running"), (done, "Ben", "done")], "open ones first");
+    assert!(all[0].get("result").is_none() && all[0]["phase"].is_string(), "the same view as per Bot");
+    s.json("POST", &format!("/api/tasks/{cat}/cancel"), json!({}));
+    until("cancelled", || s.task(cat).0 == "cancelled");
+    assert_eq!(s.task(dan).0, "running", "only that one");
+    // Every change comes as an update, whichever Bot it belongs to: the web app reads the list again on each.
+    until("the updates", || {
+        let seen = seen.lock().unwrap();
+        [(cat, "running"), (dan, "running"), (cat, "cancelled")].iter().all(|(id, st)| seen.iter().any(|e| e["type"] == "task" && e["id"] == *id && e["status"] == *st))
+    });
+    let list = s.ok(&a, &["tasks", "--all"]);
+    assert!(list.starts_with(&format!("#{dan} Dan running: third (0m ago)\n#{cat} Cat cancelled: second (0m ago)\n#{done} Ben done: first")), "{list}");
+    assert_eq!(s.http("GET", "/api/tasks", Value::Null).0, 400);
+}

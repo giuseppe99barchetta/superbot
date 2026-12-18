@@ -457,10 +457,13 @@ async fn ask(State(app): State<AppState>, Json(v): Json<Value>) -> Result<String
 // Tasks: what Bots handed to each other.
 
 async fn list_tasks(State(app): State<AppState>, Query(q): Query<HashMap<String, String>>) -> Res {
+    if q.contains_key("all") {
+        return Ok(Json(json!(app.all_tasks())));
+    }
     let (bot, does) = match (q.get("from"), q.get("bot")) {
         (Some(from), _) => (from, false),
         (_, Some(bot)) => (bot, true),
-        _ => return Err(bad("from or bot is required")),
+        _ => return Err(bad("from, bot, or all is required")),
     };
     Ok(Json(json!(app.tasks(bot, does))))
 }

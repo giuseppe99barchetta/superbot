@@ -24,6 +24,7 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
   botctl ask [--wait] "<Bot name or id>" "<message>"
                                                    Ask another Bot; prints its reply. The primary Bot needs --wait for that
   botctl tasks                                     List the tasks you handed out
+  botctl tasks --all                               List every Bot's open tasks and the last 50 finished, one line each
   botctl task <id>                                 Show one task with its full result
   botctl cancel <id>                               Cancel a task you handed out
   botctl remember "<one line>"                     Add a dated line to your memory file
@@ -143,6 +144,7 @@ fn run(args: &[String]) -> Result<String, String> {
             let body = format!("{{\"from\":{},\"to\":{},\"text\":{}{wait}{}}}", json_str(&bot), json_str(to), json_str(message), run_field());
             api("POST", "/api/ask", Some(body))
         }
+        ["tasks", "--all"] => api("GET", "/api/tasks?all=1", None).map(|list| paused() + &task_lines(&list, chrono::Utc::now().timestamp_millis())),
         ["tasks"] => api("GET", &format!("/api/tasks?from={bot}"), None).map(|list| paused() + &list),
         ["task", id] => api("GET", &format!("/api/tasks/{}", id.trim_start_matches('#')), None),
         ["cancel", id] => {
@@ -158,6 +160,22 @@ fn run(args: &[String]) -> Result<String, String> {
         }
         _ => Ok(HELP.into()),
     }
+}
+
+/// "#12 Ben running: Fix the login (5m ago)".
+fn task_lines(list: &str, now: i64) -> String {
+    let list: Vec<serde_json::Value> = serde_json::from_str(list).unwrap_or_default();
+    let line = |t: &serde_json::Value| {
+        let age = match (now - t["createdAt"].as_i64().unwrap_or(now)).max(0) / 60_000 {
+            m if m < 60 => format!("{m}m"),
+            m if m < 24 * 60 => format!("{}h", m / 60),
+            m => format!("{}d", m / (24 * 60)),
+        };
+        let text = |k: &str| t[k].as_str().unwrap_or_default().to_string();
+        let bot = t["botName"].as_str().unwrap_or("a deleted Bot");
+        format!("#{} {bot} {}: {} ({age} ago)", t["id"], text("status"), text("title"))
+    };
+    list.iter().map(line).collect::<Vec<_>>().join("\n")
 }
 
 /// A line for each harness at its subscription's limit: its tasks wait until then.
@@ -186,6 +204,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_line_per_task() {
+        let list = r#"[{"id":7,"botName":"Ben","status":"running","title":"Fix it","createdAt":0},{"id":8,"botName":null,"status":"done","title":"Old","createdAt":0}]"#;
+        assert_eq!(task_lines(list, 3 * 3_600_000), "#7 Ben running: Fix it (3h ago)\n#8 a deleted Bot done: Old (3h ago)");
+        assert_eq!(task_lines("[]", 0), "");
+    }
 
     #[test]
     fn timeout_is_a_number_of_minutes() {

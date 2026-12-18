@@ -55,6 +55,9 @@ pub struct Task {
     /// Who does it.
     #[serde(rename = "bot")]
     pub bot_id: String,
+    /// None once the Bot is deleted.
+    #[serde(rename = "botName")]
+    pub bot_name: Option<String>,
     /// Who gets the result.
     #[serde(rename = "asker")]
     pub asker_id: String,
@@ -196,6 +199,7 @@ fn task_row(r: &Row) -> rusqlite::Result<Task> {
     Ok(Task {
         id: r.get("id")?,
         bot_id: r.get("bot_id")?,
+        bot_name: r.get("bot_name")?,
         asker_id: r.get("asker_id")?,
         origin_id: r.get("origin_id")?,
         status: r.get("status")?,
@@ -239,8 +243,8 @@ fn get_message(c: &Connection, id: i64) -> rusqlite::Result<Message> {
     c.query_row("SELECT * FROM messages WHERE id = ?", [id], message_row)
 }
 
-const GET_TASK: &str = "SELECT t.*, m.text, t.origin_id IS NOT NULL AND t.origin_id IN (SELECT id FROM tasks) AS nested
-    FROM tasks t LEFT JOIN messages m ON m.id = t.id";
+const GET_TASK: &str = "SELECT t.*, m.text, b.name AS bot_name, t.origin_id IS NOT NULL AND t.origin_id IN (SELECT id FROM tasks) AS nested
+    FROM tasks t LEFT JOIN messages m ON m.id = t.id LEFT JOIN bots b ON b.id = t.bot_id";
 
 /// Messages the user sees in a Bot's chat. A task's own messages stay out of it, except the
 /// cards that need the user.
@@ -605,6 +609,18 @@ impl Db {
         s.query_map([bot], task_row).unwrap().filter_map(Result::ok).collect()
     }
 
+    /// Every open task, the oldest first, then the last 50 finished, the newest first.
+    pub fn all_tasks(&self) -> Vec<Task> {
+        let c = self.c();
+        let sql = format!(
+            "{GET_TASK} WHERE t.finished_at IS NULL OR t.id IN
+              (SELECT id FROM tasks WHERE finished_at IS NOT NULL ORDER BY finished_at DESC, id DESC LIMIT 50)
+              ORDER BY t.finished_at IS NOT NULL, t.finished_at DESC, CASE WHEN t.finished_at IS NULL THEN t.id ELSE -t.id END"
+        );
+        let mut s = c.prepare(&sql).unwrap();
+        s.query_map([], task_row).unwrap().filter_map(Result::ok).collect()
+    }
+
     /// Open tasks of a Bot.
     pub fn open_tasks(&self, bot_id: &str) -> Vec<i64> {
         self.ids("SELECT id FROM tasks WHERE status IN ('queued', 'running') AND bot_id = ?", params![bot_id])
@@ -894,6 +910,23 @@ mod tests {
         let listed: Vec<i64> = db.tasks(&ann, false).iter().map(|t| t.id).collect();
         assert_eq!(listed, [&ids[..1], &ids[4..]].concat());
         assert!(db.tasks(&ben, false).is_empty());
+    }
+
+    #[test]
+    fn lists_every_open_task_first_and_the_last_50_finished() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        let (ann, ben) = two_bots(&db);
+        let cat = db.create_bot("Cat", "#000000", "gem", "codex", None, false).id;
+        let add = |to: &str, i: usize| db.add_task(to, &ann, &i.to_string(), None, Path::new("/t"), &Options::default()).unwrap().0.id;
+        let ids: Vec<i64> = (0..60).map(|i| add(if i % 2 == 0 { &ben } else { &cat }, i)).collect();
+        for id in &ids[..55] {
+            db.finish_task(*id, "done", None, false, false).unwrap();
+        }
+        let all = db.all_tasks();
+        let listed: Vec<i64> = all.iter().map(|t| t.id).collect();
+        let finished: Vec<i64> = ids[5..55].iter().rev().copied().collect();
+        assert_eq!(listed, [&ids[55..], &finished].concat());
+        assert_eq!((all[0].bot_name.as_deref(), all[1].bot_name.as_deref()), (Some("Cat"), Some("Ben")));
     }
 
     #[test]
