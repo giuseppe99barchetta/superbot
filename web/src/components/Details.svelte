@@ -11,6 +11,9 @@
   import { focusBack, move } from "../lib/motion.ts";
   import ModelPicker from "./ModelPicker.svelte";
   import PromptsTab from "./PromptsTab.svelte";
+  import RoutineEditor from "./RoutineEditor.svelte";
+  import { downloadText } from "../lib/download.ts";
+  let routineEditor = $state<RoutineEditor>();
 
   const b = $derived(store.bot(store.details.bot));
   const everyone = $derived(store.allTasks());
@@ -90,7 +93,8 @@
       <p>{[HARNESS_NAMES[b.harness] ?? b.harness, b.model, b.effort].filter(Boolean).join(" · ")}</p>
       <div class="row-btns">
         <button type="button" class="btn" onclick={() => store.openScreen()}><Icon name="monitor" /><span>Watch screen</span></button>
-        <button type="button" class="btn" onclick={() => ask("Set up a routine to ")}><Icon name="routine" /><span>New routine</span></button>
+        <button type="button" class="btn" onclick={() => routineEditor?.open(b.id)}><Icon name="routine" /><span>New routine</span></button>
+        <button type="button" class="btn-icon favorite" aria-label="Favorite {b.name}" aria-pressed={store.favorites.includes(b.id)} onclick={() => store.toggleFavorite(b.id)}><Icon name="star" /></button>
       </div>
     </div>
     <div class="tabs" role="tablist" aria-label="{b.name}" tabindex="-1" onkeydown={tabKey}>
@@ -151,12 +155,12 @@
           {:else if !store.details.routines}
             <p class="d-empty">Loading…</p>
           {:else if !store.details.routines.length}
-            <p class="d-empty">No routines yet. <button type="button" class="link" onclick={() => ask("Set up a routine to ")}>Create one</button></p>
+            <p class="d-empty">No routines yet. <button type="button" class="link" onclick={() => routineEditor?.open(b.id)}>Create one</button></p>
           {:else}
             <ul class="task-list" aria-labelledby="d-routines">
               {#each store.details.routines as r (r.id)}
                 {@const sw = store.switching[r.id]}
-                <li><Icon name="routine" /><span class="t-main"><b>{r.name}</b><span><code>{r.cron}</code>{r.last_run_at ? ` · last ${when(r.last_run_at)}` : ""}</span></span>
+                <li><Icon name="routine" /><button class="t-main routine-edit" type="button" onclick={() => routineEditor?.open(b.id, r)}><b>{r.name}</b><span><code>{r.cron}</code>{r.last_run_at ? ` · last ${when(r.last_run_at)}` : ""}</span></button>
                   <input type="checkbox" role="switch" checked={sw ? sw.to : r.enabled} aria-label="{r.name}{sw ? ': checking…' : ''}" title={sw ? "Checking…" : r.enabled ? "Pause" : "Resume"}
                     aria-disabled={!!sw} class:unknown={!!sw} onclick={(e) => { e.preventDefault(); if (!sw) store.switchRoutine(r.id); }} /></li>
               {/each}
@@ -167,7 +171,7 @@
         <section>
           <h3>Computer</h3>
           <div class="computer" data-awake={b.active > 0}>
-            <span class="computer-screen" aria-hidden="true"><Avatar bot={{ ...b, attention: undefined, active: 0, working: false }} size={34} />{#if !b.active}<i>z</i>{/if}</span>
+            <span class="computer-screen" aria-hidden="true" style:--av-sleep-ink="oklch(0.8 0.01 80)"><Avatar bot={{ name: b.name, color: b.color, shape: b.shape, active: 0, working: false }} size={34} state={b.active || b.working ? "" : undefined} /></span>
             <span class="t-main"><b>{b.name}'s computer</b><span>{b.active ? activity(b) || "Working…" : "Asleep"}</span></span>
             <button type="button" class="btn-ghost sm" onclick={() => store.openScreen()}><Icon name="monitor" /><span>Watch</span></button>
           </div>
@@ -208,6 +212,7 @@
     {/if}
   </aside>
 {/if}
+<RoutineEditor bind:this={routineEditor} onchanged={() => store.loadRoutines()} />
 
 {#snippet stopBtn(key: string, name: string)}
   {@const s = store.stops[key]}
@@ -231,7 +236,7 @@
       {#if t.finishedAt}
         {#if full === "loading"}<p class="fine">Loading…</p>
         {:else if full === "failed"}<p class="fine">Couldn't load the result. <button type="button" class="link" onclick={() => store.loadResult(t.id)}>Try again</button></p>
-        {:else if full?.result}<div class="t-result prose">{@html md(full.result)}</div>
+        {:else if full?.result}<div class="t-result prose">{@html md(full.result)}</div><button type="button" class="btn-ghost sm" onclick={() => downloadText(`task-${t.id}.md`, full.result!)}><Icon name="download" /> Download result</button>
         {:else if full && t.status === "done"}<p class="fine">No result.</p>{/if}
       {/if}
     </details>
@@ -239,3 +244,9 @@
     {#if !t.finishedAt && typeof store.stops[t.id] === "string"}<p class="t-error" role="status">Couldn't stop it: {store.stops[t.id]}</p>{/if}
   </li>
 {/snippet}
+
+<style>
+  .routine-edit { text-align: left; }
+  .routine-edit:hover b { text-decoration: underline; }
+  .favorite[aria-pressed="true"] :global(svg) { fill: currentColor; }
+</style>

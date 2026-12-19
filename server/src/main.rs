@@ -6,6 +6,7 @@ mod cron;
 mod db;
 mod login;
 mod health;
+mod frontend;
 mod prompt;
 mod stats;
 mod runner;
@@ -158,6 +159,8 @@ async fn main() {
         .route("/bots", get(list_bots).post(create_bot))
         .route("/bots/{id}", patch(update_bot).delete(delete_bot))
         .route("/bots/{id}/messages", get(list_messages).post(send_message))
+        .route("/messages/search", get(frontend::search))
+        .route("/bots/{id}/attachments", post(frontend::upload).layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024)))
         .route("/bots/{id}/memory", post(remember))
         .route("/bots/{id}/read", post(mark_read))
         .route("/bots/{id}/away", get(away))
@@ -165,9 +168,11 @@ async fn main() {
         .route("/bots/{id}/stop", post(stop_bot))
         .route("/bots/{id}/routines", get(list_routines).post(create_routine))
         .route("/routines/{id}", patch(update_routine).delete(delete_routine))
+        .route("/routines/preview", get(frontend::routine_preview))
         .route("/bots/{id}/prompts", get(list_prompts).post(create_prompt))
         .route("/prompts/{id}", patch(update_prompt).delete(delete_prompt))
         .route("/bots/{id}/screen", get(screen_info))
+        .route("/bots/{id}/screen/preview", get(frontend::preview))
         .route("/ask", post(ask))
         .route("/tasks", get(list_tasks))
         .route("/tasks/{id}", get(show_task))

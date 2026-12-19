@@ -8,6 +8,7 @@ Each Bot gets its own screen on the server, with a real browser. You can watch i
 - **Browser:** [agent-browser](https://github.com/vercel-labs/agent-browser). Each Bot has its own session and Chrome profile in `DATA_DIR/bots/<id>/browser`, so sign-ins persist. Chrome runs headed on the Bot's screen.
 - **Desktop apps:** [agent-desktop](https://github.com/vercel-labs/agent-desktop) reads apps through the screen's accessibility bus.
 - **Live view:** [voxl](https://github.com/tembo/voxl) streams each screen. `GET /api/bots/<id>/screen` returns `/screen/<port>/?token=...`. The page is view-only until you click **Take over**.
+- **Team previews:** the dashboard captures a small JPEG of each existing display using ImageMagick's `import`. Previews never start a computer or reset its idle timer. Run the computer installer again on existing servers to add ImageMagick if needed.
 - **Handoff:** for logins, 2FA, or CAPTCHAs, a Bot runs `botctl handoff "<what it needs>"`. You get a card with **Open screen** and **Done**. The Bot's command waits for your answer.
 
 All tools are plain CLIs, so this works the same on every harness. The Bot's system prompt explains them.

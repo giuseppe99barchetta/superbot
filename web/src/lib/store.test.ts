@@ -10,7 +10,7 @@ const calls: string[] = [];
 const bodies: any[] = []; // the JSON of every request with a body
 globalThis.fetch = (async (path: string, init?: RequestInit) => {
   calls.push(`${init?.method ?? "GET"} ${path}`);
-  if (init?.body) bodies.push(JSON.parse(init.body as string));
+  if (typeof init?.body === "string") bodies.push(JSON.parse(init.body));
   path = path.replace(/since=\d+/, "since=");
   if (!(path in routes)) return { ok: false, status: 404, json: async () => ({ error: "Not found" }) };
   const body = await routes[path];
@@ -56,6 +56,24 @@ function fresh() {
   FakeES.all = [];
   return new Store();
 }
+
+test("attachment upload holds its Bot's draft until finished, even after switching Bots", async () => {
+  const s = fresh();
+  await s.load();
+  s.setDraft("p", "Read this");
+  s.setDraft("b", "Another conversation");
+  const pending = deferred<unknown>();
+  routes["/api/bots/p/attachments?name=notes.txt"] = pending.promise;
+  const upload = s.attachFiles("p", [new File(["notes"], "notes.txt")]);
+  assert.equal(s.uploading.p, true);
+  assert.equal(await s.send("p"), false);
+  await s.open("b");
+  pending.resolve({ name: "notes.txt", path: "/data/bots/p/attachments/notes.txt" });
+  await upload;
+  assert.equal(s.uploading.p, undefined);
+  assert.match(s.draftOf("p"), /Read this\s+Attachment: notes.txt/);
+  assert.equal(s.input, "Another conversation");
+});
 
 test("load: state, then the open Bot's messages; opens the primary Bot", async () => {
   const s = fresh();

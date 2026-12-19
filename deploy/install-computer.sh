@@ -13,7 +13,7 @@ export DEBIAN_FRONTEND=noninteractive
 
 echo "== System packages"
 apt-get update -qq
-apt-get install -y -qq xvfb openbox x11-utils dbus-x11 at-spi2-core fonts-noto-core fonts-noto-color-emoji \
+apt-get install -y -qq xvfb openbox x11-utils imagemagick dbus-x11 at-spi2-core fonts-noto-core fonts-noto-color-emoji \
   git curl build-essential pkg-config clang libx264-dev libyuv-dev libopus-dev esbuild earlyoom >/dev/null
 
 echo "== agent-browser $AB_VERSION"

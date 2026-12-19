@@ -162,6 +162,19 @@ impl Screens {
             stop(bot_id, s).await;
         }
     }
+
+    /// A preview of an existing display. Never wakes a computer or keeps it alive.
+    pub async fn preview(&self, bot_id: &str) -> Option<Vec<u8>> {
+        if !on_path("import") { return None; }
+        let live = self.live.lock().await;
+        let display = self.info(live.get(bot_id)?).display;
+        // Keep the slot occupied until capture ends, so it cannot show a different Bot.
+        let output = tokio::time::timeout(Duration::from_secs(3),
+            Command::new("import").no_secrets().kill_on_drop(true)
+                .args(["-display", &display, "-window", "root", "-resize", "480x270", "-quality", "75", "jpeg:-"])
+                .stdin(Stdio::null()).output()).await.ok()?.ok()?;
+        (output.status.success() && !output.stdout.is_empty()).then_some(output.stdout)
+    }
 }
 
 /// The agent-browser session of a run that doesn't use its Bot's screen.

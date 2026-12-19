@@ -4,11 +4,24 @@
   import { store, type Card } from "../lib/store.svelte.ts";
   import QuestionCard from "./QuestionCard.svelte";
   import Icon from "./Icon.svelte";
+  import Avatar from "./Avatar.svelte";
+  import { move } from "../lib/motion.ts";
 
   type Kind = "all" | "approval" | "question";
   let show = $state<Kind>("all");
   const list = $derived(store.cards.filter((c) => show === "all" || (show === "approval") === !!c.approval));
   const approvals = $derived(store.cards.filter((c) => c.approval).length);
+  const grouped = $derived.by(() => {
+    const groups = new Map<string, Card[]>();
+    for (const card of list) {
+      const current = groups.get(card.botId);
+      if (current) current.push(card);
+      else groups.set(card.botId, [card]);
+    }
+    return [...groups].map(([id, cards]) => ({ id, cards: [...cards].sort((a, b) => Number(!!b.approval) - Number(!!a.approval) || (a.expiresAt ?? Infinity) - (b.expiresAt ?? Infinity)) }))
+      .sort((a, b) => Number(b.cards.some(c => c.approval)) - Number(a.cards.some(c => c.approval)));
+  });
+  const alerts = $derived(store.bots.filter(b => b.attention === "err" || !store.isRead(b)).sort((a, b) => Number(b.attention === "err") - Number(a.attention === "err")));
 
   let now = $state(Date.now());
   $effect(() => { if (!store.cards.some((c) => c.expiresAt)) return; const t = setInterval(() => (now = Date.now()), 1000); return () => clearInterval(t); });
@@ -30,15 +43,47 @@
     {/if}
   </header>
   <div class="view-body inbox-list">
-    {#each list as c (c.id)}
-      {@const b = store.bot(c.botId)}
-      {#if b}<QuestionCard botId={c.botId} id={c.id} q={c} from={{ bot: b, where: c.approval ? "asks to go ahead" : c.handoff ? "hands over to you" : "asks you" }} />{/if}
+    {#each grouped as group (group.id)}
+      {@const b = store.bot(group.id)}
+      {#if b}
+        <section class="notification-group">
+          <h2><Avatar bot={b} size={28} /> {b.name} <span>{group.cards.length} waiting</span></h2>
+          {#each group.cards as c (c.id)}
+            <QuestionCard botId={c.botId} id={c.id} q={c} from={{ bot: b, where: c.approval ? "asks to go ahead" : c.handoff ? "hands over to you" : "asks you" }} />
+          {/each}
+        </section>
+      {/if}
     {:else}
+      {#if show !== "all" || !alerts.length}
       <div class="inbox-empty">
         <span class="inbox-empty-ic" aria-hidden="true"><Icon name="check" /></span>
         <h2>{store.cards.length ? "Nothing of this kind." : "All clear."}</h2>
         <p>Approvals and questions from every Bot land here. Answer them with A, B, C without opening the chat.</p>
       </div>
+      {/if}
     {/each}
+    {#if alerts.length && show === "all"}
+      <section class="notification-group">
+        <h2>Updates <span>{alerts.length}</span></h2>
+        {#each alerts as b (b.id)}
+          <button class="notification" onclick={() => move("view", () => store.openChat(b.id))}>
+            <Avatar bot={b} size={36} />
+            <span class="notification-main"><b>{b.name}</b><span>{b.attention === "err" ? "Last answer failed" : b.preview || "New message"}</span></span>
+            <span class="priority" data-error={b.attention === "err"}>{b.attention === "err" ? "High" : "Unread"}</span><Icon name="right" />
+          </button>
+        {/each}
+      </section>
+    {/if}
   </div>
 </main>
+
+<style>
+  .notification-group { display: grid; gap: 12px; }
+  .notification-group h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: var(--t-md); }
+  .notification-group h2 span { color: var(--fg-dim); font-size: var(--t-sm); font-weight: var(--w-reg); margin-left: auto; }
+  .notification { display: flex; align-items: center; gap: 12px; text-align: left; padding: 12px; background: var(--bg-raised); border: 1px solid var(--line); border-radius: var(--r-md); }
+  .notification-main { flex: 1; min-width: 0; display: grid; gap: 3px; }
+  .notification-main span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--fg-dim); font-size: var(--t-sm); }
+  .priority { font-size: var(--t-xs); background: var(--bg-sunken); padding: 4px 8px; border-radius: var(--r-pill); }
+  .priority[data-error="true"] { color: var(--fail-ink); background: var(--fail-soft); }
+</style>

@@ -17,7 +17,7 @@
   <button type="button" class="bot-row" class:is-sel={current} aria-current={current ? "page" : undefined} data-st={st || undefined} data-id={bot.id} onclick={() => move(store.view === "chat" ? "bot" : "view", () => store.openChat(bot.id))}>
     <Avatar {bot} size={44} />
     <span class="bot-main">
-      <span class="bot-name">{bot.name}{#if bot.primary}<span class="lead" title="Lead Bot"><Icon name="star" /><span class="sr-only">, lead Bot</span></span>{/if}</span>
+      <span class="bot-name">{bot.name}{#if bot.primary || store.favorites.includes(bot.id)}<span class="lead" title={bot.primary ? "Lead Bot" : "Favorite"}><Icon name="star" /><span class="sr-only">{bot.primary ? ", lead Bot" : ", favorite"}</span></span>{/if}</span>
       <span class="bot-sub">{#if st === "wait"}<span class="sr-only">Waiting for you: </span>{/if}{sub}</span>
     </span>
     <span class="bot-aside">

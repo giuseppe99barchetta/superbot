@@ -16,17 +16,29 @@
 </script>
 
 <script lang="ts">
-  import { botState, type BotState } from "../lib/store.svelte.ts";
+  import { store, botState, type BotState } from "../lib/store.svelte.ts";
   import type { Bot } from "../lib/types.ts";
-  type Look = Pick<Bot, "name" | "color" | "shape"> & Partial<Pick<Bot, "attention" | "working" | "active">>;
+  type Look = Pick<Bot, "name" | "color" | "shape"> & Partial<Pick<Bot, "id" | "attention" | "working" | "active">>;
   // `state` overrides the Bot's own (e.g. "" for the small one next to a message). `label` false: decorative.
-  let { bot, size = 44, state, label = true }: { bot: Look; size?: number; state?: BotState; label?: boolean } = $props();
-  const st = $derived(state ?? ("active" in bot ? botState(bot as Bot) : ""));
+  let { bot, size = 44, state: override, label = true }: { bot: Look; size?: number; state?: BotState; label?: boolean } = $props();
+  const st = $derived(override ?? ("active" in bot ? botState(bot as Bot) : ""));
+  // Live avatars can sleep. Previews and avatars in message history have no live state.
+  const live = $derived(override === undefined && "active" in bot);
+  let celebrating = $state(false);
+  $effect(() => {
+    const success = live && bot.id ? store.lastSuccess[bot.id] : undefined;
+    const left = success ? 3000 - (Date.now() - success) : 0;
+    celebrating = left > 0;
+    if (left > 0) { const timer = setTimeout(() => (celebrating = false), left); return () => clearTimeout(timer); }
+  });
+  const happy = $derived(live && celebrating && st === "");
+  const sleeping = $derived(live && st === "" && !happy);
   const n = $derived(st === "work" && (bot.active ?? 0) > 1 ? Math.min(bot.active!, 9) : 0); // shortcut: shows 9 above 9 workers
   const look = $derived(shapeOf(bot.shape));
   const top = $derived(TOP[look[0]]);
   const WORD = { "": "", work: "working", wait: "needs you", err: "failed" };
-  const aria = $derived(`${bot.name}${WORD[st] ? `, ${WORD[st]}` : ""}${n ? `, ${bot.active} workers` : ""}`);
+  const status = $derived(happy ? "completed work" : sleeping ? "idle" : WORD[st]);
+  const aria = $derived(`${bot.name}${status ? `, ${status}` : ""}${n ? `, ${bot.active} workers` : ""}`);
 </script>
 
 <span class="av" data-st={st || "idle"} style:--s="{size}px" role={label ? "img" : undefined} aria-label={label ? aria : undefined} aria-hidden={label ? undefined : "true"}>
@@ -43,12 +55,46 @@
     </g>
     <rect x="11" y="21" width="26" height="16" rx="8" fill="var(--visor)" />
     <g class="av-eyes">
-      {#if look[1] === "dots"}<circle cx="18" cy="29" r="3.2" /><circle cx="30" cy="29" r="3.2" />
+      {#if sleeping}<path d="M15 28q3 4 6 0M27 28q3 4 6 0" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" />
+      {:else if st === "err"}<path d="M15 26l6 6m0-6-6 6m12-6 6 6m0-6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+      {:else if st === "wait"}<circle cx="18" cy="28" r="4.3" /><circle cx="30" cy="28" r="4.3" />
+      {:else if happy}<path d="M15 30.5q3-5 6 0M27 30.5q3-5 6 0" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" />
+      {:else if look[1] === "dots"}<circle cx="18" cy="29" r="3.2" /><circle cx="30" cy="29" r="3.2" />
       {:else if look[1] === "pill"}<rect x="15" y="25.5" width="5" height="7" rx="2.5" /><rect x="28" y="25.5" width="5" height="7" rx="2.5" />
       {:else if look[1] === "bar"}<rect x="14.5" y="27" width="19" height="4" rx="2" />
       {:else if look[1] === "happy"}<path d="M15 30.5q3-4 6 0M27 30.5q3-4 6 0" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" />
       {:else}<circle cx="18" cy="29" r="4.2" /><circle cx="30" cy="29" r="4.2" />{/if}
     </g>
+    {#if sleeping}
+      <g class="av-sleep">
+        <text x="31" y="15" font-size="8">z</text>
+        <text x="36" y="9" font-size="10">z</text>
+        <text x="42" y="4" font-size="12">z</text>
+      </g>
+    {:else if happy}
+      <g class="av-cheer" fill="var(--fg-dim)">
+        <path d="M40 1l2 5 5 2-5 2-2 5-2-5-5-2 5-2zM7 5l1 3 3 1-3 1-1 3-1-3-3-1 3-1z" />
+      </g>
+    {/if}
   </svg>
   {#if st}<span class="av-dot" class:num={n}>{n || (st === "wait" ? "!" : st === "err" ? "×" : "")}</span>{/if}
 </span>
+
+<style>
+  .av-sleep {
+    fill: var(--av-sleep-ink, var(--fg-dim));
+    font-weight: var(--w-bold);
+    pointer-events: none;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    :global(html:not([data-motion-off])) .av-sleep {
+      animation: sleep-float 3s ease-in-out infinite;
+    }
+    :global(html:not([data-motion-off])) .av-cheer { animation: cheer .7s ease-out 3; }
+  }
+  @keyframes sleep-float {
+    0%, 100% { opacity: .8; transform: translateY(0); }
+    50% { opacity: 1; transform: translateY(-2px); }
+  }
+  @keyframes cheer { 0%, 100% { opacity: .7; transform: translateY(0); } 50% { opacity: 1; transform: translateY(-2px); } }
+</style>

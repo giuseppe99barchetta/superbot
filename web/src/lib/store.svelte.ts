@@ -9,7 +9,7 @@ import { money, sumCost } from "./format.ts";
 import { taskDraft } from "./taskdraft.svelte.ts";
 import { away } from "./away.svelte.ts";
 
-export type View = "chat" | "inbox" | "tasks"; // what the middle column shows
+export type View = "chat" | "inbox" | "tasks" | "team" | "search"; // what the middle column shows
 export type Pane = "list" | "main" | "panel"; // phone: the one pane on screen
 export type Panel = "details" | "screen" | null; // the right-hand column
 export type Scheme = "light dark" | "light" | "dark";
@@ -89,10 +89,14 @@ export class Store {
   paletteOpen = $state(false); // the command palette (Ctrl+K)
   newBotOpen = $state(false); // asks the Sidebar to open the New Bot window
   tasksSel = $state<number | null>(null); // the task the Tasks view shows in detail
+  searchBot = $state<string | undefined>();
+  lastSuccess = $state<Record<string, number>>({});
+  favorites = $state<string[]>([]);
 
   // ---- Chat ----
   inputs = $state<Record<string, string>>({}); // botId -> unsent text, also kept in this browser
   sending = $state<Record<string, Sending>>({}); // botId -> the message on its way, or why it didn't go
+  uploading = $state<Record<string, boolean>>({});
   answering = $state<Record<number, number>>({}); // card message id -> option sent from here
   toasts = $state<{ id: number; text: string }[]>([]);
 
@@ -122,7 +126,7 @@ export class Store {
     .sort((x, y) => (x.expiresAt ?? Infinity) - (y.expiresAt ?? Infinity) || x.id - y.id));
   running = $derived(this.bots.reduce((n, b) => n + b.active, 0));
   /** Bots with something unread or waiting for an answer: the tab title and favicon. */
-  attentionCount = $derived(this.bots.filter((b) => !this.isRead(b) || botState(b) === "wait").length);
+  attentionCount = $derived(this.bots.filter((b) => !this.isRead(b) || ["wait", "err"].includes(botState(b))).length);
 
   // ---- Not shown: how reads and updates are ordered ----
   #reads: Promise<unknown> = Promise.resolve();
@@ -172,6 +176,7 @@ export class Store {
         if (i >= 0) list[i] = m; // an answered or expired card
         else if (list) { list.push(m); list.sort((a, b) => a.id - b.id); }
         if (m.role === "bot") delete this.drafts[m.botId];
+        if (m.role === "bot" && !m.error && !m.question && i < 0) this.lastSuccess[m.botId] = Date.now();
         if (e.bot) this.upsertBot(e.bot);
         if (m.botId === this.activeId) this.markRead();
         break;
@@ -180,6 +185,7 @@ export class Store {
       case "botDeleted":
         this.bots = this.bots.filter((b) => b.id !== e.botId);
         delete this.messages[e.botId];
+        delete this.lastSuccess[e.botId];
         if (this.activeId === e.botId) this.open(this.primary?.id ?? null);
         break;
       case "draft": this.drafts[e.botId] = e.text; break;
@@ -196,9 +202,10 @@ export class Store {
         break;
       case "taskDraft": taskDraft[e.id] = e.text; break; // "" (the answer is final) replaces too: a stale tail never comes back
       case "task":
+        if (e.status === "done") this.lastSuccess[e.bot] = Date.now();
         if (e.status !== "running" && e.status !== "queued") delete taskDraft[e.id];
         if (e.bot === this.details.bot || this.allTasks()) this.refresh(this.fetchTasks);
-        if (this.view === "tasks") this.refresh(this.fetchBoard);
+        if (this.view === "tasks" || this.view === "team") this.refresh(this.fetchBoard);
         break;
       case "routine": {
         if (e.botId !== this.details.bot) return;
@@ -269,7 +276,7 @@ export class Store {
         const state = await api.getState();
         const ids = state.bots.map((b) => b.id).filter((id) => this.messages[id] || id === this.activeId);
         if (this.panel === "details" && state.bots.some((b) => b.id === this.details.bot)) { await this.fetchTasks(); await this.fetchRoutines(); }
-        if (this.view === "tasks") await this.fetchBoard();
+        if (this.view === "tasks" || this.view === "team") await this.fetchBoard();
         const lists = await Promise.all(ids.map((id) => api.getMessages(id)));
         this.me = state.me;
         this.harnesses = state.harnesses;
@@ -315,10 +322,12 @@ export class Store {
 
   /** Phone: shows what the history entry says. True when the pane changed. */
   followHistory() {
-    const { depth: level = 0, panel = null, view } = history.state ?? {};
+    const { depth: level = 0, panel = null, view, task = null } = history.state ?? {};
     const was = this.pane;
     this.pane = level === 0 ? "list" : level === 1 ? "main" : "panel";
     if (view) this.view = view;
+    if (view === "tasks") this.tasksSel = task;
+    if ((view === "tasks" || view === "team") && this.board === null) this.loadBoard();
     if (panel !== "details" && this.panel === "details") this.hideDetails();
     if (panel !== "screen" && this.panel === "screen") this.hideScreen();
     if (panel === "details" && this.panel !== "details") this.showDetails();
@@ -334,10 +343,13 @@ export class Store {
 
   /** Tasks, with one task open (even one that is not on the board: its detail is read). */
   openTask(id: number) {
-    const t = this.board?.find((x) => x.id === id);
+    if (this.view !== "tasks" || (this.phone && this.pane !== "main")) this.go("tasks");
     this.tasksSel = id;
-    if (this.phone && t) { this.openChat(t.bot); this.openDetails(); } else this.go("tasks");
+    if (this.phone) {
+      history[history.state?.task != null ? "replaceState" : "pushState"]({ depth: 1, panel: null, view: "tasks", task: id }, "");
+    }
   }
+  closeTask() { if (this.phone && history.state?.task != null) history.back(); else this.tasksSel = null; }
   toggleTheme() {
     const dark = this.scheme === "dark" || (this.scheme === "light dark" && typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches);
     this.setScheme(dark ? "light" : "dark");
@@ -345,10 +357,19 @@ export class Store {
 
   /** Shows a view in the middle column: Needs you, Tasks, or the open chat. */
   go(view: View) {
+    if (this.panel === "details") this.hideDetails();
+    if (this.panel === "screen") this.hideScreen();
     this.view = view;
+    if (this.phone && view === "tasks") this.tasksSel = null;
     this.goTo(1);
-    if (view === "tasks") this.loadBoard();
+    if (view === "tasks" || view === "team") this.loadBoard();
     if (view === "chat") this.markRead();
+  }
+
+  openSearch(bot?: string) { this.searchBot = bot; this.go("search"); }
+  toggleFavorite(id: string) {
+    this.favorites = this.favorites.includes(id) ? this.favorites.filter((b) => b !== id) : [...this.favorites, id];
+    ls.set("favorites", JSON.stringify(this.favorites));
   }
 
   async open(id: string | null) {
@@ -411,10 +432,27 @@ export class Store {
     if (id && this.sending[id]?.state !== "busy" && this.enterHeld !== id) this.inputs[id] = e.newValue ?? "";
   };
 
+  /** Uploaded files are references in the Bot's own draft, including across view changes. */
+  async attachFiles(id: string, files: File[]) {
+    if (!this.bot(id) || this.uploading[id] || this.sending[id]?.state === "busy" || this.sending[id]?.state === "unsure" || !files.length) return;
+    this.uploading[id] = true;
+    try {
+      for (const file of files) {
+        if (file.size > 10 * 1024 * 1024) { this.toast(`${file.name}: maximum file size is 10 MB.`); continue; }
+        try {
+          const saved = await api.uploadAttachment(id, file);
+          if (!this.bot(id)) return;
+          const draft = this.draftOf(id);
+          this.setDraft(id, `${draft}${draft ? "\n\n" : ""}Attachment: ${file.name.replace(/[\r\n]/g, " ")}\nFile path: ${saved.path}\n`);
+        } catch (e) { this.toast(message(e)); }
+      }
+    } finally { delete this.uploading[id]; }
+  }
+
   /** Sends `text`, the Bot's draft as it was at the user's gesture; if the draft has changed since, nothing goes.
    *  True when the server took it; then only that text leaves the draft. Never sends twice at once. */
   async send(id = this.activeId, text = this.draftOf(id).trim(), again = false) {
-    if (!id || !this.bot(id) || !text || this.draftOf(id).trim() !== text || this.sending[id]?.state === "busy") return false;
+    if (!id || !this.bot(id) || !text || this.draftOf(id).trim() !== text || this.sending[id]?.state === "busy" || this.uploading[id]) return false;
     if (this.sending[id]?.state === "unsure" && this.sending[id]!.text === text && !again) return false; // it may have arrived: only Send again repeats it
     const n = [...text].length;
     if (n > MAX_TEXT) {
@@ -606,6 +644,7 @@ export class Store {
     const { id: n } = await api.retryTask(id, text);
     this.toast(`Task #${n} started.`);
     this.tasksSel = n;
+    if (this.phone && history.state?.task != null) history.replaceState({ ...history.state, task: n }, "");
     return n;
   }
 
@@ -664,6 +703,7 @@ export class Store {
   // Kept in this browser: theme (Auto follows the system) and the Bots' animations.
 
   applyPrefs = () => {
+    try { this.favorites = JSON.parse(ls.get("favorites") ?? "[]").filter((id: unknown) => typeof id === "string"); } catch { this.favorites = []; }
     this.scheme = (ls.get("color-scheme") as Scheme | null) ?? "light dark";
     this.motion = ls.get("motion") !== "off";
     applyScheme(this.scheme); // index.html

@@ -40,7 +40,7 @@ test("search: arc finds Architect first; #42 offers the task even if unknown; no
   const c = ctx(), all = items(c);
   assert.equal(search(all, "arc", c)[0].label, "Open chat: Architect");
   const k = ctx({ cards: [{ id: 7, botId: "a", title: "rm build", approval: true }] });
-  assert.deepEqual(search(items(k), "arc", k).map((i) => i.id), ["chat:a"]); // an approval is not found by its Bot's name
+  assert.deepEqual(search(items(k), "arc", k).map((i) => i.id), ["chat:a", "v:search"]); // the new search view also matches; approval is still absent
   assert.equal(search(items(k), "approve", k)[0].id, "ok:7");
   const t = search(all, "#42", c);
   assert.equal(t[0].label, "Go to task #42");
