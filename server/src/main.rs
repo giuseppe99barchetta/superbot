@@ -194,6 +194,7 @@ async fn main() {
         .route("/settings", get(get_settings).put(put_settings))
         .route("/push/key", get(push::key))
         .route("/push/subscription", axum::routing::put(push::subscribe).delete(push::unsubscribe))
+        .route("/push/test", post(push::test))
         .route("/presence", post(push::presence))
         .route("/screen", post(screen_env))
         .route("/handoff", post(handoff))
@@ -221,6 +222,7 @@ async fn main() {
     app.recover();
     cron::start(app.clone());
     telegram::start(app.clone());
+    push::start(app.clone());
     if app.screens.is_some() {
         // agent-browser and agent-desktop in a Bot's PATH are botctl: it gets the screen, then runs the real tool.
         let shims = app.shims_dir();

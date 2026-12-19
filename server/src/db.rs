@@ -55,6 +55,25 @@ pub struct Message {
     pub created_at: i64,
 }
 
+/// A Web Push subscription. The endpoint is a capability URL: never logged, never returned.
+pub struct PushSub {
+    pub id: i64,
+    pub endpoint: String,
+    pub p256dh: String,
+    pub auth: String,
+    pub origin: String,
+}
+
+/// How one push went (see `Db::push_outcome`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Delivery {
+    Ok,
+    Gone,
+    Failed,
+    /// Not tried: the push service asked us to wait.
+    Skipped,
+}
+
 /// Work one Bot handed to another. Its id is the id of the "peer" message that carries it.
 #[derive(Clone, Serialize)]
 pub struct Task {
@@ -1360,6 +1379,28 @@ impl Db {
 
     pub fn delete_push_sub(&self, endpoint: &str) {
         self.c().execute("DELETE FROM push_subs WHERE endpoint = ?", [endpoint]).unwrap();
+    }
+
+    /// All subscriptions, or with `only` those of this session (`Some(None)`: the ones without a session).
+    pub fn push_subs(&self, only: Option<Option<&str>>) -> Vec<PushSub> {
+        let c = self.c();
+        let mut s = c.prepare("SELECT id, endpoint, p256dh, auth, origin FROM push_subs WHERE ?1 OR session_key IS ?2 ORDER BY id").unwrap();
+        let row = |r: &Row| Ok(PushSub { id: r.get(0)?, endpoint: r.get(1)?, p256dh: r.get(2)?, auth: r.get(3)?, origin: r.get(4)? });
+        s.query_map(params![only.is_none(), only.flatten()], row).unwrap().filter_map(Result::ok).collect()
+    }
+
+    /// After a push: delivered (fails back to 0), gone (row removed), or failed (counted; removed at `max`).
+    pub fn push_outcome(&self, id: i64, outcome: Delivery, max: i64) {
+        let c = self.c();
+        match outcome {
+            Delivery::Ok => c.execute("UPDATE push_subs SET last_ok = ?2, fails = 0 WHERE id = ?1", params![id, now()]),
+            Delivery::Gone => c.execute("DELETE FROM push_subs WHERE id = ?", [id]),
+            Delivery::Failed => c
+                .execute("UPDATE push_subs SET fails = fails + 1 WHERE id = ?", [id])
+                .and_then(|_| c.execute("DELETE FROM push_subs WHERE id = ?1 AND fails >= ?2", params![id, max])),
+            Delivery::Skipped => Ok(0),
+        }
+        .unwrap();
     }
 
     /// Removes the sessions that are over: past their end, or older or idle longer than the limits (ms) now in force.

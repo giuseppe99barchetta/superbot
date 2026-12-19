@@ -1,7 +1,5 @@
-//! Web Push building blocks: VAPID key on disk, ES256 JWT (RFC 8292) and
-//! aes128gcm payload encryption (RFC 8291). Sending comes later.
-// The API routes and the sender that call these are not wired yet.
-#![allow(dead_code)]
+//! Web Push: VAPID key on disk, ES256 JWT (RFC 8292), aes128gcm payload encryption (RFC 8291),
+//! and a sender that turns live events into pushes through curl.
 
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes128Gcm, Nonce};
@@ -16,9 +14,15 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI64, Ordering};
-use crate::{ApiError, AppState, Res, Session, User, bad};
+use crate::db::{Delivery, PushSub};
+use crate::runner::App;
+use crate::{ApiError, AppState, NoSecrets, Res, Session, User, bad};
 use axum::{Extension, Json, body::Bytes, extract::State, http::{HeaderMap, Method, StatusCode, header}};
 use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use tokio::io::AsyncWriteExt;
+use tokio::sync::broadcast::error::RecvError;
 
 static KEY: OnceLock<SecretKey> = OnceLock::new();
 
@@ -134,6 +138,270 @@ fn encrypt(ua_pub: &PublicKey, auth: &[u8], plaintext: &[u8], eph: &SecretKey, s
     out.extend_from_slice(eph_pub.as_bytes());
     out.extend_from_slice(&ct);
     Some(out)
+}
+
+// Sending
+
+/// A subscription that keeps failing (5xx, no network) is dropped after this many failures in a row.
+const MAX_FAILS: i64 = 20;
+
+fn log(what: &str) {
+    eprintln!("push: {what}");
+}
+
+/// What one event sends. The payload names only the chat or the task: no text, no Bot name.
+#[derive(Debug, PartialEq)]
+struct Note {
+    k: &'static str,
+    chat: Option<String>,
+    task: Option<i64>,
+    /// The approval card's message id: each card passes the rate limit on its own.
+    card: Option<i64>,
+    ttl: i64,
+    high: bool,
+}
+
+impl Note {
+    fn payload(&self) -> String {
+        match (&self.chat, self.task) {
+            (Some(c), _) => json!({ "k": self.k, "chat": c }),
+            (_, Some(t)) => json!({ "k": self.k, "task": t }),
+            _ => json!({ "k": self.k }),
+        }
+        .to_string()
+    }
+
+    /// The push service replaces an undelivered push with the same topic (at most 32 base64url characters).
+    fn topic(&self) -> String {
+        let id = self.chat.clone().or(self.task.map(|t| t.to_string()));
+        let t = id.map_or(self.k.to_string(), |id| format!("{}-{id}", self.k));
+        t.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(32).collect()
+    }
+
+    fn rate_key(&self) -> String {
+        self.card.map_or_else(|| self.topic(), |id| format!("card-{id}"))
+    }
+}
+
+/// The push a live event asks for, if any. Pure: `now` in ms.
+fn note(ev: &Value, now: i64) -> Option<Note> {
+    match ev["type"].as_str()? {
+        "message" => {
+            let m = &ev["message"];
+            if m["role"] != "bot" || m["progress"] == true {
+                return None;
+            }
+            let chat = Some(m["botId"].as_str()?.to_string());
+            let q = &m["question"];
+            let (k, card, ttl, high) = if q.is_object() {
+                // An answered or expired card is shown again with `picked` set: nothing to ask.
+                if !q["picked"].is_null() {
+                    return None;
+                }
+                let ttl = if q["approval"] == true { ((q["expiresAt"].as_i64()? - now) / 1000).max(30) } else { 3600 };
+                ("approval", m["id"].as_i64(), ttl, true)
+            } else if m["error"] == true {
+                ("failed", None, 3600, false)
+            } else {
+                ("reply", None, 3600, false)
+            };
+            Some(Note { k, chat, task: None, card, ttl, high })
+        }
+        "task" => {
+            let k = match ev["status"].as_str()? {
+                "failed" | "interrupted" => "failed",
+                "done" => "done",
+                _ => return None,
+            };
+            Some(Note { k, chat: None, task: Some(ev["id"].as_i64()?), card: None, ttl: 3600, high: false })
+        }
+        _ => None,
+    }
+}
+
+/// Memory only: how often each subscription got what, and the push services that asked us to wait.
+#[derive(Default)]
+struct Gate {
+    /// (subscription, rate key) -> last push (ms).
+    last: HashMap<(i64, String), i64>,
+    /// subscription -> (start of its hour, pushes in it).
+    hour: HashMap<i64, (i64, u32)>,
+    /// host -> no push before (ms), after a 429.
+    wait: HashMap<String, i64>,
+    dropped: u32,
+    told: i64,
+}
+
+impl Gate {
+    /// The same topic at most once a minute, at most 60 pushes an hour per subscription. Counts what it lets through.
+    fn allow(&mut self, sub: i64, key: &str, now: i64) -> bool {
+        self.last.retain(|_, t| now - *t < 60_000);
+        let hour = self.hour.entry(sub).or_insert((now, 0));
+        if now - hour.0 >= 3_600_000 {
+            *hour = (now, 0);
+        }
+        if hour.1 >= 60 || self.last.contains_key(&(sub, key.to_string())) {
+            self.dropped += 1;
+            if now - self.told >= 60_000 {
+                log(&format!("{} pushes dropped by the rate limit", self.dropped));
+                (self.dropped, self.told) = (0, now);
+            }
+            return false;
+        }
+        hour.1 += 1;
+        self.last.insert((sub, key.to_string()), now);
+        true
+    }
+
+    fn waiting(&self, host: &str, now: i64) -> bool {
+        self.wait.get(host).is_some_and(|until| now < *until)
+    }
+}
+
+static GATE: LazyLock<Mutex<Gate>> = LazyLock::new(Mutex::default);
+
+fn gate() -> MutexGuard<'static, Gate> {
+    GATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Sends pushes for the live events, one at a time. Best effort: events missed while busy are skipped
+/// (Telegram is the reliable channel).
+pub fn start(app: Arc<App>) {
+    if KEY.get().is_none() {
+        return;
+    }
+    tokio::spawn(async move {
+        let mut events = app.tx.subscribe();
+        loop {
+            let ev = match events.recv().await {
+                Ok(ev) => ev,
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => return,
+            };
+            let now = crate::db::now();
+            let Some(n) = serde_json::from_str(&ev).ok().and_then(|v| note(&v, now)) else { continue };
+            // The open app already shows replies and finished tasks; approvals and failures may be needed on another device.
+            if crate::settings::get(&app.db, &format!("push_{}", n.k)) != 1 || (matches!(n.k, "reply" | "done") && page_visible(now)) {
+                continue;
+            }
+            for sub in app.db.push_subs(None) {
+                if gate().allow(sub.id, &n.rate_key(), now) {
+                    let d = deliver(&app, &sub, &n).await;
+                    app.db.push_outcome(sub.id, d, MAX_FAILS);
+                }
+            }
+        }
+    });
+}
+
+/// One push through curl: the config, with the VAPID header, on stdin; the encrypted body in a 0600 file.
+/// Logs only the host and the status: the endpoint is a capability URL.
+async fn deliver(app: &App, sub: &PushSub, n: &Note) -> Delivery {
+    let now = crate::db::now();
+    let authority = sub.endpoint.strip_prefix("https://").and_then(|r| r.split(['/', '?', '#']).next()).unwrap_or("");
+    let host = authority.split(':').next().unwrap_or("").to_ascii_lowercase();
+    if gate().waiting(&host, now) {
+        return Delivery::Skipped;
+    }
+    let ua = unb64(&sub.p256dh).and_then(|p| PublicKey::from_sec1_bytes(&p).ok());
+    let (Some(ua), Some(auth)) = (ua, unb64(&sub.auth)) else { return Delivery::Gone };
+    let salt: [u8; 16] = crate::random_bytes(16).try_into().unwrap();
+    let Some(body) = encrypt(&ua, &auth, n.payload().as_bytes(), &new_secret(), &salt) else { return Delivery::Skipped };
+    let Some(vapid) = vapid_header(&format!("https://{authority}"), &sub.origin, now / 1000) else { return Delivery::Skipped };
+
+    let dir = app.cfg.data_dir.join("tmp");
+    let file = dir.join(format!("push-{}", crate::short_id()));
+    let written = std::fs::create_dir_all(&dir).and_then(|_| {
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file)?;
+        f.write_all(&body)
+    });
+    if let Err(e) = written {
+        log(&format!("can't write the body: {}", e.kind()));
+        return Delivery::Skipped;
+    }
+    let q = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    let config = format!(
+        "url = \"{}\"\nheader = \"Authorization: {vapid}\"\nheader = \"Content-Encoding: aes128gcm\"\nheader = \"Content-Type: application/octet-stream\"\n\
+         header = \"TTL: {}\"\nheader = \"Urgency: {}\"\nheader = \"Topic: {}\"\ndata-binary = \"@{}\"\nproto = \"=https\"\nmax-time = 15\n\
+         silent\noutput = \"/dev/null\"\nwrite-out = \"%{{http_code}} %header{{retry-after}}\"\n",
+        q(&sub.endpoint), n.ttl, if n.high { "high" } else { "normal" }, n.topic(), q(&file.to_string_lossy())
+    );
+    let out = curl(&config).await;
+    let _ = std::fs::remove_file(&file);
+    let (code, retry) = match out {
+        Ok(o) => o,
+        Err(e) => {
+            log(&format!("{host}: can't run curl ({e})"));
+            return Delivery::Skipped;
+        }
+    };
+    match code {
+        200..=299 => Delivery::Ok,
+        // Gone, or our VAPID key changed: the device subscribes again on its next start.
+        401 | 403 | 404 | 410 => {
+            log(&format!("{host}: HTTP {code}, subscription removed"));
+            Delivery::Gone
+        }
+        429 => {
+            let secs = retry.unwrap_or(60).min(3600);
+            gate().wait.insert(host.clone(), now + secs as i64 * 1000);
+            log(&format!("{host}: HTTP 429, waiting {secs} s"));
+            Delivery::Skipped
+        }
+        413 => {
+            log(&format!("{host}: HTTP 413, the payload is too big"));
+            Delivery::Skipped
+        }
+        _ => {
+            log(&format!("{host}: HTTP {code}"));
+            Delivery::Failed
+        }
+    }
+}
+
+/// Runs curl with `config` on stdin: (status, Retry-After in seconds). Status 0: no answer.
+async fn curl(config: &str) -> Result<(u16, Option<u64>), std::io::ErrorKind> {
+    let mut child = tokio::process::Command::new("curl")
+        .no_secrets()
+        .args(["-q", "-K", "-"]) // -q first: no ~/.curlrc
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| e.kind())?;
+    let mut stdin = child.stdin.take().unwrap();
+    let _ = stdin.write_all(config.as_bytes()).await;
+    drop(stdin);
+    let out = child.wait_with_output().await.map_err(|e| e.kind())?;
+    let out = String::from_utf8_lossy(&out.stdout);
+    let mut parts = out.split_whitespace();
+    let code = parts.next().and_then(|c| c.parse().ok()).unwrap_or(0);
+    Ok((code, parts.next().and_then(|r| r.parse().ok())))
+}
+
+static LAST_TEST: AtomicI64 = AtomicI64::new(0);
+
+/// "Send test notification": to this session's devices only, past preferences and the rate limit; once every 10 s.
+pub async fn test(State(app): State<AppState>, Extension(user): Extension<User>, session: Option<Extension<Session>>, headers: HeaderMap) -> Res {
+    from_page(user, &headers, Method::POST)?;
+    let now = crate::db::now();
+    if LAST_TEST.try_update(Ordering::Relaxed, Ordering::Relaxed, |t| (now - t >= 10_000).then_some(now)).is_err() {
+        return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Wait 10 seconds between tests".into()));
+    }
+    let session = session.map(|Extension(Session(k))| k);
+    let n = Note { k: "test", chat: None, task: None, card: None, ttl: 600, high: false };
+    let (mut sent, mut removed, mut failed) = (0, 0, 0);
+    for sub in app.db.push_subs(Some(session.as_deref())) {
+        let d = deliver(&app, &sub, &n).await;
+        app.db.push_outcome(sub.id, d, MAX_FAILS);
+        match d {
+            Delivery::Ok => sent += 1,
+            Delivery::Gone => removed += 1,
+            _ => failed += 1,
+        }
+    }
+    Ok(Json(json!({ "sent": sent, "removed": removed, "failed": failed })))
 }
 
 // API: only the user, from our own page (cookie + same_origin). Bots with their Bearer get 403.
@@ -300,6 +568,66 @@ mod tests {
             serde_json::json!({"p256dh": "!!", "auth": a}), serde_json::json!({"p256dh": p}), serde_json::json!(null)] {
             assert!(keys_ok(&k).is_none(), "{k}");
         }
+    }
+
+    #[test]
+    fn events_map_to_minimal_pushes() {
+        let now = 1_000_000;
+        let msg = |m: Value| json!({ "type": "message", "message": m, "bot": { "name": "Secret name" } });
+        let card = json!({ "title": "Delete backups", "options": ["Approve", "Deny"], "approval": true, "expiresAt": now + 300_000 });
+        let n = note(&msg(json!({ "id": 7, "botId": "b1", "role": "bot", "text": "", "question": card, "error": false, "progress": false })), now).unwrap();
+        assert_eq!(n, Note { k: "approval", chat: Some("b1".into()), task: None, card: Some(7), ttl: 300, high: true });
+        // Nothing of the card or the Bot in the payload.
+        assert_eq!(n.payload(), r#"{"chat":"b1","k":"approval"}"#);
+        assert_eq!((n.topic(), n.rate_key()), ("approval-b1".into(), "card-7".into()));
+        // A card about to expire still gets 30 s; a question or handoff an hour.
+        let soon = json!({ "approval": true, "expiresAt": now + 2_000 });
+        assert_eq!(note(&msg(json!({ "id": 8, "botId": "b1", "role": "bot", "question": soon })), now).unwrap().ttl, 30);
+        let ask = note(&msg(json!({ "id": 9, "botId": "b1", "role": "bot", "question": { "title": "Which?", "options": ["a"], "handoff": true } })), now).unwrap();
+        assert_eq!((ask.k, ask.ttl, ask.high), ("approval", 3600, true));
+        // Answered or expired cards, progress, the user's own messages: nothing.
+        for m in [json!({ "id": 7, "botId": "b1", "role": "bot", "question": { "approval": true, "expiresAt": now, "picked": 0 } }),
+            json!({ "id": 10, "botId": "b1", "role": "bot", "text": "working", "progress": true }),
+            json!({ "id": 11, "botId": "b1", "role": "user", "text": "hi" })] {
+            assert_eq!(note(&msg(m.clone()), now), None, "{m}");
+        }
+        let reply = note(&msg(json!({ "id": 12, "botId": "b1", "role": "bot", "text": "done!", "error": false, "progress": false })), now).unwrap();
+        assert_eq!((reply.k, reply.payload(), reply.high, reply.ttl), ("reply", r#"{"chat":"b1","k":"reply"}"#.into(), false, 3600));
+        assert_eq!(note(&msg(json!({ "id": 13, "botId": "b1", "role": "bot", "text": "x", "error": true })), now).unwrap().k, "failed");
+        let task = |status: &str| note(&json!({ "type": "task", "id": 42, "bot": "b1", "status": status }), now);
+        assert_eq!(task("failed").unwrap().payload(), r#"{"k":"failed","task":42}"#);
+        assert_eq!(task("interrupted").unwrap().topic(), "failed-42");
+        assert_eq!(task("done").unwrap().k, "done");
+        for s in ["queued", "running", "cancelled"] {
+            assert_eq!(task(s), None);
+        }
+        assert_eq!(note(&json!({ "type": "bot", "bot": {} }), now), None);
+        // The topic stays within 32 safe characters, whatever the id.
+        let odd = Note { k: "approval", chat: Some("a/b+c".repeat(10)), task: None, card: None, ttl: 1, high: false };
+        assert!(odd.topic().len() <= 32 && odd.topic().bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+    }
+
+    #[test]
+    fn the_gate_limits_topics_and_the_hour() {
+        let mut g = Gate::default();
+        assert!(g.allow(1, "reply-b1", 0));
+        // Same topic within a minute: dropped; another subscription or topic: passes.
+        assert!(!g.allow(1, "reply-b1", 59_999));
+        assert!(g.allow(2, "reply-b1", 59_999));
+        assert!(g.allow(1, "card-7", 1));
+        assert!(g.allow(1, "card-8", 2));
+        assert!(g.allow(1, "reply-b1", 60_000));
+        // 60 an hour per subscription, then a new hour starts.
+        let mut g = Gate::default();
+        for i in 0..60 {
+            assert!(g.allow(1, &format!("t{i}"), i));
+        }
+        assert!(!g.allow(1, "t-more", 100));
+        assert!(g.allow(2, "t-more", 100));
+        assert!(g.allow(1, "t-more", 3_600_000));
+        // A 429 holds its host only until the time it gave.
+        g.wait.insert("fcm.googleapis.com".into(), 5_000);
+        assert!(g.waiting("fcm.googleapis.com", 4_999) && !g.waiting("fcm.googleapis.com", 5_000) && !g.waiting("other", 0));
     }
 
     fn tmp_dir(tag: &str) -> std::path::PathBuf {

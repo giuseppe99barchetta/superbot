@@ -4684,3 +4684,234 @@ fn without_a_password_push_still_takes_our_page() {
     let session: Option<String> = s.db().query_row("SELECT session_key FROM push_subs", [], |r| r.get(0)).unwrap();
     assert_eq!(session, None);
 }
+
+// Web Push delivery: a fake push service over HTTPS (python3 with a throwaway openssl
+// certificate) and the real curl, which trusts it through CURL_CA_BUNDLE.
+
+const FAKE_PUSH: &str = r#"
+import http.server, json, os, ssl, sys
+d, port = sys.argv[1], int(sys.argv[2])
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        codes = os.path.join(d, "push-codes")
+        todo = open(codes).read().split() if os.path.exists(codes) else []
+        code = int(todo[0]) if todo else 201
+        open(codes, "w").write(" ".join(todo[1:]))
+        with open(os.path.join(d, "push-log"), "a") as f:
+            f.write(json.dumps({"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()}, "body": body.hex(), "code": code}) + "\n")
+        self.send_response(code)
+        if code == 429:
+            self.send_header("Retry-After", "5")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+    def log_message(self, *a):
+        pass
+s = http.server.HTTPServer(("127.0.0.1", port), H)
+c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+c.load_cert_chain(os.path.join(d, "push-cert.pem"), os.path.join(d, "push-key.pem"))
+s.socket = c.wrap_socket(s.socket, server_side=True)
+s.serve_forever()
+"#;
+
+struct FakePush {
+    child: Child,
+    port: u16,
+}
+
+impl Drop for FakePush {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn fake_push(dir: &Path) -> FakePush {
+    let cert = Command::new("openssl")
+        .args(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-keyout"])
+        .arg(dir.join("push-key.pem"))
+        .arg("-out")
+        .arg(dir.join("push-cert.pem"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(cert.success(), "openssl");
+    let port = free_port();
+    let child = Command::new("python3").args(["-I", "-c", FAKE_PUSH]).arg(dir).arg(port.to_string()).stderr(Stdio::null()).spawn().unwrap();
+    until("the fake push service", || TcpStream::connect(("127.0.0.1", port)).is_ok());
+    FakePush { child, port }
+}
+
+/// A server that may push to the fake service, and a page logged in to subscribe.
+fn push_server() -> (FakePush, Server) {
+    let dir = new_dir();
+    let fake = fake_push(&dir);
+    std::fs::write(dir.join("stderr"), "").unwrap();
+    let ca: &'static str = Box::leak(dir.join("push-cert.pem").display().to_string().into_boxed_str());
+    let s = Server::with(dir, &[("AUTH_PASSWORD", "pw"), ("PUSH_HOSTS", "localhost"), ("CURL_CA_BUNDLE", ca)]);
+    (fake, s)
+}
+
+/// Sends from our page, with a cookie session made once per server.
+fn from_page(s: &Server, method: &str, path: &str, body: Value) -> (u16, String) {
+    if s.read("page-cookie").is_empty() {
+        std::fs::write(s.dir.join("page-cookie"), s.cookie()).unwrap();
+    }
+    let (c, o) = (format!("Cookie: {}", s.read("page-cookie")), format!("Origin: http://127.0.0.1:{}", s.port));
+    let (code, _, body) = s.raw(method, path, &[&c, &o, PAGE[0], PAGE[1], PAGE[2]], &body.to_string());
+    (code, body)
+}
+
+/// What the fake service got so far: each push with its headers and its decrypted payload.
+fn pushes(s: &Server) -> Vec<Value> {
+    s.read("push-log").lines().map(|l| {
+        let mut p: Value = serde_json::from_str(l).unwrap();
+        let body: Vec<u8> = (0..p["body"].as_str().unwrap().len()).step_by(2).map(|i| u8::from_str_radix(&p["body"].as_str().unwrap()[i..i + 2], 16).unwrap()).collect();
+        p["payload"] = open_push(&body);
+        p
+    }).collect()
+}
+
+/// RFC 8291 decryption with the fake device's keys (`device_key`, auth 9 x 16).
+fn open_push(body: &[u8]) -> Value {
+    use aes_gcm::aead::{Aead, KeyInit};
+    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    let device = p256::SecretKey::from_slice(&[1; 32]).unwrap();
+    let (salt, rest) = body.split_at(16);
+    assert_eq!((&rest[..4], rest[4]), (&4096u32.to_be_bytes()[..], 65), "one record of 4096, a 65-byte key id");
+    let (eph, ct) = rest[5..].split_at(65);
+    let shared = p256::ecdh::diffie_hellman(device.to_nonzero_scalar(), p256::PublicKey::from_sec1_bytes(eph).unwrap().as_affine());
+    let mut info = b"WebPush: info\0".to_vec();
+    info.extend_from_slice(device.public_key().to_encoded_point(false).as_bytes());
+    info.extend_from_slice(eph);
+    let mut ikm = [0; 32];
+    hkdf::Hkdf::<sha2::Sha256>::new(Some(&[9; 16]), shared.raw_secret_bytes()).expand(&info, &mut ikm).unwrap();
+    let prk = hkdf::Hkdf::<sha2::Sha256>::new(Some(salt), &ikm);
+    let (mut cek, mut nonce) = ([0; 16], [0; 12]);
+    prk.expand(b"Content-Encoding: aes128gcm\0", &mut cek).unwrap();
+    prk.expand(b"Content-Encoding: nonce\0", &mut nonce).unwrap();
+    let mut plain = aes_gcm::Aes128Gcm::new_from_slice(&cek).unwrap().decrypt(aes_gcm::Nonce::from_slice(&nonce), ct).unwrap();
+    assert_eq!(plain.pop(), Some(2), "padding delimiter");
+    serde_json::from_slice(&plain).unwrap()
+}
+
+fn subscribe(s: &Server, fake: &FakePush, path: &str) {
+    let ep = format!("https://localhost:{}/{path}", fake.port);
+    assert_eq!(from_page(s, "PUT", "/api/push/subscription", push_sub(&ep, &device_key())).0, 204);
+}
+
+fn push_rows(s: &Server) -> i64 {
+    s.db().query_row("SELECT count(*) FROM push_subs", [], |r| r.get(0)).unwrap()
+}
+
+/// A Bot that answers "ok": a reply push of its own topic.
+fn reply_from_new_bot(s: &Server, name: &str) -> String {
+    let b = s.bot(name);
+    s.user(&b, "hi");
+    s.idle();
+    b
+}
+
+#[test]
+fn pushes_reach_the_service_encrypted_and_follow_its_answers() {
+    let (fake, s) = push_server();
+    let a = s.primary();
+    subscribe(&s, &fake, "dev-a");
+
+    // AC5: an approval card makes one encrypted POST with its headers; nothing of the card in it.
+    let card = approval(&s, &a);
+    until("the approval push", || pushes(&s).len() == 1);
+    let p = &pushes(&s)[0];
+    let h = &p["headers"];
+    assert_eq!((p["path"].as_str(), h["content-encoding"].as_str(), h["urgency"].as_str()), (Some("/dev-a"), Some("aes128gcm"), Some("high")));
+    assert_eq!(h["topic"], json!(format!("approval-{a}")));
+    let ttl: i64 = h["ttl"].as_str().unwrap().parse().unwrap();
+    assert!((30..=540).contains(&ttl), "TTL within the card's time: {ttl}");
+    assert_eq!(p["payload"], json!({ "k": "approval", "chat": a }));
+    assert!(!s.read("push-log").contains("Delete the old backups"));
+    // VAPID: our public key, a JWT for the push service's origin with our page as `sub`.
+    let auth = h["authorization"].as_str().unwrap();
+    let key = s.json("GET", "/api/push/key", Value::Null)["key"].as_str().unwrap().to_string();
+    assert!(auth.starts_with("vapid t=") && auth.ends_with(&format!(", k={key}")), "{auth}");
+    let claims = auth["vapid t=".len()..].split(['.', ',']).nth(1).unwrap();
+    use base64ct::Encoding;
+    let claims: Value = serde_json::from_slice(&base64ct::Base64UrlUnpadded::decode_vec(claims).unwrap()).unwrap();
+    assert_eq!((&claims["aud"], &claims["sub"]), (&json!(format!("https://localhost:{}", fake.port)), &json!(format!("http://127.0.0.1:{}", s.port))));
+    // The Bot's answer after the card: a reply (no page is visible).
+    assert_eq!(answer(&s, &a, &card, 0, USER).0, 202);
+    until("the reply push", || pushes(&s).len() == 2);
+    assert_eq!(pushes(&s)[1]["payload"], json!({ "k": "reply", "chat": a }));
+    s.idle();
+
+    // AC6: 410 and 404 remove the subscription.
+    for (code, name) in [("410", "B"), ("404", "C")] {
+        std::fs::write(s.dir.join("push-codes"), code).unwrap();
+        let n = pushes(&s).len();
+        reply_from_new_bot(&s, name);
+        until("the push", || pushes(&s).len() == n + 1);
+        until("the row is gone", || push_rows(&s) == 0);
+        subscribe(&s, &fake, "dev-a");
+    }
+    // 429 with Retry-After 5: nothing to that host for 5 s, and the subscription stays.
+    std::fs::write(s.dir.join("push-codes"), "429").unwrap();
+    let n = pushes(&s).len();
+    reply_from_new_bot(&s, "D");
+    until("the 429", || pushes(&s).len() == n + 1);
+    let held = Instant::now();
+    reply_from_new_bot(&s, "E");
+    std::thread::sleep(Duration::from_secs(5).saturating_sub(held.elapsed()) + Duration::from_millis(300));
+    let f = reply_from_new_bot(&s, "F");
+    until("the push after the wait", || pushes(&s).len() == n + 2);
+    assert_eq!(pushes(&s)[n + 1]["payload"], json!({ "k": "reply", "chat": f }), "E was never sent");
+    assert_eq!(push_rows(&s), 1);
+
+    // The test button: this session's devices only, once every 10 s; the answer counts.
+    let (code, body) = from_page(&s, "POST", "/api/push/test", Value::Null);
+    assert_eq!((code, serde_json::from_str::<Value>(&body).unwrap()), (200, json!({ "sent": 1, "removed": 0, "failed": 0 })));
+    assert_eq!(pushes(&s).last().unwrap()["payload"], json!({ "k": "test" }));
+    assert_eq!(from_page(&s, "POST", "/api/push/test", Value::Null).0, 429);
+    assert_eq!(s.raw("POST", "/api/push/test", &[&format!("Authorization: {USER}"), PAGE[2]], "").0, 403);
+    // The log names the host and the status only: never the endpoint, never the VAPID key.
+    let log = s.read("stderr");
+    assert!(log.contains("push: localhost: HTTP 410, subscription removed") && log.contains("push: localhost: HTTP 429, waiting 5 s"), "{log}");
+    assert!(!log.contains("dev-a") && !log.contains(s.read("data/vapid.key").trim()));
+}
+
+#[test]
+fn push_skips_what_the_open_page_shows_and_repeats() {
+    let (fake, s) = push_server();
+    let a = s.primary();
+    subscribe(&s, &fake, "dev");
+
+    // AC8: with a visible page a reply doesn't go; an approval does.
+    assert_eq!(from_page(&s, "POST", "/api/presence", json!({ "visible": true })).0, 204);
+    reply_from_new_bot(&s, "B");
+    let card = approval(&s, &a);
+    until("the approval push", || pushes(&s).len() == 1);
+    assert_eq!(pushes(&s)[0]["payload"]["k"], "approval", "the reply before it was skipped");
+    assert_eq!(answer(&s, &a, &card, 1, USER).0, 202);
+    s.idle();
+    // Page gone: replies go again.
+    assert_eq!(from_page(&s, "POST", "/api/presence", json!({ "visible": false })).0, 204);
+    let c = reply_from_new_bot(&s, "C");
+    until("the reply push", || pushes(&s).len() == 2);
+    assert_eq!(pushes(&s)[1]["payload"], json!({ "k": "reply", "chat": c }));
+
+    // AC9: ten replies of one Bot at once: one push.
+    let d = s.bot("D");
+    s.script(&d, "for i in 1 2 3 4 5 6 7 8 9 10; do say \"r$i\"; done");
+    s.user(&d, "talk");
+    s.idle();
+    assert_eq!(s.role(&d, "bot").len(), 10);
+    let e = reply_from_new_bot(&s, "E");
+    until("the next push", || pushes(&s).len() == 4);
+    assert_eq!(pushes(&s)[2..].iter().map(|p| p["payload"].clone()).collect::<Vec<_>>(), [json!({ "k": "reply", "chat": d }), json!({ "k": "reply", "chat": e })]);
+
+    // push_reply off: no reply push; approvals still go.
+    s.json("PUT", "/api/settings", json!({ "push_reply": false }));
+    reply_from_new_bot(&s, "F");
+    approval(&s, &a);
+    until("the approval push", || pushes(&s).len() == 5);
+    assert_eq!(pushes(&s)[4]["payload"]["k"], "approval");
+}
