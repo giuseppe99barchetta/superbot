@@ -415,7 +415,8 @@ export class Store {
   }
 
   /** Back, on a phone; on a wide window nothing is under the view. */
-  back() { history.back(); }
+  back() { this.#byBack = true; history.back(); }
+  #byBack = false; // only the in-app Back slides out; the system's own swipe-back already animates itself
   /** On a phone, Back closes what covers the view. */
   #closeOr(hide: () => void) { if (this.phone && depth() === 2) history.back(); else hide(); }
 
@@ -860,7 +861,10 @@ export class Store {
     addEventListener("storage", this.applyPrefs); // another tab changed them
     addEventListener("storage", this.followDraft); // and drafts
     const phone = matchMedia("(max-width: 720px)");
-    addEventListener("popstate", () => { if (this.phone) move("view", () => this.followHistory()); });
+    addEventListener("popstate", () => {
+      const out = this.#byBack && (history.state?.depth ?? 0) === 0; this.#byBack = false;
+      if (this.phone) move(out ? "pop" : "view", () => this.followHistory());
+    });
     const syncViewport = () => {
       if (this.phone === phone.matches) return;
       this.phone = phone.matches;
