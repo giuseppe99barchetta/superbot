@@ -30,7 +30,7 @@ jobs:
       - run: cargo test --locked -p superbot-desktop-core
         working-directory: desktop
       # The prebuilt CLI from npm (seconds), not `cargo install` (6-7 minutes per job).
-      - run: npm install -g @tauri-apps/cli@^2
+      - run: npm install -g @tauri-apps/cli@2.13.1
       # Signed update files (and latest.json) only with both the signing secret and the public key in tauri.conf.json:
       # without them the installers are built as before and the app keeps its updater off. See docs/desktop-updates.md.
       - name: Updater signing
@@ -45,7 +45,7 @@ jobs:
           else
             echo "::warning::Updates not signed: TAURI_SIGNING_PRIVATE_KEY or plugins.updater.pubkey is missing."
           fi
-      - uses: tauri-apps/tauri-action@v0
+      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0 (v0.6.2)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
