@@ -158,7 +158,14 @@ impl Adapter for Claude {
                     self.reported = true;
                 }
             }
-            "rate_limit_event" => {}
+            "rate_limit_event" => {
+                // Native: every run says how much of the 5 hour and 7 day windows is used. Costs nothing, so it is kept as history.
+                for (window, w) in e["rate_limit_info"]["unifiedWindows"].as_object().into_iter().flatten() {
+                    if let (Some(utilization), Some(resets_at)) = (w["utilization"].as_f64(), w["resetsAt"].as_i64()) {
+                        out.push(AgentEvent::RateLimit { window: window.clone(), utilization, resets_at, status: str_of(w, "status").into() });
+                    }
+                }
+            }
             "system" if matches!(str_of(e, "subtype"), "init" | "api_retry") => {}
             "system" if str_of(e, "subtype") == "compact_boundary" => {
                 self.seen.compactions += 1;

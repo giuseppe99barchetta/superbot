@@ -704,6 +704,7 @@ impl App {
                     saw_usage = true;
                 }
                 AgentEvent::Detail(d) => detail = Some(d),
+                AgentEvent::RateLimit { window, utilization, resets_at, status } => self.db.add_rate_limit(&bot.harness, &window, utilization, resets_at, &status),
             }})
             .await;
             // The session has what this run told it only if the model answered: a limit or an API error comes as a first reply too.

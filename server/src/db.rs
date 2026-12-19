@@ -528,6 +528,9 @@ impl Db {
             CREATE TABLE IF NOT EXISTS usage_turn (usage_id INTEGER NOT NULL, n INTEGER NOT NULL, ctx INTEGER NOT NULL, cache_create INTEGER NOT NULL,
               cache_read INTEGER NOT NULL, output INTEGER NOT NULL, tool_bytes INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (usage_id, n));
             CREATE INDEX IF NOT EXISTS usage_turn_time ON usage_turn(created_at);
+            -- How much of a usage window was used, as the harness reported it; a row only when the value moved.
+            CREATE TABLE IF NOT EXISTS rate_limit (created_at INTEGER NOT NULL, harness TEXT NOT NULL, win TEXT NOT NULL, utilization REAL NOT NULL, resets_at INTEGER NOT NULL, status TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS rate_limit_time ON rate_limit(created_at);
             -- What each session of a harness that fixes its system prompt was last told, as a hash per part (see prompt.rs).
             CREATE TABLE IF NOT EXISTS session_prompt (session_id TEXT PRIMARY KEY, hashes TEXT NOT NULL, time_ms INTEGER NOT NULL, updated_at INTEGER NOT NULL);",
         )?;
@@ -567,7 +570,7 @@ impl Db {
         Ok(Db(Mutex::new(c)))
     }
 
-    fn c(&self) -> std::sync::MutexGuard<'_, Connection> {
+    pub(crate) fn c(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -1042,6 +1045,19 @@ impl Db {
         tx.commit().unwrap();
     }
 
+    /// Keeps a reading of a usage window unless it says what the last one did.
+    pub fn add_rate_limit(&self, harness: &str, win: &str, utilization: f64, resets_at: i64, status: &str) {
+        let c = self.c();
+        let last: Option<(f64, i64, String)> = c
+            .query_row("SELECT utilization, resets_at, status FROM rate_limit WHERE harness = ? AND win = ? ORDER BY rowid DESC LIMIT 1", params![harness, win], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()
+            .unwrap();
+        if last.is_some_and(|(u, r, s)| r == resets_at && s == status && (u - utilization).abs() < 0.01) {
+            return;
+        }
+        c.execute("INSERT INTO rate_limit VALUES (?, ?, ?, ?, ?, ?)", params![now(), harness, win, utilization, resets_at, status]).unwrap();
+    }
+
     /// What the session was last told, if known.
     pub fn prompt_seen(&self, session: &str) -> Option<Seen> {
         self.c()
@@ -1068,6 +1084,7 @@ impl Db {
 
     /// Drops the per-call rows older than `before` (ms). The run rows stay.
     pub fn prune_usage_turns(&self, before: i64) {
+        self.c().execute("DELETE FROM rate_limit WHERE created_at < ?", [before]).unwrap();
         self.c().execute("DELETE FROM usage_turn WHERE created_at < ?", [before]).unwrap();
     }
 

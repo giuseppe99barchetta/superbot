@@ -7,6 +7,7 @@ mod db;
 mod login;
 mod health;
 mod prompt;
+mod stats;
 mod runner;
 mod screen;
 mod settings;
@@ -174,6 +175,7 @@ async fn main() {
         .route("/tasks/{id}/retry", post(retry_task))
         .route("/usage", get(usage))
         .route("/limits", get(usage_limits))
+        .route("/stats", get(show_stats))
         .route("/tools", get(tools))
         .route("/health", get(health))
         .route("/settings", get(get_settings).put(put_settings))
@@ -742,6 +744,19 @@ async fn usage(State(app): State<AppState>, Query(q): Query<HashMap<String, Stri
         None => db::now() - 24 * 3_600_000,
     };
     Ok(Json(json!(app.db.usage(since, q.get("bot").map(String::as_str)))))
+}
+
+/// Numbers for the Statistics page, `?days=N` (1 to 365) and optional `bot`, `harness`, `model`, `effort`. Only the user.
+async fn show_stats(State(app): State<AppState>, Extension(user): Extension<User>, Query(q): Query<HashMap<String, String>>) -> Res {
+    user_only(user)?;
+    let days: i64 = q.get("days").map_or(Ok(7), |d| d.parse()).map_err(|_| bad("days must be a number"))?;
+    if !(1..=365).contains(&days) {
+        return Err(bad("days must be 1 to 365"));
+    }
+    let pick = |k: &str| q.get(k).filter(|v| !v.is_empty()).cloned();
+    let f = stats::Filter { bot: pick("bot"), harness: pick("harness"), model: pick("model"), effort: pick("effort") };
+    let to = db::now();
+    Ok(Json(tokio::task::spawn_blocking(move || stats::stats(&app.db, to - days * 86_400_000, to, &f)).await.unwrap_or_default()))
 }
 
 /// How much of each harness's usage windows is used. Harnesses that can't tell are left out.

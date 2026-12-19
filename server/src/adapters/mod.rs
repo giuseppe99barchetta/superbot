@@ -29,6 +29,8 @@ pub enum AgentEvent {
     Error(String),
     /// The harness got past its earlier errors, e.g. by retrying: they no longer count.
     Recovered,
+    /// How much of a usage window is used, as the harness reports it with a run. `utilization` is 0 to 1, `resets_at` seconds.
+    RateLimit { window: String, utilization: f64, resets_at: i64, status: String },
     /// The harness compacted the conversation. Claude Code then records the system prompt of this run as its new one.
     Compacted,
     /// Tokens this run used: `input` counts every input token, `cached` the part of it read from cache.

@@ -4247,3 +4247,26 @@ fn codex_gets_its_instructions_in_the_first_message_so_updates_can_replace_them(
     assert!(runs[0].starts_with("[SuperBot instructions.") && runs[0].contains("You are Ben") && runs[0].ends_with("one"), "{}", runs[0]);
     assert!(runs[1].starts_with("[SuperBot update.") && runs[1].contains("Likes tea.") && runs[1].ends_with("two"), "{}", runs[1]);
 }
+
+#[test]
+fn statistics_sum_the_runs_and_keep_the_usage_windows_that_moved() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let b = s.bot("Ben");
+    let ev = |u: f64| format!(r#"echo '{{"type":"rate_limit_event","rate_limit_info":{{"unifiedWindows":{{"five_hour":{{"utilization":{u},"resetsAt":1900000000,"status":"allowed"}}}}}}}}'; say ok"#);
+    for u in [0.30, 0.30, 0.50] {
+        s.script(&b, &ev(u));
+        s.user(&b, "go");
+        s.idle();
+    }
+    let v = s.json("GET", "/api/stats?days=7", Value::Null);
+    assert_eq!(v["total"]["runs"], 3);
+    assert_eq!(v["groups"]["bot"][0]["name"], "Ben");
+    let marks: Vec<_> = v["rateLimits"].as_array().unwrap().iter().map(|r| r["utilization"].as_f64().unwrap()).collect();
+    assert_eq!(marks, [0.30, 0.50], "an unchanged reading is not kept again");
+    assert!(v["suggestions"].is_array());
+    // Every query ran (a bad one is dropped, not shown), not just the first.
+    assert!(v["callsPast"]["total"].is_number() && v["odd"]["zeroTokenRuns"].is_number() && v["perTask"]["tasks"].is_number());
+    assert!(v["ends"].as_array().is_some_and(|e| !e.is_empty()) && v["topSessions"].is_array() && v["contextBuckets"].is_array() && v["groups"]["model"].as_array().is_some_and(|m| !m.is_empty()));
+    assert_eq!(s.http("GET", "/api/stats?days=0", Value::Null).0, 400);
+    assert_eq!(s.json("GET", &format!("/api/stats?days=7&bot={b}&harness=codex"), Value::Null)["total"]["runs"], 0);
+}
