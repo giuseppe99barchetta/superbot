@@ -30,6 +30,7 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
   botctl usage [--since 24h]                       Tokens used per Bot and harness (since: 30m, 24h, 7d)
   botctl remember "<one line>"                     Add a dated line to your memory file
   botctl handoff "<what you need>"                 Ask the user to take over your screen; waits for "Done"
+  botctl screen <command> [args]                   Run a command on your screen (it starts the screen). agent-browser and agent-desktop do it by themselves
   botctl approve "<what you will do>"              Ask the user to approve an action; waits. Exit 0 only if approved
   botctl update --check                            Running version, new commits on origin/main, update phase (JSON)
   botctl update                                    Ask the user to approve the update to origin/main; waits. If approved,
@@ -244,8 +245,51 @@ fn paused() -> String {
     state["paused"].as_object().into_iter().flatten().filter_map(line).collect()
 }
 
+/// The real program called `name`: the first on PATH that isn't botctl itself (the shims are links to it).
+fn real_program(name: &str) -> Option<std::path::PathBuf> {
+    let me = std::env::current_exe().and_then(|p| p.canonicalize()).ok();
+    let found = |p: &std::path::PathBuf| p.is_file() && p.canonicalize().ok() != me;
+    if name.contains('/') {
+        return Some(name.into());
+    }
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(name)).find(found)
+}
+
+/// Starts this run's screen (botd does it, only for the run that holds it) and gives the environment to draw on it.
+fn screen_env() -> Result<Vec<(String, String)>, String> {
+    let Ok(key) = std::env::var("BOT_SCREEN_KEY") else {
+        return Err("This run has no screen. Use the browser you were given.".into());
+    };
+    let body = format!("{{\"from\":{},\"key\":{}{}}}", json_str(&std::env::var("BOT_ID").unwrap_or_default()), json_str(&key), run_field());
+    let env = api("POST", "/api/screen", Some(body))?;
+    Ok(env.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.into(), v.into())).collect())
+}
+
+/// Replaces this process by `program`. With `on_screen`, on the run's screen; the error is why it didn't start.
+fn exec(program: &str, args: &[String], on_screen: bool) -> String {
+    use std::os::unix::process::CommandExt;
+    let Some(path) = real_program(program) else { return format!("{program} isn't installed.") };
+    let env = if on_screen { screen_env() } else { Ok(Vec::new()) };
+    match env {
+        Err(e) => e,
+        Ok(env) => format!("Can't run {program}: {}", std::process::Command::new(path).args(args).envs(env).exec()),
+    }
+}
+
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().collect();
+    // As agent-browser or agent-desktop (a link to botctl): on the run's screen when it holds one.
+    let name = args.first().and_then(|a| std::path::Path::new(a).file_name()).and_then(|n| n.to_str()).unwrap_or("botctl").to_string();
+    if name != "botctl" {
+        let on_screen = std::env::var_os("BOT_SCREEN_KEY").is_some();
+        eprintln!("Error: {}", exec(&name, &args[1..], on_screen));
+        std::process::exit(1);
+    }
+    if args.get(1).is_some_and(|a| a == "screen") && args.len() > 2 {
+        eprintln!("Error: {}", exec(&args[2], &args[3..], true));
+        std::process::exit(1);
+    }
+    let args: Vec<String> = args.drain(1..).collect();
     match run(&args) {
         Ok(out) => println!("{out}"),
         Err(e) => {

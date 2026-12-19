@@ -1333,44 +1333,103 @@ fn memory_lines_from_parallel_runs_all_survive() {
     }
 }
 
+/// Stand-ins for the screen's programs. Xvfb leaves a mark when it starts: what matters is who starts one.
+fn fake_screen_tools(dir: &Path) {
+    for (name, sh) in [
+        ("Xvfb", r#"echo "$1" >> "$FAKE_DIR/xvfb"; mkdir -p /tmp/.X11-unix; : > /tmp/.X11-unix/X${1#:}; exec sleep 100"#),
+        ("openbox", "exec sleep 100"),
+        ("dbus-daemon", "exec sleep 100"),
+        ("agent-browser", r#"echo "$* [$DISPLAY $AGENT_BROWSER_HEADED $AGENT_BROWSER_SESSION]" >> "$FAKE_DIR/browser""#),
+    ] {
+        fake_bin(dir, name, sh);
+    }
+}
+
+/// The screen a command of the run gets, "-" if it can't have one.
+const SCREEN_OF_RUN: &str = r#"d="$(botctl screen sh -c 'echo $DISPLAY' 2>&1)"; echo "${d:--}" > "$FAKE_DIR/screen-$BOT_RUN""#;
+
 #[test]
 fn one_run_of_a_bot_has_the_screen() {
     let dir = new_dir();
-    // A stand-in display: what matters is who gets it. The number is one nobody uses.
-    for (name, sh) in [
-        ("Xvfb", "mkdir -p /tmp/.X11-unix; : > /tmp/.X11-unix/X${1#:}; exec sleep 100"),
-        ("openbox", "exec sleep 100"),
-        ("dbus-daemon", "exec sleep 100"),
-        ("agent-browser", r#"echo "$*" >> "$FAKE_DIR/browser""#),
-    ] {
-        let bin = dir.join("bin").join(name);
-        std::fs::write(&bin, format!("#!/bin/sh\n{sh}\n")).unwrap();
-        assert!(Command::new("chmod").arg("+x").arg(&bin).status().unwrap().success());
-    }
+    fake_screen_tools(&dir);
     let s = Server::with(dir, &[("SCREENS", "on"), ("SCREEN_BASE", "970"), ("MAX_SCREENS", "1")]);
-    let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cat"));
-    for bot in [&b, &c] {
-        s.script(bot, r#"mkdir -p "$AGENT_BROWSER_PROFILE"; echo "$AGENT_BROWSER_SESSION $DISPLAY" > "$FAKE_DIR/env-$BOT_RUN"; mark "at-$BOT_RUN"
-            await "go-$BOT_RUN"; say "$(botctl handoff "Log in" 2>&1)""#);
-    }
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&b, &format!(r#"mkdir -p "$AGENT_BROWSER_PROFILE"; echo "$AGENT_BROWSER_SESSION" > "$FAKE_DIR/env-$BOT_RUN"; {SCREEN_OF_RUN}; mark "at-$BOT_RUN"
+        await "go-$BOT_RUN"; say "$(botctl handoff "Log in" 2>&1)""#));
     let one = s.delegate(&a, &["Ben", "1"]);
     s.await_mark(&format!("at-{one}"));
     let two = s.delegate(&a, &["Ben", "2"]);
-    let other = s.delegate(&a, &["Cat", "3"]); // the only screen is in use
-    for id in [two, other] {
-        s.await_mark(&format!("at-{id}"));
-        assert_eq!(s.read(&format!("env-{id}")).trim(), format!("run-{id}"));
-        s.mark(&format!("go-{id}"));
-        assert!(s.delivered_later(&a, id).contains("has no screen that the user can take over"));
-        assert_eq!(s.read("browser").lines().filter(|l| **l == format!("--session run-{id} close")).count(), 1);
-    }
-    assert_eq!(s.read(&format!("env-{one}")).trim(), format!("bot-{b} :971"));
+    s.await_mark(&format!("at-{two}")); // the screen is Ben's other run's
+    assert_eq!(s.read(&format!("env-{two}")).trim(), format!("run-{two}"));
+    assert!(s.read(&format!("screen-{two}")).contains("This run has no screen"));
+    s.mark(&format!("go-{two}"));
+    assert!(s.delivered_later(&a, two).contains("has no screen that the user can take over"));
+    assert_eq!(s.read("browser").lines().filter(|l| l.starts_with(&format!("--session run-{two} close"))).count(), 1);
+    assert_eq!((s.read(&format!("env-{one}")).trim(), s.read(&format!("screen-{one}")).trim()), (&*format!("bot-{b}"), ":971"));
     s.mark(&format!("go-{one}"));
     until("the card", || s.messages(&b).len() == 1);
     s.ok(&a, &["cancel", &one.to_string()]);
     s.idle();
     assert_eq!(std::fs::read_dir(s.dir.join("data/tmp")).unwrap().count(), 0);
     let _ = std::fs::remove_file("/tmp/.X11-unix/X971");
+}
+
+#[test]
+fn a_screen_starts_when_a_command_needs_it() {
+    let dir = new_dir();
+    fake_screen_tools(&dir);
+    let s = Server::with(dir, &[("SCREENS", "on"), ("SCREEN_BASE", "980"), ("MAX_SCREENS", "2")]);
+    let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cat"));
+    s.script(&b, r#"say "no screen""#);
+    s.script(&c, &format!(r#"{SCREEN_OF_RUN}; agent-browser open page; say ok"#));
+    // Code only: nothing starts.
+    let id = s.delegate(&a, &["Ben", "code"]);
+    s.delivered_later(&a, id);
+    assert_eq!(s.read("xvfb"), "");
+    // A browser command starts the screen, and runs the real tool on it.
+    let id = s.delegate(&a, &["Cat", "browse"]);
+    s.delivered_later(&a, id);
+    assert_eq!(s.read("xvfb").trim(), ":981");
+    assert_eq!(s.read(&format!("screen-{id}")).trim(), ":981");
+    assert_eq!(s.read("browser").trim(), format!("open page [:981 1 bot-{c}]"));
+    // Two Bots, two screens: Ben asks too and gets his own.
+    s.script(&b, &format!(r#"{SCREEN_OF_RUN}; say ok"#));
+    let id = s.delegate(&a, &["Ben", "screen"]);
+    s.delivered_later(&a, id);
+    assert_eq!(s.read(&format!("screen-{id}")).trim(), ":982");
+    let _ = (std::fs::remove_file("/tmp/.X11-unix/X981"), std::fs::remove_file("/tmp/.X11-unix/X982"));
+}
+
+#[test]
+fn no_screen_free_is_said_and_a_bot_never_gets_anothers() {
+    let dir = new_dir();
+    fake_screen_tools(&dir);
+    let s = Server::with(dir, &[("SCREENS", "on"), ("SCREEN_BASE", "990"), ("MAX_SCREENS", "1")]);
+    let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cat"));
+    let key = r#"echo "$BOT_SCREEN_KEY" > "$FAKE_DIR/key-$BOT_RUN""#;
+    s.script(&b, &format!(r#"{key}; {SCREEN_OF_RUN}; mark "at-$BOT_RUN"; await "go-$BOT_RUN"; say ok"#));
+    s.script(&c, &format!(r#"{key}; {SCREEN_OF_RUN}; mark "at-$BOT_RUN"; await "go-$BOT_RUN"; say ok"#));
+    let ben = s.delegate(&a, &["Ben", "1"]);
+    s.await_mark(&format!("at-{ben}"));
+    // Ben is working on the only screen: Cat is told so, not left with an empty DISPLAY.
+    let cat = s.delegate(&a, &["Cat", "2"]);
+    s.await_mark(&format!("at-{cat}"));
+    assert_eq!(s.read(&format!("screen-{ben}")).trim(), ":991");
+    assert!(s.read(&format!("screen-{cat}")).contains("No screen is free"), "{}", s.read(&format!("screen-{cat}")));
+    // A request is Ben's only with Ben's run and its key.
+    let ask = |from: &str, run: i64, key: &str| s.http("POST", "/api/screen", json!({ "from": from, "run": run, "key": key })).0;
+    let (kb, kc) = (s.read(&format!("key-{ben}")).trim().to_string(), s.read(&format!("key-{cat}")).trim().to_string());
+    assert_eq!((ask(&b, ben, &kb), ask(&b, ben, &kc), ask(&c, ben, &kb), ask(&c, cat, &kb), ask(&b, cat, &kc)), (200, 403, 403, 403, 403));
+    assert_eq!((ask(&b, ben, ""), ask(&b, 0, &kb), ask(&b, 999, &kb), ask("nobody", ben, &kb)), (403, 403, 403, 403));
+    let (code, body) = s.http("POST", "/api/screen", json!({ "from": b, "run": ben, "key": kb }));
+    assert!(code == 200 && body.contains("DISPLAY=:991") && !body.contains("TOKEN"), "{body}");
+    // Ben finishes: Cat's run, still going, finds the screen free.
+    s.mark(&format!("go-{ben}"));
+    s.delivered_later(&a, ben);
+    assert_eq!(ask(&c, cat, &kc), 200);
+    s.mark(&format!("go-{cat}"));
+    s.idle();
+    let _ = std::fs::remove_file("/tmp/.X11-unix/X991");
 }
 
 /// The primary Bot runs each user message as a `botctl` command, so every task knows its request.

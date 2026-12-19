@@ -74,11 +74,14 @@ struct Run {
     draft_shown: bool,
     /// Uses the Bot's screen and browser. One run at a time does; the others get a browser of their own.
     screen: bool,
+    /// Proves to the server that a screen request comes from this run: given to its commands only.
+    key: String,
 }
 
 impl Run {
     fn new(message: i64, screen: bool) -> Run {
-        Run { message, screen, abort: watch::channel(None).0, status: "Thinking".into(), active_at: now(), draft: String::new(), draft_sent_at: 0, draft_shown: false }
+        let key = crate::random_bytes(16).iter().map(|x| format!("{x:02x}")).collect();
+        Run { message, screen, key, abort: watch::channel(None).0, status: "Thinking".into(), active_at: now(), draft: String::new(), draft_sent_at: 0, draft_shown: false }
     }
 
     /// The first reason stays.
@@ -577,24 +580,22 @@ impl App {
                 ("BOT_TOKEN".to_string(), self.cfg.bot_token.clone()),
             ]);
             let path = std::env::var("PATH").unwrap_or_default();
-            env.insert("PATH".into(), format!("{}:{path}", self.cfg.bin_dir.display()));
+            // The shims (agent-browser, agent-desktop) first: they ask for the screen, then run the real tool.
+            let shims = self.screens.as_ref().map(|_| format!("{}:", self.shims_dir().display())).unwrap_or_default();
+            env.insert("PATH".into(), format!("{shims}{}:{path}", self.cfg.bin_dir.display()));
             if dir.is_some() {
                 env.insert("TMPDIR".into(), self.run_tmp(msg.id).display().to_string());
             }
-            let mut info = None;
-            if let Some(screens) = &self.screens
-                && self.with_run(msg.id, |r| r.screen)
-            {
-                info = screens.ensure(&bot.id, |id| self.uses_screen(id)).await;
-                self.with_run(msg.id, |r| r.screen = info.is_some());
-            }
-            match &info {
-                Some(info) => env.extend(screen::bot_env(info, &bot.id, &self.bot_dir(&bot.id))),
-                None if dir.is_some() || self.screens.is_some() => env.extend(screen::own_browser(msg.id, &self.run_tmp(msg.id))),
-                None => {}
+            // The screen starts when a command first needs it (`botctl screen`), not with the run.
+            let screen = self.screens.is_some() && self.with_run(msg.id, |r| r.screen);
+            if screen {
+                env.extend(screen::bot_env(&bot.id, &self.bot_dir(&bot.id)));
+                env.insert("BOT_SCREEN_KEY".into(), self.with_run(msg.id, |r| r.key.clone()));
+            } else if dir.is_some() || self.screens.is_some() {
+                env.extend(screen::own_browser(msg.id, &self.run_tmp(msg.id)));
             }
             let profile = if settings::get(&self.db, "context_profiles") == 1 { bot.profile.as_deref().and_then(profile::get) } else { None };
-            let sys = self.system_prompt(&bot, dir, info.is_some(), &profile);
+            let sys = self.system_prompt(&bot, dir, screen, &profile);
             // A resumed session of a harness that fixed its prompt at the start hears what changed, once, before the message.
             let mut to_record = None::<Seen>;
             let (resumes_with_system, in_message) = adapters::get(&bot.harness).map_or((true, false), |a| (a.applies_system_on_resume(), a.instructions_in_message()));
@@ -1038,6 +1039,18 @@ impl App {
         let line = format!("{start}- {}: {text}\n", chrono::Local::now().format("%Y-%m-%d"));
         let mut f = std::fs::OpenOptions::new().append(true).open(file).map_err(|e| e.to_string())?;
         f.write_all(line.as_bytes()).map_err(|e| e.to_string())
+    }
+
+    pub fn shims_dir(&self) -> PathBuf {
+        self.cfg.data_dir.join("shims")
+    }
+
+    /// Does this run of this Bot hold the Bot's screen, and does `key` prove the request is its own?
+    pub fn owns_screen(&self, bot_id: &str, run: i64, key: &str) -> bool {
+        let st = self.state();
+        let chat = st.chats.get(bot_id).and_then(|c| c.run.as_ref()).filter(|r| r.message == run);
+        let run = st.workers.get(&run).filter(|w| w.bot == bot_id).map(|w| &w.run).or(chat);
+        run.is_some_and(|r| r.screen && crate::same(r.key.as_bytes(), key.as_bytes()))
     }
 
     /// Can the user take over the screen of this run? Without screens the card alone is still useful.
@@ -1529,6 +1542,7 @@ fn screen_prompt(botctl: &str) -> String {
 - Prefer APIs and command-line tools. Use the browser for sites that have no API.
 - Websites: `agent-browser`. Before your first use in a task, run `agent-browser skills get core` and follow it, with one exception: your session and browser profile are already set for you, so never pass `--session`, `--profile`, or `--headed`, and never create other sessions. Your sign-ins persist between tasks.
 - Desktop apps: `agent-desktop`. Before your first use, run `agent-desktop skills get desktop`.
+- Your screen starts the first time you use one of these, which takes a few seconds. For any other program that needs a display (a terminal, say), run it as `{botctl} screen <command>`. If it says no screen is free, wait a minute and run it again.
 - When you need the user on your screen (a login, 2FA code, CAPTCHA, or payment check), run: {botctl} handoff "<what you need, in one line>". It waits until they finish, so give the command a 10 minute timeout. Never ask for passwords in chat.
 "#
     )

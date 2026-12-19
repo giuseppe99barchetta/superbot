@@ -203,20 +203,28 @@ async fn stop(bot_id: &str, s: Screen) {
     drop(s); // kill_on_drop stops Xvfb, D-Bus, Openbox, and voxl
 }
 
-/// Environment for a Bot's harness, so its tools draw on its own screen and keep
-/// their own browser profile (sign-ins persist).
-pub fn bot_env(info: &Info, bot_id: &str, bot_dir: &Path) -> HashMap<String, String> {
-    let profile = bot_dir.join("browser");
+/// Environment for a Bot's harness that needs no screen: its tools keep their own browser
+/// profile (sign-ins persist). The display itself comes later, from `Info::env`.
+pub fn bot_env(bot_id: &str, bot_dir: &Path) -> HashMap<String, String> {
     HashMap::from([
-        ("DISPLAY".into(), info.display.clone()),
-        ("DBUS_SESSION_BUS_ADDRESS".into(), info.bus.clone()),
         ("AGENT_BROWSER_SESSION".into(), browser_session(bot_id)),
-        ("AGENT_BROWSER_PROFILE".into(), profile.display().to_string()),
-        ("AGENT_BROWSER_HEADED".into(), "1".into()),
-        ("AGENT_BROWSER_NO_XVFB".into(), "1".into()),
-        ("AGENT_BROWSER_ARGS".into(), "--start-maximized".into()),
+        ("AGENT_BROWSER_PROFILE".into(), bot_dir.join("browser").display().to_string()),
         // Lets agent-desktop read GTK, Qt, and Chromium apps on this screen.
         ("QT_ACCESSIBILITY".into(), "1".into()),
         ("ACCESSIBILITY_ENABLED".into(), "1".into()),
     ])
+}
+
+impl Info {
+    /// What a command needs to draw on this screen: `botctl screen` sets it, one line each, KEY=value.
+    pub fn env(&self) -> String {
+        let pairs = [
+            ("DISPLAY", &self.display),
+            ("DBUS_SESSION_BUS_ADDRESS", &self.bus),
+            ("AGENT_BROWSER_HEADED", &"1".to_string()),
+            ("AGENT_BROWSER_NO_XVFB", &"1".to_string()),
+            ("AGENT_BROWSER_ARGS", &"--start-maximized".to_string()),
+        ];
+        pairs.iter().map(|(k, v)| format!("{k}={v}\n")).collect()
+    }
 }

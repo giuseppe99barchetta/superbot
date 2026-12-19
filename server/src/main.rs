@@ -189,6 +189,7 @@ async fn main() {
         .route("/tools", get(tools))
         .route("/health", get(health))
         .route("/settings", get(get_settings).put(put_settings))
+        .route("/screen", post(screen_env))
         .route("/handoff", post(handoff))
         .route("/approve", post(approve))
         .route("/version", get(version))
@@ -215,6 +216,16 @@ async fn main() {
     cron::start(app.clone());
     telegram::start(app.clone());
     if app.screens.is_some() {
+        // agent-browser and agent-desktop in a Bot's PATH are botctl: it gets the screen, then runs the real tool.
+        let shims = app.shims_dir();
+        let _ = std::fs::create_dir_all(&shims);
+        for name in ["agent-browser", "agent-desktop"] {
+            let link = shims.join(name);
+            let _ = std::fs::remove_file(&link);
+            if let Err(e) = std::os::unix::fs::symlink(app.cfg.bin_dir.join("botctl"), &link) {
+                eprintln!("Can't link {name}: {e}");
+            }
+        }
         let app = app.clone();
         tokio::spawn(async move {
             loop {
@@ -891,6 +902,20 @@ async fn screen_info(State(app): State<AppState>, Path(id): Path<String>) -> Res
     let info = info.ok_or_else(|| ApiError(StatusCode::SERVICE_UNAVAILABLE, "All screens are in use. Try again when a Bot finishes.".into()))?;
     // The proxy in front serves /screen/<port>/ from that local voxl port.
     Ok(Json(json!({ "url": format!("/screen/{}/?token={}", info.port, info.token) })))
+}
+
+// A Bot's command needs the screen: starts it, and says how to reach it as KEY=value lines.
+// Only a run that holds its Bot's screen may ask, with the key of that run.
+
+async fn screen_env(State(app): State<AppState>, Json(v): Json<Value>) -> Result<String, ApiError> {
+    let (bot, run, key) = (v["from"].as_str().unwrap_or_default(), v["run"].as_i64().unwrap_or(0), v["key"].as_str().unwrap_or_default());
+    let screens = app.screens.as_ref().ok_or_else(|| bad("This server has no screens."))?;
+    if !app.owns_screen(bot, run, key) {
+        return Err(ApiError(StatusCode::FORBIDDEN, "This run has no screen. Use the browser you were given.".into()));
+    }
+    let info = screens.ensure(bot, |id| app.uses_screen(id)).await;
+    let info = info.ok_or_else(|| ApiError(StatusCode::SERVICE_UNAVAILABLE, "No screen is free: all are in use by working Bots. Wait a minute and run the command again.".into()))?;
+    Ok(info.env())
 }
 
 // A Bot hands its screen to the user: `botctl handoff`. Waits for "Done".

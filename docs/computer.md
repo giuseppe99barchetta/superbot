@@ -4,7 +4,7 @@ Each Bot gets its own screen on the server, with a real browser. You can watch i
 
 ## How it works
 
-- **Screen:** a virtual display (Xvfb) with a window manager (Openbox) and its own D-Bus session. `botd` starts it on a Bot's first task and stops it after `SCREEN_IDLE_MINUTES` without use. Code: `server/src/screen.rs`.
+- **Screen:** a virtual display (Xvfb) with a window manager (Openbox) and its own D-Bus session. `botd` starts it the first time a command of the Bot needs it (`agent-browser`, `agent-desktop`, or `botctl screen <command>`), or when you open the live view, and stops it after `SCREEN_IDLE_MINUTES` without use. Code: `server/src/screen.rs`.
 - **Browser:** [agent-browser](https://github.com/vercel-labs/agent-browser). Each Bot has its own session and Chrome profile in `DATA_DIR/bots/<id>/browser`, so sign-ins persist. Chrome runs headed on the Bot's screen.
 - **Desktop apps:** [agent-desktop](https://github.com/vercel-labs/agent-desktop) reads apps through the screen's accessibility bus.
 - **Live view:** [voxl](https://github.com/tembo/voxl) streams each screen. `GET /api/bots/<id>/screen` returns `/screen/<port>/?token=...`. The page is view-only until you click **Take over**.
@@ -15,7 +15,9 @@ All tools are plain CLIs, so this works the same on every harness. The Bot's sys
 
 One run of a Bot uses its screen at a time. If the Bot is doing several things, or every screen is taken, the others get an invisible browser of their own (session `run-<id>`), without sign-ins and deleted at the end. They can't use `botctl handoff`.
 
-At most `MAX_SCREENS` run at once. When all are in use, the least recently used screen of an idle Bot is stopped.
+At most `MAX_SCREENS` run at once. When all are in use, the least recently used screen of a Bot that isn't working is stopped. If every one belongs to a working Bot, the command fails with "No screen is free" and the Bot tries again later. A task that never uses a browser or desktop never starts a screen.
+
+How: `agent-browser` and `agent-desktop` in a Bot's PATH are links to `botctl` (in `DATA_DIR/shims`). They call `POST /api/screen` with the run's own key (`BOT_SCREEN_KEY`), get `DISPLAY` and the D-Bus address back, and run the real tool. Only the run that holds its Bot's screen can ask, and only for that Bot's.
 
 Screens are work surfaces, not security boundaries. All Bots run as one Linux user.
 
