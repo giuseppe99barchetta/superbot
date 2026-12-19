@@ -1,3 +1,4 @@
+import { lastVV } from "./viewport.ts";
 // Hidden layout diagnostics (Settings → Diagnostics, or ?debug=1). Off by default, never saved, nothing leaves the page.
 export const debug = $state({ on: typeof location !== "undefined" && new URLSearchParams(location.search).get("debug") === "1" });
 
@@ -25,6 +26,7 @@ export function snapshot(win: Window = window, doc: Document = document): string
     `screen.height ${win.screen.height}  standalone ${standalone}`,
     `safe-area top ${safeT}  bottom ${safeB}`,
     `--vvh ${root.style.getPropertyValue("--vvh") || "(unset)"}  --vvt ${root.style.getPropertyValue("--vvt") || "(unset)"}  data-kb ${root.hasAttribute("data-kb")}`,
+    `baseline ${lastVV.base}  kb computed ${lastVV.kb}`,
     `body    ${box(doc.body)}`,
     `dock    ${box(doc.querySelector(".dock"))}`,
     `composer ${box(composer)}`,

@@ -25,3 +25,31 @@ test("followViewport sets the vars on resize and stops on cleanup", () => {
   stop(); vv.height = 800; vv.dispatchEvent(new Event("resize"));
   assert.equal(props.get("--vvh"), "500px");
 });
+
+const REAL = { height: 479, offsetTop: 0 }; // iPhone PWA: the keyboard shrinks the layout viewport too
+test("layout viewport resized: focused field + drop from baseline is a keyboard", () => {
+  assert.deepEqual(vvState(REAL, 479, 956, true), { h: 479, top: 0, kb: true });
+  assert.equal(vvState(REAL, 479, 956, false).kb, false); // no focused field
+  assert.equal(vvState({ height: 956, offsetTop: 0 }, 956, 956, true).kb, false); // back to full height
+  assert.equal(vvState({ height: 850, offsetTop: 0 }, 850, 956, true).kb, false); // URL bar sized drop
+});
+function rig(width: number, height: number) {
+  const vv = Object.assign(new EventTarget(), { height, offsetTop: 0 });
+  const win = Object.assign(new EventTarget(), { visualViewport: vv, innerHeight: height, innerWidth: width, document: { activeElement: null as unknown } });
+  const props = new Map<string, string>(); let kb = false;
+  const root = { style: { setProperty: (k: string, v: string) => props.set(k, v), removeProperty: (k: string) => props.delete(k) }, toggleAttribute: (_: string, on: boolean) => (kb = on) } as unknown as HTMLElement;
+  return { vv, win, props, root, kb: () => kb, fire: async (t: EventTarget, n: string) => { t.dispatchEvent(new Event(n)); await new Promise((r) => setTimeout(r)); } };
+}
+test("followViewport: layout resize with focus sets kb, blur and rotation clear it", async () => {
+  const r = rig(440, 956); const ta = { tagName: "TEXTAREA" };
+  const stop = followViewport(r.win as unknown as Window, r.root);
+  r.win.document.activeElement = ta; await r.fire(r.win, "focusin"); assert.equal(r.kb(), false);
+  r.win.innerHeight = 479; r.vv.height = 479; await r.fire(r.win, "resize");
+  assert.equal(r.kb(), true); assert.equal(r.props.get("--vvh"), "479px"); assert.equal(r.props.get("--vvt"), "0px");
+  r.win.document.activeElement = null; await r.fire(r.win, "focusout"); assert.equal(r.kb(), false); assert.equal(r.props.has("--vvh"), false);
+  r.win.document.activeElement = ta; await r.fire(r.win, "focusin"); assert.equal(r.kb(), true);
+  r.win.innerWidth = 956; r.win.innerHeight = 440; r.vv.height = 440; await r.fire(r.win, "orientationchange"); // rotation: new baseline
+  assert.equal(r.kb(), false);
+  r.win.innerHeight = r.vv.height = 956; await r.fire(r.win, "resize"); assert.equal(r.kb(), false);
+  stop();
+});
