@@ -13,6 +13,7 @@
   import Icon from "./Icon.svelte";
   import QuestionCard from "./QuestionCard.svelte";
   import { calm, move } from "../lib/motion.ts";
+  import { downloadText } from "../lib/download.ts";
 
   const b = $derived(store.active);
   const list = $derived(b ? store.messages[b.id] : undefined);
@@ -92,6 +93,7 @@
       if (!msg || !m || !b) return;
       if (act.dataset.act === "copy") copy(act, msg.querySelector<HTMLElement>(".msg-body, .bubble")?.innerText ?? m.text);
       else if (act.dataset.act === "md") copy(act, m.text);
+      else if (act.dataset.act === "download") downloadText(`message-${m.id}.md`, m.text);
       else if (act.dataset.act === "quote") { if (store.addQuote(m.text)) { await tick(); document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus(); } }
       else if (act.dataset.act === "retry" && retry?.id === m.id) await store.retryText(b.id, retry.text);
       return;
@@ -107,6 +109,7 @@
   <div class="msg-actions" role="group" aria-label="Message actions">
     <button type="button" class="act" data-act="copy" aria-label="Copy message" title="Copy"><Icon name="copy" /></button>
     {#if md}<button type="button" class="act" data-act="md" aria-label="Copy as Markdown" title="Copy as Markdown"><Icon name="markdown" /></button>{/if}
+    {#if md}<button type="button" class="act" data-act="download" aria-label="Download message" title="Download Markdown"><Icon name="download" /></button>{/if}
     <button type="button" class="act" data-act="quote" aria-label="Quote" title="Quote"><Icon name="quote" /></button>
     {#if retry?.id === m.id}<button type="button" class="act" data-act="retry" aria-label="Retry" title="Retry" disabled={store.sending[b!.id]?.state === "busy"}><Icon name="retry" /></button>{/if}
   </div>
@@ -128,6 +131,7 @@
         </span>
       </button>
       <span class="chat-tools">
+        <button type="button" class="btn-icon" aria-label="Search this chat" title="Search this chat" onclick={() => move("view", () => store.openSearch(b!.id))}><Icon name="search" /></button>
         <span class="chip-quiet hide-narrow">{HARNESS_NAMES[b.harness] ?? b.harness}{b.model ? ` · ${b.model}` : ""}{b.effort ? ` · ${b.effort}` : ""}</span>
         <button type="button" class="btn-ghost hide-narrow" aria-pressed={store.panel === "screen"} onclick={() => move("panel", () => store.toggleScreen())}><Icon name="monitor" /><span>Screen</span></button>
         <button type="button" class="btn-icon" aria-label="Details" title="Details" aria-pressed={store.panel === "details"} onclick={() => move("panel", () => store.toggleDetails())}><Icon name="panel" /></button>

@@ -6,6 +6,8 @@
   import Chat from "./components/Chat.svelte";
   import InboxView from "./components/InboxView.svelte";
   import TasksView from "./components/TasksView.svelte";
+  import TeamView from "./components/TeamView.svelte";
+  import SearchView from "./components/SearchView.svelte";
   import Details from "./components/Details.svelte";
   import Screen from "./components/Screen.svelte";
   import SettingsView from "./components/SettingsView.svelte";
@@ -19,7 +21,7 @@
 <ConnBanner />
 <div class="app" class:is-stale={!store.online || store.stale} data-view={store.pane}>
   <Sidebar />
-  {#if store.view === "inbox"}<InboxView />{:else if store.view === "tasks"}<TasksView />{:else}<Chat />{/if}
+  {#if store.view === "inbox"}<InboxView />{:else if store.view === "tasks"}<TasksView />{:else if store.view === "team"}<TeamView />{:else if store.view === "search"}<SearchView />{:else}<Chat />{/if}
   {#if store.panel === "details"}<Details />{:else if store.panel === "screen"}<Screen />{/if}
 </div>
 <SettingsView />

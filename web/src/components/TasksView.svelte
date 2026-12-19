@@ -15,10 +15,14 @@
   import { calm, move } from "../lib/motion.ts";
   import { Tween } from "svelte/motion";
   import { cubicOut } from "svelte/easing";
+  import { downloadText } from "../lib/download.ts";
 
   type Range = "6h" | "today" | "7d";
   const H = 3_600_000;
   let range = $state<Range>("6h");
+  let layout = $state<"timeline" | "board">("timeline");
+  let filterBot = $state("");
+  const columns = [["queue", "Queued"], ["run", "Running"], ["wait", "Needs you"], ["done", "Done"], ["fail", "Failed"], ["off", "Cancelled"]] as const;
   let now = $state(Date.now());
   $effect(() => { const t = setInterval(() => (now = Date.now()), 30_000); return () => clearInterval(t); }); // running bars grow
   const midnight = () => new Date().setHours(0, 0, 0, 0);
@@ -40,7 +44,7 @@
   const failed = $derived(range === "7d" ? weekFailed : store.boardFailed);
   const end = (t: Task) => t.finishedAt ?? now;
   const start = (t: Task) => t.startedAt ?? t.createdAt;
-  const inRange = $derived((source ?? []).filter((t) => end(t) >= from));
+  const inRange = $derived((source ?? []).filter((t) => end(t) >= from && (!filterBot || t.bot === filterBot)));
 
   const ST = (t: Task) => {
     if (t.status === "queued") return "queue";
@@ -97,11 +101,10 @@
   const full = $derived(task ? store.results[task.id] : undefined);
   const detail = $derived(typeof full === "object" ? full : null);
   $effect(() => { if (sel != null && !store.results[sel]) store.loadResult(sel); });
-  $effect(() => { if (sel != null && store.results[sel] === "failed" && !task) { store.toast(`No task #${sel}.`); store.tasksSel = null; } });
+  $effect(() => { if (sel != null && store.results[sel] === "failed" && !task) { store.toast(`No task #${sel}.`); store.closeTask(); } });
   $effect(() => { if (task?.finishedAt && detail && !detail.finishedAt) store.loadResult(task.id); }); // it ended: read the totals again
   function select(t: Task) {
-    if (store.phone) { store.openChat(t.bot); store.openDetails(); return; }
-    move("panel", () => (store.tasksSel = t.id));
+    move(store.phone ? "view" : "panel", () => store.openTask(t.id));
   }
   const label = (t: Task, name: string) => `#${t.id} ${t.title || t.text || "Task"}, ${name}, ${LABEL[ST(t)].toLowerCase()}, ${duration(end(t) - start(t))}${costText(t.costUsd, t.costUnverifiedUsd) ? `, ${costText(t.costUsd, t.costUnverifiedUsd)}` : ""}${t.project ? `, project ${t.project}` : ""}`;
   const steps = (t: Task) => [
@@ -135,6 +138,13 @@
     </div>
   </header>
   <div class="view-body">
+    <div class="task-filters">
+      <div class="seg" role="radiogroup" aria-label="Task layout">
+        <button role="radio" aria-checked={layout === "timeline"} onclick={() => (layout = "timeline")}>Timeline</button>
+        <button role="radio" aria-checked={layout === "board"} onclick={() => (layout = "board")}>Board</button>
+      </div>
+      <select aria-label="Filter tasks by Bot" bind:value={filterBot}><option value="">All Bots</option>{#each store.bots as bot (bot.id)}<option value={bot.id}>{bot.name}</option>{/each}</select>
+    </div>
     <dl class="stats">
       <div data-k="run"><dt>Running</dt><dd class="num">{n("run")}</dd><dd class="stat-sub">{stats.bots === 1 ? "1 Bot" : `${stats.bots} Bots`}</dd></div>
       <div data-k="queue"><dt>Queued</dt><dd class="num">{n("queue")}</dd><dd class="stat-sub">{stats.queue ? "wait for a free slot" : "none waiting"}</dd></div>
@@ -153,6 +163,24 @@
         <div class="tl-skel" aria-hidden="true">{#each [62, 38, 80] as w, i (i)}<span style:--w="{w}%"></span>{/each}</div></div>
     {:else if !lanes.length}
       <div class="tl-state is-empty"><span class="inbox-empty-ic" aria-hidden="true"><Icon name="tasks" /></span><p>No tasks {range === "today" ? "today" : `in the ${hours.toLowerCase()}`}.</p></div>
+    {:else if layout === "board"}
+      <div class="kanban">
+        {#each columns as [key, name] (key)}
+          {@const entries = inRange.filter(t => ST(t) === key)}
+          <section class="kanban-col" aria-label={name}>
+            <h2>{name} <span class="num">{entries.length}</span></h2>
+            {#each entries as t (t.id)}
+              {@const bot = store.bot(t.bot)}
+              <button class="kanban-card" class:selected={t.id === sel} onclick={() => select(t)} aria-label={label(t, bot?.name ?? t.botName ?? "Bot")}>
+                <b>{t.title || t.text || `Task #${t.id}`}</b>
+                <span>{#if bot}<Avatar {bot} size={22} />{/if}{bot?.name ?? t.botName ?? "Deleted Bot"}</span>
+                <small>#{t.id} · {duration(end(t) - start(t))}{t.phase ? ` · ${t.phase}` : ""}</small>
+                {#if t.waitsFor}<small>Waiting for #{t.waitsFor}</small>{/if}
+              </button>
+            {:else}<p>No tasks</p>{/each}
+          </section>
+        {/each}
+      </div>
     {:else}
       <div class="tl-wrap">
         <section class="timeline" aria-label="Timeline, one row per Bot" style:--grid={ticks.grid} style:--off={ticks.off}>
@@ -183,7 +211,7 @@
     <aside class="task-detail" aria-label="Task details">
       <header>
         <span class="pill" data-st={st}>{#if st === "run"}<span class="live-dot" aria-hidden="true"></span>{/if}{LABEL[st]} · {duration(end(task) - start(task))}</span>
-        <button type="button" class="btn-icon sm" aria-label="Close task details" onclick={() => move("panel", () => (store.tasksSel = null))}><Icon name="close" /></button>
+        <button type="button" class="btn-icon sm" aria-label="Close task details" onclick={() => move(store.phone ? "view" : "panel", () => store.closeTask())}><Icon name="close" /></button>
       </header>
       <h2>{task.title || task.text || `Task #${task.id}`}</h2>
       <p class="who">{#if b}<Avatar bot={b} size={20} />{/if}{b?.name ?? task.botName ?? "Deleted Bot"}{#if task.project} · project <code>{task.project}</code>{/if}</p>
@@ -217,6 +245,12 @@
           <div class="live-text prose" aria-live="off" tabindex="0" role="region" aria-label="Live answer text" bind:this={liveEl}>{@html rich(live)}</div>
         </section>
       {/if}
+      {#if detail?.result}
+        <section class="live-out" aria-label="Task result">
+          <div class="result-heading"><h3>Result</h3><button class="btn-ghost sm" onclick={() => downloadText(`task-${task!.id}.md`, detail!.result!)}><Icon name="download" /> Download</button></div>
+          <div class="live-text prose">{@html rich(detail.result)}</div>
+        </section>
+      {/if}
       {#if typeof store.stops[task.id] === "string"}<p class="t-error" role="status">Couldn't stop it: {store.stops[task.id]}</p>{/if}
       {#if detail?.usage}<p class="fine">API-equivalent is what the API would charge for this use, not money you spent: your plan is flat.</p>{/if}
     </aside>
@@ -224,3 +258,23 @@
 </main>
 <TextDialog bind:this={relaunch} title="Relaunch with changes" submit="Relaunch" textLabel="Task text" hint="A new task starts with this text; the old one stays as it was."
   onsubmit={async ({ text }) => { if (task) await store.retryTask(task.id, text); }} />
+
+<style>
+  .task-filters { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+  .task-filters select { background: var(--bg-raised); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 7px 10px; }
+  .kanban { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(210px, 1fr); gap: 12px; overflow-x: auto; padding: 2px 2px 12px; }
+  .kanban-col { background: var(--bg-sunken); border-radius: var(--r-md); padding: 10px; min-height: 180px; }
+  .kanban-col h2 { font-size: var(--t-md); margin: 0 0 12px; display: flex; justify-content: space-between; align-items: center; }
+  .kanban-col h2 span, .kanban-col p { font-size: var(--t-sm); color: var(--fg-dim); }
+  .kanban-card { display: grid; width: 100%; gap: 8px; padding: 12px; text-align: left; background: var(--bg-raised); border-radius: var(--r-sm); margin-bottom: 8px; box-shadow: var(--edge); }
+  .kanban-card.selected { box-shadow: inset 0 0 0 2px var(--signal); }
+  .kanban-card b { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+  .kanban-card span { display: flex; align-items: center; gap: 8px; font-size: var(--t-sm); color: var(--fg-dim); }
+  .kanban-card small { color: var(--fg-dim); overflow-wrap: anywhere; }
+  .result-heading { display: flex; justify-content: space-between; align-items: center; }
+  @media (max-width: 720px) {
+    .main.tasks:not(.no-detail) { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); grid-template-areas: "detail"; }
+    .main.tasks:not(.no-detail) .view-head, .main.tasks:not(.no-detail) .view-body { display: none; }
+    .main.tasks:not(.no-detail) .task-detail { display: flex; border: 0; padding: 16px; }
+  }
+</style>

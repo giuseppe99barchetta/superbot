@@ -31,6 +31,14 @@ export type BotPatch = Partial<Pick<Bot, "name" | "color" | "shape" | "harness" 
 
 export const getState = () => get<StateResponse>("/api/state");
 export const getMessages = (bot: string) => get<Message[]>(`/api/bots/${q(bot)}/messages`);
+export const searchMessages = (text: string, bot?: string, before?: number) => get<Message[]>(`/api/messages/search?q=${q(text)}${bot ? `&bot=${q(bot)}` : ""}${before != null ? `&before=${before}` : ""}`);
+export async function uploadAttachment(bot: string, file: File): Promise<{ path: string; name: string }> {
+  const res = await fetch(`/api/bots/${q(bot)}/attachments?name=${q(file.name)}`, { method: "POST", headers: { ...ours(), "content-type": "application/octet-stream" }, body: file });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) loggedOut();
+  if (!res.ok || typeof data.path !== "string") throw new Error(data.error || `Upload failed (HTTP ${res.status})`);
+  return data;
+}
 /** `answer` picks an option of a card. `clientId` names the message: posted again, it makes no second one. */
 export const sendMessage = (bot: string, text: string, answer?: { messageId: number; option: number }, clientId?: string) =>
   api<unknown>("POST", `/api/bots/${q(bot)}/messages`, { text, answer, clientId });
@@ -41,7 +49,11 @@ export const patchBot = (bot: string, body: BotPatch) => api("PATCH", `/api/bots
 export const deleteBot = (bot: string) => api("DELETE", `/api/bots/${q(bot)}`);
 export const getModels = (harness: string) => api<Model[]>("GET", `/api/harnesses/${q(harness)}/models`);
 export const getRoutines = (bot: string) => get<Routine[]>(`/api/bots/${q(bot)}/routines`);
-export const patchRoutine = (id: string, body: { enabled: boolean }) => api("PATCH", `/api/routines/${q(id)}`, body);
+export type RoutineDraft = Pick<Routine, "name" | "cron" | "instruction">;
+export const patchRoutine = (id: string, body: Partial<RoutineDraft & { enabled: boolean }>) => api("PATCH", `/api/routines/${q(id)}`, body);
+export const createRoutine = (bot: string, body: RoutineDraft) => api<Routine>("POST", `/api/bots/${q(bot)}/routines`, body);
+export const deleteRoutine = (id: string) => api("DELETE", `/api/routines/${q(id)}`);
+export const previewRoutine = (cron: string) => get<{ runs: number[] }>(`/api/routines/preview?cron=${q(cron)}`);
 /** One Bot's tasks, or everyone's (`since` in ms, for the dashboard). */
 export const getTasks = (bot: string | null, since?: number) =>
   get<Task[]>(bot ? `/api/tasks?bot=${q(bot)}` : `/api/tasks?all=1${since != null ? `&since=${since}` : ""}`);

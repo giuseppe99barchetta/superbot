@@ -3,7 +3,7 @@
   import { tick } from "svelte";
   import { flip } from "svelte/animate";
   import { fade } from "svelte/transition";
-  import { store } from "../lib/store.svelte.ts";
+  import { store, botState } from "../lib/store.svelte.ts";
   import { calm, move } from "../lib/motion.ts";
   import BotRow from "./BotRow.svelte";
   import Icon from "./Icon.svelte";
@@ -14,6 +14,7 @@
   let searching = $state(false);
   let filter = $state("");
   let showHidden = $state(false);
+  let category = $state("all");
   let searchEl = $state<HTMLInputElement>();
   let searchBtn = $state<HTMLButtonElement>();
   let newBot = $state<NewBot>();
@@ -21,7 +22,13 @@
   const hidden = $derived(store.bots.filter((b) => b.hidden).length);
   const list = $derived.by(() => {
     const q = filter.trim().toLowerCase();
-    const match = (b: (typeof store.bots)[number]) => !q || b.name.toLowerCase().includes(q) || (b.preview || "").toLowerCase().includes(q);
+    const match = (b: (typeof store.bots)[number]) => {
+      const state = botState(b);
+      const matchesCategory = category === "all" || (category === "favorites" && store.favorites.includes(b.id)) ||
+        (category === "attention" && (state === "wait" || state === "err" || !store.isRead(b))) ||
+        (category === "idle" && state === "") || category === state;
+      return matchesCategory && (!q || b.name.toLowerCase().includes(q) || (b.preview || "").toLowerCase().includes(q));
+    };
     const rest = store.bots.filter((b) => !b.primary && b.hidden === showHidden && match(b));
     return showHidden ? rest : [...store.bots.filter((b) => b.primary && match(b)), ...rest];
   });
@@ -84,14 +91,24 @@
     </div>
   {/if}
   <nav class="side-nav" aria-label="Views">
+    <button type="button" class="nav-item" aria-current={store.view === "team" ? "page" : undefined} onclick={() => move("view", () => store.go("team"))}>
+      <Icon name="users" /><span>Team</span>
+    </button>
+    <button type="button" class="nav-item" aria-current={store.view === "search" ? "page" : undefined} onclick={() => move("view", () => store.openSearch())}>
+      <Icon name="search" /><span>Search chats</span>
+    </button>
     <button type="button" class="nav-item" aria-current={store.view === "inbox" ? "page" : undefined} onclick={() => move("view", () => store.go("inbox"))}>
-      <Icon name="inbox" /><span>Needs you</span>{#if store.cards.length}<span class="count attn">{store.cards.length}<span class="sr-only"> waiting</span></span>{/if}
+      <Icon name="inbox" /><span>Needs you</span>{#if store.attentionCount}<span class="count attn">{store.attentionCount}<span class="sr-only"> Bots with updates</span></span>{/if}
     </button>
     <button type="button" class="nav-item" aria-current={store.view === "tasks" ? "page" : undefined} onclick={() => move("view", () => store.go("tasks"))}>
       <Icon name="tasks" /><span>Tasks</span>{#if store.running}<span class="nav-meta"><span class="live-dot" aria-hidden="true"></span>{store.running} running</span>{/if}
     </button>
   </nav>
-  <div class="side-label"><span id="bots-label">{showHidden ? "Hidden Bots" : "Bots"}</span><span class="num">{list.length}</span></div>
+  <div class="side-label"><span id="bots-label">{showHidden ? "Hidden Bots" : "Bots"} <span class="num">{list.length}</span></span>
+    <select aria-label="Filter Bots" bind:value={category}>
+      <option value="all">All</option><option value="work">Working</option><option value="idle">Idle</option><option value="attention">Needs attention</option><option value="favorites">Favorites</option>
+    </select>
+  </div>
   <ul class="bot-list" aria-labelledby="bots-label" bind:this={listEl}>
     {#if sel}<li class="sel-bg" class:is-ready={sel.ready} aria-hidden="true" style:height="{sel.h}px" style:transform="translateY({sel.y}px)"></li>{/if}
     {#each list as bot (bot.id)}<li animate:flip={{ duration: calm() ? 0 : 260, easing: outExpo }} in:fade={{ duration: calm() ? 0 : 180 }}><BotRow {bot} /></li>{/each}
@@ -121,6 +138,8 @@
   .side-search input { flex: 1; min-width: 0; border: 0; background: none; outline: none; padding: 0; }
   .side-search input::-webkit-search-cancel-button { display: none; }
   .side-empty { padding: 16px 12px; font-size: var(--t-sm); color: var(--fg-dim); }
+  .side-label select { max-width: 145px; min-height: 28px; padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--r-xs); background: var(--bg-raised); color: var(--fg-dim); font-size: inherit; }
+  @media (max-width: 720px) { .side-label select { min-height: 44px; font-size: 16px; } }
   .side-hidden { display: flex; align-items: center; gap: 8px; margin: 0 8px 8px; padding: 0 12px; min-height: 36px; border-radius: var(--r-sm);
     font-size: var(--t-sm); font-weight: var(--w-med); color: var(--fg-dim); }
   .side-hidden:hover { background: var(--bg-hover); color: var(--fg); }

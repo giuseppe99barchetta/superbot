@@ -22,11 +22,22 @@
   const busy = $derived(out?.state === "busy");
   // After an unsure send the same text goes again only with "Send again", never with Enter or this button.
   const held = $derived(out?.state === "unsure" && out.text === store.input.trim());
+  let picker = $state<HTMLInputElement>();
+  const uploading = $derived(!!b && !!store.uploading[b.id]);
+  async function attach(event: Event) {
+    const id = b?.id;
+    const input = event.currentTarget as HTMLInputElement;
+    const files = Array.from(input.files ?? []);
+    input.value = "";
+    if (!id) return;
+    await store.attachFiles(id, files);
+    if (b?.id === id) area?.focus();
+  }
 
   // Meanwhile the field is read-only, so a second Enter can't send it twice.
   async function submit(e?: SubmitEvent) {
     e?.preventDefault();
-    if (b) await store.send(b.id, store.input.trim()); // the text of this gesture, read once
+    if (b && !uploading) await store.send(b.id, store.input.trim()); // the text of this gesture, read once
     area?.focus();
   }
   async function again() {
@@ -136,6 +147,9 @@
     <textarea bind:this={area} rows="1" role="combobox" aria-haspopup="listbox" aria-autocomplete="list" aria-expanded={popOpen} aria-controls="slash-list" aria-activedescendant={popOpen ? `slash-o-${pa}` : undefined} autocomplete="off" enterkeyhint="send" aria-label="Message {b?.name ?? ''}" placeholder="Message {b?.name ?? ''}…"
       readonly={busy} bind:value={store.input} onkeydown={keydown} onkeyup={release} onblur={release}></textarea>
     <div class="composer-bar">
+      <input type="file" multiple hidden bind:this={picker} onchange={attach} />
+      <button type="button" class="btn-icon" title="Attach files" aria-label="Attach files" disabled={busy || held || uploading} onclick={() => picker?.click()}><Icon name="attach" /></button>
+      {#if uploading}<span class="fine" role="status">Uploading…</span>{/if}
       {#if b && list.length}
         {#key rev}
           <label class="chip-select"><span class="sr-only">Model</span>
@@ -152,7 +166,7 @@
         {/key}
       {/if}
       <span class="composer-hint hide-narrow"><kbd>Enter</kbd> send · <kbd>Shift</kbd> <kbd>Enter</kbd> new line</span>
-      <button type="submit" class="send" aria-label="Send" disabled={busy || held || !store.input.trim()}><Icon name="up" /></button>
+      <button type="submit" class="send" aria-label="Send" disabled={busy || held || uploading || !store.input.trim()}><Icon name="up" /></button>
     </div>
   </form>
 </div>

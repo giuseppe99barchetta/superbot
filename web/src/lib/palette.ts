@@ -12,7 +12,7 @@ export interface Ctx {
   /** The open Bot's unsent text, when "Save message as prompt…" is possible. */
   save?: () => unknown;
   chat(id: string): unknown;
-  view(v: "chat" | "inbox" | "tasks"): unknown;
+  view(v: "chat" | "inbox" | "tasks" | "team" | "search"): unknown;
   settings(): unknown;
   stop(botId: string): unknown;
   answer(botId: string, id: number, option: number): unknown;
@@ -52,6 +52,7 @@ export function items(c: Ctx): Item[] {
   const bots = [...c.bots.filter((b) => b.primary), ...c.bots.filter((b) => !b.primary && !b.hidden), ...c.bots.filter((b) => !b.primary && b.hidden)];
   for (const b of bots) out.push({ id: `chat:${b.id}`, group: "Bots", label: `Open chat: ${b.name}${b.hidden ? " (hidden)" : ""}`, match: b.name, run: () => c.chat(b.id) });
   out.push({ id: "v:chat", group: "Views", label: "Chat", run: () => c.view("chat") }, { id: "v:inbox", group: "Views", label: "Needs you", run: () => c.view("inbox") },
+    { id: "v:team", group: "Views", label: "Team", run: () => c.view("team") }, { id: "v:search", group: "Views", label: "Search chats", run: () => c.view("search") },
     { id: "v:tasks", group: "Views", label: "Tasks", run: () => c.view("tasks") }, { id: "v:settings", group: "Views", label: "Settings", run: () => c.settings() });
   const name = (id: string) => c.bots.find((b) => b.id === id)?.name ?? "Bot";
   for (const b of c.bots) if (b.working || b.active > 0) out.push({ id: `stop:${b.id}`, group: "Actions", label: `Stop ${b.name}`, run: () => c.stop(b.id) });

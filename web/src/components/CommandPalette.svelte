@@ -20,7 +20,7 @@
     // "Save message as prompt…": only with something written that is not itself a command
     save: store.activeId && store.input.trim() && !store.input.trimStart().startsWith("/") ? () => { saveFor = store.activeId!; saveDlg?.open({ text: store.input.trim() }); } : undefined,
     chat: (id) => move(store.view === "chat" ? "bot" : "view", () => store.openChat(id)),
-    view: (v) => move("view", () => store.go(v)),
+    view: (v) => move("view", () => v === "search" ? store.openSearch() : store.go(v)),
     settings: () => (store.settingsOpen = true),
     stop: (id) => store.stopRun(`chat-${id}`),
     answer: (b, id, k) => store.answer(b, id, k),

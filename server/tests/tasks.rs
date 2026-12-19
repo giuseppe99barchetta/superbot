@@ -4198,3 +4198,67 @@ fn prompt_updates_can_be_turned_off() {
     s.idle();
     assert_eq!(s.raw_runs(&b), ["one", "two"]);
 }
+
+#[test]
+fn frontend_search_upload_and_schedule_preview() {
+    let s = Server::start();
+    let bot = s.primary();
+    let other = s.bot("Search test");
+    let db = rusqlite::Connection::open(s.dir.join("data/app.sqlite")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let add = |id: &str, text: &str| {
+        db.execute("INSERT INTO messages (bot_id, role, text, created_at) VALUES (?, 'user', ?, ?)",
+            rusqlite::params![id, text, db_now()]).unwrap();
+    };
+    add(&bot, "Older searchable text");
+    for _ in 0..205 { add(&bot, "Newer message"); }
+    add(&other, "Searchable elsewhere");
+    assert!(!s.messages(&bot).iter().any(|m| m["text"] == "Older searchable text"));
+    let hits = s.json("GET", "/api/messages/search?q=SEARCHABLE", Value::Null);
+    assert_eq!(hits.as_array().unwrap().len(), 2);
+    let only = s.json("GET", &format!("/api/messages/search?q=searchable&bot={bot}"), Value::Null);
+    assert_eq!(only[0]["text"], "Older searchable text");
+    let first = hits[0]["id"].as_i64().unwrap();
+    let page = s.json("GET", &format!("/api/messages/search?q=searchable&before={first}"), Value::Null);
+    assert_eq!(page.as_array().unwrap().len(), 1);
+    assert_eq!(page[0]["botId"], bot);
+
+    let mut conn = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    let data = b"attachment contents\x00";
+    write!(conn, "POST /api/bots/{bot}/attachments?name=example.txt HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nOrigin: http://127.0.0.1:{}\r\nX-Requested-With: SuperBot\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n", s.port, s.port, data.len()).unwrap();
+    conn.write_all(data).unwrap();
+    let mut response = String::new();
+    conn.read_to_string(&mut response).unwrap();
+    let (header, body) = response.split_once("\r\n\r\n").unwrap();
+    assert!(header.contains("200 OK"), "{response}");
+    let saved: Value = serde_json::from_str(body).unwrap();
+    let path = PathBuf::from(saved["path"].as_str().unwrap());
+    assert!(path.starts_with(s.dir.join("data/bots").join(&bot).join("attachments")));
+    assert_eq!(std::fs::read(path).unwrap(), data);
+    assert_eq!(s.http("GET", &format!("/api/bots/{bot}/screen/preview"), Value::Null).0, 404);
+    let before = db_now();
+    let preview = s.json("GET", "/api/routines/preview?cron=*%20*%20*%20*%20*", Value::Null);
+    let runs = preview["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 3);
+    assert!(runs[0].as_i64().unwrap() > before);
+    assert_eq!(runs[1].as_i64().unwrap() - runs[0].as_i64().unwrap(), 60_000);
+    assert_eq!(s.http("GET", "/api/routines/preview?cron=invalid", Value::Null).0, 400);
+}
+
+#[test]
+fn frontend_screen_preview_is_passive() {
+    let dir = new_dir();
+    fake_bin(&dir, "Xvfb", "mkdir -p /tmp/.X11-unix; : > /tmp/.X11-unix/X${1#:}; exec sleep 100");
+    for name in ["openbox", "dbus-daemon", "voxl"] { fake_bin(&dir, name, "exec sleep 100"); }
+    fake_bin(&dir, "import", "echo \"$*\" >> \"$FAKE_DIR/captures\"; printf jpeg");
+    let s = Server::with(dir, &[("SCREENS", "on"), ("SCREEN_BASE", "950"), ("MAX_SCREENS", "1")]);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    let path = |id: &str| format!("/api/bots/{id}/screen/preview");
+    assert_eq!(s.http("GET", &path(&a), Value::Null).0, 404);
+    assert!(s.read("captures").is_empty());
+    assert_eq!(s.http("GET", &format!("/api/bots/{a}/screen"), Value::Null).0, 200);
+    assert_eq!(s.http("GET", &path(&b), Value::Null).0, 404);
+    assert_eq!(s.http("GET", &path(&a), Value::Null), (200, "jpeg".into()));
+    assert!(s.read("captures").contains("-display :951 -window root -resize 480x270"));
+    let _ = std::fs::remove_file("/tmp/.X11-unix/X951");
+}

@@ -22,7 +22,7 @@ export function toShow(e: ServerEvent, name: (id: string) => string | undefined)
   if (e.type !== "message" || e.message.role !== "bot") return null;
   const id = e.message.botId, who = e.bot?.name ?? name(id) ?? "A Bot";
   const card = e.bot?.pending?.at(-1);
-  return card ? { id, title: `${who} needs you`, body: card.title } : { id, title: `${who} replied`, body: e.bot?.preview || e.message.text.slice(0, 140) };
+  return card ? { id, title: `${who} needs you`, body: card.title } : { id, title: e.message.error ? `${who} failed` : `${who} replied`, body: e.bot?.preview || e.message.text.slice(0, 140) };
 }
 
 /** Watches the store's live updates: `apply` gets only updates from /api/events, never the loads. */
@@ -34,7 +34,8 @@ export function watch(store: Store) {
     if (document.visibilityState === "visible" && document.hasFocus()) return;
     const n = toShow(e, (id) => store.bot(id)?.name);
     if (!n) return;
-    const note = new Notification(n.title, { body: n.body, tag: n.id, icon: "/icon-192.png" }); // one per Bot: a new one replaces it
+    const urgent = e.type === "message" && (e.message.error || !!e.bot?.pending?.length);
+    const note = new Notification(n.title, { body: n.body, tag: `${n.id}:${urgent ? "attention" : "update"}`, icon: "/icon-192.png" });
     note.onclick = () => { window.focus(); store.openChat(n.id); note.close(); };
   };
 }

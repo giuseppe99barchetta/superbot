@@ -45,7 +45,6 @@ input[role="switch"]:disabled { opacity: .45; cursor: not-allowed; }
 .computer-screen { --row-bg: var(--visor); position: relative; display: grid; place-items: center; width: 64px; height: 44px; border-radius: 8px; background: var(--visor);
   box-shadow: 0 0 0 3px var(--bg-sunken), 0 0 0 4px var(--line); }
 .computer[data-awake="false"] .computer-screen .av { opacity: .45; filter: grayscale(.6); }
-.computer-screen i { position: absolute; top: 3px; right: 7px; font: italic var(--w-bold) 11px/1 var(--font); color: oklch(0.8 0.01 80); }
 .d-form { display: grid; }
 .d-form > :first-child { border-top: 0; }
 .d-form .field-select { flex-wrap: wrap; }
