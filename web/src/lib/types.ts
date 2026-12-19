@@ -229,3 +229,28 @@ export interface VersionView {
   update: { available: boolean; tip?: string; count?: number; commits?: { sha: string; subject: string }[]; checked_at: number; error?: string } | null;
   state: UpdateState | null;
 }
+
+/** GET /api/stats: sums of what the runs reported. Fields starting with `est` are estimates, the rest are measured. */
+export interface StatSums {
+  runs: number; input: number; output: number; cacheRead: number; cacheCreate: number | null;
+  costUsd: number | null; costUnverifiedUsd: number | null; apiCalls: number | null; compactions: number | null;
+}
+export interface StatGroup extends StatSums { key: string; name: string }
+export interface Spread { p50: number | null; p90: number | null }
+export interface StatTask { id: number; bot: string; runs: number; apiCalls: number | null; toolCalls: number | null; peakContext: number | null; costUsd: number | null; tokens: number }
+export interface StatSession { bot: string; task: number | null; runs: number; apiCalls: number | null; firstContext: number | null; peakContext: number | null; compactions: number | null; costUsd: number | null }
+export interface RateReading { harness: string; window: string; at: number; utilization: number; resetsAt: number; status: string }
+export interface Stats {
+  from: number; to: number; total: StatSums; before: StatSums;
+  groups: Record<"bot" | "model" | "harness" | "effort", StatGroup[]>;
+  perTask: { tasks: number; apiCalls: Spread; toolCalls: Spread; costUsd: Spread; tokens: Spread; peakContext: Spread; top: StatTask[] };
+  contextBuckets: { bucket: string; runs: number; costUsd: number | null }[];
+  callsPast: { total: number; over100k: number; over150k: number; over200k: number; over250k: number };
+  topSessions: StatSession[];
+  tools: { tool: string; calls: number; resultBytes: number; estTokens: number }[];
+  toolResultBytes: number;
+  ends: { end: string; runs: number }[];
+  odd: { zeroTokenRuns: number; partialRuns: number; retriedRuns: number; unknownCostRuns: number; noUsageRuns: number };
+  rateLimits: RateReading[];
+  suggestions: { id: string; text: string; evidence: Record<string, unknown> }[];
+}

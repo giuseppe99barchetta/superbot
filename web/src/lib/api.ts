@@ -1,5 +1,5 @@
 // The server's HTTP API, typed. Errors throw with the server's message and `status`; none when no answer came.
-import type { Away, Bot, Health, Limits, Message, Model, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Tools, UpdateState, UsageRow, VersionView } from "./types.ts";
+import type { Away, Bot, Health, Limits, Message, Model, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Tools, UpdateState, UsageRow, VersionView, Stats } from "./types.ts";
 
 // The login cookie counts on writes only with this header (botd's CSRF check): another site can't send it.
 const OURS = { "x-requested-with": "SuperBot" };
@@ -49,6 +49,8 @@ export const getTask = (id: number) => api<TaskDetail>("GET", `/api/tasks/${id}`
 export const cancelTask = (id: number) => api("POST", `/api/tasks/${id}/cancel`);
 export const getUsage = (since: number, bot?: string) => get<UsageRow[]>(`/api/usage?since=${since}${bot ? `&bot=${q(bot)}` : ""}`);
 export const getLimits = () => get<Limits>("/api/limits");
+export const getStats = (days: number, f: Partial<Record<"bot" | "harness" | "model" | "effort", string>> = {}) =>
+  get<Stats>(`/api/stats?days=${days}${Object.entries(f).filter(([, v]) => v).map(([k, v]) => `&${k}=${q(v!)}`).join("")}`);
 export const getTools = (harness: string) => get<Tools>(`/api/tools?harness=${q(harness)}`);
 export const getSettings = () => get<SettingsView>("/api/settings");
 /** `{key: value}`, null removes the saved value. */

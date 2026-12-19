@@ -16,6 +16,7 @@
   import { move } from "../lib/motion.ts";
   import ModelPicker from "./ModelPicker.svelte";
   import Updates from "./Updates.svelte";
+  import StatsView from "./StatsView.svelte";
 
   notify.watch(store);
 
@@ -25,8 +26,8 @@
     else if (!store.settingsOpen && dialog.open) dialog.close();
   });
   const THEMES: [Scheme, string, string, string][] = [["light dark", "auto", "Auto", "Follows the system"], ["light", "light", "Light", ""], ["dark", "dark", "Dark", ""]];
-  const ALL_SECTIONS: [string, string, IconName][] = [["general", "General", "sliders"], ["notifications", "Notifications", "bell"], ["workers", "Workers", "users"], ["bots", "Bots", "star"], ["budget", "Budget", "chart"], ["tools", "Skills & tools", "bolt"], ["updates", "Updates", "down"], ["account", "Account", "shield"]];
-  const SECTIONS = $derived(ALL_SECTIONS.filter(([k]) => k !== "account" || store.password)); // no password, no login to end
+  const ALL_SECTIONS: [string, string, IconName][] = [["general", "General", "sliders"], ["notifications", "Notifications", "bell"], ["workers", "Workers", "users"], ["bots", "Bots", "star"], ["budget", "Budget", "chart"], ["stats", "Statistics", "chart"], ["tools", "Skills & tools", "bolt"], ["updates", "Updates", "down"], ["account", "Account", "shield"]];
+  const SECTIONS = $derived(ALL_SECTIONS.filter(([k]) => (k !== "account" && k !== "stats") || store.password)); // no password, no login to end
   let section = $state("general");
   const shown = (s: string) => store.phone || section === s; // a phone has no side nav: everything, one under the other
 
@@ -193,6 +194,11 @@
         {/each}
       </ul>
       <p class="fine">Alerts go to Telegram once a day. Cost is API-equivalent: what the API would charge, not money spent on a flat plan. Runs from before it was verified are not counted.</p>
+    </section>
+
+    <section id="set-stats" class="set-sec" hidden={!shown("stats") || !store.password} aria-label="Statistics">
+      {@render head("Statistics", "Usage, where it goes, and what could be better")}
+      <StatsView active={store.settingsOpen && shown("stats") && !!store.password} />
     </section>
 
     <section id="set-tools" class="set-sec" hidden={!shown("tools")} aria-label="Skills and tools">
