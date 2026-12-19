@@ -28,12 +28,14 @@ const state = (p) => p.evaluate(async () => { // body background, active theme-c
   const metas = [...document.querySelectorAll('meta[name="theme-color"]')].filter((m) => matchMedia(m.media).matches);
   const app = document.querySelector(".app"), dlg = document.querySelector("dialog.dialog[open]");
   const el = dlg ?? app.querySelector({ list: ".side", main: ".main", panel: ".panel" }[app.dataset.view]);
-  return { body: rgb(getComputedStyle(document.body).backgroundColor), meta: metas.map((m) => m.content.slice(1)), pane: rgb(getComputedStyle(el).backgroundColor) };
+  return { body: rgb(getComputedStyle(document.body).backgroundColor), meta: metas.map((m) => m.content.slice(1)), pane: rgb(getComputedStyle(el).backgroundColor), band: document.documentElement.hasAttribute("data-light-chrome"), img: getComputedStyle(dlg ?? document.body).backgroundImage, sb: document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')?.content };
 });
 for (const scheme of ["light", "dark"]) {
   const p = await (await br.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, colorScheme: scheme })).newPage();
   await p.goto(url); await p.locator(".bot-row").first().waitFor(); await p.waitForTimeout(150);
-  const same = async (tag) => { await p.waitForTimeout(450); const s = await state(p); ok(s.body === s.pane && s.meta.length === 1 && s.meta[0] === s.pane, `${scheme} ${tag}: body ${s.body}, theme-color ${s.meta}, view ${s.pane}`); return s; };
+  const same = async (tag) => { await p.waitForTimeout(450); const s = await state(p); ok(s.body === s.pane && s.meta.length === 1 && s.meta[0] === s.pane, `${scheme} ${tag}: body ${s.body}, theme-color ${s.meta}, view ${s.pane}`); 
+    // iOS black-translucent (white bar text): light view = dark band over the safe area, dark view = none (its own colour shows)
+    ok(s.sb === "black-translucent" && s.band === (scheme === "light") && (scheme === "light") === s.img.includes("linear-gradient"), `${scheme} ${tag}: status-bar-style ${s.sb}, dark band ${s.band}`); return s; };
   const home = await same("home");
   // scroll the list, open a Bot, sample every frame of the slide, go back
   await p.evaluate(() => { document.querySelector(".bot-list").closest(".side").querySelectorAll("*").forEach((e) => { if (e.scrollHeight > e.clientHeight + 50 && getComputedStyle(e).overflowY !== "visible") e.dataset.sc = ""; }); });
