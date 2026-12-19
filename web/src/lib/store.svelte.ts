@@ -8,8 +8,9 @@ import { quote } from "./msg.ts";
 import { money, sumCost } from "./format.ts";
 import { taskDraft } from "./taskdraft.svelte.ts";
 import { away } from "./away.svelte.ts";
+import { readProjects, type Project } from "./workspace.ts";
 
-export type View = "chat" | "inbox" | "tasks" | "team" | "search"; // what the middle column shows
+export type View = "chat" | "inbox" | "tasks" | "team" | "search" | "workspace";
 export type Pane = "list" | "main" | "panel"; // phone: the one pane on screen
 export type Panel = "details" | "screen" | null; // the right-hand column
 export type Scheme = "light dark" | "light" | "dark";
@@ -32,7 +33,7 @@ export const MAX_TEXT = 100_000;
  *  Retry; "unsure" no answer came, it may have arrived: check the chat first; "toolong" never sent. */
 export type Sending = { text: string; state: "busy" | "failed" | "unsure" | "toolong"; error: string; clientId?: string };
 /** A message's own id, so the server takes it once. getRandomValues, unlike randomUUID, works on plain http too. */
-const newClientId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+export const newClientId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 
 /** One signal per Bot: a card waiting for the user comes first; an error shows only once the Bot stopped. */
 export function botState(b: Bot): BotState {
@@ -94,6 +95,34 @@ export class Store {
   lastSuccess = $state<Record<string, number>>({});
   favorites = $state<string[]>([]);
   collapsed = $state(ls.get("sidebar") === "collapsed");
+  accent = $state(ls.get("accent") ?? "graphite");
+  setAccent(color: string) {
+    this.accent = color;
+    ls.set("accent", color);
+  }
+  workspaceTab = $state("Projects");
+  projects = $state<Project[]>(readProjects());
+  project = $state("");
+  saveProjects() {
+    try { localStorage.setItem("projects.v1", JSON.stringify(this.projects)); }
+    catch { this.toast("Projects could not be saved in this browser."); }
+  }
+  async branch(source: Bot, context: string) {
+    const { id } = await api.createBot({name: source.name.slice(0, 40) + " branch", shape: source.shape, color: source.color, harness: source.harness});
+    this.setDraft(id, "Context from an earlier conversation\n\n" + context + "\n\nNew direction\n");
+    if (this.bot(id)) this.openChat(id);
+    else { this.#toOpen = id; this.load(); }
+  }
+  artifact = $state<{name:string; text:string} | null>(null);
+  file = $state<{bot:string; area:string; path:string} | null>(null);
+  workspace(tab = "Projects") {
+    if (tab !== "Files") { this.file = null; this.artifact = null; }
+    this.workspaceTab = tab;
+    this.go("workspace");
+  }
+  async loadConversation(id: string) {
+    if (!this.messages[id]) await this.read(async () => { this.messages[id] ??= await api.getMessages(id); });
+  }
   compact = $state(ls.get("density") === "compact");
   pins = $state<{ bot: string; id: number }[]>([]);
   target = $state<{ bot: string; id: number } | null>(null);
@@ -224,7 +253,7 @@ export class Store {
         if (e.status === "done") this.lastSuccess[e.bot] = Date.now();
         if (e.status !== "running" && e.status !== "queued") delete taskDraft[e.id];
         if (e.bot === this.details.bot || this.allTasks()) this.refresh(this.fetchTasks);
-        if (this.view === "tasks" || this.view === "team") this.refresh(this.fetchBoard);
+        if (this.view === "tasks" || this.view === "team" || this.view === "workspace") this.refresh(this.fetchBoard);
         break;
       case "routine": {
         if (e.botId !== this.details.bot) return;
@@ -295,7 +324,7 @@ export class Store {
         const state = await api.getState();
         const ids = state.bots.map((b) => b.id).filter((id) => this.messages[id] || id === this.activeId);
         if (this.panel === "details" && state.bots.some((b) => b.id === this.details.bot)) { await this.fetchTasks(); await this.fetchRoutines(); }
-        if (this.view === "tasks" || this.view === "team") await this.fetchBoard();
+        if (this.view === "tasks" || this.view === "team" || this.view === "workspace") await this.fetchBoard();
         const lists = await Promise.all(ids.map((id) => api.getMessages(id)));
         this.me = state.me;
         this.harnesses = state.harnesses;
@@ -346,7 +375,7 @@ export class Store {
     this.pane = level === 0 ? "list" : level === 1 ? "main" : "panel";
     if (view) this.view = view;
     if (view === "tasks") this.tasksSel = task;
-    if ((view === "tasks" || view === "team") && this.board === null) this.loadBoard();
+    if ((view === "tasks" || view === "team" || view === "workspace") && this.board === null) this.loadBoard();
     if (panel !== "details" && this.panel === "details") this.hideDetails();
     if (panel !== "screen" && this.panel === "screen") this.hideScreen();
     if (panel === "details" && this.panel !== "details") this.showDetails();
@@ -381,7 +410,7 @@ export class Store {
     this.view = view;
     if (this.phone && view === "tasks") this.tasksSel = null;
     this.goTo(1);
-    if (view === "tasks" || view === "team") this.loadBoard();
+    if (view === "tasks" || view === "team" || view === "workspace") this.loadBoard();
     if (view === "chat") this.markRead();
   }
 
@@ -399,7 +428,7 @@ export class Store {
     ls.set("activeBot", id);
     // What happened since the last visit, asked before the visit is recorded (markRead): the card goes away with the next look.
     const gone = changed || !(id in away) ? this.loadAway(id) : undefined;
-    const loaded = this.messages[id] || this.read(async () => { this.messages[id] ??= await api.getMessages(id); }).catch(this.loadLater);
+    const loaded = this.loadConversation(id).catch(this.loadLater);
     if (this.panel === "details" && this.details.bot !== id) this.showDetails(); // the new Bot's
     await loaded;
     await gone;
@@ -602,7 +631,11 @@ export class Store {
     this.details.bot = null;
   }
   openDetails() { this.showDetails(); this.goTo(2, "details"); }
-  closePanel = () => this.#closeOr(() => (this.panel === "screen" ? this.hideScreen() : this.hideDetails()));
+  closePanel = () => this.#closeOr(() => {
+    if (this.panel === "screen") this.hideScreen();
+    else this.hideDetails();
+    if (this.pane === "panel") this.pane = "main";
+  });
   toggleDetails() { if (this.panel === "details") this.closePanel(); else this.openDetails(); }
 
   setTab(tab: string) { this.details.tab = tab; }
@@ -789,13 +822,16 @@ export class Store {
     addEventListener("storage", this.followDraft); // and drafts
     const phone = matchMedia("(max-width: 720px)");
     addEventListener("popstate", () => { if (this.phone) move("view", () => this.followHistory()); });
-    phone.addEventListener("change", () => {
+    const syncViewport = () => {
+      if (this.phone === phone.matches) return;
       this.phone = phone.matches;
       if (!phone.matches) { if (depth()) history.go(-depth()); return; } // or Back would first walk through views that aren't there
       const panel = this.panel;
       if (panel || this.pane !== "list") this.goTo(1);
       if (panel) this.goTo(2, panel);
-    });
+    };
+    phone.addEventListener("change", syncViewport);
+    addEventListener("resize", syncViewport);
     addEventListener("focus", () => { this.focused = true; this.markRead(); if (this.auth === "in") this.checkUpdate(); });
     addEventListener("blur", () => { this.focused = false; });
     this.focused = document.hasFocus();

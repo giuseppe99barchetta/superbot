@@ -162,7 +162,8 @@ async fn main() {
         .route("/bots/{id}/messages", get(list_messages).post(send_message))
         .route("/messages/search", get(frontend::search))
         .route("/bots/{id}/attachments", post(frontend::upload).layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024)))
-        .route("/bots/{id}/memory", post(remember))
+        .route("/bots/{id}/memory", post(remember).get(frontend::memory).put(frontend::edit_memory))
+        .route("/bots/{id}/files", get(frontend::files))
         .route("/bots/{id}/read", post(mark_read))
         .route("/bots/{id}/away", get(away))
         .route("/bots/{id}/budget", axum::routing::put(put_budget))
@@ -973,6 +974,16 @@ async fn list_routines(State(app): State<AppState>, Path(id): Path<String>) -> R
     Ok(Json(json!(app.db.routines(Some(&id)))))
 }
 
+fn routine_condition(v: &Value) -> Res<Option<&str>> {
+    match v.get("condition") {
+        None => Ok(None),
+        Some(c) => match c.as_str() {
+            Some(s @ ("always" | "idle" | "clear")) => Ok(Some(s)),
+            _ => Err(bad("Unknown workflow condition")),
+        },
+    }
+}
+
 async fn create_routine(State(app): State<AppState>, Path(id): Path<String>, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
     need_bot(&app, &id)?;
     let field = |k: &str| v[k].as_str().map(str::trim).filter(|s| !s.is_empty());
@@ -980,7 +991,7 @@ async fn create_routine(State(app): State<AppState>, Path(id): Path<String>, Jso
         return Err(bad("name, cron, and instruction are required"));
     };
     cron::parse(cron_expr).map_err(bad)?;
-    let routine = app.db.add_routine(&id, name, cron_expr, instruction);
+    let routine = app.db.add_routine(&id, name, cron_expr, instruction, routine_condition(&v)?.unwrap_or("always"));
     app.push_routine(&id, &routine.id);
     Ok((StatusCode::CREATED, Json(json!(routine))))
 }
@@ -991,7 +1002,7 @@ async fn update_routine(State(app): State<AppState>, Path(id): Path<String>, Jso
     if let Some(c) = cron_expr {
         cron::parse(c).map_err(bad)?;
     }
-    app.db.update_routine(&id, v["name"].as_str(), cron_expr, v["instruction"].as_str(), v["enabled"].as_bool());
+    app.db.update_routine(&id, v["name"].as_str(), cron_expr, v["instruction"].as_str(), v["enabled"].as_bool(), routine_condition(&v)?);
     app.push_routine(&bot_id, &id);
     Ok(Json(json!(app.db.routine(&id))))
 }

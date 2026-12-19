@@ -507,6 +507,45 @@ select { min-height: 36px; padding: 0 32px 0 12px; border-radius: var(--r-sm); b
 
 /* ---------- App (Svelte) additions to the mockup ---------- */
 #app { display: contents; }
+
+:root[data-accent="iris"] { --signal:light-dark(#5c43bb,#c4b5fd); --signal-hover:light-dark(#493499,#b2a1ed); }
+:root[data-accent="ocean"] { --signal:light-dark(#16649f,#91d4ff); --signal-hover:light-dark(#104d7c,#79bde9); }
+:root[data-accent="forest"] { --signal:light-dark(#18694e,#8edcb7); --signal-hover:light-dark(#10533d,#70c69e); }
+.app:not(.collapsed) { --side-w-effective:min(var(--side-w),max(270px,30vw)); grid-template-columns:var(--side-w-effective) minmax(0,1fr) auto; }
+.app .panel:not(.screen) { max-width:38vw; }
+@media (max-width:720px) {
+  .app:not(.collapsed) { grid-template-columns:1fr; }
+  .app .panel:not(.screen) { max-width:none; }
+}
+.workspace .tools { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin-block:0 16px; }
+.workspace .tools > * { min-width:0; max-width:100%; overflow-wrap:anywhere; }
+.workspace .btn.primary { color:var(--on-signal); background:var(--signal); }
+.workspace .btn.primary .ic { color:inherit; }
+.workspace h2 { font-size:var(--t-lg); letter-spacing:-.02em; margin:18px 0 10px; }
+.workspace p { line-height:1.55; color:var(--fg-dim); }
+.workspace select { max-width:100%; }
+.workspace .line { display:flex; gap:10px; align-items:center; padding:10px 12px; min-height:44px; width:100%; text-align:left; border-radius:var(--r-sm); overflow-wrap:anywhere; cursor:pointer; }
+.workspace .line:hover { background:var(--bg-hover); }
+.workspace .line .ic { flex:none; color:var(--fg-dim); }
+.workspace .input:not(select), #accent { border:1px solid var(--line); background:var(--bg-raised); border-radius:var(--r-sm); padding:8px 12px; }
+.workspace .input:focus-visible { outline:1px solid var(--field-focus); outline-offset:0; }
+.workspace summary { cursor:pointer; padding:12px 0; }
+.skeleton { height:128px; border-radius:var(--r-md); margin:16px auto; max-width:720px;
+  background:linear-gradient(var(--bg-active),var(--bg-active)) 0 0/34% 18px,
+    linear-gradient(var(--bg-hover),var(--bg-hover)) 0 40px/95% 14px,
+    linear-gradient(var(--bg-hover),var(--bg-hover)) 0 68px/82% 14px,
+    linear-gradient(var(--bg-hover),var(--bg-hover)) 0 96px/64% 14px; background-repeat:no-repeat; }
+.thread .prose { line-height:1.65; }
+.view-head h1, .chat-name { text-wrap:balance; }
+@media (prefers-reduced-motion:no-preference) {
+  html:not([data-motion-off]) .skeleton { animation:soft-pulse 1.4s ease-in-out infinite alternate; }
+  html:not([data-motion-off]) .team-card .av[data-st="idle"] > svg { animation:idle-breathe 5s ease-in-out infinite; }
+  html:not([data-motion-off]) :is(.workspace,.pins,.shortcuts) details[open] > :not(summary),
+  html:not([data-motion-off]) :is(.pins,.shortcuts)[open] > :not(summary) { animation:reveal-section .14s ease-out; }
+}
+@keyframes soft-pulse { to { opacity:.54; } }
+@keyframes reveal-section { from { opacity:.25; } }
+@keyframes idle-breathe { 50% { transform:translateY(-1px); } }
 button.bot-row, button.nav-item { width: 100%; text-align: left; } /* the mockup used links */
 dialog.dialog { padding: 0; border: 0; color: inherit; max-width: none; max-height: none; }
 dialog.dialog:not([open]) { display: none; }

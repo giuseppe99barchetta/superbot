@@ -124,6 +124,9 @@
     <button type="button" class="nav-item" title="Tasks · Alt+4" aria-keyshortcuts="Alt+4" aria-current={store.view === "tasks" ? "page" : undefined} onclick={() => move("view", () => store.go("tasks"))}>
       <Icon name="tasks" /><span>Tasks</span>{#if store.running}<span class="nav-meta"><span class="live-dot" aria-hidden="true"></span>{store.running} running</span>{/if}
     </button>
+    <button class="nav-item" title="Workspace" aria-current={store.view === "workspace" ? "page" : undefined} onclick={() => move("view", () => store.workspace())}>
+      <Icon name="folder" /><span>Workspace</span>
+    </button>
   </nav>
   <div class="side-label"><span id="bots-label">{showHidden ? "Hidden Bots" : "Bots"} <span class="num">{list.length}</span></span>
     <select aria-label="Filter Bots" bind:value={category}>

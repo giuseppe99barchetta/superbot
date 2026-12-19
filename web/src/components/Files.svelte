@@ -1,0 +1,114 @@
+<script lang="ts">
+  import { store } from "../lib/store.svelte.ts";
+  import { fileUrl, codeBlocks, type Resource } from "../lib/workspace.ts";
+  import { md } from "../lib/md.ts";
+  import { downloadText } from "../lib/download.ts";
+  import Icon from "./Icon.svelte";
+  let {bot}: {bot:string} = $props();
+  type Entry = {name:string;folder:boolean;size:number;modified:number};
+  let area = $state("workspace"), path = $state(""), filter = $state(""), refresh = $state(0);
+  let entries = $state<Entry[]>([]), error = $state(""), loading = $state(false);
+  let image = $state(""), source = $state(false), binary = $state(false);
+  const artifact = $derived(store.artifact);
+  const file = $derived(store.file);
+  const name = $derived(artifact?.name ?? file?.path.split("/").at(-1) ?? "");
+  const ext = $derived(name.split(".").at(-1)?.toLowerCase() || "");
+  const project = $derived(store.projects.find(p => p.name === store.project));
+  const blocks = $derived((store.messages[bot] ?? []).filter(m => m.role === "bot").flatMap(codeBlocks).reverse());
+  function close() { store.file = null; store.artifact = null; source = false; }
+  function show(item: Resource) { close(); store.file = item; }
+  function folder(next: string) { close(); path = next; filter = ""; }
+  function bookmark(item: Resource) {
+    if (!project) return;
+    if (!project.files.some(f => fileUrl(f) === fileUrl(item))) {
+      project.files.push(item); store.saveProjects(); store.toast("Added to "+project.name);
+    } else store.toast("Already in "+project.name);
+  }
+  $effect(() => {
+    void refresh;
+    const target = file;
+    if (!target && store.artifact) return;
+    const controller = new AbortController();
+    const item = target ?? {bot,area,path};
+    let url = "";
+    image = ""; binary = false; error = ""; loading = true;
+    fetch(fileUrl(item), {signal:controller.signal,headers:{"x-requested-with":"SuperBot"}}).then(async response => {
+      if (!response.ok) throw Error((await response.json()).error || "Cannot load file");
+      if (!target) {
+        const data = await response.json();
+        if (!controller.signal.aborted) entries = data.entries.sort((a:Entry,b:Entry) => Number(b.folder)-Number(a.folder) || a.name.localeCompare(b.name));
+        return;
+      }
+      const blob = await response.blob();
+      if (controller.signal.aborted) return;
+      const type = target.path.split(".").at(-1)?.toLowerCase();
+      if (type && ["png","jpg","jpeg","webp","gif","avif"].includes(type)) {
+        image = url = URL.createObjectURL(blob.slice(0,blob.size,"image/"+(type==="jpg"?"jpeg":type)));
+      } else if (blob.size > 1024*1024) binary = true;
+      else {
+        const bytes = await blob.arrayBuffer();
+        if (controller.signal.aborted) return;
+        try {
+          const text = new TextDecoder("utf-8",{fatal:true}).decode(bytes);
+          if (text.includes("\0")) binary = true;
+          else store.artifact = {name:target.path.split("/").at(-1)!,text};
+        } catch { binary = true; }
+      }
+    }).catch(e => { if (!controller.signal.aborted) error = e.message; })
+      .finally(() => { if (!controller.signal.aborted) loading = false; });
+    return () => { controller.abort(); if (url) URL.revokeObjectURL(url); };
+  });
+  const html = $derived(["html","htm"].includes(ext));
+  const markdown = $derived(["md","markdown"].includes(ext));
+  const policy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'">`;
+</script>
+{#if artifact || file}
+  <div class="tools">
+    <button class="btn-icon" aria-label="Back to files" onclick={close}><Icon name="back" /></button><strong>{name}</strong>
+    {#if html || markdown}<button class="btn" onclick={() => source = !source}>{source ? "Preview" : "Source"}</button>{/if}
+    {#if file}
+      <a class="btn" href={fileUrl(file)} download={name}>Download</a>
+      {#if project}<button class="btn" onclick={() => bookmark(file!)}>Add to {project.name}</button>{/if}
+    {:else if artifact}<button class="btn" onclick={() => downloadText(name, artifact!.text)}>Download</button>{/if}
+  </div>
+  {#if image}<img src={image} alt={name} />
+  {:else if binary}<p>Download to view binary files or text larger than 1 MB.</p>
+  {:else if artifact}
+    {#if html && !source}<iframe sandbox="" title="Static HTML preview" srcdoc={policy+artifact.text}></iframe>
+    {:else if markdown && !source}<div class="prose">{@html md(artifact.text)}</div>
+    {:else}<pre><code>{artifact.text}</code></pre>{/if}
+  {/if}
+{:else}
+  <div class="tools">
+    <select class="input" aria-label="Location" bind:value={area} onchange={() => folder("")}>
+      <option value="workspace">Shared workspace</option><option value="attachments">Bot attachments</option>
+    </select>
+    <input class="input" type="search" placeholder="Filter files" aria-label="Filter files" bind:value={filter}/>
+    <button class="btn-icon" aria-label="Refresh files" onclick={() => refresh++}><Icon name="retry" /></button>
+  </div>
+  {#if blocks.length}
+    <details><summary>Code from this chat · {blocks.length}</summary>
+      {#each blocks as block}<button class="line" onclick={() => store.artifact = block}><Icon name="markdown"/>{block.name}</button>{/each}
+    </details>
+  {/if}
+  {#if path}<button class="line" onclick={() => folder(path.split("/").slice(0,-1).join("/"))}><Icon name="back"/> /{path}</button>{/if}
+  {#if !loading && !error}
+    {#each entries.filter(e => e.name.toLowerCase().includes(filter.toLowerCase())) as entry}
+      {@const next = [path,entry.name].filter(Boolean).join("/")}
+      <button class="line" onclick={() => entry.folder ? folder(next) : show({bot,area,path:next})}>
+        <Icon name={entry.folder ? "folder" : "markdown"} /><span>{entry.name}</span>
+        <small>{entry.folder ? "Folder" : Math.ceil(entry.size/1024)+" KB"}</small>
+      </button>
+    {:else}<p>No matching files in this folder.</p>{/each}
+    {#if entries.length === 1000}<small>Showing the first 1,000 entries.</small>{/if}
+  {/if}
+{/if}
+{#if loading}<div class="skeleton" role="status" aria-label="Opening files"></div>{/if}
+{#if error}<p role="alert">{error}</p>{/if}
+<style>
+  iframe, img { display:block; width:100%; border:0; border-radius:var(--r-md); }
+  iframe { height:60vh; background:white; }
+  img { object-fit:contain; max-height:65vh; }
+  pre { background:var(--bg-sunken); padding:18px; border-radius:var(--r-md); overflow:auto; }
+  .line small { margin-left:auto; white-space:nowrap; }
+</style>

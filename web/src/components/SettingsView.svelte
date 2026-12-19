@@ -136,6 +136,12 @@
         {/each}
       </fieldset>
       <div class="field-switch">
+        <label for="accent"><b>Accent color</b><span>Buttons and active indicators on this device.</span></label>
+        <select class="input" id="accent" value={store.accent} onchange={e => store.setAccent(e.currentTarget.value)}>
+          <option value="graphite">Graphite</option><option value="iris">Iris</option><option value="ocean">Ocean</option><option value="forest">Forest</option>
+        </select>
+      </div>
+      <div class="field-switch">
         <label for="set-compact"><b>Compact layout</b><span>Reduce spacing between chats and messages.</span></label>
         <input type="checkbox" role="switch" id="set-compact" checked={store.compact} onchange={() => store.toggleDensity()} />
       </div>

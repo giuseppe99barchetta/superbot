@@ -97,6 +97,13 @@ pub fn start(app: Arc<App>) {
                     continue;
                 }
                 app.db.routine_ran(&r.id, now.timestamp_millis());
+                let ready = match r.condition.as_str() {
+                    "always" => true,
+                    "idle" => app.bot_idle(&r.bot_id),
+                    "clear" => app.db.open_cards(&r.bot_id, now.timestamp_millis()).is_empty(),
+                    _ => false,
+                };
+                if !ready { continue; }
                 let text = format!("{}: {}", r.name, r.instruction);
                 let msg = app.db.add_message(&r.bot_id, "routine", &text, None, false, Some("queued"));
                 app.push_message(&msg);

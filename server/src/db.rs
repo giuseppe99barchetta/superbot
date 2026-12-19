@@ -150,6 +150,7 @@ const MAX_REPLY: usize = 20_000;
 
 #[derive(Clone, Serialize)]
 pub struct Routine {
+    pub condition: String,
     pub id: String,
     pub bot_id: String,
     pub name: String,
@@ -249,6 +250,7 @@ fn task_row(r: &Row) -> rusqlite::Result<Task> {
 
 fn routine_row(r: &Row) -> rusqlite::Result<Routine> {
     Ok(Routine {
+        condition: r.get("run_condition")?,
         id: r.get("id")?,
         bot_id: r.get("bot_id")?,
         name: r.get("name")?,
@@ -488,6 +490,7 @@ impl Db {
             );",
         )?;
         // Added after the first release; fails harmlessly if it already exists.
+        let _ = c.execute("ALTER TABLE routines ADD COLUMN run_condition TEXT NOT NULL DEFAULT 'always'", []);
         let _ = c.execute("ALTER TABLE messages ADD COLUMN from_bot TEXT", []);
         let _ = c.execute("ALTER TABLE bots ADD COLUMN effort TEXT", []);
         let _ = c.execute("ALTER TABLE bots ADD COLUMN profile TEXT", []);
@@ -1332,18 +1335,18 @@ impl Db {
         self.c().query_row("SELECT * FROM routines WHERE id = ?", [id], routine_row).optional().ok().flatten()
     }
 
-    pub fn add_routine(&self, bot_id: &str, name: &str, cron: &str, instruction: &str) -> Routine {
+    pub fn add_routine(&self, bot_id: &str, name: &str, cron: &str, instruction: &str, condition: &str) -> Routine {
         let id = crate::short_id();
         self.c()
             .execute(
-                "INSERT INTO routines (id, bot_id, name, cron, instruction, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                params![id, bot_id, name, cron, instruction, now()],
+                "INSERT INTO routines (id, bot_id, name, cron, instruction, created_at, run_condition) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                params![id, bot_id, name, cron, instruction, now(), condition],
             )
             .unwrap();
         self.routine(&id).unwrap()
     }
 
-    pub fn update_routine(&self, id: &str, name: Option<&str>, cron: Option<&str>, instruction: Option<&str>, enabled: Option<bool>) {
+    pub fn update_routine(&self, id: &str, name: Option<&str>, cron: Option<&str>, instruction: Option<&str>, enabled: Option<bool>, condition: Option<&str>) {
         let c = self.c();
         let set = |col: &str, v: &dyn rusqlite::ToSql| {
             c.execute(&format!("UPDATE routines SET {col} = ? WHERE id = ?"), params![v, id]).unwrap();
@@ -1352,6 +1355,7 @@ impl Db {
         if let Some(v) = cron { set("cron", &v) }
         if let Some(v) = instruction { set("instruction", &v) }
         if let Some(v) = enabled { set("enabled", &v) }
+        if let Some(v) = condition { set("run_condition", &v) }
     }
 
     pub fn routine_ran(&self, id: &str, at: i64) {

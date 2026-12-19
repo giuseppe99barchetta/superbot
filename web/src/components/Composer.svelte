@@ -6,6 +6,7 @@
 </script>
 
 <script lang="ts">
+  import Voice from "./Voice.svelte";
   // Developer A: what you write to the Bot. Enter sends, Shift+Enter adds a line, the text is never lost.
   import { store } from "../lib/store.svelte.ts";
   import { HARNESS_NAMES, cap } from "../lib/format.ts";
@@ -148,6 +149,7 @@
       readonly={busy} bind:value={store.input} onkeydown={keydown} onkeyup={release} onblur={release}></textarea>
     <div class="composer-bar">
       <input type="file" multiple hidden bind:this={picker} onchange={attach} />
+      {#if !busy && !held}<Voice />{/if}
       <button type="button" class="btn-icon" title="Attach files" aria-label="Attach files" disabled={busy || held || uploading} onclick={() => picker?.click()}><Icon name="attach" /></button>
       {#if uploading}<span class="fine" role="status">Uploading…</span>{/if}
       {#if b && list.length}

@@ -159,6 +159,7 @@ export interface Model {
 }
 
 export interface Routine {
+  condition?: "always" | "idle" | "clear";
   id: string;
   bot_id: string;
   name: string;

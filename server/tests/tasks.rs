@@ -4276,6 +4276,36 @@ fn statistics_sum_the_runs_and_keep_the_usage_windows_that_moved() {
 }
 
 #[test]
+fn workspace_files_memory_and_workflows() {
+    let s = Server::start();
+    let id = s.primary();
+    let base = format!("/api/bots/{id}");
+    let mem = format!("{base}/memory");
+    let old = s.json("GET", &mem, Value::Null);
+    let edit = json!({"before":old["text"],"text":"New notes"});
+    assert_eq!(s.http("PUT", &mem, edit.clone()).0, 403);
+    let update = || s.raw("PUT", &mem, &[PAGE[0], PAGE[1], PAGE[2], &format!("Authorization: {USER}"), &format!("Origin: http://127.0.0.1:{}", s.port)], &edit.to_string()).0;
+    assert_eq!(update(), 200);
+    assert_eq!(update(), 409);
+    assert_eq!(s.json("GET", &mem, Value::Null)["text"], "New notes");
+    let ws = s.dir.join("workspace");
+    std::fs::write(ws.join("demo.md"), "Demo").unwrap();
+    std::os::unix::fs::symlink(s.dir.join("data"), ws.join("link")).unwrap();
+    let path = format!("{base}/files?area=workspace&path=");
+    let list = s.json("GET", &path, Value::Null);
+    assert!(list["entries"].as_array().unwrap().iter().any(|e| e["name"] == "demo.md"));
+    assert_eq!(s.http("GET", &format!("{path}demo.md"), Value::Null).1, "Demo");
+    for bad in ["link/app.sqlite", "../data/app.sqlite", ".env", "/etc/passwd"] {
+        assert!(s.http("GET", &format!("{path}{bad}"), Value::Null).0 >= 400);
+    }
+    let r = s.json("POST", &format!("{base}/routines"), json!({"name":"Check","cron":"0 9 * * *","condition":"idle","instruction":"Check progress"}));
+    assert_eq!(r["condition"], "idle");
+    let route = format!("/api/routines/{}", r["id"].as_str().unwrap());
+    assert_eq!(s.http("PATCH", &route, json!({"condition":"unknown"})).0, 400);
+    assert_eq!(s.json("PATCH", &route, json!({"condition":"clear"}))["condition"], "clear");
+}
+
+#[test]
 fn frontend_search_upload_and_schedule_preview() {
     let s = Server::start();
     let bot = s.primary();

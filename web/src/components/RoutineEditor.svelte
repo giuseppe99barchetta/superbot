@@ -9,6 +9,7 @@
   let shown = $state(false);
   let botId = $state("");
   let editing = $state<string | undefined>();
+  let condition = $state<Routine["condition"]>("always");
   let name = $state(""), instruction = $state(""), cron = $state("0 9 * * *");
   let frequency = $state("daily"), time = $state("09:00"), weekday = $state("1");
   let error = $state(""), previewError = $state(""), busy = $state(false), checking = $state(false);
@@ -36,6 +37,7 @@
   });
 
   export async function open(id: string, routine?: Routine) {
+    condition = routine?.condition ?? "always";
     botId = id; editing = routine?.id; name = routine?.name ?? ""; instruction = routine?.instruction ?? "";
     cron = routine?.cron ?? "0 9 * * *"; frequency = routine ? "custom" : "daily"; time = "09:00"; weekday = "1";
     error = ""; confirmDelete = false; busy = false; shown = true;
@@ -46,7 +48,7 @@
     if (busy || checking || previewError || !name.trim() || !instruction.trim()) return;
     busy = true; error = "";
     try {
-      const body = { name: name.trim(), instruction: instruction.trim(), cron: expression };
+      const body = { name: name.trim(), instruction: instruction.trim(), cron: expression, condition };
       if (editing) await patchRoutine(editing, body);
       else await createRoutine(botId, body);
       onchanged(); dialog?.close();
@@ -68,7 +70,7 @@
     <form onsubmit={save}>
       <header><h2>{editing ? "Edit routine" : "New routine"}</h2><button class="btn-icon" type="button" aria-label="Close" disabled={busy} onclick={() => dialog?.close()}><Icon name="close" /></button></header>
       <label class="dlg-field"><b>Name</b><input bind:value={name} required maxlength="100" placeholder="Daily summary" /></label>
-      <label class="dlg-field"><b>When</b>
+      <label class="dlg-field"><b>1 · Trigger</b>
         <select bind:value={frequency}><option value="daily">Every day</option><option value="weekdays">Weekdays</option><option value="weekly">Every week</option><option value="hourly">Every hour</option><option value="custom">Custom cron</option></select>
       </label>
       {#if frequency === "weekly"}
@@ -85,7 +87,15 @@
         {:else if runs.length}<ul>{#each runs as run}<li>{new Date(run).toLocaleString()}</li>{/each}</ul>
         {:else}<p>No matching run in the next year.</p>{/if}
       </div>
-      <label class="dlg-field"><b>Instructions</b><textarea bind:value={instruction} required rows="5" maxlength="100000" placeholder="What should the Bot do?"></textarea></label>
+      <label class="dlg-field"><b>2 · Condition</b>
+        <select bind:value={condition}>
+          <option value="always">Every scheduled run</option>
+          <option value="idle">Only when the Bot is idle</option>
+          <option value="clear">Only when no questions await you</option>
+        </select>
+      </label>
+      {#if condition !== "always"}<small>Skipped runs wait until the next scheduled time.</small>{/if}
+      <label class="dlg-field"><b>3 · Instructions</b><textarea bind:value={instruction} required rows="5" maxlength="100000" placeholder="What should the Bot do?"></textarea></label>
       {#if error}<p class="send-error" role="alert">{error}</p>{/if}
       <footer>
         {#if editing}<button type="button" class="btn danger-quiet" disabled={busy} onclick={remove}>{confirmDelete ? "Confirm delete" : "Delete"}</button>{/if}

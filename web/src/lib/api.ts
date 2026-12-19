@@ -50,7 +50,7 @@ export const patchBot = (bot: string, body: BotPatch) => api("PATCH", `/api/bots
 export const deleteBot = (bot: string) => api("DELETE", `/api/bots/${q(bot)}`);
 export const getModels = (harness: string) => api<Model[]>("GET", `/api/harnesses/${q(harness)}/models`);
 export const getRoutines = (bot: string) => get<Routine[]>(`/api/bots/${q(bot)}/routines`);
-export type RoutineDraft = Pick<Routine, "name" | "cron" | "instruction">;
+export type RoutineDraft = Pick<Routine, "name" | "cron" | "instruction" | "condition">;
 export const patchRoutine = (id: string, body: Partial<RoutineDraft & { enabled: boolean }>) => api("PATCH", `/api/routines/${q(id)}`, body);
 export const createRoutine = (bot: string, body: RoutineDraft) => api<Routine>("POST", `/api/bots/${q(bot)}/routines`, body);
 export const deleteRoutine = (id: string) => api("DELETE", `/api/routines/${q(id)}`);

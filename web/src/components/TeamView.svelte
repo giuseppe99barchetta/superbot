@@ -23,7 +23,8 @@
 <main class="main view" id="main">
   <header class="view-head">
     <button class="btn-icon only-phone" aria-label="Back" onclick={() => store.back()}><Icon name="back" /></button>
-    <div><h1>Team</h1><p class="view-sub">{bots.length} Bots · {store.running} active runs</p></div>
+    <div><h1>Team</h1><p class="view-sub">Mission Control · {bots.length} Bots · {store.running} active runs</p></div>
+    <button class="btn" onclick={() => store.workspace("Activity")}><Icon name="clock" /> Activity</button>
     <button class="btn" onclick={() => (store.newBotOpen = true)}><Icon name="plus" /> New Bot</button>
   </header>
   <div class="view-body">
@@ -61,6 +62,9 @@
             {#if queued}<small>{queued} queued</small>{/if}
           </div>
           <div class="team-actions">
+            {#each running as task (task.id)}
+              <button class="btn-ghost sm" onclick={() => store.openTask(task.id)}>#{task.id} · {task.phase || "Running"}</button>
+            {/each}
             <button class="btn" onclick={() => chat(bot)}>Open chat <Icon name="right" /></button>
             {#if state === "wait"}<button class="btn-ghost" onclick={() => move("view", () => store.go("inbox"))}>Needs you</button>{/if}
           </div>
@@ -74,7 +78,7 @@
 
 <style>
   .team-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 265px), 1fr)); gap: 16px; }
-  .view-head > .btn { margin-left: auto; }
+  .view-head > div { margin-right: auto; }
   .team-card { min-width: 0; display: grid; gap: 14px; padding: 16px; background: var(--bg-raised); border: 1px solid var(--line); border-radius: var(--r-lg); }
   .team-head { display: flex; align-items: center; gap: 12px; }
   .team-name { flex: 1; min-width: 0; }

@@ -169,6 +169,8 @@ pub struct Caller {
     pub worker: bool,
 }
 
+pub static MEMORY_LOCK: Mutex<()> = Mutex::new(());
+
 pub struct App {
     pub db: Db,
     pub cfg: Config,
@@ -359,6 +361,7 @@ impl App {
     pub fn bot_dir(&self, id: &str) -> PathBuf {
         self.cfg.data_dir.join("bots").join(id)
     }
+    pub fn bot_idle(&self, id: &str) -> bool { self.state().active(id) == 0 }
     fn memory_file(&self, id: &str) -> PathBuf {
         self.bot_dir(id).join("MEMORY.md")
     }
@@ -1021,13 +1024,12 @@ impl App {
     /// Adds one dated line to the Bot's memory file, in one write: several runs may do it at once.
     pub fn remember(&self, bot: &Bot, text: &str) -> Result<(), String> {
         use std::io::Write;
-        static ONE: Mutex<()> = Mutex::new(());
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         if text.is_empty() || text.chars().count() > 500 {
             return Err("Give one line of up to 500 characters".into());
         }
         self.init_bot_files(bot);
-        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = MEMORY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let file = self.memory_file(&bot.id);
         let start = if std::fs::read(&file).is_ok_and(|b| !b.is_empty() && !b.ends_with(b"\n")) { "\n" } else { "" };
         let line = format!("{start}- {}: {text}\n", chrono::Local::now().format("%Y-%m-%d"));

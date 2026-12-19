@@ -1,6 +1,7 @@
 <script lang="ts">
   // Developer A: the chat. Header, messages (Markdown, cards, events), the live answer, empty state, then the composer.
-  import { tick } from "svelte";
+  import { tick, onDestroy } from "svelte";
+  import { attachments, branchContext, codeBlocks } from "../lib/workspace.ts";
   import { messageContext } from "../lib/api.ts";
   import { store, botState } from "../lib/store.svelte.ts";
   import { md } from "../lib/md.ts";
@@ -145,6 +146,25 @@
 
   // Copy a code block; and a message's actions: Copy (what you read), Copy Markdown, Quote, Retry. Icons turn into a check for a moment.
   let tapped = $state<number | null>(null);
+  let speaking = $state<number | null>(null);
+  const speech = window.speechSynthesis;
+  onDestroy(() => { if (speaking) speech?.cancel(); });
+  function speak(m: Message) {
+    speech.cancel();
+    if (speaking === m.id) { speaking = null; return; }
+    const voice = new SpeechSynthesisUtterance(m.text);
+    speaking = m.id;
+    voice.onend = voice.onerror = () => { if (speaking === m.id) speaking = null; };
+    speech.speak(voice);
+  }
+  function contextMenu(e: MouseEvent) {
+    if (!(e.target instanceof Element) || e.target.closest("a, input, textarea, pre, button") || !window.getSelection()?.isCollapsed) return;
+    const row = e.target.closest<HTMLElement>(".msg[data-mid]");
+    if (!row) return;
+    e.preventDefault();
+    tapped = Number(row.dataset.mid);
+    row.querySelector(".msg-actions")?.scrollIntoView({block:"nearest"});
+  }
   function toggleActions(e: MouseEvent) {
     const el = e.target;
     if (!(el instanceof Element)) return;
@@ -162,6 +182,16 @@
       if (act.dataset.act === "copy") copy(act, msg.querySelector<HTMLElement>(".msg-body, .bubble")?.innerText ?? m.text);
       else if (act.dataset.act === "md") copy(act, m.text);
       else if (act.dataset.act === "pin") store.togglePin(b.id, m.id);
+      else if (act.dataset.act === "speak") speak(m);
+      else if (act.dataset.act === "preview") {
+        store.file = null;
+        store.artifact = codeBlocks(m)[0] ?? {name:"message-"+m.id+".md",text:m.text};
+        store.workspace("Files");
+      }
+      else if (act.dataset.act === "branch" && confirm("Create a new Bot with up to 20 messages as an editable draft? Nothing is sent until you review it.")) {
+        try { await store.branch(b, branchContext(list ?? [],m.id)); }
+        catch (error) { store.toast(String(error)); }
+      }
       else if (act.dataset.act === "download") downloadText(`message-${m.id}.md`, m.text);
       else if (act.dataset.act === "quote") { if (store.addQuote(m.text)) { await tick(); document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus(); } }
       else if (act.dataset.act === "retry" && retry?.id === m.id) await store.retryText(b.id, retry.text);
@@ -176,17 +206,23 @@
 
 {#snippet actions(m: Message, md: boolean)}
   {@const pinned = pins.some(p => p.id === m.id)}
+  {#each attachments(m.text,m.botId) as item}
+    <button class="attachment btn" onclick={() => {store.artifact=null;store.file=item;store.workspace("Files");}}><Icon name="attach"/>{item.path.split("/").at(-1)}</button>
+  {/each}
   <div class="msg-actions" class:tapped={tapped === m.id} role="group" aria-label="Message actions">
     <button type="button" class="act" data-act="pin" aria-pressed={pinned} aria-label={pinned ? "Unpin message" : "Pin message"} title={pinned ? "Unpin message" : "Pin message"}><Icon name="pin" /></button>
     <button type="button" class="act" data-act="copy" aria-label="Copy message" title="Copy"><Icon name="copy" /></button>
     {#if md}<button type="button" class="act" data-act="md" aria-label="Copy as Markdown" title="Copy as Markdown"><Icon name="markdown" /></button>{/if}
     {#if md}<button type="button" class="act" data-act="download" aria-label="Download message" title="Download Markdown"><Icon name="download" /></button>{/if}
     <button type="button" class="act" data-act="quote" aria-label="Quote" title="Quote"><Icon name="quote" /></button>
+    {#if md}<button class="act" data-act="preview" title="Preview artifact" aria-label="Preview artifact"><Icon name="monitor"/></button>{/if}
+    {#if speech}<button class="act" data-act="speak" title="Read aloud" aria-label={speaking===m.id?"Stop reading":"Read aloud"}><Icon name={speaking===m.id?"stop":"speak"}/></button>{/if}
+    {#if store.password}<button class="act" data-act="branch" title="Branch to a new Bot" aria-label="Branch to a new Bot"><Icon name="branch"/></button>{/if}
     {#if retry?.id === m.id}<button type="button" class="act" data-act="retry" aria-label="Retry" title="Retry" disabled={store.sending[b!.id]?.state === "busy"}><Icon name="retry" /></button>{/if}
   </div>
 {/snippet}
 
-<svelte:window onclick={toggleActions} />
+<svelte:window onclick={toggleActions} onkeydown={e => { if (e.key==="Escape") tapped=null; }} />
 
 <main class="main chat" id="main" ondragover={drag} ondrop={drop}
   ondragleave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) dragging = false; }}>
@@ -234,9 +270,9 @@
 
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
     <section class="messages" class:empty-wrap={list && !list.length && !b.working} aria-label="Conversation with {b.name}" bind:this={scroller}
-      onscroll={() => (away = !atBottom())} onclick={click}>
+      onscroll={() => (away = !atBottom())} onclick={click} oncontextmenu={contextMenu}>
       {#if store.loadError && !list}<p class="placeholder">Can't reach the server: {store.loadError}</p>
-      {:else if !list}<p class="placeholder">Loading…</p>
+      {:else if !list}<div class="skeleton" role="status" aria-label="Loading conversation"></div>
       {:else if !list.length && !b.working}
         <div class="empty-state">
           <div class="empty-av"><Avatar bot={b} size={112} label={false} /></div>
@@ -339,19 +375,22 @@
   .away ul { margin: 0; padding-left: 18px; display: grid; gap: 2px; }
   .away-st { color: var(--fg-dim); font-size: var(--t-xs); } .away-st[data-st="failed"], .away-st[data-st="interrupted"] { color: var(--fail-ink); }
   .away-x { position: absolute; top: 8px; right: 8px; }
-  /* Keep the row in place so revealing actions never shifts the conversation. */
-  .msg-actions { display: flex; gap: 2px; margin-left: 32px; opacity: 0; pointer-events: none; transition: opacity var(--motion-press); }
+  .attachment { justify-self:start; max-width:100%; overflow-wrap:anywhere; }
+  .msg { position:relative; }
+  .msg-actions { position:absolute; top:100%; left:24px; z-index:2; display:flex; padding:3px; border-radius:var(--r-md);
+    background:var(--bg-raised); box-shadow:var(--edge),var(--lift); opacity:0; pointer-events:none; transition:opacity var(--motion-press); }
+  .msg.you .msg-actions { left:auto; right:0; }
+  .thread { padding-bottom:40px; }
   .msg-actions.tapped, .msg-actions:has(:focus-visible) { opacity: 1; pointer-events: auto; }
   @media (hover: hover) {
     .msg:hover .msg-actions { opacity: 1; pointer-events: auto; }
   }
-  .msg.you .msg-actions { margin-left: 0; }
   :global(.messages button.act) { min-width: 28px; height: 28px; padding: 0 4px; display: inline-grid; place-items: center; border-radius: var(--r-xs); color: var(--fg-dim); font-size: var(--t-xs); font-weight: var(--w-semi); }
   :global(.messages button.act:hover:not(:disabled)) { background: var(--bg-hover); color: var(--fg); }
   :global(.messages button.act:disabled) { opacity: .5; }
   :global(.messages button.act .ic) { width: 16px; height: 16px; }
   :global(.messages button.act.is-done) { color: var(--live-ink); }
-  @container main (max-width: 600px) { .msg-actions { margin-left: 0; } }
+  @container main (max-width:600px) { .msg.bot .msg-actions { left:0; } }
   .msg-body { overflow-wrap: anywhere; }
   .msg-body :global(pre) { overflow-wrap: normal; }
   :global(.messages button.copy) { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--r-xs); color: var(--fg-dim); }

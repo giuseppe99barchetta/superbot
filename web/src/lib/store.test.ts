@@ -47,6 +47,15 @@ test("message pins are scoped to a chat and toggle independently", () => {
   assert.deepEqual(s.pins, [{ bot: "a", id: 14 }, { bot: "b", id: 13 }]);
 });
 
+test("closing details before phone history is ready leaves the main pane visible", () => {
+  const s = new Store();
+  s.pane = "panel";
+  s.panel = "details";
+  s.closePanel();
+  assert.equal(s.panel, null);
+  assert.equal(s.pane, "main");
+});
+
 const bot = (id: string, more: Partial<Bot> = {}): Bot => ({
   id, name: id, color: "#3b82f6", shape: "waddle", harness: "claude", model: null, effort: null, primary: false, hidden: false,
   unread: false, preview: "", working: false, active: 0, pending: [], ...more,
