@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>SuperBot</title>
+<link rel="stylesheet" href="setup.css">
+</head>
+<body>
+<main>
+  <h1>SuperBot</h1>
+  <p>Address of your SuperBot server. It must start with https:// (http:// only for localhost).</p>
+  <form id="f">
+    <label for="u">Server address</label>
+    <input id="u" type="url" inputmode="url" placeholder="https://" autocomplete="off" spellcheck="false" required autofocus>
+    <button>Connect</button>
+    <p id="e" role="alert"></p>
+  </form>
+</main>
+<script src="setup.js"></script>
+</body>
+</html>

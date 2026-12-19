@@ -1,0 +1,8 @@
+# Separate workspace: the desktop shell needs system libraries the server doesn't.
+[workspace]
+members = ["core", "app"]
+resolver = "3"
+
+[profile.release]
+strip = true
+lto = "thin"

@@ -1,0 +1,6 @@
+{
+  "identifier": "local",
+  "description": "The first-run URL page: one app command, nothing else. The remote capability is built at runtime for the configured origin.",
+  "windows": ["setup"],
+  "permissions": ["allow-save-url"]
+}

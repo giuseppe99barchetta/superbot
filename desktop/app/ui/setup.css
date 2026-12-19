@@ -1,0 +1,8 @@
+:root { color-scheme: light dark; font: 16px system-ui, sans-serif; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: Canvas; color: CanvasText; }
+main { width: min(26rem, 90vw); }
+form { display: grid; gap: .5rem; }
+input, button { font: inherit; padding: .6rem .75rem; border-radius: .4rem; border: 1px solid GrayText; }
+button { cursor: pointer; background: #c8f03c; color: #1c1e21; border-color: transparent; font-weight: 600; }
+#e { color: #c0392b; min-height: 1.4em; margin: 0; }
+@media (prefers-color-scheme: dark) { #e { color: #ff8a7a; } }
