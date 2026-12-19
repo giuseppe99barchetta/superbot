@@ -1,5 +1,5 @@
 // What the chat's message actions need, as plain functions (Chat.svelte, Palette).
-import type { Message } from "./types.ts";
+import type { Message, TaskStatus } from "./types.ts";
 
 /** A message as a Markdown quote: `> ` on every line, at most 20, then `> …`. */
 export function quote(text: string): string {
@@ -20,4 +20,13 @@ export function retryTarget(list: Message[] | undefined, working: boolean): { id
     return asked ? { id: last.id, text: asked.text } : null;
   }
   return null;
+}
+
+/** The progress line of task #N in the chat: a spinner only while the task is open; a still icon once it ended;
+ *  a neutral one when the task is unknown (old, archived, not loaded yet), never a spinner. */
+export function progressLine(status: TaskStatus | undefined): { spin: boolean; icon: "check" | "close" | "info"; text: string } {
+  if (status === "queued" || status === "running") return { spin: true, icon: "info", text: status === "queued" ? "queued" : "progress" };
+  if (status === "done") return { spin: false, icon: "check", text: "done" };
+  if (status === "failed" || status === "cancelled" || status === "interrupted") return { spin: false, icon: "close", text: status };
+  return { spin: false, icon: "info", text: "progress" };
 }
