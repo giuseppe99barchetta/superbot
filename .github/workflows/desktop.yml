@@ -1,4 +1,4 @@
-# Builds the desktop installers when a tag `desktop-v*` is pushed; the release is a draft to review.
+# Builds the desktop installers when a tag `desktop-v*` is pushed and publishes them on the release of that tag.
 name: desktop
 on:
   push:
@@ -34,4 +34,4 @@ jobs:
           tauriScript: cargo tauri
           tagName: ${{ github.ref_name }}
           releaseName: "SuperBot desktop ${{ github.ref_name }}"
-          releaseDraft: true
+          releaseDraft: false
