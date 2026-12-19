@@ -69,34 +69,29 @@ for (const scheme of ["light", "dark"]) {
   const a = await state(p); await p.evaluate(() => { localStorage.setItem("color-scheme", "dark"); applyScheme("dark"); }); await p.waitForTimeout(300);
   const b = await state(p); ok(a.meta[0] !== b.meta[0] && b.body === b.meta[0] && b.meta[0] === b.pane, `theme switched in app: ${a.meta} -> ${b.meta} (body ${b.body})`); }
 // iPhone PWA 440x956, black-translucent: safe area 59/34, visualViewport.height 59px short (WebKit reports it without the
-// status bar), and that short viewport can pan. In every view and sheet, scrolled, nothing is drawn under the status bar,
-// and the views reach the bottom edge (no strip under the composer).
+// status bar). In every view and sheet, scrolled, nothing is drawn under the status bar, and the views reach the bottom edge
+// (no strip under the composer). Panning the visual viewport is the browser's job now: plain flow, no JS follows it.
 for (const scheme of ["dark", "light"]) {
   const ctx = await br.newContext({ viewport: { width: 440, height: 956 }, hasTouch: true, isMobile: true, colorScheme: scheme });
   await ctx.addInitScript(() => {
     const vv = Object.assign(new EventTarget(), { offsetTop: 0, scale: 1 }); // read late: with isMobile innerHeight is not final yet
     Object.defineProperties(vv, { height: { get: () => innerHeight - 59 }, width: { get: () => innerWidth } });
     Object.defineProperty(window, "visualViewport", { value: vv });
-    window.__pan = (px) => { vv.offsetTop = px; vv.dispatchEvent(new Event("scroll")); };
   });
   const p = await ctx.newPage();
   await (await ctx.newCDPSession(p)).send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 59, bottom: 34, left: 0, right: 0 } });
   await p.goto(url); await p.locator(".bot-row").first().waitFor(); await p.waitForTimeout(150);
   const check = async (tag) => {
-    for (const pan of [0, 40]) {
-      await p.evaluate((px) => window.__pan(px), pan); await p.waitForTimeout(60);
-      const g = await p.evaluate((pan) => {
-        // the open sheet, or the body; the status bar covers layout y pan..pan+59 (the visual viewport is panned by `pan`)
-        const box = [...document.querySelectorAll("dialog[open]")].pop() ?? document.body, r = box.getBoundingClientRect();
-        const bt = r.top + parseFloat(getComputedStyle(box).borderTopWidth); // a sheet's top border is the band (Chromium hit-tests clipped children there)
-        const under = []; for (const y of [pan + 2, pan + 30, pan + 57].filter((y) => y >= bt)) for (const x of [20, 220, 420]) {
-          const e = document.elementFromPoint(x, y); if (e && e !== box && e !== document.documentElement && e !== document.body) under.push(`${e.tagName}.${e.className}@${y}`); }
-        return { top: r.top, bottom: r.bottom, ih: innerHeight, under, box: box.className };
-      }, pan);
-      ok(g.under.length === 0, `${scheme} ${tag} pan ${pan}: nothing under the status bar ${g.under.slice(0, 3).join(" ")}`);
-      ok(g.top === pan && g.bottom === g.ih + pan, `${scheme} ${tag} pan ${pan}: ${g.box || "body"} fills the screen (${g.top}..${g.bottom}, innerHeight ${g.ih})`);
-    }
-    await p.evaluate(() => window.__pan(0));
+    const g = await p.evaluate(() => {
+      // the open sheet (rounded: subpixel from its open animation), or the body; the status bar covers layout y 0..59
+      const box = [...document.querySelectorAll("dialog[open]")].pop() ?? document.body, r = box.getBoundingClientRect();
+      const bt = r.top + parseFloat(getComputedStyle(box).borderTopWidth); // a sheet's top border is the band (Chromium hit-tests clipped children there)
+      const under = []; for (const y of [2, 30, 57].filter((y) => y >= bt)) for (const x of [20, 220, 420]) {
+        const e = document.elementFromPoint(x, y); if (e && e !== box && e !== document.documentElement && e !== document.body) under.push(`${e.tagName}.${e.className}@${y}`); }
+      return { top: Math.round(r.top), bottom: Math.round(r.bottom), ih: innerHeight, under, box: box.className, scroll: document.documentElement.scrollHeight - innerHeight };
+    });
+    ok(g.under.length === 0, `${scheme} ${tag}: nothing under the status bar ${g.under.slice(0, 3).join(" ")}`);
+    ok(g.top === 0 && g.bottom === g.ih && g.scroll === 0, `${scheme} ${tag}: ${g.box || "body"} fills the screen (${g.top}..${g.bottom}, innerHeight ${g.ih}), page scroll ${g.scroll}`);
   };
   const scrollAll = () => p.evaluate(() => { for (const e of document.querySelectorAll("*")) if (e.scrollHeight > e.clientHeight + 20 && /auto|scroll/.test(getComputedStyle(e).overflowY)) e.scrollTop = 200; });
   await scrollAll(); await check("home");
@@ -115,33 +110,52 @@ for (const scheme of ["dark", "light"]) {
   if (process.env.OUT) await p.screenshot({ path: path.join(process.env.OUT, `iphone-${scheme}-dlg.png`) });
   await ctx.close();
 }
-// Real iPhone PWA (WebKit 313800): innerHeight 897 = screen 956 minus the status bar, so fixed inset:0 stopped 59px short.
-// --fullh (screen.height) makes body, the chat dock and Settings reach the screen edge.
-for (const kb of [false, true]) {
-  const ctx = await br.newContext({ viewport: { width: 440, height: 897 }, screen: { width: 440, height: 956 }, hasTouch: true, isMobile: true });
+// Real iPhone PWA (WebKit 313800): innerHeight 897 = screen 956 minus the status bar, and 440x956 (the full screen).
+// Variant D of /lab (html/body 100%, body min-height 100lvh, plain flow): body, the chat dock and Settings reach the bottom of
+// the viewport, the composer sits 34px (home bar) above it; the keyboard shrinks the layout viewport to 479 and the dock rides
+// on top of it with no JS sizes. Chromium's lvh equals innerHeight, so the iOS case lvh > innerHeight is not reproduced here.
+for (const [H, kb] of [[897, false], [897, true], [956, false], [956, true]]) {
+  const ctx = await br.newContext({ viewport: { width: 440, height: H }, screen: { width: 440, height: 956 }, hasTouch: true, isMobile: true });
   await ctx.addInitScript(() => { Object.defineProperty(navigator, "standalone", { value: true });
-    Object.defineProperty(Screen.prototype, "height", { get: () => 956 }); }); // setViewportSize resets the emulated screen; iOS keeps it
-  const p = await ctx.newPage();
+    Object.defineProperty(Screen.prototype, "height", { get: () => 956 }); // setViewportSize resets the emulated screen; iOS keeps it
+    // every style write on html/body, from the first frame: sizes must never be written from script
+    window.__styleWrites = []; new MutationObserver((l) => { for (const m of l) window.__styleWrites.push(`${m.target.tagName} ${m.target.getAttribute("style")}`); })
+      .observe(document, { subtree: true, attributes: true, attributeFilter: ["style"] }); });
+  const p = await ctx.newPage(); const tag = `PWA 440x${H}`;
   await (await ctx.newCDPSession(p)).send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 59, bottom: 34, left: 0, right: 0 } });
   await p.goto(url); await p.locator(".bot-row").first().waitFor(); await p.waitForTimeout(150);
-  const b = () => p.evaluate(() => ({ body: document.body.getBoundingClientRect().bottom, ih: innerHeight, sh: screen.height, fullh: document.documentElement.style.getPropertyValue("--fullh") }));
+  const b = () => p.evaluate(() => { const lvh = document.createElement("div"); lvh.style.cssText = "position:fixed;height:100lvh"; document.body.append(lvh);
+    const r = { body: document.body.getBoundingClientRect().bottom, ih: innerHeight, lvh: lvh.getBoundingClientRect().height, scroll: document.documentElement.scrollHeight - innerHeight, kb: document.documentElement.hasAttribute("data-kb"),
+      dock: document.querySelector(".dock")?.getBoundingClientRect().bottom, comp: document.querySelector(".composer")?.getBoundingClientRect().bottom };
+    lvh.remove(); return r; });
+  const roots = () => p.evaluate(() => [document.documentElement, document.body].map((e) => e.getAttribute("style") ?? "").join(" | "));
   if (!kb) {
-    let g = await b(); ok(g.ih === 897 && g.body === 956 && g.fullh === "956px", `PWA short viewport home: body bottom ${g.body} = screen ${g.sh} (innerHeight ${g.ih}, --fullh ${g.fullh})`);
-    const foot = await p.evaluate(() => 956 - document.querySelector(".side-foot").getBoundingClientRect().bottom);
-    ok(foot === 0, `PWA home: side footer at the screen edge (gap ${foot})`);
+    const g = await b(); ok(g.body === Math.max(g.ih, g.lvh) && g.scroll === 0, `${tag} home: body bottom ${g.body} (innerHeight ${g.ih}, lvh ${g.lvh}), page scroll ${g.scroll}`);
+    const foot = await p.evaluate(() => { const f = document.querySelector(".side-foot"), r = f.getBoundingClientRect(); return { gap: innerHeight - r.bottom, pad: parseFloat(getComputedStyle(f).paddingBottom), last: [...f.children].pop().getBoundingClientRect().bottom, ih: innerHeight }; });
+    ok(foot.gap === 0 && foot.pad === 34 && foot.last <= foot.ih - 34, `${tag} home: side footer at the bottom edge, user row above the home bar (row bottom ${foot.last}, viewport ${foot.ih})`);
     await p.locator(".bot-row").nth(3).click(); await p.waitForTimeout(450);
-    const d = await p.evaluate(() => ({ dock: document.querySelector(".dock").getBoundingClientRect().bottom, comp: document.querySelector(".composer").getBoundingClientRect().bottom }));
-    ok(d.dock === 956 && 956 - d.comp === 34, `PWA chat: dock bottom ${d.dock}, composer ${956 - d.comp}px above the screen edge`);
+    const d = await b(); ok(d.dock === d.ih && d.ih - d.comp === 34, `${tag} chat: dock bottom ${d.dock}, composer ${d.ih - d.comp}px above the bottom edge`);
     await p.getByRole("button", { name: "Back to Bots" }).click(); await p.waitForTimeout(450);
     await p.getByRole("button", { name: "Settings" }).click(); await p.waitForTimeout(300);
-    const s = await p.evaluate(() => Math.round(document.querySelector("dialog.dialog[open]").getBoundingClientRect().bottom)); // subpixel from the open animation
-    ok(s === 956, `PWA Settings: sheet bottom ${s}`);
-  } else { // keyboard: viewport shrinks to 479 with the composer focused; --fullh goes, --vvh rules
+    const s = await p.evaluate(() => [Math.round(document.querySelector("dialog.dialog[open]").getBoundingClientRect().bottom), innerHeight]); // subpixel from the open animation
+    ok(s[0] === s[1], `${tag} Settings: sheet bottom ${s[0]} of ${s[1]}`);
+  } else { // keyboard: the layout viewport shrinks to 479 (real iPhone numbers) with the composer focused
     await p.locator(".bot-row").nth(3).click(); await p.waitForTimeout(450);
-    await p.locator(".composer textarea").focus(); await p.setViewportSize({ width: 440, height: 479 }); await p.waitForTimeout(400);
-    const g = await b(); ok(g.fullh === "" && g.body === 479, `PWA keyboard open: no --fullh, body bottom ${g.body} (innerHeight ${g.ih})`);
-    await p.locator(".composer textarea").blur(); await p.setViewportSize({ width: 440, height: 897 }); await p.waitForTimeout(400);
-    const h = await b(); ok(h.fullh === "956px" && h.body === 956, `PWA keyboard closed: body bottom ${h.body} (innerHeight ${h.ih}, screen ${h.sh}, --fullh ${h.fullh})`);
+    const n0 = await p.evaluate(() => window.__styleWrites.length);
+    for (let i = 0; i < 3; i++) { // open and close the keyboard repeatedly
+      await p.locator(".composer textarea").focus(); await p.setViewportSize({ width: 440, height: 479 }); await p.waitForTimeout(400);
+      const g = await b(); ok(g.kb && g.body === 479 && g.dock === 479 && g.comp <= 479 && g.scroll === 0, `${tag} keyboard open ${i + 1}: data-kb, body ${g.body}, dock ${g.dock}, composer ${g.comp} above the keyboard (innerHeight ${g.ih})`);
+      await p.locator(".composer textarea").blur(); await p.setViewportSize({ width: 440, height: H }); await p.waitForTimeout(400);
+      const h = await b(); ok(!h.kb && h.body === H && h.dock === H && H - h.comp === 34, `${tag} keyboard closed ${i + 1}: body ${h.body}, composer ${H - h.comp}px above the bottom`);
+    }
+    const w = await p.evaluate((n) => window.__styleWrites.slice(n), n0); await p.waitForTimeout(800);
+    const n1 = await p.evaluate(() => window.__styleWrites.length); await p.waitForTimeout(800);
+    const n2 = await p.evaluate(() => window.__styleWrites.length), after = await roots();
+    // html only carries colour and measured-element vars (--chrome, --dock-h for toasts, --side-w): never a size of its own
+    ok(w.filter((x) => /^BODY /.test(x)).length === 0 && after.endsWith("| "), `${tag}: body style never written across 3 keyboard cycles (html "${after}")`);
+    ok(n1 === n2, `${tag}: style writes settle after the resizes (${n1} -> ${n2}, no loop)`);
+    const sizes = await p.evaluate(() => window.__styleWrites.filter((x) => /^(HTML|BODY) /.test(x) && /(^|[\s;])(height|min-height|max-height|top|bottom|inset|--vv|--fullh)/.test(x.slice(5))));
+    ok(sizes.length === 0, `${tag}: no size ever written on html/body ${sizes.slice(0, 2).join(" ; ")}`);
   }
   await ctx.close();
 }

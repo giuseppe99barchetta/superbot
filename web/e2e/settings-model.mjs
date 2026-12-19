@@ -127,10 +127,11 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
     ok(patches.at(-1)?.model === "haiku" && patches.at(-1)?.effort === null, "a model without effort clears it");
     ok(await p.locator("#cmp-pop .mp-seg").count() === 0, "no effort control for a model without efforts");
     ok(await trig.innerText().then((t) => t.trim() === "Haiku 5.5"), "pill: model only");
-    if (phone) { // the keyboard is up: the sheet sits on top of it
-      await p.evaluate(() => { document.documentElement.style.setProperty("--vvh", "520px"); document.documentElement.style.setProperty("--vvt", "0px"); });
+    if (phone) { // the keyboard is up (it shrinks the layout viewport): the sheet sits on top of it
+      const vp = p.viewportSize(); await p.setViewportSize({ width: vp.width, height: 520 }); await p.waitForTimeout(150);
       const r2 = await p.locator("#cmp-pop").boundingBox();
-      ok(Math.abs(r2.y + r2.height - 520) < 2, "phone: sheet follows the visual viewport (keyboard)");
+      ok(Math.abs(r2.y + r2.height - 520) < 2, "phone: sheet sits on the keyboard");
+      await p.setViewportSize(vp);
     }
     await p.keyboard.press("Escape"); await p.waitForTimeout(150);
     ok(await p.locator("#cmp-pop:popover-open").count() === 0 && await focused(), "Esc closes it, textarea keeps focus");

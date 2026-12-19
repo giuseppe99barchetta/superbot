@@ -13,9 +13,11 @@ const box = (e: Element | null | undefined) => {
 export function snapshot(win: Window = window, doc: Document = document): string {
   const vv = win.visualViewport, root = doc.documentElement;
   const probe = doc.createElement("div"); // env() only resolves inside CSS: measure it as padding
-  probe.style.cssText = "position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)";
+  probe.style.cssText = "position:fixed;top:0;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)";
   doc.body.append(probe);
   const cs = win.getComputedStyle(probe), safeT = parseFloat(cs.paddingTop) || 0, safeB = parseFloat(cs.paddingBottom) || 0;
+  const unit = (h: string) => { probe.style.height = h; return px(probe.getBoundingClientRect().height); }; // border-box, fixed: never overflows the page
+  const units = `100% ${unit("100%")}  dvh ${unit("100dvh")}  lvh ${unit("100lvh")}`;
   probe.remove();
   const msgs = doc.querySelectorAll(".messages .msg"), composer = doc.querySelector(".composer");
   const bottom = composer?.getBoundingClientRect().bottom;
@@ -25,8 +27,9 @@ export function snapshot(win: Window = window, doc: Document = document): string
     `vv.height ${px(vv?.height)}  offsetTop ${px(vv?.offsetTop)}  scale ${px(vv?.scale)}`,
     `screen.height ${win.screen.height}  standalone ${standalone}`,
     `safe-area top ${safeT}  bottom ${safeB}`,
-    `--vvh ${root.style.getPropertyValue("--vvh") || "(unset)"}  --vvt ${root.style.getPropertyValue("--vvt") || "(unset)"}  data-kb ${root.hasAttribute("data-kb")}`,
-    `baseline ${lastVV.base}  kb computed ${lastVV.kb}  fullh ${lastVV.fullh || "(unset)"}`,
+    units,
+    `doc client ${root.clientHeight}  scrollH ${root.scrollHeight}  scrollY ${px(win.scrollY)}`,
+    `data-kb ${root.hasAttribute("data-kb")}  baseline ${lastVV.base}  kb computed ${lastVV.kb}`,
     `body    ${box(doc.body)}`,
     `dock    ${box(doc.querySelector(".dock"))}`,
     `composer ${box(composer)}`,

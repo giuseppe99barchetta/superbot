@@ -55,7 +55,7 @@ for (const [W, H, mobile] of [[360, 740, true], [390, 844, true], [430, 932, tru
   await p.goto(url + "?debug=1"); await p.locator(".dbg").waitFor();
   await p.getByRole("button", { name: "Move" }).click(); await p.getByText("Ada").first().click(); await p.getByRole("button", { name: "Move" }).click(); await p.waitForTimeout(500);
   const t = await p.locator(".dbg pre").innerText();
-  ok(["innerHeight", "vv.height", "screen.height", "safe-area top", "--vvh", "data-kb", "body", "dock", "composer", "last msg", "gap composer"].every((k) => t.includes(k)), "debug panel shows all the measures");
+  ok(["innerHeight", "vv.height", "screen.height", "safe-area top", "lvh", "scrollH", "data-kb", "body", "dock", "composer", "last msg", "gap composer"].every((k) => t.includes(k)), "debug panel shows all the measures");
   if (out) await p.screenshot({ path: path.join(out, `${tag}-debug-390x844.png`) });
   await p.getByRole("button", { name: "Close" }).click(); ok(await p.locator(".dbg").count() === 0, "Close hides the panel");
   await ctx.close();
