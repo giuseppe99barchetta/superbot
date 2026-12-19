@@ -423,6 +423,7 @@ async fn web(uri: axum::http::Uri, headers: axum::http::HeaderMap) -> Response {
         "/icon-maskable-512.png" => ("icon-maskable-512.png", include_bytes!("../../web/dist/icon-maskable-512.png")),
         "/apple-touch-icon.png" => ("apple-touch-icon.png", include_bytes!("../../web/dist/apple-touch-icon.png")),
         "/font.woff2" => ("font.woff2", include_bytes!("../../web/dist/font.woff2")),
+        "/lab" => ("lab.html", include_bytes!("../../web/dist/lab.html")), // viewport test page, see web/public/lab.html
         _ => return (StatusCode::NOT_FOUND, "Not found").into_response(),
     };
     let kind = match file.rsplit('.').next() {

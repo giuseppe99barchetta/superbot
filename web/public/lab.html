@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8" />
+  <!-- Same head as index.html where it matters for the viewport: change both together. -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="SuperBot" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#fbfaf8" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <title>SuperBot lab</title>
+  <script>
+    // Viewport lab: one layout variant per page load (?v=A|B|C|D), so styles and listeners of the others never run.
+    const V = /^[ABCD]$/.test(new URLSearchParams(location.search).get("v")) ? new URLSearchParams(location.search).get("v") : "A";
+    document.documentElement.dataset.v = V;
+  </script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    html { margin: 0; background: #ff00c8; -webkit-text-size-adjust: 100%; } /* magenta = html showing through */
+    body { margin: 0; background: #fbfaf8; color: #1a1714; font: 15px/1.4 system-ui, sans-serif; }
+    #app { position: relative; display: flex; flex-direction: column; }
+    /* red = container bottom, right half only so the green row bottom stays visible on the left when they coincide */
+    #app::after { content: ""; position: absolute; z-index: 1; inset: auto 0 0 50%; height: 6px; background: #e00000; pointer-events: none; }
+    .band { flex: none; padding: env(safe-area-inset-top) 8px 6px; background: #1a1714; color: #fff; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .band a { color: #fff; padding: 6px 10px; border: 1px solid #fff6; border-radius: 6px; text-decoration: none; }
+    .band a[aria-current] { background: #fff; color: #1a1714; font-weight: 700; }
+    .mid { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 8px 12px; }
+    .row { flex: none; display: flex; gap: 8px; padding: 8px 12px env(safe-area-inset-bottom); background: #dfe7f5; border-bottom: 4px solid #00b000; } /* green = row bottom */
+    .row input { flex: 1; min-width: 0; font-size: 16px; padding: 8px; }
+    .row button { font-size: 16px; padding: 8px 14px; }
+    #panel { position: fixed; z-index: 9; top: calc(env(safe-area-inset-top) + 56px); right: 4px; width: min(300px, 70vw); max-height: 55vh; overflow: auto;
+      background: #000d; color: #fff; border-radius: 8px; padding: 6px; font: 11px/1.3 ui-monospace, monospace; }
+    #panel pre { margin: 0; white-space: pre-wrap; user-select: all; -webkit-user-select: all; }
+    #panel button { font-size: 14px; padding: 6px 10px; margin-bottom: 4px; }
+    .probe { position: fixed; top: 0; left: 0; width: 0; visibility: hidden; pointer-events: none; }
+    #p-safe { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+
+    /* A: everything 100% tall, normal flow, the middle scrolls. */
+    [data-v="A"], [data-v="A"] body, [data-v="A"] #app { height: 100%; }
+    /* B: the app's control at 120f4de (ui.css body + lib/viewport.ts followViewport, copied below). */
+    [data-v="B"] { overflow: hidden; overscroll-behavior: none; }
+    [data-v="B"] body { position: fixed; inset: var(--vvt, 0px) 0 calc(0px - var(--vvt, 0px)) 0; height: var(--vvh, var(--fullh, auto)); display: flex; flex-direction: column; overflow: hidden; overscroll-behavior: none; }
+    [data-v="B"] #app { flex: 1; min-height: 0; }
+    /* C: body fixed to the layout viewport, no layout JS. */
+    [data-v="C"] body { position: fixed; inset: 0; height: auto; }
+    [data-v="C"] #app { height: 100%; }
+    /* D: A plus a body at least as tall as the large viewport (watch scrollHeight/scrollY for unwanted scroll). */
+    [data-v="D"], [data-v="D"] body, [data-v="D"] #app { height: 100%; }
+    [data-v="D"] body { min-height: 100lvh; }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <header class="band">
+      <b id="title">Lab</b>
+      <a href="?v=A">A</a><a href="?v=B">B</a><a href="?v=C">C</a><a href="?v=D">D</a>
+      <a href="/">App</a>
+    </header>
+    <main class="mid" id="mid"></main>
+    <footer class="row" id="row">
+      <input id="field" type="text" placeholder="Scrivi qui (tastiera)" aria-label="Campo di prova" />
+      <button type="button">Invia</button>
+    </footer>
+  </div>
+  <aside id="panel" aria-label="Numeri">
+    <button type="button" id="copy">Copia numeri</button> <span id="copied" role="status"></span>
+    <pre id="out"></pre>
+  </aside>
+  <div class="probe" id="p-safe"></div>
+  <div class="probe" id="p-pct" style="height: 100%"></div>
+  <div class="probe" id="p-vh" style="height: 100vh"></div>
+  <div class="probe" id="p-dvh" style="height: 100dvh"></div>
+  <div class="probe" id="p-lvh" style="height: 100lvh"></div>
+  <script>
+    const $ = (id) => document.getElementById(id), vv = window.visualViewport;
+    document.querySelector(`.band a[href="?v=${V}"]`).setAttribute("aria-current", "page");
+    $("title").textContent = "Lab " + V;
+    $("mid").innerHTML = Array.from({ length: 40 }, (_, i) => `<p>${i + 1}. Riga di riempimento: scorri qui al centro. Bordo rosso = fondo del contenitore, verde = fondo della riga, magenta = html scoperto.</p>`).join("");
+
+    // B only: copy of lib/viewport.ts at 120f4de (vvState, fullH, followViewport). Keep in step by hand; never imported from the app.
+    const lastVV = { base: 0, kb: false, fullh: 0 };
+    if (V === "B" && vv) {
+      const root = document.documentElement;
+      const iosStandalone = navigator.standalone === true || (matchMedia("(display-mode: standalone)").matches && /iP(hone|ad|od)/.test(navigator.userAgent));
+      const isEditable = (e) => !!e && (/^(TEXTAREA|INPUT)$/.test(e.tagName) || e.isContentEditable === true);
+      let base = 0, width = 0;
+      const apply = () => {
+        if (innerWidth !== width) { width = innerWidth; base = 0; }
+        base = Math.max(base, innerHeight, Math.round(vv.height));
+        const h = Math.round(vv.height), top = Math.max(0, Math.round(vv.offsetTop));
+        const kb = innerHeight - h > 120 || (isEditable(document.activeElement) && base - Math.min(innerHeight, h) > 120);
+        let fh = 0;
+        if (iosStandalone && !kb && innerWidth === screen.width) {
+          const d = screen.height - Math.max(innerHeight, h);
+          fh = d >= 40 && d <= 80 ? screen.height : 0;
+        }
+        Object.assign(lastVV, { base, kb, fullh: fh });
+        if (kb) root.style.setProperty("--vvh", h + "px"); else root.style.removeProperty("--vvh");
+        if (fh) root.style.setProperty("--fullh", fh + "px"); else root.style.removeProperty("--fullh");
+        root.style.setProperty("--vvt", top + "px");
+        root.toggleAttribute("data-kb", kb);
+      };
+      apply();
+      vv.addEventListener("resize", apply);
+      vv.addEventListener("scroll", apply);
+      const later = () => { setTimeout(apply); setTimeout(apply, 300); };
+      for (const n of ["resize", "orientationchange", "focusin", "focusout", "pageshow"]) addEventListener(n, n === "resize" ? apply : later);
+    }
+
+    // Numbers: live block plus samples (start, +500ms, after focus/blur). Counters catch resize loops.
+    const count = { resize: 0, vvResize: 0, vvScroll: 0 };
+    addEventListener("resize", () => count.resize++);
+    vv?.addEventListener("resize", () => count.vvResize++);
+    vv?.addEventListener("scroll", () => count.vvScroll++);
+    let build = "?";
+    fetch("/sw.js", { cache: "no-store" }).then((r) => r.text()).then((t) => { build = t.match(/BUILD = "([^"]+)"/)?.[1] ?? "?"; show(); }).catch(() => {});
+    const px = (el, p) => Math.round(parseFloat(getComputedStyle(el)[p]) * 10) / 10;
+    const rect = (el) => { const r = el.getBoundingClientRect(); return `${Math.round(r.top * 10) / 10}/${Math.round(r.bottom * 10) / 10}`; };
+    const measure = () => {
+      const d = document.documentElement, s = $("p-safe"), a = document.activeElement;
+      const lines = [
+        `variante ${V}  build ${build}  ${new Date().toLocaleTimeString()}`,
+        `standalone ${navigator.standalone}  display-mode standalone ${matchMedia("(display-mode: standalone)").matches}`,
+        `screen ${screen.width}x${screen.height}  dpr ${devicePixelRatio}`,
+        `inner ${innerWidth}x${innerHeight}`,
+        `doc client ${d.clientHeight}  scrollH ${d.scrollHeight}  scrollY ${scrollY}`,
+        vv ? `vv h ${Math.round(vv.height * 10) / 10}  top ${Math.round(vv.offsetTop * 10) / 10}  scale ${vv.scale}` : "vv assente",
+        `safe t ${px(s, "paddingTop")} r ${px(s, "paddingRight")} b ${px(s, "paddingBottom")} l ${px(s, "paddingLeft")}`,
+        `100% ${px($("p-pct"), "height")}  vh ${px($("p-vh"), "height")}  dvh ${px($("p-dvh"), "height")}  lvh ${px($("p-lvh"), "height")}`,
+        `rect body ${rect(document.body)}  app ${rect($("app"))}  riga ${rect($("row"))}`,
+        `focus ${a && a !== document.body ? a.tagName.toLowerCase() + (a.id ? "#" + a.id : "") : "-"}`,
+        `resize ${count.resize}  vv resize ${count.vvResize}  vv scroll ${count.vvScroll}`,
+      ];
+      if (V === "B") lines.push(`B base ${lastVV.base}  kb ${lastVV.kb}  fullh ${lastVV.fullh}  --vvh ${d.style.getPropertyValue("--vvh") || "-"}  --vvt ${d.style.getPropertyValue("--vvt") || "-"}`);
+      return lines.join("\n");
+    };
+    const samples = [];
+    const sample = (label) => { samples.push(`[${label}]\n${measure()}`); show(); };
+    const show = () => { $("out").textContent = `${navigator.userAgent}\n\n[ora]\n${measure()}\n\n${samples.join("\n\n")}`; };
+    sample("avvio");
+    setTimeout(() => sample("+500ms"), 500);
+    $("field").addEventListener("focus", () => setTimeout(() => sample("focus +600ms"), 600));
+    $("field").addEventListener("blur", () => setTimeout(() => sample("blur +600ms"), 600));
+    setInterval(show, 1000);
+    for (const t of [window, vv]) t?.addEventListener("resize", () => requestAnimationFrame(show));
+
+    $("copy").addEventListener("click", async () => {
+      const text = $("out").textContent;
+      try { await navigator.clipboard.writeText(text); $("copied").textContent = "Copiati"; }
+      catch { getSelection().selectAllChildren($("out")); $("copied").textContent = "Selezionati: copia a mano"; }
+    });
+  </script>
+</body>
+</html>
