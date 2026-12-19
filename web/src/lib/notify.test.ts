@@ -17,3 +17,14 @@ test("a task's progress bubble never notifies", () => {
   const m = { ...msg("bot"), progress: true, replyTo: 7 };
   assert.equal(toShow({ type: "message", message: m, bot: bot([]) }, () => undefined), null);
 });
+
+test("show: through the worker's registration when there is one, so a closed tab's click still works", async () => {
+  const { show } = await import("./notify.ts");
+  const g = globalThis as any, shown: unknown[][] = [];
+  Object.defineProperty(g, "navigator", { configurable: true, value: { serviceWorker: { getRegistration: async () => ({ active: {}, showNotification: async (...a: unknown[]) => void shown.push(a) }) } } });
+  g.Notification = function () { throw new TypeError("Illegal constructor"); };
+  await show("Dev replied", { body: "Hi", tag: "b1:update" }, { chat: "b1" }, () => {});
+  assert.deepEqual(shown, [["Dev replied", { body: "Hi", tag: "b1:update", data: { chat: "b1" } }]]);
+  Object.defineProperty(g, "navigator", { configurable: true, value: { serviceWorker: { getRegistration: async () => undefined } } });
+  await show("x", { tag: "t" }, { chat: "b1" }, () => {}); // no worker, constructor refused: no throw
+});

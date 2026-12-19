@@ -4,8 +4,10 @@ import { mount } from "svelte";
 import App from "./App.svelte";
 import { store } from "./lib/store.svelte.ts";
 import * as desktop from "./lib/desktop.ts";
+import { register } from "./lib/sw.ts";
 import "./motion.css"; // last: its transitions refine the ones above
 
 mount(App, { target: document.getElementById("app")! });
 store.start();
 desktop.watch(store);
+register(store);

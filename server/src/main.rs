@@ -20,7 +20,7 @@ use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::response::{IntoResponse, Response};
+use axum::response::{AppendHeaders, IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Extension, Json, Router};
 use db::{BotPatch, Db, Settle};
@@ -408,6 +408,7 @@ async fn web(uri: axum::http::Uri, headers: axum::http::HeaderMap) -> Response {
         "/" | "/index.html" => ("index.html", include_bytes!("../../web/dist/index.html")),
         "/app.js" => ("app.js", include_bytes!("../../web/dist/app.js")),
         "/styles.css" => ("styles.css", include_bytes!("../../web/dist/styles.css")),
+        "/sw.js" => ("sw.js", include_bytes!("../../web/dist/sw.js")),
         "/manifest.webmanifest" => ("manifest.webmanifest", include_bytes!("../../web/dist/manifest.webmanifest")),
         "/icon-192.png" => ("icon-192.png", include_bytes!("../../web/dist/icon-192.png")),
         "/icon-512.png" => ("icon-512.png", include_bytes!("../../web/dist/icon-512.png")),
@@ -432,10 +433,12 @@ async fn web(uri: axum::http::Uri, headers: axum::http::HeaderMap) -> Response {
     let tag = format!("\"{:016x}\"", body.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3))); // FNV-1a
     let same = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(',').any(|t| t.trim() == tag));
     let head = [(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-cache"), (header::ETAG, &tag)];
+    // The worker controls the whole origin (its path is the root already; said out loud so a proxy prefix can't narrow it silently).
+    let scope = (file == "sw.js").then_some(("service-worker-allowed", "/"));
     if same {
-        return (StatusCode::NOT_MODIFIED, head).into_response();
+        return (StatusCode::NOT_MODIFIED, head, AppendHeaders(scope)).into_response();
     }
-    (head, body).into_response()
+    (head, AppendHeaders(scope), body).into_response()
 }
 
 // Live updates: one Server-Sent Events stream with everything.
