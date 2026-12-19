@@ -163,10 +163,11 @@ pub async fn edit_memory(
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let dir = open(app.bot_dir(&id))?;
-    if read_memory(&dir)? != edit.before {
+    // A browser textarea turns CRLF into LF, so compare without line-ending differences.
+    if read_memory(&dir)?.replace("\r\n", "\n") != edit.before.replace("\r\n", "\n") {
         return Err(ApiError(
             StatusCode::CONFLICT,
-            "Memory changed. Copy your edits and reload before saving.".into(),
+            "Memory changed since you opened it. Copy your edits, reload, and save again.".into(),
         ));
     }
     let temp = child(&dir, &format!(".memory-{}", crate::short_id()));
@@ -178,6 +179,7 @@ pub async fn edit_memory(
         .map_err(|_| bad("Cannot write memory"))?;
     if out
         .write_all(edit.text.as_bytes())
+        .and_then(|_| out.sync_all())
         .and_then(|_| fs::rename(&temp, child(&dir, "MEMORY.md")))
         .is_err()
     {

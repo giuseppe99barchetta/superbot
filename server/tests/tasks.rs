@@ -4434,6 +4434,9 @@ fn workspace_files_memory_and_workflows() {
     assert_eq!(update(), 200);
     assert_eq!(update(), 409);
     assert_eq!(s.json("GET", &mem, Value::Null)["text"], "New notes");
+    std::fs::write(s.dir.join(format!("data/bots/{id}/MEMORY.md")), "a\r\nb").unwrap();
+    let crlf = json!({"before":"a\nb","text":"c"});
+    assert_eq!(s.raw("PUT", &mem, &[PAGE[0], PAGE[1], PAGE[2], &format!("Authorization: {USER}"), &format!("Origin: http://127.0.0.1:{}", s.port)], &crlf.to_string()).0, 200);
     let ws = s.dir.join("workspace");
     std::fs::write(ws.join("demo.md"), "Demo").unwrap();
     std::os::unix::fs::symlink(s.dir.join("data"), ws.join("link")).unwrap();

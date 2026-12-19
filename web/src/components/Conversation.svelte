@@ -2,6 +2,7 @@
   import { store } from "../lib/store.svelte.ts";
   import { tick } from "svelte";
   import { md } from "../lib/md.ts";
+  import { userText } from "../lib/workspace.ts";
   import Icon from "./Icon.svelte";
   let { bot }: { bot: string } = $props();
   let pane = $state<HTMLElement>();
@@ -18,8 +19,8 @@
 <section>
   <div class="scroll" bind:this={pane}>
     {#each messages ?? [] as msg (msg.id)}
-      {#if msg.text}<article><button onclick={() => store.openChat(bot,msg.id)}>{msg.role === "user" ? "You" : store.bot(bot)?.name} · {new Date(msg.at).toLocaleTimeString()}</button>
-        {#if msg.role === "user"}<p>{msg.text}</p>{:else}<div class="prose">{@html md(msg.text)}</div>{/if}
+      {#if msg.role === "user" ? userText(msg.text) : msg.text}<article><button onclick={() => store.openChat(bot,msg.id)}>{msg.role === "user" ? "You" : store.bot(bot)?.name} · {new Date(msg.at).toLocaleTimeString()}</button>
+        {#if msg.role === "user"}<p>{userText(msg.text)}</p>{:else}<div class="prose">{@html md(msg.text)}</div>{/if}
       </article>{/if}
     {/each}
     {#if draft}<p>{draft}</p>{/if}
