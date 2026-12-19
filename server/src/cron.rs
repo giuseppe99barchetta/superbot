@@ -44,12 +44,34 @@ pub fn parse(expr: &str) -> Result<[Vec<bool>; 5], String> {
 }
 
 pub fn matches(expr: &str, t: &chrono::DateTime<Local>) -> bool {
-    let Ok([min, hour, dom, mon, dow]) = parse(expr) else { return false };
+    let Ok(schedule) = parse(expr) else { return false };
     let f: Vec<&str> = expr.split_whitespace().collect();
+    matches_schedule(&schedule, f[2] == "*" || f[4] == "*", t)
+}
+
+fn matches_schedule([min, hour, dom, mon, dow]: &[Vec<bool>; 5], unrestricted_day: bool, t: &chrono::DateTime<Local>) -> bool {
     let (d, w) = (dom[t.day() as usize], dow[t.weekday().num_days_from_sunday() as usize]);
     // Classic cron: if both day fields are restricted, either one may match.
-    let day_ok = if f[2] == "*" || f[4] == "*" { d && w } else { d || w };
+    let day_ok = if unrestricted_day { d && w } else { d || w };
     min[t.minute() as usize] && hour[t.hour() as usize] && mon[t.month() as usize] && day_ok
+}
+
+/// The next three matching minutes within a year, using the scheduler's own local timezone.
+pub fn next_runs(expr: &str) -> Result<Vec<i64>, String> {
+    let schedule = parse(expr)?;
+    let f: Vec<&str> = expr.split_whitespace().collect();
+    let unrestricted = f[2] == "*" || f[4] == "*";
+    let now = Local::now();
+    let mut t = chrono::DateTime::from_timestamp(now.timestamp().div_euclid(60) * 60 + 60, 0).unwrap().with_timezone(&Local);
+    let until = t + chrono::Duration::days(366);
+    let mut runs = Vec::new();
+    while t < until && runs.len() < 3 {
+        if matches_schedule(&schedule, unrestricted, &t) {
+            runs.push(t.timestamp_millis());
+        }
+        t += chrono::Duration::minutes(1);
+    }
+    Ok(runs)
 }
 
 /// Checks every 15 seconds; each routine fires at most once per matching minute.
@@ -65,6 +87,7 @@ pub fn start(app: Arc<App>) {
                 let (age, idle) = crate::login::limits(&app.db);
                 app.db.prune_sessions(crate::db::now(), age, idle);
                 crate::login::LIMITER.lock().unwrap().prune(crate::db::now());
+                app.db.prune_prompt_seen(crate::db::now() - 180 * 86_400_000);
                 app.db.prune_usage_turns(crate::db::now() - crate::settings::get(&app.db, "usage_turn_days") * 86_400_000);
             }
             let now = Local::now();

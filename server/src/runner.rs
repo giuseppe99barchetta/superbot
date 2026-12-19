@@ -5,6 +5,7 @@
 use crate::adapters::{self, AbortReason, AgentEvent, RunInput, UsageDetail};
 use crate::db::{now, reply_text, Bot, BotPatch, Db, Message, Options, Settle, Task, UsageRun};
 use crate::screen::{self, Screens};
+use crate::prompt::{Part, Prompt, Seen};
 use crate::NoSecrets;
 use crate::settings;
 use chrono::format::{self, Parsed, StrftimeItems};
@@ -585,9 +586,29 @@ impl App {
                 None if dir.is_some() || self.screens.is_some() => env.extend(screen::own_browser(msg.id, &self.run_tmp(msg.id))),
                 None => {}
             }
+            let sys = self.system_prompt(&bot, dir, info.is_some());
+            // A resumed session of a harness that fixed its prompt at the start hears what changed, once, before the message.
+            let mut to_record = None::<Seen>;
+            let mut prompt_now = prompt.clone();
+            if settings::get(&self.db, "prompt_updates") == 1 {
+                let at = now();
+                match &session {
+                    None => to_record = Some(sys.seen(at)),
+                    Some(sid) if !adapters::get(&bot.harness).unwrap().applies_system_on_resume() => {
+                        let today = Local::now().date_naive();
+                        let same_day = |ms: i64| DateTime::from_timestamp_millis(ms).map(|d| d.with_timezone(&Local).date_naive()) == Some(today);
+                        if let Some(u) = sys.update(self.db.prompt_seen(sid).as_ref(), at, same_day) {
+                            prompt_now = format!("{}\n\n{prompt}", u.text);
+                            to_record = Some(u.seen);
+                        }
+                    }
+                    Some(_) => {}
+                }
+            }
+            let (system_chars, update_chars) = (sys.full.chars().count(), prompt_now.chars().count() - prompt.chars().count());
             let input = RunInput {
-                prompt: prompt.clone(),
-                system: self.system_prompt(&bot, dir, info.is_some()),
+                prompt: prompt_now,
+                system: sys.full.clone(),
                 session_id: session.clone(),
                 cwd: dir.unwrap_or(&self.cfg.workspace).to_path_buf(),
                 model: model.clone(),
@@ -606,6 +627,16 @@ impl App {
                     if session.as_ref() != Some(&s) {
                         save_session(Some(s.clone()));
                         session = Some(s);
+                    }
+                    // The model answered, so the session has what this run told it.
+                    if let (Some(seen), Some(sid)) = (to_record.take(), &session) {
+                        self.db.set_prompt_seen(sid, &seen);
+                    }
+                }
+                // Claude Code records the prompt of the compacting run as the session's new first instructions.
+                AgentEvent::Compacted => {
+                    if let (Some(sid), true) = (&session, settings::get(&self.db, "prompt_updates") == 1) {
+                        self.db.set_prompt_seen(sid, &sys.seen(now()));
                     }
                 }
                 AgentEvent::TextDelta(t) => {
@@ -688,7 +719,7 @@ impl App {
                 self.db.add_usage(&UsageRun {
                     bot_id: &id, task_id: dir.map(|_| msg.id), msg_id: msg.id, harness: &bot.harness, model: model.as_deref(), effort: bot.effort.as_deref(),
                     tokens: used, ms, attempt: attempt as i64, end, status, cost_usd: cost, session_id: session.as_deref(), session_new: new_session,
-                    detail: detail.as_deref(), keep_turns: settings::get(&self.db, "usage_turn_days") > 0,
+                    detail: detail.as_deref(), keep_turns: settings::get(&self.db, "usage_turn_days") > 0, system_chars, update_chars,
                 });
                 self.check_budget(&bot);
             }
@@ -1212,7 +1243,7 @@ impl App {
     }
 
     /// `dir` is the folder of a task. `screen`: this run uses the Bot's screen.
-    fn system_prompt(&self, bot: &Bot, dir: Option<&Path>, screen: bool) -> String {
+    fn system_prompt(&self, bot: &Bot, dir: Option<&Path>, screen: bool) -> Prompt {
         let read = |p: PathBuf| std::fs::read_to_string(p).unwrap_or_default().trim().to_string();
         let others: Vec<String> =
             self.db.bots().iter().filter(|b| b.id != bot.id && !b.hidden).map(|b| format!("- {} (id {})", b.name, b.id)).collect();
@@ -1222,7 +1253,24 @@ impl App {
             ""
         };
         let botctl = self.cfg.bin_dir.join("botctl").display().to_string();
-        format!(
+        let (name, user) = (&bot.name, &self.cfg.user_name);
+        let update = match dir {
+            Some(_) => format!("Don't edit these files now: you may be doing other things at the same time. When you learn something lasting, run: {botctl} remember \"<one line>\"."),
+            None => "Update these files yourself when you learn something lasting, without asking.".to_string(),
+        };
+        let task = dir.map(|d| task_prompt(d, &self.cfg.workspace)).unwrap_or_default();
+        let bots = if dir.is_some() { ask_prompt(&botctl) } else { delegate_prompt(&botctl, bot.primary) };
+        let screen = match screen {
+            true => screen_prompt(&botctl),
+            false if self.screens.is_some() => OWN_BROWSER.to_string(),
+            false => String::new(),
+        };
+        let ws = dir.unwrap_or(&self.cfg.workspace).display().to_string();
+        let (mem_path, user_path) = (self.memory_file(&bot.id).display().to_string(), self.user_file().display().to_string());
+        let (mem, user_facts) = (read(self.memory_file(&bot.id)), read(self.user_file()));
+        let others = if others.is_empty() { "None yet.".to_string() } else { others.join("\n") };
+        let now = chrono::Local::now().format("%A, %B %-d, %Y, %H:%M (UTC%:z)").to_string();
+        let full = format!(
             r#"You are {name}, an AI teammate of {user}.{primary}
 They talk to you in a chat app, like messaging a coworker. Finish work end to end.
 
@@ -1260,30 +1308,22 @@ They talk to you in a chat app, like messaging a coworker. Finish work end to en
 {bots}
 - Only loop in another Bot when the user asks or it clearly helps. Never ask the Bot that is asking you.
 
-Current time: {now}."#,
-            name = bot.name,
-            // Full path: some harnesses run commands in a login shell that resets PATH.
-            botctl = botctl,
-            update = match dir {
-                Some(_) => format!("Don't edit these files now: you may be doing other things at the same time. When you learn something lasting, run: {botctl} remember \"<one line>\"."),
-                None => "Update these files yourself when you learn something lasting, without asking.".into(),
-            },
-            task = dir.map(|d| task_prompt(d, &self.cfg.workspace)).unwrap_or_default(),
-            bots = if dir.is_some() { ask_prompt(&botctl) } else { delegate_prompt(&botctl, bot.primary) },
-            screen = match screen {
-                true => screen_prompt(&botctl),
-                false if self.screens.is_some() => OWN_BROWSER.into(),
-                false => String::new(),
-            },
-            user = self.cfg.user_name,
-            ws = dir.unwrap_or(&self.cfg.workspace).display(),
-            mem_path = self.memory_file(&bot.id).display(),
-            user_path = self.user_file().display(),
-            mem = read(self.memory_file(&bot.id)),
-            user_facts = read(self.user_file()),
-            others = if others.is_empty() { "None yet.".into() } else { others.join("\n") },
-            now = chrono::Local::now().format("%A, %B %-d, %Y, %H:%M (UTC%:z)"),
-        )
+Current time: {now}."#
+        );
+        let part = |key, text: String| Part { key, text };
+        Prompt {
+            full,
+            now_text: now,
+            parts: vec![
+                part("identity", format!("{name}|{user}|{primary}")),
+                // Full path: some harnesses run commands in a login shell that resets PATH.
+                part("rules", format!("{botctl}|{update}|{task}|{bots}|{ws}|{mem_path}|{user_path}")),
+                part("screen", screen),
+                part("others", others),
+                part("memory", mem),
+                part("user", user_facts),
+            ],
+        }
     }
 }
 

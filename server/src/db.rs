@@ -4,6 +4,7 @@
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use crate::adapters::UsageDetail;
+use crate::prompt::Seen;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Mutex;
@@ -414,6 +415,9 @@ pub struct UsageRun<'a> {
     pub session_new: bool,
     pub detail: Option<&'a UsageDetail>,
     pub keep_turns: bool,
+    /// Size of the system prompt SuperBot built for this run, and of the update put before the message (characters).
+    pub system_chars: usize,
+    pub update_chars: usize,
 }
 
 const TOTALS: &str = "'runs', COUNT(*), 'input', SUM(u.input), 'output', SUM(u.output), 'cached', SUM(u.cached),
@@ -509,7 +513,7 @@ impl Db {
         for col in [
             "msg_id INTEGER", "session_id TEXT", "session_new INTEGER", "attempt INTEGER", "effort TEXT", "end_reason TEXT", "usage_status TEXT",
             "cache_create INTEGER", "cost_cum REAL", "cost_run REAL", "cost_basis TEXT", "model_used TEXT", "turns INTEGER", "ctx_first INTEGER",
-            "ctx_last INTEGER", "tool_results INTEGER", "tool_bytes INTEGER", "tools TEXT", "compactions INTEGER",
+            "ctx_last INTEGER", "tool_results INTEGER", "tool_bytes INTEGER", "tools TEXT", "compactions INTEGER", "system_chars INTEGER", "update_chars INTEGER",
         ] {
             // Only "already there" is fine: anything else would leave the INSERT below without its column.
             if let Err(e) = c.execute(&format!("ALTER TABLE usage ADD COLUMN {col}"), []) {
@@ -523,7 +527,9 @@ impl Db {
             -- One row per model call of a run, for the runs of the last `usage_turn_days` days.
             CREATE TABLE IF NOT EXISTS usage_turn (usage_id INTEGER NOT NULL, n INTEGER NOT NULL, ctx INTEGER NOT NULL, cache_create INTEGER NOT NULL,
               cache_read INTEGER NOT NULL, output INTEGER NOT NULL, tool_bytes INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (usage_id, n));
-            CREATE INDEX IF NOT EXISTS usage_turn_time ON usage_turn(created_at);",
+            CREATE INDEX IF NOT EXISTS usage_turn_time ON usage_turn(created_at);
+            -- What each session of a harness that fixes its system prompt was last told, as a hash per part (see prompt.rs).
+            CREATE TABLE IF NOT EXISTS session_prompt (session_id TEXT PRIMARY KEY, hashes TEXT NOT NULL, time_ms INTEGER NOT NULL, updated_at INTEGER NOT NULL);",
         )?;
         // The id the browser gives a message, so a repeated post makes no second one. Its own table: a rollback ignores it.
         c.execute_batch(
@@ -619,6 +625,17 @@ impl Db {
             .prepare(&format!("SELECT * FROM (SELECT * FROM messages WHERE bot_id = ? AND {IN_CHAT} ORDER BY id DESC LIMIT ?) ORDER BY id"))
             .unwrap();
         s.query_map(params![bot_id, limit], message_row).unwrap().filter_map(Result::ok).collect()
+    }
+
+    pub fn search_messages(&self, query: &str, bot_id: Option<&str>, before: i64) -> Vec<Message> {
+        let c = self.c();
+        let mut s = c.prepare(&format!(
+            "SELECT messages.* FROM messages
+             WHERE (?2 IS NULL OR messages.bot_id = ?2) AND messages.id < ?3 AND {IN_CHAT}
+             AND EXISTS (SELECT 1 FROM bots WHERE bots.id = messages.bot_id)
+             AND instr(lower(messages.text), lower(?1)) > 0 ORDER BY messages.id DESC LIMIT 50"
+        )).unwrap();
+        s.query_map(params![query, bot_id, before], message_row).unwrap().filter_map(Result::ok).collect()
     }
 
     pub fn last_message(&self, bot_id: &str) -> Option<Message> {
@@ -1005,13 +1022,13 @@ impl Db {
         let tx = c.transaction().unwrap();
         tx.execute(
             "INSERT INTO usage (bot_id, task_id, harness, model, input, output, cached, cost_usd, ms, created_at, msg_id, session_id, session_new, attempt, effort, end_reason,
-               usage_status, cache_create, cost_cum, cost_run, cost_basis, model_used, turns, ctx_first, ctx_last, tool_results, tool_bytes, tools, compactions)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+               usage_status, cache_create, cost_cum, cost_run, cost_basis, model_used, turns, ctx_first, ctx_last, tool_results, tool_bytes, tools, compactions, system_chars, update_chars)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 r.bot_id, r.task_id, r.harness, r.model, n(r.tokens[0]), n(r.tokens[1]), n(r.tokens[2]), r.cost_usd, n(r.ms), now(), r.msg_id, r.session_id, r.session_new, r.attempt,
                 r.effort, r.end, r.status, d.and_then(|d| d.cache_create).map(n), cum, cost_run, basis,
                 d.filter(|d| !d.models.is_empty()).map(|d| d.models.join(",")), d.map(|d| d.turns.len() as i64), ctx(true), ctx(false),
-                d.map(|d| d.tools.values().map(|v| v.0).sum::<u64>()).map(n), d.map(|d| d.tools.values().map(|v| v.1).sum::<u64>()).map(n), tools, d.map(|d| d.compactions)
+                d.map(|d| d.tools.values().map(|v| v.0).sum::<u64>()).map(n), d.map(|d| d.tools.values().map(|v| v.1).sum::<u64>()).map(n), tools, d.map(|d| d.compactions), n(r.system_chars as u64), n(r.update_chars as u64)
             ],
         )
         .unwrap();
@@ -1023,6 +1040,30 @@ impl Db {
             }
         }
         tx.commit().unwrap();
+    }
+
+    /// What the session was last told, if known.
+    pub fn prompt_seen(&self, session: &str) -> Option<Seen> {
+        self.c()
+            .query_row("SELECT hashes, time_ms FROM session_prompt WHERE session_id = ?", [session], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .optional()
+            .unwrap()
+            .and_then(|(h, time_ms)| Some(Seen { hashes: serde_json::from_str(&h).ok()?, time_ms }))
+    }
+
+    pub fn set_prompt_seen(&self, session: &str, s: &Seen) {
+        self.c()
+            .execute(
+                "INSERT INTO session_prompt (session_id, hashes, time_ms, updated_at) VALUES (?, ?, ?, ?)
+                 ON CONFLICT (session_id) DO UPDATE SET hashes = excluded.hashes, time_ms = excluded.time_ms, updated_at = excluded.updated_at",
+                params![session, json!(s.hashes).to_string(), s.time_ms, now()],
+            )
+            .unwrap();
+    }
+
+    /// Forgets sessions not used since `before` (ms): one that comes back is sent what it may have missed, once.
+    pub fn prune_prompt_seen(&self, before: i64) {
+        self.c().execute("DELETE FROM session_prompt WHERE updated_at < ?", [before]).unwrap();
     }
 
     /// Drops the per-call rows older than `before` (ms). The run rows stay.

@@ -1,6 +1,5 @@
 //! Codex CLI: `codex exec --json`. Resumes with `codex exec resume <thread id>`.
-//! Limitation: Codex fixes its instructions when a session starts, so later memory
-//! changes reach it only through its memory file, not the system prompt.
+//! Codex fixes its instructions when a session starts, so what changed since travels with the next message (see `prompt.rs`).
 
 use super::{output, read_capped, short, str_of, tool_list, CONFIG_MAX, MAX_ENTRIES, Adapter, AgentEvent, ModelOption, RunInput};
 use serde_json::{json, Value};
@@ -20,6 +19,11 @@ pub struct Codex {
 impl Adapter for Codex {
     fn bin(&self) -> &'static str {
         "codex"
+    }
+
+    /// Checked: `codex exec resume` with other `developer_instructions` still answers from the first ones.
+    fn applies_system_on_resume(&self) -> bool {
+        false
     }
 
     fn args(&mut self, input: &RunInput, _out: &mut Vec<AgentEvent>) -> Vec<String> {

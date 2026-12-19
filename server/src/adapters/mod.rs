@@ -29,6 +29,8 @@ pub enum AgentEvent {
     Error(String),
     /// The harness got past its earlier errors, e.g. by retrying: they no longer count.
     Recovered,
+    /// The harness compacted the conversation. Claude Code then records the system prompt of this run as its new one.
+    Compacted,
     /// Tokens this run used: `input` counts every input token, `cached` the part of it read from cache.
     /// `cost_usd` is what the API would charge, not what a subscription pays. Not activity: nothing ran.
     Usage { input: u64, output: u64, cached: u64, cost_usd: Option<f64> },
@@ -86,6 +88,11 @@ pub trait Adapter: Send {
     fn args(&mut self, input: &RunInput, out: &mut Vec<AgentEvent>) -> Vec<String>;
     /// Map one JSON line from the harness to zero or more events.
     fn on_event(&mut self, e: &Value, out: &mut Vec<AgentEvent>);
+    /// Does a system prompt given on resume reach the session? Claude Code and Codex fix it when the session starts, so what
+    /// changed travels with the next message (see `prompt.rs`). True for a harness not checked yet, so nothing is injected twice.
+    fn applies_system_on_resume(&self) -> bool {
+        true
+    }
     /// The stream ended: what is still owed, e.g. the usage of a run that was cut short.
     fn finish(&mut self, _out: &mut Vec<AgentEvent>) {}
     /// Models this harness can run here, with their reasoning efforts. Blocking.

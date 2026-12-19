@@ -1,5 +1,5 @@
 //! Claude Code CLI: `claude -p --output-format stream-json`.
-//! Resumes with `--resume <session id>`. The system prompt is applied fresh every run.
+//! Resumes with `--resume <session id>`. The system prompt is recorded when the session starts, not applied on resume.
 
 use super::{describe, new_uuid, num, read_capped, run_limited, str_of, tool_list, CONFIG_MAX, Adapter, AgentEvent, ModelOption, RunInput, Turn, UsageDetail};
 use crate::NoSecrets;
@@ -53,6 +53,12 @@ impl Claude {
 impl Adapter for Claude {
     fn bin(&self) -> &'static str {
         "claude"
+    }
+
+    /// Checked on 2.1.351: the system prompt is recorded when the session starts (`--system-prompt-snapshot`, on by default) and a
+    /// resume sends that record, whatever the launch passes. A compaction records the next one.
+    fn applies_system_on_resume(&self) -> bool {
+        false
     }
 
     fn args(&mut self, input: &RunInput, _out: &mut Vec<AgentEvent>) -> Vec<String> {
@@ -157,6 +163,7 @@ impl Adapter for Claude {
             "system" if str_of(e, "subtype") == "compact_boundary" => {
                 self.seen.compactions += 1;
                 out.push(AgentEvent::Activity);
+                out.push(AgentEvent::Compacted);
             }
             "user" => {
                 if counted {

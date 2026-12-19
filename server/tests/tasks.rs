@@ -193,7 +193,13 @@ impl Server {
     }
 
     /// Every harness start of this Bot: its prompts, in order.
+    /// A resumed run may start with a SuperBot update: `runs` leaves it out, `raw_runs` keeps it.
     fn runs(&self, bot: &str) -> Vec<String> {
+        const END: &str = "[End of the update.]";
+        self.raw_runs(bot).into_iter().map(|p| if p.starts_with("[SuperBot update") { p.split_once(END).map_or(p.clone(), |(_, rest)| rest.trim_start().into()) } else { p }).collect()
+    }
+
+    fn raw_runs(&self, bot: &str) -> Vec<String> {
         self.read("runs").lines().filter_map(|l| l.strip_prefix(&format!("{bot} "))).map(String::from).collect()
     }
 
@@ -2788,7 +2794,7 @@ fn settings_are_for_the_logged_in_user_only() {
 fn a_saved_setting_wins_over_the_env_until_removed() {
     let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("MAX_WORKERS", "5")]);
     let v = s.json("GET", "/api/settings", Value::Null);
-    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days")]);
+    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("prompt_updates")]);
     assert_eq!(setting(&s, "session_days"), json!({ "key": "session_days", "value": 30, "source": "default", "default": 30, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "session_idle_days"), json!({ "key": "session_idle_days", "value": 7, "source": "default", "default": 7, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "max_workers"), json!({ "key": "max_workers", "value": 5, "source": "env", "default": 5, "min": 1, "max": 6, "type": "int" }));
@@ -4161,4 +4167,34 @@ fn telegram_status_limits_and_tasks_only_read() {
     // Nothing reached a Bot.
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!((messages(&main), messages(&b), messages(&st)), before);
+}
+
+#[test]
+fn a_resumed_session_hears_what_changed_once() {
+    let s = Server::start();
+    let b = s.bot("Ben");
+    s.user(&b, "one");
+    s.idle();
+    std::fs::write(s.dir.join(format!("data/bots/{b}/MEMORY.md")), "# Ben\n\nLikes tea.").unwrap();
+    s.user(&b, "two");
+    s.idle();
+    s.user(&b, "three");
+    s.idle();
+    let runs = s.raw_runs(&b);
+    assert_eq!(runs.len(), 3);
+    assert!(runs[1].starts_with("[SuperBot update.") && runs[1].contains("Likes tea.") && runs[1].ends_with("two"), "{}", runs[1]);
+    assert!(!runs[1].contains("<user>"), "only what changed");
+    assert_eq!(runs[2], "three", "told once");
+}
+
+#[test]
+fn prompt_updates_can_be_turned_off() {
+    let s = Server::with(new_dir(), &[("PROMPT_UPDATES", "0")]);
+    let b = s.bot("Ben");
+    s.user(&b, "one");
+    s.idle();
+    std::fs::write(s.dir.join(format!("data/bots/{b}/MEMORY.md")), "# Ben\n\nLikes tea.").unwrap();
+    s.user(&b, "two");
+    s.idle();
+    assert_eq!(s.raw_runs(&b), ["one", "two"]);
 }

@@ -6,6 +6,7 @@ mod cron;
 mod db;
 mod login;
 mod health;
+mod prompt;
 mod runner;
 mod screen;
 mod settings;

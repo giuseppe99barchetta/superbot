@@ -10,7 +10,7 @@ One Rust binary, `botd`. It serves the web app, stores everything in SQLite, and
 - **A run** spawns the harness CLI in the shared workspace, streams its JSON events, and saves each text block as a chat bubble.
 - **Live updates** go to the browser over one Server-Sent Events stream: new messages, streaming text, tasks, and what the Bot is doing ("Running: ls"). Every change sends an update, and what the updates say about a Bot or a task is read and sent under one lock, so the last one is always right. After a reconnect the browser reads everything again, and updates that come meanwhile go on top.
 - **What you see of the workers**: a Bot's icon shows how many things it is doing, from two up. Its conversation counts, queued tasks don't. Click its name at the top for the list: active, queued, and the last five that ended, each with its own Stop.
-- **Memory** is plain files, re-sent in the system prompt every run. The Bot edits them itself:
+- **Memory** is plain files, put in the system prompt when a session starts. A resumed session keeps that prompt (Claude Code and Codex ignore a new one), so what changed since (memory, Bot list, screen setup, clock) goes at the start of its next message, once, as a "SuperBot update" that says which part it replaces. A change in the rules replaces the whole prompt. `session_prompt` holds what each session was told. `PROMPT_UPDATES=0` turns this off. The Bot edits them itself:
   - `DATA_DIR/bots/<id>/MEMORY.md`: one Bot's job, rules, and work log.
   - `DATA_DIR/USER.md`: facts about the user, shared by all Bots.
 - **The computer** is `WORKSPACE_DIR`, shared by all Bots, like Grok Bot's shared VM.
@@ -46,7 +46,7 @@ One Rust binary, `botd`. It serves the web app, stores everything in SQLite, and
 
 Each adapter is one file in `server/src/adapters/`. It builds the command line and maps the CLI's JSON lines to events: session, text delta, text, tool, error, and usage.
 
-- **Claude Code**: `claude -p --output-format stream-json --resume <id>`. System prompt via `--append-system-prompt`, fresh every run.
+- **Claude Code**: `claude -p --output-format stream-json --resume <id>`. System prompt via `--append-system-prompt`; the session keeps the first one until it is compacted.
 - **Codex**: `codex exec --json`, then `codex exec resume <id>`. Instructions via `-c developer_instructions=...`. Codex only reads them when a session starts, so later memory edits reach it through the memory file.
 - **Pi**: `pi --mode json --session-dir <bot dir> --session-id <id>`. System prompt via `--append-system-prompt`.
 
