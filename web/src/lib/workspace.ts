@@ -30,10 +30,25 @@ export function attachments(text: string, bot: string): Resource[] {
     .map(hit => ({ bot, area: "attachments", path: hit[1] }));
 }
 
-/** What the user typed: the "Attachment: name / File path: ..." lines the composer adds for the Bot are not shown (the chip is). */
-export function userText(text: string) {
-  return text.replace(/^Attachment: [^\r\n]*\r?\nFile path: [^\r\n]*(\r?\n|$)/gm, "").trim();
+export type Attached = { name: string; res?: Resource };
+const ATT = /^\s*Attachment:[ \t]*(.*?)\s*$/, PATH = /^\s*File path:[ \t]*(.+?)\s*$/, OURS = /\/attachments\/([a-f0-9]{32})\/([^/]+)$/;
+/** Splits a sent message into what the user typed and the files the composer added for the Bot ("Attachment: name" + "File path: ..."; a lone
+ *  path under /attachments/ too). Only files the app saved (/attachments/<id>/<file>) get a `res`, so the file endpoint can serve them. */
+export function parseAttachments(text: string, bot = ""): { text: string; items: Attached[] } {
+  const lines = text.split(/\r?\n/), keep: string[] = [], items: Attached[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const a = ATT.exec(lines[i]), path = PATH.exec(a ? lines[i + 1] ?? "" : lines[i]);
+    const hit = path && OURS.exec(path[1]);
+    if (!path || (!a && !hit)) { keep.push(lines[i]); continue; }
+    if (a) i++;
+    const file = hit ? hit[2] : path[1].split("/").at(-1)!;
+    items.push({ name: a?.[1] || file, ...(hit && { res: { bot, area: "attachments", path: `${hit[1]}/${hit[2]}` } }) });
+  }
+  return { text: keep.join("\n").trim(), items };
 }
+
+/** What the user typed: the attachment lines are not shown (the preview or chip is). */
+export const userText = (text: string) => parseAttachments(text).text;
 
 export function branchContext(messages: Message[], id: number) {
   const end = messages.findIndex(m => m.id === id);

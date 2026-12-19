@@ -1,7 +1,8 @@
 <script lang="ts">
   // Developer A: the chat. Header, messages (Markdown, cards, events), the live answer, empty state, then the composer.
   import { tick, onDestroy } from "svelte";
-  import { attachments, branchContext, codeBlocks, userText } from "../lib/workspace.ts";
+  import { attachments, branchContext, codeBlocks, parseAttachments, userText } from "../lib/workspace.ts";
+  import Attachments from "./Attachments.svelte";
   import { messageContext } from "../lib/api.ts";
   import { store, botState } from "../lib/store.svelte.ts";
   import { md } from "../lib/md.ts";
@@ -247,7 +248,7 @@
 
 {#snippet actions(m: Message, md: boolean)}
   {@const pinned = pins.some(p => p.id === m.id)}
-  {#each attachments(m.text,m.botId) as item}
+  {#each m.role === "user" ? [] : attachments(m.text,m.botId) as item}
     <button class="attachment btn" onclick={() => {store.artifact=null;store.file=item;store.workspace("Files");}}><Icon name="attach"/>{item.path.split("/").at(-1)}</button>
   {/each}
   <div class="msg-actions" class:tapped={tapped === m.id || menu === m.id} role="group" aria-label="Message actions">
@@ -305,7 +306,7 @@
         {#each pins as pin (pin.id)}
           {@const message = list?.find(m => m.id === pin.id)}
           <div>
-            <button onclick={(e) => { e.currentTarget.closest("details")!.open = false; store.target = pin; }}>{message?.text ?? `Earlier message #${pin.id}`}</button>
+            <button onclick={(e) => { e.currentTarget.closest("details")!.open = false; store.target = pin; }}>{(message && userText(message.text)) || `Earlier message #${pin.id}`}</button>
             <button class="btn-icon" aria-label="Unpin message" onclick={() => store.togglePin(pin.bot, pin.id)}><Icon name="close" /></button>
           </div>
         {/each}
@@ -349,7 +350,8 @@
             {#if older.length && i === older.length}<div class="day">Recent messages</div>{/if}
             {#if i === 0 || dayOf(m.at) !== dayOf(list[i - 1].at)}<div class="day"><span>{dayLabel(m.at)}</span></div>{/if}
             {#if m.role === "user"}
-              <div class="msg you" class:fresh={fresh(m)} data-mid={m.id}>{#if userText(m.text) || !attachments(m.text,m.botId).length}<div class="bubble prose">{#each userText(m.text).split("\n") as line, j (j)}{#if j}<br />{/if}{line}{/each}</div>{/if}<time datetime={new Date(m.at).toISOString()}>{hhmm(m.at)}</time>{@render actions(m, false)}</div>
+              {@const u = parseAttachments(m.text, m.botId)}
+              <div class="msg you" class:fresh={fresh(m)} data-mid={m.id}>{#if u.items.length}<Attachments items={u.items} />{/if}{#if u.text || !u.items.length}<div class="bubble prose">{#each u.text.split("\n") as line, j (j)}{#if j}<br />{/if}{line}{/each}</div>{/if}<time datetime={new Date(m.at).toISOString()}>{hhmm(m.at)}</time>{@render actions(m, false)}</div>
             {:else if m.role === "routine"}
               <div class="event" data-mid={m.id} data-kind="routine" class:fresh={fresh(m)}><Icon name="routine" /><span><b>Routine</b> · {m.text}</span><span class="event-meta">{hhmm(m.at)}</span></div>
             {:else if m.role === "peer" || m.role === "reply"}
