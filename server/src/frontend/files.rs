@@ -121,6 +121,18 @@ pub async fn files(
     Ok(response)
 }
 
+/// A Bot's MEMORY.md for the search, cut at 64 KB; None if missing or not a plain file.
+pub(crate) fn memory_head(bot_dir: PathBuf) -> Option<String> {
+    let file = open(child(&open(bot_dir).ok()?, "MEMORY.md")).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.nlink() != 1 {
+        return None;
+    }
+    let mut bytes = vec![];
+    file.take(64 * 1024).read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 fn read_memory(dir: &fs::File) -> Res<String> {
     String::from_utf8(read_file(open(child(dir, "MEMORY.md"))?, 256 * 1024)?)
         .map_err(|_| bad("Memory must be UTF-8"))

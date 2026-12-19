@@ -52,6 +52,54 @@ pub async fn search(
     Ok(Json(json!(results)))
 }
 
+/// The palette's search: chat messages, tasks and the Bots' MEMORY.md. Same rules as /api/messages/search; the query is never logged.
+pub async fn search_all(
+    State(app): State<AppState>,
+    Extension(user): Extension<User>,
+    headers: HeaderMap,
+    Query(q): Query<Search>,
+) -> Res {
+    browser(user, &headers)?;
+    let query = q.q.trim().to_string();
+    if query.is_empty() || query.chars().count() > 200 {
+        return Err(bad("Search needs 1–200 characters"));
+    }
+    let failed = |_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Search failed".into());
+    tokio::task::spawn_blocking(move || {
+        let (messages, tasks) = app.db.search_all(&query).map_err(failed)?;
+        Ok(Json(json!({ "messages": messages, "tasks": tasks, "memories": memories(&app, &query) })))
+    })
+    .await
+    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Search failed".into()))?
+}
+
+/// Lines of the Bots' MEMORY.md (first 64 KB) holding every word: 2 per Bot, 6 in all.
+fn memories(app: &AppState, query: &str) -> Vec<serde_json::Value> {
+    let words: Vec<String> = query.split_whitespace().take(8).map(fold).collect();
+    let mut found = Vec::new();
+    for bot in app.db.bots() {
+        let Some(text) = files::memory_head(app.bot_dir(&bot.id)) else { continue };
+        let lines = text.lines().enumerate().filter(|(_, l)| { let l = fold(l); words.iter().all(|w| l.contains(w.as_str())) });
+        for (i, line) in lines.take(2) {
+            found.push(json!({ "botId": bot.id, "line": i + 1, "snippet": crate::db::snip(line, &words[0]) }));
+        }
+        if found.len() >= 6 {
+            break;
+        }
+    }
+    found.truncate(6);
+    found
+}
+
+/// Lower case without accents, so "perche" finds "perché".
+/// shortcut: Latin-1 accents only; use Unicode normalization if memories in other scripts need it.
+fn fold(s: &str) -> String {
+    s.to_lowercase().chars().map(|c| match c {
+        'à'..='å' => 'a', 'ç' => 'c', 'è'..='ë' => 'e', 'ì'..='ï' => 'i', 'ñ' => 'n', 'ò'..='ö' => 'o', 'ù'..='ü' => 'u', 'ý' | 'ÿ' => 'y',
+        _ => c,
+    }).collect()
+}
+
 #[derive(Deserialize)]
 pub struct Upload {
     name: String,
