@@ -25,7 +25,30 @@ const FOLLOW_MS: i64 = 24 * 3_600_000;
 pub static ON: AtomicBool = AtomicBool::new(false);
 /// When getUpdates last answered (ms), 0 never: for the health check.
 pub static LAST_OK: AtomicI64 = AtomicI64::new(0);
-const HELP: &str = "Write a message for the main Bot, or /name text for another Bot. /bots lists them. /status, /limits, /tasks [id] show how things are (these names win over a Bot's).";
+const HELP: &str = "Write a message for the main Bot, or /name text for another Bot. /bots lists them.\n\
+Read only: /oggi (summary), /stato (/status), /approvazioni (pending, with buttons), /limiti (/limits), /costi (limits and use today), /salute (health), /task [id] (/tasks), /ultimi (last 5 finished).\n\
+/stop cancels every open task and pauses the routines, after a confirmation button.\n\
+These names win over a Bot's.";
+/// How long the \"Si, ferma tutto\" button of /stop stays valid.
+const STOP_MS: i64 = 10 * 60_000;
+/// Fixed commands: (name, description in Italian). They win over a Bot called the same.
+const FIXED: [(&str, &str); 15] = [
+    ("start", "Come si usa"),
+    ("help", "Elenco dei comandi"),
+    ("bots", "I Bot e cosa fanno"),
+    ("oggi", "Sintesi di oggi"),
+    ("stato", "Bot, coda e avvisi"),
+    ("status", "Bot, coda e avvisi"),
+    ("approvazioni", "Richieste in attesa"),
+    ("limiti", "Limiti e costi di oggi"),
+    ("limits", "Limiti e costi di oggi"),
+    ("costi", "Limiti e consumo di oggi"),
+    ("salute", "Servizio, memoria, disco, coda"),
+    ("task", "Ultimi task o /task <id>"),
+    ("tasks", "Ultimi task o /tasks <id>"),
+    ("ultimi", "Ultimi 5 task conclusi"),
+    ("stop", "Ferma tutto (chiede conferma)"),
+];
 
 /// What to answer: plain text, Markdown, or a report read off the async threads.
 enum Reply {
@@ -33,6 +56,12 @@ enum Reply {
     Md(String),
     Status,
     Limits,
+    Today,
+    Costs,
+    Health,
+    Recent,
+    /// Messages with their own buttons: (HTML, markup).
+    Cards(Vec<Out>),
 }
 
 #[derive(Clone)]
@@ -102,6 +131,7 @@ pub fn start(app: Arc<App>) {
         let tg = Tg { token, chat };
         let wake = Arc::new(Notify::new());
         tokio::spawn(send_loop(app.clone(), tg.clone(), wake.clone()));
+        tokio::spawn(commands_loop(app.clone(), tg.clone()));
         poll_loop(app, tg, wake).await;
         drop(lock);
     });
@@ -323,14 +353,24 @@ async fn handle(app: &Arc<App>, tg: &Tg, update: i64, u: &Value, bridge_mid: i64
         let app = app.clone();
         async move { tokio::task::spawn_blocking(move || f(&app)).await.unwrap_or_default() }
     };
+    let mut cards = vec![];
     let parts = match reply {
         Some(Reply::Plain(t)) => Some(html::split(&html::escape(&t))),
         Some(Reply::Md(t)) => Some(html::split(&html::to_html(&t))),
         Some(Reply::Status) => Some(html::split(&html::to_html(&report(status).await))),
         Some(Reply::Limits) => Some(html::split(&html::to_html(&report(limits).await))),
+        Some(Reply::Today) => Some(html::split(&html::to_html(&report(today_report).await))),
+        Some(Reply::Costs) => Some(html::split(&html::to_html(&report(costs).await))),
+        Some(Reply::Health) => Some(html::split(&html::to_html(&report(health_report).await))),
+        Some(Reply::Recent) => Some(html::split(&html::to_html(&report(recent).await))),
+        Some(Reply::Cards(c)) => {
+            cards = c;
+            None
+        }
         None => None,
     };
-    let replies: Vec<_> = parts.into_iter().map(|p| (p, None)).collect();
+    let mut replies: Vec<_> = parts.into_iter().map(|p| (p, None)).collect();
+    replies.extend(cards.into_iter().map(|(t, m)| (html::split(&t), m.map(|m| m.to_string()))));
     if let Some(Some(msg)) = app.db.tg_deliver(update, text.as_ref().map(|(b, t)| (*b, t.as_str())), &replies) {
         app.push_message(&msg);
         app.enqueue(msg);
@@ -360,6 +400,12 @@ fn route(app: &App, m: &Value) -> (Option<(String, String)>, Option<Reply>) {
                 // Read only. These names win over a Bot called the same.
                 ("status" | "stato", _, _) => return (None, Some(Reply::Status)),
                 ("limits" | "limiti", _, _) => return (None, Some(Reply::Limits)),
+                ("oggi", _, _) => return (None, Some(Reply::Today)),
+                ("costi", _, _) => return (None, Some(Reply::Costs)),
+                ("salute", _, _) => return (None, Some(Reply::Health)),
+                ("ultimi", _, _) => return (None, Some(Reply::Recent)),
+                ("approvazioni", _, _) => return (None, Some(approvals(app))),
+                ("stop", _, _) => return (None, Some(stop_card())),
                 ("tasks" | "task", _, "") => return (None, Some(Reply::Md(tasks(app)))),
                 ("tasks" | "task", _, id) => {
                     let id = id.trim_start_matches('#');
@@ -483,12 +529,154 @@ fn task(t: &crate::db::Task) -> String {
     out.join("\n")
 }
 
+/// The commands for the "/" menu: the fixed ones, then one per visible Bot ("Scrivi a <Nome>"), within
+/// Telegram's limits. A Bot whose name is a fixed command, is not [a-z0-9_]{1,32}, or is shared with
+/// another Bot isn't listed (typing it still works, as route() decides).
+fn command_list(bots: &[crate::db::Bot]) -> Vec<(String, String)> {
+    let mut list: Vec<(String, String)> = FIXED.iter().map(|(c, d)| (c.to_string(), d.to_string())).collect();
+    for b in bots.iter().filter(|b| !b.hidden) {
+        let s = slug(&b.name);
+        let valid = (1..=32).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+        let unique = bots.iter().filter(|o| slug(&o.name) == s).count() == 1;
+        if valid && unique && !FIXED.iter().any(|(c, _)| *c == s) {
+            list.push((s, format!("Scrivi a {}", b.name.chars().take(100).collect::<String>())));
+        }
+    }
+    if list.len() > 100 {
+        log(&format!("{} commands: only the first 100 go in the menu", list.len()));
+        list.truncate(100);
+    }
+    list
+}
+
+/// Keeps Telegram's "/" menu equal to command_list: at start and when the Bots change. A failure is only logged.
+async fn commands_loop(app: Arc<App>, tg: Tg) {
+    let mut tried: Option<Vec<(String, String)>> = None;
+    let mut done = false;
+    loop {
+        let list = command_list(&app.db.bots());
+        if tried.as_ref() != Some(&list) || !done {
+            let body = json!({ "commands": list.iter().map(|(c, d)| json!({ "command": c, "description": d })).collect::<Vec<_>>() });
+            match call(&tg, "setMyCommands", &body, 20).await {
+                Ok(_) => done = true,
+                Err(f) => {
+                    if tried.as_ref() != Some(&list) {
+                        let why = match f {
+                            Fail::Wait(s) => format!("wait {s}s"),
+                            Fail::Denied => "denied".into(),
+                            Fail::Refused(c) => format!("HTTP {c}"),
+                            _ => "no answer".into(),
+                        };
+                        log(&format!("setMyCommands failed ({why}); trying again every 30 s"));
+                    }
+                    done = false;
+                }
+            }
+            tried = Some(list);
+        }
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
+}
+
+/// /approvazioni: each pending approval, with the same buttons as when it arrived.
+fn approvals(app: &App) -> Reply {
+    let mut cards = vec![];
+    for b in app.db.bots() {
+        for c in app.db.open_cards(&b.id, now()).into_iter().filter(|c| c["approval"] == json!(true)) {
+            let text = html::escape(&format!("Approval needed [{}]: {}", b.name, c["title"].as_str().unwrap_or("")));
+            let btn = |i: usize, t: &str| json!({ "text": t, "callback_data": format!("approval:{}:{i}", c["id"]) });
+            cards.push((text, Some(json!({ "inline_keyboard": [[btn(0, "Approve"), btn(1, "Deny")]] }))));
+        }
+    }
+    if cards.is_empty() {
+        return Reply::Plain("Nessuna approvazione in attesa.".into());
+    }
+    cards.truncate(10);
+    Reply::Cards(cards)
+}
+
+/// /stop: only asks. The button carries the time, so an old one does nothing.
+fn stop_card() -> Reply {
+    let data = format!("stop:{}", now());
+    Reply::Cards(vec![(
+        html::escape("Fermare tutto? Cancello i task aperti e sospendo le routine (si riattivano dall'app)."),
+        Some(json!({ "inline_keyboard": [[{ "text": "Sì, ferma tutto", "callback_data": data }]] })),
+    )])
+}
+
+/// The confirmed /stop: cancels every open task, as `botctl cancel` does, and switches the routines off.
+fn stop_all(app: &Arc<App>) -> String {
+    let open: Vec<_> = app.db.all_tasks(None).into_iter().filter(|t| t.finished_at.is_none()).collect();
+    let stopped = open.iter().filter(|t| app.cancel(t.id).is_ok()).count();
+    let mut routines = 0;
+    for r in app.db.routines(None).into_iter().filter(|r| r.enabled) {
+        app.db.update_routine(&r.id, None, None, None, Some(false), None);
+        app.push_routine(&r.bot_id, &r.id);
+        routines += 1;
+    }
+    log(&format!("/stop: {stopped} tasks cancelled, {routines} routines paused"));
+    format!("Fermato: {stopped} task, {routines} routine sospese.")
+}
+
+/// Tokens and API-equivalent cost since midnight.
+fn use_today(app: &App) -> Option<String> {
+    let u = app.db.usage(crate::runner::today().0, None);
+    let sum = |k: &str| u.iter().filter_map(|r| r[k].as_f64()).sum::<f64>();
+    (!u.is_empty()).then(|| format!("Today: {:.0}k tokens in, {:.0}k out, ${:.2} API-equivalent", sum("input") / 1e3, sum("output") / 1e3, sum("costUsd")))
+}
+
+/// /oggi: who works, open tasks, approvals waiting, use today.
+fn today_report(app: &App) -> String {
+    let bots = app.db.bots();
+    let working: Vec<String> = bots.iter().filter(|b| !b.hidden && app.bot_view(b)["active"] != json!(0)).map(|b| md(&b.name)).collect();
+    let open: Vec<_> = app.db.all_tasks(None).into_iter().filter(|t| t.finished_at.is_none()).collect();
+    let running = open.iter().filter(|t| t.status == "running").count();
+    let waiting: usize = bots.iter().map(|b| app.db.open_cards(&b.id, now()).iter().filter(|c| c["approval"] == json!(true)).count()).sum();
+    let mut out = vec![
+        format!("Working: {}", if working.is_empty() { "nobody".into() } else { working.join(", ") }),
+        format!("Tasks: {running} running, {} queued", open.len() - running),
+        format!("Approvals waiting: {waiting}"),
+    ];
+    out.extend(use_today(app).map(|u| md(&u)));
+    out.join("\n")
+}
+
+/// /costi: the limits, and what was used today.
+fn costs(app: &App) -> String {
+    [Some(limits(app)), use_today(app).map(|u| md(&u))].into_iter().flatten().collect::<Vec<_>>().join("\n")
+}
+
+/// /salute: service, memory, disk, queue, warnings.
+fn health_report(app: &App) -> String {
+    let h = crate::health::check(&app.cfg.data_dir);
+    let gb = |v: &Value, k: &str| v.as_u64().map(|b| format!("{:.1} GB {k}", b as f64 / 1e9));
+    let mut out = vec![format!("Service: up, level {}", h["level"].as_str().unwrap_or("?"))];
+    out.push(format!("Memory: {}", gb(&h["mem"]["available"], "free").unwrap_or("unknown".into())));
+    out.push(format!("Disk: {}", gb(&h["disk"]["free"], "free").unwrap_or("unknown".into())));
+    let open = app.db.all_tasks(None).into_iter().filter(|t| t.finished_at.is_none()).count();
+    out.push(format!("Queue: {open} open tasks"));
+    out.push(format!("Telegram: {}", if h["telegram"]["lastOkAt"].is_null() { "no answer yet" } else { "ok" }));
+    out.extend(h["warnings"].as_array().into_iter().flatten().filter_map(|w| Some(format!("⚠ {}", crate::health::words(w.as_str()?)))));
+    out.join("\n")
+}
+
+/// /ultimi: the last 5 tasks that ended, done or not.
+fn recent(app: &App) -> String {
+    let mut list: Vec<_> = app.db.all_tasks(Some(now() - 30 * 24 * 3_600_000)).into_iter().filter(|t| t.finished_at.is_some()).collect();
+    list.sort_by_key(|t| -t.id);
+    let lines: Vec<String> = list.iter().take(5).map(|t| format!("#{} {} — {} ({})", t.id, md(t.bot_name.as_deref().unwrap_or("deleted Bot")), t.status, age(now() - t.finished_at.unwrap_or(0)))).collect();
+    if lines.is_empty() { "No finished tasks in the last 30 days.".into() } else { lines.join("\n") }
+}
+
 /// A button on an approval card: answers it. None if the press isn't the user's.
 fn answer_button(app: &Arc<App>, tg: &Tg, q: &Value) -> Option<String> {
     if q["from"]["id"].as_i64() != Some(tg.chat) || q["message"]["chat"]["id"].as_i64() != Some(tg.chat) {
         return None;
     }
     let data = q["data"].as_str().unwrap_or("");
+    if let Some(at) = data.strip_prefix("stop:") {
+        return Some(if at.parse::<i64>().is_ok_and(|at| (0..STOP_MS).contains(&(now() - at))) { stop_all(app) } else { "Expired: send /stop again".into() });
+    }
     let picked = data.strip_prefix("approval:").and_then(|d| d.split_once(':')).and_then(|(m, o)| Some((m.parse::<i64>().ok()?, o.parse::<u64>().ok()?)));
     Some(match picked.and_then(|(mid, opt)| Some((app.db.message(mid)?, opt))) {
         Some((m, opt)) => match app.answer_approval(&m.bot_id, m.id, opt) {
@@ -612,5 +800,112 @@ mod tests {
         assert!(!mine(&tg, &m(json!({ "from": { "id": 7 } }))));
         assert!(!mine(&tg, &m(json!({ "forward_origin": {} }))));
         assert!(!mine(&tg, &m(json!({ "text": null, "photo": [] }))));
+    }
+
+    fn app(name: &str) -> Arc<App> {
+        let dir = std::env::temp_dir().join(format!("sb-tg-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("ws/tasks")).unwrap();
+        let db = crate::db::Db::open(&dir.join("app.sqlite")).unwrap();
+        let limits = crate::runner::Limits::read(&db);
+        let cfg = crate::runner::Config {
+            data_dir: dir.clone(), workspace: dir.join("ws"), user_name: "u".into(), bin_dir: dir.clone(), api_url: String::new(),
+            bot_token: String::new(), run_timeout: Duration::from_secs(1), max_task_timeout: 1, quota_pause: Duration::from_secs(1),
+            ask_timeout: Duration::from_secs(1), default_harness: "pi".into(), limits,
+        };
+        App::new(db, cfg, None)
+    }
+
+    fn say(app: &App, text: &str) -> (Option<(String, String)>, Option<Reply>) {
+        route(app, &json!({ "text": text }))
+    }
+
+    #[test]
+    fn every_command_answers_and_none_reaches_a_bot() {
+        let app = app("route");
+        app.db.create_bot("Main", "#000", "circle", "pi", None, true);
+        app.db.create_bot("Stato", "#000", "circle", "pi", None, false); // same name as a fixed command
+        for (text, ok) in [
+            ("/start", matches!(say(&app, "/start").1, Some(Reply::Plain(ref t)) if t == HELP)),
+            ("/help", matches!(say(&app, "/help").1, Some(Reply::Plain(_)))),
+            ("/bots", matches!(say(&app, "/bots").1, Some(Reply::Plain(_)))),
+            ("/status", matches!(say(&app, "/status").1, Some(Reply::Status))),
+            ("/stato", matches!(say(&app, "/stato").1, Some(Reply::Status))),
+            ("/limits", matches!(say(&app, "/limits").1, Some(Reply::Limits))),
+            ("/limiti@MyBot", matches!(say(&app, "/limiti@MyBot").1, Some(Reply::Limits))),
+            ("/tasks", matches!(say(&app, "/tasks").1, Some(Reply::Md(_)))),
+            ("/task 99", matches!(say(&app, "/task 99").1, Some(Reply::Plain(ref t)) if t == "No task #99.")),
+            ("/oggi", matches!(say(&app, "/oggi").1, Some(Reply::Today))),
+            ("/costi", matches!(say(&app, "/costi").1, Some(Reply::Costs))),
+            ("/salute", matches!(say(&app, "/salute").1, Some(Reply::Health))),
+            ("/ultimi", matches!(say(&app, "/ultimi").1, Some(Reply::Recent))),
+            ("/approvazioni", matches!(say(&app, "/approvazioni").1, Some(Reply::Plain(ref t)) if t.contains("Nessuna"))),
+            ("/stop", matches!(say(&app, "/stop").1, Some(Reply::Cards(ref c)) if c.len() == 1 && c[0].1.as_ref().unwrap().to_string().contains("stop:"))),
+        ] {
+            assert!(ok, "{text}");
+            assert!(say(&app, text).0.is_none(), "{text} must not be delivered to a Bot");
+        }
+        let (deliver, reply) = say(&app, "/stato dai");
+        assert!(deliver.is_none() && matches!(reply, Some(Reply::Status)), "a fixed name wins over a Bot");
+        assert!(say(&app, "ciao").0.is_some(), "plain text goes to the main Bot");
+    }
+
+    #[test]
+    fn the_reports_run_on_an_empty_database() {
+        let app = app("reports");
+        app.db.create_bot("Main", "#000", "circle", "pi", None, true);
+        for r in [today_report(&app), health_report(&app), recent(&app)] {
+            assert!(!r.is_empty());
+        }
+        assert!(today_report(&app).contains("Approvals waiting: 0"));
+    }
+
+    #[test]
+    fn pending_approvals_come_with_buttons() {
+        let app = app("approvals");
+        let b = app.db.create_bot("Main", "#000", "circle", "pi", None, true);
+        let q = json!({ "title": "Deploy?", "options": ["Approve", "Deny"], "approval": true, "expiresAt": now() + 60_000 });
+        let m = app.db.add_message(&b.id, "bot", "", Some(&q), false, None);
+        let Reply::Cards(c) = approvals(&app) else { panic!("cards") };
+        assert_eq!(c.len(), 1);
+        assert!(c[0].0.contains("Deploy?"));
+        assert!(c[0].1.as_ref().unwrap().to_string().contains(&format!("approval:{}:0", m.id)));
+    }
+
+    #[test]
+    fn stop_needs_a_fresh_confirmation() {
+        let app = app("stop");
+        let b = app.db.create_bot("Main", "#000", "circle", "pi", None, true);
+        let r = app.db.add_routine(&b.id, "r", "0 9 * * *", "do", "always");
+        let tg = Tg { token: String::new(), chat: 42 };
+        let press = |from: i64, data: String| answer_button(&app, &tg, &json!({ "from": { "id": from }, "message": { "chat": { "id": 42 } }, "data": data }));
+        assert!(press(7, format!("stop:{}", now())).is_none(), "only the user");
+        assert!(press(42, format!("stop:{}", now() - STOP_MS - 1)).unwrap().starts_with("Expired"));
+        assert!(press(42, "stop:x".into()).unwrap().starts_with("Expired"));
+        assert!(app.db.routine(&r.id).unwrap().enabled, "nothing happened yet");
+        assert!(press(42, format!("stop:{}", now())).unwrap().starts_with("Fermato"));
+        assert!(!app.db.routine(&r.id).unwrap().enabled);
+    }
+
+    #[test]
+    fn the_menu_follows_telegrams_limits() {
+        let bot = |name: &str, hidden: bool| crate::db::Bot {
+            id: name.into(), name: name.into(), color: String::new(), shape: String::new(), harness: "pi".into(), model: None, effort: None,
+            profile: None, session_id: None, primary: false, hidden, unread: false, created_at: 0,
+        };
+        let names = |bots: &[crate::db::Bot]| command_list(bots).into_iter().map(|c| c.0).collect::<Vec<_>>();
+        let fixed = FIXED.len();
+        let l = command_list(&[bot("Sara Rossi", false), bot("Stop", false), bot("Dup", false), bot("dup", false), bot("Nascosto", true), bot("Città", false), bot(&"x".repeat(33), false), bot("---", false)]);
+        assert_eq!(l.len(), fixed + 1, "{l:?}");
+        assert_eq!(l[fixed], ("sararossi".to_string(), "Scrivi a Sara Rossi".to_string()));
+        let many: Vec<_> = (0..120).map(|i| bot(&format!("bot{i}"), false)).collect();
+        let l = command_list(&many);
+        assert_eq!(l.len(), 100);
+        assert!(l.iter().all(|(c, d)| (1..=32).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') && (1..=256).contains(&d.chars().count())));
+        assert_eq!(names(&[]).len(), fixed);
+        let mut u = names(&[]);
+        u.sort();
+        u.dedup();
+        assert_eq!(u.len(), fixed, "no repeated name");
     }
 }
