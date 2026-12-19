@@ -204,7 +204,10 @@ fn usage_lines(list: &str) -> String {
         let mins = u["ms"].as_i64().unwrap_or(0) / 60_000;
         let time = if mins >= 60 { format!("{}h {}m", mins / 60, mins % 60) } else { format!("{mins}m") };
         // A subscription pays a fixed price: this is only what the API would charge.
-        let cost = u["costUsd"].as_f64().map(|c| format!(", ${c:.2} API equivalent")).unwrap_or_default();
+        // Older runs counted a session's earlier runs again: they are shown apart, and as the most they could be.
+        let cost = u["costUsd"].as_f64().map(|c| format!(", ${c:.2} API equivalent")).unwrap_or_default()
+            + &u["costUnverifiedUsd"].as_f64().map(|c| format!(", up to ${c:.2} more from earlier runs (unverified)")).unwrap_or_default()
+            + &u["partialRuns"].as_i64().filter(|n| *n > 0).map(|n| format!(", {n} cut short (tokens up to then)")).unwrap_or_default();
         format!(
             "{} ({}): {} runs, {} in ({} cached), {} out, {time}{cost}",
             u["botName"].as_str().unwrap_or("a deleted Bot"), u["harness"].as_str().unwrap_or("?"), u["runs"], n(&u["input"]), n(&u["cached"]), n(&u["output"])
@@ -266,10 +269,11 @@ mod tests {
     #[test]
     fn usage_per_bot() {
         let list = r#"[{"botId":"a","botName":"Ben","harness":"codex","runs":12,"input":1234567,"output":34000,"cached":900000,"costUsd":null,"ms":3900000},
-            {"botId":"b","botName":null,"harness":"claude","runs":1,"input":40172,"output":75,"cached":11852,"costUsd":0.1834,"ms":4210}]"#;
+            {"botId":"b","botName":null,"harness":"claude","runs":1,"input":40172,"output":75,"cached":11852,"costUsd":0.1834,"ms":4210},
+            {"botId":"c","botName":"Cy","harness":"claude","runs":3,"input":1000,"output":5,"cached":900,"costUsd":null,"costUnverifiedUsd":1.5,"partialRuns":1,"ms":60000}]"#;
         assert_eq!(
             usage_lines(list),
-            "Ben (codex): 12 runs, 1.2M in (900k cached), 34k out, 1h 5m\na deleted Bot (claude): 1 runs, 40k in (11k cached), 75 out, 0m, $0.18 API equivalent"
+            "Ben (codex): 12 runs, 1.2M in (900k cached), 34k out, 1h 5m\na deleted Bot (claude): 1 runs, 40k in (11k cached), 75 out, 0m, $0.18 API equivalent\nCy (claude): 3 runs, 1k in (900 cached), 5 out, 1m, up to $1.50 more from earlier runs (unverified), 1 cut short (tokens up to then)"
         );
         assert_eq!(usage_lines("[]"), "No runs in this time.");
         assert_eq!((ago("30m"), ago("24h"), ago("7d")), (Some(1_800_000), Some(86_400_000), Some(604_800_000)));

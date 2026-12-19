@@ -1,14 +1,53 @@
 //! Claude Code CLI: `claude -p --output-format stream-json`.
 //! Resumes with `--resume <session id>`. The system prompt is applied fresh every run.
 
-use super::{describe, new_uuid, num, read_capped, run_limited, str_of, tool_list, CONFIG_MAX, Adapter, AgentEvent, ModelOption, RunInput};
+use super::{describe, new_uuid, num, read_capped, run_limited, str_of, tool_list, CONFIG_MAX, Adapter, AgentEvent, ModelOption, RunInput, Turn, UsageDetail};
 use crate::NoSecrets;
 use serde_json::{json, Value};
+
+/// Most model calls kept per run. A longer run still counts in the totals, but its later calls have no row.
+const MAX_TURNS: usize = 2000;
 
 #[derive(Default)]
 pub struct Claude {
     id: String,
     saw_turn: bool,
+    /// What the stream showed so far, kept apart from `result`: a run that is killed never sends one.
+    seen: UsageDetail,
+    /// Model call (message id) -> its place in `seen.turns`. Claude writes one `assistant` event per content block, all with the same usage.
+    calls: std::collections::HashMap<String, usize>,
+    /// The call being streamed, for `message_delta`.
+    current: Option<usize>,
+    /// Tool call id -> tool name, to say whose result it is.
+    tool_names: std::collections::HashMap<String, String>,
+    /// `result` came: the totals are final and sent.
+    reported: bool,
+}
+
+impl Claude {
+    /// The call `id` is in `seen.turns`, added if new. None beyond `MAX_TURNS`.
+    fn call(&mut self, id: &str, usage: &Value, model: &str) -> Option<usize> {
+        let at = match self.calls.get(id) {
+            Some(&i) => i,
+            None if self.seen.turns.len() >= MAX_TURNS => return None,
+            None => {
+                self.seen.turns.push(Turn::default());
+                self.calls.insert(id.into(), self.seen.turns.len() - 1);
+                if !model.is_empty() && !self.seen.models.iter().any(|m| m == model) {
+                    self.seen.models.push(model.into());
+                }
+                self.seen.turns.len() - 1
+            }
+        };
+        let t = self.seen.turns.get_mut(at)?;
+        // Later events of one call only add to what they said before (the output grows while it streams).
+        let (create, read) = (num(usage, "cache_creation_input_tokens"), num(usage, "cache_read_input_tokens"));
+        t.create = t.create.max(create);
+        t.read = t.read.max(read);
+        t.ctx = t.ctx.max(num(usage, "input_tokens") + create + read);
+        t.output = t.output.max(num(usage, "output_tokens"));
+        Some(at)
+    }
 }
 
 impl Adapter for Claude {
@@ -36,16 +75,26 @@ impl Adapter for Claude {
     }
 
     fn on_event(&mut self, e: &Value, out: &mut Vec<AgentEvent>) {
+        // A sub-agent's calls and Claude Code's own synthetic messages are not the main thread: they stay out of its calls.
+        let counted = e["parent_tool_use_id"].is_null() && str_of(&e["message"], "model") != "<synthetic>";
         match str_of(e, "type") {
             "stream_event" => {
                 let ev = &e["event"];
                 match str_of(ev, "type") {
+                    "message_start" if counted && str_of(&ev["message"], "model") != "<synthetic>" => {
+                        let m = &ev["message"];
+                        self.current = self.call(str_of(m, "id"), &m["usage"], str_of(m, "model"));
+                    }
+                    "message_delta" => {
+                        if let Some(t) = self.current.and_then(|i| self.seen.turns.get_mut(i)) {
+                            t.output = t.output.max(num(&ev["usage"], "output_tokens"));
+                        }
+                    }
                     "content_block_delta" if str_of(&ev["delta"], "type") == "text_delta" => {
                         out.push(AgentEvent::TextDelta(str_of(&ev["delta"], "text").into()))
                     }
                     "content_block_start" if !is_text(str_of(&ev["content_block"], "type")) => out.push(AgentEvent::Activity),
-                    "message_start" | "message_delta" | "message_stop" | "content_block_start" | "content_block_delta"
-                    | "content_block_stop" | "ping" => {}
+                    "message_stop" | "content_block_start" | "content_block_delta" | "content_block_stop" | "ping" => {}
                     _ => out.push(AgentEvent::Activity),
                 }
             }
@@ -55,13 +104,20 @@ impl Adapter for Claude {
                     self.saw_turn = true;
                     out.push(AgentEvent::Session(self.id.clone()));
                 }
+                let m = &e["message"];
+                if counted {
+                    self.current = self.call(str_of(m, "id"), &m["usage"], str_of(m, "model"));
+                }
                 // An API error, e.g. "You've hit your 5-hour limit · resets 7:40pm", comes as a message of Claude Code's own.
                 let error = e["error"].is_string();
                 for c in e["message"]["content"].as_array().into_iter().flatten() {
                     match str_of(c, "type") {
                         "text" if error => out.push(AgentEvent::Error(str_of(c, "text").into())),
                         "text" if !str_of(c, "text").trim().is_empty() => out.push(AgentEvent::Text(str_of(c, "text").into())),
-                        "tool_use" => out.push(AgentEvent::Tool { name: str_of(c, "name").into(), detail: describe(&c["input"]) }),
+                        "tool_use" => {
+                            self.tool_names.insert(str_of(c, "id").into(), str_of(c, "name").into());
+                            out.push(AgentEvent::Tool { name: str_of(c, "name").into(), detail: describe(&c["input"]) })
+                        }
                         t if is_text(t) => {}
                         _ => out.push(AgentEvent::Activity),
                     }
@@ -72,19 +128,57 @@ impl Adapter for Claude {
                     let msg = e["result"].as_str().unwrap_or("Claude Code failed");
                     out.push(AgentEvent::Error(msg.into()));
                 }
-                // The run's totals. Claude counts cache writes and reads apart from the rest of the input.
+                // The run's totals, final. Claude counts cache writes and reads apart from the rest of the input.
                 let u = &e["usage"];
                 if u.is_object() {
                     let cached = num(u, "cache_read_input_tokens");
-                    let input = num(u, "input_tokens") + num(u, "cache_creation_input_tokens") + cached;
-                    out.push(AgentEvent::Usage { input, output: num(u, "output_tokens"), cached, cost_usd: e["total_cost_usd"].as_f64() });
+                    let create = num(u, "cache_creation_input_tokens");
+                    let input = num(u, "input_tokens") + create + cached;
+                    // `total_cost_usd` and `modelUsage` count the whole session, not this run: the server takes the difference.
+                    let cost_usd = e["total_cost_usd"].as_f64();
+                    out.push(AgentEvent::Usage { input, output: num(u, "output_tokens"), cached, cost_usd });
+                    if self.reported {
+                        return; // a second result in one process: its tokens count, the call details are the first one's
+                    }
+                    let mut d = std::mem::take(&mut self.seen);
+                    (self.calls, self.current) = Default::default();
+                    if d.models.is_empty() {
+                        d.models = e["modelUsage"].as_object().into_iter().flat_map(|m| m.keys().cloned()).collect();
+                    }
+                    d.complete = true;
+                    d.cache_create = Some(create);
+                    d.cost_cum = cost_usd;
+                    out.push(AgentEvent::Detail(Box::new(d)));
+                    self.reported = true;
                 }
             }
             "rate_limit_event" => {}
             "system" if matches!(str_of(e, "subtype"), "init" | "api_retry") => {}
+            "system" if str_of(e, "subtype") == "compact_boundary" => {
+                self.seen.compactions += 1;
+                out.push(AgentEvent::Activity);
+            }
+            "user" => {
+                if counted {
+                    self.tool_results(&e["message"]["content"]);
+                }
+                out.push(AgentEvent::Activity);
+            }
             // Tool results ("user"), hooks, and anything unknown: something may have run.
             _ => out.push(AgentEvent::Activity),
         }
+    }
+
+    /// A run cut short sends no `result`: what the stream showed is a lower bound, and it says so.
+    fn finish(&mut self, out: &mut Vec<AgentEvent>) {
+        if self.reported || self.seen.turns.is_empty() {
+            return;
+        }
+        let d = std::mem::take(&mut self.seen);
+        let sum = |f: fn(&Turn) -> u64| d.turns.iter().map(f).sum::<u64>();
+        out.push(AgentEvent::Usage { input: sum(|t| t.ctx), output: sum(|t| t.output), cached: sum(|t| t.read), cost_usd: None });
+        out.push(AgentEvent::Detail(Box::new(UsageDetail { complete: false, cache_create: Some(sum(|t| t.create)), ..d })));
+        self.reported = true;
     }
 
     /// Claude Code has no command to list models, so this is the current lineup.
@@ -143,6 +237,25 @@ fn usage_windows(text: &str, now: i64) -> Option<Value> {
     })
 }
 
+impl Claude {
+    /// The size of what the tools answered, kept per tool and on the call before it.
+    fn tool_results(&mut self, content: &Value) {
+        for c in content.as_array().into_iter().flatten().filter(|c| str_of(c, "type") == "tool_result") {
+            let bytes = match &c["content"] {
+                Value::String(s) => s.len(),
+                Value::Array(a) => a.iter().map(|b| str_of(b, "text").len()).sum(),
+                _ => 0,
+            } as u64;
+            let name = self.tool_names.get(str_of(c, "tool_use_id")).cloned().unwrap_or_else(|| "?".into());
+            let t = self.seen.tools.entry(name).or_default();
+            (t.0, t.1) = (t.0 + 1, t.1 + bytes);
+            if let Some(turn) = self.current.and_then(|i| self.seen.turns.get_mut(i)) {
+                turn.tool_bytes += bytes;
+            }
+        }
+    }
+}
+
 fn is_text(kind: &str) -> bool {
     matches!(kind, "text" | "thinking" | "redacted_thinking")
 }
@@ -150,6 +263,84 @@ fn is_text(kind: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+    // Lines as Claude Code 2.1 wrote them in real runs (ids, names, and text replaced; token counts and field names as they were).
+    const START1: &str = r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1","model":"claude-haiku-5-5","usage":{"input_tokens":2,"cache_creation_input_tokens":59226,"cache_read_input_tokens":0,"output_tokens":1}}}}"#;
+    const THINK1: &str = r#"{"type":"assistant","message":{"id":"m1","model":"claude-haiku-5-5","content":[{"type":"thinking","thinking":"x"}],"usage":{"input_tokens":2,"cache_creation_input_tokens":59226,"cache_read_input_tokens":0,"output_tokens":8}}}"#;
+    const TOOL1: &str = r#"{"type":"assistant","message":{"id":"m1","model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"echo hi"}}],"usage":{"input_tokens":2,"cache_creation_input_tokens":59226,"cache_read_input_tokens":0,"output_tokens":8}}}"#;
+    const RESULT1: &str = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"hi\nthere\n"}]}}"#;
+    const START2: &str = r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m2","model":"claude-haiku-5-5","usage":{"input_tokens":2,"cache_creation_input_tokens":329,"cache_read_input_tokens":59226,"output_tokens":1}}}}"#;
+    const TEXT2: &str = r#"{"type":"assistant","message":{"id":"m2","model":"claude-haiku-5-5","content":[{"type":"text","text":"done"}],"usage":{"input_tokens":2,"cache_creation_input_tokens":329,"cache_read_input_tokens":59226,"output_tokens":3}}}"#;
+    const FINAL: &str = r#"{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"s1","total_cost_usd":0.5,"usage":{"input_tokens":4,"cache_creation_input_tokens":59555,"cache_read_input_tokens":59226,"output_tokens":249},"modelUsage":{"claude-haiku-5-5":{"inputTokens":1193},"claude-sonnet-5-5":{"inputTokens":2}}}"#;
+
+    fn feed(c: &mut Claude, lines: &[&str]) -> Vec<AgentEvent> {
+        let mut out = Vec::new();
+        for l in lines {
+            c.on_event(&serde_json::from_str(l).unwrap(), &mut out);
+        }
+        out
+    }
+
+    fn usage_of(out: &[AgentEvent]) -> (Vec<(u64, u64, u64, Option<f64>)>, Vec<UsageDetail>) {
+        let u = out.iter().filter_map(|e| if let AgentEvent::Usage { input, output, cached, cost_usd } = e { Some((*input, *output, *cached, *cost_usd)) } else { None }).collect();
+        let d = out.iter().filter_map(|e| if let AgentEvent::Detail(d) = e { Some((**d).clone()) } else { None }).collect();
+        (u, d)
+    }
+
+    #[test]
+    fn a_call_counts_once_and_the_result_is_the_total() {
+        let mut c = Claude::default();
+        let mut out = feed(&mut c, &[START1, THINK1, TOOL1, RESULT1, START2, TEXT2, FINAL]);
+        c.finish(&mut out);
+        let (u, d) = usage_of(&out);
+        // The totals are the result's; the per-call rows are the stream's: three assistant events, two calls. Sent once, also after `finish`.
+        assert_eq!(u, [(4 + 59555 + 59226, 249, 59226, Some(0.5))]);
+        let d = &d[0];
+        assert!(d.complete && d.cache_create == Some(59555) && d.cost_cum == Some(0.5));
+        assert_eq!(d.models, ["claude-haiku-5-5"], "who answered; the side model of modelUsage is not the answerer");
+        assert_eq!(d.turns, [Turn { ctx: 59228, create: 59226, read: 0, output: 8, tool_bytes: 9 }, Turn { ctx: 59557, create: 329, read: 59226, output: 3, tool_bytes: 0 }]);
+        assert_eq!(d.tools.get("Bash"), Some(&(1, 9)));
+    }
+
+    #[test]
+    fn a_run_cut_short_keeps_what_the_stream_showed() {
+        let mut c = Claude::default();
+        let delta = r#"{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":null},"usage":{"output_tokens":40}}}"#;
+        let mut out = feed(&mut c, &[START1, delta, THINK1, TOOL1, RESULT1, START2]);
+        assert!(usage_of(&out).0.is_empty(), "nothing before the end");
+        c.finish(&mut out);
+        let (u, d) = usage_of(&out);
+        // Two calls started; the first said 8 output tokens in its blocks and 40 in its delta. The cost is not known.
+        assert_eq!(u, [(59228 + 59557, 40 + 1, 59226, None)]);
+        assert!(!d[0].complete && d[0].cost_cum.is_none() && d[0].turns.len() == 2 && d[0].cache_create == Some(59555));
+        let mut nothing = Vec::new();
+        Claude::default().finish(&mut nothing);
+        assert!(nothing.is_empty(), "no call, nothing to tell");
+    }
+
+
+    #[test]
+    fn events_after_the_result_or_from_a_sub_agent_change_nothing() {
+        let mut c = Claude::default();
+        let side = r#"{"type":"assistant","parent_tool_use_id":"t9","message":{"id":"x","model":"claude-haiku-5-5","content":[{"type":"text","text":"y"}],"usage":{"input_tokens":1,"cache_creation_input_tokens":0,"cache_read_input_tokens":900,"output_tokens":1}}}"#;
+        let synthetic = r#"{"type":"assistant","message":{"id":"z","model":"<synthetic>","content":[{"type":"text","text":"limit"}],"usage":{"input_tokens":0,"output_tokens":0}}}"#;
+        let late = r#"{"type":"stream_event","event":{"type":"message_delta","usage":{"output_tokens":99}}}"#;
+        let mut out = feed(&mut c, &[START1, side, synthetic, TOOL1, FINAL, late, START2, TEXT2, FINAL]);
+        c.finish(&mut out);
+        let (u, d) = usage_of(&out);
+        assert_eq!(d.len(), 1, "one detail, the first result's");
+        assert_eq!(d[0].turns.len(), 1, "no sub-agent call, no synthetic one");
+        assert_eq!(u.len(), 2, "a second result still counts its tokens");
+    }
+
+    #[test]
+    fn compactions_are_counted_and_still_activity() {
+        let mut c = Claude::default();
+        let out = feed(&mut c, &[r#"{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto","pre_tokens":60860,"post_tokens":16700}}"#, START1, FINAL]);
+        assert!(matches!(out[0], AgentEvent::Activity));
+        assert_eq!(usage_of(&out).1[0].compactions, 1);
+    }
 
     #[test]
     fn usage_windows_from_the_usage_text() {

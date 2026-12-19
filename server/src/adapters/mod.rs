@@ -32,6 +32,37 @@ pub enum AgentEvent {
     /// Tokens this run used: `input` counts every input token, `cached` the part of it read from cache.
     /// `cost_usd` is what the API would charge, not what a subscription pays. Not activity: nothing ran.
     Usage { input: u64, output: u64, cached: u64, cost_usd: Option<f64> },
+    /// More about the run's usage, for harnesses that tell it. Sent with `Usage`.
+    Detail(Box<UsageDetail>),
+}
+
+/// What only some harnesses tell about a run's usage. None or empty means unknown, never a guess.
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct UsageDetail {
+    /// The totals come from the harness's final report. Otherwise they are a lower bound: the run was cut short.
+    pub complete: bool,
+    /// Input tokens written to the cache (also part of `Usage.input`).
+    pub cache_create: Option<u64>,
+    /// A cost that counts every run of the session so far, not only this one (Claude Code's). A harness that reports the cost of one
+    /// run needs a field of its own: the server takes the step from the last value.
+    pub cost_cum: Option<f64>,
+    /// Models that answered, as the harness names them (not the one the Bot is set to).
+    pub models: Vec<String>,
+    /// One per model call, in order.
+    pub turns: Vec<Turn>,
+    /// Per tool: results seen and their size in bytes.
+    pub tools: std::collections::BTreeMap<String, (u64, u64)>,
+    pub compactions: u32,
+}
+
+/// One model call: the context it read, and what the tools answered after it.
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct Turn {
+    pub ctx: u64,
+    pub create: u64,
+    pub read: u64,
+    pub output: u64,
+    pub tool_bytes: u64,
 }
 
 pub struct RunInput {
@@ -55,6 +86,8 @@ pub trait Adapter: Send {
     fn args(&mut self, input: &RunInput, out: &mut Vec<AgentEvent>) -> Vec<String>;
     /// Map one JSON line from the harness to zero or more events.
     fn on_event(&mut self, e: &Value, out: &mut Vec<AgentEvent>);
+    /// The stream ended: what is still owed, e.g. the usage of a run that was cut short.
+    fn finish(&mut self, _out: &mut Vec<AgentEvent>) {}
     /// Models this harness can run here, with their reasoning efforts. Blocking.
     fn models(&self) -> Vec<ModelOption>;
     /// Whether a run that only wrote text may run again (at the limit, or with its session lost).
@@ -359,6 +392,8 @@ pub async fn run(
             }
         }
     }
+    adapter.finish(&mut out);
+    out.drain(..).for_each(&mut emit);
     let status = child.wait().await;
     let stderr = stderr_task.await.unwrap_or_default();
     let ok = status.as_ref().is_ok_and(|s| s.success());

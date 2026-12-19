@@ -22,6 +22,12 @@ export function duration(ms: number) {
 export const tokens = (n: number) => new Intl.NumberFormat("en", { notation: "compact" }).format(n);
 /** API-equivalent cost: "$0.42". */
 export const money = (usd: number) => new Intl.NumberFormat("en", { style: "currency", currency: "USD", maximumFractionDigits: 2 }).format(usd);
+/** A cost for people: what the API would charge, not money spent (a subscription is flat). Runs from before the cost was
+ *  verified counted a session's earlier runs again: they show apart, as the most they could be. "" when there is none. */
+export function costText(verified?: number | null, unverified?: number | null) {
+  const old = unverified != null && unverified > 0 ? `up to ${money(unverified)} unverified` : "";
+  return verified != null ? `≈ ${money(verified)}${old ? ` + ${old}` : ""}` : old;
+}
 /** Sum of costs; null when none is known (a harness that reports no cost). */
 export const sumCost = (xs: (number | null | undefined)[]) => xs.reduce<number | null>((s, c) => (c == null ? s : (s ?? 0) + c), null);
 /** What a budget field accepts: 0.01 to 10 000, two decimals at most. null: not valid. */

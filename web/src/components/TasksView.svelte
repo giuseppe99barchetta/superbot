@@ -4,7 +4,7 @@
   // its own list each time the board changes.
   import { store } from "../lib/store.svelte.ts";
   import * as api from "../lib/api.ts";
-  import { HARNESS_NAMES, duration, money, sumCost, tokens } from "../lib/format.ts";
+  import { HARNESS_NAMES, costText, duration, money, sumCost, tokens } from "../lib/format.ts";
   import { md } from "../lib/md.ts";
   const rich = (t: string) => md(t);
   import type { Task, TaskDetail, UsageRow } from "../lib/types.ts";
@@ -103,7 +103,7 @@
     if (store.phone) { store.openChat(t.bot); store.openDetails(); return; }
     move("panel", () => (store.tasksSel = t.id));
   }
-  const label = (t: Task, name: string) => `#${t.id} ${t.title || t.text || "Task"}, ${name}, ${LABEL[ST(t)].toLowerCase()}, ${duration(end(t) - start(t))}${t.costUsd != null ? `, ≈ ${money(t.costUsd)}` : ""}${t.project ? `, project ${t.project}` : ""}`;
+  const label = (t: Task, name: string) => `#${t.id} ${t.title || t.text || "Task"}, ${name}, ${LABEL[ST(t)].toLowerCase()}, ${duration(end(t) - start(t))}${costText(t.costUsd, t.costUnverifiedUsd) ? `, ${costText(t.costUsd, t.costUnverifiedUsd)}` : ""}${t.project ? `, project ${t.project}` : ""}`;
   const steps = (t: Task) => [
     { st: "done", what: "Queued", at: t.createdAt },
     { st: t.startedAt ? "done" : "todo", what: "Started", at: t.startedAt },
@@ -195,7 +195,9 @@
         <dt>Model</dt><dd>{task.model || b?.model || "Default model"}</dd>
         {#if detail?.usage}
           <dt>Tokens</dt><dd class="num">{tokens(detail.usage.input)} in · {tokens(detail.usage.output)} out</dd>
-          {#if detail.usage.costUsd != null}<dt>Cost</dt><dd>≈ {money(detail.usage.costUsd)} API-equivalent</dd>{/if}
+          {#if costText(detail.usage.costUsd, detail.usage.costUnverifiedUsd)}<dt>Cost</dt><dd>{costText(detail.usage.costUsd, detail.usage.costUnverifiedUsd)} API-equivalent</dd>{/if}
+          {#if detail.usage.costUnknownRuns}<dt></dt><dd class="fine">{detail.usage.costUnknownRuns} run{detail.usage.costUnknownRuns > 1 ? "s" : ""} without a cost: it can't be told.</dd>{/if}
+          {#if detail.usage.partialRuns}<dt></dt><dd class="fine">{detail.usage.partialRuns} run{detail.usage.partialRuns > 1 ? "s were" : " was"} cut short: tokens are what it showed.</dd>{/if}
         {:else if full === "loading"}<dt>Tokens</dt><dd>Loading…</dd>{/if}
         {#if detail?.error || task.error}<dt>Error</dt><dd class="t-err">{detail?.error || task.error}</dd>{/if}
       </dl>
@@ -216,7 +218,7 @@
         </section>
       {/if}
       {#if typeof store.stops[task.id] === "string"}<p class="t-error" role="status">Couldn't stop it: {store.stops[task.id]}</p>{/if}
-      {#if detail?.usage}<p class="fine">Your plan is flat; the cost is only a guide.</p>{/if}
+      {#if detail?.usage}<p class="fine">API-equivalent is what the API would charge for this use, not money you spent: your plan is flat.</p>{/if}
     </aside>
   {/if}
 </main>

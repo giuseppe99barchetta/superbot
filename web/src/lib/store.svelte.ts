@@ -210,7 +210,7 @@ export class Store {
         this.refresh(this.fetchRoutines);
         break;
       }
-      case "budget": this.toast(`Budget alert: ${this.bot(e.botId)?.name ?? "A Bot"} spent ${money(e.spentUsd)} today (API-equivalent), over its ${money(e.budgetUsd)} daily budget.`); break;
+      case "budget": this.toast(`Budget alert: ${this.bot(e.botId)?.name ?? "A Bot"} used ${money(e.spentUsd)} of API-equivalent cost today, over its ${money(e.budgetUsd)} daily budget. A subscription is not billed this way.`); break;
       case "settings": this.settingsRev++; break;
       case "session": this.checkSession(); break; // someone logged out: maybe this browser
 

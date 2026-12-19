@@ -13,12 +13,16 @@ pub struct Setting {
     bool: bool,
 }
 
+const fn int0(key: &'static str, env: &'static str, default: i64, max: i64) -> Setting {
+    Setting { key, env: Some(env), default, min: 0, max, bool: false }
+}
+
 const fn int(key: &'static str, env: &'static str, default: i64, max: i64) -> Setting {
     Setting { key, env: Some(env), default, min: 1, max, bool: false }
 }
 
 /// The caps fit a 4 CPU, 4 GB machine: past 6 runs with their browsers it swaps.
-pub const ALL: [Setting; 6] = [
+pub const ALL: [Setting; 7] = [
     int("max_workers", "MAX_WORKERS", 3, 6),
     int("max_workers_per_bot", "MAX_WORKERS_PER_BOT", 2, 4),
     int("max_workers_per_harness", "MAX_WORKERS_PER_HARNESS", 3, 6),
@@ -26,6 +30,8 @@ pub const ALL: [Setting; 6] = [
     // A login lasts at most this many days, and ends after this many days without use.
     int("session_days", "SESSION_DAYS", 30, 365),
     int("session_idle_days", "SESSION_IDLE_DAYS", 7, 365),
+    // How long the usage of each model call is kept; 0 keeps none. The total of each run stays.
+    int0("usage_turn_days", "USAGE_TURN_DAYS", 30, 365),
 ];
 
 fn find(key: &str) -> Option<&'static Setting> {
@@ -35,7 +41,7 @@ fn find(key: &str) -> Option<&'static Setting> {
 /// Without a saved value: the environment, read as before (at least 1, no cap), or the default.
 fn base(s: &Setting) -> (i64, &'static str) {
     match s.env.and_then(|e| std::env::var(e).ok()?.parse::<i64>().ok()) {
-        Some(v) => (v.max(1), "env"),
+        Some(v) => (v.max(s.min), "env"),
         None => (s.default, "default"),
     }
 }

@@ -2,8 +2,8 @@
 //! Tasks from other Bots run next to it as workers, each in its own session. Builds the system
 //! prompt (identity, rules, memory), streams harness events to the web app, and saves replies.
 
-use crate::adapters::{self, AbortReason, AgentEvent, RunInput};
-use crate::db::{now, reply_text, Bot, BotPatch, Db, Message, Options, Settle, Task};
+use crate::adapters::{self, AbortReason, AgentEvent, RunInput, UsageDetail};
+use crate::db::{now, reply_text, Bot, BotPatch, Db, Message, Options, Settle, Task, UsageRun};
 use crate::screen::{self, Screens};
 use crate::NoSecrets;
 use crate::settings;
@@ -264,7 +264,7 @@ impl App {
     fn check_budget(&self, bot: &Bot) {
         let (midnight, today) = today();
         let Some((spent, budget)) = self.db.budget_due(&bot.id, midnight, today) else { return };
-        crate::telegram::notice(&self.db, &format!("Budget alert: {} spent ${spent:.2} today (API-equivalent), over its ${budget:.2} daily budget.", bot.name));
+        crate::telegram::notice(&self.db, &format!("Budget alert: {} used ${spent:.2} of API-equivalent cost today, over its ${budget:.2} daily budget. A subscription is not billed this way.", bot.name));
         self.send(json!({ "type": "budget", "botId": bot.id, "spentUsd": spent, "budgetUsd": budget }));
     }
 
@@ -599,6 +599,7 @@ impl App {
             let mut errors: Vec<String> = Vec::new();
             let (mut replies, mut acted) = (0, 0);
             let (started, mut heard, mut used, mut cost) = (std::time::Instant::now(), false, [0u64; 3], None::<f64>);
+            let (mut detail, mut saw_usage, new_session) = (None::<Box<UsageDetail>>, false, session.is_none());
             let id = bot.id.clone();
             adapters::run(adapters::get(&bot.harness).unwrap(), input, abort.clone(), |e| { heard = true; match e {
                 AgentEvent::Session(s) => {
@@ -656,13 +657,39 @@ impl App {
                 AgentEvent::Usage { input, output, cached, cost_usd } => {
                     used = [used[0] + input, used[1] + output, used[2] + cached];
                     cost = cost_usd.map(|c| c + cost.unwrap_or(0.0)).or(cost);
+                    saw_usage = true;
                 }
+                AgentEvent::Detail(d) => detail = Some(d),
             }})
             .await;
+            // Whether the harness lost its session (e.g. its files were wiped): see below.
+            let lost = errors.iter().any(|m| {
+                let m = m.to_lowercase();
+                m.contains("no conversation found")
+                    || ((m.contains("session") || m.contains("conversation"))
+                        && (m.contains("not found") || m.contains("no such") || m.contains("does not exist")))
+            });
             // One row per run, chats included; a run stopped before it began has none.
             if heard {
                 let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                self.db.add_usage(&id, dir.map(|_| msg.id), &bot.harness, model.as_deref(), used, cost, ms);
+                let end = match (*abort.borrow(), errors.is_empty()) {
+                    (Some(why), _) => why,
+                    (None, false) if lost => "lost_session",
+                    (None, false) if limit_hit(&errors) => "limit",
+                    (None, false) => "error",
+                    (None, true) => "done",
+                };
+                let status = match &detail {
+                    Some(d) if d.complete => "complete",
+                    Some(_) => "partial",
+                    None if saw_usage => "complete",
+                    None => "none",
+                };
+                self.db.add_usage(&UsageRun {
+                    bot_id: &id, task_id: dir.map(|_| msg.id), msg_id: msg.id, harness: &bot.harness, model: model.as_deref(), effort: bot.effort.as_deref(),
+                    tokens: used, ms, attempt: attempt as i64, end, status, cost_usd: cost, session_id: session.as_deref(), session_new: new_session,
+                    detail: detail.as_deref(), keep_turns: settings::get(&self.db, "usage_turn_days") > 0,
+                });
                 self.check_budget(&bot);
             }
             // The stream may have ended without a final block: keep what was streamed.
@@ -675,14 +702,7 @@ impl App {
                 self.say(&id, msg.id, &draft, false);
             }
 
-            // The harness lost its session (e.g. its files were wiped): start fresh once, but only if
-            // only plain text came, no event of any other kind (D5) and the harness is not at its limit (the pause comes first).
-            let lost = errors.iter().any(|m| {
-                let m = m.to_lowercase();
-                m.contains("no conversation found")
-                    || ((m.contains("session") || m.contains("conversation"))
-                        && (m.contains("not found") || m.contains("no such") || m.contains("does not exist")))
-            });
+            // A lost session starts fresh once, but only if only plain text came, no event of any other kind (D5) and the harness is not at its limit (the pause comes first).
             if lost && may_repeat && session.is_some() && replies == 0 && acted == 0 && attempt == 0 && !limit_hit(&errors) {
                 save_session(None);
                 session = None;

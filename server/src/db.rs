@@ -3,7 +3,8 @@
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use crate::adapters::UsageDetail;
+use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -104,9 +105,12 @@ pub struct Task {
     pub started_at: Option<i64>,
     #[serde(rename = "finishedAt")]
     pub finished_at: Option<i64>,
-    /// API-equivalent cost of all its runs; None without runs or a harness that tells.
+    /// API-equivalent cost of all its runs since the cost was verified; None without such runs or a harness that tells.
     #[serde(rename = "costUsd")]
     pub cost_usd: Option<f64>,
+    /// What older runs reported, which counted a session's earlier runs again: only an upper bound.
+    #[serde(rename = "costUnverifiedUsd")]
+    pub cost_unverified_usd: Option<f64>,
 }
 
 /// How a task runs, as `botctl delegate` says it.
@@ -234,6 +238,7 @@ fn task_row(r: &Row) -> rusqlite::Result<Task> {
         started_at: r.get("started_at")?,
         finished_at: r.get("finished_at")?,
         cost_usd: r.get("cost_usd")?,
+        cost_unverified_usd: r.get("cost_unverified_usd")?,
     })
 }
 
@@ -255,7 +260,8 @@ fn get_message(c: &Connection, id: i64) -> rusqlite::Result<Message> {
 }
 
 const GET_TASK: &str = "SELECT t.*, m.text, b.name AS bot_name, t.origin_id IS NOT NULL AND t.origin_id IN (SELECT id FROM tasks) AS nested,
-    (SELECT SUM(u.cost_usd) FROM usage u WHERE u.task_id = t.id) AS cost_usd
+    (SELECT SUM(u.cost_run) FROM usage u WHERE u.task_id = t.id) AS cost_usd,
+    (SELECT SUM(u.cost_usd) FROM usage u WHERE u.task_id = t.id AND u.cost_basis IS NULL) AS cost_unverified_usd
     FROM tasks t LEFT JOIN messages m ON m.id = t.id LEFT JOIN bots b ON b.id = t.bot_id";
 
 /// Messages the user sees in a Bot's chat. A task's own messages stay out of it, except the
@@ -381,8 +387,40 @@ pub fn reply_text(id: i64, status: &str, result: &str, error: Option<&str>) -> S
     }
 }
 
+/// A harness run, to save: what it used, how it ended, and what its harness told about it.
+#[derive(Default)]
+pub struct UsageRun<'a> {
+    pub bot_id: &'a str,
+    pub task_id: Option<i64>,
+    /// The message it worked on.
+    pub msg_id: i64,
+    pub harness: &'a str,
+    /// The model the Bot is set to, not the one that answered (see `detail.models`).
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    /// Input, output, cached. A lower bound when `status` is "partial".
+    pub tokens: [u64; 3],
+    pub ms: u64,
+    /// 0 for the first try of the message, 1 after a lost session.
+    pub attempt: i64,
+    /// "done", "error", "limit", or why it was stopped: "timeout", "stopped", "shutdown", "deleted".
+    pub end: &'a str,
+    /// "complete", "partial" (cut short: what the stream showed), or "none" (the harness told nothing).
+    pub status: &'a str,
+    /// What the harness reported as cost, as it did before this column set: kept for a rollback, not used.
+    pub cost_usd: Option<f64>,
+    pub session_id: Option<&'a str>,
+    /// This run made the session.
+    pub session_new: bool,
+    pub detail: Option<&'a UsageDetail>,
+    pub keep_turns: bool,
+}
+
 const TOTALS: &str = "'runs', COUNT(*), 'input', SUM(u.input), 'output', SUM(u.output), 'cached', SUM(u.cached),
-  'costUsd', SUM(u.cost_usd), 'ms', SUM(u.ms)";
+  'costUsd', SUM(u.cost_run), 'ms', SUM(u.ms),
+  'costUnverifiedUsd', SUM(CASE WHEN u.cost_basis IS NULL THEN u.cost_usd END),
+  'costUnknownRuns', coalesce(SUM(u.cost_basis = 'unknown_baseline'), 0), 'partialRuns', coalesce(SUM(u.usage_status = 'partial'), 0),
+  'cacheCreate', SUM(u.cache_create), 'compactions', SUM(u.compactions)";
 
 /// How long a message's client id is remembered.
 const CLIENT_ID_DAYS: i64 = 7;
@@ -466,6 +504,26 @@ impl Db {
               model TEXT, input INTEGER NOT NULL, output INTEGER NOT NULL, cached INTEGER NOT NULL, cost_usd REAL, ms INTEGER NOT NULL, created_at INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS usage_time ON usage(created_at);
             CREATE INDEX IF NOT EXISTS usage_task ON usage(task_id) WHERE task_id IS NOT NULL;",
+        )?;
+        // Added later, all empty on older rows: an older row has no verified cost and no detail. A rollback ignores them.
+        for col in [
+            "msg_id INTEGER", "session_id TEXT", "session_new INTEGER", "attempt INTEGER", "effort TEXT", "end_reason TEXT", "usage_status TEXT",
+            "cache_create INTEGER", "cost_cum REAL", "cost_run REAL", "cost_basis TEXT", "model_used TEXT", "turns INTEGER", "ctx_first INTEGER",
+            "ctx_last INTEGER", "tool_results INTEGER", "tool_bytes INTEGER", "tools TEXT", "compactions INTEGER",
+        ] {
+            // Only "already there" is fine: anything else would leave the INSERT below without its column.
+            if let Err(e) = c.execute(&format!("ALTER TABLE usage ADD COLUMN {col}"), []) {
+                if !e.to_string().contains("duplicate column") {
+                    return Err(e);
+                }
+            }
+        }
+        c.execute_batch(
+            "CREATE INDEX IF NOT EXISTS usage_session ON usage(session_id) WHERE session_id IS NOT NULL;
+            -- One row per model call of a run, for the runs of the last `usage_turn_days` days.
+            CREATE TABLE IF NOT EXISTS usage_turn (usage_id INTEGER NOT NULL, n INTEGER NOT NULL, ctx INTEGER NOT NULL, cache_create INTEGER NOT NULL,
+              cache_read INTEGER NOT NULL, output INTEGER NOT NULL, tool_bytes INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (usage_id, n));
+            CREATE INDEX IF NOT EXISTS usage_turn_time ON usage_turn(created_at);",
         )?;
         // The id the browser gives a message, so a repeated post makes no second one. Its own table: a rollback ignores it.
         c.execute_batch(
@@ -917,15 +975,59 @@ impl Db {
 
     // Usage
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn add_usage(&self, bot_id: &str, task_id: Option<i64>, harness: &str, model: Option<&str>, [input, output, cached]: [u64; 3], cost_usd: Option<f64>, ms: u64) {
+    /// Saves one run. The cost the harness reports may count the whole session (Claude Code does), so the cost of this run
+    /// is that minus the session's last one, and only when the session's earlier cost is known: else it stays empty.
+    pub fn add_usage(&self, r: &UsageRun) {
         let n = |x: u64| i64::try_from(x).unwrap_or(i64::MAX);
-        self.c()
-            .execute(
-                "INSERT INTO usage (bot_id, task_id, harness, model, input, output, cached, cost_usd, ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                params![bot_id, task_id, harness, model, n(input), n(output), n(cached), cost_usd, n(ms), now()],
-            )
-            .unwrap();
+        let mut c = self.c();
+        let cum = r.detail.and_then(|d| d.cost_cum);
+        let (basis, cost_run) = match (cum, r.session_id) {
+            (Some(cum), Some(sid)) => {
+                let prev: Option<f64> = c
+                    .query_row("SELECT cost_cum FROM usage WHERE session_id = ? AND cost_cum IS NOT NULL ORDER BY id DESC LIMIT 1", [sid], |r| r.get(0))
+                    .optional()
+                    .unwrap();
+                // A session made by this server has no earlier cost it doesn't know.
+                let own = r.session_new || c.query_row("SELECT EXISTS (SELECT 1 FROM usage WHERE session_id = ? AND session_new = 1)", [sid], |r| r.get::<_, bool>(0)).unwrap();
+                match prev {
+                    Some(p) if cum + 1e-9 < p => ("unknown_baseline", None), // went back: the session was restored or replaced
+                    Some(p) => ("delta", Some((cum - p).max(0.0))),
+                    None if own => ("exact", Some(cum)),
+                    None => ("unknown_baseline", None),
+                }
+            }
+            (Some(_), None) => ("unknown_baseline", None),
+            _ => ("none", None),
+        };
+        let d = r.detail;
+        let ctx = |first: bool| d.and_then(|d| if first { d.turns.first() } else { d.turns.last() }).map(|t| n(t.ctx));
+        let tools: Option<String> = d.filter(|d| !d.tools.is_empty()).map(|d| json!(d.tools.iter().map(|(k, v)| (k, [v.0, v.1])).collect::<std::collections::BTreeMap<_, _>>()).to_string());
+        let tx = c.transaction().unwrap();
+        tx.execute(
+            "INSERT INTO usage (bot_id, task_id, harness, model, input, output, cached, cost_usd, ms, created_at, msg_id, session_id, session_new, attempt, effort, end_reason,
+               usage_status, cache_create, cost_cum, cost_run, cost_basis, model_used, turns, ctx_first, ctx_last, tool_results, tool_bytes, tools, compactions)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                r.bot_id, r.task_id, r.harness, r.model, n(r.tokens[0]), n(r.tokens[1]), n(r.tokens[2]), r.cost_usd, n(r.ms), now(), r.msg_id, r.session_id, r.session_new, r.attempt,
+                r.effort, r.end, r.status, d.and_then(|d| d.cache_create).map(n), cum, cost_run, basis,
+                d.filter(|d| !d.models.is_empty()).map(|d| d.models.join(",")), d.map(|d| d.turns.len() as i64), ctx(true), ctx(false),
+                d.map(|d| d.tools.values().map(|v| v.0).sum::<u64>()).map(n), d.map(|d| d.tools.values().map(|v| v.1).sum::<u64>()).map(n), tools, d.map(|d| d.compactions)
+            ],
+        )
+        .unwrap();
+        if let (true, Some(d)) = (r.keep_turns, d) {
+            let id = tx.last_insert_rowid();
+            let mut s = tx.prepare("INSERT INTO usage_turn VALUES (?, ?, ?, ?, ?, ?, ?, ?)").unwrap();
+            for (i, t) in d.turns.iter().enumerate() {
+                s.execute(params![id, i as i64, n(t.ctx), n(t.create), n(t.read), n(t.output), n(t.tool_bytes), now()]).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+    }
+
+    /// Drops the per-call rows older than `before` (ms). The run rows stay.
+    pub fn prune_usage_turns(&self, before: i64) {
+        self.c().execute("DELETE FROM usage_turn WHERE created_at < ?", [before]).unwrap();
     }
 
     /// Totals per Bot and harness since `since` (ms), the biggest first.
@@ -960,7 +1062,7 @@ impl Db {
             AND coalesce(json_extract(question, '$.expired'), 0) AND coalesce(json_extract(question, '$.expiredAt'), created_at) >= ?2");
         let errors = one("SELECT COUNT(*) FROM messages WHERE bot_id = ?1 AND role = 'bot' AND error = 1 AND created_at >= ?2");
         let new = one(&format!("SELECT COUNT(*) FROM messages WHERE bot_id = ?1 AND role = 'bot' AND {IN_CHAT} AND created_at >= ?2"));
-        let cost: Option<f64> = c.query_row("SELECT SUM(cost_usd) FROM usage WHERE bot_id = ?1 AND created_at >= ?2", params![bot, since], |r| r.get(0)).unwrap();
+        let cost: Option<f64> = c.query_row("SELECT SUM(cost_run) FROM usage WHERE bot_id = ?1 AND created_at >= ?2", params![bot, since], |r| r.get(0)).unwrap();
         if done + failed + cancelled + expired + errors + new == 0 && cost.unwrap_or(0.0) == 0.0 {
             return None;
         }
@@ -982,7 +1084,7 @@ impl Db {
         if get(format!("budget_sent:{bot}")) == Some(today) {
             return None;
         }
-        let spent: f64 = c.query_row("SELECT coalesce(SUM(cost_usd), 0) FROM usage WHERE bot_id = ? AND created_at >= ?", params![bot, midnight], |r| r.get(0)).unwrap();
+        let spent: f64 = c.query_row("SELECT coalesce(SUM(cost_run), 0) FROM usage WHERE bot_id = ? AND created_at >= ?", params![bot, midnight], |r| r.get(0)).unwrap();
         if spent < budget {
             return None;
         }
@@ -1230,12 +1332,21 @@ const PROMPT: &str = "json_object('id', id, 'botId', bot_id, 'name', name, 'text
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::Turn;
     use std::sync::Arc;
 
     fn file(name: &str) -> std::path::PathBuf {
         let path = std::env::temp_dir().join(format!("botd-{}-{name}.sqlite", std::process::id()));
         let _ = std::fs::remove_file(&path);
         path
+    }
+
+    /// A Claude run that made its own session and cost `usd` (None: the harness told no cost).
+    fn paid(db: &Db, bot: &str, task: Option<i64>, tokens: [u64; 3], usd: Option<f64>) {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let sid = format!("session-{}", N.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+        let detail = UsageDetail { complete: true, cost_cum: usd, ..Default::default() };
+        db.add_usage(&UsageRun { bot_id: bot, task_id: task, harness: "claude", tokens, ms: 1, status: "complete", session_id: Some(&sid), session_new: true, detail: Some(&detail), ..Default::default() });
     }
 
     /// (id, status, bot, asker) of every task.
@@ -1379,11 +1490,15 @@ mod tests {
         let path = file("usage");
         let db = Db::open(&path).unwrap();
         let ben = db.create_bot("Ben", "#f5f5f5", "drop", "codex", None, false);
-        db.add_usage(&ben.id, Some(7), "codex", None, [12840, 87, 9472], None, 1000);
-        db.add_usage(&ben.id, Some(7), "codex", Some("gpt"), [15220, 8, 12986], None, 2000);
-        db.add_usage(&ben.id, None, "claude", None, [40172, 75, 11852], Some(0.25), 500);
-        db.add_usage("gone", None, "claude", None, [1, 1, 0], Some(0.5), 1);
-        assert_eq!(db.task_usage(7).unwrap(), serde_json::json!({"runs": 2, "input": 28060, "output": 95, "cached": 22458, "costUsd": null, "ms": 3000}));
+        let codex = |task, tokens, ms| db.add_usage(&UsageRun { bot_id: &ben.id, task_id: task, harness: "codex", tokens, ms, status: "complete", ..Default::default() });
+        codex(Some(7), [12840, 87, 9472], 1000);
+        codex(Some(7), [15220, 8, 12986], 2000);
+        paid(&db, &ben.id, None, [40172, 75, 11852], Some(0.25));
+        paid(&db, "gone", None, [1, 1, 0], Some(0.5));
+        assert_eq!(
+            db.task_usage(7).unwrap(),
+            serde_json::json!({"runs": 2, "input": 28060, "output": 95, "cached": 22458, "costUsd": null, "ms": 3000, "costUnverifiedUsd": null, "costUnknownRuns": 0, "partialRuns": 0, "cacheCreate": null, "compactions": null})
+        );
         assert_eq!(db.task_usage(8), None);
         let all = db.usage(0, None);
         let rows: Vec<_> = all.iter().map(|u| (u["botName"].as_str(), u["harness"].as_str().unwrap(), u["runs"].as_i64().unwrap(), u["costUsd"].as_f64())).collect();
@@ -1393,6 +1508,84 @@ mod tests {
         // Opening again keeps the rows: the table is only added once.
         assert_eq!(Db::open(&path).unwrap().usage(0, None).len(), 3);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// Claude Code's cost counts the whole session. A run's cost is the step from the last one, and only when the start is known.
+    #[test]
+    fn a_runs_cost_is_the_step_of_its_session() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        let ben = db.create_bot("Ben", "#f5f5f5", "drop", "claude", None, false).id;
+        let run = |sid: &str, new: bool, cum: Option<f64>, task: Option<i64>| {
+            let detail = UsageDetail { complete: true, cost_cum: cum, ..Default::default() };
+            db.add_usage(&UsageRun { bot_id: &ben, task_id: task, harness: "claude", status: "complete", session_id: Some(sid), session_new: new, cost_usd: cum, detail: Some(&detail), ..Default::default() });
+        };
+        let costs = || -> Vec<(Option<f64>, Option<String>)> {
+            db.c().prepare("SELECT cost_run, cost_basis FROM usage ORDER BY id").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
+        };
+        let near = |x: Option<f64>, y: f64| (x.unwrap() - y).abs() < 1e-9;
+        // A session this server made: every run is known, also after a restart (the rows are what is left).
+        run("mine", true, Some(0.01), None);
+        run("mine", false, Some(0.03), None);
+        run("mine", false, Some(0.03), None); // a run that cost nothing more
+        // One that existed before: the first run only gives the starting point.
+        run("old", false, Some(0.5), None);
+        run("old", false, Some(0.6), None);
+        // The session went back (restored from a copy): unknown again, then known from there.
+        run("old", false, Some(0.2), None);
+        run("old", false, Some(0.25), None);
+        // A run that told no cost (cut short), and a session that started with one: still known.
+        run("cut", true, None, None);
+        run("cut", false, Some(0.04), None);
+        let c = costs();
+        assert!(near(c[0].0, 0.01) && c[0].1.as_deref() == Some("exact"));
+        assert!(near(c[1].0, 0.02) && c[1].1.as_deref() == Some("delta"));
+        assert!(near(c[2].0, 0.0));
+        assert_eq!((c[3].0, c[3].1.as_deref()), (None, Some("unknown_baseline")));
+        assert!(near(c[4].0, 0.1) && c[4].1.as_deref() == Some("delta"));
+        assert_eq!((c[5].0, c[5].1.as_deref()), (None, Some("unknown_baseline")));
+        assert!(near(c[6].0, 0.05));
+        assert_eq!((c[7].0, c[7].1.as_deref()), (None, Some("none")));
+        assert!(near(c[8].0, 0.04) && c[8].1.as_deref() == Some("exact"));
+        let t = db.usage(0, None).remove(0);
+        assert!((t["costUsd"].as_f64().unwrap() - 0.22).abs() < 1e-9, "{t}");
+        assert_eq!((t["costUnknownRuns"].clone(), t["costUnverifiedUsd"].clone()), (2.into(), serde_json::Value::Null));
+    }
+
+    /// Rows from before the cost was verified stay as they were, and count apart.
+    #[test]
+    fn older_usage_rows_are_kept_as_unverified() {
+        let path = file("usage-old");
+        let c = Connection::open(&path).unwrap();
+        c.execute_batch(
+            "CREATE TABLE usage (id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id TEXT NOT NULL, task_id INTEGER, harness TEXT NOT NULL,
+               model TEXT, input INTEGER NOT NULL, output INTEGER NOT NULL, cached INTEGER NOT NULL, cost_usd REAL, ms INTEGER NOT NULL, created_at INTEGER NOT NULL);
+             INSERT INTO usage VALUES (1, 'a', NULL, 'claude', NULL, 100, 5, 90, 0.2, 7, 1), (2, 'a', NULL, 'claude', NULL, 100, 5, 90, 0.3, 7, 2);",
+        )
+        .unwrap();
+        drop(c);
+        let db = Db::open(&path).unwrap();
+        paid(&db, "a", None, [10, 1, 0], Some(0.1));
+        let t = db.usage(0, Some("a")).remove(0);
+        assert_eq!((t["runs"].clone(), t["costUsd"].clone(), t["costUnverifiedUsd"].clone()), (3.into(), 0.1.into(), 0.5.into()));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn calls_are_kept_for_a_while() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        let turns = vec![Turn { ctx: 100, create: 100, read: 0, output: 5, tool_bytes: 7 }, Turn { ctx: 130, create: 10, read: 100, output: 6, tool_bytes: 0 }];
+        let detail = UsageDetail { complete: true, turns, compactions: 1, ..Default::default() };
+        let add = |keep| db.add_usage(&UsageRun { bot_id: "a", harness: "claude", status: "complete", detail: Some(&detail), keep_turns: keep, ..Default::default() });
+        add(false);
+        add(true);
+        let n = |sql: &str| db.c().query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(n("SELECT count(*) FROM usage_turn"), 2);
+        assert_eq!(n("SELECT ctx_last - ctx_first FROM usage WHERE id = 1"), 30);
+        db.prune_usage_turns(now() - 1000);
+        assert_eq!(n("SELECT count(*) FROM usage_turn"), 2, "newer ones stay");
+        db.prune_usage_turns(now() + 1000);
+        assert_eq!(n("SELECT count(*) FROM usage_turn"), 0);
+        assert_eq!(n("SELECT count(*) FROM usage"), 2, "the runs stay");
     }
 
     #[test]
@@ -1564,8 +1757,8 @@ mod tests {
         let q = serde_json::json!({ "title": "t", "options": ["Approve", "Deny"], "approval": true, "expiresAt": 1 });
         let card = db.add_bubble(&ben, None, "", Some(&q), false).unwrap().id;
         db.settle_approval(card, None, now());
-        db.add_usage(&ben, None, "claude", None, [1, 1, 0], Some(0.25), 1);
-        db.add_usage(&ben, None, "claude", None, [1, 1, 0], None, 1);
+        paid(&db, &ben, None, [1, 1, 0], Some(0.25));
+        paid(&db, &ben, None, [1, 1, 0], None);
         let a = db.away(&ben, since).unwrap();
         assert_eq!((a["since"].clone(), a["tasks"]["done"].clone(), a["tasks"]["failed"].clone(), a["tasks"]["cancelled"].clone()), (1000.into(), 3.into(), 2.into(), 1.into()));
         let items = a["tasks"]["items"].as_array().unwrap();
@@ -1579,14 +1772,14 @@ mod tests {
     fn a_budget_alert_comes_once_a_day() {
         let db = Db::open(std::path::Path::new(":memory:")).unwrap();
         let (ann, ben) = two_bots(&db);
-        db.add_usage(&ann, None, "claude", None, [1, 1, 0], Some(2.0), 1);
+        paid(&db, &ann, None, [1, 1, 0], Some(2.0));
         assert_eq!(db.budget_due(&ann, 0, 20261218), None, "no budget");
         db.set_kv(&format!("budget:{ann}"), 300);
         db.set_kv(&format!("budget:{ben}"), 1);
         assert_eq!(db.budget_due(&ann, 0, 20261218), None, "under it");
         assert_eq!(db.budget_due(&ben, 0, 20261218), None, "no cost");
-        db.add_usage(&ann, None, "claude", None, [1, 1, 0], Some(1.25), 1);
-        db.add_usage(&ann, None, "claude", None, [1, 1, 0], None, 1);
+        paid(&db, &ann, None, [1, 1, 0], Some(1.25));
+        paid(&db, &ann, None, [1, 1, 0], None);
         assert_eq!(db.budget_due(&ann, now() + 1, 20261218), None, "only since midnight");
         assert_eq!(db.budget_due(&ann, 0, 20261218), Some((3.25, 3.0)));
         assert_eq!(db.budget_due(&ann, 0, 20261218), None, "once that day");
