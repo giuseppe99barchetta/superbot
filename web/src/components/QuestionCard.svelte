@@ -4,6 +4,8 @@
   import { tick } from "svelte";
   import { store } from "../lib/store.svelte.ts";
   import { calm, move } from "../lib/motion.ts";
+  import { ask } from "../lib/confirm.svelte.ts";
+  import { risky } from "../lib/risky.ts";
   import type { Bot, Question } from "../lib/types.ts";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
@@ -29,8 +31,19 @@
   const clock = (ms: number) => { const s = Math.ceil(ms / 1000); return s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s / 60) % 60} min` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
   const hhmm = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
-  function pick(k: number) {
-    if (phase !== "wait") return;
+  // True from the tap to the answer (also while the confirm dialog is open): no second tap, no second request.
+  let busy = $state(false);
+  async function pick(k: number) {
+    if (phase !== "wait" || busy) return;
+    busy = true;
+    try {
+      // Only Approve (option 0) on a risky title asks first; Deny never does.
+      if (q.approval && k === 0 && risky(q.title) && !(await ask({ title: "Approve this?", text: q.title, ok: "Approve", danger: true }))) return;
+      if (phase !== "wait") return; // expired or answered elsewhere while the dialog was open
+      send(k);
+    } finally { busy = false; }
+  }
+  function send(k: number) {
     // The card settles in place with a view transition where movement is allowed; elsewhere it just changes.
     if (!calm()) document.startViewTransition(async () => { store.answer(botId, id, k); await tick(); });
     else store.answer(botId, id, k);
@@ -55,9 +68,9 @@
   <p class="ask-q" id="ask-{id}">{q.title}</p>
   {#if phase === "wait"}
     {#if q.handoff}<div class="row-btns"><button type="button" class="btn" onclick={() => { if (store.activeId !== botId) store.openChat(botId); store.openScreen(); }}><Icon name="monitor" /><span>Open screen</span></button></div>{/if}
-    <div class="ask-opts" role="group" aria-label="Answer">
+    <div class="ask-opts" role="group" aria-label="Answer" aria-busy={busy}>
       {#each q.options as o, k (k)}
-        <button type="button" class="opt" class:primary={q.approval && k === 0} aria-keyshortcuts={KEYS[k]} onclick={() => pick(k)}><kbd aria-hidden="true">{KEYS[k]}</kbd><span>{o}</span></button>
+        <button type="button" class="opt" class:primary={q.approval && k === 0} aria-keyshortcuts={KEYS[k]} disabled={busy} onclick={() => pick(k)}><kbd aria-hidden="true">{KEYS[k]}</kbd><span>{o}</span></button>
       {/each}
     </div>
   {:else if phase === "done"}
