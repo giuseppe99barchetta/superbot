@@ -5,6 +5,7 @@ export const ICONS = {
   inbox: '<path d="M4 13.5l2.4-7A2 2 0 0 1 8.3 5h7.4a2 2 0 0 1 1.9 1.5l2.4 7V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M4 13.5h4.5l1 2h5l1-2H20"/>',
   tasks: '<path d="M4 4.5v15"/><rect x="7.5" y="6" width="8" height="3.5" rx="1.5"/><rect x="10.5" y="10.5" width="9" height="3.5" rx="1.5"/><rect x="7.5" y="15" width="5" height="3.5" rx="1.5"/>',
   sliders: '<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>',
+  filter: '<path d="M4 7h16M7 12h10M10 17h4"/>',
   back: '<path d="M15 5l-7 7 7 7"/>',
   monitor: '<rect x="3.5" y="4.5" width="17" height="12" rx="2"/><path d="M9 20h6M12 16.5V20"/>',
   panel: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M14.5 4.5v15"/>',

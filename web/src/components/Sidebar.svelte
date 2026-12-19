@@ -19,6 +19,25 @@
   let searchBtn = $state<HTMLButtonElement>();
   let newBot = $state<NewBot>();
 
+  const CATS = [["all", "All"], ["work", "Working"], ["idle", "Idle"], ["attention", "Needs attention"], ["favorites", "Favorites"]];
+  let filterOpen = $state(false);
+  let filterBtn = $state<HTMLButtonElement>();
+  const total = $derived(store.bots.filter((b) => b.hidden === showHidden).length);
+  async function toggleFilter(e: MouseEvent) {
+    filterOpen = !filterOpen;
+    if (filterOpen && e.detail === 0) { await tick(); filterBtn?.parentElement?.querySelector<HTMLElement>("[aria-checked=true]")?.focus(); } // keyboard only
+  }
+  function pick(v: string) { category = v; filterOpen = false; filterBtn?.focus(); }
+  function filterKey(e: KeyboardEvent) {
+    if (!filterOpen) return;
+    const items = [...(e.currentTarget as HTMLElement).querySelectorAll<HTMLElement>("[role^=menuitem]")], i = items.indexOf(document.activeElement as HTMLElement);
+    const to = e.key === "ArrowDown" ? (i + 1) % items.length : e.key === "ArrowUp" ? (i - 1 + items.length) % items.length : e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : -1;
+    if (to >= 0) { e.preventDefault(); items[to].focus(); }
+    else if (e.key === "Escape") { e.stopPropagation(); filterOpen = false; filterBtn?.focus(); }
+    else if (e.key === "Tab") filterOpen = false;
+  }
+  const outside = (e: MouseEvent) => { if (filterOpen && !(e.target as Element).closest(".filter-wrap")) filterOpen = false; };
+
   const hidden = $derived(store.bots.filter((b) => b.hidden).length);
   const list = $derived.by(() => {
     const q = filter.trim().toLowerCase();
@@ -88,7 +107,7 @@
   }
 </script>
 
-<svelte:window onkeydown={keydown} />
+<svelte:window onkeydown={keydown} onclick={outside} />
 
 <aside class="side" aria-label="SuperBot">
   <header class="side-top">
@@ -128,10 +147,19 @@
       <Icon name="folder" /><span>Workspace</span>
     </button>
   </nav>
-  <div class="side-label"><span id="bots-label">{showHidden ? "Hidden Bots" : "Bots"} <span class="num">{list.length}</span></span>
-    <select aria-label="Filter Bots" bind:value={category}>
-      <option value="all">All</option><option value="work">Working</option><option value="idle">Idle</option><option value="attention">Needs attention</option><option value="favorites">Favorites</option>
-    </select>
+  <div class="side-label"><span id="bots-label">{showHidden ? "Hidden Bots" : "Bots"} <span class="num">{category === "all" ? list.length : `${list.length} / ${total}`}</span></span>
+    <span class="filter-wrap" role="presentation" onkeydown={filterKey}>
+      <button type="button" class="btn-icon sm filter-btn" bind:this={filterBtn} aria-label="Filter Bots: {CATS.find(c => c[0] === category)![1]}" title="Filter Bots" aria-haspopup="menu" aria-expanded={filterOpen} onclick={toggleFilter}>
+        <Icon name="filter" />{#if category !== "all"}<span class="filter-dot" aria-hidden="true"></span>{/if}
+      </button>
+      {#if filterOpen}
+        <div class="menu" role="menu" aria-label="Filter Bots" tabindex="-1">
+          {#each CATS as [value, label]}
+            <button type="button" role="menuitemradio" aria-checked={category === value} onclick={() => pick(value)}>{label}<span class="chk">{#if category === value}<Icon name="check" />{/if}</span></button>
+          {/each}
+        </div>
+      {/if}
+    </span>
   </div>
   <ul class="bot-list" aria-labelledby="bots-label" bind:this={listEl}>
     {#if sel}<li class="sel-bg" class:is-ready={sel.ready} aria-hidden="true" style:height="{sel.h}px" style:transform="translateY({sel.y}px)"></li>{/if}
@@ -162,8 +190,14 @@
   .side-search input { flex: 1; min-width: 0; border: 0; background: none; outline: none; padding: 0; }
   .side-search input::-webkit-search-cancel-button { display: none; }
   .side-empty { padding: 16px 12px; font-size: var(--t-sm); color: var(--fg-dim); }
-  .side-label select { max-width: 145px; min-height: 28px; padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--r-xs); background: var(--bg-raised); color: var(--fg-dim); font-size: inherit; }
-  @media (max-width: 720px) { .side-label select { min-height: 44px; font-size: 16px; } }
+  .filter-wrap { position: relative; }
+  .filter-btn { position: relative; }
+  .filter-dot { position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--fg); box-shadow: 0 0 0 2px var(--bg); }
+  .menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 20; min-width: 170px; display: grid; padding: 4px; border-radius: var(--r-md); background: var(--bg-raised); box-shadow: var(--edge), var(--lift); }
+  .menu button { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 36px; padding: 0 10px; border-radius: var(--r-xs); white-space: nowrap; text-align: left; color: var(--fg); }
+  .menu button:hover { background: var(--bg-hover); }
+  .chk { width: 16px; height: 16px; display: inline-grid; } .chk :global(.ic) { width: 16px; height: 16px; }
+  @media (pointer: coarse) { .filter-btn { width: 44px; height: 44px; margin: -8px 0; } .menu button { min-height: 44px; } }
   .side-hidden { display: flex; align-items: center; gap: 8px; margin: 0 8px 8px; padding: 0 12px; min-height: 36px; border-radius: var(--r-sm);
     font-size: var(--t-sm); font-weight: var(--w-med); color: var(--fg-dim); }
   .side-hidden:hover { background: var(--bg-hover); color: var(--fg); }
