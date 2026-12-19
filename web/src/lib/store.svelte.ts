@@ -442,7 +442,8 @@ export class Store {
     if (view === "chat") this.markRead();
   }
 
-  openSearch(bot?: string) { this.searchBot = bot; this.go("search"); }
+  searchQuery = "";
+  openSearch(bot?: string, query = "") { this.searchBot = bot; this.searchQuery = query; this.go("search"); }
   toggleFavorite(id: string) {
     this.favorites = this.favorites.includes(id) ? this.favorites.filter((b) => b !== id) : [...this.favorites, id];
     ls.set("favorites", JSON.stringify(this.favorites));

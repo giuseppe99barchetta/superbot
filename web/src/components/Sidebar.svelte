@@ -120,7 +120,7 @@
       <button class="btn-icon rail-toggle" aria-label={rail ? "Expand sidebar" : "Collapse sidebar"} aria-expanded={!rail} aria-keyshortcuts="Control+B Meta+B" title={rail ? "Expand sidebar" : "Collapse sidebar"} onclick={toggleSidebar}><Icon name="panel" /></button>
     {/if}
     <button type="button" class="btn-icon" bind:this={searchBtn} aria-label="Search Bots" title="Search Bots" aria-expanded={searching} onclick={() => (searching ? closeSearch() : openSearch())}><Icon name="search" /></button>
-    <button type="button" class="btn-icon" aria-label="Commands" aria-keyshortcuts="Control+K Meta+K" title="Commands  Ctrl K" aria-haspopup="dialog" onclick={() => (store.paletteOpen = true)}><Icon name="command" /></button>
+    <button type="button" class="btn-icon" aria-label="Search and commands" aria-keyshortcuts="Control+K Meta+K" title="Commands  Ctrl K" aria-haspopup="dialog" onclick={() => (store.paletteOpen = true)}><Icon name="command" /></button>
     <button type="button" class="btn-icon" aria-label="New Bot" title="New Bot" onclick={() => newBot?.open()}><Icon name="plus" /></button>
   </header>
   {#if searching}
