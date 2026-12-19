@@ -74,6 +74,7 @@
   @media (max-width: 720px) {
     .mp { min-height: 44px; font-size: 16px; }
     .mp.chip { min-height: 40px; max-width: 16ch; }
+    :global(html[data-kb]) .mp.chip { min-height: 32px; max-width: 11ch; font-size: 14px; }
     .mp-pop { inset: auto; left: 0; top: calc(var(--vvt, 0px) + var(--vvh, 100dvh)); translate: 0 -100%; width: 100%; max-height: calc(var(--vvh, 100dvh) - 56px);
       padding: 14px 12px max(14px, env(safe-area-inset-bottom)); border-radius: var(--r-xl) var(--r-xl) 0 0; }
     :global(html[data-kb]) .mp-pop { padding-bottom: 14px; }

@@ -1,7 +1,7 @@
 // The composer keeps focus, caret, selection and text while messages and Bot updates arrive (phone and desktop).
 // Mock API + SSE over the built app. Needs `npm run build` first; Playwright path via env.
 import http from "node:http"; import fs from "node:fs"; import path from "node:path";
-const { chromium } = await import(process.env.PW ?? "playwright");
+const pw = await import(process.env.PW ?? "playwright"); const { chromium } = pw.default ?? pw;
 const dist = new URL("../dist/", import.meta.url).pathname;
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2" };
 const bot = (o = {}) => ({ id: "b1", name: "Ada", color: "#4aa3ff", shape: "circle", harness: "claude", model: null, effort: null, primary: true, hidden: false, unread: false, preview: "", working: false, active: 0, pending: [], ...o });

@@ -102,6 +102,8 @@
     vv?.addEventListener("resize", follow);
     return () => vv?.removeEventListener("resize", follow);
   });
+  // Like iMessage: dragging the messages (not a tap) closes the keyboard. The field's own scroll never reaches here.
+  const closeKeyboard = () => { const a = document.activeElement; if (a instanceof HTMLTextAreaElement && a.closest(".composer")) a.blur(); };
   const down = () => scroller?.scrollTo({ top: scroller.scrollHeight, behavior: calm() ? "instant" : "smooth" });
 
   // ---- Focus: on a phone the chat replaces the list, so the focus goes to its Back button ----
@@ -314,7 +316,7 @@
 
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
     <section class="messages" class:empty-wrap={list && !list.length && !b.working} aria-label="Conversation with {b.name}" bind:this={scroller}
-      onscroll={() => (away = !atBottom())} onclick={click} oncontextmenu={contextMenu}>
+      onscroll={() => (away = !atBottom())} ontouchmove={closeKeyboard} onclick={click} oncontextmenu={contextMenu}>
       {#if store.loadError && !list}<p class="placeholder">Can't reach the server: {store.loadError}</p>
       {:else if !list}<div class="skeleton" role="status" aria-label="Loading conversation"></div>
       {:else if !list.length && !b.working}
