@@ -20,6 +20,7 @@
   import { move } from "../lib/motion.ts";
   import ModelPicker from "./ModelPicker.svelte";
   import Updates from "./Updates.svelte";
+  import { debug } from "../lib/debug.svelte.ts";
   import StatsView from "./StatsView.svelte";
 
   let dialog: HTMLDialogElement;
@@ -38,6 +39,7 @@
     ["stats", "Statistics", "chart", "Usage and where it goes", "Advanced & info"],
     ["tools", "Skills & tools", "bolt", "What the harnesses offer", "Advanced & info"],
     ["updates", "Updates", "down", "This server's version", "Advanced & info"],
+    ["diagnostics", "Diagnostics", "sliders", "Layout numbers for a bug report", "Advanced & info"],
   ];
   const SECTIONS = $derived(ALL_SECTIONS.filter(([k]) => (k !== "account" && k !== "stats") || store.password)); // no password, no login to end
   const GROUPS = $derived([...new Set(SECTIONS.map((x) => x[4]))].map((g) => [g, SECTIONS.filter((x) => x[4] === g)] as const));
@@ -315,6 +317,13 @@
     <section id="set-updates" class="set-sec" hidden={!shown("updates")} aria-label="Updates">
       {@render head("Updates", "This server's version, from origin/main of its source checkout")}
       <Updates active={store.settingsOpen && shown("updates")} />
+    </section>
+    <section id="set-diagnostics" class="set-sec" hidden={!shown("diagnostics")} aria-label="Diagnostics">
+      {@render head("Diagnostics", "Sizes of the screen and the composer, live. Shown only on this device, never sent anywhere")}
+      <div class="field-switch">
+        <label for="set-debug"><b>Layout panel</b><span>A card in a corner you can copy or screenshot. Off again when you reload.</span></label>
+        <input type="checkbox" role="switch" id="set-debug" checked={debug.on} onchange={(e) => (debug.on = e.currentTarget.checked)} />
+      </div>
     </section>
   </div>
   </div>

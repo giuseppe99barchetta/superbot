@@ -12,8 +12,10 @@ export function followViewport(win: Window = window, root: HTMLElement = documen
   if (!vv) return () => {};
   const apply = () => {
     const s = vvState(vv, win.innerHeight);
-    root.style.setProperty("--vvh", s.h + "px");
-    root.style.setProperty("--vvt", s.top + "px");
+    // Only while the keyboard is up. Otherwise the CSS falls back to 100dvh: iOS standalone can report a stale or short
+    // visualViewport.height at launch, which left a strip under the composer (the box "too high").
+    if (s.kb) { root.style.setProperty("--vvh", s.h + "px"); root.style.setProperty("--vvt", s.top + "px"); }
+    else { root.style.removeProperty("--vvh"); root.style.removeProperty("--vvt"); }
     root.toggleAttribute("data-kb", s.kb);
   };
   apply();

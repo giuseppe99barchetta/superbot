@@ -14,7 +14,9 @@
   const c = $derived(list ? choices(list, bot) : null);
   const efforts = $derived(c?.current.efforts ?? []);
   const effort = $derived(efforts.includes(bot.effort ?? "") ? bot.effort : null); // an effort the model lacks isn't shown
-  const label = $derived(!c ? "Loading…" : `${c.current.id ? c.current.label : "Default"}${effort ? ` · ${cap(effort)}` : ""}`);
+  const name = $derived(!c ? "Loading…" : c.current.id ? c.current.label : "Default");
+  const label = $derived(`${name}${effort ? ` · ${cap(effort)}` : ""}`);
+  const short = (e: string) => (e === "medium" ? "Med" : cap(e)); // the narrow composer shortens the effort, never the model name
   let pop = $state<HTMLElement>();
   let btn = $state<HTMLButtonElement>();
   const keepFocus = (e: Event) => e.preventDefault(); // a tap here must not blur the textarea
@@ -30,7 +32,7 @@
 </script>
 
 <button type="button" id="{idp}-model" class="mp" class:chip popovertarget="{idp}-pop" disabled={!c} aria-label="{bot.name}'s model and effort: {label}" onmousedown={keepFocus}>
-  <span>{label}</span><Icon name="down" />
+  <span class="mp-n">{name}</span>{#if effort}<span class="mp-e">&nbsp;· <span class="e-full">{cap(effort)}</span><span class="e-short">{short(effort)}</span></span>{/if}<Icon name="down" />
 </button>
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions: only keeps the field's focus; the buttons inside are the controls -->
 <div id="{idp}-pop" class="mp-pop" popover="auto" bind:this={pop} ontoggle={(e) => { if ((e as ToggleEvent).newState === "open") place(); }} role="group" aria-label="{bot.name}'s model and effort" onmousedown={keepFocus}>
@@ -51,13 +53,16 @@
 </div>
 
 <style>
-  .mp { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; min-height: 36px; padding: 0 10px 0 12px; border-radius: var(--r-pill);
+  .mp { display: inline-flex; align-items: center; min-width: 0; max-width: 100%; min-height: 36px; padding: 0 10px 0 12px; border-radius: var(--r-pill);
     box-shadow: inset 0 0 0 1px var(--line-strong); font-size: var(--t-sm); font-weight: var(--w-med); }
-  .mp span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .mp :global(.ic) { flex: none; width: 14px; height: 14px; }
+  .mp span { white-space: nowrap; }
+  .mp-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .e-short { display: none; }
+  @container composer-bar (max-width: 330px) { .chip .e-full { display: none; } .chip .e-short { display: inline; } }
+  .mp :global(.ic) { flex: none; width: 14px; height: 14px; margin-left: 6px; }
   .mp:hover:not(:disabled) { background: var(--bg-hover); }
   .mp:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-  .mp.chip { min-height: 28px; box-shadow: none; max-width: 24ch; }
+  .mp.chip { min-height: 28px; box-shadow: none; max-width: none; flex: 0 1 auto; }
   .mp-pop { position: fixed; inset: auto; margin: 0; width: min(320px, 100% - 16px); padding: 8px; border: 0; border-radius: var(--r-md); background: var(--bg-raised); color: inherit;
     box-shadow: var(--float); overflow: auto; overscroll-behavior: contain; }
   .mp-pop:not(:popover-open) { display: none; }
@@ -73,8 +78,8 @@
   .mp-seg button[aria-pressed="true"] { background: var(--bg-raised); color: var(--fg); box-shadow: var(--edge), var(--lift); }
   @media (max-width: 720px) {
     .mp { min-height: 44px; font-size: 16px; }
-    .mp.chip { min-height: 40px; max-width: 16ch; }
-    :global(html[data-kb]) .mp.chip { min-height: 32px; max-width: 11ch; font-size: 14px; }
+    .mp.chip { min-height: 40px; font-size: 14px; }
+    :global(html[data-kb]) .mp.chip { min-height: 32px; }
     .mp-pop { inset: auto; left: 0; top: calc(var(--vvt, 0px) + var(--vvh, 100dvh)); translate: 0 -100%; width: 100%; max-height: calc(var(--vvh, 100dvh) - 56px);
       padding: 14px 12px max(14px, env(safe-area-inset-bottom)); border-radius: var(--r-xl) var(--r-xl) 0 0; }
     :global(html[data-kb]) .mp-pop { padding-bottom: 14px; }

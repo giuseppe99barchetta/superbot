@@ -17,6 +17,7 @@
   import Toasts from "./components/Toasts.svelte";
   import TitleBar from "./components/TitleBar.svelte";
   import Login from "./components/Login.svelte";
+  import DebugPanel from "./components/DebugPanel.svelte";
   import ConfirmDialog from "./components/ConfirmDialog.svelte";
 </script>
 
@@ -35,3 +36,4 @@
 {/if}
 <ConfirmDialog />
 <Toasts />
+<DebugPanel />
