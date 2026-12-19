@@ -31,7 +31,7 @@
   const save = (body: { model?: string | null; effort?: string | null }) => store.patchBot(body, bot.id);
 </script>
 
-<button type="button" id="{idp}-model" class="mp" class:chip popovertarget="{idp}-pop" disabled={!c} aria-label="{bot.name}'s model and effort: {label}" onmousedown={keepFocus}>
+<button type="button" id="{idp}-model" bind:this={btn} class="mp" class:chip popovertarget="{idp}-pop" disabled={!c} aria-label="{bot.name}'s model and effort: {label}" onmousedown={keepFocus}>
   <span class="mp-n">{name}</span>{#if effort}<span class="mp-e">&nbsp;· <span class="e-full">{cap(effort)}</span><span class="e-short">{short(effort)}</span></span>{/if}<Icon name="down" />
 </button>
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions: only keeps the field's focus; the buttons inside are the controls -->
