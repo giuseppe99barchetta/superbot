@@ -18,8 +18,6 @@
   import Updates from "./Updates.svelte";
   import StatsView from "./StatsView.svelte";
 
-  notify.watch(store);
-
   let dialog: HTMLDialogElement;
   $effect(() => {
     if (store.settingsOpen && !dialog.open) dialog.showModal();
