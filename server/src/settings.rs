@@ -116,15 +116,17 @@ mod tests {
     #[test]
     fn a_saved_value_out_of_range_falls_back() {
         let dir = std::env::temp_dir().join(format!("settings-range-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); // a run killed before cleanup leaves its dir behind
         std::fs::create_dir_all(&dir).unwrap();
         let db = Db::open(&dir.join("app.sqlite")).unwrap();
-        for (v, want) in [(0, 3), (-1, 3), (7, 3), (6, 6)] {
+        let fallback = base(find("max_workers").unwrap()).0; // 3, or MAX_WORKERS when the shell sets it
+        for (v, want) in [(0, fallback), (-1, fallback), (7, fallback), (6, 6)] {
             db.set_kv("set:max_workers", v);
             assert_eq!(get(&db, "max_workers"), want, "{v}");
         }
         db.set_kv("set:telegram_approvals", 2);
         assert_eq!(get(&db, "telegram_approvals"), 1);
-        assert_eq!(list(&db)[1]["source"], json!("default"));
+        assert_eq!(list(&db)[1]["source"], json!(base(&ALL[1]).1)); // "default", or "env" when the shell sets it
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

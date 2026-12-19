@@ -1664,13 +1664,14 @@ mod settings_race {
     fn limits_change_only_under_the_state_lock() {
         let (app, dir) = app();
         let workers = || app.cfg.limits.workers.load(Ordering::Relaxed);
-        assert_eq!(workers(), 3);
+        let start = settings::get(&app.db, "max_workers") as usize; // 3, or MAX_WORKERS when the shell sets it
+        assert_eq!(workers(), start);
         let st = app.state();
         let a = app.clone();
         let t = std::thread::spawn(move || a.save_settings(&[("max_workers", Some(1))]).unwrap());
         std::thread::sleep(Duration::from_millis(200));
-        assert_eq!(workers(), 3, "not in force while the scheduler holds the state");
-        assert_eq!(settings::get(&app.db, "max_workers"), 3, "nor saved");
+        assert_eq!(workers(), start, "not in force while the scheduler holds the state");
+        assert_eq!(settings::get(&app.db, "max_workers") as usize, start, "nor saved");
         drop(st);
         t.join().unwrap();
         assert_eq!(workers(), 1);
