@@ -521,6 +521,23 @@ test("a stream closed by the end of the session shows the login instead of recon
   } finally { mock.timers.reset(); }
 });
 
+test("resume replaces a sleeping stream and reloads without duplicating messages", async () => {
+  const s = fresh();
+  s.enter();
+  await tick(); await tick();
+  routes["/api/bots/p/messages"] = [msg(1), msg(2)];
+  await s.resume();
+  await tick(); await tick();
+  assert.equal(FakeES.all[0].readyState, FakeES.CLOSED, "the old stream is closed");
+  assert.equal(FakeES.all.length, 2);
+  assert.deepEqual(s.messages.p.map((m) => m.id), [1, 2]);
+  // Session over while away: the login, no new stream.
+  routes["/api/session"] = { password: true, ok: false };
+  await s.resume();
+  assert.equal(s.auth, "login");
+  assert.equal(FakeES.all.length, 2);
+});
+
 test("a 401 shows the login and keeps the draft and the text that didn't go", async () => {
   const s = fresh();
   s.enter();

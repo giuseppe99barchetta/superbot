@@ -318,6 +318,17 @@ export class Store {
     };
   }
 
+  /** Back in the foreground or online again: a stream that slept may be half-open, so replace it, and load what was missed (load replaces the lists: no duplicates). */
+  async resume() {
+    if (this.auth !== "in" || !(await this.checkSession())) return;
+    clearTimeout(this.#reconnect);
+    this.#es?.close();
+    this.#es = null;
+    this.#lost = 0;
+    this.connect();
+    this.load();
+  }
+
   /** "Retry now": a new stream if the old one gave up, and a new load. */
   retry() {
     this.connect();
@@ -854,6 +865,10 @@ export class Store {
     addEventListener("resize", syncViewport);
     addEventListener("focus", () => { this.focused = true; this.markRead(); if (this.auth === "in") this.checkUpdate(); });
     addEventListener("blur", () => { this.focused = false; });
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") this.resume(); });
+    addEventListener("pageshow", (e) => { if ((e as PageTransitionEvent).persisted) this.resume(); });
+    addEventListener("online", () => this.resume());
+    addEventListener("offline", () => { this.online = false; });
     this.focused = document.hasFocus();
     if (this.phone && depth()) this.pane = "main"; // a reload starts where it was
     $effect.root(() => {

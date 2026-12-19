@@ -5,7 +5,7 @@
   import * as api from "../lib/api.ts";
 
   let password = $state("");
-  let remember = $state(false);
+  let remember = $state(true);
   let show = $state(false);
   let busy = $state(false);
   let error = $state("");
