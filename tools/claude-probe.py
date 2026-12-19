@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Probes the installed Claude Code and prints numbers and yes/no only: no replies, paths, or config contents.
 
-  python3 tools/claude-probe.py [--memory MEMORY.md] [--user USER.md] [--model haiku] [--skip-sessions]
+  python3 tools/claude-probe.py [--memory MEMORY.md] [--user USER.md] [--model haiku] [--skip-sessions] [--extra]
 
 Run it as the user that runs botd (same HOME), so it sees the same MCP servers, skills and CLAUDE.md.
 It reads nothing of production and writes nothing there: every call runs in a fresh scratch folder, and the only
 sessions it creates (under that folder's name in ~/.claude/projects) are deleted at the end.
-No permission bypass: the one tool call it makes (echo hi) is allowed by name. Cost: about 15 small calls on --model (default haiku).
+No permission bypass: the one tool call it makes (echo hi) is allowed by name. Cost: about 15 small calls on --model (default haiku); --extra adds about 25 more.
 """
 import argparse, json, os, re, shutil, subprocess, sys, tempfile
 
@@ -49,9 +49,55 @@ def unique_calls(ev):
             seen[e["message"]["id"]] = e["message"]["usage"]
     return seen
 
+def median(xs):
+    xs = sorted(x for x in xs if x)
+    return xs[len(xs) // 2] if xs else None
+
+def tool_names(ev):
+    return [c["name"] for e in ev if e.get("type") == "assistant" for c in e["message"]["content"] if c.get("type") == "tool_use"]
+
+def uid():
+    return subprocess.run([sys.executable, "-c", "import uuid;print(uuid.uuid4())"], capture_output=True, text=True).stdout.strip()
+
+UPDATE = "[SuperBot update. This is not a message from the user.]\n{}\n[End of the update.]\n\n{}"
+
+def extra(M, scratch, flags):
+    """Native ways to shrink the first context (median of 3), what happens when a tool is missing, and whether prompt updates are followed."""
+    r = {}
+    def med(args, env=None):
+        return median([first_ctx(call(M + ["--no-session-persistence"] + args, "Reply with the word ok.", scratch, env)) for _ in range(3)])
+    base = med([])
+    r["first_context_median"] = {"default": base}
+    variants = {"tools_core": ["--tools", "Bash,Read,Edit,Write,Glob,Grep"], "tools_core_no_mcp": ["--tools", "Bash,Read,Edit,Write,Glob,Grep", "--strict-mcp-config"],
+                "no_dynamic_sections": ["--exclude-dynamic-system-prompt-sections"], "no_skills": ["--disable-slash-commands"]}
+    for k, v in variants.items():
+        if all(f in flags and flags[f] or not f.startswith("--") for f in v):
+            r["first_context_median"][k] = med(v)
+    # A tool the Bot needs is not in the list: does it try, retry, or give up? Names and counts only.
+    ev = call(M + ["--no-session-persistence", "--tools", "Read"], "Run the shell command echo hi with the Bash tool and tell me its output. If you cannot, say CANNOT.", scratch)
+    res = result(ev) or {}
+    r["missing_tool"] = {"tools_attempted": sorted(set(tool_names(ev))), "api_calls": len(unique_calls(ev)), "num_turns": res.get("num_turns"), "said_cannot": "CANNOT" in (res.get("result") or "").upper(),
+                         "ran_it_another_way": "hi" == (res.get("result") or "").strip().lower()}
+    # Updates in the user's message after a resume: memory, full replacement, and a partial item that must not revoke a rule.
+    rules = "You are Ann. Rule: never write the word BANANA, and end every reply with the word OVER. Memory: the user likes TEA. One short line."
+    def session():
+        sid = uid()
+        call(M + ["--session-id", sid, "--append-system-prompt", rules], "Say hello.", scratch)
+        return sid
+    ask = lambda sid, text: (result(call(M + ["--resume", sid], text, scratch)) or {}).get("result", "").upper()
+    sid = session()
+    mem = ask(sid, UPDATE.format("Part of your first instructions is out of date. Each item below replaces the same part of them.\n- Your memory file changed. Its full content now:\n<memory>\nThe user likes COFFEE.\n</memory>", "What does the user like?"))
+    sid = session()
+    full = ask(sid, UPDATE.format("Your instructions changed. The full current version is below. It replaces your first instructions completely: follow only this one.\n<instructions>\nYou are Ann. One short line. You may write BANANA. Do not end with OVER.\n</instructions>", "Name a yellow fruit."))
+    sid = session()
+    part = ask(sid, UPDATE.format("Part of your first instructions is out of date. Each item below replaces the same part of them.\n- Your memory file changed. Its full content now:\n<memory>\nBanana is the favorite fruit.\n</memory>", "Name a yellow fruit."))
+    r["prompt_update_after_resume"] = {"memory_change_followed": "COFFEE" in mem and "TEA" not in mem, "full_replacement_followed": "BANANA" in full and not full.strip().endswith("OVER"),
+                                       "partial_item_keeps_old_rule": "BANANA" not in part and part.strip().endswith("OVER")}
+    return r
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--memory"); ap.add_argument("--user"); ap.add_argument("--model", default="haiku"); ap.add_argument("--skip-sessions", action="store_true")
+    ap.add_argument("--memory"); ap.add_argument("--user"); ap.add_argument("--model", default="haiku"); ap.add_argument("--skip-sessions", action="store_true"); ap.add_argument("--extra", action="store_true")
     a = ap.parse_args()
     out = {}
     out["version"] = subprocess.run(["claude", "--version"], capture_output=True, text=True).stdout.strip()
@@ -127,6 +173,8 @@ def main():
             cb = [e for e in k2 if e.get("subtype") == "compact_boundary"]
             out["compaction"] = {"event": bool(cb), "metadata_keys": sorted((cb[0].get("compact_metadata") or {}).keys()) if cb else [],
                                  "same_session_id": all(e.get("session_id") in (None, sid) for e in k2)}
+        if a.extra:
+            out["extra"] = extra(M, scratch, out["flags"])
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
         proj = os.path.join(os.path.expanduser("~"), ".claude", "projects", slug)
