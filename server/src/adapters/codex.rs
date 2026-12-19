@@ -21,6 +21,11 @@ impl Adapter for Codex {
         "codex"
     }
 
+    /// Checked with a changed memory line, a replaced rule, and "this is newer" wording: it kept the first instructions every time.
+    fn follows_updates(&self) -> bool {
+        false
+    }
+
     /// Checked: `codex exec resume` with other `developer_instructions` still answers from the first ones.
     fn applies_system_on_resume(&self) -> bool {
         false

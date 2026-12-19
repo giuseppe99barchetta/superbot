@@ -7,8 +7,8 @@
 use crate::login::sha256;
 use std::collections::BTreeMap;
 
-/// The clock is sent again after this long, and when the date changed.
-const TIME_EVERY_MS: i64 = 10 * 60_000;
+/// The clock is sent again after this long, and when the date changed. A reply is a few tokens late at worst; an hour keeps most messages clean.
+const TIME_EVERY_MS: i64 = 60 * 60_000;
 
 pub struct Part {
     pub key: &'static str,
@@ -140,8 +140,8 @@ mod tests {
     fn the_clock_comes_late_or_on_a_new_day() {
         let p = prompt("r", "m", "1pm");
         let seen = p.seen(0);
-        let u = p.update(Some(&seen), 10 * MIN, same).unwrap();
-        assert!(u.text.contains("The time now: 1pm.") && u.seen.time_ms == 10 * MIN);
+        let u = p.update(Some(&seen), 60 * MIN, same).unwrap();
+        assert!(u.text.contains("The time now: 1pm.") && u.seen.time_ms == 60 * MIN);
         assert!(p.update(Some(&seen), MIN, |_| false).unwrap().text.contains("The time now"));
     }
 

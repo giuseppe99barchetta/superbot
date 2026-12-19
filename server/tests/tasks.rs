@@ -4198,3 +4198,20 @@ fn prompt_updates_can_be_turned_off() {
     s.idle();
     assert_eq!(s.raw_runs(&b), ["one", "two"]);
 }
+
+#[test]
+fn an_update_is_sent_again_if_the_run_died_before_the_model_answered() {
+    let s = Server::start();
+    let b = s.bot("Ben");
+    s.user(&b, "one");
+    s.idle();
+    std::fs::write(s.dir.join(format!("data/bots/{b}/MEMORY.md")), "# Ben\n\nLikes tea.").unwrap();
+    s.script(&b, "exit 1"); // no reply of any kind
+    s.user(&b, "two");
+    s.idle();
+    s.script(&b, "say ok");
+    s.user(&b, "three");
+    s.idle();
+    let runs: Vec<_> = s.raw_runs(&b).into_iter().filter(|p| p.contains("Likes tea.")).collect();
+    assert!(runs.len() >= 2 && runs.last().unwrap().ends_with("three"), "{runs:?}");
+}

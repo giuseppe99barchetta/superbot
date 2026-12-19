@@ -594,7 +594,7 @@ impl App {
                 let at = now();
                 match &session {
                     None => to_record = Some(sys.seen(at)),
-                    Some(sid) if !adapters::get(&bot.harness).unwrap().applies_system_on_resume() => {
+                    Some(sid) if adapters::get(&bot.harness).is_some_and(|a| !a.applies_system_on_resume() && a.follows_updates()) => {
                         let today = Local::now().date_naive();
                         let same_day = |ms: i64| DateTime::from_timestamp_millis(ms).map(|d| d.with_timezone(&Local).date_naive()) == Some(today);
                         if let Some(u) = sys.update(self.db.prompt_seen(sid).as_ref(), at, same_day) {
