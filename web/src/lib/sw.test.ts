@@ -1,0 +1,113 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import { canRegister } from "./sw.ts";
+
+// Runs the real public/sw.js against a fake worker scope.
+const ORIGIN = "https://bots.example";
+function boot(net: (u: string) => Promise<Response>) {
+  const on: Record<string, (e: any) => void> = {};
+  const store = new Map<string, Map<string, Response>>();
+  const posted: unknown[] = [], opened: string[] = [];
+  const caches = {
+    open: async (n: string) => { const m = store.get(n) ?? store.set(n, new Map()).get(n)!; return { put: async (k: string, r: Response) => void m.set(k, r) }; },
+    keys: async () => [...store.keys()],
+    delete: async (n: string) => store.delete(n),
+    match: async (k: string, o: { cacheName: string }) => store.get(o.cacheName)?.get(k),
+  };
+  const win = { url: ORIGIN + "/", focus: async () => {}, postMessage: (m: unknown) => posted.push(m) };
+  const self: any = {
+    addEventListener: (t: string, f: (e: any) => void) => (on[t] = f), location: { origin: ORIGIN }, skipWaiting: () => (self.skipped = true),
+    clients: { claim: async () => {}, matchAll: async () => (self.noWindow ? [] : [win]), openWindow: async (u: string) => void opened.push(u) },
+  };
+  const code = readFileSync(new URL("../../public/sw.js", import.meta.url), "utf8").replace("__BUILD__", "v1");
+  vm.runInNewContext(code, { self, caches, fetch: (r: Request | string) => net(typeof r === "string" ? r : r.url), Request: Req, Response, URL, URLSearchParams, Promise });
+  return { on, store, self, posted, opened };
+}
+const req = (path: string, o: { mode?: string; method?: string } = {}) => ({ url: ORIGIN + path, method: o.method ?? "GET", mode: o.mode ?? "no-cors" });
+const basic = (r: Response) => Object.defineProperty(r, "type", { value: "basic" }); // what a same-origin fetch gives
+const ok = (b = "x") => Promise.resolve(basic(new Response(b)));
+class Req extends Request { constructor(u: string, o?: RequestInit) { super(new URL(u, ORIGIN), o); } }
+async function fetchEvent(w: ReturnType<typeof boot>, request: object) {
+  let p: Promise<Response> | undefined;
+  w.on.fetch({ request, respondWith: (x: Promise<Response>) => (p = x) });
+  return p && (await p);
+}
+
+test("only the static shell and page loads are handled: /api, other origins, writes and unknown files are left alone", async () => {
+  const w = boot(() => ok());
+  for (const r of [req("/api/state"), req("/api/events"), req("/api/state", { mode: "navigate" }), req("/app.js", { method: "POST" }), req("/other.js"), req("/app.js?x=1"), { ...req("/app.js"), url: "https://evil.example/app.js" }])
+    assert.equal(await fetchEvent(w, r), undefined, r.url);
+  assert.equal(await (await fetchEvent(w, req("/", { mode: "navigate" })))!.text(), "x");
+});
+
+test("install keeps the shell only; an install that gets an error page fails (old worker stays)", async () => {
+  const w = boot((u) => ok(u));
+  let done: Promise<unknown> = Promise.resolve();
+  w.on.install({ waitUntil: (p: Promise<unknown>) => (done = p) });
+  await done;
+  assert.deepEqual([...w.store.keys()], ["shell-v1"]);
+  assert.ok([...w.store.get("shell-v1")!.keys()].every((k) => !k.startsWith("/api")) && w.store.get("shell-v1")!.has("/app.js"));
+  assert.equal(w.self.skipped, undefined, "no skipWaiting on its own");
+  const bad = boot(() => Promise.resolve(basic(new Response("no", { status: 500 }))));
+  bad.on.install({ waitUntil: (p: Promise<unknown>) => (done = p) });
+  await assert.rejects(done);
+});
+
+test("navigation: network first, the offline page when it fails; shell files fall back to the cache; /api never does", async () => {
+  let down = false;
+  const w = boot(() => (down ? Promise.reject(new Error("offline")) : ok("fresh")));
+  await fetchEvent(w, req("/app.js")); // cached on the way
+  assert.ok(w.store.get("shell-v1")!.has("/app.js"));
+  await fetchEvent(w, req("/api/state")); // not handled, so nothing stored
+  assert.deepEqual([...w.store.get("shell-v1")!.keys()], ["/app.js"]);
+  down = true;
+  assert.equal(await (await fetchEvent(w, req("/app.js")))!.text(), "fresh");
+  const off = (await fetchEvent(w, req("/", { mode: "navigate" })))!;
+  assert.match(await off.text(), /Sei offline, riprovo/);
+  assert.equal(off.status, 503);
+});
+
+test("responses with cookies or errors are not kept", async () => {
+  const w = boot(() => Promise.resolve(basic(new Response("secret", { headers: { "set-cookie": "a=b" } }))));
+  await fetchEvent(w, req("/app.js"));
+  assert.equal(w.store.get("shell-v1")?.size ?? 0, 0);
+});
+
+test("activate drops older versions; the page decides when to take over; 'clear' empties everything", async () => {
+  const w = boot(() => ok());
+  w.store.set("shell-old", new Map());
+  w.store.set("shell-v1", new Map());
+  let done: Promise<unknown> = Promise.resolve();
+  w.on.activate({ waitUntil: (p: Promise<unknown>) => (done = p) });
+  await done;
+  assert.deepEqual([...w.store.keys()], ["shell-v1"]);
+  w.on.message({ data: { type: "skip-waiting" }, waitUntil() {} });
+  assert.equal(w.self.skipped, true);
+  w.on.message({ data: { type: "clear" }, waitUntil: (p: Promise<unknown>) => (done = p) });
+  await done;
+  assert.equal(w.store.size, 0);
+});
+
+test("notification click: focuses the open window and tells it what to open; else opens a new one", async () => {
+  const w = boot(() => ok());
+  let done: Promise<unknown> = Promise.resolve(), closed = 0;
+  const click = (data: object) => w.on.notificationclick({ notification: { data, close: () => closed++ }, waitUntil: (p: Promise<unknown>) => (done = p) });
+  click({ chat: "b 1" });
+  await done;
+  assert.equal(JSON.stringify(w.posted), JSON.stringify([{ type: "open", chat: "b 1" }]));
+  w.self.noWindow = true;
+  click({ chat: "b 1" });
+  await done;
+  assert.deepEqual(w.opened, ["/?chat=b+1"]);
+  assert.equal(closed, 2);
+});
+
+test("registration only where it is safe", () => {
+  const sw = { serviceWorker: {} };
+  assert.equal(canRegister({ isSecureContext: true, navigator: sw }, true), true);
+  assert.equal(canRegister({ isSecureContext: false, navigator: sw }, true), false); // plain http on a LAN name
+  assert.equal(canRegister({ isSecureContext: true, navigator: sw }, false), false); // vite dev
+  assert.equal(canRegister({ isSecureContext: true, navigator: {} }, true), false);
+});

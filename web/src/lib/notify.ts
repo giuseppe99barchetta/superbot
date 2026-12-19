@@ -1,5 +1,6 @@
 // Browser notifications (off by default; the permission is asked only from the switch in Settings).
-// Only for live bot messages while this page is in the background. No service worker: a closed page shows nothing.
+// Only for live bot messages while this page is in the background. Shown through the service worker when there is one
+// (the only way on Android and iOS); a closed page still shows nothing: there is no push.
 import type { Store } from "./store.svelte.ts";
 import type { ServerEvent } from "./types.ts";
 
@@ -25,6 +26,18 @@ export function toShow(e: ServerEvent, name: (id: string) => string | undefined)
   return card ? { id, title: `${who} ${card.approval ? "asks for your approval" : "needs you"}`, body: card.title } : { id, title: e.message.error ? `${who} failed` : `${who} replied`, body: e.bot?.preview || e.message.text.slice(0, 140) };
 }
 
+/** Via the service worker's registration (a click then reaches the right chat even if the tab is gone), else the page's own Notification. */
+export async function show(title: string, o: { body?: string; tag: string; icon?: string }, data: { chat: string } | { task: string }, onClick: () => void) {
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    if (reg?.active) return await reg.showNotification(title, { ...o, data });
+  } catch { /* fall back */ }
+  try {
+    const note = new Notification(title, o);
+    note.onclick = () => { window.focus(); onClick(); note.close(); };
+  } catch { /* Android Chrome refuses the constructor: nothing to show without a worker */ }
+}
+
 /** Watches the store's live updates: `apply` gets only updates from /api/events, never the loads. */
 export function watch(store: Store) {
   const apply = store.apply.bind(store);
@@ -33,14 +46,12 @@ export function watch(store: Store) {
     if (!enabled() || !supported() || Notification.permission !== "granted") return;
     if (document.visibilityState === "visible" && document.hasFocus()) return;
     if (e.type==="task" && (e.status==="failed" || e.status==="interrupted") && store.taskAlerts) {
-      const note = new Notification("Task #"+e.id+" "+e.status, {body:store.bot(e.bot)?.name, tag:"task-"+e.id});
-      note.onclick=()=>{window.focus();store.openTask(e.id);note.close();};
+      void show("Task #"+e.id+" "+e.status, {body:store.bot(e.bot)?.name, tag:"task-"+e.id}, {task:String(e.id)}, ()=>store.openTask(e.id));
       return;
     }
     const n = toShow(e, (id) => store.bot(id)?.name);
     if (!n) return;
     const urgent = e.type === "message" && (e.message.error || !!e.bot?.pending?.length);
-    const note = new Notification(n.title, { body: n.body, tag: `${n.id}:${urgent ? "attention" : "update"}`, icon: "/icon-192.png" });
-    note.onclick = () => { window.focus(); store.openChat(n.id); note.close(); };
+    void show(n.title, { body: n.body, tag: `${n.id}:${urgent ? "attention" : "update"}`, icon: "/icon-192.png" }, { chat: n.id }, () => store.openChat(n.id));
   };
 }
