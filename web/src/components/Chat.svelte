@@ -166,6 +166,17 @@
 
   // Copy a code block; and a message's actions: Copy (what you read), Copy Markdown, Quote, Retry. Icons turn into a check for a moment.
   let tapped = $state<number | null>(null);
+  let menu = $state<number | null>(null); // message whose ">>" menu is open
+  async function openMenu(e: MouseEvent, id: number) {
+    const trigger = e.currentTarget as HTMLElement, wasOpen = menu === id;
+    menu = wasOpen ? null : id;
+    if (!wasOpen && e.detail === 0) { await tick(); trigger.parentElement?.querySelector<HTMLElement>("[role^=menuitem]")?.focus(); } // keyboard only: a tap keeps the composer's focus
+  }
+  function menuKey(e: KeyboardEvent) {
+    const items = [...(e.currentTarget as HTMLElement).querySelectorAll<HTMLElement>("[role^=menuitem]")], i = items.indexOf(document.activeElement as HTMLElement);
+    const to = e.key === "ArrowDown" ? (i + 1) % items.length : e.key === "ArrowUp" ? (i - 1 + items.length) % items.length : e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : -1;
+    if (to >= 0) { e.preventDefault(); items[to].focus(); }
+  }
   let speaking = $state<number | null>(null);
   const speech = window.speechSynthesis;
   onDestroy(() => { if (speaking) speech?.cancel(); });
@@ -185,9 +196,16 @@
     tapped = Number(row.dataset.mid);
     row.querySelector(".msg-actions")?.scrollIntoView({block:"nearest"});
   }
+  function closeMenus(e: KeyboardEvent) {
+    if (e.key !== "Escape") return;
+    if (menu !== null) document.querySelector<HTMLElement>(`.msg[data-mid="${menu}"] .more`)?.focus();
+    menu = tapped = null;
+  }
   function toggleActions(e: MouseEvent) {
     const el = e.target;
     if (!(el instanceof Element)) return;
+    if (menu !== null && !el.closest(".menu, .more")) menu = null;
+    if (el.closest(".msg-actions")) return; // taps inside the bar keep it open
     const touch = ("pointerType" in e && e.pointerType === "touch") || matchMedia("(hover: none)").matches;
     const row = touch && !el.closest("button, a, input, select, textarea, summary") && window.getSelection()?.isCollapsed
       ? el.closest<HTMLElement>(".msg[data-mid]") : null;
@@ -197,6 +215,7 @@
   async function click(e: MouseEvent) {
     const act = (e.target as Element).closest<HTMLButtonElement>("button.act");
     if (act) {
+      if (act.closest(".menu")) menu = null;
       const msg = act.closest<HTMLElement>("[data-mid]"), m = list?.find((x) => x.id === Number(msg?.dataset.mid));
       if (!msg || !m || !b) return;
       if (act.dataset.act === "copy") copy(act, msg.querySelector<HTMLElement>(".msg-body, .bubble")?.innerText ?? m.text);
@@ -229,20 +248,25 @@
   {#each attachments(m.text,m.botId) as item}
     <button class="attachment btn" onclick={() => {store.artifact=null;store.file=item;store.workspace("Files");}}><Icon name="attach"/>{item.path.split("/").at(-1)}</button>
   {/each}
-  <div class="msg-actions" class:tapped={tapped === m.id} role="group" aria-label="Message actions">
-    <button type="button" class="act" data-act="pin" aria-pressed={pinned} aria-label={pinned ? "Unpin message" : "Pin message"} title={pinned ? "Unpin message" : "Pin message"}><Icon name="pin" /></button>
+  <div class="msg-actions" class:tapped={tapped === m.id || menu === m.id} role="group" aria-label="Message actions">
     <button type="button" class="act" data-act="copy" aria-label="Copy message" title="Copy"><Icon name="copy" /></button>
-    {#if md}<button type="button" class="act" data-act="md" aria-label="Copy as Markdown" title="Copy as Markdown"><Icon name="markdown" /></button>{/if}
-    {#if md}<button type="button" class="act" data-act="download" aria-label="Download message" title="Download Markdown"><Icon name="download" /></button>{/if}
     <button type="button" class="act" data-act="quote" aria-label="Quote" title="Quote"><Icon name="quote" /></button>
-    {#if md}<button class="act" data-act="preview" title="Preview artifact" aria-label="Preview artifact"><Icon name="monitor"/></button>{/if}
-    {#if speech}<button class="act" data-act="speak" title="Read aloud" aria-label={speaking===m.id?"Stop reading":"Read aloud"}><Icon name={speaking===m.id?"stop":"speak"}/></button>{/if}
-    {#if store.password}<button class="act" data-act="branch" title="Branch to a new Bot" aria-label="Branch to a new Bot"><Icon name="branch"/></button>{/if}
     {#if retry?.id === m.id}<button type="button" class="act" data-act="retry" aria-label="Retry" title="Retry" disabled={store.sending[b!.id]?.state === "busy"}><Icon name="retry" /></button>{/if}
+    <button type="button" class="more" aria-label="More actions" title="More actions" aria-haspopup="menu" aria-expanded={menu === m.id} onclick={(e) => openMenu(e, m.id)}><Icon name="more" /></button>
+    {#if menu === m.id}
+      <div class="menu" role="menu" aria-label="More message actions" tabindex="-1" onkeydown={menuKey}>
+        <button type="button" role="menuitemcheckbox" class="act" data-act="pin" aria-checked={pinned} title={pinned ? "Unpin message" : "Pin message"}><Icon name="pin" />{pinned ? "Unpin" : "Pin"}</button>
+        {#if md}<button type="button" role="menuitem" class="act" data-act="md" title="Copy as Markdown"><Icon name="markdown" />Copy Markdown</button>
+        <button type="button" role="menuitem" class="act" data-act="download" title="Download Markdown"><Icon name="download" />Download</button>
+        <button type="button" role="menuitem" class="act" data-act="preview" title="Preview artifact"><Icon name="monitor" />Preview</button>{/if}
+        {#if speech}<button type="button" role="menuitem" class="act" data-act="speak" title="Read aloud"><Icon name={speaking===m.id?"stop":"speak"}/>{speaking===m.id?"Stop reading":"Read aloud"}</button>{/if}
+        {#if store.password}<button type="button" role="menuitem" class="act" data-act="branch" title="Branch to a new Bot"><Icon name="branch"/>Branch</button>{/if}
+      </div>
+    {/if}
   </div>
 {/snippet}
 
-<svelte:window onclick={toggleActions} onkeydown={e => { if (e.key==="Escape") tapped=null; }} />
+<svelte:window onclick={toggleActions} onkeydown={closeMenus} />
 
 <main class="main chat" id="main" ondragover={drag} ondrop={drop}
   ondragleave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) dragging = false; }}>
@@ -391,7 +415,7 @@
   .pins[open] summary :global(svg:last-child) { transform: rotate(180deg); }
   .pins div button:first-child { flex: 1; text-align: left; padding: 10px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pins div:hover { background: var(--bg-hover); }
-  .msg-actions button[aria-pressed="true"] :global(svg) { fill: currentColor; }
+  .msg-actions button[aria-checked="true"] :global(svg) { fill: currentColor; }
   .messages :global(.found) { border-radius: var(--r-sm); outline: 2px solid var(--fg-faint); outline-offset: 4px; background: var(--bg-hover); }
   .who-text { display: grid; min-width: 0; }
   .chat-name, .chat-status { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -404,27 +428,37 @@
   .away-x { position: absolute; top: 8px; right: 8px; }
   .attachment { justify-self:start; max-width:100%; overflow-wrap:anywhere; }
   .msg { position:relative; }
-  .msg-actions { position:absolute; top:100%; left:24px; z-index:2; display:flex; padding:3px; border-radius:var(--r-md);
+  /* Overlay on the message's top corner: out of the flow, so it never moves text or adds height. */
+  .msg-actions { position:absolute; top:-8px; right:0; z-index:2; display:flex; padding:2px; border-radius:var(--r-md);
     background:var(--bg-raised); box-shadow:var(--edge),var(--lift); opacity:0; pointer-events:none; transition:opacity var(--motion-press); }
-  .msg.you .msg-actions { left:auto; right:0; }
+  .msg.you .msg-actions { top:auto; bottom:calc(100% - 6px); } /* above the short bubble, not over its text */
   .thread { padding-bottom:40px; }
-  .msg-actions.tapped, .msg-actions:has(:focus-visible) { opacity: 1; pointer-events: auto; }
+  .msg-actions.tapped, .msg-actions:focus-within:has(:focus-visible) { opacity: 1; pointer-events: auto; }
   @media (hover: hover) {
-    .msg:hover .msg-actions { opacity: 1; pointer-events: auto; }
+    .msg:hover .msg-actions, .msg-actions:focus-within { opacity: 1; pointer-events: auto; }
   }
-  :global(.messages button.act) { min-width: 28px; height: 28px; padding: 0 4px; display: inline-grid; place-items: center; border-radius: var(--r-xs); color: var(--fg-dim); font-size: var(--t-xs); font-weight: var(--w-semi); }
+  .menu { position:absolute; top:calc(100% + 4px); right:0; min-width:180px; max-width:calc(100vw - 32px); display:grid; padding:4px; border-radius:var(--r-md);
+    background:var(--bg-raised); box-shadow:var(--edge),var(--lift); }
+  :global(.messages .menu button.act) { justify-content:start; display:flex; align-items:center; gap:10px; min-height:36px; padding:0 10px; white-space:nowrap; }
+  .msg-actions .more { min-width:28px; height:28px; display:inline-grid; place-items:center; border-radius:var(--r-xs); color:var(--fg-dim); }
+  .msg-actions .more:hover { background: var(--bg-hover); color: var(--fg); }
+  .msg-actions .more :global(.ic) { width:16px; height:16px; }
+  @media (pointer: coarse) {
+    :global(.messages .msg-actions button.act), .msg-actions .more { min-width:44px; height:44px; }
+    :global(.messages .menu button.act) { min-height:44px; }
+  }
   :global(.messages button.act:hover:not(:disabled)) { background: var(--bg-hover); color: var(--fg); }
   :global(.messages button.act:disabled) { opacity: .5; }
   :global(.messages button.act .ic) { width: 16px; height: 16px; }
   :global(.messages button.act.is-done) { color: var(--live-ink); }
-  @container main (max-width:600px) { .msg.bot .msg-actions { left:0; } }
   .msg-body { overflow-wrap: anywhere; }
   .msg-body :global(pre) { overflow-wrap: normal; }
   :global(.messages button.copy) { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--r-xs); color: var(--fg-dim); }
   :global(.messages button.copy:hover) { background: var(--bg-hover); color: var(--fg); }
   :global(.messages button.copy .ic) { width: 16px; height: 16px; }
   :global(.messages button.copy.is-done) { color: var(--live-ink); }
-  :global(.messages pre button.copy) { position: absolute; top: 8px; right: 8px; }
+  :global(.messages pre) { padding-top: 40px; } /* its own row: Copy never covers the first line */
+  :global(.messages pre button.copy) { position: absolute; top: 6px; right: 8px; }
   .msg.is-error .msg-body { color: var(--fail-ink); }
   .msg-flag { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: var(--r-pill); background: var(--fail-soft); color: var(--fail-ink); font-size: var(--t-xs); font-weight: var(--w-semi); }
   .msg-flag :global(.ic) { width: 13px; height: 13px; }
