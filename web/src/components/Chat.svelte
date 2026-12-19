@@ -19,6 +19,7 @@
   import { downloadText } from "../lib/download.ts";
 
   const b = $derived(store.active);
+  const bid = $derived(b?.id); // a string: effects that read it don't rerun when an update replaces the Bot object
   const recent = $derived(b ? store.messages[b.id] : undefined);
   let context = $state<Message[]>([]);
   const older = $derived(context.filter(m => m.botId === b?.id && m.id < (recent?.[0]?.id ?? Infinity)));
@@ -106,7 +107,7 @@
   // ---- Focus: on a phone the chat replaces the list, so the focus goes to its Back button ----
   let backBtn = $state<HTMLButtonElement>();
   $effect(() => {
-    if (store.phone && store.pane === "main" && store.view === "chat" && b?.id) tick().then(() => backBtn?.focus({ preventScroll: true }));
+    if (store.phone && store.pane === "main" && store.view === "chat" && bid) tick().then(() => backBtn?.focus({ preventScroll: true }));
   });
 
   const gone = $derived(b ? awayState[b.id] : null);
@@ -114,7 +115,7 @@
   const since = (ts: number) => (dayOf(ts) === dayOf(Date.now()) ? hhmm(ts) : new Date(ts).toLocaleDateString([], { month: "short", day: "numeric" }) + " " + hhmm(ts));
   const retry = $derived(retryTarget(recent, !!b?.working));
   $effect(() => {
-    void b?.id;
+    void bid;
     context = [];
     dragging = false;
   });
