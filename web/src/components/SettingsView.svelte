@@ -3,6 +3,8 @@
   // worker limits and Telegram approvals (/api/settings), each Bot's model and effort, skills and MCP (read only),
   // updates (Updates.svelte).
   // Every control saves on change: no Save button, Esc loses nothing.
+  // Layout (container query on .set): narrow = a list of sections, each opens its own page with a Back arrow;
+  // wide = the list on the left, the page on the right.
   import "../ui-b.css";
   import { store, type Scheme } from "../lib/store.svelte.ts";
   import * as api from "../lib/api.ts";
@@ -13,6 +15,7 @@
   import type { IconName } from "../lib/icons.ts";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
+  import { tick } from "svelte";
   import { move } from "../lib/motion.ts";
   import ModelPicker from "./ModelPicker.svelte";
   import Updates from "./Updates.svelte";
@@ -24,9 +27,23 @@
     else if (!store.settingsOpen && dialog.open) dialog.close();
   });
   const THEMES: [Scheme, string, string, string][] = [["light dark", "auto", "Auto", "Follows the system"], ["light", "light", "Light", ""], ["dark", "dark", "Dark", ""]];
-  const ALL_SECTIONS: [string, string, IconName][] = [["general", "General", "sliders"], ["notifications", "Notifications", "bell"], ["workers", "Workers", "users"], ["bots", "Bots", "star"], ["budget", "Budget", "chart"], ["stats", "Statistics", "chart"], ["tools", "Skills & tools", "bolt"], ["updates", "Updates", "down"], ["account", "Account", "shield"]];
+  // key, title, icon, what it holds (one short line), group
+  const ALL_SECTIONS: [string, string, IconName, string, string][] = [
+    ["account", "Sign-in", "shield", "Sign out, how long sign-ins last", "Account"],
+    ["notifications", "Notifications", "bell", "Alerts from your Bots", "App"],
+    ["general", "Appearance", "sliders", "Theme, accent, animations", "App"],
+    ["bots", "Bots & models", "star", "Model, effort, context", "Bots"],
+    ["limits", "Limits", "users", "Parallel work, daily budget", "Bots"],
+    ["stats", "Statistics", "chart", "Usage and where it goes", "Advanced & info"],
+    ["tools", "Skills & tools", "bolt", "What the harnesses offer", "Advanced & info"],
+    ["updates", "Updates", "down", "This server's version", "Advanced & info"],
+  ];
   const SECTIONS = $derived(ALL_SECTIONS.filter(([k]) => (k !== "account" && k !== "stats") || store.password)); // no password, no login to end
-  const shown = (s: string) => store.phone || store.settingsSection === s; // a phone has no side nav: everything, one under the other
+  const GROUPS = $derived([...new Set(SECTIONS.map((x) => x[4]))].map((g) => [g, SECTIONS.filter((x) => x[4] === g)] as const));
+  const shown = (s: string) => store.settingsSection === s;
+  const here = $derived(SECTIONS.find(([k]) => k === store.settingsSection) ?? SECTIONS[0]);
+  async function open(k: string) { store.settingsSection = k; store.settingsList = false; await tick(); document.getElementById("set-back")?.focus(); }
+  async function back() { store.settingsList = true; await tick(); document.getElementById(`set-go-${store.settingsSection}`)?.focus(); }
 
   // ---- Server settings ----
   let server = $state<SettingsView | null>(null);
@@ -93,7 +110,7 @@
   let budgetNote = $state<Record<string, { ok?: boolean; text: string }>>({});
   let costSeen = $state<Set<string> | null>(null); // Bots that ever reported a cost; null: not known
   $effect(() => {
-    if (store.settingsOpen && shown("budget") && !costSeen) api.getUsage(0).then((rows) => (costSeen = new Set(rows.filter((r) => r.costUsd != null).map((r) => r.botId))), () => {});
+    if (store.settingsOpen && shown("limits") && !costSeen) api.getUsage(0).then((rows) => (costSeen = new Set(rows.filter((r) => r.costUsd != null).map((r) => r.botId))), () => {});
   });
   async function saveBudget(id: string, el: HTMLInputElement) {
     const raw = el.value.trim(), usd = raw ? parseBudget(raw) : null;
@@ -108,21 +125,33 @@
   const sortedBots = $derived([...store.bots].sort((a, b) => Number(b.primary) - Number(a.primary) || a.name.localeCompare(b.name)));
 </script>
 
-<dialog class="dialog" bind:this={dialog} aria-labelledby="set-title" onclose={() => (store.settingsOpen = false)}>
+<dialog class="dialog" bind:this={dialog} aria-labelledby="set-title" onclose={() => { store.settingsOpen = false; store.settingsList = true; }}>
+  <div class="set" data-list={store.settingsList}>
   <nav class="set-nav" aria-label="Settings sections">
-    <h2 id="set-title">Settings</h2>
-    {#each SECTIONS as [k, label, icon] (k)}
-      <a href="#set-{k}" aria-current={store.settingsSection === k ? "true" : undefined} onclick={(e) => { e.preventDefault(); store.settingsSection = k; }}><Icon name={icon} /><span>{label}</span></a>
+    <header class="set-navhead">
+      <h2 id="set-title">Settings</h2>
+      <button type="button" class="btn-icon set-x" aria-label="Close settings" onclick={() => (store.settingsOpen = false)}><Icon name="close" /></button>
+    </header>
+    {#each GROUPS as [g, items] (g)}
+      <h3 class="set-group">{g}</h3>
+      <ul class="set-rows">
+        {#each items as [k, label, icon, desc] (k)}
+          <li><button type="button" id="set-go-{k}" class="set-row" aria-current={store.settingsSection === k ? "true" : undefined} onclick={() => open(k)}>
+            <Icon name={icon} /><span class="set-row-t"><b>{label}</b><small>{desc}</small></span><Icon name="right" />
+          </button></li>
+        {/each}
+      </ul>
     {/each}
   </nav>
   <div class="set-body">
     <header class="set-head">
-      <h3>{store.phone ? "Settings" : SECTIONS.find(([k]) => k === store.settingsSection)?.[1]}</h3>
-      <button type="button" class="btn-icon" aria-label="Close settings" onclick={() => (store.settingsOpen = false)}><Icon name="close" /></button>
+      <button type="button" id="set-back" class="btn-icon set-back" aria-label="Back to settings" onclick={back}><Icon name="back" /></button>
+      <h3>{here[1]}</h3>
+      <button type="button" class="btn-icon set-x" aria-label="Close settings" onclick={() => (store.settingsOpen = false)}><Icon name="close" /></button>
     </header>
 
-    <section id="set-general" class="set-sec" hidden={!shown("general")} aria-label="General">
-      {@render head("General", "")}
+    <section id="set-general" class="set-sec" hidden={!shown("general")} aria-label="Appearance">
+      {@render head("Appearance", "")}
       <fieldset class="themes">
         <legend>Theme <span>This device only</span></legend>
         {#each THEMES as [value, v, label, help] (v)}
@@ -160,6 +189,7 @@
 
     <section id="set-notifications" class="set-sec" hidden={!shown("notifications")} aria-label="Notifications">
       {@render head("Notifications", "When this tab is in the background")}
+      <!-- Slot for the push switch of P4 ("Push notifications on this device"): it goes here, above the local ones. -->
       <div class="field-switch">
         <label for="set-notify"><b>Browser notifications</b><span>A Bot that needs you or replies. This browser only; nothing when the page is closed.</span>{#if notifyWhy}<span class="field-err" role="status">{notifyWhy}</span>{/if}</label>
         <input type="checkbox" role="switch" id="set-notify" checked={notifyOn} disabled={!notify.supported()} onchange={setNotify} />
@@ -169,11 +199,6 @@
         <input type="checkbox" role="switch" id="task-alerts" disabled={!notifyOn} checked={store.taskAlerts} onchange={e=>store.setTaskAlerts(e.currentTarget.checked)} />
       </div>
       {@render serverPart(tg)}
-    </section>
-
-    <section id="set-workers" class="set-sec" hidden={!shown("workers")} aria-label="Workers">
-      {@render head("Workers", "All Bots, saved on the server")}
-      {@render serverPart(workers)}
     </section>
 
     <section id="set-bots" class="set-sec" hidden={!shown("bots")} aria-label="Bots">
@@ -204,6 +229,10 @@
       {@render serverPart(sessions)}
     </section>
 
+    <section id="set-limits" class="set-sec" hidden={!shown("limits")} aria-label="Limits">
+      <h4>Parallel work <span>All Bots, saved on the server</span></h4>
+      {@render serverPart(workers)}
+
     <section id="set-budget" class="set-sec" hidden={!shown("budget")} aria-label="Budget">
       {@render head("Daily budget per Bot", "A Telegram alert once a day when a Bot passes it")}
       <ul class="set-bots set-budget">
@@ -222,6 +251,8 @@
         {/each}
       </ul>
       <p class="fine">Alerts go to Telegram once a day. Cost is API-equivalent: what the API would charge, not money spent on a flat plan. Runs from before it was verified are not counted.</p>
+    </section>
+
     </section>
 
     <section id="set-stats" class="set-sec" hidden={!shown("stats") || !store.password} aria-label="Statistics">
@@ -256,6 +287,7 @@
       {@render head("Updates", "This server's version, from origin/main of its source checkout")}
       <Updates active={store.settingsOpen && shown("updates")} />
     </section>
+  </div>
   </div>
 </dialog>
 
@@ -304,8 +336,8 @@
   {/each}
 {/snippet}
 
-{#snippet head(name: string, sub: string)}
-  {#if store.phone}<h4>{name}{#if sub} <span>{sub}</span>{/if}</h4>{:else if sub}<p class="set-sub">{sub}</p>{/if}
+{#snippet head(_name: string, sub: string)}
+  {#if sub}<p class="set-sub">{sub}</p>{/if}
 {/snippet}
 
 {#snippet note(s: Setting)}

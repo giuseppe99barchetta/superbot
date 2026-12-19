@@ -1,19 +1,13 @@
-<script lang="ts" module>
-  import * as api from "../lib/api.ts";
-  import type { Model } from "../lib/types.ts";
-  const models: Record<string, Promise<Model[]>> = {}; // harness -> its list, read once
-  const modelsOf = (h: string) => (models[h] ??= api.getModels(h).catch(() => []));
-</script>
-
 <script lang="ts">
   import { pastedFiles } from "../lib/paste.ts";
   import Voice from "./Voice.svelte";
   // Developer A: what you write to the Bot. Enter sends, Shift+Enter adds a line, the text is never lost.
   import { store } from "../lib/store.svelte.ts";
-  import { HARNESS_NAMES, cap } from "../lib/format.ts";
+  import { HARNESS_NAMES } from "../lib/format.ts";
   import { loadPrompts, promptsOf, slashWord, filterPrompts, preview } from "../lib/prompts.svelte.ts";
   import type { Prompt } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
+  import ModelPicker from "./ModelPicker.svelte";
 
   let form = $state<HTMLFormElement>();
   let area = $state<HTMLTextAreaElement>();
@@ -111,30 +105,6 @@
     return () => ro.disconnect();
   });
 
-  // ---- Model and effort: saved on the Bot, so each Bot keeps its own ----
-  let list = $state<Model[]>([]);
-  $effect(() => {
-    const h = b?.harness;
-    if (h) modelsOf(h).then((l) => { if (b?.harness === h) list = l; });
-  });
-  const all = $derived([...new Set(list.flatMap((m) => m.efforts))]);
-  // A Bot saved with an alias (e.g. "opus") shows as its exact model.
-  const isCurrent = (m: Model) => !!b && (m.id === (b.model || "") || (!!b.model && !!m.aliases?.includes(b.model)));
-  const options = $derived.by(() => {
-    const o: Model[] = [{ id: "", label: store.phone ? "Model" : "Default model", efforts: all }, ...list];
-    if (b?.model && !list.some(isCurrent)) o.push({ id: b.model, label: b.model, efforts: all });
-    return o;
-  });
-  const current = $derived(options.find(isCurrent) ?? options[0]);
-  // A failed save puts the control back to what is true: the select reads the Bot again.
-  let rev = $state(0);
-  async function setModel(id: string) {
-    const m = list.find((x) => x.id === id);
-    const effort = m && b?.effort && !m.efforts.includes(b.effort) ? null : b?.effort ?? null; // keep the effort only if the new model has it
-    if (!(await store.patchBot({ model: id || null, effort }))) rev++;
-  }
-  async function setEffort(v: string) { if (!(await store.patchBot({ effort: v || null }))) rev++; }
-
   const slash = $derived(store.input.startsWith("/") && !popOpen);
 </script>
 
@@ -161,21 +131,7 @@
       {#if !busy && !held}<Voice />{/if}
       <button type="button" class="btn-icon" title="Attach files" aria-label="Attach files" disabled={busy || held || uploading} onclick={() => picker?.click()}><Icon name="attach" /></button>
       {#if uploading}<span class="fine" role="status">Uploading…</span>{/if}
-      {#if b && list.length}
-        {#key rev}
-          <label class="chip-select"><span class="sr-only">Model</span>
-            <select value={current.id} onchange={(e) => setModel(e.currentTarget.value)}>
-              {#each options as m (m.id)}<option value={m.id}>{m.label}</option>{/each}
-            </select><Icon name="down" /></label>
-          {#if current.efforts.length}
-            <label class="chip-select"><span class="sr-only">Effort</span>
-              <select value={b.effort || ""} onchange={(e) => setEffort(e.currentTarget.value)}>
-                <option value="">{store.phone ? "Effort" : "Default effort"}</option>
-                {#each current.efforts as e (e)}<option value={e}>{cap(e)}</option>{/each}
-              </select><Icon name="down" /></label>
-          {/if}
-        {/key}
-      {/if}
+      {#if b}{#key b.id}<ModelPicker bot={b} idp="cmp" chip />{/key}{/if}
       <span class="composer-hint hide-narrow"><kbd>Enter</kbd> send · <kbd>Shift</kbd> <kbd>Enter</kbd> new line</span>
       <button type="submit" class="send" aria-label="Send" disabled={busy || held || uploading || !store.input.trim()}><Icon name="up" /></button>
     </div>
@@ -183,12 +139,6 @@
 </div>
 
 <style>
-  .chip-select { position: relative; padding: 0; min-width: 0; flex: 0 1 auto; }
-  .chip-select select { appearance: none; border: 0; min-height: 28px; padding: 0 26px 0 10px; border-radius: var(--r-pill); background: none;
-    font-size: var(--t-sm); font-weight: var(--w-med); cursor: pointer; width: 100%; min-width: 0; max-width: 22ch; text-overflow: ellipsis; }
-  .chip-select select:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-  .chip-select :global(.ic) { position: absolute; right: 6px; pointer-events: none; }
-  .chip-select:hover { background: var(--bg-hover); }
   .send:disabled { opacity: .4; cursor: default; transform: none; }
   .send-error .btn-ghost:disabled { opacity: .6; }
   .slash-pop { position: fixed; inset: auto; margin: 0; padding: 6px; border: 0; border-radius: var(--r-md); background: var(--bg-raised); color: inherit; box-shadow: var(--float); }
@@ -200,5 +150,4 @@
   .slash-pop span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-dim); font-size: var(--t-sm); }
   .slash-hint { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; padding: 6px 12px; border-radius: var(--r-md); background: var(--bg-sunken);
     font-size: var(--t-sm); color: var(--fg-dim); }
-  @media (max-width: 720px) { .chip-select select { min-height: 36px; font-size: 16px; } }
 </style>

@@ -90,6 +90,7 @@ export class Store {
   focused = $state(true); // the window has the focus
   settingsOpen = $state(false); // the Settings dialog
   settingsSection = $state("general"); // its open section
+  settingsList = $state(true); // narrow screens: the list of sections (true) or one section's page
   paletteOpen = $state(false); // the command palette (Ctrl+K)
   newBotOpen = $state(false); // asks the Sidebar to open the New Bot window
   tasksSel = $state<number | null>(null); // the task the Tasks view shows in detail
@@ -632,7 +633,7 @@ export class Store {
   }
 
   toast(text: string, action?: { label: string; run: () => void }) { this.toasts.push({ id: ++this.#toastId, text, action }); }
-  openSettings(section = "general") { this.settingsSection = section; this.settingsOpen = true; }
+  openSettings(section = "general") { this.settingsSection = section; this.settingsList = false; this.settingsOpen = true; }
 
   /** Says once per new origin/main tip that an update is there. The server fetches at most once an hour. */
   async checkUpdate() {

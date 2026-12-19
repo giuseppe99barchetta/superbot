@@ -1,24 +1,83 @@
 <script lang="ts">
-  // Developer B: model + effort of one Bot (Bot panel, Settings). Saved on change; a failed save shows what is true again.
+  // Developer B: model + effort of one Bot as ONE control: a pill ("Sonnet 5.5 · High") that opens one popover
+  // (a bottom sheet on a phone) with the models and, under them, the effort the chosen model supports.
+  // Used in the composer, the Bot panel and Settings. Saved on click. The popover never takes focus from the
+  // field you were typing in (mousedown is prevented), so the keyboard stays up. MWG: popover, viewport-aware-dropdowns.
   import { store } from "../lib/store.svelte.ts";
   import { choices, modelPatch, models } from "../lib/models.ts";
   import { cap } from "../lib/format.ts";
+  import Icon from "./Icon.svelte";
   import type { Bot, Model } from "../lib/types.ts";
-  let { bot, idp }: { bot: Bot; idp: string } = $props();
+  let { bot, idp, chip = false }: { bot: Bot; idp: string; chip?: boolean } = $props();
   let list = $state<Model[] | null>(null);
   $effect(() => { const h = bot.harness; list = null; models(h).then((l) => { if (bot.harness === h) list = l; }); });
   const c = $derived(list ? choices(list, bot) : null);
-  let rev = $state(0); // a failed save redraws the selects with the Bot's real values
-  async function save(body: { model?: string | null; effort?: string | null }) { if (!(await store.patchBot(body, bot.id))) rev++; }
+  const efforts = $derived(c?.current.efforts ?? []);
+  const effort = $derived(efforts.includes(bot.effort ?? "") ? bot.effort : null); // an effort the model lacks isn't shown
+  const label = $derived(!c ? "Loading…" : `${c.current.id ? c.current.label : "Default"}${effort ? ` · ${cap(effort)}` : ""}`);
+  let pop = $state<HTMLElement>();
+  let btn = $state<HTMLButtonElement>();
+  const keepFocus = (e: Event) => e.preventDefault(); // a tap here must not blur the textarea
+  function place() { // phone: the CSS sheet. Wider: next to the pill, above it when it is low on the screen.
+    if (!pop || !btn) return;
+    pop.removeAttribute("style");
+    if (matchMedia("(max-width: 720px)").matches) return;
+    const r = btn.getBoundingClientRect(), w = pop.offsetWidth, up = r.top > innerHeight - r.bottom;
+    Object.assign(pop.style, { left: `${Math.max(8, Math.min(r.left, innerWidth - w - 8))}px`, ...(up ? { bottom: `${innerHeight - r.top + 6}px`, top: "auto" } : { top: `${r.bottom + 6}px` }) });
+    pop.style.maxHeight = `${(up ? r.top : innerHeight - r.bottom) - 16}px`;
+  }
+  const save = (body: { model?: string | null; effort?: string | null }) => store.patchBot(body, bot.id);
 </script>
 
-{#key rev}
-  <select id="{idp}-model" aria-label="{bot.name}'s model" disabled={!c} onchange={(e) => save(modelPatch(list!, bot, e.currentTarget.value))}>
-    {#if c}{#each c.opts as m (m.id)}<option value={m.id} selected={m === c.current}>{m.label}</option>{/each}{:else}<option>Loading…</option>{/if}
-  </select>
-  {#if c?.current.efforts.length}
-    <select id="{idp}-effort" aria-label="{bot.name}'s effort" onchange={(e) => save({ effort: e.currentTarget.value || null })}>
-      {#each ["", ...c.current.efforts] as e (e)}<option value={e} selected={e === (bot.effort || "")}>{e ? cap(e) : "Default effort"}</option>{/each}
-    </select>
+<button type="button" id="{idp}-model" class="mp" class:chip popovertarget="{idp}-pop" disabled={!c} aria-label="{bot.name}'s model and effort: {label}" onmousedown={keepFocus}>
+  <span>{label}</span><Icon name="down" />
+</button>
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions: only keeps the field's focus; the buttons inside are the controls -->
+<div id="{idp}-pop" class="mp-pop" popover="auto" bind:this={pop} ontoggle={(e) => { if ((e as ToggleEvent).newState === "open") place(); }} role="group" aria-label="{bot.name}'s model and effort" onmousedown={keepFocus}>
+  {#if c}
+    <p class="mp-h">Model</p>
+    <div class="mp-list">
+      {#each c.opts as m (m.id)}
+        <button type="button" aria-pressed={m === c.current} onclick={() => save(modelPatch(list!, bot, m.id))}><span>{m.label}</span>{#if m === c.current}<Icon name="check" />{/if}</button>
+      {/each}
+    </div>
+    {#if efforts.length}
+      <p class="mp-h">Effort</p>
+      <div class="seg mp-seg" role="group" aria-label="Effort">
+        {#each ["", ...efforts] as e (e)}<button type="button" aria-pressed={e === (effort ?? "")} onclick={() => save({ effort: e || null })}>{e ? cap(e) : "Default"}</button>{/each}
+      </div>
+    {/if}
   {/if}
-{/key}
+</div>
+
+<style>
+  .mp { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; min-height: 36px; padding: 0 10px 0 12px; border-radius: var(--r-pill);
+    box-shadow: inset 0 0 0 1px var(--line-strong); font-size: var(--t-sm); font-weight: var(--w-med); }
+  .mp span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mp :global(.ic) { flex: none; width: 14px; height: 14px; }
+  .mp:hover:not(:disabled) { background: var(--bg-hover); }
+  .mp:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .mp.chip { min-height: 28px; box-shadow: none; max-width: 24ch; }
+  .mp-pop { position: fixed; inset: auto; margin: 0; width: min(320px, 100% - 16px); padding: 8px; border: 0; border-radius: var(--r-md); background: var(--bg-raised); color: inherit;
+    box-shadow: var(--float); overflow: auto; overscroll-behavior: contain; }
+  .mp-pop:not(:popover-open) { display: none; }
+  .mp-h { margin: 8px 8px 4px; font-size: var(--t-xs); font-weight: var(--w-semi); color: var(--fg-dim); text-transform: uppercase; letter-spacing: .04em; }
+  .mp-h:first-child { margin-top: 2px; }
+  .mp-list { display: grid; }
+  .mp-list button { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; padding: 0 10px; border-radius: var(--r-sm); text-align: left; font-size: var(--t-md); }
+  .mp-list button:hover { background: var(--bg-hover); }
+  .mp-list button[aria-pressed="true"] { background: var(--bg-active); font-weight: var(--w-semi); }
+  .mp-list button:focus-visible, .mp-seg button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+  .mp-seg { display: flex; flex-wrap: wrap; margin: 0 4px 4px; }
+  .mp-seg button { flex: 1 1 auto; min-height: 36px; }
+  .mp-seg button[aria-pressed="true"] { background: var(--bg-raised); color: var(--fg); box-shadow: var(--edge), var(--lift); }
+  @media (max-width: 720px) {
+    .mp { min-height: 44px; font-size: 16px; }
+    .mp.chip { min-height: 40px; max-width: 16ch; }
+    .mp-pop { inset: auto; left: 0; top: calc(var(--vvt, 0px) + var(--vvh, 100dvh)); translate: 0 -100%; width: 100%; max-height: calc(var(--vvh, 100dvh) - 56px);
+      padding: 14px 12px max(14px, env(safe-area-inset-bottom)); border-radius: var(--r-xl) var(--r-xl) 0 0; }
+    :global(html[data-kb]) .mp-pop { padding-bottom: 14px; }
+    .mp-pop::backdrop { background: var(--bg-scrim); }
+    .mp-list button, .mp-seg button { min-height: 48px; }
+  }
+</style>
