@@ -9,6 +9,7 @@ mod health;
 mod frontend;
 mod profile;
 mod prompt;
+mod push;
 mod stats;
 mod runner;
 mod screen;
@@ -123,6 +124,7 @@ async fn main() {
     let data_dir = abs(env("DATA_DIR", "data"));
     let workspace = abs(env("WORKSPACE_DIR", "workspace"));
     std::fs::create_dir_all(&data_dir).expect("create DATA_DIR");
+    push::init(&data_dir).expect("load DATA_DIR/vapid.key");
     // Tasks are kept apart by the real path of their folders.
     std::fs::create_dir_all(workspace.join("tasks")).expect("create WORKSPACE_DIR");
     let workspace = workspace.canonicalize().expect("resolve WORKSPACE_DIR");
