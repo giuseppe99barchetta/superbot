@@ -52,6 +52,7 @@
   --fail-soft: color-mix(in oklch, var(--fail) 12%, transparent);
 
   --focus: var(--signal);
+  --field-focus: var(--fg-dim);
   --visor: oklch(0.180 0.010 70);  /* avatar visor, same in both themes */
 
   /* ---------- Type ---------- */
@@ -94,7 +95,7 @@
   --motion-press: 120ms;   /* hover, press */
   --motion-enter: 180ms;   /* a message, a toast, a banner arriving */
   --motion-exit: 140ms;    /* leaving is quicker than arriving */
-  --motion-view: 220ms;    /* switching views (view transition) */
+  --motion-view: 120ms;    /* switching views (view transition) */
   --motion-panel: 240ms;   /* right panel, dialogs */
   --motion-grow: 420ms;    /* timeline bars, KPI counters */
   --motion-shift: 8px;     /* how far things slide */

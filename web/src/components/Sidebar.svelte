@@ -133,7 +133,7 @@
 <style>
   .side-search { display: flex; align-items: center; gap: 8px; margin: 2px 12px 6px; padding: 0 8px 0 12px; min-height: 40px; border-radius: var(--r-sm);
     background: var(--bg-raised); box-shadow: inset 0 0 0 1px var(--line-strong); }
-  .side-search:focus-within { box-shadow: 0 0 0 2px var(--focus); }
+  .side-search:focus-within { box-shadow: inset 0 0 0 1px var(--field-focus); }
   .side-search :global(.ic) { width: 16px; height: 16px; color: var(--fg-dim); }
   .side-search input { flex: 1; min-width: 0; border: 0; background: none; outline: none; padding: 0; }
   .side-search input::-webkit-search-cancel-button { display: none; }

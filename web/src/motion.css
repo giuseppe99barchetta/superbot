@@ -6,15 +6,16 @@
 :root { view-transition-name: none; } /* only the regions below move; the rest changes in place */
 ::view-transition { pointer-events: none; } /* clicks reach the live page underneath */
 html:is([data-vt="view"], [data-vt="panel"]) .app > .main { view-transition-name: main-view; }
-html:is([data-vt="view"], [data-vt="panel"]) .app > .side { view-transition-name: side; } /* phone: list <-> chat */
+@media (max-width: 720px) {
+  html:is([data-vt="view"], [data-vt="panel"]) .app > .side { view-transition-name: side; }
+}
 html:is([data-vt="view"], [data-vt="panel"]) .app > .panel { view-transition-name: side-panel; }
 html[data-vt="panel"] .task-detail { view-transition-name: task-detail; }
 html[data-vt="theme"] { view-transition-name: root; } /* the whole page cross-fades */
 html[data-vt] .ask { view-transition-name: none !important; } /* cards ride with their view; their own names are for answering */
 
 ::view-transition-group(*) { animation-duration: var(--motion-view); animation-timing-function: var(--motion-ease-out); }
-/* Views: the new one rises into place over the canvas; the old one steps aside at once (one layer to blend, not two:
-   keeps 60 fps with 12 Bots at work). */
+/* Keep navigation stationary and fade only the incoming view. */
 html[data-vt="view"]::view-transition-group(main-view), html[data-vt="view"]::view-transition-group(side) { animation: none; }
 html[data-vt="view"]::view-transition-old(main-view), html[data-vt="view"]::view-transition-old(side) { display: none; }
 html[data-vt="view"]::view-transition-new(main-view), html[data-vt="view"]::view-transition-new(side) { animation: var(--motion-view) var(--motion-ease-out) both vt-in; }
@@ -27,7 +28,7 @@ html[data-vt="panel"]::view-transition-new(main-view) { animation: none; }
 html[data-vt="theme"]::view-transition-group(root) { animation-duration: var(--motion-panel); }
 html[data-vt="theme"]::view-transition-old(root), html[data-vt="theme"]::view-transition-new(root) { animation-duration: var(--motion-panel); animation-timing-function: ease; }
 
-@keyframes vt-in { from { opacity: 0; transform: translateY(var(--motion-shift)); } }
+@keyframes vt-in { from { opacity: .8; } }
 @keyframes vt-panel-in { from { opacity: 0; transform: translateX(calc(var(--motion-shift) * 3)); } }
 @keyframes vt-panel-out { to { opacity: 0; transform: translateX(calc(var(--motion-shift) * 3)); } }
 
@@ -55,7 +56,6 @@ dialog:is(.dialog, .nb, .cp, .dlg)[open]::backdrop {
   transition-property: background-color, color, box-shadow, transform; transition-duration: var(--motion-press); transition-timing-function: var(--motion-ease-out);
 }
 :is(.btn, .btn-icon, .btn-ghost, .seg button):active:not(:disabled, [aria-disabled="true"]) { transform: scale(.96); }
-:is(.nav-item, .bot-row):active { transform: scale(.985); }
 
 /* ---------- Bot list: one highlight slides under the open Bot (Sidebar.svelte) ---------- */
 .bot-list { position: relative; }
