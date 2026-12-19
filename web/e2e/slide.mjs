@@ -1,4 +1,4 @@
-// Phone: the chat pane slides in from the right on open and out on Back (Web Animations on the panes, no View Transitions); calm has no animation at all.
+// Phone: the chat pane slides in from the right on open and out on Back (Web Animations on the panes, no View Transitions); less motion only fades.
 // Mock API + SSE over the built app. Needs `npm run build` first; Playwright path via env.
 import http from "node:http"; import fs from "node:fs"; import path from "node:path";
 const { chromium } = (await import(process.env.PW ?? "playwright")).default ?? await import(process.env.PW ?? "playwright");
@@ -36,16 +36,16 @@ for (const calm of [false, true]) {
   if (OUT && !calm) await p.screenshot({ path: `${OUT}/0-lista.png` });
   const pr = probe(p); await p.locator(".bot-row").first().click(); let r = await pr;
   const names = r.seen.join(" ");
-  if (calm) ok(r.seen.length === 0 && r.vt.join("") === "", "calm open: no animation, no data-vt");
-  else { ok(r.vt.join("") === "", "open uses no view transition"); ok(/main:translateX\(100%\)>none/.test(names) && /side:none>translateX\(-25%\)/.test(names), "open: chat slides in, list nudged (" + names + ")"); }
+  if (calm) ok(r.seen.length > 0 && !/translate/.test(names) && r.vt.join("") === "", "less motion open: a fade only, no data-vt (" + names + ")");
+  else { ok(r.vt.join("") === "", "open uses no view transition"); ok(/main:translateX\(100%\)>+none/.test(names) && /side:none>translateX\(-25%\)/.test(names), "open: chat slides in, list nudged (" + names + ")"); }
   await p.waitForTimeout(400);
   ok(await p.evaluate(() => document.querySelector(".app").dataset.slide === undefined && document.querySelector(".app").dataset.view === "main"), tag + ": open ends clean, chat shown");
   ok(await p.evaluate(() => document.activeElement?.getAttribute("aria-label") === "Back to Bots"), tag + ": Back gets focus (existing behavior)");
   ok(await p.evaluate(() => { const s = document.querySelector(".messages"); return s ? s.scrollHeight - s.scrollTop - s.clientHeight < 4 : true; }), tag + ": chat at the end");
   const pr2 = probe(p); await p.getByRole("button", { name: "Back to Bots" }).click(); r = await pr2;
   const n2 = r.seen.join(" ");
-  if (calm) ok(r.seen.length === 0, "calm back: no animation");
-  else { ok(r.vt.join("") === "", "back uses no view transition"); ok(/main:none>translateX\(100%\)/.test(n2) && /side:translateX\(-25%\)>none/.test(n2), "back: chat slides out (" + n2 + ")"); }
+  if (calm) ok(r.seen.length > 0 && !/translate/.test(n2), "less motion back: a fade only (" + n2 + ")");
+  else { ok(r.vt.join("") === "", "back uses no view transition"); ok(/main:none>+translateX\(100%\)/.test(n2) && /side:translateX\(-25%\)>none/.test(n2), "back: chat slides out (" + n2 + ")"); }
   await p.waitForTimeout(400);
   ok(await p.evaluate(() => document.querySelector(".app").dataset.slide === undefined && document.querySelector(".app").dataset.view === "list"), tag + ": back ends clean, list shown");
   if (!calm) { // frames mid-slide

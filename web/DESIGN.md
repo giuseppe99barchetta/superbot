@@ -8,7 +8,7 @@ The look is "Graphite & Signal". Source of truth for values: `src/tokens.css`. R
 - **Status without green.** Working is a filled dot with a pulse. Amber means "needs you". Red means "failed". Never rely on colour alone: pair each with text or shape.
 - **One accent, neutral.** The primary action is white on dark, graphite on light. No brand colour in the chrome.
 - **Hairlines first.** Dividers and edges are 1px lines. Shadow is only for things that float (menus, dialogs).
-- **Calm by default.** Motion is short, moves only `transform` and `opacity`, and turns off when the system or the in-app switch asks.
+- **Calm by default.** Motion is short, moves only `transform` and `opacity`, becomes short fades when the system asks for less motion, and turns off with the in-app switch.
 
 ## 2. Colour
 
@@ -56,8 +56,10 @@ The motion system. Tokens: `--motion-*` in `tokens.css`. Only `transform` and `o
 | Timeline bars, counters | `--motion-grow` | 420ms |
 
 - Slide distance: `--motion-shift` 8px.
-- Easing: `--motion-ease-out` for arriving, `--motion-ease-in` for leaving, `--motion-spring` for small overshoot.
-- Off switch: every duration is 0 under `prefers-reduced-motion: reduce`, under `html[data-motion-off]` (the in-app switch), and the status dot and text still show the state.
+- Easing: `--motion-ease-out` (`cubic-bezier(.2, .8, .2, 1)`) for arriving, `--motion-ease-in` for leaving, `--motion-spring` for small overshoot.
+- Less motion (`prefers-reduced-motion: reduce`, e.g. iOS Reduce Motion): every duration is 120ms and `--motion-shift` 0, so things fade instead of travelling; loops that travel stop, the typing and live dots only breathe (opacity). Never nothing: a static app feels broken.
+- Off switch (`html[data-motion-off]`, in Settings): every duration is 0 and nothing animates; the status dot and text still show the state.
+- Script motion goes through `play()` in `lib/motion.ts` (one easing, opacity-only in 120ms with less motion, nothing when off). Phone panes: the new pane slides over from the right (300ms), the one under moves 25% left and darkens (`.scrim`); Back reverses it.
 - Rule: no `transition: all`. No animation on layout properties. Animations must be interruptible.
 
 ## 7. Accessibility floor

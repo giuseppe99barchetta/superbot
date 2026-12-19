@@ -418,7 +418,7 @@ export class Store {
   back() { this.#byBack = true; history.back(); }
   #byBack = false; // only the in-app Back slides out; the system's own swipe-back already animates itself
   /** On a phone, Back closes what covers the view. */
-  #closeOr(hide: () => void) { if (this.phone && depth() === 2) history.back(); else hide(); }
+  #closeOr(hide: () => void) { if (this.phone && depth() === 2) this.back(); else hide(); } // back(): it slides like the Back button
 
   /** Tasks, with one task open (even one that is not on the board: its detail is read). */
   openTask(id: number) {
@@ -428,7 +428,7 @@ export class Store {
       history[history.state?.task != null ? "replaceState" : "pushState"]({ depth: 1, panel: null, view: "tasks", task: id }, "");
     }
   }
-  closeTask() { if (this.phone && history.state?.task != null) history.back(); else this.tasksSel = null; }
+  closeTask() { if (this.phone && history.state?.task != null) this.back(); else this.tasksSel = null; }
   toggleTheme() {
     const dark = this.scheme === "dark" || (this.scheme === "light dark" && typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches);
     this.setScheme(dark ? "light" : "dark");
