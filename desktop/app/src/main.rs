@@ -1,6 +1,7 @@
 // SuperBot desktop shell: shows the web UI of the configured server; the UI itself is unchanged.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use std::{path::PathBuf, sync::atomic::{AtomicU64, Ordering::SeqCst}, time::Duration};
+
 use superbot_desktop_core as core;
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
@@ -21,12 +22,14 @@ fn log_path(app: &AppHandle) -> PathBuf {
     app.path().app_log_dir().unwrap_or_default().join("superbot.log")
 }
 
-/// Navigation events and errors only; URLs without query or fragment, never secrets.
+/// Navigation events and errors only; URLs as scheme+host(+port), never a path, query or fragment (they may carry tokens).
 fn log(app: &AppHandle, msg: &str) { core::log_line(&log_path(app), msg); }
 
 const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
 static STARTED: AtomicU64 = AtomicU64::new(0);
 static DONE: AtomicU64 = AtomicU64::new(0);
+/// Windows opened for a server so far: each one gets a new label (see core::main_label).
+static WINDOWS: AtomicU64 = AtomicU64::new(0);
 
 fn setup_window(app: &AppHandle) -> tauri::Result<()> {
     WebviewWindowBuilder::new(app, "setup", WebviewUrl::App("index.html".into())).title("SuperBot").inner_size(480.0, 320.0).build()?;
@@ -53,11 +56,12 @@ fn external(u: &Url) {
 
 fn open_main(app: &AppHandle, url: &Url) -> tauri::Result<()> {
     // Before the window exists: its IPC permissions are for this origin only.
-    app.add_capability(core::remote_capability(url))?;
+    let label = core::main_label(WINDOWS.fetch_add(1, SeqCst));
+    app.add_capability(core::remote_capability(url, &label))?;
     let (nav, new, load) = (url.clone(), url.clone(), url.clone());
     let (a_nav, a_load) = (app.clone(), app.clone());
     log(app, &format!("open main {}", core::log_url(url)));
-    WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.clone()))
+    WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url.clone()))
         .title("SuperBot")
         .inner_size(1100.0, 800.0)
         // Kept explicit: the page may remove the native bar (titlebar_ready), and the window must stay resizable with its shadow.
@@ -100,8 +104,12 @@ fn open_main(app: &AppHandle, url: &Url) -> tauri::Result<()> {
     Ok(())
 }
 
+fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
+    app.webview_windows().into_values().find(|w| core::is_main(w.label()))
+}
+
 fn window(app: &AppHandle) -> Option<WebviewWindow> {
-    app.get_webview_window("main").or_else(|| app.get_webview_window("setup"))
+    main_window(app).or_else(|| app.get_webview_window("setup"))
 }
 
 fn show(app: &AppHandle) {
@@ -139,7 +147,7 @@ async fn save_url(app: AppHandle, window: WebviewWindow, url: String) -> Result<
 /// Not on macOS (the page does not ask there, and this refuses anyway).
 #[tauri::command]
 async fn titlebar_ready(window: WebviewWindow) -> Result<(), String> {
-    if window.label() != "main" || cfg!(target_os = "macos") { return Err("Not allowed".into()); }
+    if !core::is_main(window.label()) || cfg!(target_os = "macos") { return Err("Not allowed".into()); }
     window.set_decorations(false).map_err(|e| e.to_string())
 }
 
@@ -149,7 +157,7 @@ async fn change_address(app: AppHandle, window: WebviewWindow) -> Result<(), Str
     if window.label() != "error" { return Err("Not allowed".into()); }
     let _ = std::fs::remove_file(config_path(&app));
     setup_window(&app).map_err(|e| e.to_string())?;
-    if let Some(m) = app.get_webview_window("main") { let _ = m.destroy(); }
+    if let Some(m) = main_window(&app) { let _ = m.destroy(); } // its label is never reused: the old origin keeps no permission
     let _ = window.close();
     Ok(())
 }
@@ -162,7 +170,7 @@ fn main() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![save_url, change_address, titlebar_ready])
         .on_window_event(|w, e| {
-            if let (WindowEvent::CloseRequested { api, .. }, "main") = (e, w.label()) {
+            if let (WindowEvent::CloseRequested { api, .. }, true) = (e, core::is_main(w.label())) {
                 api.prevent_close();
                 let _ = w.hide();
             }
@@ -196,7 +204,7 @@ fn main() {
                         let _ = webbrowser::open(&p.to_string_lossy());
                     }
                     // Only on an explicit click; never opened by itself.
-                    "devtools" => if let Some(w) = app.get_webview_window("main") { w.open_devtools(); },
+                    "devtools" => if let Some(w) = main_window(app) { w.open_devtools(); },
                     "auto" => {
                         let m = app.autolaunch();
                         let r = if m.is_enabled().unwrap_or(false) { m.disable() } else { m.enable() };

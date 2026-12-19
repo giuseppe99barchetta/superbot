@@ -26,7 +26,7 @@ for (const scheme of ["light", "dark"]) {
   const ctx = await b.newContext({ colorScheme: scheme, reducedMotion: "reduce" });
   const p = await ctx.newPage();
   await p.addInitScript(mock("Win32", false));
-  await p.goto(url); await p.waitForSelector("[data-titlebar]");
+  await p.goto(url); await p.waitForSelector("[data-titlebar]"); await p.waitForFunction(() => calls.includes("titlebar_ready"));
   ok(await p.evaluate(() => calls.includes("titlebar_ready")), `${scheme}: shell asked to drop the native bar`);
   ok(await p.locator("[data-titlebar] [data-tauri-drag-region]").count() >= 1, `${scheme}: drag region`);
   ok(await p.locator("[data-titlebar] button[title][aria-label]").count() === 3, `${scheme}: 3 buttons with tooltip and aria-label`);
@@ -53,6 +53,12 @@ for (const [name, init] of [["plain browser", ""], ["macOS", mock("MacIntel", fa
   const p = await b.newPage(); if (init) await p.addInitScript(init);
   await p.goto(url); await p.waitForTimeout(500);
   ok(await p.locator("[data-titlebar]").count() === 0, `${name}: no bar`);
+  await p.close();
+}
+{ // reply never arrives: the native bar may already be gone, so the custom bar must stay
+  const p = await b.newPage(); await p.addInitScript(mock("Win32", false).replace("Promise.resolve()", "new Promise(() => {})"));
+  await p.goto(url); await p.waitForFunction(() => calls.includes("titlebar_ready")); await p.waitForTimeout(300);
+  ok(await p.locator("[data-titlebar]").count() === 1, "reply lost: bar stays");
   await p.close();
 }
 await b.close(); srv.close(); process.exit(fails ? 1 : 0);

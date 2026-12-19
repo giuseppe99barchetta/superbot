@@ -14,6 +14,7 @@ pub fn validate_url(input: &str) -> Result<Url, String> {
     if !u.username().is_empty() || u.password().is_some() {
         return Err("No login in the URL".into());
     }
+    if u.host_str().is_some_and(|h| h.contains('*')) { return Err("Not a valid URL".into()); } // would be a wildcard in the capability
     let local = match u.host() {
         Some(Host::Domain(d)) => d == "localhost",
         Some(Host::Ipv4(a)) => a.is_loopback(),
@@ -45,9 +46,10 @@ pub fn load_failed(allowed: &Url, finished: &Url) -> bool {
     !nav_allowed(allowed, finished)
 }
 
-/// Log form of a URL: origin and path only, never query or fragment (they may carry tokens).
+/// Log form of a URL: scheme+host(+port) for http(s), the bare scheme for anything else. Never the path
+/// (it may carry a token, e.g. /reset/<token>), the query or the fragment.
 pub fn log_url(u: &Url) -> String {
-    format!("{}{}", u.origin().ascii_serialization(), u.path())
+    if matches!(u.scheme(), "http" | "https") { u.origin().ascii_serialization() } else { format!("{}:", u.scheme()) }
 }
 
 /// One line per event, appended; past 256 KB the old log is replaced by `.old`. Errors are ignored: logging never breaks the app.
@@ -56,7 +58,13 @@ pub fn log_line(path: &Path, msg: &str) {
     if let Some(d) = path.parent() { let _ = fs::create_dir_all(d); }
     if fs::metadata(path).map(|m| m.len() > 256 * 1024).unwrap_or(false) { let _ = fs::rename(path, path.with_extension("old")); }
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) {
+    let mut o = fs::OpenOptions::new();
+    o.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600); // owner only; on Windows the file lives in the user's own app folder
+    if let Ok(mut f) = o.open(path) {
+        #[cfg(unix)]
+        let _ = fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600)); // a log from an older version
         let _ = writeln!(f, "{t} {}", msg.replace(['\n', '\r'], " "));
     }
 }
@@ -82,10 +90,17 @@ pub const REMOTE_PERMISSIONS: [&str; 9] = [
 ];
 pub const REMOTE_APP_PERMISSION: &str = "allow-titlebar-ready";
 
-pub fn remote_capability(url: &Url) -> String {
+/// Every server address gets a window with a label never used before, and its own capability for that label only:
+/// Tauri keeps the permissions of a label for the life of the process, so an old origin must not find them on a new window.
+pub fn main_label(n: u64) -> String { if n == 0 { "main".into() } else { format!("main-{n}") } }
+
+pub fn is_main(label: &str) -> bool { label == "main" || label.strip_prefix("main-").is_some_and(|n| n.parse::<u64>().is_ok()) }
+
+pub fn remote_capability(url: &Url, label: &str) -> String {
     serde_json::json!({
-        "identifier": "remote",
-        "windows": ["main"],
+        "identifier": format!("remote-{label}"),
+        "windows": [label],
+        "local": false,
         "remote": { "urls": [format!("{}/*", url.origin().ascii_serialization())] },
         "permissions": REMOTE_PERMISSIONS.iter().chain([&REMOTE_APP_PERMISSION]).collect::<Vec<_>>(),
     }).to_string()
@@ -139,12 +154,32 @@ mod tests {
         assert!(!load_failed(&a, &Url::parse("https://a.example.com/x").unwrap()));
         assert!(!load_failed(&a, &Url::parse("about:blank").unwrap()));
         assert!(load_failed(&a, &Url::parse("chrome-error://chromewebdata/").unwrap()));
-        assert_eq!(log_url(&Url::parse("https://a.example.com/p?token=s#f").unwrap()), "https://a.example.com/p");
+        assert_eq!(log_url(&Url::parse("https://a.example.com:8443/p?token=s#f").unwrap()), "https://a.example.com:8443");
+        assert_eq!(log_url(&Url::parse("mailto:SECRET@x.com").unwrap()), "mailto:");
         let p = std::env::temp_dir().join(format!("sbl-{}/x.log", std::process::id()));
         log_line(&p, "a\nb");
         log_line(&p, "c");
         assert_eq!(fs::read_to_string(&p).unwrap().lines().count(), 2);
+        for s in ["https://a.example.com/reset/SECRET?t=SECRET#SECRET", "ftp://a.example.com/reset/SECRET", "file:///reset/SECRET"] {
+            log_line(&p, &format!("navigate deny {}", log_url(&Url::parse(s).unwrap())));
+        }
+        assert!(!fs::read_to_string(&p).unwrap().contains("SECRET"));
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&p).unwrap().permissions()) & 0o777, 0o600);
         let _ = fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
+    fn windows_never_share_a_label() {
+        assert_eq!((main_label(0), main_label(2)), ("main".into(), "main-2".into()));
+        assert!(is_main("main") && is_main("main-7"));
+        for l in ["setup", "error", "main-", "main-x", "mainx", "xmain-1", "main-1-2"] { assert!(!is_main(l), "{l}"); }
+        let u = validate_url("https://a.example.com").unwrap();
+        let (a, b): (serde_json::Value, serde_json::Value) = (serde_json::from_str(&remote_capability(&u, &main_label(0))).unwrap(), serde_json::from_str(&remote_capability(&u, &main_label(1))).unwrap());
+        assert_ne!(a["identifier"], b["identifier"]);
+        assert_eq!((&a["windows"], &b["windows"]), (&serde_json::json!(["main"]), &serde_json::json!(["main-1"])));
+        bad("https://*.example.com");
+        bad("https://a*.example.com");
     }
 
     #[test]
@@ -164,9 +199,10 @@ mod tests {
 
     #[test]
     fn capability_is_one_origin_and_a_short_list() {
-        let v: serde_json::Value = serde_json::from_str(&remote_capability(&validate_url("https://a.example.com:8443/p").unwrap())).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&remote_capability(&validate_url("https://a.example.com:8443/p").unwrap(), "main")).unwrap();
         assert_eq!(v["remote"]["urls"], serde_json::json!(["https://a.example.com:8443/*"]));
         let p: Vec<&str> = v["permissions"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
+        assert_eq!(v["local"], false);
         assert_eq!(p.len(), 10);
         // Never fs, shell, http, or any window call beyond minimize/maximize/close/drag/read-maximized.
         assert!(p.iter().all(|p| p.starts_with("notification:") || p.starts_with("core:window:allow-") || *p == "allow-titlebar-ready"));

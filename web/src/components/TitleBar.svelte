@@ -6,8 +6,10 @@
   onMount(() => {
     if (!wantsTitleBar()) return;
     const sync = () => appWindow().isMaximized().then((m) => (maxed = m)).catch(() => {});
-    // Bar only after the shell has removed the native one; on any failure the native bar stays.
-    titleBarReady().then(() => { ready = true; document.documentElement.classList.add("has-titlebar"); sync(); }).catch(() => {});
+    // Bar first, native bar removed only once it is in the DOM and painted: if the reply is lost the custom bar is there anyway.
+    const hide = () => { ready = false; document.documentElement.classList.remove("has-titlebar"); };
+    ready = true; document.documentElement.classList.add("has-titlebar"); sync();
+    requestAnimationFrame(() => requestAnimationFrame(() => { if (ready) titleBarReady().catch(hide); }));
     addEventListener("resize", sync);
     return () => removeEventListener("resize", sync);
   });
