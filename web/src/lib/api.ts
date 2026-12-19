@@ -33,6 +33,13 @@ export const getState = () => get<StateResponse>("/api/state");
 export const getMessages = (bot: string) => get<Message[]>(`/api/bots/${q(bot)}/messages`);
 export const messageContext = (bot: string, id: number) => get<Message[]>(`/api/bots/${q(bot)}/messages?around=${id}`);
 export const searchMessages = (text: string, bot?: string, before?: number) => get<Message[]>(`/api/messages/search?q=${q(text)}${bot ? `&bot=${q(bot)}` : ""}${before != null ? `&before=${before}` : ""}`);
+/** The palette's server search (messages by full-text index, tasks, MEMORY.md lines). Snippets mark hits with U+E000/U+E001. */
+export interface SearchAll {
+  messages: { id: number; botId: string; at: number; role: string; snippet: string }[];
+  tasks: { id: number; bot: string; status: string; title: string | null; snippet: string }[];
+  memories: { botId: string; line: number; snippet: string }[];
+}
+export const searchAll = (text: string, signal?: AbortSignal) => api<SearchAll>("GET", `/api/search?q=${q(text)}`, undefined, signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : undefined);
 export async function uploadAttachment(bot: string, file: File): Promise<{ path: string; name: string }> {
   const res = await fetch(`/api/bots/${q(bot)}/attachments?name=${q(file.name)}`, { method: "POST", headers: { ...ours(), "content-type": "application/octet-stream" }, body: file });
   const data = await res.json().catch(() => ({}));

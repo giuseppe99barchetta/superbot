@@ -12,6 +12,7 @@
   import { ask as confirmAsk } from "../lib/confirm.svelte.ts";
   import ModelPicker from "./ModelPicker.svelte";
   import PromptsTab from "./PromptsTab.svelte";
+  import Memory from "./Memory.svelte";
   import RoutineEditor from "./RoutineEditor.svelte";
   import { downloadText } from "../lib/download.ts";
   let routineEditor = $state<RoutineEditor>();
@@ -55,7 +56,7 @@
   }
 
   // Tabs: arrows move between them (APG tabs, selection follows focus).
-  const TABS = [["activity", "Activity"], ["settings", "Settings"], ["prompts", "Prompts"]] as const;
+  const TABS = [["activity", "Activity"], ["settings", "Settings"], ["prompts", "Prompts"], ["memory", "Memory"]] as const;
   function tabKey(e: KeyboardEvent) {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     const i = TABS.findIndex(([k]) => k === store.details.tab);
@@ -191,6 +192,8 @@
           {:else}<p class="d-empty">No usage yet today.</p>{/if}
         </section>
       </div>
+    {:else if store.details.tab === "memory"}
+      <div class="panel-body" role="tabpanel" aria-labelledby="tab-memory">{#key b.id}<Memory bot={b.id} />{/key}</div>
     {:else if store.details.tab === "prompts"}
       <div class="panel-body" role="tabpanel" aria-labelledby="tab-prompts"><PromptsTab bot={b} /></div>
     {:else}

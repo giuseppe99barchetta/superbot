@@ -1,13 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { score, items, search, type Ctx } from "./palette.ts";
+import { score, items, search, remote, parts, plain, type Ctx } from "./palette.ts";
 import type { Bot, Task } from "./types.ts";
 
 const bot = (id: string, name: string, o: Partial<Bot> = {}): Bot => ({ id, name, color: "#fff", shape: "gear", harness: "claude", model: null, effort: null, primary: false, hidden: false, unread: false, preview: "", working: false, active: 0, pending: [], ...o });
 const calls: string[] = [];
 const ctx = (o: Partial<Ctx> = {}): Ctx => ({
   bots: [bot("a", "Architect"), bot("l", "Lead", { primary: true }), bot("h", "Ghost", { hidden: true })], cards: [], board: null,
-  chat: (id) => calls.push(`chat ${id}`), view: (v) => calls.push(`view ${v}`), settings: () => {}, stop: (id) => calls.push(`stop ${id}`),
+  chat: (id, mid) => calls.push(`chat ${id}${mid ? ` ${mid}` : ""}`), memory: (id) => calls.push(`memory ${id}`), view: (v) => calls.push(`view ${v}`), settings: () => {}, stop: (id) => calls.push(`stop ${id}`),
   answer: (b, id, k) => calls.push(`answer ${b} ${id} ${k}`), task: (id) => calls.push(`task ${id}`), newBot: () => {}, theme: () => {}, ...o,
 });
 
@@ -62,4 +62,19 @@ test("search: empty query is the Bots (and active actions); tasks are the last 5
 test("a saved-prompt command appears only when there is something to save", () => {
   assert.equal(items(ctx()).some((i) => i.id === "save"), false);
   assert.equal(items(ctx({ save: () => {} })).some((i) => i.id === "save"), true);
+});
+
+test("parts: hits split out as text, markup stays text, stray marks do not break", () => {
+  assert.deepEqual(parts("a \uE000deploy\uE001 b"), [{ t: "a ", hit: false }, { t: "deploy", hit: true }, { t: " b", hit: false }]);
+  assert.deepEqual(parts("<script>x</script> \uE000y\uE001"), [{ t: "<script>x</script> ", hit: false }, { t: "y", hit: true }]);
+  assert.equal(plain("a \uE000deploy\uE001 b"), "a deploy b");
+  assert.deepEqual(parts("\uE001x\uE000"), [{ t: "x", hit: false }]);
+});
+
+test("remote: Messages, Tasks, Memories in that order, each opening the right thing", () => {
+  calls.length = 0;
+  const out = remote({ memories: [{ botId: "a", line: 3, snippet: "m" }], tasks: [{ id: 9, bot: "a", status: "done", title: "Ship", snippet: "t" }], messages: [{ id: 5, botId: "l", at: Date.now(), role: "bot", snippet: "x" }] }, ctx());
+  assert.deepEqual(out.map((i) => i.group), ["Messages", "Tasks", "Memories"]);
+  out.forEach((i) => i.run());
+  assert.deepEqual(calls, ["chat l 5", "task 9", "memory a"]);
 });

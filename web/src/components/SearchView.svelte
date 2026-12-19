@@ -7,7 +7,7 @@
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
 
-  let query = $state("");
+  let query = $state(store.searchQuery);
   let botId = $state("");
   let list = $state<Message[]>([]);
   let searched = $state(false);

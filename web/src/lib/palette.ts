@@ -1,8 +1,10 @@
 // The command palette's brain, pure: the list of commands (from what the store already holds) and the fuzzy search.
 import type { Bot, Task } from "./types.ts";
+import type { SearchAll } from "./api.ts";
+import { when } from "./format.ts";
 
-export type Group = "Bots" | "Views" | "Actions";
-export interface Item { id: string; group: Group; label: string; run: () => unknown; /** What the search reads, if not the label: an approval is found by its command, not by the Bot it belongs to. */ match?: string }
+export type Group = "Bots" | "Views" | "Actions" | "Messages" | "Tasks" | "Memories";
+export interface Item { id: string; group: Group; label: string; run: () => unknown; /** What the search reads, if not the label: an approval is found by its command, not by the Bot it belongs to. */ match?: string; /** A server hit's text; the hit is between U+E000 and U+E001. Show it as text (see `parts`), never as HTML. */ snippet?: string; sub?: string }
 /** What the palette needs from the app: data it already has, and what each command does. */
 export interface Ctx {
   bots: Bot[];
@@ -11,7 +13,9 @@ export interface Ctx {
   board: Task[] | null;
   /** The open Bot's unsent text, when "Save message as prompt…" is possible. */
   save?: () => unknown;
-  chat(id: string): unknown;
+  chat(id: string, mid?: number): unknown;
+  /** The Bot's panel, on its Memory tab. */
+  memory(botId: string): unknown;
   view(v: "chat" | "inbox" | "tasks" | "team" | "search" | "workspace"): unknown;
   settings(): unknown;
   stop(botId: string): unknown;
@@ -77,4 +81,23 @@ export function search(all: Item[], query: string, c: Pick<Ctx, "task">): Item[]
   const ranked = all.filter((i) => !direct.some((d) => d.id === i.id)).map((i) => ({ i, s: score(q, i.match ?? i.label) })).filter((x): x is { i: Item; s: number } => x.s !== null)
     .sort((a, b) => b.s - a.s || GROUPS.indexOf(a.i.group) - GROUPS.indexOf(b.i.group)).map((x) => x.i);
   return [...direct, ...ranked].slice(0, 50);
+}
+
+/** A snippet in pieces: what is plain and what was hit. Text only, so a `<script>` in a message stays text. */
+export function parts(s: string): { t: string; hit: boolean }[] {
+  return s.split("\uE000").flatMap((chunk, i) => {
+    const [a, ...rest] = chunk.split("\uE001");
+    return i === 0 ? [{ t: chunk.replaceAll("\uE001", ""), hit: false }] : [{ t: a, hit: true }, { t: rest.join(""), hit: false }];
+  }).filter((x) => x.t);
+}
+export const plain = (s: string) => parts(s).map((x) => x.t).join("");
+
+/** The server's answer as items, in the order Messages, Tasks, Memories. */
+export function remote(res: SearchAll, c: Pick<Ctx, "bots" | "chat" | "task" | "memory">): Item[] {
+  const name = (id: string) => c.bots.find((b) => b.id === id)?.name ?? "Bot";
+  return [
+    ...res.messages.map((m): Item => ({ id: `m:${m.id}`, group: "Messages", label: name(m.botId), sub: when(m.at), snippet: m.snippet, run: () => c.chat(m.botId, m.id) })),
+    ...res.tasks.map((t): Item => ({ id: `t:${t.id}`, group: "Tasks", label: `#${t.id} ${t.title ?? ""}`.trim(), sub: name(t.bot), snippet: t.snippet, run: () => c.task(t.id) })),
+    ...res.memories.map((m): Item => ({ id: `mem:${m.botId}:${m.line}`, group: "Memories", label: `${name(m.botId)} · memory, line ${m.line}`, snippet: m.snippet, run: () => c.memory(m.botId) })),
+  ];
 }
