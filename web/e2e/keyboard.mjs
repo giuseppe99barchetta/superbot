@@ -23,7 +23,9 @@ const srv = http.createServer((q, r) => {
 const url = `http://127.0.0.1:${srv.address().port}/`;
 let fails = 0; const ok = (c, m) => { console.log(c ? "ok  " : "FAIL", m); if (!c) fails++; };
 const br = await chromium.launch();
-for (const [W, H, mode] of [[390, 844, "__kb"], [430, 932, "__kb"], [440, 956, "__kbLayout"]]) {
+// __kb: only the visual viewport shrinks (Safari tab). layout: the real viewport shrinks (iPhone PWA: 479 with the keyboard,
+// Android resizes-content); there the dock must sit on the keyboard with plain CSS.
+for (const [W, H, mode] of [[390, 844, "__kb"], [430, 932, "__kb"], [440, 956, "layout"], [440, 897, "layout"]]) {
   const ctx = await br.newContext({ viewport: { width: W, height: H }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
   await ctx.addInitScript(() => { // a visualViewport the test can shrink, like the iOS keyboard does
     const t = new EventTarget(); const vv = Object.assign(t, { offsetTop: 0, scale: 1 });
@@ -31,27 +33,28 @@ for (const [W, H, mode] of [[390, 844, "__kb"], [430, 932, "__kb"], [440, 956, "
     const nat = Object.getOwnPropertyDescriptor(window, "innerHeight") ?? Object.getOwnPropertyDescriptor(Window.prototype, "innerHeight"), H0 = () => nat.get.call(window);
     let h = null; Object.defineProperties(vv, { height: { get: () => h ?? H0(), set: (v) => (h = v) }, width: { get: () => innerWidth } });
     Object.defineProperty(window, "visualViewport", { value: vv });
-    // __kb(px): only vv shrinks (Safari tab). __kbLayout(px): innerHeight shrinks too (iPhone PWA, Android resizes-content)
-    window.__kb = (px) => { vv.height = H0() - px; vv.dispatchEvent(new Event("resize")); };
-    window.__kbLayout = (px) => { vv.height = H0() - px; window.__shrunk = px; vv.dispatchEvent(new Event("resize")); window.dispatchEvent(new Event("resize")); };
-    Object.defineProperty(window, "innerHeight", { get: () => H0() - (window.__shrunk ?? 0) });
+    window.__kb = (px) => { vv.height = px ? H0() - px : null; vv.dispatchEvent(new Event("resize")); };
   });
+  const kb = async (open) => { if (mode === "__kb") await p.evaluate((px) => window.__kb(px), open ? 340 : 0); else await p.setViewportSize({ width: W, height: open ? 479 : H }); };
   const p = await ctx.newPage(); const cdp = await ctx.newCDPSession(p);
   await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 59, bottom: 34, left: 0, right: 0 } }); // notch iPhone
   await p.goto(url); await p.getByText("Ada").first().click();
   const ta = p.locator(".composer textarea"); await ta.waitFor(); await p.waitForTimeout(500);
   const tag2 = `${W}x${H}${mode === "__kb" ? "" : "-layout"}`;
   await ta.fill("La barra in alto su iPhone con la PWA aperta e di colore diverso rispetto all'app e il box di inserimento del testo mi sembra un po troppo in alto, praticamente non vedo niente e dovrebbe togliere la tastiera quando inizio a scorrere sul testo nella chat\nriga\nriga\nriga\nriga");
-  await ta.focus(); await p.evaluate((m_) => window[m_](340), mode); await p.waitForTimeout(500);
+  await ta.focus(); await kb(1); await p.waitForTimeout(500);
   if (out) await p.screenshot({ path: path.join(out, `${tag}-${tag2}.png`) });
   const m = await p.evaluate(() => { const t = document.querySelector(".composer textarea"), r = (s) => document.querySelector(s).getBoundingClientRect();
-    return { vis: visualViewport.height, msgs: r(".messages").height, ta: t.clientHeight, taScroll: t.scrollHeight, line: parseFloat(getComputedStyle(t).lineHeight), dockPad: parseFloat(getComputedStyle(document.querySelector(".dock")).paddingBottom), kb: document.documentElement.hasAttribute("data-kb"), vp: document.querySelector(".composer-bar").getBoundingClientRect().width <= innerWidth };
+    return { dock: r(".dock").bottom, comp: r(".composer").bottom, ih: innerHeight, vis: visualViewport.height, msgs: r(".messages").height, ta: t.clientHeight, taScroll: t.scrollHeight, line: parseFloat(getComputedStyle(t).lineHeight), dockPad: parseFloat(getComputedStyle(document.querySelector(".dock")).paddingBottom), kb: document.documentElement.hasAttribute("data-kb"), vp: document.querySelector(".composer-bar").getBoundingClientRect().width <= innerWidth };
   });
   console.log(tag2, JSON.stringify(m));
   ok(m.kb, `${tag2}: data-kb set`);
-  ok(m.msgs >= 0.4 * m.vis, `${tag2}: messages ${Math.round(m.msgs)} >= 40% of ${m.vis}`);
+  // usable height: what the keyboard leaves, minus the status bar band (59) in the real-resize case
+  const use = m.vis - (mode === "__kb" ? 0 : 59);
+  ok(m.msgs >= 0.4 * use, `${tag2}: messages ${Math.round(m.msgs)} >= 40% of ${use}`);
   ok(m.ta <= 4 * m.line + 1 && m.taScroll > m.ta, `${tag2}: field capped at 4 lines and scrolls inside`);
   ok(m.dockPad <= 4, `${tag2}: no bottom padding with keyboard`);
+  if (mode !== "__kb") ok(m.ih === 479 && m.dock === 479 && m.comp <= 479, `${tag2}: dock on the keyboard (dock ${m.dock}, composer ${m.comp}, viewport ${m.ih}), no JS sizes`);
   const drag = async (x, y0, y1) => { const e = (type, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
     await e("touchStart", y0); for (let i = 1; i <= 6; i++) await e("touchMove", y0 + (y1 - y0) * i / 6); await e("touchEnd", y1); await p.waitForTimeout(150); };
   const box = await p.locator(".composer textarea").boundingBox();
@@ -61,14 +64,14 @@ for (const [W, H, mode] of [[390, 844, "__kb"], [430, 932, "__kb"], [440, 956, "
   ok(await p.evaluate(() => !document.activeElement?.matches(".composer textarea")), `${tag2}: dragging the messages closes the keyboard`);
   await ta.focus(); await ta.fill("ciao"); await ta.press("Enter"); await p.waitForTimeout(300);
   ok(posts > 0, `${tag2}: send still works`);
-  await p.evaluate((m_) => window[m_](0), mode); await p.waitForTimeout(300);
+  await kb(0); await p.waitForTimeout(300);
   ok(await p.evaluate(() => !document.documentElement.hasAttribute("data-kb")), `${tag2}: data-kb cleared when the keyboard closes`);
   // closed, iOS standalone black-translucent: visualViewport.height 59px short (the status bar); the app still fills the screen
   await p.evaluate(() => { visualViewport.height = innerHeight - 59; visualViewport.dispatchEvent(new Event("resize")); }); await p.waitForTimeout(350);
-  const c = await p.evaluate(() => ({ kb: document.documentElement.hasAttribute("data-kb"), vvh: document.documentElement.style.getPropertyValue("--vvh"), body: document.body.getBoundingClientRect().bottom,
+  const c = await p.evaluate(() => ({ kb: document.documentElement.hasAttribute("data-kb"), body: document.body.getBoundingClientRect().bottom,
     gap: innerHeight - document.querySelector(".composer").getBoundingClientRect().bottom, pad: parseFloat(getComputedStyle(document.querySelector(".dock")).paddingBottom), ih: innerHeight }));
   console.log(tag2, "closed", JSON.stringify(c));
-  ok(!c.kb && !c.vvh && c.body === c.ih, `${tag2}: closed, body ends at the screen bottom (${c.body} of ${c.ih}), no --vvh`);
+  ok(!c.kb && c.body === c.ih, `${tag2}: closed, body ends at the screen bottom (${c.body} of ${c.ih})`);
   ok(c.pad === 34 && c.gap === 34, `${tag2}: closed, under the composer only the home bar (${c.gap}px)`);
   // Chromium's 100dvh is right, iOS black-translucent's is short by the status bar: the full-screen boxes must not use it
   const dvh = await p.evaluate(() => { const bad = [], walk = (rules) => { for (const r of rules) { if (r.cssRules) walk(r.cssRules);
