@@ -69,7 +69,7 @@ cd "$W"
 # The UI goes into botd (include_bytes! of web/dist): build it first. Lockfile + --ignore-scripts; a failed check or build stops here, before any artifact.
 nice -n 10 flock /tmp/superbot-cargo.lock sh -c 'npm --prefix web ci --ignore-scripts --no-audit --no-fund --prefer-offline && NODE_OPTIONS=--max-old-space-size=1024 npm --prefix web run build' 9>&-
 nice -n 10 flock /tmp/superbot-cargo.lock cargo build --release --offline -j2 9>&-
-nice -n 10 flock /tmp/superbot-cargo.lock cargo test --release --offline -j2 9>&-
+nice -n 10 flock /tmp/superbot-cargo.lock env -u MAX_WORKERS -u MAX_WORKERS_PER_BOT -u ALLOWED_HOSTS -u TELEGRAM_ENV_FILE -u AUTH_PASSWORD cargo test --release --offline -j2 9>&-
 # A fresh folder of our own per run; checksums of the copies; COMMIT last, so a set without it is never complete.
 STG=$(mktemp -d "$STATE/new.${TIP:0:7}.XXXXXX")
 trap 'rm -rf -- "$STG"' EXIT
