@@ -589,6 +589,7 @@ impl App {
             let sys = self.system_prompt(&bot, dir, info.is_some());
             // A resumed session of a harness that fixed its prompt at the start hears what changed, once, before the message.
             let mut to_record = None::<Seen>;
+            let resumes_with_system = adapters::get(&bot.harness).is_some_and(|a| a.applies_system_on_resume());
             let mut prompt_now = prompt.clone();
             if settings::get(&self.db, "prompt_updates") == 1 {
                 let at = now();
@@ -605,7 +606,7 @@ impl App {
                     Some(_) => {}
                 }
             }
-            let (system_chars, update_chars) = (sys.full.chars().count(), prompt_now.chars().count() - prompt.chars().count());
+            let (system_chars, update_chars) = (if session.is_some() && !resumes_with_system { 0 } else { sys.full.chars().count() }, prompt_now.chars().count() - prompt.chars().count());
             let input = RunInput {
                 prompt: prompt_now,
                 system: sys.full.clone(),
@@ -622,21 +623,20 @@ impl App {
             let (started, mut heard, mut used, mut cost) = (std::time::Instant::now(), false, [0u64; 3], None::<f64>);
             let (mut detail, mut saw_usage, new_session) = (None::<Box<UsageDetail>>, false, session.is_none());
             let id = bot.id.clone();
+            let mut got_session = false;
             adapters::run(adapters::get(&bot.harness).unwrap(), input, abort.clone(), |e| { heard = true; match e {
                 AgentEvent::Session(s) => {
                     if session.as_ref() != Some(&s) {
                         save_session(Some(s.clone()));
                         session = Some(s);
                     }
-                    // The model answered, so the session has what this run told it.
-                    if let (Some(seen), Some(sid)) = (to_record.take(), &session) {
-                        self.db.set_prompt_seen(sid, &seen);
-                    }
+                    got_session = true;
                 }
                 // Claude Code records the prompt of the compacting run as the session's new first instructions.
                 AgentEvent::Compacted => {
                     if let (Some(sid), true) = (&session, settings::get(&self.db, "prompt_updates") == 1) {
                         self.db.set_prompt_seen(sid, &sys.seen(now()));
+                        to_record = None;
                     }
                 }
                 AgentEvent::TextDelta(t) => {
@@ -693,6 +693,10 @@ impl App {
                 AgentEvent::Detail(d) => detail = Some(d),
             }})
             .await;
+            // The session has what this run told it only if the model answered: a limit or an API error comes as a first reply too.
+            if let (true, true, Some(seen), Some(sid)) = (got_session, errors.is_empty(), to_record.take(), &session) {
+                self.db.set_prompt_seen(sid, &seen);
+            }
             // Whether the harness lost its session (e.g. its files were wiped): see below.
             let lost = errors.iter().any(|m| {
                 let m = m.to_lowercase();

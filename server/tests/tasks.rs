@@ -4215,3 +4215,20 @@ fn an_update_is_sent_again_if_the_run_died_before_the_model_answered() {
     let runs: Vec<_> = s.raw_runs(&b).into_iter().filter(|p| p.contains("Likes tea.")).collect();
     assert!(runs.len() >= 2 && runs.last().unwrap().ends_with("three"), "{runs:?}");
 }
+
+#[test]
+fn an_update_is_not_counted_as_heard_when_the_first_reply_is_an_api_error() {
+    let s = Server::start();
+    let b = s.bot("Ben");
+    s.user(&b, "one");
+    s.idle();
+    std::fs::write(s.dir.join(format!("data/bots/{b}/MEMORY.md")), "# Ben\n\nLikes tea.").unwrap();
+    s.script(&b, r#"echo '{"type":"assistant","error":"rate_limit","message":{"content":[{"type":"text","text":"You hit your limit"}]}}'"#);
+    s.user(&b, "two");
+    s.idle();
+    s.script(&b, "say ok");
+    s.user(&b, "three");
+    s.idle();
+    let runs: Vec<_> = s.raw_runs(&b).into_iter().filter(|p| p.contains("Likes tea.")).collect();
+    assert!(runs.len() >= 2 && runs.last().unwrap().ends_with("three"), "{runs:?}");
+}
