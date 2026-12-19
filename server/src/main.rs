@@ -161,6 +161,7 @@ async fn main() {
         .route("/bots/{id}", patch(update_bot).delete(delete_bot))
         .route("/bots/{id}/messages", get(list_messages).post(send_message))
         .route("/messages/search", get(frontend::search))
+        .route("/search", get(frontend::search_all))
         .route("/projects", get(frontend::projects::list).put(frontend::projects::save).delete(frontend::projects::remove))
         .route("/workflows/run", post(frontend::workflow::run))
         .route("/bots/{id}/attachments", post(frontend::upload).layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024)))

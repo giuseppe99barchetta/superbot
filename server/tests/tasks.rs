@@ -4454,6 +4454,42 @@ fn workspace_files_memory_and_workflows() {
     assert_eq!(s.json("PATCH", &route, json!({"condition":"clear"}))["condition"], "clear");
 }
 
+/// The palette's search (/api/search): the user only, every group, hostile input answered, nothing from outside the chats.
+#[test]
+fn the_palette_search_is_the_users_and_never_breaks() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let bearer = bot_auth(&s);
+    let a = s.primary();
+    let db = rusqlite::Connection::open(s.dir.join("data/app.sqlite")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    db.execute("INSERT INTO messages (bot_id, role, text, created_at) VALUES (?, 'user', 'Il Deploy è fallito', ?)", rusqlite::params![a, db_now()]).unwrap();
+    db.execute("INSERT INTO telegram_out (source, part, text) VALUES (1, 0, 'deploy hidden-telegram')", []).unwrap();
+    std::fs::write(s.dir.join("data/bots").join(&a).join("MEMORY.md"), "# Memory\nnothing\n- Perché il deploy usa flock\n").unwrap();
+    let r = s.json("GET", "/api/search?q=deploy", Value::Null);
+    assert_eq!(r["messages"][0]["snippet"], "Il \u{E000}Deploy\u{E001} è fallito");
+    assert_eq!(r["messages"][0]["botId"], json!(a));
+    assert_eq!((&r["memories"][0]["botId"], &r["memories"][0]["line"]), (&json!(a), &json!(3)));
+    assert!(r["memories"][0]["snippet"].as_str().unwrap().contains("\u{E000}deploy\u{E001}"));
+    assert!(r["tasks"].is_array());
+    assert_eq!(s.json("GET", "/api/search?q=perche%20dep", Value::Null)["memories"][0]["line"], 3);
+    assert!(!s.http("GET", "/api/search?q=deploy", Value::Null).1.contains("hidden-telegram"));
+    for q in ["%22", "a%22b", "NEAR(", "-x", "%3A", "deploy*", "x%20OR%20y"] {
+        let (code, body) = s.http("GET", &format!("/api/search?q={q}"), Value::Null);
+        assert_eq!(code, 200, "{q}: {body}");
+    }
+    for (q, code) in [("", 400), ("%20%20", 400), (&"x".repeat(201), 400), (&"x".repeat(200), 200)] {
+        assert_eq!(s.http("GET", &format!("/api/search?q={q}"), Value::Null).0, code, "{q}");
+    }
+    assert_eq!(s.http_as("GET", "/api/search?q=deploy", &bearer, Value::Null).0, 403);
+    let cookie = format!("Cookie: {}", s.cookie());
+    assert_eq!(s.raw("GET", "/api/search?q=deploy", &[cookie.as_str(), PAGE[0], "Sec-Fetch-Site: same-origin"], "").0, 200);
+    // Another site's page: the browser sends its Origin and Sec-Fetch-Site; Basic from there counts for nothing.
+    let away = [PAGE[0], "Origin: https://evil.example", "Sec-Fetch-Site: cross-site"];
+    assert_eq!(s.raw("GET", "/api/search?q=deploy", &[&[cookie.as_str()][..], &away].concat(), "").0, 403);
+    let auth = format!("Authorization: {USER}");
+    assert_eq!(s.raw("GET", "/api/search?q=deploy", &[auth.as_str(), "Origin: https://evil.example"], "").0, 401);
+}
+
 #[test]
 fn frontend_search_upload_and_schedule_preview() {
     let s = Server::start();

@@ -280,6 +280,30 @@ const GET_TASK: &str = "SELECT t.*, m.text, b.name AS bot_name, t.origin_id IS N
 const IN_CHAT: &str = "(role NOT IN ('peer', 'bot') OR coalesce(json_extract(question, '$.handoff'), 0) OR coalesce(json_extract(question, '$.approval'), 0)
     OR coalesce(CASE role WHEN 'peer' THEN id ELSE reply_to END, 0) NOT IN (SELECT id FROM tasks WHERE dir IS NOT NULL))";
 
+/// Where a search snippet's highlight starts and ends: private-use characters, never shown.
+pub const MARKS: [char; 2] = ['\u{E000}', '\u{E001}'];
+
+/// The user's words as an FTS5 query that is never FTS5 syntax: each word quoted (quotes doubled), all required,
+/// the last as a prefix. None when no word has a letter or digit.
+fn fts_query(q: &str) -> Option<String> {
+    let words: Vec<String> = q.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).take(8)
+        .map(|w| format!("\"{}\"", w.replace('"', "\"\""))).collect();
+    (!words.is_empty()).then(|| format!("{}*", words.join(" ")))
+}
+
+/// About 60 characters each side of the first match of `q` in `text` (ASCII case-insensitive, like SQLite's lower()), marked.
+pub fn snip(text: &str, q: &str) -> String {
+    let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ").replace(MARKS, "");
+    let Some(at) = (!q.is_empty()).then(|| text.to_ascii_lowercase().find(&q.to_ascii_lowercase())).flatten() else {
+        return text.chars().take(120).collect();
+    };
+    let end = at + q.len();
+    let before: String = text[..at].chars().rev().take(60).collect::<Vec<_>>().into_iter().rev().collect();
+    let after: String = text[end..].chars().take(60).collect();
+    let (pre, post) = (if before.len() < at { "…" } else { "" }, if after.len() < text.len() - end { "…" } else { "" });
+    format!("{pre}{before}{}{}{}{after}{post}", MARKS[0], &text[at..end], MARKS[1])
+}
+
 /// A task's progress bubble: it shows in the chat but is never new (no unread, no last message, no card).
 const PROGRESS: &str = "(role = 'bot' AND question IS NULL AND reply_to IN (SELECT id FROM tasks WHERE dir IS NOT NULL))";
 
@@ -570,6 +594,24 @@ impl Db {
               created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
             CREATE UNIQUE INDEX IF NOT EXISTS prompts_name ON prompts(bot_id, name COLLATE NOCASE);",
         )?;
+        // Full-text index of the messages for /api/search, kept by triggers. A version before it ignores the table and
+        // its SQLite (bundled with FTS5) keeps running the triggers, so the index stays whole. Filled once, in one go.
+        // To undo: DROP TRIGGER messages_fts_ai; DROP TRIGGER messages_fts_ad; DROP TRIGGER messages_fts_au;
+        // DROP TABLE messages_fts; DELETE FROM kv WHERE key = 'fts_built'.
+        c.execute_batch(
+            "BEGIN IMMEDIATE;
+            CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(text, content='messages', content_rowid='id', tokenize='unicode61 remove_diacritics 2');
+            CREATE TRIGGER IF NOT EXISTS messages_fts_ai AFTER INSERT ON messages BEGIN
+              INSERT INTO messages_fts(rowid, text) VALUES (new.id, new.text); END;
+            CREATE TRIGGER IF NOT EXISTS messages_fts_ad AFTER DELETE ON messages BEGIN
+              INSERT INTO messages_fts(messages_fts, rowid, text) VALUES ('delete', old.id, old.text); END;
+            CREATE TRIGGER IF NOT EXISTS messages_fts_au AFTER UPDATE OF text ON messages BEGIN
+              INSERT INTO messages_fts(messages_fts, rowid, text) VALUES ('delete', old.id, old.text);
+              INSERT INTO messages_fts(rowid, text) VALUES (new.id, new.text); END;
+            INSERT INTO messages_fts(messages_fts) SELECT 'rebuild' WHERE NOT EXISTS (SELECT 1 FROM kv WHERE key = 'fts_built');
+            INSERT OR IGNORE INTO kv (key, value) VALUES ('fts_built', 1);
+            COMMIT;",
+        ).inspect_err(|_| { let _ = c.execute_batch("ROLLBACK"); })?;
         c.prepare("SELECT reply_to FROM messages LIMIT 0")?;
         c.prepare("SELECT title, project, dir, repo, lock, model, harness, session_id, after_id, continues, priority, attempts, timeout_min FROM tasks LIMIT 0")?; // a failed migration must stop the start
         // One primary Bot: the oldest stays.
@@ -671,6 +713,44 @@ impl Db {
              AND instr(lower(messages.text), lower(?1)) > 0 ORDER BY messages.id DESC LIMIT 50"
         )).unwrap();
         s.query_map(params![query, bot_id, before], message_row).unwrap().filter_map(Result::ok).collect()
+    }
+
+    /// The palette's search: chat messages by the full-text index (best first) and tasks by substring, under one lock.
+    pub fn search_all(&self, query: &str) -> rusqlite::Result<(Vec<Value>, Vec<Value>)> {
+        let c = self.c();
+        let mut messages = Vec::new();
+        if let Some(fts) = fts_query(query) {
+            // shortcut: bm25 ranks only the newest 2000 matches (all of them took ~170 ms at 200k rows); raise it if
+            // older best matches get missed.
+            let mut s = c.prepare(&format!(
+                "SELECT m.id, m.bot_id, m.created_at, m.role, snippet(messages_fts, 0, char(57344), char(57345), '…', 12),
+                   instr(m.text, char(57344)) + instr(m.text, char(57345)) > 0
+                 FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid
+                 WHERE messages_fts MATCH ?1 AND messages_fts.rowid >= coalesce((SELECT rowid FROM messages_fts
+                   WHERE messages_fts MATCH ?1 ORDER BY rowid DESC LIMIT 1 OFFSET 1999), 0) AND {IN_CHAT} AND EXISTS (SELECT 1 FROM bots WHERE bots.id = m.bot_id)
+                 ORDER BY bm25(messages_fts), m.id DESC LIMIT 8"
+            ))?;
+            messages = s.query_map([fts], |r| {
+                let mut snippet: String = r.get(4)?;
+                // shortcut: a text that holds the markers itself loses its highlight rather than faking one; rare.
+                if r.get(5)? {
+                    snippet.retain(|ch| !MARKS.contains(&ch));
+                }
+                Ok(json!({ "id": r.get::<_, i64>(0)?, "botId": r.get::<_, String>(1)?, "at": r.get::<_, i64>(2)?,
+                    "role": r.get::<_, String>(3)?, "snippet": snippet }))
+            })?.collect::<rusqlite::Result<_>>()?;
+        }
+        let mut s = c.prepare(
+            "SELECT id, bot_id, status, title, hay FROM (SELECT t.id, t.bot_id, t.status, t.title,
+               coalesce(t.title, '') || ' ' || coalesce(t.result, '') || ' ' || coalesce(t.error, '') || ' ' || coalesce(m.text, '') AS hay
+               FROM tasks t LEFT JOIN messages m ON m.id = t.id)
+             WHERE instr(lower(hay), lower(?1)) > 0 OR id = ?2 ORDER BY id DESC LIMIT 5",
+        )?;
+        let tasks = s.query_map(params![query, query.parse::<i64>().ok()], |r| {
+            Ok(json!({ "id": r.get::<_, i64>(0)?, "bot": r.get::<_, String>(1)?, "status": r.get::<_, String>(2)?,
+                "title": r.get::<_, Option<String>>(3)?, "snippet": snip(&r.get::<_, String>(4)?, query) }))
+        })?.collect::<rusqlite::Result<_>>()?;
+        Ok((messages, tasks))
     }
 
     pub fn last_message(&self, bot_id: &str) -> Option<Message> {
@@ -1935,5 +2015,143 @@ mod tests {
         assert_eq!(db.budget_due(&ann, 0, 20261219), Some((3.25, 1.0)), "the next day again");
         db.delete_bot(&ann);
         assert_eq!(db.kv(&format!("budget_sent:{ann}")), None);
+    }
+
+    #[test]
+    fn an_untrusted_query_is_never_fts_syntax() {
+        for (q, fts) in [
+            ("deploy", Some(r#""deploy"*"#)),
+            ("Deploy  fallito", Some(r#""Deploy" "fallito"*"#)),
+            (r#"a"b"#, Some(r#""a""b"*"#)),
+            ("NEAR( x", Some(r#""NEAR(" "x"*"#)),
+            ("-x", Some(r#""-x"*"#)),
+            (r#"" : - * ( ) ^"#, None),
+            ("", None),
+            ("1 2 3 4 5 6 7 8 9", Some(r#""1" "2" "3" "4" "5" "6" "7" "8"*"#)),
+        ] {
+            assert_eq!(fts_query(q).as_deref(), fts, "{q}");
+        }
+        assert_eq!(snip("Il  Deploy\nè fallito", "deploy"), "Il \u{E000}Deploy\u{E001} è fallito");
+        assert_eq!(snip(&format!("{}x{}", "a".repeat(70), "b".repeat(70)), "X"), format!("…{}\u{E000}x\u{E001}{}…", "a".repeat(60), "b".repeat(60)));
+        assert_eq!(snip("no \u{E000}match", "zz"), "no match");
+    }
+
+    fn fts_ok(db: &Db) {
+        db.c().execute("INSERT INTO messages_fts(messages_fts) VALUES ('integrity-check')", []).unwrap();
+    }
+
+    #[test]
+    fn the_search_index_is_built_once_and_kept_by_triggers() {
+        let path = file("fts");
+        Connection::open(&path).unwrap().execute_batch(include_str!("../tests/old_schema.sql")).unwrap();
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.kv("fts_built"), Some(1));
+        let n = |db: &Db, q: &str| db.c().query_row("SELECT count(*) FROM messages_fts WHERE messages_fts MATCH ?", [q], |r| r.get::<_, i64>(0)).unwrap();
+        let rows: i64 = db.c().query_row("SELECT count(*) FROM messages", [], |r| r.get(0)).unwrap();
+        assert_eq!(db.c().query_row("SELECT count(*) FROM messages_fts", [], |r| r.get::<_, i64>(0)).unwrap(), rows);
+        fts_ok(&db);
+        // Not built again: a row taken out of the index stays out after a restart.
+        let (id, text): (i64, String) = db.c().query_row("SELECT id, text FROM messages LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        let before = n(&db, &fts_query(&text).unwrap());
+        db.c().execute("INSERT INTO messages_fts(messages_fts, rowid, text) VALUES ('delete', ?, ?)", params![id, text]).unwrap();
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        assert_eq!(n(&db, &fts_query(&text).unwrap()), before - 1);
+        db.c().execute("INSERT INTO messages_fts(messages_fts) VALUES ('rebuild')", []).unwrap();
+
+        let (a, b) = two_bots(&db);
+        let (m, _) = db.add_user_message(&a, "Il Deploy è fallito", None).unwrap();
+        db.add_user_message(&b, "deploy on the other Bot", None).unwrap();
+        fts_ok(&db);
+        assert_eq!(n(&db, "deploy"), 2);
+        db.c().execute("UPDATE messages SET text = 'rollout ok' WHERE id = ?", [m.id]).unwrap();
+        fts_ok(&db);
+        assert_eq!((n(&db, "deploy"), n(&db, "rollout")), (1, 1));
+        db.c().execute("UPDATE messages SET status = 'done' WHERE id = ?", [m.id]).unwrap();
+        fts_ok(&db);
+        db.delete_bot(&b);
+        fts_ok(&db);
+        assert_eq!((n(&db, "deploy"), n(&db, "rollout")), (0, 1));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn search_all_finds_words_tasks_and_never_breaks() {
+        let db = Db::open(&file("search-all")).unwrap();
+        let (a, b) = two_bots(&db);
+        for t in ["Il Deploy è fallito", "Perché no?", "routine noise", "a <script>alert(1)</script> deploy"] {
+            db.add_user_message(&a, t, None).unwrap();
+        }
+        // A task's request: only in the Tasks group, never in Messages.
+        db.c().execute_batch(&format!(
+            "INSERT INTO messages (id, bot_id, role, text, from_bot, created_at) VALUES (900, '{b}', 'peer', 'secret deploy request', '{a}', 1);
+             INSERT INTO tasks (id, bot_id, asker_id, status, title, dir, result, created_at) VALUES (900, '{b}', '{a}', 'done', 'Ship it', '/x', 'all deployed', 1);
+             INSERT INTO kv (key, value) VALUES ('deploy', 1);"
+        )).unwrap();
+        let texts = |q: &str| db.search_all(q).unwrap().0.iter().map(|m| m["snippet"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let found = texts("deploy");
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found.contains(&"Il \u{E000}Deploy\u{E001} è fallito".to_string()), "{found:?}");
+        assert!(!found.iter().any(|t| t.contains("secret")));
+        assert_eq!(texts("perche"), ["\u{E000}Perché\u{E001} no?"]);
+        assert_eq!(texts("depl").len(), 2, "prefix");
+        for q in ["\"", "a\"b", "NEAR(", "-x", ":", "deploy*", "^x", "x OR y", "(a"] {
+            assert!(db.search_all(q).is_ok(), "{q}");
+        }
+        let (_, tasks) = db.search_all("SECRET deploy").unwrap();
+        assert_eq!((tasks.len(), &tasks[0]["id"], &tasks[0]["title"]), (1, &json!(900), &json!("Ship it")));
+        assert!(tasks[0]["snippet"].as_str().unwrap().contains("\u{E000}secret deploy\u{E001}"));
+        assert_eq!(db.search_all("900").unwrap().1.len(), 1, "by number");
+        assert!(db.search_all("nothing here").unwrap().1.is_empty());
+    }
+
+    /// AC8: `cargo test -- --ignored search_speed --nocapture`; SEARCH_DB=<neutralized copy> measures that one too.
+    #[test]
+    #[ignore]
+    fn search_speed() {
+        let p95 = |db: &Db| {
+            let mut ms: Vec<f64> = (0..100).map(|i| {
+                let q = ["deploy", "neutral", "message 12", "perche", "zzz", "ok"][i % 6];
+                let t = std::time::Instant::now();
+                db.search_all(q).unwrap();
+                t.elapsed().as_secs_f64() * 1000.0
+            }).collect();
+            ms.sort_by(f64::total_cmp);
+            ms[94]
+        };
+        if let Ok(src) = std::env::var("SEARCH_DB") {
+            let path = file("speed-copy");
+            std::fs::copy(src, &path).unwrap();
+            let t = std::time::Instant::now();
+            let db = Db::open(&path).unwrap();
+            println!("copy: open with rebuild {:.0} ms, search p95 {:.2} ms", t.elapsed().as_secs_f64() * 1000.0, p95(&db));
+            let t = std::time::Instant::now();
+            drop(db);
+            let db = Db::open(&path).unwrap();
+            println!("copy: second open {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+            drop(db);
+            let _ = std::fs::remove_file(&path);
+        }
+        let path = file("speed");
+        let db = Db::open(&path).unwrap();
+        let (a, _) = two_bots(&db);
+        let t = std::time::Instant::now();
+        {
+            let mut c = db.c();
+            let tx = c.transaction().unwrap();
+            let words = ["deploy", "server", "perché", "build", "test", "fallito", "ok", "review", "task", "memoria"];
+            for i in 0..200_000usize {
+                let text = format!("message {i} {} {} {} lorem ipsum dolor sit amet", words[i % 10], words[i * 7 % 10], words[i * 3 % 10]);
+                tx.execute("INSERT INTO messages (bot_id, role, text, created_at) VALUES (?, 'user', ?, ?)", params![a, text, i as i64]).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        println!("200k: insert with triggers {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+        db.c().execute("DELETE FROM kv WHERE key = 'fts_built'", []).unwrap();
+        drop(db);
+        let t = std::time::Instant::now();
+        let db = Db::open(&path).unwrap();
+        println!("200k: open with rebuild {:.0} ms, search p95 {:.2} ms", t.elapsed().as_secs_f64() * 1000.0, p95(&db));
+        let _ = std::fs::remove_file(&path);
     }
 }
