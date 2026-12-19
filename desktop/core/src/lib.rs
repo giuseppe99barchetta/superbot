@@ -168,6 +168,33 @@ pub fn disc(size: u32, rgb: [u8; 3]) -> Vec<u8> {
 /// Seconds to wait before reconnect attempt `n` (0 is the first): 2, 4, 8, 16, then 30 for good.
 pub fn backoff(n: u32) -> Duration { Duration::from_secs((2u64 << n.min(4)).min(30)) }
 
+
+/// Where updates come from: the `latest.json` of the latest GitHub release of the repository the app was built from
+/// (`owner/name`, set by CI at build time). Fixed in the binary: the user cannot point the app elsewhere.
+pub fn update_endpoint(repo: &str) -> Option<Url> {
+    let part = |p: &str| !p.is_empty() && p != "." && p != ".." && p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    let (owner, name) = repo.split_once('/')?;
+    if !part(owner) || !part(name) { return None; }
+    Url::parse(&format!("https://github.com/{owner}/{name}/releases/latest/download/latest.json")).ok()
+}
+
+/// The updater is on only with a signing public key and a known repository; otherwise the reason, for the user.
+pub fn update_source(pubkey: &str, repo: Option<&str>) -> Result<Url, &'static str> {
+    if pubkey.trim().is_empty() { return Err("Automatic updates are off in this build: it has no update signing key."); }
+    repo.and_then(update_endpoint).ok_or("Automatic updates are off in this build: it does not know where its releases are.")
+}
+
+/// Updates and their downloads travel only over https (the signature is checked anyway).
+pub fn https_only(u: &Url) -> bool { u.scheme() == "https" && u.host().is_some() }
+
+/// Only a strictly newer version is offered: never the same one, never a downgrade. Unparsable versions are refused.
+pub fn is_newer(current: &str, offered: &str) -> bool {
+    match (semver::Version::parse(current), semver::Version::parse(offered)) {
+        (Ok(c), Ok(o)) => o > c,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,5 +332,38 @@ mod tests {
         // Never fs, shell, http, or any window call beyond minimize/maximize/close/drag/read-maximized.
         assert!(p.iter().all(|p| p.starts_with("notification:") || p.starts_with("core:window:allow-") || *p == "allow-titlebar-ready" || *p == "allow-set-status"));
         assert!(!p.iter().any(|p| p.contains("destroy") || p.contains("decorations") || p.starts_with("core:window:allow-set-")));
+    }
+
+    #[test]
+    fn updates_only_newer_and_only_https() {
+        assert!(is_newer("0.1.3", "0.1.4"));
+        assert!(is_newer("0.1.3", "0.2.0"));
+        assert!(is_newer("0.1.3-beta.1", "0.1.3"));
+        assert!(!is_newer("0.1.3", "0.1.3"));
+        assert!(!is_newer("0.1.3", "0.1.2"));
+        assert!(!is_newer("0.1.3", "0.1.3-rc.1"));
+        assert!(!is_newer("0.1.3", "v0.1.4"));
+        assert!(!is_newer("0.1.3", "999"));
+        assert!(!is_newer("x", "0.1.4"));
+        assert!(https_only(&Url::parse("https://github.com/a/b/releases/download/x/app.exe").unwrap()));
+        for u in ["http://github.com/a", "file:///tmp/a", "ftp://x/a", "data:text/plain,a"] { assert!(!https_only(&Url::parse(u).unwrap()), "{u}"); }
+    }
+
+    #[test]
+    fn update_source_is_fixed_and_off_without_key() {
+        let u = update_endpoint("owner/repo").unwrap();
+        assert_eq!(u.as_str(), "https://github.com/owner/repo/releases/latest/download/latest.json");
+        assert!(https_only(&u));
+        for r in ["", "owner", "/repo", "owner/", "a/b/c", "../x", "a/..", "a b/c", "a/b?x", "a/b#x", "a@evil.com/b", "a:1/b"] {
+            assert!(update_endpoint(r).is_none(), "{r}");
+        }
+        assert!(update_source("", Some("owner/repo")).is_err());
+        assert!(update_source("  ", Some("owner/repo")).is_err());
+        assert!(update_source("KEY", None).is_err());
+        assert!(update_source("KEY", Some("bad")).is_err());
+        assert_eq!(update_source("KEY", Some("owner/repo")).unwrap(), u);
+        // The server's pages never get the updater or dialogs: they are driven by the shell only.
+        let cap = remote_capability(&Url::parse("https://example.com").unwrap(), "main");
+        assert!(!cap.contains("updater") && !cap.contains("dialog"));
     }
 }

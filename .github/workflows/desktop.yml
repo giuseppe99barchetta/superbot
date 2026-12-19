@@ -31,10 +31,29 @@ jobs:
         working-directory: desktop
       # The prebuilt CLI from npm (seconds), not `cargo install` (6-7 minutes per job).
       - run: npm install -g @tauri-apps/cli@^2
+      # Signed update files (and latest.json) only with both the signing secret and the public key in tauri.conf.json:
+      # without them the installers are built as before and the app keeps its updater off. See docs/desktop-updates.md.
+      - name: Updater signing
+        id: updater
+        shell: bash
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          pub="$(node -p "require('./desktop/app/tauri.conf.json').plugins?.updater?.pubkey || ''")"
+          if [ -n "$KEY" ] && [ -n "$pub" ]; then
+            echo "args=--config tauri.updater.conf.json" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Updates not signed: TAURI_SIGNING_PRIVATE_KEY or plugins.updater.pubkey is missing."
+          fi
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # The only place updates may come from: this repository's releases (fixed in the binary).
+          SUPERBOT_UPDATE_REPO: ${{ github.repository }}
         with:
+          args: ${{ steps.updater.outputs.args }}
           projectPath: desktop/app
           tauriScript: tauri
           tagName: ${{ github.ref_name }}

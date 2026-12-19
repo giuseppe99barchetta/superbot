@@ -3,7 +3,7 @@
 A small app (Tauri 2) that shows your SuperBot server in its own window, with a tray icon and system notifications. Windows, macOS, Linux.
 
 ## Install
-Take the installer for your system from the releases of the repository (built by `.github/workflows/desktop.yml` on a `desktop-v*` tag). The installers are not signed: Windows and macOS warn on first start.
+Take the installer for your system from the releases of the repository (built by `.github/workflows/desktop.yml` on a `desktop-v*` tag). The installers are not signed: Windows and macOS warn on first start. Updates: see [desktop-updates.md](desktop-updates.md).
 Linux builds need `libwebkit2gtk-4.1` and `libappindicator3`.
 
 ## First start

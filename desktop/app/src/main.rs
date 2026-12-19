@@ -12,7 +12,9 @@ use tauri::{
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as _};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_updater::{Update, UpdaterExt};
 
 const SHORTCUT: &str = "CommandOrControl+Shift+Space";
 
@@ -223,8 +225,86 @@ async fn change_address(app: AppHandle, window: WebviewWindow) -> Result<(), Str
     Ok(())
 }
 
+/// Where updates come from, or why they are off. Decided at build time (see docs/desktop-updates.md).
+struct Updates(Result<Url, &'static str>);
+static CHECKING: AtomicBool = AtomicBool::new(false);
+
+fn say(app: &AppHandle, kind: MessageDialogKind, text: impl Into<String>) {
+    app.dialog().message(text).title("SuperBot").kind(kind).show(|_| {});
+}
+
+/// Never from a page: only the tray and the start call this. `manual` also reports "up to date" and errors;
+/// the check at start stays silent unless there is an update. Nothing is installed without the user's "Install".
+fn check_updates(app: &AppHandle, manual: bool) {
+    let src = match &app.state::<Updates>().0 {
+        Ok(u) => u.clone(),
+        Err(why) => {
+            log(app, "updates off");
+            if manual { say(app, MessageDialogKind::Info, *why); }
+            return;
+        }
+    };
+    if CHECKING.swap(true, SeqCst) {
+        if manual { say(app, MessageDialogKind::Info, "Already checking for updates."); }
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let found = async {
+            app.updater_builder()
+                .endpoints(vec![src])?
+                .version_comparator(|cur, rel| core::is_newer(&cur.to_string(), &rel.version.to_string()))
+                .build()?
+                .check()
+                .await
+        }.await;
+        CHECKING.store(false, SeqCst);
+        match found {
+            Ok(Some(u)) => ask_install(&app, u),
+            Ok(None) => if manual { say(&app, MessageDialogKind::Info, format!("SuperBot {} is up to date.", app.package_info().version)); },
+            Err(e) => {
+                log(&app, &format!("update check failed: {e}"));
+                if manual { say(&app, MessageDialogKind::Error, "Could not check for updates. See the log for details."); }
+            }
+        }
+    });
+}
+
+fn ask_install(app: &AppHandle, u: Update) {
+    log(app, &format!("update offered {}", u.version));
+    let text = format!("SuperBot {} is available (you have {}). Install it now? The app restarts when it is done.", u.version, u.current_version);
+    let app = app.clone();
+    app.clone().dialog().message(text).title("SuperBot update").kind(MessageDialogKind::Info)
+        .buttons(MessageDialogButtons::OkCancelCustom("Install".into(), "Later".into()))
+        .show(move |yes| {
+            if !yes { return; }
+            if !core::https_only(&u.download_url) {
+                log(&app, "update refused: download not over https");
+                return say(&app, MessageDialogKind::Error, "The update was refused: it is not served over https.");
+            }
+            tauri::async_runtime::spawn(async move {
+                // The plugin checks the signature against the key built into the app before installing anything.
+                match u.download_and_install(|_, _| {}, || {}).await {
+                    Ok(()) => { log(&app, &format!("update installed {}", u.version)); app.restart(); }
+                    Err(e) => {
+                        log(&app, &format!("update failed: {e}"));
+                        say(&app, MessageDialogKind::Error, "The update could not be installed. See the log for details.");
+                    }
+                }
+            });
+        });
+}
+
 fn main() {
-    let app = tauri::Builder::default()
+    let ctx = tauri::generate_context!();
+    // The public key is in tauri.conf.json; the repository comes from CI. Without either the updater is not even loaded.
+    let pubkey = ctx.config().plugins.0.get("updater").and_then(|c| c.get("pubkey")).and_then(|k| k.as_str()).unwrap_or("").to_owned();
+    let updates = core::update_source(&pubkey, option_env!("SUPERBOT_UPDATE_REPO"));
+    let mut builder = tauri::Builder::default();
+    if updates.is_ok() { builder = builder.plugin(tauri_plugin_updater::Builder::new().build()); }
+    let app = builder
+        .manage(Updates(updates))
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
@@ -247,6 +327,7 @@ fn main() {
             let menu = Menu::with_items(h, &[
                 &MenuItem::with_id(h, "open", "Open", true, None::<&str>)?,
                 &auto,
+                &MenuItem::with_id(h, "updates", "Check for updates", true, None::<&str>)?,
                 &MenuItem::with_id(h, "log", "Open log", true, None::<&str>)?,
                 &MenuItem::with_id(h, "devtools", "Developer tools", true, None::<&str>)?,
                 &PredefinedMenuItem::separator(h)?,
@@ -259,6 +340,7 @@ fn main() {
                 .on_menu_event(move |app, ev| match ev.id().as_ref() {
                     "open" => show(app),
                     "quit" => app.exit(0),
+                    "updates" => check_updates(app, true),
                     "log" => {
                         let p = log_path(app);
                         if !p.exists() { log(app, "log opened"); }
@@ -292,9 +374,10 @@ fn main() {
             if let Err(e) = h.global_shortcut().on_shortcut(SHORTCUT, |app, _, ev| {
                 if ev.state == ShortcutState::Pressed { toggle(app); }
             }) { eprintln!("shortcut {SHORTCUT}: {e}"); }
+            check_updates(h, false); // in the background: the window does not wait for it
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(ctx)
         .expect("failed to build the app");
     app.run(|app, ev| {
         // Closing the last window keeps the app in the tray, once there is a server to show.
