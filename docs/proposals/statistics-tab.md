@@ -1,6 +1,6 @@
 # Proposal: Statistics tab
 
-Status: proposal, not built. No LLM call anywhere: every number is a count or a sum of what the harnesses already report, and every suggestion is a fixed rule.
+Status: built (Settings > Statistics, `GET /api/stats`). Not built from this list: per-Bot trend charts, and the compaction savings estimate (it stays in `tools/usage-diag.py`). No LLM call anywhere: every number is a count or a sum of what the harnesses already report, and every suggestion is a fixed rule.
 
 ## Where
 A new section **Statistics** in Settings (`SettingsView.svelte`), next to Budget. It reuses the side nav, the `head()` snippet, and the existing tokens and cards, so it looks like the rest. Server-side one read-only endpoint, `GET /api/stats?days=N&bot=&harness=&model=&effort=`, user-only like the settings endpoints. It loads when the section opens, with a Refresh button. No timer, no polling, no stream. No new dependency: charts are plain inline SVG (sparkline bars), tables are tables.

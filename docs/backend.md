@@ -145,3 +145,4 @@ Optional. Set `TELEGRAM_ENV_FILE` to a file with `TELEGRAM_BOT_TOKEN` and `TELEG
 Approvals enforced by the harness, Vault for secrets, per-Bot resource limits, Slack.
 
 Computer use (each Bot's screen, browser, and live view) is in [computer.md](computer.md).
+- **Statistics**: `GET /api/stats?days=N[&bot=&harness=&model=&effort=]` (the user only) sums the runs: tokens by kind, cost (verified and unverified apart), calls and cost per task, context size, tools, runs that ended badly, and a few fixed-rule hints. No model is called. Claude Code reports how much of its 5 hour and 7 day windows is used with every run; a reading is kept in `rate_limit` only when it moved. The Settings page loads it when opened, with no timer.
