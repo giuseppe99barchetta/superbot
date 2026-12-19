@@ -62,7 +62,7 @@ function hook(store: Store) {
     if (last && Date.now() - last.at < BACK_MS) store.openChat(last.id);
     last = null;
   });
-  addEventListener(OPEN_CHAT, (e) => { last = null; store.openChat(String((e as CustomEvent).detail)); });
+  addEventListener(OPEN_CHAT, () => { last = null; }); // the chat itself is opened by sw.ts
 }
 
 // Integrated title bar: only in the desktop shell, never on macOS (it keeps its native bar).

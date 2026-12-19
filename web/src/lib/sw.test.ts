@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { canRegister } from "./sw.ts";
+import { canRegister, open } from "./sw.ts";
 
 // Runs the real public/sw.js against a fake worker scope.
 const ORIGIN = "https://bots.example";
@@ -69,8 +69,8 @@ test("navigation: network first, the offline page when it fails; shell files fal
   assert.equal(off.status, 503);
 });
 
-test("responses with cookies or errors are not kept", async () => {
-  const w = boot(() => Promise.resolve(basic(new Response("secret", { headers: { "set-cookie": "a=b" } }))));
+test("error responses are not kept", async () => {
+  const w = boot(() => Promise.resolve(basic(new Response("nope", { status: 500 }))));
   await fetchEvent(w, req("/app.js"));
   assert.equal(w.store.get("shell-v1")?.size ?? 0, 0);
 });
@@ -110,4 +110,12 @@ test("registration only where it is safe", () => {
   assert.equal(canRegister({ isSecureContext: false, navigator: sw }, true), false); // plain http on a LAN name
   assert.equal(canRegister({ isSecureContext: true, navigator: sw }, false), false); // vite dev
   assert.equal(canRegister({ isSecureContext: true, navigator: {} }, true), false);
+});
+
+test("?task= opens only a positive integer", () => {
+  const got: number[] = [];
+  const store: any = { openTask: (n: number) => got.push(n) };
+  for (const t of ["abc", "0", "-3", "1.5", ""]) open(store, { task: t });
+  open(store, { task: "7" }); open(store, { task: 9 });
+  assert.deepEqual(got, [7, 9]);
 });

@@ -21,7 +21,7 @@ test("a notification carries its Bot; the shell's click event opens that chat", 
   r.live("b1"); await tick();
   assert.deepEqual(r.sent[0].extra, { botId: "b1" });
   r.on[OPEN_CHAT]({ detail: "b1" });
-  assert.deepEqual(r.opened, ["b1"]);
+  assert.deepEqual(r.opened, []); // sw.ts opens it: a second openChat here would run twice
 });
 
 test("focus soon after a notification opens its chat once; late focus does not", async () => {
