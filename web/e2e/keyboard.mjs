@@ -23,19 +23,22 @@ const srv = http.createServer((q, r) => {
 const url = `http://127.0.0.1:${srv.address().port}/`;
 let fails = 0; const ok = (c, m) => { console.log(c ? "ok  " : "FAIL", m); if (!c) fails++; };
 const br = await chromium.launch();
-for (const [W, H] of [[390, 844], [430, 932]]) {
+for (const [W, H, mode] of [[390, 844, "__kb"], [430, 932, "__kb"], [440, 956, "__kbLayout"]]) {
   const ctx = await br.newContext({ viewport: { width: W, height: H }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
   await ctx.addInitScript(() => { // a visualViewport the test can shrink, like the iOS keyboard does
     const t = new EventTarget(); const vv = Object.assign(t, { height: innerHeight, offsetTop: 0, width: innerWidth, scale: 1 });
     Object.defineProperty(window, "visualViewport", { value: vv });
-    window.__kb = (px) => { vv.height = innerHeight - px; vv.dispatchEvent(new Event("resize")); };
+    const H0 = innerHeight; // __kb(px): only vv shrinks (Safari tab). __kbLayout(px): innerHeight shrinks too (iPhone PWA, Android resizes-content)
+    window.__kb = (px) => { vv.height = H0 - px; vv.dispatchEvent(new Event("resize")); };
+    window.__kbLayout = (px) => { vv.height = H0 - px; window.__shrunk = px; vv.dispatchEvent(new Event("resize")); window.dispatchEvent(new Event("resize")); };
+    Object.defineProperty(window, "innerHeight", { get: () => H0 - (window.__shrunk ?? 0) });
   });
   const p = await ctx.newPage(); const cdp = await ctx.newCDPSession(p);
   await p.goto(url); await p.getByText("Ada").first().click();
   const ta = p.locator(".composer textarea"); await ta.waitFor(); await p.waitForTimeout(500);
-  const tag2 = `${W}x${H}`;
+  const tag2 = `${W}x${H}${mode === "__kb" ? "" : "-layout"}`;
   await ta.fill("La barra in alto su iPhone con la PWA aperta e di colore diverso rispetto all'app e il box di inserimento del testo mi sembra un po troppo in alto, praticamente non vedo niente e dovrebbe togliere la tastiera quando inizio a scorrere sul testo nella chat\nriga\nriga\nriga\nriga");
-  await ta.focus(); await p.evaluate(() => window.__kb(340)); await p.waitForTimeout(500);
+  await ta.focus(); await p.evaluate((m_) => window[m_](340), mode); await p.waitForTimeout(500);
   if (out) await p.screenshot({ path: path.join(out, `${tag}-${tag2}.png`) });
   const m = await p.evaluate(() => { const t = document.querySelector(".composer textarea"), r = (s) => document.querySelector(s).getBoundingClientRect();
     return { vis: visualViewport.height, msgs: r(".messages").height, ta: t.clientHeight, taScroll: t.scrollHeight, line: parseFloat(getComputedStyle(t).lineHeight), dockPad: parseFloat(getComputedStyle(document.querySelector(".dock")).paddingBottom), kb: document.documentElement.hasAttribute("data-kb"), vp: document.querySelector(".composer-bar").getBoundingClientRect().width <= innerWidth };
@@ -54,7 +57,8 @@ for (const [W, H] of [[390, 844], [430, 932]]) {
   ok(await p.evaluate(() => !document.activeElement?.matches(".composer textarea")), `${tag2}: dragging the messages closes the keyboard`);
   await ta.focus(); await ta.fill("ciao"); await ta.press("Enter"); await p.waitForTimeout(300);
   ok(posts > 0, `${tag2}: send still works`);
-  await p.evaluate(() => window.__kb(0)); await p.waitForTimeout(300);
+  await p.evaluate((m_) => window[m_](0), mode); await p.waitForTimeout(300);
+  ok(await p.evaluate(() => !document.documentElement.hasAttribute("data-kb")), `${tag2}: data-kb cleared when the keyboard closes`);
   if (out) await p.screenshot({ path: path.join(out, `${tag}-${tag2}-chiuso.png`) });
   const bg = await p.evaluate(() => [getComputedStyle(document.body).backgroundColor, [...document.querySelectorAll('meta[name=theme-color]')].map((x) => x.content + "|" + x.media).join(" ")]);
   console.log(tag2, "bg", bg.join(" ; "));
