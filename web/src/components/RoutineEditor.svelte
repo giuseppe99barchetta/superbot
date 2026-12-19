@@ -9,6 +9,8 @@
   let shown = $state(false);
   let botId = $state("");
   let editing = $state<string | undefined>();
+  const reportCommand = "/superbot usage-report";
+  let report = $state(false);
   let condition = $state<Routine["condition"]>("always");
   let name = $state(""), instruction = $state(""), cron = $state("0 9 * * *");
   let frequency = $state("daily"), time = $state("09:00"), weekday = $state("1");
@@ -36,9 +38,11 @@
     return () => { active = false; clearTimeout(timer); };
   });
 
-  export async function open(id: string, routine?: Routine) {
+  export async function open(id: string, routine?: Routine, usageReport=false) {
     condition = routine?.condition ?? "always";
     botId = id; editing = routine?.id; name = routine?.name ?? ""; instruction = routine?.instruction ?? "";
+    report = usageReport || instruction===reportCommand;
+    if (report) { instruction=reportCommand; name ||= "Daily usage report"; }
     cron = routine?.cron ?? "0 9 * * *"; frequency = routine ? "custom" : "daily"; time = "09:00"; weekday = "1";
     error = ""; confirmDelete = false; busy = false; shown = true;
     await tick(); dialog?.showModal();
@@ -95,7 +99,8 @@
         </select>
       </label>
       {#if condition !== "always"}<small>Skipped runs wait until the next scheduled time.</small>{/if}
-      <label class="dlg-field"><b>3 · Instructions</b><textarea bind:value={instruction} required rows="5" maxlength="100000" placeholder="What should the Bot do?"></textarea></label>
+      {#if report}<p>3 · Send a 24-hour task, token and cost report to this chat. No AI run needed. Enable browser notifications in Settings for background alerts.</p>
+      {:else}<label class="dlg-field"><b>3 · Instructions</b><textarea bind:value={instruction} required rows="5" maxlength="100000" placeholder="What should the Bot do?"></textarea></label>{/if}
       {#if error}<p class="send-error" role="alert">{error}</p>{/if}
       <footer>
         {#if editing}<button type="button" class="btn danger-quiet" disabled={busy} onclick={remove}>{confirmDelete ? "Confirm delete" : "Delete"}</button>{/if}

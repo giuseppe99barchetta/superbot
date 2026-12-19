@@ -15,6 +15,8 @@ struct FileLink {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Project {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    memory: String,
     name: String,
     bots: Vec<String>,
     files: Vec<FileLink>,
@@ -98,7 +100,8 @@ pub async fn save(
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
     };
-    if p.name.trim().is_empty()
+    if p.memory.chars().count() > 8000
+        || p.name.trim().is_empty()
         || p.name.trim() != p.name
         || p.name.chars().count() > 60
         || p.name.chars().any(char::is_control)

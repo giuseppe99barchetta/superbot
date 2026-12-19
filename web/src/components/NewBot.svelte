@@ -11,6 +11,14 @@
 
   let dialog = $state<HTMLDialogElement>();
   let name = $state("");
+  const templates = [
+    ["Researcher","Investigate questions, compare primary sources and flag uncertainty. Return a short evidence summary with links."],
+    ["Reviewer","Review proposed work. Prioritize correctness, identify risks and suggest concrete tests. Do not edit files unless asked."],
+    ["Writer","Draft concise copy for the requested audience. Check claims against the supplied material and highlight missing details."],
+    ["Planner","Turn goals into ordered tasks with dependencies, success criteria and clear ownership."],
+  ];
+  let job = $state("");
+  let preset = $state("");
   let color = $state(COLORS[0]);
   let shape = $state("waddle");
   let harness = $state("claude");
@@ -19,6 +27,7 @@
   const harnesses = $derived(store.harnesses.length ? store.harnesses : Object.keys(HARNESS_NAMES));
 
   export function open() {
+    job = ""; preset = "";
     name = ""; error = ""; busy = false;
     color = pickOne(COLORS); shape = pickOne(Object.keys(SHAPES)); harness = store.defaultHarness;
     dialog?.showModal(); // the focus goes to the name (autofocus), Esc closes, and the focus returns to "+"
@@ -28,7 +37,7 @@
     if (!name.trim() || busy) return;
     busy = true;
     try {
-      await store.createBot({ name: name.trim(), color, shape, harness });
+      await store.createBot({ name: name.trim(), color, shape, harness, job: job.trim() });
       dialog?.close();
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
@@ -44,6 +53,14 @@
     <div class="nb-body">
       <div class="nb-preview"><Avatar bot={{ name: name || "New Bot", color, shape }} size={112} label={false} /></div>
       <div class="nb-fields">
+        <label class="nb-field"><b>Template</b>
+          <select bind:value={preset} onchange={e=>{
+            const template=templates.find(t=>t[0]===e.currentTarget.value);
+            if (!name || templates.some(t=>t[0]===name)) name=template?.[0]??"";
+            job=template?.[1]??"";
+          }}><option value="">Blank Bot</option>{#each templates as t}<option value={t[0]}>{t[0]}</option>{/each}</select>
+        </label>
+        <label class="nb-field"><b>Job</b><textarea class="input" rows="3" maxlength="2000" placeholder="Optional instructions for this Bot" bind:value={job}></textarea></label>
         <label class="nb-field"><b>Name</b>
           <!-- svelte-ignore a11y_autofocus -->
           <input bind:value={name} autofocus maxlength="40" autocomplete="off" placeholder="e.g. Writer" required />
@@ -86,6 +103,7 @@
   .nb-preview { --row-bg: var(--bg-sunken); display: grid; place-items: center; aspect-ratio: 1; border-radius: var(--r-lg); background: var(--bg-sunken); }
   .nb-fields { display: grid; gap: 14px; min-width: 0; }
   .nb-field { display: grid; gap: 6px; }
+  .nb-field textarea { background:var(--bg); width:100%; min-width:0; border:1px solid var(--line); padding:10px; border-radius:var(--r-sm); resize:vertical; }
   .nb-field b, legend { font-size: var(--t-sm); font-weight: var(--w-semi); }
   fieldset { margin: 0; padding: 0; border: 0; display: grid; gap: 6px; }
   input { min-height: 40px; padding: 0 12px; border-radius: var(--r-sm); border: 1px solid var(--line-strong); background: var(--bg); outline: none; }

@@ -10,6 +10,8 @@
   import Conversation from "./Conversation.svelte";
   import Room from "./Room.svelte";
   import ProjectCopies from "./ProjectCopies.svelte";
+  import Mission from "./Mission.svelte";
+  import Flow from "./Flow.svelte";
   import RoutineEditor from "./RoutineEditor.svelte";
 
   const tabs = ["Projects","Files","Memory","Split view","Activity","Workflows"];
@@ -85,6 +87,10 @@
                 project.bots=e.currentTarget.checked?[...project.bots,b.id]:project.bots.filter(id=>id!==b.id); store.saveProjects();
               }}/><Avatar bot={b} size={28} label={false}/>{b.name}</label>
             {/each}
+            <h2>Shared memory</h2>
+            <p>Included in new project messages and workflow steps. Save a server copy to use these notes on another device.</p>
+            <textarea class="input notes" aria-label="Project memory" placeholder="Goals, constraints, decisions…" rows="5" maxlength="8000" value={project.memory??""}
+              oninput={e=>{project.memory=e.currentTarget.value;store.saveProjects();}}></textarea>
             <h2>Files</h2>
             {#each project.files as f,i}
               <div class="tools"><button class="link" onclick={()=>{change("Files");bot=f.bot;store.file=f;}}>{f.path}</button>
@@ -107,6 +113,7 @@
         <section class="intro"><Icon name="folder"/><h2>Bring your team together</h2><p>Create a project to group Bots, share a conversation and keep related tasks and files together.</p></section>
       {/if}
     {:else if tab==="Activity"}
+      <Mission/>
       <h2>Task activity · Last 24 hours</h2>
       {#if store.boardFailed}<button class="btn" onclick={()=>store.loadBoard()}>Retry loading tasks</button>
       {:else if !store.board}<div class="skeleton" role="status" aria-label="Loading tasks"></div>{/if}
@@ -130,16 +137,25 @@
           <div class="columns">{#each [bot,other] as id (id)}<div><h2>{store.bot(id)?.name}</h2><Conversation bot={id}/></div>{/each}</div>
         {:else}<p>Create a second Bot to open two chats.</p>{/if}
       {:else if tab==="Workflows"}
-        <button class="btn primary" onclick={()=>editor.open(bot)}><Icon name="plus"/> New workflow</button>
+        <h2>Schedule for {store.bot(bot)?.name}</h2>
+        <div class="tools">
+          <button class="btn primary" onclick={()=>editor.open(bot)}><Icon name="plus"/> New workflow</button>
+          <button class="btn" onclick={()=>editor.open(bot,undefined,true)}><Icon name="chart"/> Schedule report</button>
+        </div>
         {#each routines ?? [] as r (r.id)}
           <button class="line" onclick={()=>editor.open(bot,r)}><Icon name="routine"/><strong>{r.name}</strong>{r.cron} · {r.condition==="idle"?"When idle":r.condition==="clear"?"No pending questions":"Every run"} · {r.enabled?"On":"Paused"}</button>
         {:else}{#if routines}<p>No scheduled workflows for this Bot.</p>{/if}{/each}
+        {#if project}
+          <div class="tools"><select aria-label="Workflow project" bind:value={store.project}>{#each store.projects as p}<option value={p.name}>{p.name}</option>{/each}</select></div>
+          {#key project.name}<Flow {project}/>{/key}
+        {:else}<p>Create a project and add worker Bots to build a multi-step workflow.</p>{/if}
       {/if}
     {/if}
   </div>
 </main>
 <RoutineEditor bind:this={editor} onchanged={()=>refresh++}/>
 <style>
+  textarea.notes { width:100%; min-height:110px; resize:vertical; }
   nav { display:flex; gap:20px; margin:0 24px 18px; border-bottom:1px solid var(--line); overflow:auto; flex:none; }
   nav button { white-space:nowrap; padding:10px 0; color:var(--fg-dim); border-bottom:2px solid transparent; }
   nav button[aria-current] { color:var(--fg); border-color:var(--signal); }

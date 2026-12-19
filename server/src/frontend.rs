@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::json;
 mod files;
 pub mod projects;
+pub mod workflow;
 pub use files::{edit_memory, files, memory};
 use std::{
     fs,

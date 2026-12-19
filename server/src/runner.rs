@@ -335,7 +335,7 @@ impl App {
         self.db.all_tasks(since).iter().map(|t| self.task_view(&st, t)).collect()
     }
 
-    fn push_task(&self, id: i64) {
+    pub(crate) fn push_task(&self, id: i64) {
         let _st = self.state();
         if let Some(t) = self.db.task(id) {
             self.send(json!({ "type": "task", "id": id, "bot": t.bot_id, "status": t.status }));
@@ -370,10 +370,15 @@ impl App {
     }
 
     pub fn init_bot_files(&self, bot: &Bot) {
+        self.init_bot_with_job(bot, None);
+    }
+
+    pub fn init_bot_with_job(&self, bot: &Bot, job: Option<&str>) {
         let _ = std::fs::create_dir_all(self.bot_dir(&bot.id));
         let mem = self.memory_file(&bot.id);
         if !mem.exists() {
-            let _ = std::fs::write(&mem, format!("# {}\n\n## Job\n\nNot set yet. Ask the user.\n\n## Rules\n\n## Work log\n", bot.name));
+            let job = job.unwrap_or("Not set yet. Ask the user.");
+            let _ = std::fs::write(&mem, format!("# {}\n\n## Job\n\n{job}\n\n## Rules\n\n## Work log\n", bot.name));
         }
         let user = self.user_file();
         if !user.exists() {
@@ -382,7 +387,7 @@ impl App {
     }
 
     /// Where tasks get their own folder.
-    fn task_dirs(&self) -> PathBuf {
+    pub(crate) fn task_dirs(&self) -> PathBuf {
         self.cfg.workspace.join("tasks")
     }
 

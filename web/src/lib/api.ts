@@ -45,7 +45,7 @@ export const sendMessage = (bot: string, text: string, answer?: { messageId: num
   api<unknown>("POST", `/api/bots/${q(bot)}/messages`, { text, answer, clientId });
 export const markRead = (bot: string) => api("POST", `/api/bots/${q(bot)}/read`);
 export const stopBot = (bot: string) => api("POST", `/api/bots/${q(bot)}/stop`);
-export const createBot = (b: { name: string; color: string; shape: string; harness: string }) => api<{ id: string }>("POST", "/api/bots", b);
+export const createBot = (b: { name: string; color: string; shape: string; harness: string; job?: string }) => api<{ id: string }>("POST", "/api/bots", b);
 export const patchBot = (bot: string, body: BotPatch) => api("PATCH", `/api/bots/${q(bot)}`, body);
 export const deleteBot = (bot: string) => api("DELETE", `/api/bots/${q(bot)}`);
 export const getModels = (harness: string) => api<Model[]>("GET", `/api/harnesses/${q(harness)}/models`);

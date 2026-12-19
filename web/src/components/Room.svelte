@@ -5,6 +5,7 @@
   let {project}: {project:Project} = $props();
   let text = $state(""), busy = $state(false);
   let pending = $state<Recipient[]>([]);
+  let pendingBody = "";
   const retry = $derived(pending.filter(r=>members.some(b=>b.id===r.bot)));
   const members = $derived(store.bots.filter(b => project.bots.includes(b.id)));
   const prefix = $derived("[Project · "+project.name+"]\n");
@@ -18,12 +19,14 @@
     busy = true;
     try {
       const recipients = pending.length ? retry : members.map(b=>({bot:b.id, clientId:newClientId()}));
-      pending = await deliver(prefix+text.trim(),recipients,sendMessage);
+      if (!pending.length) pendingBody = prefix+text.trim()+(project.memory?.trim() ? "\n\nProject notes\n"+project.memory : "");
+      pending = await deliver(pendingBody,recipients,sendMessage);
       if (!pending.length) text = "";
     } finally { busy = false; }
   }
 </script>
 <h2>Project chat</h2>
+{#if project.memory}<small>Project notes are included in each new message.</small>{/if}
 <p>{members.length ? members.map(b=>b.name).join(" · ") : "Select Bots to start a conversation."}</p>
 {#if members.length}<small>Each Bot receives your message in its chat. Quote a reply to share it with the team.</small>{/if}
 {#each thread as m (m.id)}

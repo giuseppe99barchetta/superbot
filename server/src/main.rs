@@ -162,6 +162,7 @@ async fn main() {
         .route("/bots/{id}/messages", get(list_messages).post(send_message))
         .route("/messages/search", get(frontend::search))
         .route("/projects", get(frontend::projects::list).put(frontend::projects::save).delete(frontend::projects::remove))
+        .route("/workflows/run", post(frontend::workflow::run))
         .route("/bots/{id}/attachments", post(frontend::upload).layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024)))
         .route("/bots/{id}/memory", post(remember).get(frontend::memory).put(frontend::edit_memory))
         .route("/bots/{id}/files", get(frontend::files))
@@ -530,6 +531,8 @@ fn bots_by_user(User(user): User) -> Result<(), ApiError> {
 
 async fn create_bot(State(app): State<AppState>, Extension(user): Extension<User>, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
     bots_by_user(user)?;
+    let job = v["job"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    if job.is_some_and(|s| s.chars().count() > 2000) { return Err(bad("Job exceeds 2000 characters")); }
     let p = bot_patch(&v)?;
     let name = p.name.ok_or_else(|| bad("Name is required"))?;
     let harness = p.harness.unwrap_or_else(|| app.cfg.default_harness.clone());
@@ -541,7 +544,7 @@ async fn create_bot(State(app): State<AppState>, Extension(user): Extension<User
         p.model.flatten().as_deref(),
         false,
     );
-    app.init_bot_files(&bot);
+    app.init_bot_with_job(&bot, job);
     app.push_bot(&bot.id);
     Ok((StatusCode::CREATED, Json(app.bot_view(&bot))))
 }

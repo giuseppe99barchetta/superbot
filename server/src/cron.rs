@@ -74,6 +74,20 @@ pub fn next_runs(expr: &str) -> Result<Vec<i64>, String> {
     Ok(runs)
 }
 
+/// A built-in report reads recorded counters without starting another paid run.
+pub fn report(app: &App, bot: &str, now: i64) -> String {
+    let since = now - 86_400_000;
+    let rows = app.db.usage(since, Some(bot));
+    let sum = |key: &str| rows.iter().filter_map(|row| row[key].as_i64()).sum::<i64>();
+    let verified = rows.iter().filter_map(|row| row["costUsd"].as_f64()).reduce(|a,b| a+b);
+    let cost = verified.map_or_else(|| "Unavailable".to_string(), |usd| format!("USD {usd:.2}"));
+    let (done, failed): (i64,i64) = app.db.c().query_row(
+        "SELECT count(*) FILTER (WHERE status='done'), count(*) FILTER (WHERE status='failed')
+         FROM tasks WHERE bot_id=? AND finished_at>=?", rusqlite::params![bot,since], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+    format!("**Last 24 hours**\n\n- Tasks completed · {done}\n- Tasks failed · {failed}\n- Recorded runs · {}\n- Input tokens · {}\n- Output tokens · {}\n- Verified API-equivalent cost · {cost}\n- Runs with unknown cost · {}",
+        sum("runs"),sum("input"),sum("output"),sum("costUnknownRuns"))
+}
+
 /// Checks every 15 seconds; each routine fires at most once per matching minute.
 pub fn start(app: Arc<App>) {
     tokio::spawn(async move {
@@ -104,6 +118,13 @@ pub fn start(app: Arc<App>) {
                     _ => false,
                 };
                 if !ready { continue; }
+                if r.instruction == "/superbot usage-report" {
+                    let text = report(&app, &r.bot_id, now.timestamp_millis());
+                    let msg = app.db.add_message(&r.bot_id, "routine", &r.name, None, false, Some("done"));
+                    app.push_message(&msg);
+                    app.say(&r.bot_id, msg.id, &text, false);
+                    continue;
+                }
                 let text = format!("{}: {}", r.name, r.instruction);
                 let msg = app.db.add_message(&r.bot_id, "routine", &text, None, false, Some("queued"));
                 app.push_message(&msg);

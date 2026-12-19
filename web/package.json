@@ -8,6 +8,7 @@
   "scripts": {
     "build": "svelte-check --tsconfig ./tsconfig.json && npm test && vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
+    "contrast": "node contrasti.mjs",
     "dev": "vite",
     "test": "node --import ./test-hooks.mjs --test src/lib/*.test.ts"
   },

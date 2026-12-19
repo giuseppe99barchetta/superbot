@@ -32,6 +32,11 @@ export function watch(store: Store) {
     apply(e);
     if (!enabled() || !supported() || Notification.permission !== "granted") return;
     if (document.visibilityState === "visible" && document.hasFocus()) return;
+    if (e.type==="task" && (e.status==="failed" || e.status==="interrupted") && store.taskAlerts) {
+      const note = new Notification("Task #"+e.id+" "+e.status, {body:store.bot(e.bot)?.name, tag:"task-"+e.id});
+      note.onclick=()=>{window.focus();store.openTask(e.id);note.close();};
+      return;
+    }
     const n = toShow(e, (id) => store.bot(id)?.name);
     if (!n) return;
     const urgent = e.type === "message" && (e.message.error || !!e.bot?.pending?.length);

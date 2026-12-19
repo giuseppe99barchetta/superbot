@@ -24,7 +24,7 @@
   <header class="view-head">
     <button class="btn-icon only-phone" aria-label="Back" onclick={() => store.back()}><Icon name="back" /></button>
     <div><h1>Team</h1><p class="view-sub">Mission Control · {bots.length} Bots · {store.running} active runs</p></div>
-    <button class="btn" onclick={() => store.workspace("Activity")}><Icon name="clock" /> Activity</button>
+    <button class="btn" onclick={() => store.workspace("Activity")}><Icon name="clock" /> Live activity</button>
     <button class="btn" onclick={() => (store.newBotOpen = true)}><Icon name="plus" /> New Bot</button>
   </header>
   <div class="view-body">

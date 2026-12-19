@@ -10,12 +10,15 @@
   let entries = $state<Entry[]>([]), error = $state(""), loading = $state(false);
   let image = $state(""), source = $state(false), binary = $state(false);
   const artifact = $derived(store.artifact);
+  let editing = $state(false), copy = $state("");
+  const content = $derived(editing ? copy : artifact?.text ?? "");
+  const dirty = $derived(editing && copy !== artifact?.text);
   const file = $derived(store.file);
   const name = $derived(artifact?.name ?? file?.path.split("/").at(-1) ?? "");
   const ext = $derived(name.split(".").at(-1)?.toLowerCase() || "");
   const project = $derived(store.projects.find(p => p.name === store.project));
   const blocks = $derived((store.messages[bot] ?? []).filter(m => m.role === "bot").flatMap(codeBlocks).reverse());
-  function close() { store.file = null; store.artifact = null; source = false; }
+  function close() { store.file = null; store.artifact = null; source = false; editing=false; copy=""; }
   function show(item: Resource) { close(); store.file = item; }
   function folder(next: string) { close(); path = next; filter = ""; }
   function bookmark(item: Resource) {
@@ -65,18 +68,31 @@
 {#if artifact || file}
   <div class="tools">
     <button class="btn-icon" aria-label="Back to files" onclick={close}><Icon name="back" /></button><strong>{name}</strong>
-    {#if html || markdown}<button class="btn" onclick={() => source = !source}>{source ? "Preview" : "Source"}</button>{/if}
+    {#if artifact}
+      <button class="btn" onclick={() => {
+        if (dirty && !confirm("Discard the edited copy?")) return;
+        copy=artifact!.text; editing=!editing; source=false;
+      }}>{editing?"Close editor":"Edit copy"}</button>
+      {#if editing}
+        <button class="btn primary" onclick={()=>downloadText(name,copy)}>Download copy</button>
+        <button class="btn" disabled={!dirty} onclick={()=>copy=artifact!.text}>Reset</button>
+      {:else if html || markdown}<button class="btn" onclick={() => source = !source}>{source ? "Preview" : "Source"}</button>{/if}
+    {/if}
     {#if file}
       <a class="btn" href={fileUrl(file)} download={name}>Download</a>
       {#if project}<button class="btn" onclick={() => bookmark(file!)}>Add to {project.name}</button>{/if}
-    {:else if artifact}<button class="btn" onclick={() => downloadText(name, artifact!.text)}>Download</button>{/if}
+    {:else if artifact && !editing}<button class="btn" onclick={() => downloadText(name, artifact!.text)}>Download</button>{/if}
   </div>
   {#if image}<img src={image} alt={name} />
   {:else if binary}<p>Download to view binary files or text larger than 1 MB.</p>
   {:else if artifact}
-    {#if html && !source}<iframe sandbox="" title="Static HTML preview" srcdoc={policy+artifact.text}></iframe>
-    {:else if markdown && !source}<div class="prose">{@html md(artifact.text)}</div>
-    {:else}<pre><code>{artifact.text}</code></pre>{/if}
+    {#if editing}<p>Temporary copy · Download your edits before leaving this view.</p>{/if}
+    <div class:split={editing && (html || markdown)}>
+      {#if editing}<textarea aria-label="Artifact source" spellcheck="false" bind:value={copy}></textarea>{/if}
+      {#if html && !source}<iframe sandbox="" title="Static HTML preview" srcdoc={policy+content}></iframe>
+      {:else if markdown && !source}<div class="prose">{@html md(content)}</div>
+      {:else if !editing}<pre><code>{content}</code></pre>{/if}
+    </div>
   {/if}
 {:else}
   <div class="tools">
@@ -106,6 +122,9 @@
 {#if loading}<div class="skeleton" role="status" aria-label="Opening files"></div>{/if}
 {#if error}<p role="alert">{error}</p>{/if}
 <style>
+  .split { display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr)); }
+  textarea { width:100%; min-height:54dvh; padding:16px; background:var(--bg-sunken); border:1px solid var(--line); border-radius:var(--r-md); font:14px/1.6 monospace; resize:vertical; }
+  .prose { overflow-wrap:anywhere; overflow:auto; max-height:65dvh; }
   iframe, img { display:block; width:100%; border:0; border-radius:var(--r-md); }
   iframe { height:60vh; background:white; }
   img { object-fit:contain; max-height:65vh; }

@@ -63,7 +63,7 @@
   <header><h2 id="copies-title">Server copies</h2>
     <button class="btn-icon" aria-label="Close server copies" disabled={busy} onclick={()=>dialog.close()}><Icon name="close"/></button>
   </header>
-  <p>Save project members, task links and file paths for your other devices. Changes stay local until you save again.</p>
+  <p>Save project notes, members, task links and file paths for your other devices. Changes stay local until you save again.</p>
   <div class="tools">
     {#if project}<button class="btn primary" disabled={busy || !!error} onclick={publish}>{existing?"Update":"Save"} {project.name}</button>{/if}
     <button class="btn" disabled={busy} onclick={refresh}>Refresh</button>

@@ -4276,6 +4276,41 @@ fn statistics_sum_the_runs_and_keep_the_usage_windows_that_moved() {
 }
 
 #[test]
+fn scheduled_usage_report_and_bot_template() {
+    let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD","pw")]);
+    let bot=s.json("POST","/api/bots",json!({"name":"Researcher","job":"Compare sources."}));
+    let id=bot["id"].as_str().unwrap();
+    assert!(s.json("GET",&format!("/api/bots/{id}/memory"),Value::Null)["text"].as_str().unwrap().contains("Compare sources."));
+    s.json("POST",&format!("/api/bots/{id}/routines"),json!({"name":"Daily usage","cron":"* * * * *","instruction":"/superbot usage-report"}));
+    s.restart("TERM");
+    until("usage report", || s.messages(id).iter().any(|m| m["text"].as_str().unwrap_or("").contains("Recorded runs · 0")));
+    assert!(s.raw_runs(id).is_empty());
+}
+
+#[test]
+fn workflow_assigns_workers_once_and_passes_results() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let a = s.bot("Plan");
+    let b = s.bot("Review");
+    s.script(&a, "say 'draft-marker'");
+    s.script(&b, "case \"$PROMPT\" in *draft-marker*project-note*) say reviewed;; *) say missing;; esac");
+    let auth = format!("Cookie: {}", s.cookie());
+    let origin = format!("Origin: http://127.0.0.1:{}", s.port);
+    let send = |plan: &Value| s.raw("POST", "/api/workflows/run", &[PAGE[0],PAGE[1],PAGE[2],&auth,&origin], &plan.to_string());
+    let mut plan = json!({"client":"a".repeat(32),"project":"Demo","memory":"project-note","bots":[a,b],
+        "steps":[{"bot":a,"instruction":"Draft"},{"after":1,"instruction":"Review"}]});
+    assert_eq!(send(&plan).0,400);
+    plan["steps"][1]["after"]=json!(0);
+    let (status,_,body)=send(&plan);
+    assert_eq!(status,200,"{body}");
+    let tasks=serde_json::from_str::<Value>(&body).unwrap();
+    assert_eq!(send(&plan).2,body);
+    let id=tasks["tasks"][1].as_i64().unwrap();
+    until("dependent task", || s.task(id).0=="done");
+    assert_eq!(s.task(id).1,"reviewed");
+}
+
+#[test]
 fn shared_projects_reject_stale_writes_and_deletes() {
     let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
     let route = "/api/projects";

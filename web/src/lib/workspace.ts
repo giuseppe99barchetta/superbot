@@ -1,7 +1,7 @@
 import type { Message } from "./types.ts";
 
 export type Resource = { bot: string; area: string; path: string };
-export type Project = { name: string; bots: string[]; files: Resource[]; tasks: number[] };
+export type Project = { name: string; bots: string[]; files: Resource[]; tasks: number[]; memory?:string };
 
 export type Recipient = { bot: string; clientId: string };
 export async function deliver(body: string, recipients: Recipient[], send: (id:string, text:string, answer:undefined, clientId:string)=>Promise<unknown>) {

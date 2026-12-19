@@ -38,6 +38,15 @@ class FakeES {
 
 const { Store, groupTasks, botState } = await import("./store.svelte.ts");
 
+test("execution log keeps recent task events and skips repeated statuses", () => {
+  const s = new Store();
+  for (let id=1; id<=160; id++) s.record("a","done",id);
+  s.record("a","done",160);
+  assert.equal(s.execution.length,150);
+  assert.equal(s.execution[0].task,160);
+  assert.equal(s.execution.at(-1)?.task,11);
+});
+
 test("message pins are scoped to a chat and toggle independently", () => {
   const s = new Store();
   s.togglePin("a", 12);

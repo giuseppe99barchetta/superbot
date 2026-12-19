@@ -124,6 +124,8 @@ export class Store {
     if (!this.messages[id]) await this.read(async () => { this.messages[id] ??= await api.getMessages(id); });
   }
   compact = $state(ls.get("density") === "compact");
+  taskAlerts = $state(ls.get("taskAlerts") === "on");
+  setTaskAlerts(on:boolean) { this.taskAlerts=on; ls.set("taskAlerts",on?"on":null); }
   pins = $state<{ bot: string; id: number }[]>([]);
   target = $state<{ bot: string; id: number } | null>(null);
 
@@ -160,6 +162,13 @@ export class Store {
 
   // ---- Tasks view ----
   board = $state<Task[] | null>(null); // every Bot's tasks of the last 24 h
+  execution = $state<{bot:string;at:number;text:string;task?:number}[]>([]);
+  record(bot: string, text: string, task?:number) {
+    const last=this.execution[0];
+    if (last?.bot===bot && last.text===text && last.task===task) return;
+    this.execution.unshift({bot,at:Date.now(),text,task});
+    if (this.execution.length>150) this.execution.pop();
+  }
   boardFailed = $state(false);
 
   // ---- Preferences (this browser) ----
@@ -238,6 +247,7 @@ export class Store {
         break;
       case "draft": this.drafts[e.botId] = e.text; break;
       case "status": {
+        this.record(e.botId,e.working ? e.status || "Working" : "Idle");
         const b = this.bot(e.botId);
         if (b) Object.assign(b, { working: e.working, status: e.status, active: e.active ?? b.active });
         if (!e.working) delete this.drafts[e.botId];
@@ -250,6 +260,7 @@ export class Store {
         break;
       case "taskDraft": taskDraft[e.id] = e.text; break; // "" (the answer is final) replaces too: a stale tail never comes back
       case "task":
+        this.record(e.bot,e.status,e.id);
         if (e.status === "done") this.lastSuccess[e.bot] = Date.now();
         if (e.status !== "running" && e.status !== "queued") delete taskDraft[e.id];
         if (e.bot === this.details.bot || this.allTasks()) this.refresh(this.fetchTasks);
@@ -591,7 +602,7 @@ export class Store {
     this.upsertBot(await api.putBudget(id, usd));
   }
 
-  async createBot(b: { name: string; color: string; shape: string; harness: string }) {
+  async createBot(b: { name: string; color: string; shape: string; harness: string; job?: string }) {
     const { id } = await api.createBot(b); // throws: the dialog shows why
     if (this.bot(id)) return this.openChat(id);
     this.#toOpen = id; // its update isn't here yet

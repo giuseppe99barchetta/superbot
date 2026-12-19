@@ -508,6 +508,8 @@ impl Db {
               markup TEXT, state TEXT NOT NULL DEFAULT 'pending', UNIQUE (source, part));
             CREATE TABLE IF NOT EXISTS shared_projects (
                 name TEXT PRIMARY KEY, revision TEXT NOT NULL, updated INTEGER NOT NULL, project TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS workflow_runs (
+                client_id TEXT PRIMARY KEY, tasks TEXT NOT NULL, created_at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value INTEGER NOT NULL);",
         )?;
         let _ = c.execute("ALTER TABLE telegram_out ADD COLUMN html INTEGER NOT NULL DEFAULT 0", []);
@@ -810,6 +812,33 @@ impl Db {
         }
         tx.commit()?;
         Ok((m, true))
+    }
+
+    /// Queue the entire graph before a worker can observe any of it. Earlier indices only.
+    pub fn workflow(&self, client: &str, lead: &str, project: &str, dirs: &Path,
+        steps: &[(String, String, Option<usize>)]) -> rusqlite::Result<(Vec<i64>, bool)> {
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        let prior: Option<String> = tx.query_row("SELECT tasks FROM workflow_runs WHERE client_id=?", [client], |r| r.get(0)).optional()?;
+        if let Some(ids) = prior {
+            return Ok((serde_json::from_str(&ids).map_err(|_| rusqlite::Error::InvalidQuery)?, false));
+        }
+        let mut ids = Vec::new();
+        for (bot, instruction, dep) in steps {
+            let after = match dep {
+                Some(i) => Some(*ids.get(*i).ok_or(rusqlite::Error::InvalidQuery)?),
+                None => None,
+            };
+            let m = add_queued(&tx, bot, "peer", instruction, lead, None)?;
+            let dir = dirs.join(m.id.to_string()).to_string_lossy().into_owned();
+            tx.execute("INSERT INTO tasks (id,bot_id,asker_id,status,title,project,dir,after_id,created_at)
+                VALUES (?,?,?,'queued',?,?,?,?,?)", params![m.id,bot,lead,title(instruction),project,dir,after,m.created_at])?;
+            ids.push(m.id);
+        }
+        tx.execute("DELETE FROM workflow_runs WHERE created_at < ?", [now() - CLIENT_ID_DAYS * 86_400_000])?;
+        tx.execute("INSERT INTO workflow_runs VALUES (?,?,?)", params![client,json!(ids).to_string(),now()])?;
+        tx.commit()?;
+        Ok((ids, true))
     }
 
     pub fn task(&self, id: i64) -> Option<Task> {

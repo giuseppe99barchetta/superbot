@@ -166,6 +166,10 @@
         <label for="set-notify"><b>Browser notifications</b><span>A Bot that needs you or replies. This browser only; nothing when the page is closed.</span>{#if notifyWhy}<span class="field-err" role="status">{notifyWhy}</span>{/if}</label>
         <input type="checkbox" role="switch" id="set-notify" checked={notifyOn} disabled={!notify.supported()} onchange={setNotify} />
       </div>
+      <div class="field-switch">
+        <label for="task-alerts"><b>Task failures</b><span>Also notify me when delegated work fails or is interrupted.</span></label>
+        <input type="checkbox" role="switch" id="task-alerts" disabled={!notifyOn} checked={store.taskAlerts} onchange={e=>store.setTaskAlerts(e.currentTarget.checked)} />
+      </div>
       {@render serverPart(tg)}
     </section>
 
