@@ -2,14 +2,12 @@
    Only transform and opacity animate. Every animation has a static meaning (dot, text). */
 
 *, *::before, *::after { box-sizing: border-box; }
-/* iOS standalone black-translucent starts with the layout viewport short by the status bar (WebKit 313800) and paints nothing
-   below it, so a taller fixed box is cut. A document as tall as the screen (--fullh, lib/viewport.ts) makes iOS grow the
-   viewport to the full screen; then inset:0 reaches the bottom edge, and 100% keeps the document screen-tall. */
-html { -webkit-text-size-adjust: 100%; overflow: hidden; overscroll-behavior: none; min-height: var(--fullh, 100%); }
+html { -webkit-text-size-adjust: 100%; overflow: hidden; overscroll-behavior: none; }
 /* Fixed to the visual viewport (--vvh/--vvt from lib/viewport.ts): the iOS keyboard shrinks it and Safari scrolls the page.
-   No keyboard: top..bottom of the layout viewport, shifted by --vvt. Never 100dvh: short by the status bar in iOS standalone. */
+   No keyboard: top..bottom of the layout viewport, shifted by --vvt; iOS standalone portrait: --fullh (screen.height), the layout
+   viewport there is short by the status bar. Never 100dvh: same bug. */
 body {
-  position: fixed; inset: var(--vvt, 0px) 0 calc(0px - var(--vvt, 0px)) 0; margin: 0; height: var(--vvh, auto); display: flex; flex-direction: column; overflow: hidden; overscroll-behavior: none;
+  position: fixed; inset: var(--vvt, 0px) 0 calc(0px - var(--vvt, 0px)) 0; margin: 0; height: var(--vvh, var(--fullh, auto)); display: flex; flex-direction: column; overflow: hidden; overscroll-behavior: none;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
   font: var(--w-reg) var(--t-md)/var(--lh-ui) var(--font); font-size-adjust: from-font;
   background: var(--chrome, var(--bg)); color: var(--fg); /* --chrome: colour of the open view, lib/chrome.ts */
@@ -537,7 +535,7 @@ select { min-height: 36px; padding: 0 32px 0 12px; border-radius: var(--r-sm); b
   .view-body { padding: 0 12px 20px; }
   .main.tasks { grid-template-columns: 1fr; grid-template-areas: "head" "body"; }
   .task-detail { display: none; }
-  dialog.dialog { inset: var(--vvt, 0px) 0 auto; width: 100%; height: var(--vvh, 100%); border-radius: 0; padding-top: env(safe-area-inset-top); }
+  dialog.dialog { inset: var(--vvt, 0px) 0 auto; width: 100%; height: var(--vvh, var(--fullh, 100%)); border-radius: 0; padding-top: env(safe-area-inset-top); }
   .dialog-scrim { display: none; }
 }
 @container main (max-width: 600px) {

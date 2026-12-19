@@ -80,7 +80,7 @@
     .mp { min-height: 44px; font-size: 16px; }
     .mp.chip { min-height: 40px; font-size: 14px; }
     :global(html[data-kb]) .mp.chip { min-height: 32px; }
-    .mp-pop { inset: auto; left: 0; top: calc(var(--vvt, 0px) + var(--vvh, 100%)); translate: 0 -100%; width: 100%; max-height: calc(var(--vvh, 100%) - 56px);
+    .mp-pop { inset: auto; left: 0; top: calc(var(--vvt, 0px) + var(--vvh, var(--fullh, 100%))); translate: 0 -100%; width: 100%; max-height: calc(var(--vvh, 100%) - 56px);
       padding: 14px 12px max(14px, env(safe-area-inset-bottom)); border-radius: var(--r-xl) var(--r-xl) 0 0; }
     :global(html[data-kb]) .mp-pop { padding-bottom: 14px; }
     .mp-pop::backdrop { background: var(--bg-scrim); }
