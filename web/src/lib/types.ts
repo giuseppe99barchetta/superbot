@@ -86,7 +86,8 @@ export interface Task {
   phase: string | null; // what the run is doing
   updatedAt: number;
   waitsFor?: number | null;
-  costUsd?: number | null; // API-equivalent, all runs of the task; an older server leaves it out
+  costUsd?: number | null; // API-equivalent, all runs of the task since the cost was verified; an older server leaves it out
+  costUnverifiedUsd?: number | null; // older runs, which counted a session's earlier runs again: at most this
   draft?: string | null; // the live answer tail, only while running
 }
 
@@ -95,7 +96,10 @@ export interface UsageTotals {
   input: number;
   output: number;
   cached: number;
-  costUsd: number | null;
+  costUsd: number | null; // API-equivalent, verified runs only
+  costUnverifiedUsd?: number | null; // runs from before that: at most this
+  costUnknownRuns?: number; // runs whose cost can't be told (their session's earlier cost is unknown)
+  partialRuns?: number; // runs cut short: their tokens are what the stream showed
   ms: number;
 }
 

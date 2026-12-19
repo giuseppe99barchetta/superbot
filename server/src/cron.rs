@@ -65,6 +65,7 @@ pub fn start(app: Arc<App>) {
                 let (age, idle) = crate::login::limits(&app.db);
                 app.db.prune_sessions(crate::db::now(), age, idle);
                 crate::login::LIMITER.lock().unwrap().prune(crate::db::now());
+                app.db.prune_usage_turns(crate::db::now() - crate::settings::get(&app.db, "usage_turn_days") * 86_400_000);
             }
             let now = Local::now();
             let minute = now.timestamp() / 60;

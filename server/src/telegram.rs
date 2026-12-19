@@ -446,7 +446,7 @@ fn limits(app: &App) -> String {
         out.push("No harness tells its limits.".into());
     }
     let spent = app.spent_today();
-    out.push(format!("Cost today: ${:.2}", spent.values().fold(0.0, |a, b| a + b)));
+    out.push(format!("Cost today: ${:.2} API-equivalent", spent.values().fold(0.0, |a, b| a + b)));
     for b in app.db.bots() {
         if let Some(budget) = app.db.kv(&format!("budget:{}", b.id)) {
             out.push(format!("{} ${:.2}/${:.2}", md(&b.name), spent.get(&b.id).copied().unwrap_or(0.0), budget as f64 / 100.0));
@@ -473,8 +473,12 @@ fn task(t: &crate::db::Task) -> String {
     if let Some(start) = t.started_at {
         out.push(format!("Took: {}", age(t.finished_at.unwrap_or_else(now) - start)));
     }
+    // What the API would charge, not money spent: a subscription is flat. Older runs counted a session's earlier runs again.
     if let Some(c) = t.cost_usd {
-        out.push(format!("Cost: ${c:.2}"));
+        out.push(format!("Cost: ${c:.2} API-equivalent"));
+    }
+    if let Some(c) = t.cost_unverified_usd {
+        out.push(format!("Earlier runs: up to ${c:.2}, unverified"));
     }
     out.join("\n")
 }

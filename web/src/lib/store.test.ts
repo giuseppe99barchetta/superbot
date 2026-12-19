@@ -536,7 +536,7 @@ test("budget: PUT updates the Bot (also clearing to null); the budget event is a
   await assert.rejects(s.setBudget("b", 99999), /between 0.01/);
   assert.equal(s.bot("b")!.budgetUsd, null);
   s.apply({ type: "budget", botId: "b", spentUsd: 3.17, budgetUsd: 3 });
-  assert.equal(s.toasts.at(-1)!.text, "Budget alert: b spent $3.17 today (API-equivalent), over its $3.00 daily budget.");
+  assert.equal(s.toasts.at(-1)!.text, "Budget alert: b used $3.17 of API-equivalent cost today, over its $3.00 daily budget. A subscription is not billed this way.");
 });
 
 const { away, awayLines } = await import("./away.svelte.ts");

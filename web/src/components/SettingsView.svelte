@@ -192,7 +192,7 @@
           </li>
         {/each}
       </ul>
-      <p class="fine">Alerts go to Telegram once a day. Cost is API-equivalent; your plan is flat.</p>
+      <p class="fine">Alerts go to Telegram once a day. Cost is API-equivalent: what the API would charge, not money spent on a flat plan. Runs from before it was verified are not counted.</p>
     </section>
 
     <section id="set-tools" class="set-sec" hidden={!shown("tools")} aria-label="Skills and tools">

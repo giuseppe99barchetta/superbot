@@ -571,6 +571,28 @@ fn stop_ends_the_conversation_only() {
     assert_eq!(s.runs(&b).len(), 3); // the task, the stopped message, and the result
 }
 
+/// A run that is stopped sends no `result`: what its stream showed is kept, as a lower bound, with no cost.
+#[test]
+fn a_stopped_run_keeps_the_usage_its_stream_showed() {
+    let s = Server::start();
+    let a = s.bot("Ann");
+    let usage = r#"{"input_tokens":2,"cache_creation_input_tokens":300,"cache_read_input_tokens":5000,"output_tokens":9}"#;
+    s.script(&a, &format!(
+        r#"printf '%s\n' '{{"type":"stream_event","event":{{"type":"message_start","message":{{"id":"m1","model":"claude-x","usage":{usage}}}}}}}' '{{"type":"assistant","message":{{"id":"m1","model":"claude-x","content":[{{"type":"text","text":"half"}}],"usage":{usage}}}}}'; mark started; await never"#
+    ));
+    let m = s.user(&a, "go");
+    s.await_mark("started");
+    s.json("POST", &format!("/api/bots/{a}/stop"), Value::Null);
+    until("the stop", || s.status(m) == "done");
+    let row = || s.db().query_row("SELECT end_reason, usage_status, input, cached, cache_create, cost_basis, model_used, turns FROM usage", [], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?, r.get::<_, i64>(7)?))
+    });
+    until("its usage", || row().is_ok());
+    assert_eq!(row().unwrap(), ("stopped".into(), "partial".into(), 5302, 5000, 300, "none".into(), "claude-x".into(), 1));
+    let u = s.json("GET", "/api/usage", Value::Null);
+    assert_eq!((u[0]["partialRuns"].clone(), u[0]["costUsd"].clone()), (json!(1), Value::Null));
+}
+
 #[test]
 fn deleting_a_working_bot_tells_the_asker() {
     // Only the logged-in user deletes Bots; then botctl needs the real token.
@@ -2673,7 +2695,9 @@ fn usage_is_recorded_per_run_and_shown() {
     let limit = format!(
         r#"printf '%s\n' '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"{text}"}}]}},"error":"rate_limit"}}' '{{"type":"result","is_error":true,"result":"{text}",{usage}}}'; exit 1"#
     );
-    s.script(&b, &format!(r#"if [ ! -e "$FAKE_DIR/hit" ]; then mark hit; {limit}; fi; say ben; echo '{{"type":"result","is_error":false,"result":"ben",{usage}}}'"#));
+    // Claude Code's cost counts the whole session: the run that goes on from the one at the limit says 0.5.
+    let usage2 = usage.replace("0.25", "0.5");
+    s.script(&b, &format!(r#"if [ ! -e "$FAKE_DIR/hit" ]; then mark hit; {limit}; fi; say ben; echo '{{"type":"result","is_error":false,"result":"ben",{usage2}}}'"#));
     s.script(&d, r#"echo '{"type":"item.completed","item":{"type":"agent_message","text":"dan"}}'; echo '{"type":"turn.completed","usage":{"input_tokens":12840,"cached_input_tokens":9472,"output_tokens":87}}'"#);
     s.script(&a, &format!(r#"say hi; echo '{{"type":"result","is_error":false,"result":"hi",{usage}}}'"#));
 
@@ -2687,7 +2711,10 @@ fn usage_is_recorded_per_run_and_shown() {
 
     let task = s.json("GET", &format!("/api/tasks/{ben}"), Value::Null);
     assert_eq!((task["usage"]["runs"].clone(), task["usage"]["input"].clone(), task["usage"]["output"].clone()), (json!(2), json!(2 * 40172), json!(150)));
-    assert_eq!(task["usage"]["costUsd"], json!(0.5));
+    assert_eq!(task["usage"]["costUsd"], json!(0.5), "0.25, then the 0.25 more of the session");
+    assert_eq!(task["usage"]["costUnverifiedUsd"], Value::Null);
+    let basis: Vec<String> = s.db().prepare("SELECT cost_basis FROM usage WHERE task_id = ? ORDER BY id").unwrap().query_map([ben], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    assert_eq!(basis, ["exact", "delta"]);
     let all = s.json("GET", "/api/tasks?all", Value::Null);
     let cost = |id: i64| all.as_array().unwrap().iter().find(|t| t["id"] == id).unwrap()["costUsd"].clone();
     assert_eq!((task["costUsd"].clone(), cost(ben), cost(dan)), (json!(0.5), json!(0.5), Value::Null), "per task, in one query");
@@ -2761,7 +2788,7 @@ fn settings_are_for_the_logged_in_user_only() {
 fn a_saved_setting_wins_over_the_env_until_removed() {
     let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("MAX_WORKERS", "5")]);
     let v = s.json("GET", "/api/settings", Value::Null);
-    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days")]);
+    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days")]);
     assert_eq!(setting(&s, "session_days"), json!({ "key": "session_days", "value": 30, "source": "default", "default": 30, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "session_idle_days"), json!({ "key": "session_idle_days", "value": 7, "source": "default", "default": 7, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "max_workers"), json!({ "key": "max_workers", "value": 5, "source": "env", "default": 5, "min": 1, "max": 6, "type": "int" }));
@@ -4087,7 +4114,7 @@ fn a_bot_over_its_daily_budget_is_told_once_on_telegram() {
     let ev: Vec<Value> = seen.lock().unwrap().iter().filter(|e| e["type"] == "budget").cloned().collect();
     assert_eq!(ev, [json!({ "type": "budget", "botId": a, "spentUsd": 0.25, "budgetUsd": 0.01 })]);
     let text = s.db().query_row("SELECT text FROM telegram_out WHERE source IS NULL AND text LIKE 'Budget alert:%'", [], |r| r.get::<_, String>(0)).unwrap();
-    assert!(text.ends_with("spent $0.25 today (API-equivalent), over its $0.01 daily budget."), "{text}");
+    assert!(text.contains("used $0.25 of API-equivalent cost today, over its $0.01 daily budget."), "{text}");
 
     // The same day: no other alert.
     s.user(&a, "two");

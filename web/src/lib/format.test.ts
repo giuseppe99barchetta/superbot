@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { money, parseBudget, sumCost } from "./format.ts";
+import { costText, money, parseBudget, sumCost } from "./format.ts";
 
 test("parseBudget: 0.01 to 10000, two decimals at most, comma or dot", () => {
   assert.equal(parseBudget("5"), 5);
@@ -14,4 +14,12 @@ test("sumCost: nothing known is null (shown as —), not 0", () => {
   assert.equal(sumCost([]), null);
   assert.equal(sumCost([null, 0.1, 0.25]), 0.35);
   assert.equal(money(0.4), "$0.40");
+});
+
+test("costText: verified cost, older runs apart, nothing known is empty", () => {
+  assert.equal(costText(0.42, null), "≈ $0.42");
+  assert.equal(costText(0.42, 3), "≈ $0.42 + up to $3.00 unverified");
+  assert.equal(costText(null, 3), "up to $3.00 unverified");
+  assert.equal(costText(null, 0), "");
+  assert.equal(costText(undefined, undefined), "");
 });
