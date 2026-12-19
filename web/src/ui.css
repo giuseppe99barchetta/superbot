@@ -8,7 +8,7 @@ body {
   position: fixed; inset: var(--vvt, 0px) 0 auto 0; margin: 0; height: var(--vvh, 100dvh); display: flex; flex-direction: column; overflow: hidden; overscroll-behavior: none;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
   font: var(--w-reg) var(--t-md)/var(--lh-ui) var(--font); font-size-adjust: from-font;
-  background: var(--bg); color: var(--fg);
+  background: var(--chrome, var(--bg)); color: var(--fg); /* --chrome: colour of the open view, lib/chrome.ts */
   -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
   scrollbar-color: color-mix(in oklch, var(--fg) 22%, transparent) transparent;
 }
@@ -504,10 +504,15 @@ select { min-height: 36px; padding: 0 32px 0 12px; border-radius: var(--r-sm); b
 /* ---------- Phone: one pane at a time ---------- */
 @media (max-width: 720px) {
   :root { --row-h: 64px; }
-  .app { grid-template-columns: 1fr; }
-  .app > .side, .app > .main, .app > .panel { display: none; }
-  .app[data-view="list"] > .side, .app[data-view="main"] > .main, .app[data-view="panel"] > .panel { display: flex; }
-  .app[data-view="main"] > .main.tasks { display: grid; }
+  /* The three panes stack in one cell; only the open one is visible. They stay laid out (never display:none), so each keeps
+     its scroll position and nothing remounts when you go back. data-slide (lib/motion.ts) shows both while one slides over. */
+  .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .app > .side, .app > .main, .app > .panel { grid-area: 1 / 1; visibility: hidden; pointer-events: none; min-width: 0; }
+  .app > .main { z-index: 1; } .app > .panel { z-index: 2; }
+  .app[data-view="list"] > .side, .app[data-view="main"] > .main, .app[data-view="panel"] > .panel,
+  .app[data-slide] > :is(.side, .main, .panel) { visibility: visible; pointer-events: auto; }
+  .app[data-slide] { overflow: hidden; }
+  .app[data-slide] > :is(.main, .panel) { box-shadow: -10px 0 28px rgb(0 0 0 / .16); }
   .only-phone { display: inline-grid !important; }
   .side { border: 0; }
   .panel { width: auto; border: 0; }

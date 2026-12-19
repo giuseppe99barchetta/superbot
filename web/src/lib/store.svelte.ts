@@ -862,8 +862,9 @@ export class Store {
     addEventListener("storage", this.followDraft); // and drafts
     const phone = matchMedia("(max-width: 720px)");
     addEventListener("popstate", () => {
-      const out = this.#byBack && (history.state?.depth ?? 0) === 0; this.#byBack = false;
-      if (this.phone) move(out ? "pop" : "view", () => this.followHistory());
+      const own = this.#byBack; this.#byBack = false;
+      // The system swipe-back (or browser Back) already animates itself: only update, no second motion, no re-render.
+      if (this.phone) own ? move("pop", () => this.followHistory()) : this.followHistory();
     });
     const syncViewport = () => {
       if (this.phone === phone.matches) return;

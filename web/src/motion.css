@@ -11,24 +11,7 @@ html:is([data-vt="view"], [data-vt="panel"]) .app > .main { view-transition-name
 }
 html:is([data-vt="view"], [data-vt="panel"]) .app > .panel { view-transition-name: side-panel; }
 html[data-vt="panel"] .task-detail { view-transition-name: task-detail; }
-/* Phone push/pop: the chat slides over the list (list nudged left and dimmed); Back reverses it. */
-html:is([data-vt="push"], [data-vt="pop"]) .app > .main { view-transition-name: main-view; }
-html:is([data-vt="push"], [data-vt="pop"]) .app > .side { view-transition-name: side; }
-html:is([data-vt="push"], [data-vt="pop"])::view-transition-group(*) { animation-duration: var(--motion-panel); animation-timing-function: var(--motion-ease-out); }
-html:is([data-vt="push"], [data-vt="pop"])::view-transition-group(main-view) { z-index: 2; }
-html:is([data-vt="push"], [data-vt="pop"])::view-transition-group(side) { z-index: 1; animation: none; }
-html:is([data-vt="push"], [data-vt="pop"])::view-transition-image-pair(*) { isolation: auto; }
-html[data-vt="push"]::view-transition-group(main-view), html[data-vt="pop"]::view-transition-group(main-view) { animation: none; }
-html[data-vt="push"]::view-transition-new(main-view) { animation: var(--motion-panel) var(--motion-ease-out) both vt-slide-in; }
-html[data-vt="push"]::view-transition-old(side) { animation: var(--motion-panel) var(--motion-ease-out) both vt-under-out; }
-html[data-vt="pop"]::view-transition-old(main-view) { animation: var(--motion-panel) var(--motion-ease-out) both vt-slide-out; }
-html[data-vt="pop"]::view-transition-new(side) { animation: var(--motion-panel) var(--motion-ease-out) both vt-under-in; }
-html[data-vt="push"]::view-transition-old(main-view), html[data-vt="pop"]::view-transition-new(main-view),
-html[data-vt="push"]::view-transition-new(side), html[data-vt="pop"]::view-transition-old(side) { display: none; }
-@keyframes vt-slide-in { from { transform: translateX(100%); } }
-@keyframes vt-slide-out { to { transform: translateX(100%); } }
-@keyframes vt-under-out { to { transform: translateX(-25%); filter: brightness(.7); } }
-@keyframes vt-under-in { from { transform: translateX(-25%); filter: brightness(.7); } }
+/* Phone: panes slide with the Web Animations API (lib/motion.ts, ui.css data-slide), not through view transitions. */
 html[data-vt="theme"] { view-transition-name: root; } /* the whole page cross-fades */
 html[data-vt] .ask { view-transition-name: none !important; } /* cards ride with their view; their own names are for answering */
 
