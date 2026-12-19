@@ -141,6 +141,17 @@ test("messages stay in id order; a known id is replaced (answered card)", async 
   assert.equal(s.messages.b, undefined);
 });
 
+test("a task's progress joins the open task's list and never ends the Bot's draft", async () => {
+  const s = fresh();
+  await s.load();
+  s.apply({ type: "draft", botId: "p", text: "hal" });
+  s.taskMessages[7] = [];
+  const p = msg(5, "p", { progress: true, replyTo: 7 });
+  s.apply({ type: "message", message: p });
+  s.apply({ type: "message", message: p });
+  assert.deepEqual([(s.taskMessages[7] as unknown[]).length, s.drafts.p], [1, "hal"]);
+});
+
 test("status ends a draft and the chat's stop; a Bot's state shows a waiting card first", async () => {
   const s = fresh();
   await s.load();

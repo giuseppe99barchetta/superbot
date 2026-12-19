@@ -59,6 +59,7 @@ export const previewRoutine = (cron: string) => get<{ runs: number[] }>(`/api/ro
 export const getTasks = (bot: string | null, since?: number) =>
   get<Task[]>(bot ? `/api/tasks?bot=${q(bot)}` : `/api/tasks?all=1${since != null ? `&since=${since}` : ""}`);
 export const getTask = (id: number) => api<TaskDetail>("GET", `/api/tasks/${id}`);
+export const getTaskMessages = (id: number) => get<Message[]>(`/api/tasks/${id}/messages`);
 export const cancelTask = (id: number) => api("POST", `/api/tasks/${id}/cancel`);
 export const getUsage = (since: number, bot?: string) => get<UsageRow[]>(`/api/usage?since=${since}${bot ? `&bot=${q(bot)}` : ""}`);
 export const getLimits = () => get<Limits>("/api/limits");

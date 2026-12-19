@@ -157,6 +157,7 @@ export class Store {
   routinesFailed = $state(false);
   switching = $state<Record<string, { to: boolean; answered?: boolean }>>({}); // routines being switched, until confirmed
   stops = $state<Record<string, true | string>>({}); // task id or "chat-<bot>" -> true while stopping, or why it couldn't
+  taskMessages = $state<Record<number, Message[] | "loading" | "failed">>({});
   results = $state<Record<number, TaskDetail | "loading" | "failed">>({});
   screen = $state({ url: null as string | null, error: null as string | null });
 
@@ -232,8 +233,10 @@ export class Store {
         if (m.question?.picked != null) delete this.answering[m.id]; // the server's word replaces ours
         if (i >= 0) list[i] = m; // an answered or expired card
         else if (list) { list.push(m); list.sort((a, b) => a.id - b.id); }
-        if (m.role === "bot") delete this.drafts[m.botId];
-        if (m.role === "bot" && !m.error && !m.question && i < 0) this.lastSuccess[m.botId] = Date.now();
+        const own = m.progress && m.replyTo != null ? this.taskMessages[m.replyTo] : undefined;
+        if (Array.isArray(own) && !own.some((x) => x.id === m.id)) own.push(m); // the open task's list grows live
+        if (m.role === "bot" && !m.progress) delete this.drafts[m.botId];
+        if (m.role === "bot" && !m.error && !m.question && !m.progress && i < 0) this.lastSuccess[m.botId] = Date.now();
         if (e.bot) this.upsertBot(e.bot);
         if (m.botId === this.activeId) this.markRead();
         break;
@@ -707,6 +710,10 @@ export class Store {
     try { await this.read(this.fetchTasks); } catch { this.tasksFailed = !this.tasks; }
   }
 
+  async loadTaskMessages(id: number) {
+    this.taskMessages[id] = "loading";
+    try { this.taskMessages[id] = await api.getTaskMessages(id); } catch { this.taskMessages[id] = "failed"; }
+  }
   async loadResult(id: number) {
     this.results[id] = "loading";
     try { this.results[id] = await api.getTask(id); } catch { this.results[id] = "failed"; }

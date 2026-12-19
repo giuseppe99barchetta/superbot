@@ -350,9 +350,7 @@ impl App {
 
     /// Shows a message in the chat, if it belongs there.
     pub fn push_message(&self, m: &Message) {
-        if !self.db.in_chat(m.id) {
-            return;
-        }
+        let Some(m) = self.db.in_chat(m.id) else { return };
         let st = self.state();
         let bot = self.db.bot(&m.bot_id).map(|b| self.bot_view_in(&st, &b));
         self.send(json!({ "type": "message", "message": m, "bot": bot }));
@@ -1607,7 +1605,7 @@ mod tests {
     fn queue_order() {
         let msg = |id, role: &str| Message {
             id, bot_id: "a".into(), role: role.into(), text: String::new(), question: None, error: false,
-            status: None, from_bot: None, reply_to: None, created_at: 0,
+            status: None, from_bot: None, reply_to: None, progress: false, created_at: 0,
         };
         let mut q = VecDeque::new();
         for (id, role) in [(1, "routine"), (2, "reply"), (3, "user"), (4, "peer"), (5, "routine"), (6, "user"), (7, "reply")] {

@@ -313,6 +313,13 @@
                 <div class="msg-body prose">{@html rich(m.text)}</div>
                 {@render actions(m, true)}
               </div>
+            {:else if m.progress}
+              {#if list[i - 1]?.progress !== true || list[i - 1].replyTo !== m.replyTo}
+                <div class="event" data-kind="task"><span class="spin" aria-hidden="true"></span><span><b>Task #{m.replyTo}</b> · progress</span><span class="event-meta">{hhmm(m.at)}</span></div>
+              {/if}
+              <div class="msg bot progress" class:is-error={m.error}>
+                <div class="msg-body prose">{@html rich(m.text)}</div>
+              </div>
             {:else}
               {#if m.text}
                 <div class="msg bot" class:is-error={m.error} class:fresh={fresh(m)} data-mid={m.id}>
@@ -401,6 +408,8 @@
   .msg.is-error .msg-body { color: var(--fail-ink); }
   .msg-flag { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: var(--r-pill); background: var(--fail-soft); color: var(--fail-ink); font-size: var(--t-xs); font-weight: var(--w-semi); }
   .msg-flag :global(.ic) { width: 13px; height: 13px; }
+  /* Work in progress: quieter than an answer, a rule on the left groups the bubbles of one task. */
+  .progress .msg-body { margin-left: 32px; padding: 4px 0 4px 12px; border-left: 2px solid var(--line); color: var(--fg-dim); font-size: var(--t-sm); max-width: var(--measure); }
   .peer .msg-body { padding: 10px 14px; margin-left: 32px; border-radius: var(--r-md); box-shadow: inset 0 0 0 1px var(--line); max-width: var(--measure); }
   .event[data-kind="routine"] :global(.ic) { color: var(--fg-dim); }
   .event .btn-ghost { gap: 2px; }

@@ -102,6 +102,8 @@
   const detail = $derived(typeof full === "object" ? full : null);
   $effect(() => { if (sel != null && !store.results[sel]) store.loadResult(sel); });
   $effect(() => { if (sel != null && store.results[sel] === "failed" && !task) { store.toast(`No task #${sel}.`); store.closeTask(); } });
+  const said = $derived(sel != null ? store.taskMessages[sel] : undefined);
+  $effect(() => { if (sel != null && !store.taskMessages[sel]) store.loadTaskMessages(sel); });
   $effect(() => { if (task?.finishedAt && detail && !detail.finishedAt) store.loadResult(task.id); }); // it ended: read the totals again
   function select(t: Task) {
     move(store.phone ? "view" : "panel", () => store.openTask(t.id));
@@ -229,6 +231,13 @@
         {:else if full === "loading"}<dt>Tokens</dt><dd>Loading…</dd>{/if}
         {#if detail?.error || task.error}<dt>Error</dt><dd class="t-err">{detail?.error || task.error}</dd>{/if}
       </dl>
+      <section class="said" aria-label="Messages of this task">
+        <h3>Messages</h3>
+        {#if said === "failed"}<p class="fine">Couldn't load the messages. <button type="button" class="link" onclick={() => store.loadTaskMessages(task.id)}>Try again</button></p>
+        {:else if !Array.isArray(said)}<p class="fine" role="status">Loading…</p>
+        {:else if !said.length}<p class="fine">Nothing said yet.</p>
+        {:else}{#each said as m (m.id)}<div class="said-msg" class:is-error={m.error}><time datetime={new Date(m.at).toISOString()}>{clock(m.at)}</time><div class="prose">{@html md(m.text)}</div></div>{/each}{/if}
+      </section>
       <div class="row-btns">
         <button type="button" class="btn" onclick={() => move("view", () => store.openChat(task.bot))}>Open chat</button>
         {#if task.finishedAt}

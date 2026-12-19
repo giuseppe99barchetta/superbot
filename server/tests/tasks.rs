@@ -955,6 +955,27 @@ fn tasks_need_a_login() {
     }
 }
 
+#[test]
+fn task_progress_shows_in_the_chat_and_in_the_task_only_for_the_user() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&b, "say first; say second");
+    s.script(&a, r#"eval "botctl $PROMPT" >> "$FAKE_DIR/told" 2>&1"#);
+    let id = task_id(&tell(&s, &a, "delegate Ben work"));
+    s.delivered(&a, id);
+    let chat = s.messages(&b);
+    let progress: Vec<_> = chat.iter().map(|m| (m["text"].as_str().unwrap(), m["progress"].as_bool().unwrap(), m["replyTo"].as_i64())).collect();
+    assert_eq!(progress, [("first", true, Some(id)), ("second", true, Some(id))]);
+    let bot = s.json("GET", "/api/bots", Value::Null).as_array().unwrap().iter().find(|x| x["id"] == b.as_str()).unwrap().clone();
+    assert_eq!((&bot["unread"], &bot["preview"]), (&json!(false), &json!("")));
+    let path = format!("/api/tasks/{id}/messages");
+    let list: Value = serde_json::from_str(&s.http("GET", &path, Value::Null).1).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert_eq!(s.http_as("GET", &path, &bot_auth(&s), Value::Null).0, 403);
+    assert_eq!(s.http_as("GET", &path, "", Value::Null).0, 401);
+    assert_eq!(s.http("GET", "/api/tasks/99999/messages", Value::Null).0, 404);
+}
+
 // Workers: tasks run next to the Bot's chat, each in its own session.
 
 #[test]
@@ -990,9 +1011,13 @@ fn tasks_run_in_their_own_sessions() {
         assert!(t.2.ends_with(&format!("/workspace/tasks/{}", t.0)), "{}", t.2);
         assert!(!Path::new(&t.2).exists(), "an empty folder stays behind");
     }
-    // The chat shows the talk only, and isn't marked as unread by a task.
-    let texts: Vec<_> = s.messages(&b).iter().map(|m| m["text"].as_str().unwrap().to_string()).collect();
-    assert_eq!(texts, ["hello", "ok", "busy?", "here"]);
+    // The chat shows the talk, then each task's progress apart; a task doesn't mark it unread.
+    let chat = s.messages(&b);
+    let texts = |progress: bool| chat.iter().filter(|m| m["progress"] == progress).map(|m| m["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(texts(false), ["hello", "ok", "busy?", "here"]);
+    let mut work = texts(true);
+    work.sort();
+    assert_eq!(work, ["did one", "did two"]);
     assert_eq!((&bot(&s)["active"], &bot(&s)["preview"]), (&json!(0), &json!("here")));
 }
 

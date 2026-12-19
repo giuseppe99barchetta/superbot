@@ -180,6 +180,7 @@ async fn main() {
         .route("/ask", post(ask))
         .route("/tasks", get(list_tasks))
         .route("/tasks/{id}", get(show_task))
+        .route("/tasks/{id}/messages", get(task_messages))
         .route("/tasks/{id}/cancel", post(cancel_task))
         .route("/tasks/{id}/retry", post(retry_task))
         .route("/usage", get(usage))
@@ -761,6 +762,13 @@ async fn show_task(State(app): State<AppState>, Extension(User(user)): Extension
         v["draft"] = json!(app.task_draft(id));
     }
     Ok(Json(v))
+}
+
+/// What the task's Bot said while it worked, the last 200. The user's only, as the live stream is.
+async fn task_messages(State(app): State<AppState>, Path(id): Path<i64>, Extension(user): Extension<User>) -> Res {
+    user_only(user)?;
+    app.db.task(id).ok_or_else(|| not_found("Task"))?;
+    Ok(Json(json!(app.db.task_messages(id, 200))))
 }
 
 /// Tokens used per Bot and harness since `since` (ms; default: the last 24 hours), optionally for one `bot`.
