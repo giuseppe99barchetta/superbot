@@ -48,7 +48,7 @@
   const END: Record<string, string> = { done: "Finished", error: "Error", limit: "Limit reached", timeout: "Timed out", stopped: "Stopped", shutdown: "Interrupted by restart", lost_session: "Lost session", deleted: "Deleted", unknown: "Older run, no reason kept" };
 </script>
 
-<div class="stats">
+<div class="stats-view">
   <div class="stats-bar">
     <div class="seg" role="radiogroup" aria-label="Period">
       {#each DAYS as [d, label] (d)}<button type="button" role="radio" aria-checked={days === d} onclick={() => (days = d)}>{label}</button>{/each}
@@ -165,7 +165,7 @@
   .stats-bar { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: end; margin: 10px 0 0; }
   .stats-filter { display: grid; gap: 2px; font-size: var(--t-xs); color: var(--fg-dim); }
   .stats-filter select { min-width: 7rem; max-width: 11rem; }
-  .stats h5 { margin: 22px 0 6px; }
+  .stats-view h5 { margin: 22px 0 6px; }
   .stat-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: 8px; margin: 0; }
   .stat-cards > div { background: var(--bg-sunken); border-radius: var(--r-md); padding: 10px 12px; }
   .stat-cards dt { font-size: var(--t-xs); color: var(--fg-dim); }
