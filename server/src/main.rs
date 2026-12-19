@@ -894,7 +894,11 @@ async fn retry_task(State(app): State<AppState>, Path(id): Path<i64>, Extension(
 
 // Screens: the live view of a Bot's screen. Opening it starts the screen.
 
-async fn screen_info(State(app): State<AppState>, Path(id): Path<String>) -> Res {
+async fn screen_info(State(app): State<AppState>, Extension(User(user)): Extension<User>, Path(id): Path<String>, headers: header::HeaderMap) -> Res {
+    // The URL carries the screen's token: a Bot must not take another Bot's screen.
+    if !user_view(user, &headers) {
+        return Err(forbidden());
+    }
     need_bot(&app, &id)?;
     let off = || ApiError(StatusCode::NOT_FOUND, "Screens are off on this server. Install Xvfb, openbox, and voxl.".into());
     let screens = app.screens.as_ref().filter(|_| screen::on_path("voxl")).ok_or_else(off)?;

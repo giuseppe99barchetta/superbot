@@ -4541,3 +4541,15 @@ fn a_context_profile_limits_what_claude_loads_and_tells_the_bot() {
     assert!(!run("three").contains("--tools"));
     assert_eq!(s.json("PATCH", &format!("/api/bots/{b}"), json!({ "profile": "full" }))["profile"], Value::Null);
 }
+
+#[test]
+fn only_the_user_opens_a_screen_view() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let path = format!("/api/bots/{}/screen", s.primary());
+    let host = format!("127.0.0.1:{}", s.port);
+    let token = bot_auth(&s);
+    // A Bot with its token must not get the URL with the screen's token.
+    assert_eq!((s.status_with_host(&path, &host, &token), s.status_with_host(&path, &host, "")), (403, 401));
+    // The user passes the check (here screens are off, so 404, not 403).
+    assert_eq!(s.status_with_host(&path, &host, USER), 404);
+}
