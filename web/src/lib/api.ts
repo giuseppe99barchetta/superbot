@@ -31,6 +31,7 @@ export type BotPatch = Partial<Pick<Bot, "name" | "color" | "shape" | "harness" 
 
 export const getState = () => get<StateResponse>("/api/state");
 export const getMessages = (bot: string) => get<Message[]>(`/api/bots/${q(bot)}/messages`);
+export const messageContext = (bot: string, id: number) => get<Message[]>(`/api/bots/${q(bot)}/messages?around=${id}`);
 export const searchMessages = (text: string, bot?: string, before?: number) => get<Message[]>(`/api/messages/search?q=${q(text)}${bot ? `&bot=${q(bot)}` : ""}${before != null ? `&before=${before}` : ""}`);
 export async function uploadAttachment(bot: string, file: File): Promise<{ path: string; name: string }> {
   const res = await fetch(`/api/bots/${q(bot)}/attachments?name=${q(file.name)}`, { method: "POST", headers: { ...ours(), "content-type": "application/octet-stream" }, body: file });

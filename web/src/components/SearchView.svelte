@@ -69,7 +69,7 @@
           <div class="result-head">
             {#if bot}<Avatar {bot} state="" size={32} label={false} />{/if}
             <div><b>{bot?.name ?? "Bot"}</b> <span>· {message.role === "user" ? "You" : message.role} · {new Date(message.at).toLocaleString()}</span></div>
-            <button class="btn-ghost sm" onclick={() => move("view", () => store.openChat(message.botId))}>Open chat <Icon name="right" /></button>
+            <button class="btn-ghost sm" onclick={() => move("view", () => store.openChat(message.botId, message.id))}>Go to message <Icon name="right" /></button>
           </div>
           <details><summary>{excerpt.before}{#if excerpt.hit}<mark>{excerpt.hit}</mark>{/if}{excerpt.after}</summary><div class="result-text">{message.text}</div></details>
         </article>

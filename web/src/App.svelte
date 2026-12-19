@@ -19,7 +19,7 @@
 {#if store.auth === "login"}<Login />
 {:else if store.auth === "in"}
 <ConnBanner />
-<div class="app" class:is-stale={!store.online || store.stale} data-view={store.pane}>
+<div class="app" class:is-stale={!store.online || store.stale} class:compact={store.compact} class:collapsed={store.collapsed && !store.phone} data-view={store.pane}>
   <Sidebar />
   {#if store.view === "inbox"}<InboxView />{:else if store.view === "tasks"}<TasksView />{:else if store.view === "team"}<TeamView />{:else if store.view === "search"}<SearchView />{:else}<Chat />{/if}
   {#if store.panel === "details"}<Details />{:else if store.panel === "screen"}<Screen />{/if}

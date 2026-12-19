@@ -93,6 +93,24 @@ export class Store {
   searchBot = $state<string | undefined>();
   lastSuccess = $state<Record<string, number>>({});
   favorites = $state<string[]>([]);
+  collapsed = $state(ls.get("sidebar") === "collapsed");
+  compact = $state(ls.get("density") === "compact");
+  pins = $state<{ bot: string; id: number }[]>([]);
+  target = $state<{ bot: string; id: number } | null>(null);
+
+  toggleSidebar() {
+    this.collapsed = !this.collapsed;
+    ls.set("sidebar", this.collapsed ? "collapsed" : null);
+  }
+  toggleDensity() {
+    this.compact = !this.compact;
+    ls.set("density", this.compact ? "compact" : null);
+  }
+  togglePin(bot: string, id: number) {
+    const rest = this.pins.filter(p => p.bot !== bot || p.id !== id);
+    this.pins = rest.length === this.pins.length ? [{ bot, id }, ...rest] : rest;
+    ls.set("messagePins", JSON.stringify(this.pins));
+  }
 
   // ---- Chat ----
   inputs = $state<Record<string, string>>({}); // botId -> unsent text, also kept in this browser
@@ -389,7 +407,8 @@ export class Store {
     if (this.panel === "screen") this.loadScreen();
   }
 
-  openChat(id: string | null | undefined) {
+  openChat(id: string | null | undefined, mid?: number) {
+    this.target = id && mid != null ? { bot: id, id: mid } : null;
     this.#toOpen = null;
     this.view = "chat";
     this.goTo(1);
@@ -714,6 +733,10 @@ export class Store {
 
   applyPrefs = () => {
     try { this.favorites = JSON.parse(ls.get("favorites") ?? "[]").filter((id: unknown) => typeof id === "string"); } catch { this.favorites = []; }
+    try {
+      this.pins = JSON.parse(ls.get("messagePins") ?? "[]").filter((p: { bot: string; id: number }) =>
+        typeof p?.bot === "string" && Number.isSafeInteger(p.id));
+    } catch { this.pins = []; }
     this.scheme = (ls.get("color-scheme") as Scheme | null) ?? "light dark";
     this.motion = ls.get("motion") !== "off";
     applyScheme(this.scheme); // index.html

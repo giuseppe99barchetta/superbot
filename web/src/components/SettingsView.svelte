@@ -136,9 +136,22 @@
         {/each}
       </fieldset>
       <div class="field-switch">
+        <label for="set-compact"><b>Compact layout</b><span>Reduce spacing between chats and messages.</span></label>
+        <input type="checkbox" role="switch" id="set-compact" checked={store.compact} onchange={() => store.toggleDensity()} />
+      </div>
+      <div class="field-switch">
         <label for="set-motion"><b>Animations</b><span>Bots move while they work. Off also when your system asks for less motion.</span></label>
         <input type="checkbox" role="switch" id="set-motion" checked={store.motion} onchange={(e) => store.setMotion(e.currentTarget.checked)} />
       </div>
+      {#if !store.phone}
+        <details class="shortcuts">
+          <summary>Keyboard shortcuts</summary>
+          <p>Commands <kbd>Ctrl / ⌘ K</kbd></p>
+          <p>Toggle sidebar <kbd>Ctrl / ⌘ B</kbd></p>
+          <p>Switch Bot <kbd>Alt ↑ / ↓</kbd></p>
+          <p>Team, Search, Needs you, Tasks <kbd>Alt 1–4</kbd></p>
+        </details>
+      {/if}
     </section>
 
     <section id="set-notifications" class="set-sec" hidden={!shown("notifications")} aria-label="Notifications">

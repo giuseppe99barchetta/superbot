@@ -8,6 +8,7 @@ export const ICONS = {
   back: '<path d="M15 5l-7 7 7 7"/>',
   monitor: '<rect x="3.5" y="4.5" width="17" height="12" rx="2"/><path d="M9 20h6M12 16.5V20"/>',
   panel: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M14.5 4.5v15"/>',
+  pin: '<path d="M14 3l7 7-2 2-1.5-.5-4.5 5 .5 2-1.5 1.5-8-8 1.5-1.5 2 .5 5-4.5L12 5zM8 16l-5 5"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   up: '<path d="M12 19V5M6 11l6-6 6 6"/>',
   stop: '<rect x="7" y="7" width="10" height="10" rx="2"/>',

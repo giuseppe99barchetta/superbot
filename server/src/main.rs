@@ -625,8 +625,16 @@ async fn stop_bot(State(app): State<AppState>, Path(id): Path<String>) -> Res {
 
 // Messages
 
-async fn list_messages(State(app): State<AppState>, Path(id): Path<String>) -> Res {
+#[derive(serde::Deserialize)]
+struct MessagePage {
+    around: Option<i64>,
+}
+
+async fn list_messages(State(app): State<AppState>, Path(id): Path<String>, Query(page): Query<MessagePage>) -> Res {
     need_bot(&app, &id)?;
+    if let Some(mid) = page.around {
+        return Ok(Json(json!(app.db.message_context(&id, mid))));
+    }
     Ok(Json(json!(app.db.messages(&id, 200))))
 }
 

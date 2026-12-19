@@ -14,8 +14,8 @@
   const time = $derived(last ? (Date.now() - last < 86_400_000 ? new Date(last).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : new Date(last).toLocaleDateString([], { weekday: "short" })) : "");
 </script>
 
-  <button type="button" class="bot-row" class:is-sel={current} aria-current={current ? "page" : undefined} data-st={st || undefined} data-id={bot.id} onclick={() => move(store.view === "chat" ? "bot" : "view", () => store.openChat(bot.id))}>
-    <Avatar {bot} size={44} />
+  <button type="button" class="bot-row" title={store.collapsed && !store.phone ? bot.name : undefined} class:is-sel={current} aria-current={current ? "page" : undefined} data-st={st || undefined} data-id={bot.id} onclick={() => move(store.view === "chat" ? "bot" : "view", () => store.openChat(bot.id))}>
+    <Avatar {bot} size={store.compact || (store.collapsed && !store.phone) ? 36 : 44} />
     <span class="bot-main">
       <span class="bot-name">{bot.name}{#if bot.primary || store.favorites.includes(bot.id)}<span class="lead" title={bot.primary ? "Lead Bot" : "Favorite"}><Icon name="star" /><span class="sr-only">{bot.primary ? ", lead Bot" : ", favorite"}</span></span>{/if}</span>
       <span class="bot-sub">{#if st === "wait"}<span class="sr-only">Waiting for you: </span>{/if}{sub}</span>

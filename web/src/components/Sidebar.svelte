@@ -30,6 +30,7 @@
       return matchesCategory && (!q || b.name.toLowerCase().includes(q) || (b.preview || "").toLowerCase().includes(q));
     };
     const rest = store.bots.filter((b) => !b.primary && b.hidden === showHidden && match(b));
+    rest.sort((a, b) => Number(store.favorites.includes(b.id)) - Number(store.favorites.includes(a.id)));
     return showHidden ? rest : [...store.bots.filter((b) => b.primary && match(b)), ...rest];
   });
 
@@ -38,7 +39,7 @@
   let listEl = $state<HTMLUListElement>();
   let sel = $state<{ y: number; h: number; ready: boolean } | null>(null);
   $effect(() => {
-    void [store.activeId, store.view, list];
+    void [store.activeId, store.view, store.compact, store.collapsed, store.pane, store.phone, list];
     tick().then(() => {
       const row = listEl?.querySelector<HTMLElement>(".bot-row.is-sel");
       if (!row) { sel = null; return; }
@@ -58,9 +59,26 @@
   // The New Bot window can be asked for from the command palette.
   $effect(() => { if (store.newBotOpen) { store.newBotOpen = false; newBot?.open(); } });
 
-  // Shortcuts: never a bare key outside a field. Alt+Up/Down changes Bot (Ctrl/Cmd+K is the command palette).
+  function toggleSidebar() {
+    if (searching) closeSearch();
+    store.toggleSidebar();
+  }
+  const rail = $derived(store.collapsed && !store.phone);
   function keydown(e: KeyboardEvent) {
     if (e.isComposing || e.defaultPrevented || document.querySelector("dialog[open]")) return;
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b" && !store.phone) {
+      e.preventDefault();
+      if (!e.repeat) toggleSidebar();
+      return;
+    }
+    if (e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+      const view = (["team", "search", "inbox", "tasks"] as const)[Number(e.key) - 1];
+      if (view) {
+        e.preventDefault();
+        if (!e.repeat) move("view", () => view === "search" ? store.openSearch() : store.go(view));
+        return;
+      }
+    }
     if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
       e.preventDefault();
       const ids = list.map((b) => b.id);
@@ -78,6 +96,9 @@
       <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="var(--signal)" /><rect x="6" y="10" width="20" height="13" rx="6.5" fill="var(--on-signal)" /><circle cx="12.5" cy="16.5" r="2.2" fill="var(--signal)" /><circle cx="19.5" cy="16.5" r="2.2" fill="var(--signal)" /></svg>
       <span>SuperBot</span>
     </span>
+    {#if !store.phone}
+      <button class="btn-icon rail-toggle" aria-label={rail ? "Expand sidebar" : "Collapse sidebar"} aria-expanded={!rail} aria-keyshortcuts="Control+B Meta+B" title={rail ? "Expand sidebar" : "Collapse sidebar"} onclick={toggleSidebar}><Icon name="panel" /></button>
+    {/if}
     <button type="button" class="btn-icon" bind:this={searchBtn} aria-label="Search Bots" title="Search Bots" aria-expanded={searching} onclick={() => (searching ? closeSearch() : openSearch())}><Icon name="search" /></button>
     <button type="button" class="btn-icon" aria-label="Commands" aria-keyshortcuts="Control+K Meta+K" title="Commands  Ctrl K" aria-haspopup="dialog" onclick={() => (store.paletteOpen = true)}><Icon name="command" /></button>
     <button type="button" class="btn-icon" aria-label="New Bot" title="New Bot" onclick={() => newBot?.open()}><Icon name="plus" /></button>
@@ -91,16 +112,16 @@
     </div>
   {/if}
   <nav class="side-nav" aria-label="Views">
-    <button type="button" class="nav-item" aria-current={store.view === "team" ? "page" : undefined} onclick={() => move("view", () => store.go("team"))}>
+    <button type="button" class="nav-item" title="Team · Alt+1" aria-keyshortcuts="Alt+1" aria-current={store.view === "team" ? "page" : undefined} onclick={() => move("view", () => store.go("team"))}>
       <Icon name="users" /><span>Team</span>
     </button>
-    <button type="button" class="nav-item" aria-current={store.view === "search" ? "page" : undefined} onclick={() => move("view", () => store.openSearch())}>
+    <button type="button" class="nav-item" title="Search chats · Alt+2" aria-keyshortcuts="Alt+2" aria-current={store.view === "search" ? "page" : undefined} onclick={() => move("view", () => store.openSearch())}>
       <Icon name="search" /><span>Search chats</span>
     </button>
-    <button type="button" class="nav-item" aria-current={store.view === "inbox" ? "page" : undefined} onclick={() => move("view", () => store.go("inbox"))}>
+    <button type="button" class="nav-item" title="Needs you · Alt+3" aria-keyshortcuts="Alt+3" aria-current={store.view === "inbox" ? "page" : undefined} onclick={() => move("view", () => store.go("inbox"))}>
       <Icon name="inbox" /><span>Needs you</span>{#if store.attentionCount}<span class="count attn">{store.attentionCount}<span class="sr-only"> Bots with updates</span></span>{/if}
     </button>
-    <button type="button" class="nav-item" aria-current={store.view === "tasks" ? "page" : undefined} onclick={() => move("view", () => store.go("tasks"))}>
+    <button type="button" class="nav-item" title="Tasks · Alt+4" aria-keyshortcuts="Alt+4" aria-current={store.view === "tasks" ? "page" : undefined} onclick={() => move("view", () => store.go("tasks"))}>
       <Icon name="tasks" /><span>Tasks</span>{#if store.running}<span class="nav-meta"><span class="live-dot" aria-hidden="true"></span>{store.running} running</span>{/if}
     </button>
   </nav>

@@ -4294,6 +4294,11 @@ fn frontend_search_upload_and_schedule_preview() {
     assert_eq!(hits.as_array().unwrap().len(), 2);
     let only = s.json("GET", &format!("/api/messages/search?q=searchable&bot={bot}"), Value::Null);
     assert_eq!(only[0]["text"], "Older searchable text");
+    let mid = &only[0]["id"];
+    let context = s.json("GET", &format!("/api/bots/{bot}/messages?around={mid}"), Value::Null);
+    assert_eq!(context.as_array().unwrap().len(), 11);
+    assert_eq!(&context[0]["id"], mid);
+    assert_eq!(s.json("GET", &format!("/api/bots/{other}/messages?around={mid}"), Value::Null), json!([]));
     let first = hits[0]["id"].as_i64().unwrap();
     let page = s.json("GET", &format!("/api/messages/search?q=searchable&before={first}"), Value::Null);
     assert_eq!(page.as_array().unwrap().len(), 1);

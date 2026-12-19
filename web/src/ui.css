@@ -125,6 +125,28 @@ code { font-family: var(--mono); font-size: .875em; }
 .me-av { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: var(--fg); color: var(--bg); font-weight: var(--w-bold); font-size: var(--t-sm); }
 .me-name { font-weight: var(--w-semi); margin-right: auto; }
 
+.compact .thread { gap: 10px; }
+.shortcuts summary { cursor: pointer; font-weight: var(--w-med); }
+.shortcuts p { display: flex; justify-content: space-between; gap: 8px; color: var(--fg-dim); font-size: var(--t-sm); }
+.compact .bubble { padding: 7px 12px; }
+.compact .bot-row { min-height: 48px; padding-block: 4px; }
+.compact .view-head { padding-block: 12px; }
+.rail-toggle .ic { transform: scaleX(-1); }
+@media (min-width: 721px) {
+  .side-top { padding-inline: 12px 8px; }
+  .side-top .btn-icon { width: 32px; }
+  .collapsed { --side-w: 72px; }
+  .collapsed .side-top { flex-direction: column; padding: 12px 0 6px; }
+  .collapsed :is(.brand, .side-top [aria-label="Search Bots"], .side-label, .side-hidden, .meters, .me > :not(.btn-icon), .nav-meta, .bot-time) { display: none; }
+  .collapsed .nav-item { justify-content: center; position: relative; }
+  .collapsed :is(.nav-item > span:first-of-type, .bot-main) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .collapsed .count { position: absolute; right: 2px; top: 0; min-width: 16px; height: 16px; padding: 0 4px; }
+  .collapsed .bot-list { margin-top: 12px; scrollbar-width: none; }
+  .collapsed .bot-row { position: relative; display: flex; justify-content: center; min-height: 52px; padding: 6px 0; }
+  .collapsed .bot-aside { position: absolute; right: 4px; top: 0; }
+  .collapsed .me { justify-content: center; padding: 0; }
+}
+
 /* ---------- Main + chat ---------- */
 .main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); container: main / inline-size; }
 .chat-head { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 8px; min-height: 64px; padding: 10px 16px;

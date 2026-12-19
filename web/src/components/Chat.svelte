@@ -1,6 +1,7 @@
 <script lang="ts">
   // Developer A: the chat. Header, messages (Markdown, cards, events), the live answer, empty state, then the composer.
   import { tick } from "svelte";
+  import { messageContext } from "../lib/api.ts";
   import { store, botState } from "../lib/store.svelte.ts";
   import { md } from "../lib/md.ts";
   import { retryTarget } from "../lib/msg.ts";
@@ -16,7 +17,29 @@
   import { downloadText } from "../lib/download.ts";
 
   const b = $derived(store.active);
-  const list = $derived(b ? store.messages[b.id] : undefined);
+  const recent = $derived(b ? store.messages[b.id] : undefined);
+  let context = $state<Message[]>([]);
+  const older = $derived(context.filter(m => m.botId === b?.id && m.id < (recent?.[0]?.id ?? Infinity)));
+  const list = $derived(recent && older.length ? [...older, ...recent] : recent);
+  const pins = $derived(store.pins.filter(p => p.bot === b?.id));
+  let loading = $state(false);
+  let dragging = $state(false);
+  function drag(e: DragEvent) {
+    if (!e.dataTransfer?.types.includes("Files")) return;
+    e.preventDefault();
+    dragging = true;
+  }
+  function drop(e: DragEvent) {
+    if (!e.dataTransfer?.types.includes("Files")) return;
+    e.preventDefault();
+    dragging = false;
+    if (!b) return;
+    if (store.uploading[b.id] || ["busy", "unsure"].includes(store.sending[b.id]?.state ?? "")) {
+      store.toast("Finish the current upload or send before adding files.");
+      return;
+    }
+    store.attachFiles(b.id, Array.from(e.dataTransfer.files));
+  }
   const st = $derived(b ? botState(b) : "");
   const draft = $derived(b?.working ? store.drafts[b.id] : undefined);
   const tasks = $derived(b ? b.active - (b.working ? 1 : 0) : 0); // runs besides the chat: its workers
@@ -80,12 +103,57 @@
   const gone = $derived(b ? awayState[b.id] : null);
   const goneLines = $derived(gone ? awayLines(gone) : []);
   const since = (ts: number) => (dayOf(ts) === dayOf(Date.now()) ? hhmm(ts) : new Date(ts).toLocaleDateString([], { month: "short", day: "numeric" }) + " " + hhmm(ts));
-  const retry = $derived(retryTarget(list, !!b?.working));
+  const retry = $derived(retryTarget(recent, !!b?.working));
+  $effect(() => {
+    void b?.id;
+    context = [];
+    dragging = false;
+  });
+  $effect(() => {
+    const target = store.target;
+    if (!target || target.bot !== b?.id || !recent || !scroller) return;
+    const viewport = scroller;
+    const { bot, id } = target;
+    const archived = !recent.some(m => m.id === id);
+    let cancelled = false;
+    async function reveal() {
+      try {
+        if (archived) {
+          loading = true;
+          const rows = await messageContext(bot, id);
+          if (cancelled) return;
+          context = rows;
+        }
+        await tick();
+        if (cancelled) return;
+        const row = viewport.querySelector<HTMLElement>(`[data-mid="${id}"]`);
+        if (!row) { store.toast("This message is no longer available."); return; }
+        row.scrollIntoView({ block: row.offsetHeight > viewport.clientHeight ? "start" : "center", behavior: "instant" });
+        row.tabIndex = -1;
+        row.focus({ preventScroll: true });
+        row.classList.add("found");
+        setTimeout(() => row.classList.remove("found"), 2600);
+      } catch { if (!cancelled) store.toast("Couldn't load the message. Try again."); }
+      finally { if (!cancelled) store.target = null; }
+    }
+    reveal();
+    return () => { cancelled = true; loading = false; };
+  });
   const done = (btn: HTMLElement) => { btn.classList.add("is-done"); setTimeout(() => btn.classList.remove("is-done"), 1200); };
   const copy = (btn: HTMLElement, text: string) =>
     navigator.clipboard?.writeText(text).then(() => done(btn), () => store.toast("Couldn't copy: the browser said no."));
 
   // Copy a code block; and a message's actions: Copy (what you read), Copy Markdown, Quote, Retry. Icons turn into a check for a moment.
+  let tapped = $state<number | null>(null);
+  function toggleActions(e: MouseEvent) {
+    const el = e.target;
+    if (!(el instanceof Element)) return;
+    const touch = ("pointerType" in e && e.pointerType === "touch") || matchMedia("(hover: none)").matches;
+    const row = touch && !el.closest("button, a, input, select, textarea, summary") && window.getSelection()?.isCollapsed
+      ? el.closest<HTMLElement>(".msg[data-mid]") : null;
+    const id = row ? Number(row.dataset.mid) : null;
+    tapped = tapped === id ? null : id;
+  }
   async function click(e: MouseEvent) {
     const act = (e.target as Element).closest<HTMLButtonElement>("button.act");
     if (act) {
@@ -93,6 +161,7 @@
       if (!msg || !m || !b) return;
       if (act.dataset.act === "copy") copy(act, msg.querySelector<HTMLElement>(".msg-body, .bubble")?.innerText ?? m.text);
       else if (act.dataset.act === "md") copy(act, m.text);
+      else if (act.dataset.act === "pin") store.togglePin(b.id, m.id);
       else if (act.dataset.act === "download") downloadText(`message-${m.id}.md`, m.text);
       else if (act.dataset.act === "quote") { if (store.addQuote(m.text)) { await tick(); document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus(); } }
       else if (act.dataset.act === "retry" && retry?.id === m.id) await store.retryText(b.id, retry.text);
@@ -106,7 +175,9 @@
 </script>
 
 {#snippet actions(m: Message, md: boolean)}
-  <div class="msg-actions" role="group" aria-label="Message actions">
+  {@const pinned = pins.some(p => p.id === m.id)}
+  <div class="msg-actions" class:tapped={tapped === m.id} role="group" aria-label="Message actions">
+    <button type="button" class="act" data-act="pin" aria-pressed={pinned} aria-label={pinned ? "Unpin message" : "Pin message"} title={pinned ? "Unpin message" : "Pin message"}><Icon name="pin" /></button>
     <button type="button" class="act" data-act="copy" aria-label="Copy message" title="Copy"><Icon name="copy" /></button>
     {#if md}<button type="button" class="act" data-act="md" aria-label="Copy as Markdown" title="Copy as Markdown"><Icon name="markdown" /></button>{/if}
     {#if md}<button type="button" class="act" data-act="download" aria-label="Download message" title="Download Markdown"><Icon name="download" /></button>{/if}
@@ -115,8 +186,12 @@
   </div>
 {/snippet}
 
-<main class="main chat" id="main">
+<svelte:window onclick={toggleActions} />
+
+<main class="main chat" id="main" ondragover={drag} ondrop={drop}
+  ondragleave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) dragging = false; }}>
   {#if b}
+    {#if dragging}<div class="drop-files"><Icon name="attach" /> Drop files to attach to {b.name}</div>{/if}
     <header class="chat-head">
       <button type="button" class="btn-icon only-phone" bind:this={backBtn} aria-label="Back to Bots" onclick={() => store.back()}><Icon name="back" /></button>
       <button type="button" class="chat-who" aria-expanded={store.panel === "details"} onclick={() => move("panel", () => store.toggleDetails())}>
@@ -131,12 +206,31 @@
         </span>
       </button>
       <span class="chat-tools">
+        {#if !b.primary}
+          {@const favorite = store.favorites.includes(b.id)}
+          <button class="btn-icon chat-pin" aria-label={favorite ? "Unpin chat" : "Pin chat"} title={favorite ? "Remove from favorites" : "Pin chat to favorites"} aria-pressed={favorite} onclick={() => store.toggleFavorite(b!.id)}><Icon name="star" /></button>
+        {/if}
         <button type="button" class="btn-icon" aria-label="Search this chat" title="Search this chat" onclick={() => move("view", () => store.openSearch(b!.id))}><Icon name="search" /></button>
         <span class="chip-quiet hide-narrow">{HARNESS_NAMES[b.harness] ?? b.harness}{b.model ? ` · ${b.model}` : ""}{b.effort ? ` · ${b.effort}` : ""}</span>
         <button type="button" class="btn-ghost hide-narrow" aria-pressed={store.panel === "screen"} onclick={() => move("panel", () => store.toggleScreen())}><Icon name="monitor" /><span>Screen</span></button>
         <button type="button" class="btn-icon" aria-label="Details" title="Details" aria-pressed={store.panel === "details"} onclick={() => move("panel", () => store.toggleDetails())}><Icon name="panel" /></button>
       </span>
     </header>
+    {#key b.id}
+    {#if pins.length}
+      <details class="pins">
+        <summary><Icon name="pin" /> {pins.length} pinned {pins.length === 1 ? "message" : "messages"} <Icon name="down" /></summary>
+        {#each pins as pin (pin.id)}
+          {@const message = list?.find(m => m.id === pin.id)}
+          <div>
+            <button onclick={(e) => { e.currentTarget.closest("details")!.open = false; store.target = pin; }}>{message?.text ?? `Earlier message #${pin.id}`}</button>
+            <button class="btn-icon" aria-label="Unpin message" onclick={() => store.togglePin(pin.bot, pin.id)}><Icon name="close" /></button>
+          </div>
+        {/each}
+      </details>
+    {/if}
+    {/key}
+    {#if loading}<p class="day" role="status">Loading earlier messages…</p>{/if}
 
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
     <section class="messages" class:empty-wrap={list && !list.length && !b.working} aria-label="Conversation with {b.name}" bind:this={scroller}
@@ -170,11 +264,12 @@
             </section>
           {/if}
           {#each list as m, i (m.id)}
+            {#if older.length && i === older.length}<div class="day">Recent messages</div>{/if}
             {#if i === 0 || dayOf(m.at) !== dayOf(list[i - 1].at)}<div class="day"><span>{dayLabel(m.at)}</span></div>{/if}
             {#if m.role === "user"}
               <div class="msg you" class:fresh={fresh(m)} data-mid={m.id}><div class="bubble prose">{#each m.text.split("\n") as line, j (j)}{#if j}<br />{/if}{line}{/each}</div><time datetime={new Date(m.at).toISOString()}>{hhmm(m.at)}</time>{@render actions(m, false)}</div>
             {:else if m.role === "routine"}
-              <div class="event" data-kind="routine" class:fresh={fresh(m)}><Icon name="routine" /><span><b>Routine</b> · {m.text}</span><span class="event-meta">{hhmm(m.at)}</span></div>
+              <div class="event" data-mid={m.id} data-kind="routine" class:fresh={fresh(m)}><Icon name="routine" /><span><b>Routine</b> · {m.text}</span><span class="event-meta">{hhmm(m.at)}</span></div>
             {:else if m.role === "peer" || m.role === "reply"}
               {@const who = from(m)}
               <div class="msg bot peer" class:fresh={fresh(m)} data-mid={m.id}>
@@ -222,13 +317,34 @@
 </main>
 
 <style>
+  .drop-files { position: absolute; inset: 12px; z-index: 8; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+    background: color-mix(in oklch, var(--bg-raised) 90%, transparent); backdrop-filter: blur(6px); border: 1px dashed var(--fg-dim);
+    border-radius: var(--r-lg); font-weight: var(--w-semi); pointer-events: none; }
+  .pins { flex: none; max-height: 28%; overflow: auto; border-bottom: 1px solid var(--line); font-size: var(--t-sm); }
+  .pins summary, .pins div { display: flex; align-items: center; gap: 8px; max-width: 800px; margin: auto; padding: 0 20px; }
+  .pins summary { min-height: 38px; color: var(--fg-dim); cursor: pointer; font-weight: var(--w-med); }
+  .pins summary :global(svg) { width: 16px; }
+  .pins summary :global(svg:last-child) { margin-left: auto; }
+  .pins[open] summary :global(svg:last-child) { transform: rotate(180deg); }
+  .pins div button:first-child { flex: 1; text-align: left; padding: 10px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pins div:hover { background: var(--bg-hover); }
+  .msg-actions button[aria-pressed="true"] :global(svg) { fill: currentColor; }
+  .messages :global(.found) { border-radius: var(--r-sm); outline: 2px solid var(--fg-faint); outline-offset: 4px; background: var(--bg-hover); }
   .who-text { display: grid; min-width: 0; }
+  .chat-name, .chat-status { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .chat-pin[aria-pressed="true"] :global(svg) { fill: currentColor; }
+  @container main (max-width: 360px) { .chat-pin { display: none; } }
   .away { position: relative; padding: 14px 44px 14px 16px; border-radius: var(--r-md); background: var(--bg-sunken); box-shadow: var(--edge); font-size: var(--t-sm); }
   .away h2 { margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); } .away h2 span { font-weight: var(--w-reg); color: var(--fg-dim); }
   .away ul { margin: 0; padding-left: 18px; display: grid; gap: 2px; }
   .away-st { color: var(--fg-dim); font-size: var(--t-xs); } .away-st[data-st="failed"], .away-st[data-st="interrupted"] { color: var(--fail-ink); }
   .away-x { position: absolute; top: 8px; right: 8px; }
-  .msg-actions { display: flex; gap: 2px; margin-left: 32px; }
+  /* Keep the row in place so revealing actions never shifts the conversation. */
+  .msg-actions { display: flex; gap: 2px; margin-left: 32px; opacity: 0; pointer-events: none; transition: opacity var(--motion-press); }
+  .msg-actions.tapped, .msg-actions:has(:focus-visible) { opacity: 1; pointer-events: auto; }
+  @media (hover: hover) {
+    .msg:hover .msg-actions { opacity: 1; pointer-events: auto; }
+  }
   .msg.you .msg-actions { margin-left: 0; }
   :global(.messages button.act) { min-width: 28px; height: 28px; padding: 0 4px; display: inline-grid; place-items: center; border-radius: var(--r-xs); color: var(--fg-dim); font-size: var(--t-xs); font-weight: var(--w-semi); }
   :global(.messages button.act:hover:not(:disabled)) { background: var(--bg-hover); color: var(--fg); }

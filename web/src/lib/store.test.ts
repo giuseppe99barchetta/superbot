@@ -38,6 +38,15 @@ class FakeES {
 
 const { Store, groupTasks, botState } = await import("./store.svelte.ts");
 
+test("message pins are scoped to a chat and toggle independently", () => {
+  const s = new Store();
+  s.togglePin("a", 12);
+  s.togglePin("b", 13);
+  s.togglePin("a", 14);
+  s.togglePin("a", 12);
+  assert.deepEqual(s.pins, [{ bot: "a", id: 14 }, { bot: "b", id: 13 }]);
+});
+
 const bot = (id: string, more: Partial<Bot> = {}): Bot => ({
   id, name: id, color: "#3b82f6", shape: "waddle", harness: "claude", model: null, effort: null, primary: false, hidden: false,
   unread: false, preview: "", working: false, active: 0, pending: [], ...more,

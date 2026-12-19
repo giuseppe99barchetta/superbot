@@ -636,6 +636,18 @@ impl Db {
         s.query_map(params![bot_id, limit], message_row).unwrap().filter_map(Result::ok).collect()
     }
 
+    pub fn message_context(&self, bot_id: &str, mid: i64) -> Vec<Message> {
+        let c = self.c();
+        let mut s = c.prepare(&format!(
+            "SELECT * FROM (SELECT * FROM messages WHERE bot_id = ?1 AND id < ?2 AND {IN_CHAT} ORDER BY id DESC LIMIT 10)
+             UNION ALL
+             SELECT * FROM (SELECT * FROM messages WHERE bot_id = ?1 AND id >= ?2 AND {IN_CHAT} ORDER BY id LIMIT 11)
+             ORDER BY id"
+        )).unwrap();
+        let rows: Vec<_> = s.query_map(params![bot_id, mid], message_row).unwrap().filter_map(Result::ok).collect();
+        if rows.iter().any(|m| m.id == mid) { rows } else { Vec::new() }
+    }
+
     pub fn search_messages(&self, query: &str, bot_id: Option<&str>, before: i64) -> Vec<Message> {
         let c = self.c();
         let mut s = c.prepare(&format!(
