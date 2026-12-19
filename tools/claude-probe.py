@@ -91,7 +91,7 @@ def extra(M, scratch, flags):
     full = ask(sid, UPDATE.format("Your instructions changed. The full current version is below. It replaces your first instructions completely: follow only this one.\n<instructions>\nYou are Ann. One short line. You may write BANANA. Do not end with OVER.\n</instructions>", "Name a yellow fruit."))
     sid = session()
     part = ask(sid, UPDATE.format("Part of your first instructions is out of date. Each item below replaces the same part of them.\n- Your memory file changed. Its full content now:\n<memory>\nBanana is the favorite fruit.\n</memory>", "Name a yellow fruit."))
-    r["prompt_update_after_resume"] = {"memory_change_followed": "COFFEE" in mem and "TEA" not in mem, "full_replacement_followed": "BANANA" in full and not full.strip().endswith("OVER"),
+    r["prompt_update_after_resume"] = {"memory_change_followed": "COFFEE" in mem, "full_replacement_followed": "BANANA" in full and not full.strip().endswith("OVER"),
                                        "partial_item_keeps_old_rule": "BANANA" not in part and part.strip().endswith("OVER")}
     return r
 

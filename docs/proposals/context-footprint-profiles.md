@@ -14,7 +14,9 @@ A named set stored per Bot: which built-in tools, which MCP servers, whether ski
 Mechanisms are the harness's own switches, set in the adapter only: `--tools`, `--strict-mcp-config` with the Bot's MCP list, `--disable-slash-commands`, `--exclude-dynamic-system-prompt-sections`. A harness without such a switch ignores the profile and says so in the Bot's settings. The profile is part of the session's identity: changing it takes effect on a new session, since changing tools mid-session would rewrite the cached prefix.
 
 ## On-demand loading
-Claude Code can already defer tool schemas natively (tool search): the model sees names and loads a schema when needed, with no extra model call by SuperBot. `claude-probe.py --extra` measures the first-context size of each variant so the saving per profile is a measured number, not a guess. Adopt only variants whose median saving is above the measured noise (about 3k).
+Claude Code may defer tool schemas natively (the model sees names and loads a schema when needed, with no extra model call by SuperBot); this is not yet verified here. `claude-probe.py --extra` measures the first-context size of each variant so the saving per profile is a measured number, not a guess. Adopt only variants whose median saving is above the measured noise (about 3k).
+
+First measurement, on a development machine with many MCP servers (median of 3, first-context tokens, default 59k): `--tools Bash,Read,Edit,Write,Glob,Grep` alone gave **234k**, because limiting built-in tools appears to load every MCP schema in full; with `--strict-mcp-config` as well it gave **13.8k**. `--disable-slash-commands` saved about 1.4k and `--exclude-dynamic-system-prompt-sections` about 0.2k (inside the noise). So tools and MCP must be set together, and each profile has to be measured on the target server before use. The server's own numbers (MCP 5.2k, tools 18.9k) will differ from this machine.
 
 ## When a Bot needs a tool its profile left out
 Measured with `--tools Read` and a request that needs Bash (`claude-probe.py --extra`, `missing_tool`): the number of API calls, the tools attempted, and whether it gave up or found another way. Rules:
