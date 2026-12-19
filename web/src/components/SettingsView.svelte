@@ -28,8 +28,7 @@
   const THEMES: [Scheme, string, string, string][] = [["light dark", "auto", "Auto", "Follows the system"], ["light", "light", "Light", ""], ["dark", "dark", "Dark", ""]];
   const ALL_SECTIONS: [string, string, IconName][] = [["general", "General", "sliders"], ["notifications", "Notifications", "bell"], ["workers", "Workers", "users"], ["bots", "Bots", "star"], ["budget", "Budget", "chart"], ["stats", "Statistics", "chart"], ["tools", "Skills & tools", "bolt"], ["updates", "Updates", "down"], ["account", "Account", "shield"]];
   const SECTIONS = $derived(ALL_SECTIONS.filter(([k]) => (k !== "account" && k !== "stats") || store.password)); // no password, no login to end
-  let section = $state("general");
-  const shown = (s: string) => store.phone || section === s; // a phone has no side nav: everything, one under the other
+  const shown = (s: string) => store.phone || store.settingsSection === s; // a phone has no side nav: everything, one under the other
 
   // ---- Server settings ----
   let server = $state<SettingsView | null>(null);
@@ -115,12 +114,12 @@
   <nav class="set-nav" aria-label="Settings sections">
     <h2 id="set-title">Settings</h2>
     {#each SECTIONS as [k, label, icon] (k)}
-      <a href="#set-{k}" aria-current={section === k ? "true" : undefined} onclick={(e) => { e.preventDefault(); section = k; }}><Icon name={icon} /><span>{label}</span></a>
+      <a href="#set-{k}" aria-current={store.settingsSection === k ? "true" : undefined} onclick={(e) => { e.preventDefault(); store.settingsSection = k; }}><Icon name={icon} /><span>{label}</span></a>
     {/each}
   </nav>
   <div class="set-body">
     <header class="set-head">
-      <h3>{store.phone ? "Settings" : SECTIONS.find(([k]) => k === section)?.[1]}</h3>
+      <h3>{store.phone ? "Settings" : SECTIONS.find(([k]) => k === store.settingsSection)?.[1]}</h3>
       <button type="button" class="btn-icon" aria-label="Close settings" onclick={() => (store.settingsOpen = false)}><Icon name="close" /></button>
     </header>
 

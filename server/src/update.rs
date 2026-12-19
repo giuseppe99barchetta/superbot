@@ -76,6 +76,26 @@ fn from_run(run: &Value) -> &'static str {
     }
 }
 
+/// How far prepare.sh is, 0-100, from what update.log shows so far: rough, by step (fetch, web build, cargo build
+/// counted in crates of `crates`, tests counted in test binaries, then the dry run before "ready:").
+fn progress(log: &str, crates: usize) -> u8 {
+    let (build, test) = log.split_once("Finished `release`").unwrap_or((log, ""));
+    let p = if log.lines().any(|l| l.starts_with("ready: ")) {
+        97
+    } else if log.contains("Finished `release`") {
+        60 + (test.matches("test result:").count() * 7).min(35)
+    } else if build.contains("Compiling ") {
+        20 + 40 * build.matches("Compiling ").count().min(crates.max(1)) / crates.max(1)
+    } else if log.contains("built in") {
+        20
+    } else if log.contains("Preparing worktree") {
+        5
+    } else {
+        1
+    };
+    p as u8
+}
+
 /// The phase for the app: botd's own job first, then deploy.py's run.json.
 fn view(job: &Job, run: &Value) -> Value {
     match job {
@@ -134,7 +154,13 @@ impl Updater {
     /// `{phase, commit, error?}`: preparing, failed, up_to_date, then deploy.py's phases (armed, installing, done,
     /// rolling_back, rolled_back), or idle.
     pub fn state(&self) -> Value {
-        view(&self.job.lock().unwrap(), &self.run_json())
+        let mut v = view(&self.job.lock().unwrap(), &self.run_json());
+        if v["phase"] == "preparing" {
+            let log = std::fs::read_to_string(self.state.join("update.log")).unwrap_or_default();
+            let crates = std::fs::read_to_string(self.src.join("Cargo.lock")).map_or(0, |l| l.matches("\nname = ").count());
+            v["progress"] = json!(progress(&log, crates));
+        }
+        v
     }
 
     fn run_json(&self) -> Value {
@@ -225,6 +251,18 @@ mod tests {
         assert_eq!(p(json!({ "phase": "rb-signaled", "why": "x" })), "rolling_back");
         assert_eq!(p(json!({ "phase": "done" })), "done");
         assert_eq!(p(json!({ "phase": "done", "why": "verifica fallita" })), "rolled_back");
+    }
+
+    #[test]
+    fn progress_by_step() {
+        assert_eq!(progress("", 100), 1);
+        assert_eq!(progress("Preparing worktree (detached HEAD abc)\n", 100), 5);
+        assert_eq!(progress("x\n✓ built in 2.1s\n", 100), 20);
+        assert_eq!(progress("built in 2s\n   Compiling a v1\n   Compiling b v1\n", 4), 40);
+        assert_eq!(progress("   Compiling a v1\n".repeat(9).as_str(), 4), 60, "more crates than the lock says: capped");
+        assert_eq!(progress("   Compiling a\n    Finished `release` profile\n   Compiling a\ntest result: ok\n", 0), 67);
+        assert_eq!(progress(&("Finished `release`\n".to_owned() + &"test result: ok\n".repeat(9)), 0), 95);
+        assert_eq!(progress("Finished `release`\nready: 3 new commits\n", 0), 97);
     }
 
     #[test]

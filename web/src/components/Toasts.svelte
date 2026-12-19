@@ -9,7 +9,7 @@
 
 <div class="toasts" role="region" aria-label="Notifications" aria-live="polite">
   {#each store.toasts as t (t.id)}
-    <div class="toast" role="status" animate:flip={{ duration: calm() ? 0 : 200 }} out:fly={{ x: 16, duration: calm() ? 0 : 140 }}><Icon name="info" /><span>{t.text}</span><button type="button" class="btn-icon sm" aria-label="Close message" onclick={() => store.dismiss(t.id)}><Icon name="close" /></button></div>
+    <div class="toast" role="status" animate:flip={{ duration: calm() ? 0 : 200 }} out:fly={{ x: 16, duration: calm() ? 0 : 140 }}><Icon name="info" /><span>{t.text}</span>{#if t.action}{@const a = t.action}<button type="button" class="btn-ghost sm" onclick={() => { store.dismiss(t.id); a.run(); }}>{a.label}</button>{/if}<button type="button" class="btn-icon sm" aria-label="Close message" onclick={() => store.dismiss(t.id)}><Icon name="close" /></button></div>
   {/each}
 </div>
 

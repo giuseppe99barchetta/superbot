@@ -86,6 +86,7 @@ export class Store {
   phone = $state(isPhone());
   focused = $state(true); // the window has the focus
   settingsOpen = $state(false); // the Settings dialog
+  settingsSection = $state("general"); // its open section
   paletteOpen = $state(false); // the command palette (Ctrl+K)
   newBotOpen = $state(false); // asks the Sidebar to open the New Bot window
   tasksSel = $state<number | null>(null); // the task the Tasks view shows in detail
@@ -98,7 +99,7 @@ export class Store {
   sending = $state<Record<string, Sending>>({}); // botId -> the message on its way, or why it didn't go
   uploading = $state<Record<string, boolean>>({});
   answering = $state<Record<number, number>>({}); // card message id -> option sent from here
-  toasts = $state<{ id: number; text: string }[]>([]);
+  toasts = $state<{ id: number; text: string; action?: { label: string; run: () => void } }[]>([]);
 
   // ---- Bot panel (details) and screen ----
   details = $state({ bot: null as string | null, tab: "activity", all: false, routines: null as Routine[] | null, usage: null as { tokens: number; runs: number; cost: number | null } | null });
@@ -553,7 +554,16 @@ export class Store {
     try { await api.deleteBot(id); this.closePanel(); } catch (err) { this.toast(message(err)); }
   }
 
-  toast(text: string) { this.toasts.push({ id: ++this.#toastId, text }); }
+  toast(text: string, action?: { label: string; run: () => void }) { this.toasts.push({ id: ++this.#toastId, text, action }); }
+  openSettings(section = "general") { this.settingsSection = section; this.settingsOpen = true; }
+
+  /** Says once per new origin/main tip that an update is there. The server fetches at most once an hour. */
+  async checkUpdate() {
+    const u = (await api.getVersion().catch(() => null))?.update;
+    if (!u?.available || !u.tip || ls.get("updateSeen") === u.tip) return;
+    ls.set("updateSeen", u.tip);
+    this.toast(`Update available: ${u.count} new commit${u.count === 1 ? "" : "s"}.`, { label: "View", run: () => this.openSettings("updates") });
+  }
   dismiss(id: number) { this.toasts = this.toasts.filter((t) => t.id !== id); }
 
   // =================== Bot panel ===================
@@ -741,6 +751,7 @@ export class Store {
     this.connect();
     this.load();
     this.loadLimits();
+    this.checkUpdate();
   }
 
   /** Ends this browser's session; the reload drops what was loaded. */
@@ -762,7 +773,7 @@ export class Store {
       if (panel || this.pane !== "list") this.goTo(1);
       if (panel) this.goTo(2, panel);
     });
-    addEventListener("focus", () => { this.focused = true; this.markRead(); });
+    addEventListener("focus", () => { this.focused = true; this.markRead(); if (this.auth === "in") this.checkUpdate(); });
     addEventListener("blur", () => { this.focused = false; });
     this.focused = document.hasFocus();
     if (this.phone && depth()) this.pane = "main"; // a reload starts where it was

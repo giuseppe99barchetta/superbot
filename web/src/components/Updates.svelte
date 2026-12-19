@@ -42,6 +42,9 @@
     return () => clearInterval(t);
   });
 
+  // One bar for the whole update: preparing is most of the wait, then arming and installing.
+  const pct = $derived(!st ? null : st.phase === "preparing" ? Math.round((st.progress ?? 0) * 0.85) : ({ armed: 90, installing: 95, done: 100 } as Record<string, number>)[st.phase] ?? null);
+
   async function start() {
     const tip = v?.update?.tip;
     confirm.close();
@@ -76,6 +79,9 @@
       <button type="button" class="btn up-go" disabled={busy || !u?.available} onclick={() => confirm.showModal()}><Icon name="down" />Update</button>
     </div>
   {/if}
+  {#if pct != null && (busy || st?.phase === "done")}
+    <div class="up-prog"><progress max="100" value={pct} aria-label="Update progress"></progress><span class="num">{pct}%</span></div>
+  {/if}
   <p class={st?.phase === "failed" || st?.phase === "rolled_back" || startError ? "field-err" : "saved"} role="status" aria-live="polite">
     {#if startError}{startError}
     {:else if st && st.phase !== "idle"}{PHASE[st.phase]}{#if st.phase === "done" && st.commit} to <code>{short(st.commit)}</code>{/if}{#if st.phase === "failed" && st.error}: {st.error}{/if}{/if}
@@ -102,6 +108,12 @@
   code { font-family: var(--mono); font-size: var(--t-xs); }
   .up-list { max-height: 240px; overflow: auto; }
   .up-list li.row { justify-content: flex-start; gap: 12px; }
+  .up-prog { display: flex; align-items: center; gap: 10px; margin: 10px 0 4px; }
+  .up-prog progress { flex: 1; height: 6px; appearance: none; border: 0; border-radius: 3px; overflow: hidden; background: var(--bg-sunken); }
+  .up-prog progress::-webkit-progress-bar { background: var(--bg-sunken); }
+  .up-prog progress::-webkit-progress-value { background: var(--signal); transition: width .4s; }
+  .up-prog progress::-moz-progress-bar { background: var(--signal); }
+  .up-prog span { width: 3rem; text-align: right; font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
   .up-act { display: flex; margin: 12px 0 6px; }
   .up-go { background: var(--fg); color: var(--bg); box-shadow: none; }
   .up-go :global(.ic) { color: currentColor; }

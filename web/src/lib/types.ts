@@ -223,6 +223,8 @@ export interface UpdateState {
   phase: "idle" | "preparing" | "failed" | "up_to_date" | "armed" | "installing" | "done" | "rolling_back" | "rolled_back";
   commit: string | null;
   error?: string;
+  /** While preparing: how far the build and tests are, 0-100, rough. */
+  progress?: number;
 }
 export interface VersionView {
   commit: string; // "dev" for a build by hand
