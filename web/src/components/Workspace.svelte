@@ -10,13 +10,14 @@
   import Conversation from "./Conversation.svelte";
   import Room from "./Room.svelte";
   import ProjectCopies from "./ProjectCopies.svelte";
+  import NewProject from "./NewProject.svelte";
   import Mission from "./Mission.svelte";
   import Flow from "./Flow.svelte";
   import RoutineEditor from "./RoutineEditor.svelte";
 
   const tabs = ["Projects","Files","Memory","Split view","Activity","Workflows"];
   const tab = $derived(store.workspaceTab);
-  let name = $state(""), bot = $state(store.file?.bot ?? store.activeId ?? "");
+  let np = $state<NewProject>(), bot = $state(store.file?.bot ?? store.activeId ?? "");
   let other = $state(store.bots.find(b=>b.id!==bot && !b.hidden)?.id ?? "");
   let error = $state(""), refresh = $state(0);
   let editor: RoutineEditor;
@@ -43,12 +44,6 @@
     }
     return () => { alive=false; };
   });
-  function add() {
-    const title = name.trim();
-    if (!title || store.projects.some(p=>p.name.toLowerCase()===title.toLowerCase())) return;
-    store.projects.push({name:title,bots:[],files:[],tasks:[]});
-    store.project=title; name=""; store.saveProjects();
-  }
   function remove(p:Project) {
     store.projects=store.projects.filter(x=>x!==p);
     store.project=""; store.saveProjects();
@@ -72,11 +67,11 @@
   <div class="view-body">
     {#if error}<p role="alert">{error} <button class="link" onclick={()=>refresh++}>Retry</button></p>{/if}
     {#if tab==="Projects"}
-      <form class="tools projects" onsubmit={e=>{e.preventDefault();add();}}>
+      <div class="tools projects">
         {#if project}<select aria-label="Current project" bind:value={store.project}>{#each store.projects as p}<option value={p.name}>{p.name}</option>{/each}</select>{/if}
-        <input class="input" aria-label="New project name" placeholder="Project name" maxlength="60" bind:value={name}/>
-        <button class="btn primary" disabled={!name.trim() || store.projects.some(p=>p.name.toLowerCase()===name.trim().toLowerCase())}><Icon name="plus"/> New project</button>
-      </form>
+        <button type="button" class="btn primary" onclick={()=>np?.open()}><Icon name="plus"/> New project</button>
+      </div>
+      <NewProject bind:this={np}/>
       {#if project}
         <div class="columns" class:chat-first={project.bots.length>0}>
           <section>
@@ -172,7 +167,6 @@
     nav { margin-inline:16px; display:grid; grid-template-columns:repeat(3,1fr); gap:4px; border:none; }
     nav button { font-size:var(--t-sm); border:0; border-radius:var(--r-sm); }
     nav button[aria-current] { background:var(--bg-active); }
-    .projects input.input { flex:1 1 100px; width:0; }
     .projects select { max-width:32%; }
     .projects .btn { padding-inline:8px; }
     .projects .btn :global(svg) { display:none; }
