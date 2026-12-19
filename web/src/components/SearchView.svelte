@@ -60,7 +60,13 @@
     </div>
     {#if error}<p role="alert">{error} <button class="link" onclick={() => load(query.trim(), botId, revision)}>Try again</button></p>{/if}
     {#if busy && !list.length}<p role="status">Searching…</p>
-    {:else if searched && !list.length}<p role="status">No matching messages.</p>{/if}
+    {:else if searched && !list.length}<p role="status">No matching messages.</p>
+    {:else if !query.trim() && !list.length}
+      <div class="inbox-empty">
+        <span class="inbox-empty-ic" aria-hidden="true"><Icon name="search" /></span>
+        <h2>Search every chat</h2>
+        <p>Type a word from a message, a file name or an error, then pick a result to jump to it in its chat.</p>
+      </div>{/if}
     <div class="search-results">
       {#each list as message (message.id)}
         {@const bot = store.bot(message.botId)}

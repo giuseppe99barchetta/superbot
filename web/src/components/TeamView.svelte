@@ -23,7 +23,7 @@
 <main class="main view" id="main">
   <header class="view-head">
     <button class="btn-icon only-phone" aria-label="Back" onclick={() => store.back()}><Icon name="back" /></button>
-    <div><h1>Team</h1><p class="view-sub">Mission Control · {bots.length} Bots · {store.running} active runs</p></div>
+    <div><h1>Team</h1><p class="view-sub">Mission Control · {bots.length} Bots · {store.running} active run{store.running === 1 ? "" : "s"}</p></div>
     <button class="btn" onclick={() => store.workspace("Activity")}><Icon name="clock" /> Live activity</button>
     <button class="btn" onclick={() => (store.newBotOpen = true)}><Icon name="plus" /> New Bot</button>
   </header>
@@ -44,13 +44,13 @@
             <div class="team-name"><h2>{bot.name}</h2><span data-state={state}>{statuses[state]}{bot.active > 1 ? ` · ${bot.active} runs` : ""}</span></div>
             <button class="btn-icon favorite" aria-label="Favorite {bot.name}" aria-pressed={store.favorites.includes(bot.id)} onclick={() => store.toggleFavorite(bot.id)}><Icon name="star" /></button>
           </div>
-          <button class="preview" class:live={live[bot.id]} aria-label="Watch {bot.name}'s computer" onclick={() => screen(bot)}>
+          <button class="preview" class:live={live[bot.id]} onclick={() => screen(bot)}>
             <img src="/api/bots/{encodeURIComponent(bot.id)}/screen/preview?v={version}" alt="" loading="lazy"
               onload={() => (live[bot.id] = true)} onerror={() => (live[bot.id] = false)} />
             {#if !live[bot.id]}
               <span class="screen-empty">{bot.active ? "Preview unavailable" : "No live screen"}</span>
             {/if}
-            <span class="watch"><Icon name="monitor" /> Watch</span>
+            <span class="watch"><Icon name="monitor" /> Watch<span class="sr-only"> {bot.name}'s computer</span></span>
           </button>
           <div class="team-activity">
             {#if state === "wait"}<p>{bot.pending[0]?.title ?? "Waiting for your input"}</p>
@@ -63,8 +63,7 @@
             {#each running as task (task.id)}
               <button class="btn-ghost sm task-link" title={task.phase || "Running"} onclick={() => store.openTask(task.id)}>#{task.id} · {task.phase || "Running"}</button>
             {/each}
-            <button class="btn" onclick={() => chat(bot)}>Open chat <Icon name="right" /></button>
-            {#if state === "wait"}<button class="btn-ghost" onclick={() => move("view", () => store.go("inbox"))}>Needs you</button>{/if}
+            <button class="btn" onclick={() => chat(bot)}>{state === "wait" ? "Answer" : "Open chat"} <Icon name="right" /></button>
           </div>
         </article>
       {:else}

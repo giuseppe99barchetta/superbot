@@ -27,7 +27,8 @@
   $effect(() => { if (!store.cards.some((c) => c.expiresAt)) return; const t = setInterval(() => (now = Date.now()), 1000); return () => clearInterval(t); });
   const left = (c: Card) => Math.max(0, (c.expiresAt ?? 0) - now);
   const first = $derived(store.cards.find((c) => c.expiresAt));
-  const sub = $derived(!store.cards.length ? "Nothing waiting" : `${store.cards.length} waiting${first ? ` · first expires in ${Math.max(1, Math.round(left(first) / 60_000))} min` : ""}`);
+  const updates = $derived(alerts.length ? ` · ${alerts.length} update${alerts.length === 1 ? "" : "s"}` : "");
+  const sub = $derived((!store.cards.length ? "Nothing waiting" : `${store.cards.length} waiting${first ? ` · first expires in ${Math.max(1, Math.round(left(first) / 60_000))} min` : ""}`) + updates);
 </script>
 
 <main class="main view" id="main">

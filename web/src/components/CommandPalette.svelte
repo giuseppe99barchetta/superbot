@@ -7,6 +7,7 @@
   import { move } from "../lib/motion.ts";
   import { savePrompt } from "../lib/prompts.svelte.ts";
   import TextDialog from "./TextDialog.svelte";
+  import Avatar from "./Avatar.svelte";
 
   let dialog = $state<HTMLDialogElement>();
   let list = $state<HTMLUListElement>();
@@ -85,6 +86,7 @@
         {#if headed && (i === 0 || shown[i - 1].group !== it.group)}<li role="presentation" class="cp-head">{it.group === "Bots" ? "Bots" : "Now"}</li>{/if}
         <!-- svelte-ignore a11y_click_events_have_key_events: the combobox input owns the keyboard (aria-activedescendant) -->
         <li role="option" id="cp-o-{i}" class="cp-opt" aria-selected={i === active} onmousemove={() => (active = i)} onclick={() => run(it)}>
+          {#if it.id.startsWith("chat:")}{@const pb = store.bot(it.id.slice(5))}{#if pb}<Avatar bot={pb} size={24} state="" label={false} />{/if}{/if}
           <span class="cp-label">{it.label}</span>{#if !headed}<span class="cp-kind">{GROUP_LABEL[it.group]}</span>{/if}
         </li>
       {/each}

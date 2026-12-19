@@ -13,6 +13,7 @@
   import Avatar from "./Avatar.svelte";
   import Composer from "./Composer.svelte";
   import Icon from "./Icon.svelte";
+  import { ask } from "../lib/confirm.svelte.ts";
   import QuestionCard from "./QuestionCard.svelte";
   import { calm, move } from "../lib/motion.ts";
   import { downloadText } from "../lib/download.ts";
@@ -188,7 +189,7 @@
         store.artifact = codeBlocks(m)[0] ?? {name:"message-"+m.id+".md",text:m.text};
         store.workspace("Files");
       }
-      else if (act.dataset.act === "branch" && confirm("Create a new Bot with up to 20 messages as an editable draft? Nothing is sent until you review it.")) {
+      else if (act.dataset.act === "branch" && await ask({ title: "Branch to a new Bot?", text: "The new Bot gets up to 20 messages as an editable draft. Nothing is sent until you review it.", ok: "Create branch" })) {
         try { await store.branch(b, branchContext(list ?? [],m.id)); }
         catch (error) { store.toast(String(error)); }
       }

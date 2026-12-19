@@ -4,6 +4,7 @@
   import { md } from "../lib/md.ts";
   import { downloadText } from "../lib/download.ts";
   import Icon from "./Icon.svelte";
+  import { ask } from "../lib/confirm.svelte.ts";
   let {bot}: {bot:string} = $props();
   type Entry = {name:string;folder:boolean;size:number;modified:number};
   let area = $state("workspace"), path = $state(""), filter = $state(""), refresh = $state(0);
@@ -69,8 +70,8 @@
   <div class="tools">
     <button class="btn-icon" aria-label="Back to files" onclick={close}><Icon name="back" /></button><strong>{name}</strong>
     {#if artifact}
-      <button class="btn" onclick={() => {
-        if (dirty && !confirm("Discard the edited copy?")) return;
+      <button class="btn" onclick={async () => {
+        if (dirty && !await ask({ title: "Discard the edited copy?", text: "Your changes to this copy are lost.", ok: "Discard changes", danger: true })) return;
         copy=artifact!.text; editing=!editing; source=false;
       }}>{editing?"Close editor":"Edit copy"}</button>
       {#if editing}

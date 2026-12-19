@@ -11,6 +11,7 @@ Date: 2026-12-18. Status: accepted.
 - Versions are pinned exactly in `package.json`, `package-lock.json` is committed, installs run with `--ignore-scripts`. Updates are their own commit, reviewed.
 - Same behavior as before: the store (`web/src/lib/store.svelte.ts`) ports the old client's reads, update order, reconnects and retries one to one.
 - New look, decided 2026-12-18: "Graphite & Signal". `web/src/tokens.css` + `web/src/ui.css` are the one global stylesheet; components use their classes, no `<style>` blocks.
+- Amended 2026-12-19: components may keep a scoped `<style>` block for their own layout, with tokens only (no colour values, sizes from the scale). Shared patterns stay in `ui.css`. Why: 27 components already did, Svelte scoping keeps those rules from leaking, and moving them gains nothing for the user. Rules: `web/DESIGN.md` §8.
 
 ## Why
 

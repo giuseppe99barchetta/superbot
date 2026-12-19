@@ -3,6 +3,7 @@
   import { store } from "../lib/store.svelte.ts";
   import type { Project } from "../lib/workspace.ts";
   import Icon from "./Icon.svelte";
+  import { ask } from "../lib/confirm.svelte.ts";
 
   type Copy = {project:Project; revision:string; updated:number};
   let { project }: { project?:Project } = $props();
@@ -21,8 +22,8 @@
   function refresh() {
     return run(async () => { copies = await get<Copy[]>("/api/projects"); });
   }
-  function publish() {
-    if (!project || (existing && !confirm("Replace the server copy of "+project.name+" with the current local version?"))) return;
+  async function publish() {
+    if (!project || (existing && !await ask({ title: "Replace the server copy of "+project.name+"?", text: "The server keeps the current local version instead.", ok: "Replace server copy" }))) return;
     const body = {project, revision:existing?.revision};
     run(async () => {
       const updated = await api<Copy>("PUT","/api/projects",body);
@@ -30,11 +31,11 @@
       notice = "Saved "+updated.project.name+" to this server.";
     });
   }
-  function restore(copy:Copy) {
+  async function restore(copy:Copy) {
     const p = copy.project;
     const idx = store.projects.findIndex(local=>local.name.toLowerCase()===p.name.toLowerCase());
     const previous = store.projects[idx];
-    if (previous && !confirm("Replace your local copy of "+previous.name+"?")) return;
+    if (previous && !await ask({ title: "Replace your local copy of "+previous.name+"?", text: "You can undo this right after.", ok: "Replace local copy" })) return;
     const next = $state.snapshot(p);
     if (previous) store.projects[idx] = next;
     else store.projects.push(next);
@@ -47,9 +48,9 @@
       store.projects[i]=previous; store.project=previous.name; store.saveProjects();
     }});
   }
-  function remove(copy:Copy) {
+  async function remove(copy:Copy) {
     const name=copy.project.name;
-    if (!confirm("Delete the server copy of "+name+"? Local copies and chats will stay.")) return;
+    if (!await ask({ title: "Delete the server copy of "+name+"?", text: "Local copies and chats stay.", ok: "Delete server copy", danger: true })) return;
     run(async () => {
       await api("DELETE","/api/projects",{name,revision:copy.revision});
       copies=copies.filter(c=>c.revision!==copy.revision);

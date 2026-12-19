@@ -77,7 +77,7 @@ input[role="switch"]:disabled { opacity: .45; cursor: not-allowed; }
 .ask:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 .ask-from .link { text-decoration: none; font-size: inherit; justify-self: start; text-align: start; } .ask-from .link:hover b { text-decoration: underline; }
 .ask[data-state="done"] .ask-result .spin { width: 14px; height: 14px; }
-.inbox-empty { display: grid; justify-items: center; gap: 6px; margin-top: 8vh; text-align: center; max-width: 420px !important; }
+.inbox-empty { display: grid; justify-items: center; gap: 6px; margin-top: 8vh; margin-inline: auto; text-align: center; max-width: 420px !important; }
 .inbox-empty h2 { margin: 10px 0 0; font-size: var(--t-2xl); font-weight: var(--w-bold); letter-spacing: -.025em; }
 .inbox-empty p, .tl-state p { margin: 0; color: var(--fg-dim); text-wrap: pretty; }
 .inbox-empty-ic { display: grid; place-items: center; width: 56px; height: 56px; border-radius: 50%; background: var(--live-soft); color: var(--live-ink); }
@@ -173,6 +173,10 @@ dialog.dlg::backdrop { background: var(--bg-scrim); backdrop-filter: blur(2px); 
 .dlg footer { display: flex; justify-content: flex-end; gap: 8px; }
 .dlg-go { background: var(--fg); color: var(--bg); box-shadow: none; } .dlg-go:disabled { opacity: .45; cursor: not-allowed; }
 .dlg .send-error { margin: 0; }
+/* Confirm (ConfirmDialog.svelte): a question and two named actions. */
+.dlg-confirm { width: min(420px, 100% - 32px); }
+.dlg-confirm h2 { font-size: var(--t-lg); line-height: var(--lh-ui); }
+.dlg-go.is-danger { background: var(--fail); color: var(--on-fail); }
 @media (max-width: 720px) { dialog.dlg { width: 100%; height: 100%; max-height: 100%; border-radius: 0; } .dlg input, .dlg textarea { font-size: 16px; min-height: 44px; } }
 
 /* ---------- Live answer of a running task (TasksView) ---------- */
@@ -191,3 +195,6 @@ dialog.dlg::backdrop { background: var(--bg-scrim); backdrop-filter: blur(2px); 
 .said-msg { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; padding: 6px 0; border-top: 1px solid var(--line); font-size: var(--t-sm); }
 .said-msg time { color: var(--fg-faint); font-variant-numeric: tabular-nums; }
 .said-msg.is-error { color: var(--fail-ink); }
+
+/* Touch screens of any width: icon buttons reach the 44px target (DESIGN.md §4). */
+@media (pointer: coarse) { .btn-icon, .btn-icon.sm, .side-top .btn-icon { width: var(--tap); height: var(--tap); } }

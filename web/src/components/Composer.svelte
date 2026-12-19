@@ -112,7 +112,7 @@
   // A Bot saved with an alias (e.g. "opus") shows as its exact model.
   const isCurrent = (m: Model) => !!b && (m.id === (b.model || "") || (!!b.model && !!m.aliases?.includes(b.model)));
   const options = $derived.by(() => {
-    const o: Model[] = [{ id: "", label: "Default model", efforts: all }, ...list];
+    const o: Model[] = [{ id: "", label: store.phone ? "Model" : "Default model", efforts: all }, ...list];
     if (b?.model && !list.some(isCurrent)) o.push({ id: b.model, label: b.model, efforts: all });
     return o;
   });
@@ -161,7 +161,7 @@
           {#if current.efforts.length}
             <label class="chip-select"><span class="sr-only">Effort</span>
               <select value={b.effort || ""} onchange={(e) => setEffort(e.currentTarget.value)}>
-                <option value="">Default effort</option>
+                <option value="">{store.phone ? "Effort" : "Default effort"}</option>
                 {#each current.efforts as e (e)}<option value={e}>{cap(e)}</option>{/each}
               </select><Icon name="down" /></label>
           {/if}
@@ -174,9 +174,9 @@
 </div>
 
 <style>
-  .chip-select { position: relative; padding: 0; }
+  .chip-select { position: relative; padding: 0; min-width: 0; flex: 0 1 auto; }
   .chip-select select { appearance: none; border: 0; min-height: 28px; padding: 0 26px 0 10px; border-radius: var(--r-pill); background: none;
-    font-size: var(--t-sm); font-weight: var(--w-med); cursor: pointer; max-width: 22ch; text-overflow: ellipsis; }
+    font-size: var(--t-sm); font-weight: var(--w-med); cursor: pointer; width: 100%; min-width: 0; max-width: 22ch; text-overflow: ellipsis; }
   .chip-select select:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
   .chip-select :global(.ic) { position: absolute; right: 6px; pointer-events: none; }
   .chip-select:hover { background: var(--bg-hover); }

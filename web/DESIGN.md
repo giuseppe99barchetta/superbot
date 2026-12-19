@@ -27,13 +27,13 @@ The look is "Graphite & Signal". Source of truth for values: `src/tokens.css`. R
 - Weights: 400, 520, 620, 720.
 - Rule: no font size outside the scale. No text below 12px.
 - Line length: body text at most `--measure` (68ch).
-- Rule: inputs are at least 16px on touch screens, so iOS does not zoom. Today only the composer textarea meets this (`ui.css`).
+- Rule: inputs and selects are 16px under 720px wide, so iOS does not zoom on focus.
 
 ## 4. Space and shape
 
 - Space: 4px base. `--s-1` (4) to `--s-12` (48).
 - Radius: concentric. A child's radius is its parent's radius minus its padding. Scale: `--r-xs` 6, `--r-sm` 10, `--r-md` 14, `--r-lg` 20, `--r-xl` 28, `--r-pill`.
-- Touch target: `--tap` 44px. Target for every control on touch layouts. Today `.btn-icon` is 36px, so icon buttons on touch are below the target (see the audit).
+- Touch target: `--tap` 44px for every control under 720px wide and on any touch screen (`pointer: coarse`). Desktop icon buttons are 36px (`.btn-icon`).
 
 ## 5. Depth and layout
 
@@ -71,7 +71,9 @@ The motion system. Tokens: `--motion-*` in `tokens.css`. Only `transform` and `o
 ## 8. Components
 
 - Global classes live in `src/ui.css` and `src/ui-b.css`. Components use those classes.
-- Rule (ADR 0006): no `<style>` blocks in components. Not yet met: 27 of 37 components still have one (see the audit). Put new styles in `ui.css`, or in a scoped `:global` block only if a class cannot reach the element.
+- Shared patterns (buttons, fields, dialogs, lists) live in `ui.css`. A component may keep a scoped `<style>` block for its own layout (ADR 0006, amended 2026-12-19).
+- Rule: a scoped block uses tokens only. No colour values, and font sizes from the scale (16px inputs on phones are the one exception).
+- Confirmations: `ask()` from `lib/confirm.svelte.ts`, never the browser's `confirm()`. The title is the question, the button names the action ("Delete Bot"), `danger` for what cannot be undone.
 - Icons: one set, `Icon.svelte`. Do not add a second icon set.
 - Avatars: `Avatar.svelte`. A light colour gets an outline so it shows on a light surface.
 

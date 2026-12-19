@@ -4,6 +4,7 @@
   import { store } from "../lib/store.svelte.ts";
   import type { Bot, Prompt } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
+  import { ask } from "../lib/confirm.svelte.ts";
   import TextDialog from "./TextDialog.svelte";
 
   let { bot }: { bot: Bot } = $props();
@@ -22,7 +23,7 @@
     catch (e) { err[p.id] = msg(e); el.value = p.name; }
   }
   async function del(p: Prompt) {
-    if (!confirm(`Delete the prompt /${p.name}?`)) return;
+    if (!await ask({ title: `Delete the prompt /${p.name}?`, ok: "Delete prompt", danger: true })) return;
     try { await removePrompt(bot.id, p.id); } catch (e) { err[p.id] = msg(e); }
   }
 </script>

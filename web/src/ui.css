@@ -217,7 +217,8 @@ th.num, td.num { text-align: right; white-space: nowrap; }
 .composer textarea { display: block; width: 100%; min-height: 1.55em; max-height: 40vh; field-sizing: content; resize: none; border: 0; padding: 0;
   background: none; outline: none; font-size: var(--t-md); line-height: var(--lh-read); }
 .composer textarea::placeholder { color: var(--fg-dim); }
-.composer-bar { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.composer-bar { display: flex; align-items: center; gap: 10px; margin-top: 8px; min-width: 0; }
+@media (max-width: 720px) { .composer-bar { gap: 4px; } }
 .chip-select { display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px 4px 10px; border-radius: var(--r-pill); background: var(--bg-sunken);
   font-size: var(--t-sm); font-weight: var(--w-med); }
 .chip-select .dim { color: var(--fg-dim); } .chip-select .ic { width: 16px; height: 16px; color: var(--fg-dim); }
@@ -288,7 +289,7 @@ th.num, td.num { text-align: right; white-space: nowrap; }
 .view-body { flex: 1; overflow: auto; padding: 0 28px 28px; scrollbar-width: thin; }
 .inbox-list { display: grid; align-content: start; gap: 14px; padding-top: 4px; }
 .inbox-list > * { width: 100%; max-width: 720px; margin-inline: auto; }
-.inbox-list .ask { margin-left: auto; }
+.inbox-list .ask { margin-left: 0; max-width: none; }
 .answered summary { display: flex; align-items: center; gap: 8px; padding: 10px 4px; list-style: none; cursor: pointer; font-size: var(--t-sm); font-weight: var(--w-med); color: var(--fg-dim); }
 .answered summary .ic { width: 16px; height: 16px; } .answered summary .num { margin-left: auto; }
 
@@ -337,7 +338,7 @@ th.num, td.num { text-align: right; white-space: nowrap; }
 .tl-now { position: absolute; top: 24px; bottom: -4px; width: 2px; border-radius: 1px; background: var(--fg); pointer-events: none;
   left: calc(var(--pad) + var(--who) + (100% - 2 * var(--pad) - var(--who)) * var(--now) - 1px); }
 .tl-now span { position: absolute; top: -4px; left: 50%; transform: translate(-50%, -50%); padding: 1px 6px; border-radius: 5px;
-  background: var(--fg); color: var(--bg); font-size: 11px; font-weight: var(--w-bold); }
+  background: var(--fg); color: var(--bg); font-size: var(--t-xs); font-weight: var(--w-bold); }
 .tl-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 12px; font-size: var(--t-xs); color: var(--fg-dim); }
 .tl-legend span { display: inline-flex; align-items: center; gap: 6px; }
 .tl-legend span::before { content: ""; width: 14px; height: 10px; border-radius: 3px; }
@@ -587,3 +588,12 @@ dialog.dialog::backdrop { background: var(--bg-scrim); backdrop-filter: blur(2px
 .titlebar .wc:focus-visible { outline-offset: -2px; border-radius: 0; }
 .titlebar svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1; }
 html.has-titlebar .login { min-height: 0; }
+
+/* ---------- Phone: views as a row of tabs (the Bot list is the point of this screen) ---------- */
+@media (max-width: 720px) {
+  .side-nav { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; padding: 4px 8px 8px; }
+  .side-nav .nav-item { position: relative; flex-direction: column; justify-content: flex-start; gap: 4px; min-height: 60px; padding: 10px 2px 6px;
+    font-size: var(--t-xs); line-height: var(--lh-tight); text-align: center; }
+  .side-nav .count { position: absolute; top: 4px; left: calc(50% + 6px); margin: 0; min-width: 18px; height: 18px; padding: 0 5px; }
+  .side-nav .nav-meta { position: absolute; top: 3px; left: calc(50% + 5px); margin: 0; width: 14px; height: 14px; padding: 3px; box-sizing: border-box; overflow: hidden; color: transparent; } /* the dot stays; the words are still read */
+}

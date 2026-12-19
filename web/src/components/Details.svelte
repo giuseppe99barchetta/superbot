@@ -9,6 +9,7 @@
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
   import { focusBack, move } from "../lib/motion.ts";
+  import { ask as confirmAsk } from "../lib/confirm.svelte.ts";
   import ModelPicker from "./ModelPicker.svelte";
   import PromptsTab from "./PromptsTab.svelte";
   import RoutineEditor from "./RoutineEditor.svelte";
@@ -70,8 +71,8 @@
     if (b && name && name !== b.name) store.patchBot({ name }, b.id);
     else nameInput = b?.name ?? "";
   }
-  function del() {
-    if (b && confirm(`Delete ${b.name}? This erases its chat, memory, and routines. Files on the computer stay.`)) store.deleteBot(b.id);
+  async function del() {
+    if (b && await confirmAsk({ title: `Delete ${b.name}?`, text: "This erases its chat, memory and routines. Files on its computer stay.", ok: "Delete Bot", danger: true })) store.deleteBot(b.id);
   }
   const ask = (text: string) => {
     if (!store.prefill(text)) return store.toast("Your message box isn't empty: send or clear it first.");

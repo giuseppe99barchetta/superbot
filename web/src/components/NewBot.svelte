@@ -112,8 +112,9 @@
   .nb-shape { display: grid; place-items: center; aspect-ratio: 1; border-radius: var(--r-sm); transition: background-color var(--d-1); }
   .nb-shape:hover { background: var(--bg-hover); }
   .nb-shape[aria-pressed="true"] { background: var(--bg-active); box-shadow: inset 0 0 0 2px var(--fg); }
-  .nb-colors { display: flex; flex-wrap: wrap; gap: 8px; }
-  .nb-color { width: 28px; height: 28px; border-radius: 50%; background: var(--sw); box-shadow: inset 0 0 0 1px var(--line-strong); transition: transform var(--d-1) var(--ease-out); }
+  .nb-colors { display: grid; grid-template-columns: repeat(11, minmax(0, 28px)); justify-content: space-between; gap: 4px; }
+  @media (max-width: 720px) { .nb-colors { grid-template-columns: repeat(6, 36px); justify-content: start; gap: 10px; } }
+  .nb-color { width: 100%; height: auto; aspect-ratio: 1; border-radius: 50%; background: var(--sw); box-shadow: inset 0 0 0 1px var(--line-strong); transition: transform var(--d-1) var(--ease-out); }
   .nb-color:hover { transform: scale(1.08); }
   .nb-color[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--bg-raised), 0 0 0 4px var(--fg); }
   .nb-foot { display: flex; justify-content: flex-end; gap: 8px; }
