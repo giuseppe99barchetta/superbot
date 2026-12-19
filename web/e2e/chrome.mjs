@@ -115,4 +115,34 @@ for (const scheme of ["dark", "light"]) {
   if (process.env.OUT) await p.screenshot({ path: path.join(process.env.OUT, `iphone-${scheme}-dlg.png`) });
   await ctx.close();
 }
+// Real iPhone PWA (WebKit 313800): innerHeight 897 = screen 956 minus the status bar, so fixed inset:0 stopped 59px short.
+// --fullh (screen.height) makes body, the chat dock and Settings reach the screen edge.
+for (const kb of [false, true]) {
+  const ctx = await br.newContext({ viewport: { width: 440, height: 897 }, screen: { width: 440, height: 956 }, hasTouch: true, isMobile: true });
+  await ctx.addInitScript(() => { Object.defineProperty(navigator, "standalone", { value: true });
+    Object.defineProperty(Screen.prototype, "height", { get: () => 956 }); }); // setViewportSize resets the emulated screen; iOS keeps it
+  const p = await ctx.newPage();
+  await (await ctx.newCDPSession(p)).send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 59, bottom: 34, left: 0, right: 0 } });
+  await p.goto(url); await p.locator(".bot-row").first().waitFor(); await p.waitForTimeout(150);
+  const b = () => p.evaluate(() => ({ body: document.body.getBoundingClientRect().bottom, ih: innerHeight, sh: screen.height, fullh: document.documentElement.style.getPropertyValue("--fullh") }));
+  if (!kb) {
+    let g = await b(); ok(g.ih === 897 && g.body === 956 && g.fullh === "956px", `PWA short viewport home: body bottom ${g.body} = screen ${g.sh} (innerHeight ${g.ih}, --fullh ${g.fullh})`);
+    const foot = await p.evaluate(() => 956 - document.querySelector(".side-foot").getBoundingClientRect().bottom);
+    ok(foot === 0, `PWA home: side footer at the screen edge (gap ${foot})`);
+    await p.locator(".bot-row").nth(3).click(); await p.waitForTimeout(450);
+    const d = await p.evaluate(() => ({ dock: document.querySelector(".dock").getBoundingClientRect().bottom, comp: document.querySelector(".composer").getBoundingClientRect().bottom }));
+    ok(d.dock === 956 && 956 - d.comp === 34, `PWA chat: dock bottom ${d.dock}, composer ${956 - d.comp}px above the screen edge`);
+    await p.getByRole("button", { name: "Back to Bots" }).click(); await p.waitForTimeout(450);
+    await p.getByRole("button", { name: "Settings" }).click(); await p.waitForTimeout(300);
+    const s = await p.evaluate(() => Math.round(document.querySelector("dialog.dialog[open]").getBoundingClientRect().bottom)); // subpixel from the open animation
+    ok(s === 956, `PWA Settings: sheet bottom ${s}`);
+  } else { // keyboard: viewport shrinks to 479 with the composer focused; --fullh goes, --vvh rules
+    await p.locator(".bot-row").nth(3).click(); await p.waitForTimeout(450);
+    await p.locator(".composer textarea").focus(); await p.setViewportSize({ width: 440, height: 479 }); await p.waitForTimeout(400);
+    const g = await b(); ok(g.fullh === "" && g.body === 479, `PWA keyboard open: no --fullh, body bottom ${g.body} (innerHeight ${g.ih})`);
+    await p.locator(".composer textarea").blur(); await p.setViewportSize({ width: 440, height: 897 }); await p.waitForTimeout(400);
+    const h = await b(); ok(h.fullh === "956px" && h.body === 956, `PWA keyboard closed: body bottom ${h.body} (innerHeight ${h.ih}, screen ${h.sh}, --fullh ${h.fullh})`);
+  }
+  await ctx.close();
+}
 await br.close(); srv.close(); console.log(fails ? `${fails} FAILED` : "all ok"); process.exit(fails ? 1 : 0);
