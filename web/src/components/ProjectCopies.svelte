@@ -85,7 +85,7 @@
   {/if}
 </dialog>
 <style>
-  dialog.dlg { padding:22px; max-height:80dvh; overflow:auto; overflow-wrap:anywhere; }
+  dialog.dlg { padding:22px; overflow:auto; overflow-wrap:anywhere; }
   section { border-top:1px solid var(--line); padding-block:14px; }
   p, small { color:var(--fg-dim); }
 </style>

@@ -23,16 +23,18 @@ export function followViewport(win: Window = window, root: HTMLElement = documen
     base = Math.max(base, win.innerHeight, Math.round(vv.height));
     const s = vvState(vv, win.innerHeight, base, isEditable(win.document?.activeElement));
     lastVV.base = base; lastVV.kb = s.kb;
-    // Only while the keyboard is up. Otherwise the CSS falls back to 100dvh: iOS standalone can report a stale or short
-    // visualViewport.height at launch, which left a strip under the composer (the box "too high").
-    if (s.kb) { root.style.setProperty("--vvh", s.h + "px"); root.style.setProperty("--vvt", s.top + "px"); }
-    else { root.style.removeProperty("--vvh"); root.style.removeProperty("--vvt"); }
+    // --vvh only while the keyboard is up: iOS standalone with black-translucent reports visualViewport.height (and 100dvh)
+    // short by the status bar, so without a keyboard the CSS fills the layout viewport instead (the box "too high").
+    // --vvt always: that short visual viewport can still pan, and fixed views would slide under the status bar.
+    if (s.kb) root.style.setProperty("--vvh", s.h + "px"); else root.style.removeProperty("--vvh");
+    root.style.setProperty("--vvt", s.top + "px");
     root.toggleAttribute("data-kb", s.kb);
   };
   apply();
   vv.addEventListener("resize", apply);
   vv.addEventListener("scroll", apply);
-  const later = () => setTimeout(apply); // focusout fires before activeElement changes
+  // focusout fires before activeElement changes; after the keyboard closes iOS can keep stale sizes for a few frames
+  const later = () => { setTimeout(apply); setTimeout(apply, 300); };
   const ev: [string, () => void][] = [["resize", apply], ["orientationchange", later], ["focusin", later], ["focusout", later]];
   for (const [n, f] of ev) win.addEventListener?.(n, f);
   return () => { vv.removeEventListener("resize", apply); vv.removeEventListener("scroll", apply); for (const [n, f] of ev) win.removeEventListener?.(n, f); };
