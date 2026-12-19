@@ -96,7 +96,7 @@ code { font-family: var(--mono); font-size: .875em; }
 .count { margin-left: auto; min-width: 22px; height: 22px; padding: 0 7px; display: grid; place-items: center; border-radius: var(--r-pill); font-size: var(--t-xs); font-weight: var(--w-bold); }
 .count.attn { background: var(--attn); color: var(--on-attn); }
 .nav-meta { margin-left: auto; display: flex; align-items: center; gap: 7px; font-size: var(--t-sm); color: var(--fg-dim); }
-.side-label { display: flex; justify-content: space-between; padding: 18px 20px 6px; font-size: var(--t-sm); font-weight: var(--w-med); color: var(--fg-dim); }
+.side-label { display: flex; align-items: center; justify-content: space-between; padding: 18px 20px 6px; font-size: var(--t-sm); font-weight: var(--w-med); color: var(--fg-dim); }
 .bot-list { list-style: none; margin: 0; padding: 0 8px 8px; overflow: auto; flex: 1; scrollbar-width: thin; }
 .bot-row { --row-bg: var(--bg-side); display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px;
   min-height: var(--row-h); padding: 8px 10px; border-radius: var(--r-md); text-decoration: none; background: var(--row-bg);
