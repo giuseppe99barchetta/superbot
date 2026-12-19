@@ -20,4 +20,4 @@ A workflow is a scheduled routine with an optional condition. Existing routines 
 
 ## Consequences
 
-Project organization stays on this device. Messages, tasks, files, memory and scheduled routines remain on the server. Browser speech features depend on local browser support and may use a remote speech service.
+Project organization stays on this device by default. See [ADR 0010](0010-project-copies.md) for optional server copies. Messages, tasks, files, memory and scheduled routines remain on the server. Browser speech features depend on local browser support and may use a remote speech service.

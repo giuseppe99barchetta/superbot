@@ -1,7 +1,23 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Message } from "./types.ts";
-import { attachments, branchContext, codeBlocks, fileUrl } from "./workspace.ts";
+import { attachments, branchContext, codeBlocks, deliver, fileUrl } from "./workspace.ts";
+
+test("team retries keep client IDs and skip confirmed recipients", async () => {
+  const targets = ["a","b","c"].map(bot=>({bot,clientId:"key-"+bot}));
+  const failed = await deliver("hello", targets, async bot => {
+    if (bot==="b") throw Error("offline");
+    return bot==="a" ? {botId:bot,id:4} : {};
+  });
+  assert.deepEqual(failed, targets.slice(1));
+  const keys:string[] = [];
+  const remaining = await deliver("hello", failed, async (bot,_,__,key) => {
+    keys.push(key);
+    return {botId:bot,id:5};
+  });
+  assert.deepEqual(keys,["key-b","key-c"]);
+  assert.deepEqual(remaining,[]);
+});
 
 test("branches end at the selected message and include at most twenty turns", () => {
   const history = Array.from({length: 30}, (_, id) => ({id, role:"user", text:"turn "+id} as Message));

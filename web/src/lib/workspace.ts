@@ -3,6 +3,15 @@ import type { Message } from "./types.ts";
 export type Resource = { bot: string; area: string; path: string };
 export type Project = { name: string; bots: string[]; files: Resource[]; tasks: number[] };
 
+export type Recipient = { bot: string; clientId: string };
+export async function deliver(body: string, recipients: Recipient[], send: (id:string, text:string, answer:undefined, clientId:string)=>Promise<unknown>) {
+  const results = await Promise.allSettled(recipients.map(async ({bot,clientId}) => {
+    const message = await send(bot,body,undefined,clientId) as {id:number;botId:string};
+    if (typeof message?.id !== "number" || message.botId !== bot) throw Error("No confirmation");
+  }));
+  return recipients.filter((_,i) => results[i].status === "rejected");
+}
+
 export function readProjects(): Project[] {
   try {
     const data = JSON.parse(localStorage.getItem("projects.v1") ?? "[]");

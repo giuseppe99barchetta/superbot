@@ -506,6 +506,8 @@ impl Db {
             "CREATE TABLE IF NOT EXISTS telegram_in (update_id INTEGER PRIMARY KEY, body TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, message_id INTEGER);
             CREATE TABLE IF NOT EXISTS telegram_out (id INTEGER PRIMARY KEY AUTOINCREMENT, source INTEGER, part INTEGER NOT NULL, text TEXT NOT NULL,
               markup TEXT, state TEXT NOT NULL DEFAULT 'pending', UNIQUE (source, part));
+            CREATE TABLE IF NOT EXISTS shared_projects (
+                name TEXT PRIMARY KEY, revision TEXT NOT NULL, updated INTEGER NOT NULL, project TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value INTEGER NOT NULL);",
         )?;
         let _ = c.execute("ALTER TABLE telegram_out ADD COLUMN html INTEGER NOT NULL DEFAULT 0", []);

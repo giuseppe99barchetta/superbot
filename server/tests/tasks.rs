@@ -4276,6 +4276,31 @@ fn statistics_sum_the_runs_and_keep_the_usage_windows_that_moved() {
 }
 
 #[test]
+fn shared_projects_reject_stale_writes_and_deletes() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let route = "/api/projects";
+    let auth = format!("Cookie: {}", s.cookie());
+    let origin = format!("Origin: http://127.0.0.1:{}", s.port);
+    let write = |method, body: Value| s.raw(method, route, &[PAGE[0], PAGE[1], PAGE[2], &auth, &origin], &body.to_string());
+    let project = json!({"name":"Notes","bots":[s.primary()],"files":[],"tasks":[]});
+    let create = json!({"project":project});
+    assert_eq!(s.http("PUT", route, create.clone()).0, 403);
+    let (status, _, body) = write("PUT", create.clone());
+    assert_eq!(status, 200);
+    let first: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(write("PUT", create).0, 409);
+    assert_eq!(s.json("GET", route, Value::Null)[0], first);
+    let update = json!({"project":project,"revision":first["revision"]});
+    let (status, _, body) = write("PUT", update.clone());
+    assert_eq!(status, 200);
+    let second: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(write("PUT", update).0, 409);
+    assert_eq!(write("DELETE", json!({"name":"Notes","revision":first["revision"]})).0, 409);
+    assert_eq!(write("DELETE", json!({"name":"Notes","revision":second["revision"]})).0, 200);
+    assert_eq!(s.json("GET", route, Value::Null), json!([]));
+}
+
+#[test]
 fn workspace_files_memory_and_workflows() {
     let s = Server::start();
     let id = s.primary();

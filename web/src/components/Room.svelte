@@ -1,9 +1,11 @@
 <script lang="ts">
   import { store, newClientId } from "../lib/store.svelte.ts";
   import { sendMessage } from "../lib/api.ts";
-  import type { Project } from "../lib/workspace.ts";
+  import { deliver, type Project, type Recipient } from "../lib/workspace.ts";
   let {project}: {project:Project} = $props();
   let text = $state(""), busy = $state(false);
+  let pending = $state<Recipient[]>([]);
+  const retry = $derived(pending.filter(r=>members.some(b=>b.id===r.bot)));
   const members = $derived(store.bots.filter(b => project.bots.includes(b.id)));
   const prefix = $derived("[Project · "+project.name+"]\n");
   const thread = $derived.by(() => {
@@ -14,15 +16,11 @@
   async function send() {
     if (!text.trim() || busy) return;
     busy = true;
-    const recipients = members.slice(), body = prefix + text.trim();
-    const results = await Promise.allSettled(recipients.map(async b => {
-      const m = await sendMessage(b.id,body,undefined,newClientId()) as {id:number;botId:string};
-      if (typeof m?.id !== "number" || m.botId !== b.id) throw Error("No confirmation");
-    }));
-    const failed = recipients.filter((_,i) => results[i].status === "rejected");
-    if (failed.length) store.toast("Check delivery in "+failed.map(b=>b.name).join(", ")+" before retrying.");
-    if (failed.length < recipients.length) text = "";
-    busy = false;
+    try {
+      const recipients = pending.length ? retry : members.map(b=>({bot:b.id, clientId:newClientId()}));
+      pending = await deliver(prefix+text.trim(),recipients,sendMessage);
+      if (!pending.length) text = "";
+    } finally { busy = false; }
   }
 </script>
 <h2>Project chat</h2>
@@ -32,11 +30,17 @@
   <article>
     <button class="link" onclick={()=>store.openChat(m.botId,m.id)}>{m.role==="user"?"You → ":""}{store.bot(m.botId)?.name}</button>
     <p>{m.role==="user"?m.text.slice(prefix.length):m.text}</p>
-    {#if m.role==="bot"}<button class="btn-ghost sm" disabled={busy} onclick={() => text += "\n"+store.bot(m.botId)?.name+" wrote\n"+m.text+"\n"}>Quote</button>{/if}
+    {#if m.role==="bot"}<button class="btn-ghost sm" disabled={busy || !!pending.length} onclick={() => text += "\n"+store.bot(m.botId)?.name+" wrote\n"+m.text+"\n"}>Quote</button>{/if}
   </article>
 {/each}
-<textarea class="input" rows="3" aria-label="Project message" placeholder="Ask the project team…" disabled={busy} bind:value={text}></textarea>
-<button class="btn primary" disabled={busy || !text.trim() || !members.length} onclick={send}>Send to {members.length} {members.length===1?"Bot":"Bots"}</button>
+<textarea class="input" rows="3" aria-label="Project message" placeholder="Ask the project team…" readonly={busy || !!pending.length} bind:value={text}></textarea>
+{#if pending.length}
+  <p role="alert">Delivery unconfirmed for {pending.map(r=>store.bot(r.bot)?.name ?? "Deleted Bot").join(", ")}.</p>
+  <button class="btn primary" disabled={busy || !retry.length} onclick={send}>Retry {retry.length} remaining</button>
+  <button class="btn-ghost" disabled={busy} onclick={()=>{pending=[];text="";}}>Dismiss</button>
+{:else}
+  <button class="btn primary" disabled={busy || !text.trim() || !members.length} onclick={send}>Send to {members.length} {members.length===1?"Bot":"Bots"}</button>
+{/if}
 <style>
   article { padding:12px 0; border-top:1px solid var(--line); }
   article p { white-space:pre-wrap; overflow-wrap:anywhere; }

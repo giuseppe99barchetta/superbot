@@ -9,6 +9,7 @@
   import Memory from "./Memory.svelte";
   import Conversation from "./Conversation.svelte";
   import Room from "./Room.svelte";
+  import ProjectCopies from "./ProjectCopies.svelte";
   import RoutineEditor from "./RoutineEditor.svelte";
 
   const tabs = ["Projects","Files","Memory","Split view","Activity","Workflows"];
@@ -61,6 +62,7 @@
   <header class="view-head">
     <button class="btn-icon only-phone" aria-label="Back" onclick={() => store.back()}><Icon name="back"/></button>
     <div><h1>Workspace</h1><p class="view-sub">{store.projects.length} {store.projects.length===1?"project":"projects"} · {store.bots.length} Bots</p></div>
+    {#if tab==="Projects" && store.password}<ProjectCopies {project}/>{/if}
   </header>
   <nav aria-label="Workspace sections">
     {#each tabs as item}<button aria-current={tab===item?"page":undefined} onclick={()=>change(item)}>{item}</button>{/each}
