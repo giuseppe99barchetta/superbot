@@ -8,7 +8,8 @@ export const canRegister = (g: { isSecureContext?: boolean; navigator?: { servic
 /** A notification click (message from the worker) or a fresh window opened by it (?chat= / ?task=). */
 export function open(store: Store, d: { chat?: string; task?: string | number }) {
   if (d.chat) dispatchEvent(new CustomEvent(OPEN_CHAT, { detail: d.chat }));
-  if (d.task != null) store.openTask(Number(d.task));
+  const n = Number(d.task);
+  if (Number.isInteger(n) && n > 0) store.openTask(n); // ?task=abc is ignored
 }
 
 /** Everything the worker keeps is static files, but a logout leaves nothing behind anyway. */

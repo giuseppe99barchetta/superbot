@@ -1,6 +1,6 @@
 // Minimal service worker: no push, no data. It keeps the static shell for network drops, shows an offline page when
 // opening the app fails, and shows local notifications. /api/* and anything not in SHELL is never touched or cached.
-// Kill switch: serve a sw.js that calls self.registration.unregister() and caches.delete() — browsers pick it up on the next check.
+// Kill switch: serve docs/sw-kill-switch.js as /sw.js (never remove the route: on a 404 browsers keep the old worker).
 const BUILD = "__BUILD__"; // replaced by the build (vite.config.ts) with a hash of the files below: a deploy = a new worker
 const CACHE = `shell-${BUILD}`;
 const SHELL = ["/app.js", "/styles.css", "/font.woff2", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/icon-maskable-512.png", "/apple-touch-icon.png"];
@@ -15,7 +15,7 @@ function route(req, origin) {
   return SHELL.includes(url.pathname) && !url.search ? "shell" : null;
 }
 
-const keep = (res) => res.ok && !res.redirected && res.type === "basic" && !res.headers.has("set-cookie");
+const keep = (res) => res.ok && !res.redirected && res.type === "basic";
 
 self.addEventListener("install", (e) => {
   // No skipWaiting here: the page asks for it (message below) when the user taps "Aggiorna".
