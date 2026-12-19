@@ -7,6 +7,7 @@ mod db;
 mod login;
 mod health;
 mod frontend;
+mod profile;
 mod prompt;
 mod stats;
 mod runner;
@@ -499,6 +500,13 @@ fn bot_patch(v: &Value) -> Res<BotPatch> {
             p.effort = Some(Some(e.clone()))
         }
         Value::String(_) => return Err(bad("Invalid effort")),
+        _ => {}
+    }
+    match &v["profile"] {
+        Value::Null if v.get("profile").is_some() => p.profile = Some(None),
+        Value::String(n) if n.is_empty() || n == "full" => p.profile = Some(None),
+        Value::String(n) if profile::NAMES.contains(&n.as_str()) => p.profile = Some(Some(n.clone())),
+        Value::String(_) => return Err(bad(format!("Profile must be one of: {}", profile::NAMES.join(", ")))),
         _ => {}
     }
     if let Some(h) = v.get("harness") {

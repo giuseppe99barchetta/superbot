@@ -27,7 +27,7 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
 export const get = <T>(path: string) => api<T>("GET", path, undefined, AbortSignal.timeout(15000));
 
 const q = encodeURIComponent;
-export type BotPatch = Partial<Pick<Bot, "name" | "color" | "shape" | "harness" | "model" | "effort" | "hidden">>;
+export type BotPatch = Partial<Pick<Bot, "name" | "color" | "shape" | "harness" | "model" | "effort" | "profile" | "hidden">>;
 
 export const getState = () => get<StateResponse>("/api/state");
 export const getMessages = (bot: string) => get<Message[]>(`/api/bots/${q(bot)}/messages`);

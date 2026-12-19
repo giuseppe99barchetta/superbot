@@ -106,6 +106,8 @@
     try { await store.setBudget(id, usd); budgetNote[id] = { ok: true, text: usd == null ? "Cleared" : "Saved" }; if (usd == null) el.value = ""; }
     catch (err) { budgetNote[id] = { text: err instanceof Error ? err.message : String(err) }; el.value = store.bot(id)?.budgetUsd?.toFixed(2) ?? ""; }
   }
+  const PROFILES = [["", "Full context"], ["developer", "Developer"], ["coordinator", "Coordinator"], ["chat", "Chat"]] as const;
+  let profRev = $state(0); // a failed save redraws the selects with the Bot's real value
   const sortedBots = $derived([...store.bots].sort((a, b) => Number(b.primary) - Number(a.primary) || a.name.localeCompare(b.name)));
 </script>
 
@@ -155,16 +157,22 @@
     </section>
 
     <section id="set-bots" class="set-sec" hidden={!shown("bots")} aria-label="Bots">
-      {@render head("Bots", "Model and effort for each Bot, hidden ones too")}
+      {@render head("Bots", "Model, effort and context for each Bot, hidden ones too")}
       <ul class="set-bots">
         {#each sortedBots as b (b.id)}
           <li>
             <Avatar bot={b} size={28} />
             <span class="t-main"><b>{b.name}{#if b.hidden}<span class="tag">hidden</span>{/if}</b><span>{HARNESS_NAMES[b.harness] ?? b.harness}</span></span>
-            <span class="pick"><ModelPicker bot={b} idp="set-{b.id}" /></span>
+            <span class="pick"><ModelPicker bot={b} idp="set-{b.id}" />
+              {#if b.harness === "claude"}{#key profRev}
+                <select id="set-{b.id}-profile" aria-label="{b.name}'s context profile" onchange={async (e) => { if (!(await store.patchBot({ profile: e.currentTarget.value || null }, b.id))) profRev++; }}>
+                  {#each PROFILES as [v, label] (v)}<option value={v} selected={v === (b.profile ?? "")}>{label}</option>{/each}
+                </select>
+              {/key}{/if}</span>
           </li>
         {/each}
       </ul>
+      <p class="fine">Context profile (Claude Code only): what a Bot loads on every call. Full is everything. The others give it fewer built-in tools and no MCP servers, so each call re-reads less; Coordinator and Chat also drop skills. A Bot can't use what its profile leaves out: it says so and stops. Applies from its next message.</p>
     </section>
 
     <section id="set-account" class="set-sec" hidden={!store.password || !shown("account")} aria-label="Account">

@@ -1,6 +1,6 @@
 # Proposal: context footprint profiles (PR3, not built)
 
-Status: proposal. Numbers come from `tools/claude-probe.py` and `tools/usage-diag.py`. Nothing here changes a model or an effort.
+Status: built (Settings > Bots, `profile.rs`). Measured on a development machine with many MCP servers, first context of a new session (haiku, one run each): default 59.1k, chat 12.7k, developer 14.8k, coordinator 13.2k. Not measured on the production server, and not measured in use: whether Bots miss a tool they need. Numbers come from `tools/claude-probe.py` and `tools/usage-diag.py`. Nothing here changes a model or an effort.
 
 ## Why
 Each API call re-reads the whole prefix. On the measured server the fixed prefix of a new Claude Code session is 35-47k tokens, of which built-in tools 18.9k, MCP 5.2k, skills 4.5k, instructions files 0.2k, system prompt about 6k. A Bot that never browses or never uses a given MCP server pays for them on every call.

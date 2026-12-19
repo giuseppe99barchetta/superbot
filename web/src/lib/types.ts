@@ -19,6 +19,7 @@ export interface Bot {
   harness: string;
   model: string | null;
   effort: string | null;
+  profile?: string | null; // context profile; null or absent = full
   primary: boolean;
   hidden: boolean;
   unread: boolean;

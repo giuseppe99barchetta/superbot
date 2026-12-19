@@ -22,7 +22,7 @@ const fn int(key: &'static str, env: &'static str, default: i64, max: i64) -> Se
 }
 
 /// The caps fit a 4 CPU, 4 GB machine: past 6 runs with their browsers it swaps.
-pub const ALL: [Setting; 8] = [
+pub const ALL: [Setting; 9] = [
     int("max_workers", "MAX_WORKERS", 3, 6),
     int("max_workers_per_bot", "MAX_WORKERS_PER_BOT", 2, 4),
     int("max_workers_per_harness", "MAX_WORKERS_PER_HARNESS", 3, 6),
@@ -32,6 +32,8 @@ pub const ALL: [Setting; 8] = [
     int("session_idle_days", "SESSION_IDLE_DAYS", 7, 365),
     // How long the usage of each model call is kept; 0 keeps none. The total of each run stays.
     int0("usage_turn_days", "USAGE_TURN_DAYS", 30, 365),
+    // Apply Bots' context profiles (profile.rs). Off: every Bot loads everything, as before.
+    Setting { key: "context_profiles", env: Some("CONTEXT_PROFILES"), default: 1, min: 0, max: 1, bool: true },
     // Tell a resumed session what changed in its instructions (memory, Bots, screen, clock). Off: it keeps the first ones, as before.
     Setting { key: "prompt_updates", env: Some("PROMPT_UPDATES"), default: 1, min: 0, max: 1, bool: true },
 ];

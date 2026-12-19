@@ -76,6 +76,18 @@ impl Adapter for Claude {
         if let Some(e) = &input.effort {
             a.extend(["--effort".into(), e.clone()]);
         }
+        // A context profile: what is not loaded is not re-read on every call. Limited tools always come with no MCP (see profile.rs).
+        if let Some(p) = &input.profile {
+            if let Some(t) = &p.tools {
+                a.extend(["--tools".into(), t.join(",")]);
+            }
+            if p.tools.is_some() || !p.mcp {
+                a.push("--strict-mcp-config".into());
+            }
+            if !p.skills {
+                a.push("--disable-slash-commands".into());
+            }
+        }
         a.extend(["--".into(), input.prompt.clone()]);
         a
     }
@@ -346,6 +358,19 @@ mod tests {
         assert_eq!(d.len(), 1, "one detail, the first result's");
         assert_eq!(d[0].turns.len(), 1, "no sub-agent call, no synthetic one");
         assert_eq!(u.len(), 2, "a second result still counts its tokens");
+    }
+
+    #[test]
+    fn a_profile_limits_tools_mcp_and_skills_before_the_prompt() {
+        let input = |profile| RunInput {
+            prompt: "go".into(), system: String::new(), session_id: None, cwd: ".".into(), model: None, effort: None, profile,
+            env: Default::default(), state_dir: ".".into(),
+        };
+        let args = |p| Claude::default().args(&input(p), &mut Vec::new()).join(" ");
+        assert!(!args(None).contains("--tools") && !args(None).contains("--strict-mcp-config"));
+        let chat = args(crate::profile::get("chat"));
+        assert!(chat.contains("--tools Bash,Read,WebFetch,WebSearch --strict-mcp-config --disable-slash-commands") && chat.ends_with("-- go"), "{chat}");
+        assert!(!args(crate::profile::get("developer")).contains("--disable-slash-commands"));
     }
 
     #[test]

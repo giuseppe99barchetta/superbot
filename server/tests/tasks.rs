@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 const FAKE_HARNESS: &str = r#"#!/bin/sh
 for PROMPT; do case "$LAST" in --session-id|--resume|resume) SESSION=$PROMPT;; esac; LAST=$PROMPT; done
 echo "$BOT_ID $(printf %s "$PROMPT" | tr '\n' ' ')" >> "$FAKE_DIR/runs"
+echo "$BOT_ID $(printf %s "$*" | tr '\n' ' ')" >> "$FAKE_DIR/args"
 echo "start $BOT_RUN $BOT_ID $SESSION $PWD" >> "$FAKE_DIR/log"
 trap 'echo "end $BOT_RUN" >> "$FAKE_DIR/log"' EXIT
 say() { printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$1"; }
@@ -2794,7 +2795,7 @@ fn settings_are_for_the_logged_in_user_only() {
 fn a_saved_setting_wins_over_the_env_until_removed() {
     let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("MAX_WORKERS", "5")]);
     let v = s.json("GET", "/api/settings", Value::Null);
-    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("prompt_updates")]);
+    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("context_profiles"), json!("prompt_updates")]);
     assert_eq!(setting(&s, "session_days"), json!({ "key": "session_days", "value": 30, "source": "default", "default": 30, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "session_idle_days"), json!({ "key": "session_idle_days", "value": 7, "source": "default", "default": 7, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "max_workers"), json!({ "key": "max_workers", "value": 5, "source": "env", "default": 5, "min": 1, "max": 6, "type": "int" }));
@@ -4333,4 +4334,26 @@ fn frontend_screen_preview_is_passive() {
     assert_eq!(s.http("GET", &path(&a), Value::Null), (200, "jpeg".into()));
     assert!(s.read("captures").contains("-display :951 -window root -resize 480x270"));
     let _ = std::fs::remove_file("/tmp/.X11-unix/X951");
+}
+
+#[test]
+fn a_context_profile_limits_what_claude_loads_and_tells_the_bot() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let b = s.bot("Ben");
+    let run = |text: &str| {
+        s.user(&b, text);
+        s.idle();
+        s.read("args").lines().filter(|l| l.starts_with(&b)).last().unwrap().to_string()
+    };
+    let full = run("one");
+    assert!(!full.contains("--tools") && !full.contains("--strict-mcp-config") && !full.contains("Your tools are limited"), "{full}");
+    assert_eq!(s.http("PATCH", &format!("/api/bots/{b}"), json!({ "profile": "nonsense" })).0, 400);
+    assert_eq!(s.json("PATCH", &format!("/api/bots/{b}"), json!({ "profile": "chat" }))["profile"], "chat");
+    let chat = run("two");
+    assert!(chat.contains("--tools Bash,Read,WebFetch,WebSearch --strict-mcp-config --disable-slash-commands"), "{chat}");
+    // The Bot's session already has its first instructions: the limit reaches it as an update, like any rule.
+    assert!(s.raw_runs(&b)[1].contains("Your tools are limited to: Bash, Read, WebFetch, WebSearch"), "{}", s.raw_runs(&b)[1]);
+    assert_eq!(s.json("PUT", "/api/settings", json!({ "context_profiles": false }))["settings"].as_array().unwrap().len(), 9);
+    assert!(!run("three").contains("--tools"));
+    assert_eq!(s.json("PATCH", &format!("/api/bots/{b}"), json!({ "profile": "full" }))["profile"], Value::Null);
 }

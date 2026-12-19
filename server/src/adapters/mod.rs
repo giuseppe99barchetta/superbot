@@ -79,6 +79,8 @@ pub struct RunInput {
     pub model: Option<String>,
     /// Reasoning effort, in the harness's own words (e.g. "high").
     pub effort: Option<String>,
+    /// What to load on top of the instructions; None = everything. Only some harnesses can apply it.
+    pub profile: Option<crate::profile::Profile>,
     pub env: HashMap<String, String>,
     /// A private folder for this Bot's harness files.
     pub state_dir: PathBuf,
@@ -578,6 +580,7 @@ mod tests {
             cwd: home.clone(),
             model: None,
             effort: None,
+            profile: None,
             env: HashMap::from([("CODEX_HOME".to_string(), home.display().to_string())]),
             state_dir: home.clone(),
         };
@@ -614,6 +617,7 @@ mod tests {
             cwd: home.clone(),
             model: None,
             effort: None,
+            profile: None,
             env: HashMap::from([("CODEX_HOME".to_string(), home.display().to_string())]),
             state_dir: home.clone(),
         };

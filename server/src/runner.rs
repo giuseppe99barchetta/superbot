@@ -5,6 +5,7 @@
 use crate::adapters::{self, AbortReason, AgentEvent, RunInput, UsageDetail};
 use crate::db::{now, reply_text, Bot, BotPatch, Db, Message, Options, Settle, Task, UsageRun};
 use crate::screen::{self, Screens};
+use crate::profile::{self, Profile};
 use crate::prompt::{Part, Prompt, Seen};
 use crate::NoSecrets;
 use crate::settings;
@@ -240,7 +241,7 @@ impl App {
             if t.is_empty() { m.question.and_then(|q| q["title"].as_str().map(String::from)).unwrap_or_default() } else { t }
         });
         let mut v = json!({
-            "id": b.id, "name": b.name, "color": b.color, "shape": b.shape, "harness": b.harness, "model": b.model, "effort": b.effort,
+            "id": b.id, "name": b.name, "color": b.color, "shape": b.shape, "harness": b.harness, "model": b.model, "effort": b.effort, "profile": b.profile,
             "primary": b.primary, "hidden": b.hidden, "unread": b.unread, "preview": preview.unwrap_or_default(), "working": false,
         });
         v["active"] = json!(st.active(&b.id));
@@ -586,7 +587,8 @@ impl App {
                 None if dir.is_some() || self.screens.is_some() => env.extend(screen::own_browser(msg.id, &self.run_tmp(msg.id))),
                 None => {}
             }
-            let sys = self.system_prompt(&bot, dir, info.is_some());
+            let profile = if settings::get(&self.db, "context_profiles") == 1 { bot.profile.as_deref().and_then(profile::get) } else { None };
+            let sys = self.system_prompt(&bot, dir, info.is_some(), &profile);
             // A resumed session of a harness that fixed its prompt at the start hears what changed, once, before the message.
             let mut to_record = None::<Seen>;
             let (resumes_with_system, in_message) = adapters::get(&bot.harness).map_or((true, false), |a| (a.applies_system_on_resume(), a.instructions_in_message()));
@@ -627,6 +629,7 @@ impl App {
                 cwd: dir.unwrap_or(&self.cfg.workspace).to_path_buf(),
                 model: model.clone(),
                 effort: bot.effort.clone(),
+                profile,
                 env,
                 state_dir: self.bot_dir(&bot.id),
             };
@@ -1261,7 +1264,7 @@ impl App {
     }
 
     /// `dir` is the folder of a task. `screen`: this run uses the Bot's screen.
-    fn system_prompt(&self, bot: &Bot, dir: Option<&Path>, screen: bool) -> Prompt {
+    fn system_prompt(&self, bot: &Bot, dir: Option<&Path>, screen: bool, profile: &Option<Profile>) -> Prompt {
         let read = |p: PathBuf| std::fs::read_to_string(p).unwrap_or_default().trim().to_string();
         let others: Vec<String> =
             self.db.bots().iter().filter(|b| b.id != bot.id && !b.hidden).map(|b| format!("- {} (id {})", b.name, b.id)).collect();
@@ -1283,6 +1286,7 @@ impl App {
             false if self.screens.is_some() => OWN_BROWSER.to_string(),
             false => String::new(),
         };
+        let limits = profile.as_ref().map(profile::note).unwrap_or_default();
         let ws = dir.unwrap_or(&self.cfg.workspace).display().to_string();
         let (mem_path, user_path) = (self.memory_file(&bot.id).display().to_string(), self.user_file().display().to_string());
         let (mem, user_facts) = (read(self.memory_file(&bot.id)), read(self.user_file()));
@@ -1295,7 +1299,7 @@ They talk to you in a chat app, like messaging a coworker. Finish work end to en
 ## Your computer
 - You run on a Linux computer shared with the user's other Bots. Your working folder is {ws}.
 - Files, browser sign-ins, and credentials on it are shared by all Bots. Keep durable work in clear project folders.
-
+{limits}
 ## Memory
 - Your memory file: {mem_path}. It holds your job, the user's rules and preferences for you, and a short dated log of important work.
 - Shared facts about the user, used by every Bot: {user_path}. Name, time zone, and similar.
@@ -1335,7 +1339,7 @@ Current time: {now}."#
             parts: vec![
                 part("identity", format!("{name}|{user}|{primary}")),
                 // Full path: some harnesses run commands in a login shell that resets PATH.
-                part("rules", format!("{botctl}|{update}|{task}|{bots}|{ws}|{mem_path}|{user_path}")),
+                part("rules", format!("{botctl}|{update}|{task}|{bots}|{ws}|{mem_path}|{user_path}|{limits}")),
                 part("screen", screen),
                 part("others", others),
                 part("memory", mem),
