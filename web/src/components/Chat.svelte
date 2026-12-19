@@ -1,7 +1,7 @@
 <script lang="ts">
   // Developer A: the chat. Header, messages (Markdown, cards, events), the live answer, empty state, then the composer.
   import { tick, onDestroy } from "svelte";
-  import { attachments, branchContext, codeBlocks } from "../lib/workspace.ts";
+  import { attachments, branchContext, codeBlocks, userText } from "../lib/workspace.ts";
   import { messageContext } from "../lib/api.ts";
   import { store, botState } from "../lib/store.svelte.ts";
   import { md } from "../lib/md.ts";
@@ -141,9 +141,20 @@
     reveal();
     return () => { cancelled = true; loading = false; };
   });
-  const done = (btn: HTMLElement) => { btn.classList.add("is-done"); setTimeout(() => btn.classList.remove("is-done"), 1200); };
+  const done = (btn: HTMLElement) => {
+    const label = btn.getAttribute("aria-label") ?? "";
+    btn.classList.add("is-done"); btn.setAttribute("aria-label", "Copied"); btn.title = "Copied";
+    setTimeout(() => { btn.classList.remove("is-done"); btn.setAttribute("aria-label", label); btn.title = "Copy"; }, 1200);
+  };
+  // Clipboard API needs a secure context; over plain HTTP fall back to a hidden textarea + execCommand.
+  const legacyCopy = (text: string) => {
+    const t = Object.assign(document.createElement("textarea"), { value: text });
+    t.style.cssText = "position:fixed;opacity:0"; document.body.append(t); t.select();
+    try { return document.execCommand("copy"); } finally { t.remove(); }
+  };
   const copy = (btn: HTMLElement, text: string) =>
-    navigator.clipboard?.writeText(text).then(() => done(btn), () => store.toast("Couldn't copy: the browser said no."));
+    (navigator.clipboard?.writeText(text) ?? Promise.reject()).catch(() => legacyCopy(text) || Promise.reject())
+      .then(() => done(btn), () => store.toast("Couldn't copy: the browser said no."));
 
   // Copy a code block; and a message's actions: Copy (what you read), Copy Markdown, Quote, Retry. Icons turn into a check for a moment.
   let tapped = $state<number | null>(null);
@@ -304,7 +315,7 @@
             {#if older.length && i === older.length}<div class="day">Recent messages</div>{/if}
             {#if i === 0 || dayOf(m.at) !== dayOf(list[i - 1].at)}<div class="day"><span>{dayLabel(m.at)}</span></div>{/if}
             {#if m.role === "user"}
-              <div class="msg you" class:fresh={fresh(m)} data-mid={m.id}><div class="bubble prose">{#each m.text.split("\n") as line, j (j)}{#if j}<br />{/if}{line}{/each}</div><time datetime={new Date(m.at).toISOString()}>{hhmm(m.at)}</time>{@render actions(m, false)}</div>
+              <div class="msg you" class:fresh={fresh(m)} data-mid={m.id}>{#if userText(m.text) || !attachments(m.text,m.botId).length}<div class="bubble prose">{#each userText(m.text).split("\n") as line, j (j)}{#if j}<br />{/if}{line}{/each}</div>{/if}<time datetime={new Date(m.at).toISOString()}>{hhmm(m.at)}</time>{@render actions(m, false)}</div>
             {:else if m.role === "routine"}
               <div class="event" data-mid={m.id} data-kind="routine" class:fresh={fresh(m)}><Icon name="routine" /><span><b>Routine</b> · {m.text}</span><span class="event-meta">{hhmm(m.at)}</span></div>
             {:else if m.role === "peer" || m.role === "reply"}

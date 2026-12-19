@@ -30,6 +30,11 @@ export function attachments(text: string, bot: string): Resource[] {
     .map(hit => ({ bot, area: "attachments", path: hit[1] }));
 }
 
+/** What the user typed: the "Attachment: name / File path: ..." lines the composer adds for the Bot are not shown (the chip is). */
+export function userText(text: string) {
+  return text.replace(/^Attachment: [^\r\n]*\r?\nFile path: [^\r\n]*(\r?\n|$)/gm, "").trim();
+}
+
 export function branchContext(messages: Message[], id: number) {
   const end = messages.findIndex(m => m.id === id);
   if (end < 0) return "";
