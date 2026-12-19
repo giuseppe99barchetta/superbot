@@ -122,7 +122,7 @@
   .nb-create:disabled { opacity: .45; cursor: not-allowed; }
   .send-error { margin: 0; }
   @media (max-width: 720px) {
-    .nb { inset: var(--vvt, 0px) 0 auto; margin: 0; width: 100%; max-width: none; height: var(--vvh, 100%); max-height: var(--vvh, 100%); border-radius: 0;
+    .nb { inset: var(--vvt, 0px) 0 auto; margin: 0; width: 100%; max-width: none; height: var(--vvh, var(--fullh, 100%)); max-height: var(--vvh, var(--fullh, 100%)); border-radius: 0;
       border-top: env(safe-area-inset-top) solid var(--bg-raised); } /* a border, not padding: the sheet scrolls and padding would go under the status bar */
     .nb-body { grid-template-columns: 1fr; }
     .nb-preview { aspect-ratio: auto; padding: 16px; }

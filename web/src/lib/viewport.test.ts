@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { vvState, followViewport } from "./viewport.ts";
+import { vvState, followViewport, fullH } from "./viewport.ts";
 
 test("keyboard open: height and offset follow the visual viewport", () => {
   assert.deepEqual(vvState({ height: 510, offsetTop: 0 }, 844), { h: 510, top: 0, kb: true });
@@ -71,5 +71,29 @@ test("keyboard closed with stale sizes for a few frames: the 300ms recheck clear
   r.win.document.activeElement = null; r.win.innerHeight = 956; r.vv.height = 897; // sizes settle, no event fires
   await new Promise((res) => setTimeout(res, 320));
   assert.equal(r.kb(), false); assert.equal(r.props.has("--vvh"), false);
+  stop();
+});
+
+const PWA = { innerHeight: 897, innerWidth: 440, vvHeight: 897, screenWidth: 440, screenHeight: 956 }; // real iPhone, black-translucent
+test("fullH: iOS standalone portrait, layout viewport short by the status bar -> screen.height", () => {
+  assert.equal(fullH(PWA, true, false), 956);
+  assert.equal(fullH({ ...PWA, innerHeight: 479, vvHeight: 479 }, true, true), 0); // keyboard open: --vvh rules
+  assert.equal(fullH({ ...PWA, innerHeight: 479, vvHeight: 479 }, true, false), 0); // keyboard not yet flagged: 477px is no status bar
+  assert.equal(fullH({ ...PWA, innerHeight: 956, vvHeight: 897 }, true, false), 0); // innerHeight already full
+  assert.equal(fullH({ innerHeight: 440, innerWidth: 956, vvHeight: 440, screenWidth: 440, screenHeight: 956 }, true, false), 0); // landscape
+  assert.equal(fullH({ innerHeight: 800, innerWidth: 1280, vvHeight: 800, screenWidth: 1280, screenHeight: 800 }, false, false), 0); // desktop
+  assert.equal(fullH(PWA, false, false), 0); // Safari tab / Android
+});
+test("followViewport sets --fullh in the iOS PWA and drops it with the keyboard", async () => {
+  const r = rig(440, 897); const ta = { tagName: "TEXTAREA" };
+  Object.assign(r.win, { screen: { width: 440, height: 956 }, navigator: { standalone: true } });
+  const stop = followViewport(r.win as unknown as Window, r.root);
+  assert.equal(r.props.get("--fullh"), "956px"); assert.equal(r.kb(), false);
+  r.win.document.activeElement = ta; r.win.innerHeight = r.vv.height = 479; await r.fire(r.win, "resize");
+  assert.equal(r.kb(), true); assert.equal(r.props.has("--fullh"), false); assert.equal(r.props.get("--vvh"), "479px");
+  r.win.document.activeElement = null; r.win.innerHeight = r.vv.height = 897; await r.fire(r.win, "focusout");
+  assert.equal(r.props.get("--fullh"), "956px"); assert.equal(r.props.has("--vvh"), false);
+  r.win.innerWidth = 956; r.win.innerHeight = r.vv.height = 440; await r.fire(r.win, "orientationchange");
+  assert.equal(r.props.has("--fullh"), false); // landscape
   stop();
 });

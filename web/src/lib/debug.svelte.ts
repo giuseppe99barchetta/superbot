@@ -26,7 +26,7 @@ export function snapshot(win: Window = window, doc: Document = document): string
     `screen.height ${win.screen.height}  standalone ${standalone}`,
     `safe-area top ${safeT}  bottom ${safeB}`,
     `--vvh ${root.style.getPropertyValue("--vvh") || "(unset)"}  --vvt ${root.style.getPropertyValue("--vvt") || "(unset)"}  data-kb ${root.hasAttribute("data-kb")}`,
-    `baseline ${lastVV.base}  kb computed ${lastVV.kb}`,
+    `baseline ${lastVV.base}  kb computed ${lastVV.kb}  fullh ${lastVV.fullh || "(unset)"}`,
     `body    ${box(doc.body)}`,
     `dock    ${box(doc.querySelector(".dock"))}`,
     `composer ${box(composer)}`,
