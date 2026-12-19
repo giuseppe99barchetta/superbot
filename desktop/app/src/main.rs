@@ -1,12 +1,13 @@
 // SuperBot desktop shell: shows the web UI of the configured server; the UI itself is unchanged.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-use std::{path::PathBuf, sync::atomic::{AtomicU64, Ordering::SeqCst}, time::Duration};
+use std::{path::PathBuf, sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst}, time::Duration};
 
 use superbot_desktop_core as core;
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     webview::{NewWindowResponse, PageLoadEvent},
+    image::Image,
     AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as _};
@@ -31,6 +32,32 @@ static STARTED: AtomicU64 = AtomicU64::new(0);
 static DONE: AtomicU64 = AtomicU64::new(0);
 /// Windows opened for a server so far: each one gets a new label (see core::main_label).
 static WINDOWS: AtomicU64 = AtomicU64::new(0);
+/// The server answered at least once, and whether its last page load worked. Before the first success a failure
+/// shows the error window ("Change address"); after it the shell reconnects on its own.
+static EVER_LOADED: AtomicBool = AtomicBool::new(false);
+static LAST_OK: AtomicBool = AtomicBool::new(false);
+static RECONNECTING: AtomicBool = AtomicBool::new(false);
+
+/// The server went away after it had worked: load the page again with a growing pause until it answers.
+/// The page's own banner covers an open page; this covers a reload that met a dead server. Never builds a window.
+fn reconnect(app: &AppHandle, label: String, url: Url) {
+    if RECONNECTING.swap(true, SeqCst) { return; }
+    LAST_OK.store(false, SeqCst);
+    log(app, "server lost, reconnecting");
+    if let Some(t) = app.tray_by_id("main") { let _ = t.set_tooltip(Some("SuperBot: server not reachable, reconnecting")); }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut n = 0u32;
+        loop {
+            std::thread::sleep(core::backoff(n));
+            n = n.saturating_add(1);
+            let Some(w) = app.get_webview_window(&label) else { break };
+            if LAST_OK.load(SeqCst) { break; }
+            let _ = w.navigate(url.clone());
+        }
+        RECONNECTING.store(false, SeqCst);
+    });
+}
 
 fn setup_window(app: &AppHandle) -> tauri::Result<()> {
     WebviewWindowBuilder::new(app, "setup", WebviewUrl::App("index.html".into())).title("SuperBot").inner_size(480.0, 320.0).build()?;
@@ -68,6 +95,8 @@ fn open_main(app: &AppHandle, url: &Url) -> tauri::Result<()> {
         // Kept explicit: the page may remove the native bar (titlebar_ready), and the window must stay resizable with its shadow.
         .resizable(true)
         .shadow(true)
+        // Tauri's own drop handler swallows file drops on Windows: the page's drag and drop (chat attachments) needs this off.
+        .disable_drag_drop_handler()
         .on_navigation(move |u| {
             let own = core::nav_allowed(&nav, u);
             log(&a_nav, &format!("navigate {} {}", if own { "allow" } else { "deny" }, core::log_url(u)));
@@ -82,17 +111,24 @@ fn open_main(app: &AppHandle, url: &Url) -> tauri::Result<()> {
                     // A new page has no custom bar yet: native controls back until it asks again.
                     let _ = w.set_decorations(true);
                     let n = STARTED.fetch_add(1, SeqCst) + 1;
+                    let (label, again) = (w.label().to_string(), load.clone());
                     // No "finished" in time (offline, TLS error, hang): say so instead of a blank window.
                     std::thread::spawn(move || {
                         std::thread::sleep(LOAD_TIMEOUT);
-                        if DONE.load(SeqCst) < n { show_error(&app, "The server did not answer in time."); }
+                        if DONE.load(SeqCst) < n {
+                            if EVER_LOADED.load(SeqCst) { reconnect(&app, label, again); } else { show_error(&app, "The server did not answer in time."); }
+                        }
                     });
                 }
                 PageLoadEvent::Finished => {
                     DONE.store(STARTED.load(SeqCst), SeqCst);
                     log(&a_load, &format!("load finished {}", core::log_url(p.url())));
                     if core::load_failed(&load, p.url()) {
-                        std::thread::spawn(move || show_error(&app, "The server could not be reached."));
+                        let (label, again) = (w.label().to_string(), load.clone());
+                        std::thread::spawn(move || if EVER_LOADED.load(SeqCst) { reconnect(&app, label, again) } else { show_error(&app, "The server could not be reached.") });
+                    } else {
+                        EVER_LOADED.store(true, SeqCst);
+                        LAST_OK.store(true, SeqCst);
                     }
                 }
             }
@@ -152,6 +188,30 @@ async fn titlebar_ready(window: WebviewWindow) -> Result<(), String> {
     window.set_decorations(false).map_err(|e| e.to_string())
 }
 
+/// The page reports its unread count and what the Bots are doing (payload checked in core::parse_status):
+/// tray tooltip and icon colour everywhere, taskbar overlay on Windows, dock/launcher badge where the system has one.
+#[tauri::command]
+async fn set_status(app: AppHandle, window: WebviewWindow, unread: i64, state: String) -> Result<(), String> {
+    if !core::is_main(window.label()) { return Err("Not allowed".into()); }
+    let s = core::parse_status(unread, &state)?;
+    let rgb = core::status_rgb(s.work);
+    if let Some(t) = app.tray_by_id("main") {
+        let _ = t.set_tooltip(Some(core::status_tooltip(&s)));
+        if let Some(i) = app.default_window_icon()
+            && let Some(px) = core::dot_on(i.rgba(), i.width(), i.height(), rgb)
+        {
+            let _ = t.set_icon(Some(Image::new_owned(px, i.width(), i.height())));
+        }
+    }
+    #[cfg(windows)]
+    {
+        let on = s.unread > 0 || s.work == core::Work::Waiting;
+        let _ = window.set_overlay_icon(on.then(|| Image::new_owned(core::disc(16, rgb), 16, 16)));
+    }
+    let _ = window.set_badge_count((s.unread > 0).then_some(i64::from(s.unread)));
+    Ok(())
+}
+
 /// Only the error page may call this: forget the address and go back to the first-run page.
 #[tauri::command]
 async fn change_address(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
@@ -169,7 +229,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![save_url, change_address, titlebar_ready])
+        .invoke_handler(tauri::generate_handler![save_url, change_address, titlebar_ready, set_status])
         .on_window_event(|w, e| {
             if let (WindowEvent::CloseRequested { api, .. }, true) = (e, core::is_main(w.label())) {
                 api.prevent_close();
@@ -192,7 +252,7 @@ fn main() {
                 &PredefinedMenuItem::separator(h)?,
                 &MenuItem::with_id(h, "quit", "Quit", true, None::<&str>)?,
             ])?;
-            let mut tray = TrayIconBuilder::new()
+            let mut tray = TrayIconBuilder::with_id("main")
                 .tooltip("SuperBot")
                 .menu(&menu)
                 .show_menu_on_left_click(false)

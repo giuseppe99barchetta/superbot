@@ -1,5 +1,5 @@
 //! Pure logic of the desktop shell (no GUI libraries): URL rules, config file, remote capability.
-use std::{fs, io, path::Path};
+use std::{fs, io, path::Path, time::Duration};
 use url::{Host, Url};
 
 /// The one thing the app stores: the origin of the SuperBot server. No secrets.
@@ -88,7 +88,7 @@ pub const REMOTE_PERMISSIONS: [&str; 9] = [
     "core:window:allow-minimize", "core:window:allow-toggle-maximize", "core:window:allow-close", "core:window:allow-start-dragging",
     "core:window:allow-internal-toggle-maximize", "core:window:allow-is-maximized",
 ];
-pub const REMOTE_APP_PERMISSION: &str = "allow-titlebar-ready";
+pub const REMOTE_APP_PERMISSIONS: [&str; 2] = ["allow-titlebar-ready", "allow-set-status"];
 
 /// Every server address gets a window with a label never used before, and its own capability for that label only:
 /// Tauri keeps the permissions of a label for the life of the process, so an old origin must not find them on a new window.
@@ -109,15 +109,100 @@ pub fn remote_capability(url: &Url, label: &str) -> String {
         "windows": [label],
         "local": false,
         "remote": { "urls": [format!("{}/*", url.origin().ascii_serialization())] },
-        "permissions": REMOTE_PERMISSIONS.iter().chain([&REMOTE_APP_PERMISSION]).collect::<Vec<_>>(),
+        "permissions": REMOTE_PERMISSIONS.iter().chain(REMOTE_APP_PERMISSIONS.iter()).collect::<Vec<_>>(),
     }).to_string()
 }
+
+/// What the page tells the shell about the Bots: unread chats and what the team is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Work { Idle, Working, Waiting }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Status { pub unread: u32, pub work: Work }
+
+const MAX_UNREAD: i64 = 999;
+
+/// The page is not trusted with more than a small number and a fixed word.
+pub fn parse_status(unread: i64, state: &str) -> Result<Status, String> {
+    let work = match state { "idle" => Work::Idle, "work" => Work::Working, "wait" => Work::Waiting, _ => return Err("Unknown state".into()) };
+    if unread < 0 { return Err("Bad count".into()); }
+    Ok(Status { unread: unread.min(MAX_UNREAD) as u32, work })
+}
+
+pub fn status_tooltip(s: &Status) -> String {
+    let what = match s.work { Work::Idle => "All quiet", Work::Working => "Bots at work", Work::Waiting => "Waiting for you" };
+    match s.unread { 0 => format!("SuperBot: {what}"), n => format!("SuperBot: {what}, {n} unread") }
+}
+
+pub fn status_rgb(w: Work) -> [u8; 3] {
+    match w { Work::Idle => [0x8a, 0x93, 0xa0], Work::Working => [0x3b, 0x82, 0xf6], Work::Waiting => [0xf5, 0x9e, 0x0b] }
+}
+
+/// RGBA of the icon with a coloured dot in the bottom-right corner (the tray icon that shows the state).
+pub fn dot_on(rgba: &[u8], w: u32, h: u32, rgb: [u8; 3]) -> Option<Vec<u8>> {
+    if w == 0 || h == 0 || rgba.len() != (w as usize) * (h as usize) * 4 { return None; }
+    let mut out = rgba.to_vec();
+    let (r, cx, cy) = (w.min(h) as f32 * 0.22, w as f32 * 0.74, h as f32 * 0.74);
+    for y in 0..h { for x in 0..w {
+        let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+        if d <= r {
+            let i = ((y * w + x) * 4) as usize;
+            out[i..i + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+        } else if d <= r * 1.35 { // thin light ring so the dot reads on any background
+            let i = ((y * w + x) * 4) as usize;
+            out[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+        }
+    } }
+    Some(out)
+}
+
+/// A plain disc for the taskbar overlay (Windows), `size` pixels square.
+pub fn disc(size: u32, rgb: [u8; 3]) -> Vec<u8> {
+    let c = size as f32 / 2.0;
+    (0..size * size).flat_map(|i| {
+        let (x, y) = ((i % size) as f32 + 0.5, (i / size) as f32 + 0.5);
+        if ((x - c).powi(2) + (y - c).powi(2)).sqrt() <= c { [rgb[0], rgb[1], rgb[2], 255] } else { [0; 4] }
+    }).collect()
+}
+
+/// Seconds to wait before reconnect attempt `n` (0 is the first): 2, 4, 8, 16, then 30 for good.
+pub fn backoff(n: u32) -> Duration { Duration::from_secs((2u64 << n.min(4)).min(30)) }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     fn ok(s: &str) -> String { validate_url(s).unwrap().to_string() }
     fn bad(s: &str) { assert!(validate_url(s).is_err(), "{s}"); }
+
+    #[test]
+    fn status_is_validated() {
+        assert_eq!(parse_status(3, "wait").unwrap(), Status { unread: 3, work: Work::Waiting });
+        assert_eq!(parse_status(1_000_000, "idle").unwrap().unread, 999);
+        assert!(parse_status(-1, "idle").is_err());
+        for bad in ["", "WORK", "work ", "<b>"] { assert!(parse_status(0, bad).is_err(), "{bad}"); }
+        assert_eq!(status_tooltip(&parse_status(0, "idle").unwrap()), "SuperBot: All quiet");
+        assert_eq!(status_tooltip(&parse_status(2, "work").unwrap()), "SuperBot: Bots at work, 2 unread");
+        assert_ne!(status_rgb(Work::Idle), status_rgb(Work::Waiting));
+    }
+
+    #[test]
+    fn dot_and_disc_draw_inside_the_image() {
+        let base = vec![10u8; 32 * 32 * 4];
+        let d = dot_on(&base, 32, 32, [1, 2, 3]).unwrap();
+        assert_eq!(d.len(), base.len());
+        assert_eq!(&d[(24 * 32 + 24) * 4..][..4], &[1, 2, 3, 255]); // inside the dot
+        assert_eq!(&d[..4], &base[..4]); // the corner is untouched
+        assert!(dot_on(&base, 31, 32, [0; 3]).is_none() && dot_on(&[], 0, 0, [0; 3]).is_none());
+        let o = disc(16, [9, 9, 9]);
+        assert_eq!((o.len(), &o[(8 * 16 + 8) * 4..][..4], &o[..4]), (16 * 16 * 4, &[9, 9, 9, 255][..], &[0, 0, 0, 0][..]));
+    }
+
+    #[test]
+    fn backoff_grows_then_stops_at_30s() {
+        let s: Vec<u64> = (0..8).map(|n| backoff(n).as_secs()).collect();
+        assert_eq!(s, [2, 4, 8, 16, 30, 30, 30, 30]);
+        assert_eq!(backoff(u32::MAX).as_secs(), 30);
+    }
 
     #[test]
     fn open_chat_script_takes_plain_ids_only() {
@@ -216,9 +301,9 @@ mod tests {
         assert_eq!(v["remote"]["urls"], serde_json::json!(["https://a.example.com:8443/*"]));
         let p: Vec<&str> = v["permissions"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
         assert_eq!(v["local"], false);
-        assert_eq!(p.len(), 10);
+        assert_eq!(p.len(), 11);
         // Never fs, shell, http, or any window call beyond minimize/maximize/close/drag/read-maximized.
-        assert!(p.iter().all(|p| p.starts_with("notification:") || p.starts_with("core:window:allow-") || *p == "allow-titlebar-ready"));
-        assert!(!p.iter().any(|p| p.contains("destroy") || p.contains("decorations") || p.contains("set-")));
+        assert!(p.iter().all(|p| p.starts_with("notification:") || p.starts_with("core:window:allow-") || *p == "allow-titlebar-ready" || *p == "allow-set-status"));
+        assert!(!p.iter().any(|p| p.contains("destroy") || p.contains("decorations") || p.starts_with("core:window:allow-set-")));
     }
 }

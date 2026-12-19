@@ -9,6 +9,7 @@ import { money, sumCost } from "./format.ts";
 import { taskDraft } from "./taskdraft.svelte.ts";
 import { away } from "./away.svelte.ts";
 import { readProjects, type Project } from "./workspace.ts";
+import { backoffMs } from "./backoff.ts";
 
 export type View = "chat" | "inbox" | "tasks" | "team" | "search" | "workspace";
 export type Pane = "list" | "main" | "panel"; // phone: the one pane on screen
@@ -196,6 +197,7 @@ export class Store {
   #toOpen: string | null = null; // a new Bot, opened as soon as it's known
   #es: EventSource | null = null;
   #reconnect: ReturnType<typeof setTimeout> | undefined;
+  #lost = 0; // failed reconnects in a row, for the growing pause
   #screenTimer: ReturnType<typeof setInterval> | undefined;
   #toastId = 0;
 
@@ -298,7 +300,7 @@ export class Store {
     if (this.#es && this.#es.readyState !== EventSource.CLOSED) return;
     const es = (this.#es = new EventSource("/api/events"));
     const old = () => this.#es !== es; // a stream that was replaced says nothing more
-    es.onopen = () => { if (old()) return; this.online = true; this.load(); }; // also after a reconnect, in case updates were missed
+    es.onopen = () => { if (old()) return; this.online = true; this.#lost = 0; this.load(); }; // also after a reconnect, in case updates were missed
     es.onmessage = (ev) => {
       if (old()) return;
       const e = JSON.parse(ev.data) as ServerEvent;
@@ -312,7 +314,7 @@ export class Store {
       if (old()) return;
       this.online = false;
       if (!this.bots.length) this.loadError ??= "trying again…";
-      if (es.readyState === EventSource.CLOSED) this.#reconnect = setTimeout(() => this.checkSession().then((ok) => ok && this.connect()), 2000);
+      if (es.readyState === EventSource.CLOSED) this.#reconnect = setTimeout(() => this.checkSession().then((ok) => ok && this.connect()), backoffMs(this.#lost++));
     };
   }
 

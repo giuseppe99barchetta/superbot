@@ -6,6 +6,7 @@
 </script>
 
 <script lang="ts">
+  import { pastedFiles } from "../lib/paste.ts";
   import Voice from "./Voice.svelte";
   // Developer A: what you write to the Bot. Enter sends, Shift+Enter adds a line, the text is never lost.
   import { store } from "../lib/store.svelte.ts";
@@ -33,6 +34,14 @@
     if (!id) return;
     await store.attachFiles(id, files);
     if (b?.id === id) area?.focus();
+  }
+
+  function paste(e: ClipboardEvent) {
+    const files = pastedFiles(e.clipboardData);
+    if (!files.length || !b) return;
+    e.preventDefault();
+    if (uploading || busy || held) return void store.toast("Finish the current upload or send before adding files.");
+    store.attachFiles(b.id, files);
   }
 
   // Meanwhile the field is read-only, so a second Enter can't send it twice.
@@ -146,7 +155,7 @@
   <p class="sr-only" role="status">{popOpen ? `${hits.length} saved ${hits.length === 1 ? "prompt" : "prompts"}. Arrow keys to choose, Enter to use.` : ""}</p>
   <form class="composer" bind:this={form} onsubmit={submit}>
     <textarea bind:this={area} rows="1" role="combobox" aria-haspopup="listbox" aria-autocomplete="list" aria-expanded={popOpen} aria-controls="slash-list" aria-activedescendant={popOpen ? `slash-o-${pa}` : undefined} autocomplete="off" enterkeyhint="send" aria-label="Message {b?.name ?? ''}" placeholder="Message {b?.name ?? ''}…"
-      readonly={busy} bind:value={store.input} onkeydown={keydown} onkeyup={release} onblur={release}></textarea>
+      readonly={busy} bind:value={store.input} onpaste={paste} onkeydown={keydown} onkeyup={release} onblur={release}></textarea>
     <div class="composer-bar">
       <input type="file" multiple hidden bind:this={picker} onchange={attach} />
       {#if !busy && !held}<Voice />{/if}

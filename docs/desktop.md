@@ -25,7 +25,13 @@ Type the address of your server: `https://…` (plain `http://` only for `localh
 - The first-run page has a strict CSP. For the server's pages the CSP is the server's own: the app doesn't add one.
 
 ## Build
-`cd desktop && cargo test -p superbot-desktop-core`. The app needs the Tauri system libraries (Linux: `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`); then `cargo tauri build` in `desktop/app`. Icons were made with `cargo tauri icon` from a plain placeholder: replace `desktop/app/icons`.
+`cd desktop && cargo test -p superbot-desktop-core`. The app needs the Tauri system libraries (Linux: `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`); then `cargo tauri build` in `desktop/app`. Icons: `desktop/app/icon-src/icon.svg` (the Squish robot) rendered to a 1024 px PNG, then `npx @tauri-apps/cli icon <png> -o desktop/app/icons`; keep only the ico, icns and png files already there.
 
 ## Limits
 Notification click, signing, auto-update and a changeable URL in the UI are not done. The server must be at the root of its address (a path is dropped).
+
+## Live status, attachments, reconnecting
+- The page sends the tray its unread count and state (Bots at work, waiting for you, all quiet): tooltip and a coloured dot on the tray icon everywhere, a taskbar overlay on Windows, a badge count where the system has one.
+- A system notification for an approval says so; a click opens that Bot's chat, where the card with Approve/Reject is. There are no buttons on the notification itself.
+- Files can be dropped on the chat or pasted (a screenshot becomes `screenshot-<time>.png`); they are uploaded like the paperclip does.
+- If the server goes away after it had worked, the page shows its "Connection lost" banner and reconnects with growing pauses (2 s up to 30 s); a reload that meets a dead server is retried the same way. The error page with "Change address" shows only if the server never answered.

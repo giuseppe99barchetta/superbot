@@ -3,7 +3,7 @@
 // reports no click (Windows once the toast moved to the Action Center), coming back to the window soon after one opens that Bot's chat.
 import { toShow } from "./notify.ts";
 import type { Store } from "./store.svelte.ts";
-import type { ServerEvent } from "./types.ts";
+import type { Bot, ServerEvent } from "./types.ts";
 
 type Plugin = { isPermissionGranted(): Promise<boolean>; requestPermission(): Promise<string>; sendNotification(o: { title: string; body?: string; extra?: { botId: string } }): void };
 const plugin = () => (globalThis as { __TAURI__?: { notification?: Plugin } }).__TAURI__?.notification;
@@ -13,6 +13,33 @@ export const BACK_MS = 30_000;
 /** Wraps `store.apply` like notify.watch does; a no-op in a normal browser. */
 export function watch(store: Store) {
   try { hook(store); } catch { /* the shell's extras must never stop the app from starting */ }
+  try { pushStatus(store); } catch { /* same */ }
+}
+
+export type Summary = { unread: number; state: "idle" | "work" | "wait" };
+/** Unread chats, and the team's state: waiting for the CEO beats working beats quiet. */
+export function summarize(bots: Bot[], isRead: (b: Bot) => boolean): Summary {
+  const own = bots.filter((b) => !b.hidden);
+  return {
+    unread: own.filter((b) => !isRead(b)).length,
+    state: own.some((b) => b.pending?.length || b.attention === "wait") ? "wait" : own.some((b) => b.working || b.active > 0) ? "work" : "idle",
+  };
+}
+export const STATUS_MS = 2000;
+
+/** Tells the shell (tray tooltip and icon, taskbar badge) when the summary changes; the shell checks the payload again. */
+function pushStatus(store: Store) {
+  const core = tauri()?.core;
+  if (!core) return;
+  let last = "";
+  const tick = () => {
+    const s = summarize(store.bots, store.isRead), k = JSON.stringify(s);
+    if (k === last) return;
+    last = k;
+    core.invoke("set_status", s).catch(() => { last = ""; }); // not delivered: try again at the next tick
+  };
+  setInterval(tick, STATUS_MS);
+  tick();
 }
 
 function hook(store: Store) {
@@ -43,7 +70,7 @@ export const showTitleBar = (tauri: boolean, platform: string) => tauri && !/mac
 export const maxLabel = (maximized: boolean) => (maximized ? "Restore" : "Maximize");
 
 type Win = { minimize(): Promise<void>; toggleMaximize(): Promise<void>; close(): Promise<void>; isMaximized(): Promise<boolean> };
-type Tauri = { core?: { invoke(c: string): Promise<unknown> }; window?: { getCurrentWindow(): Win } };
+type Tauri = { core?: { invoke(c: string, args?: Record<string, unknown>): Promise<unknown> }; window?: { getCurrentWindow(): Win } };
 const tauri = () => (globalThis as { __TAURI__?: Tauri }).__TAURI__;
 
 export const wantsTitleBar = () => showTitleBar(!!tauri()?.window, (navigator as { userAgentData?: { platform: string } }).userAgentData?.platform ?? navigator.platform);

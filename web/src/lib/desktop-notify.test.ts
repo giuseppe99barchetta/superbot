@@ -34,3 +34,34 @@ test("focus soon after a notification opens its chat once; late focus does not",
   try { r.on.focus({}); } finally { Date.now = now; }
   assert.deepEqual(r.opened, ["b2"]);
 });
+
+import { summarize, STATUS_MS } from "./desktop.ts";
+import { toShow } from "./notify.ts";
+
+const bot = (o: any) => ({ hidden: false, pending: [], working: false, active: 0, unread: false, ...o });
+test("summary: waiting beats working beats quiet; unread counts only unread, visible Bots", () => {
+  const read = (b: any) => !b.unread;
+  assert.deepEqual(summarize([], read), { unread: 0, state: "idle" });
+  assert.deepEqual(summarize([bot({ working: true, unread: true }), bot({ unread: true, hidden: true })], read), { unread: 1, state: "work" });
+  assert.deepEqual(summarize([bot({ active: 1 })], read).state, "work");
+  assert.equal(summarize([bot({ working: true }), bot({ pending: [{ id: 1 }] })], read).state, "wait");
+  assert.equal(summarize([bot({ attention: "wait" })], read).state, "wait");
+});
+
+test("the shell hears only changes, and a failed delivery is tried again", async () => {
+  const calls: any[] = []; let fail = true, timer: any;
+  Object.assign(globalThis, { __TAURI__: { core: { invoke: async (c: string, a: any) => { calls.push([c, a]); if (fail) throw new Error("x"); } } }, setInterval: (f: any, ms: number) => { assert.equal(ms, STATUS_MS); timer = f; return 1; } });
+  const store: any = { apply() {}, bots: [bot({ working: true })], isRead: () => true };
+  watch(store);
+  await tick();
+  assert.deepEqual(calls[0], ["set_status", { unread: 0, state: "work" }]);
+  fail = false; timer(); await tick(); timer(); await tick();
+  assert.equal(calls.length, 2); // retried once after the failure, then silent
+});
+
+test("an approval card says so in the notification", () => {
+  const e: any = { type: "message", message: { botId: "b", role: "bot", text: "t" }, bot: { name: "Dev", pending: [{ id: 1, title: "Run X?", options: [], approval: true }] } };
+  assert.deepEqual(toShow(e, () => "Dev"), { id: "b", title: "Dev asks for your approval", body: "Run X?" });
+  e.bot.pending[0].approval = false;
+  assert.equal(toShow(e, () => "Dev")!.title, "Dev needs you");
+});
