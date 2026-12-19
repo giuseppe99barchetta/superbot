@@ -68,4 +68,51 @@ for (const scheme of ["light", "dark"]) {
   await p.goto(url); await p.locator(".bot-row").first().waitFor(); await p.waitForTimeout(150);
   const a = await state(p); await p.evaluate(() => { localStorage.setItem("color-scheme", "dark"); applyScheme("dark"); }); await p.waitForTimeout(300);
   const b = await state(p); ok(a.meta[0] !== b.meta[0] && b.body === b.meta[0] && b.meta[0] === b.pane, `theme switched in app: ${a.meta} -> ${b.meta} (body ${b.body})`); }
+// iPhone PWA 440x956, black-translucent: safe area 59/34, visualViewport.height 59px short (WebKit reports it without the
+// status bar), and that short viewport can pan. In every view and sheet, scrolled, nothing is drawn under the status bar,
+// and the views reach the bottom edge (no strip under the composer).
+for (const scheme of ["dark", "light"]) {
+  const ctx = await br.newContext({ viewport: { width: 440, height: 956 }, hasTouch: true, isMobile: true, colorScheme: scheme });
+  await ctx.addInitScript(() => {
+    const vv = Object.assign(new EventTarget(), { offsetTop: 0, scale: 1 }); // read late: with isMobile innerHeight is not final yet
+    Object.defineProperties(vv, { height: { get: () => innerHeight - 59 }, width: { get: () => innerWidth } });
+    Object.defineProperty(window, "visualViewport", { value: vv });
+    window.__pan = (px) => { vv.offsetTop = px; vv.dispatchEvent(new Event("scroll")); };
+  });
+  const p = await ctx.newPage();
+  await (await ctx.newCDPSession(p)).send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 59, bottom: 34, left: 0, right: 0 } });
+  await p.goto(url); await p.locator(".bot-row").first().waitFor(); await p.waitForTimeout(150);
+  const check = async (tag) => {
+    for (const pan of [0, 40]) {
+      await p.evaluate((px) => window.__pan(px), pan); await p.waitForTimeout(60);
+      const g = await p.evaluate((pan) => {
+        // the open sheet, or the body; the status bar covers layout y pan..pan+59 (the visual viewport is panned by `pan`)
+        const box = [...document.querySelectorAll("dialog[open]")].pop() ?? document.body, r = box.getBoundingClientRect();
+        const bt = r.top + parseFloat(getComputedStyle(box).borderTopWidth); // a sheet's top border is the band (Chromium hit-tests clipped children there)
+        const under = []; for (const y of [pan + 2, pan + 30, pan + 57].filter((y) => y >= bt)) for (const x of [20, 220, 420]) {
+          const e = document.elementFromPoint(x, y); if (e && e !== box && e !== document.documentElement && e !== document.body) under.push(`${e.tagName}.${e.className}@${y}`); }
+        return { top: r.top, bottom: r.bottom, ih: innerHeight, under, box: box.className };
+      }, pan);
+      ok(g.under.length === 0, `${scheme} ${tag} pan ${pan}: nothing under the status bar ${g.under.slice(0, 3).join(" ")}`);
+      ok(g.top === pan && g.bottom === g.ih + pan, `${scheme} ${tag} pan ${pan}: ${g.box || "body"} fills the screen (${g.top}..${g.bottom}, innerHeight ${g.ih})`);
+    }
+    await p.evaluate(() => window.__pan(0));
+  };
+  const scrollAll = () => p.evaluate(() => { for (const e of document.querySelectorAll("*")) if (e.scrollHeight > e.clientHeight + 20 && /auto|scroll/.test(getComputedStyle(e).overflowY)) e.scrollTop = 200; });
+  await scrollAll(); await check("home");
+  await p.locator(".nav-item", { hasText: "Today" }).click(); await p.waitForTimeout(450); await check("Today");
+  await p.getByRole("button", { name: /Back/ }).first().click().catch(() => {}); await p.waitForTimeout(450);
+  await p.locator(".bot-row").nth(3).click(); await p.waitForTimeout(450); await scrollAll(); await check("chat");
+  const dock = await p.evaluate(() => { const d = document.querySelector(".dock").getBoundingClientRect(); return { gap: innerHeight - document.querySelector(".composer").getBoundingClientRect().bottom, bottom: d.bottom, ih: innerHeight }; });
+  ok(dock.bottom === dock.ih && dock.gap === 34, `${scheme} chat: dock at the bottom edge, composer ${dock.gap}px above it (the home bar)`);
+  await p.getByRole("button", { name: "Back to Bots" }).click(); await p.waitForTimeout(450);
+  await p.getByRole("button", { name: "Settings" }).click(); await p.waitForTimeout(300); await scrollAll(); await check("Settings list");
+  await p.locator("#set-go-bots").click(); await p.waitForTimeout(300); await scrollAll(); await check("Settings page");
+  await p.keyboard.press("Escape"); await p.waitForTimeout(300);
+  await p.getByRole("button", { name: "New Bot" }).click(); await p.waitForTimeout(300); await scrollAll(); await check("New Bot sheet");
+  await p.keyboard.press("Escape"); await p.waitForTimeout(300);
+  await p.evaluate(() => { const d = document.querySelector("dialog.dlg"); d.showModal(); }); await p.waitForTimeout(200); await scrollAll(); await check("dlg sheet");
+  if (process.env.OUT) await p.screenshot({ path: path.join(process.env.OUT, `iphone-${scheme}-dlg.png`) });
+  await ctx.close();
+}
 await br.close(); srv.close(); console.log(fails ? `${fails} FAILED` : "all ok"); process.exit(fails ? 1 : 0);

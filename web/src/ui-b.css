@@ -200,7 +200,8 @@ dialog.dlg::backdrop { background: var(--bg-scrim); backdrop-filter: blur(2px); 
 .dlg-confirm { width: min(420px, 100% - 32px); }
 .dlg-confirm h2 { font-size: var(--t-lg); line-height: var(--lh-ui); }
 .dlg-go.is-danger { background: var(--fail); color: var(--on-fail); }
-@media (max-width: 720px) { dialog.dlg { inset: var(--vvt, 0px) 0 auto; margin: 0; width: 100%; height: var(--vvh, 100%); max-height: var(--vvh, 100%); border-radius: 0; padding-top: env(safe-area-inset-top); } .dlg input, .dlg textarea { font-size: 16px; min-height: 44px; } }
+/* Phone: the sheet scrolls itself, and its padding would scroll under the status bar; a border does not scroll. */
+@media (max-width: 720px) { dialog.dlg { inset: var(--vvt, 0px) 0 auto; margin: 0; width: 100%; height: var(--vvh, 100%); max-height: var(--vvh, 100%); border-radius: 0; border-top: env(safe-area-inset-top) solid var(--bg-raised); } .dlg input, .dlg textarea { font-size: 16px; min-height: 44px; } }
 
 /* ---------- Live answer of a running task (TasksView) ---------- */
 .live-out { margin-top: 14px; } .live-out h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); color: var(--fg-dim); }
@@ -224,6 +225,7 @@ dialog.dlg::backdrop { background: var(--bg-scrim); backdrop-filter: blur(2px); 
 
 /* iOS standalone, black-translucent: the bar is transparent with white text. Light views get a dark band exactly as tall as the
    safe area (0 where there is no notch/bar, so invisible elsewhere); dark views already show their own dark colour there. */
-html[data-light-chrome] body, html[data-light-chrome] dialog.dialog, html[data-light-chrome] dialog.dlg {
+html[data-light-chrome] body, html[data-light-chrome] dialog.dialog {
   background-image: linear-gradient(#141210, #25211d); background-size: 100% env(safe-area-inset-top); background-repeat: no-repeat;
 }
+html[data-light-chrome] :is(dialog.dlg, dialog.nb) { border-top-color: #141210; } /* phone sheets: the band is their top border */

@@ -26,14 +26,18 @@ const br = await chromium.launch();
 for (const [W, H, mode] of [[390, 844, "__kb"], [430, 932, "__kb"], [440, 956, "__kbLayout"]]) {
   const ctx = await br.newContext({ viewport: { width: W, height: H }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
   await ctx.addInitScript(() => { // a visualViewport the test can shrink, like the iOS keyboard does
-    const t = new EventTarget(); const vv = Object.assign(t, { height: innerHeight, offsetTop: 0, width: innerWidth, scale: 1 });
+    const t = new EventTarget(); const vv = Object.assign(t, { offsetTop: 0, scale: 1 });
+    // the real height, read late: with isMobile it is not final when this script runs
+    const nat = Object.getOwnPropertyDescriptor(window, "innerHeight") ?? Object.getOwnPropertyDescriptor(Window.prototype, "innerHeight"), H0 = () => nat.get.call(window);
+    let h = null; Object.defineProperties(vv, { height: { get: () => h ?? H0(), set: (v) => (h = v) }, width: { get: () => innerWidth } });
     Object.defineProperty(window, "visualViewport", { value: vv });
-    const H0 = innerHeight; // __kb(px): only vv shrinks (Safari tab). __kbLayout(px): innerHeight shrinks too (iPhone PWA, Android resizes-content)
-    window.__kb = (px) => { vv.height = H0 - px; vv.dispatchEvent(new Event("resize")); };
-    window.__kbLayout = (px) => { vv.height = H0 - px; window.__shrunk = px; vv.dispatchEvent(new Event("resize")); window.dispatchEvent(new Event("resize")); };
-    Object.defineProperty(window, "innerHeight", { get: () => H0 - (window.__shrunk ?? 0) });
+    // __kb(px): only vv shrinks (Safari tab). __kbLayout(px): innerHeight shrinks too (iPhone PWA, Android resizes-content)
+    window.__kb = (px) => { vv.height = H0() - px; vv.dispatchEvent(new Event("resize")); };
+    window.__kbLayout = (px) => { vv.height = H0() - px; window.__shrunk = px; vv.dispatchEvent(new Event("resize")); window.dispatchEvent(new Event("resize")); };
+    Object.defineProperty(window, "innerHeight", { get: () => H0() - (window.__shrunk ?? 0) });
   });
   const p = await ctx.newPage(); const cdp = await ctx.newCDPSession(p);
+  await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 59, bottom: 34, left: 0, right: 0 } }); // notch iPhone
   await p.goto(url); await p.getByText("Ada").first().click();
   const ta = p.locator(".composer textarea"); await ta.waitFor(); await p.waitForTimeout(500);
   const tag2 = `${W}x${H}${mode === "__kb" ? "" : "-layout"}`;
@@ -59,6 +63,18 @@ for (const [W, H, mode] of [[390, 844, "__kb"], [430, 932, "__kb"], [440, 956, "
   ok(posts > 0, `${tag2}: send still works`);
   await p.evaluate((m_) => window[m_](0), mode); await p.waitForTimeout(300);
   ok(await p.evaluate(() => !document.documentElement.hasAttribute("data-kb")), `${tag2}: data-kb cleared when the keyboard closes`);
+  // closed, iOS standalone black-translucent: visualViewport.height 59px short (the status bar); the app still fills the screen
+  await p.evaluate(() => { visualViewport.height = innerHeight - 59; visualViewport.dispatchEvent(new Event("resize")); }); await p.waitForTimeout(350);
+  const c = await p.evaluate(() => ({ kb: document.documentElement.hasAttribute("data-kb"), vvh: document.documentElement.style.getPropertyValue("--vvh"), body: document.body.getBoundingClientRect().bottom,
+    gap: innerHeight - document.querySelector(".composer").getBoundingClientRect().bottom, pad: parseFloat(getComputedStyle(document.querySelector(".dock")).paddingBottom), ih: innerHeight }));
+  console.log(tag2, "closed", JSON.stringify(c));
+  ok(!c.kb && !c.vvh && c.body === c.ih, `${tag2}: closed, body ends at the screen bottom (${c.body} of ${c.ih}), no --vvh`);
+  ok(c.pad === 34 && c.gap === 34, `${tag2}: closed, under the composer only the home bar (${c.gap}px)`);
+  // Chromium's 100dvh is right, iOS black-translucent's is short by the status bar: the full-screen boxes must not use it
+  const dvh = await p.evaluate(() => { const bad = [], walk = (rules) => { for (const r of rules) { if (r.cssRules) walk(r.cssRules);
+    if (r.selectorText && /(^|[\s,])(body|dialog\.dialog|dialog\.dlg|\.nb\b)/.test(r.selectorText) && /dvh/.test(r.style.height + r.style.maxHeight)) bad.push(r.selectorText); } };
+    for (const sh of document.styleSheets) walk(sh.cssRules); return bad; });
+  ok(dvh.length === 0, `${tag2}: no dvh heights on body or sheets ${dvh.join(" ")}`);
   if (out) await p.screenshot({ path: path.join(out, `${tag}-${tag2}-chiuso.png`) });
   const bg = await p.evaluate(() => [getComputedStyle(document.body).backgroundColor, [...document.querySelectorAll('meta[name=theme-color]')].map((x) => x.content + "|" + x.media).join(" ")]);
   console.log(tag2, "bg", bg.join(" ; "));
