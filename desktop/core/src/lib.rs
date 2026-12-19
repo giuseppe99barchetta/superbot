@@ -96,6 +96,13 @@ pub fn main_label(n: u64) -> String { if n == 0 { "main".into() } else { format!
 
 pub fn is_main(label: &str) -> bool { label == "main" || label.strip_prefix("main-").is_some_and(|n| n.parse::<u64>().is_ok()) }
 
+/// The page script that opens a Bot's chat after a click on a system notification. The id comes from the
+/// notification's own payload, so only a plain id is accepted; the page does the rest (event "superbot:open-chat").
+pub fn open_chat_script(bot_id: &str) -> Option<String> {
+    let ok = !bot_id.is_empty() && bot_id.len() <= 64 && bot_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    ok.then(|| format!("window.dispatchEvent(new CustomEvent('superbot:open-chat',{{detail:'{bot_id}'}}))"))
+}
+
 pub fn remote_capability(url: &Url, label: &str) -> String {
     serde_json::json!({
         "identifier": format!("remote-{label}"),
@@ -111,6 +118,12 @@ mod tests {
     use super::*;
     fn ok(s: &str) -> String { validate_url(s).unwrap().to_string() }
     fn bad(s: &str) { assert!(validate_url(s).is_err(), "{s}"); }
+
+    #[test]
+    fn open_chat_script_takes_plain_ids_only() {
+        assert!(open_chat_script("a1b2-c_3").unwrap().contains("detail:'a1b2-c_3'"));
+        for bad in ["", "a'b", "a\\b", "a b", "</script>", &"x".repeat(65)] { assert!(open_chat_script(bad).is_none(), "{bad}"); }
+    }
 
     #[test]
     fn urls() {

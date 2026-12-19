@@ -1,12 +1,14 @@
 // Desktop shell (Tauri): system notifications for live updates, only when the shell injects window.__TAURI__.
-// Desktop notifications have no click event, so coming back to the window soon after one opens that Bot's chat.
+// A click on a notification is handled by the shell (it shows the window and fires "superbot:open-chat"); where the OS
+// reports no click (Windows once the toast moved to the Action Center), coming back to the window soon after one opens that Bot's chat.
 import { toShow } from "./notify.ts";
 import type { Store } from "./store.svelte.ts";
 import type { ServerEvent } from "./types.ts";
 
-type Plugin = { isPermissionGranted(): Promise<boolean>; requestPermission(): Promise<string>; sendNotification(o: { title: string; body?: string }): void };
+type Plugin = { isPermissionGranted(): Promise<boolean>; requestPermission(): Promise<string>; sendNotification(o: { title: string; body?: string; extra?: { botId: string } }): void };
 const plugin = () => (globalThis as { __TAURI__?: { notification?: Plugin } }).__TAURI__?.notification;
-export const BACK_MS = 10 * 60_000;
+export const OPEN_CHAT = "superbot:open-chat";
+export const BACK_MS = 30_000;
 
 /** Wraps `store.apply` like notify.watch does; a no-op in a normal browser. */
 export function watch(store: Store) {
@@ -25,7 +27,7 @@ function hook(store: Store) {
     if (!s) return;
     (async () => {
       if (!(await n.isPermissionGranted()) && (await n.requestPermission()) !== "granted") return;
-      n.sendNotification({ title: s.title, body: s.body });
+      n.sendNotification({ title: s.title, body: s.body, extra: { botId: s.id } });
       last = { id: s.id, at: Date.now() };
     })().catch(() => { /* no notification, nothing else lost */ });
   };
@@ -33,6 +35,7 @@ function hook(store: Store) {
     if (last && Date.now() - last.at < BACK_MS) store.openChat(last.id);
     last = null;
   });
+  addEventListener(OPEN_CHAT, (e) => { last = null; store.openChat(String((e as CustomEvent).detail)); });
 }
 
 // Integrated title bar: only in the desktop shell, never on macOS (it keeps its native bar).

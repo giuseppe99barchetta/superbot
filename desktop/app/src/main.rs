@@ -11,6 +11,7 @@ use tauri::{
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as _};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_notification::NotificationExt;
 
 const SHORTCUT: &str = "CommandOrControl+Shift+Space";
 
@@ -218,6 +219,15 @@ fn main() {
                 });
             if let Some(i) = app.default_window_icon() { tray = tray.icon(i.clone()); }
             tray.build(h)?;
+            // A click on a system notification (as far as the OS reports it: on Windows only while the toast is on screen)
+            // shows the window and opens that Bot's chat. Must be registered before any notification is shown.
+            let handle = h.clone();
+            h.notification().on_action(move |a| {
+                if a.action_id() != "tap" { return; }
+                show(&handle);
+                let script = a.notification().and_then(|n| n.extra().get("botId")).and_then(|v| v.as_str()).and_then(core::open_chat_script);
+                if let (Some(js), Some(w)) = (script, main_window(&handle)) { let _ = w.eval(js); }
+            })?;
             // A taken shortcut is not fatal: the tray still works.
             if let Err(e) = h.global_shortcut().on_shortcut(SHORTCUT, |app, _, ev| {
                 if ev.state == ShortcutState::Pressed { toggle(app); }
