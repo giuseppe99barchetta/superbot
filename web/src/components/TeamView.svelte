@@ -10,7 +10,7 @@
   const attention = $derived(bots.filter(b => ["wait", "err"].includes(botState(b))).length);
   const idle = $derived(bots.length - working - attention);
   let version = $state(Date.now());
-  let missing = $state<Record<string, number>>({});
+  let live = $state<Record<string, boolean>>({});
   $effect(() => {
     const timer = setInterval(() => { if (!document.hidden) version = Date.now(); }, 15000);
     return () => clearInterval(timer);
@@ -44,14 +44,12 @@
             <div class="team-name"><h2>{bot.name}</h2><span data-state={state}>{statuses[state]}{bot.active > 1 ? ` · ${bot.active} runs` : ""}</span></div>
             <button class="btn-icon favorite" aria-label="Favorite {bot.name}" aria-pressed={store.favorites.includes(bot.id)} onclick={() => store.toggleFavorite(bot.id)}><Icon name="star" /></button>
           </div>
-          <button class="preview" aria-label="Watch {bot.name}'s computer" onclick={() => screen(bot)}>
-            {#key version}
-              {#if missing[bot.id] !== version}
-                <img src="/api/bots/{encodeURIComponent(bot.id)}/screen/preview?v={version}" alt="" loading="lazy" onerror={() => (missing[bot.id] = version)} />
-              {:else}
-                <span class="screen-empty"><Icon name="monitor" />{bot.active ? "Preview unavailable" : "No live screen"}</span>
-              {/if}
-            {/key}
+          <button class="preview" class:live={live[bot.id]} aria-label="Watch {bot.name}'s computer" onclick={() => screen(bot)}>
+            <img src="/api/bots/{encodeURIComponent(bot.id)}/screen/preview?v={version}" alt="" loading="lazy"
+              onload={() => (live[bot.id] = true)} onerror={() => (live[bot.id] = false)} />
+            {#if !live[bot.id]}
+              <span class="screen-empty">{bot.active ? "Preview unavailable" : "No live screen"}</span>
+            {/if}
             <span class="watch"><Icon name="monitor" /> Watch</span>
           </button>
           <div class="team-activity">
@@ -63,7 +61,7 @@
           </div>
           <div class="team-actions">
             {#each running as task (task.id)}
-              <button class="btn-ghost sm" onclick={() => store.openTask(task.id)}>#{task.id} · {task.phase || "Running"}</button>
+              <button class="btn-ghost sm task-link" title={task.phase || "Running"} onclick={() => store.openTask(task.id)}>#{task.id} · {task.phase || "Running"}</button>
             {/each}
             <button class="btn" onclick={() => chat(bot)}>Open chat <Icon name="right" /></button>
             {#if state === "wait"}<button class="btn-ghost" onclick={() => move("view", () => store.go("inbox"))}>Needs you</button>{/if}
@@ -79,7 +77,7 @@
 <style>
   .team-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 265px), 1fr)); gap: 16px; }
   .view-head > div { margin-right: auto; }
-  .team-card { min-width: 0; display: grid; gap: 14px; padding: 16px; background: var(--bg-raised); border: 1px solid var(--line); border-radius: var(--r-lg); }
+  .team-card { min-width: 0; align-self: start; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 16px; background: var(--bg-raised); border: 1px solid var(--line); border-radius: var(--r-lg); }
   .team-head { display: flex; align-items: center; gap: 12px; }
   .team-name { flex: 1; min-width: 0; }
   h2 { font-size: var(--t-lg); margin: 0; overflow-wrap: anywhere; }
@@ -87,11 +85,13 @@
   .team-name [data-state="wait"] { color: var(--attn-ink); }
   .team-name [data-state="err"] { color: var(--fail-ink); }
   .favorite[aria-pressed="true"] :global(svg) { fill: currentColor; }
-  .preview { position: relative; display: grid; place-items: center; aspect-ratio: 16/9; border-radius: var(--r-md); background: var(--bg-sunken); overflow: hidden; border: 1px solid var(--line); }
-  .preview img { width: 100%; height: 100%; object-fit: contain; }
-  .screen-empty { display: grid; justify-items: center; gap: 8px; color: var(--fg-dim); font-size: var(--t-sm); }
-  .screen-empty :global(svg) { width: 30px; height: 30px; }
-  .watch { position: absolute; bottom: 8px; right: 8px; display: flex; align-items: center; gap: 5px; background: var(--bg-raised); color: var(--fg); border-radius: var(--r-pill); padding: 5px 10px; font-size: var(--t-xs); box-shadow: var(--edge); }
+  .preview { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 44px; padding: 8px 8px 8px 12px; border-radius: var(--r-md); background: var(--bg-sunken); overflow: hidden; border: 1px solid var(--line); }
+  .preview.live { aspect-ratio: 16/9; }
+  .preview img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; visibility: hidden; }
+  .live img { visibility: visible; }
+  .screen-empty { text-align: left; overflow-wrap: anywhere; color: var(--fg-dim); font-size: var(--t-sm); }
+  .live .watch { position: absolute; bottom: 8px; right: 8px; }
+  .watch { display: flex; align-items: center; gap: 5px; background: var(--bg-raised); color: var(--fg); border-radius: var(--r-pill); padding: 5px 10px; font-size: var(--t-xs); box-shadow: var(--edge); }
   .watch :global(svg) { width: 14px; height: 14px; }
   .team-activity { min-height: 48px; }
   .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -99,4 +99,5 @@
   @media (max-width: 720px) { .stats > div { padding: 10px 12px; } .stats > div:nth-child(3) { border-left: 1px solid var(--line); border-top: 0; } }
   .team-activity p { margin: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .team-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .team-actions .task-link { display: block; min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; }
 </style>
