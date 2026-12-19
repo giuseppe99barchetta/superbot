@@ -588,6 +588,14 @@ impl Db {
         c.execute_batch(
             "CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, created_at INTEGER NOT NULL, used_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);",
         )?;
+        // Web Push subscriptions, tied to the login session: logout or expiry removes them (cascade).
+        // The endpoint is a capability URL: never logged, never returned. Its own table: a rollback ignores it.
+        c.execute_batch(
+            "CREATE TABLE IF NOT EXISTS push_subs (id INTEGER PRIMARY KEY, endpoint TEXT NOT NULL UNIQUE,
+              p256dh TEXT NOT NULL, auth TEXT NOT NULL,
+              session_key TEXT REFERENCES sessions(key) ON DELETE CASCADE,
+              origin TEXT NOT NULL, created_at INTEGER NOT NULL, last_ok INTEGER, fails INTEGER NOT NULL DEFAULT 0);",
+        )?;
         // Saved prompts, per Bot. Its own table: a rollback ignores it.
         c.execute_batch(
             "CREATE TABLE IF NOT EXISTS prompts (id INTEGER PRIMARY KEY, bot_id TEXT NOT NULL, name TEXT NOT NULL, text TEXT NOT NULL,
@@ -1332,6 +1340,28 @@ impl Db {
         self.c().execute("DELETE FROM sessions WHERE key = ?", [key]).unwrap();
     }
 
+    /// Adds or updates the subscription of `endpoint`, tied to `session`. Err(true): already `max` other rows.
+    pub fn put_push_sub(&self, endpoint: &str, p256dh: &str, auth: &str, session: Option<&str>, origin: &str, max: i64) -> Result<(), bool> {
+        let mut c = self.c();
+        let t = c.transaction().map_err(|_| false)?;
+        let others: i64 = t.query_row("SELECT count(*) FROM push_subs WHERE endpoint != ?", [endpoint], |r| r.get(0)).map_err(|_| false)?;
+        if others >= max {
+            return Err(true);
+        }
+        // A session that ended meanwhile fails the foreign key: nothing is saved.
+        t.execute(
+            "INSERT INTO push_subs (endpoint, p256dh, auth, session_key, origin, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(endpoint) DO UPDATE SET p256dh = ?2, auth = ?3, session_key = ?4, origin = ?5, fails = 0",
+            params![endpoint, p256dh, auth, session, origin, now()],
+        )
+        .map_err(|_| false)?;
+        t.commit().map_err(|_| false)
+    }
+
+    pub fn delete_push_sub(&self, endpoint: &str) {
+        self.c().execute("DELETE FROM push_subs WHERE endpoint = ?", [endpoint]).unwrap();
+    }
+
     /// Removes the sessions that are over: past their end, or older or idle longer than the limits (ms) now in force.
     pub fn prune_sessions(&self, now: i64, max_age: i64, max_idle: i64) -> usize {
         self.c()
@@ -1567,6 +1597,28 @@ mod tests {
     fn two_bots(db: &Db) -> (String, String) {
         let bot = |name| db.create_bot(name, "#f5f5f5", "drop", "claude", None, false).id;
         (bot("Ann"), bot("Ben"))
+    }
+
+    #[test]
+    fn push_subs_end_with_their_session_and_stop_at_the_cap() {
+        let db = Db::open(&file("push")).unwrap();
+        let n = |db: &Db| db.c().query_row("SELECT count(*) FROM push_subs", [], |r| r.get::<_, i64>(0)).unwrap();
+        db.add_session("s1", 0, 100);
+        db.add_session("s2", 50, 1000);
+        db.put_push_sub("https://a", "p", "x", Some("s1"), "https://o", 3).unwrap();
+        db.put_push_sub("https://b", "p", "x", Some("s2"), "https://o", 3).unwrap();
+        db.put_push_sub("https://c", "p", "x", None, "https://o", 3).unwrap();
+        // At the cap a new endpoint is refused, a known one is still updated (and moves to its session).
+        assert_eq!(db.put_push_sub("https://d", "p", "x", Some("s1"), "https://o", 3), Err(true));
+        db.put_push_sub("https://c", "p2", "y", Some("s1"), "https://o", 3).unwrap();
+        // A session that is gone: nothing saved.
+        assert_eq!(db.put_push_sub("https://e", "p", "x", Some("gone"), "https://o", 9), Err(false));
+        assert_eq!(n(&db), 3);
+        // Expiry removes the rows of s1 (a and c); logout those of s2.
+        assert_eq!(db.prune_sessions(100, i64::MAX / 2, i64::MAX / 2), 1);
+        assert_eq!(n(&db), 1);
+        db.delete_session("s2");
+        assert_eq!(n(&db), 0);
     }
 
     #[test]

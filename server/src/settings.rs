@@ -21,8 +21,12 @@ const fn int(key: &'static str, env: &'static str, default: i64, max: i64) -> Se
     Setting { key, env: Some(env), default, min: 1, max, bool: false }
 }
 
+const fn flag(key: &'static str, default: i64) -> Setting {
+    Setting { key, env: None, default, min: 0, max: 1, bool: true }
+}
+
 /// The caps fit a 4 CPU, 4 GB machine: past 6 runs with their browsers it swaps.
-pub const ALL: [Setting; 9] = [
+pub const ALL: [Setting; 13] = [
     int("max_workers", "MAX_WORKERS", 3, 6),
     int("max_workers_per_bot", "MAX_WORKERS_PER_BOT", 2, 4),
     int("max_workers_per_harness", "MAX_WORKERS_PER_HARNESS", 3, 6),
@@ -36,6 +40,11 @@ pub const ALL: [Setting; 9] = [
     Setting { key: "context_profiles", env: Some("CONTEXT_PROFILES"), default: 1, min: 0, max: 1, bool: true },
     // Tell a resumed session what changed in its instructions (memory, Bots, screen, clock). Off: it keeps the first ones, as before.
     Setting { key: "prompt_updates", env: Some("PROMPT_UPDATES"), default: 1, min: 0, max: 1, bool: true },
+    // Which events send a Web Push to the subscribed devices (push.rs).
+    flag("push_approval", 1),
+    flag("push_reply", 1),
+    flag("push_failed", 1),
+    flag("push_done", 0),
 ];
 
 fn find(key: &str) -> Option<&'static Setting> {

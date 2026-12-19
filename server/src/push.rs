@@ -15,6 +15,10 @@ use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicI64, Ordering};
+use crate::{ApiError, AppState, Res, Session, User, bad};
+use axum::{Extension, Json, body::Bytes, extract::State, http::{HeaderMap, Method, StatusCode, header}};
+use serde_json::{Value, json};
 
 static KEY: OnceLock<SecretKey> = OnceLock::new();
 
@@ -132,6 +136,104 @@ fn encrypt(ua_pub: &PublicKey, auth: &[u8], plaintext: &[u8], eph: &SecretKey, s
     Some(out)
 }
 
+// API: only the user, from our own page (cookie + same_origin). Bots with their Bearer get 403.
+
+/// Most subscriptions kept: one per device or browser.
+const MAX_SUBS: i64 = 20;
+
+/// When a page last said it is visible and focused (ms), 0 when it went away. Memory only: one user.
+static VISIBLE_AT: AtomicI64 = AtomicI64::new(0);
+
+/// Did a page say it is visible within the last 90 s? Then the app already shows replies.
+pub fn page_visible(now: i64) -> bool {
+    now - VISIBLE_AT.load(Ordering::Relaxed) < 90_000
+}
+
+/// A write from our page: the user, same origin (also without AUTH_PASSWORD, where the middleware checks nothing).
+fn from_page(user: User, headers: &HeaderMap, method: Method) -> Result<(), ApiError> {
+    crate::frontend::browser(user, headers)?;
+    if crate::login::same_origin(&method, headers) { Ok(()) } else { Err(crate::forbidden()) }
+}
+
+fn body(b: &Bytes) -> Result<Value, ApiError> {
+    serde_json::from_slice(b).map_err(|_| bad("Body must be JSON"))
+}
+
+pub async fn key(Extension(user): Extension<User>, headers: HeaderMap) -> Res {
+    crate::frontend::browser(user, &headers)?;
+    Ok(Json(json!({ "key": public_key() })))
+}
+
+/// `PushSubscription.toJSON()`: saved for this login session; logging out removes it.
+pub async fn subscribe(State(app): State<AppState>, Extension(user): Extension<User>, session: Option<Extension<Session>>, headers: HeaderMap, b: Bytes) -> Res<StatusCode> {
+    from_page(user, &headers, Method::PUT)?;
+    let session = session.map(|Extension(Session(k))| k);
+    // With a password only a cookie session may subscribe: the row must end with it.
+    if session.is_none() && !crate::PASSWORD.get().unwrap().is_empty() {
+        return Err(crate::forbidden());
+    }
+    let v = body(&b)?;
+    let endpoint = v["endpoint"].as_str().filter(|e| endpoint_ok(e, &std::env::var("PUSH_HOSTS").unwrap_or_default()));
+    let endpoint = endpoint.ok_or_else(|| bad("Not a push service address"))?;
+    let (p256dh, auth) = keys_ok(&v["keys"]).ok_or_else(|| bad("Not valid subscription keys"))?;
+    // same_origin passed, so Origin is our own page: the VAPID `sub`.
+    let origin = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok()).unwrap_or("");
+    match app.db.put_push_sub(endpoint, &p256dh, &auth, session.as_deref(), origin, MAX_SUBS) {
+        Ok(()) => Ok(StatusCode::NO_CONTENT),
+        Err(true) => Err(ApiError(StatusCode::CONFLICT, "Too many devices".into())),
+        Err(false) => Err(ApiError(StatusCode::UNAUTHORIZED, "Login required".into())),
+    }
+}
+
+pub async fn unsubscribe(State(app): State<AppState>, Extension(user): Extension<User>, headers: HeaderMap, b: Bytes) -> Res<StatusCode> {
+    from_page(user, &headers, Method::DELETE)?;
+    let v = body(&b)?;
+    let endpoint = v["endpoint"].as_str().filter(|e| e.len() <= 1024).ok_or_else(|| bad("Send the endpoint"))?;
+    app.db.delete_push_sub(endpoint);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `{visible}`: the page is in front (sent on focus changes and every 60 s), or not.
+pub async fn presence(Extension(user): Extension<User>, headers: HeaderMap, b: Bytes) -> Res<StatusCode> {
+    from_page(user, &headers, Method::POST)?;
+    let visible = body(&b)?["visible"].as_bool().ok_or_else(|| bad("Send visible: true or false"))?;
+    VISIBLE_AT.store(if visible { crate::db::now() } else { 0 }, Ordering::Relaxed);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Only https to a known push service (or PUSH_HOSTS, comma separated): no requests into the home network.
+/// Also nothing that could break out of curl's config file later (quotes, spaces, controls).
+fn endpoint_ok(e: &str, extra: &str) -> bool {
+    let Some(rest) = e.strip_prefix("https://") else { return false };
+    if e.len() > 1024 || !e.bytes().all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\') {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = match authority.split_once(':') {
+        Some((h, port)) if (1..=5).contains(&port.len()) && port.bytes().all(|b| b.is_ascii_digit()) => h,
+        Some(_) => return false,
+        None => authority,
+    };
+    // Letters, digits, dots and dashes only: no user@, no [IPv6].
+    if host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
+        return false;
+    }
+    let host = host.to_ascii_lowercase();
+    let sub = |d: &str| host.strip_suffix(d).is_some_and(|p| p.len() > 1 && p.ends_with('.'));
+    matches!(host.as_str(), "fcm.googleapis.com" | "updates.push.services.mozilla.com")
+        || sub("push.apple.com")
+        || sub("notify.windows.com")
+        || extra.split(',').map(str::trim).any(|h| !h.is_empty() && h.eq_ignore_ascii_case(&host))
+}
+
+/// `{p256dh, auth}`: an uncompressed P-256 point and 16 bytes, base64url. Returned unpadded.
+fn keys_ok(keys: &Value) -> Option<(String, String)> {
+    let get = |k: &str| keys[k].as_str().filter(|s| s.len() <= 100).map(|s| s.trim_end_matches('='));
+    let (p, a) = (get("p256dh")?, get("auth")?);
+    let point = unb64(p)?;
+    (point.len() == 65 && PublicKey::from_sec1_bytes(&point).is_ok() && unb64(a)?.len() == 16).then(|| (p.into(), a.into()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,6 +273,33 @@ mod tests {
         // A different key must not verify it.
         let other = VerifyingKey::from(SigningKey::from(&new_secret()));
         assert!(other.verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &sig).is_err());
+    }
+
+    #[test]
+    fn only_push_services_over_https() {
+        for ok in ["https://fcm.googleapis.com/fcm/send/abc", "https://web.push.apple.com/QG", "https://updates.push.services.mozilla.com/wpush/v2/x",
+            "https://wns2-db5p.notify.windows.com/w/?token=x", "https://FCM.googleapis.com:443/x", "https://localhost:8443/x"] {
+            assert!(endpoint_ok(ok, " localhost ,"), "{ok}");
+        }
+        for no in ["https://192.168.1.10/x", "http://fcm.googleapis.com/x", "https://localhost/x", "https://push.apple.com/x", "https://evilpush.apple.com/x",
+            "https://fcm.googleapis.com.evil.example/x", "https://user@fcm.googleapis.com/x", "https://fcm.googleapis.com:x/", "https://[::1]/x",
+            "https://fcm.googleapis.com/a b", "https://fcm.googleapis.com/\"x", "ftp://fcm.googleapis.com/x", "https:///x"] {
+            assert!(!endpoint_ok(no, ""), "{no}");
+        }
+        assert!(!endpoint_ok(&format!("https://fcm.googleapis.com/{}", "a".repeat(1024)), ""));
+    }
+
+    #[test]
+    fn keys_must_be_a_point_and_16_bytes() {
+        let p = public_b64(&new_secret());
+        let a = b64(&[7; 16]);
+        assert_eq!(keys_ok(&serde_json::json!({"p256dh": p, "auth": format!("{a}==")})), Some((p.clone(), a.clone())));
+        let mut bad_point = unb64(&p).unwrap();
+        bad_point[64] ^= 1;
+        for k in [serde_json::json!({"p256dh": b64(&bad_point), "auth": a}), serde_json::json!({"p256dh": p, "auth": b64(&[7; 15])}),
+            serde_json::json!({"p256dh": "!!", "auth": a}), serde_json::json!({"p256dh": p}), serde_json::json!(null)] {
+            assert!(keys_ok(&k).is_none(), "{k}");
+        }
     }
 
     fn tmp_dir(tag: &str) -> std::path::PathBuf {

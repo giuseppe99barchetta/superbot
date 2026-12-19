@@ -2879,7 +2879,7 @@ fn settings_are_for_the_logged_in_user_only() {
 fn a_saved_setting_wins_over_the_env_until_removed() {
     let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("MAX_WORKERS", "5")]);
     let v = s.json("GET", "/api/settings", Value::Null);
-    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("context_profiles"), json!("prompt_updates")]);
+    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("context_profiles"), json!("prompt_updates"), json!("push_approval"), json!("push_reply"), json!("push_failed"), json!("push_done")]);
     assert_eq!(setting(&s, "session_days"), json!({ "key": "session_days", "value": 30, "source": "default", "default": 30, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "session_idle_days"), json!({ "key": "session_idle_days", "value": 7, "source": "default", "default": 7, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "max_workers"), json!({ "key": "max_workers", "value": 5, "source": "env", "default": 5, "min": 1, "max": 6, "type": "int" }));
@@ -4576,7 +4576,7 @@ fn a_context_profile_limits_what_claude_loads_and_tells_the_bot() {
     assert!(chat.contains("--tools Bash,Read,WebFetch,WebSearch --strict-mcp-config --disable-slash-commands"), "{chat}");
     // The Bot's session already has its first instructions: the limit reaches it as an update, like any rule.
     assert!(s.raw_runs(&b)[1].contains("Your tools are limited to: Bash, Read, WebFetch, WebSearch"), "{}", s.raw_runs(&b)[1]);
-    assert_eq!(s.json("PUT", "/api/settings", json!({ "context_profiles": false }))["settings"].as_array().unwrap().len(), 9);
+    assert_eq!(s.json("PUT", "/api/settings", json!({ "context_profiles": false }))["settings"].as_array().unwrap().len(), 13);
     assert!(!run("three").contains("--tools"));
     assert_eq!(s.json("PATCH", &format!("/api/bots/{b}"), json!({ "profile": "full" }))["profile"], Value::Null);
 }
@@ -4591,4 +4591,96 @@ fn only_the_user_opens_a_screen_view() {
     assert_eq!((s.status_with_host(&path, &host, &token), s.status_with_host(&path, &host, "")), (403, 401));
     // The user passes the check (here screens are off, so 404, not 403).
     assert_eq!(s.status_with_host(&path, &host, USER), 404);
+}
+
+// Web Push
+
+fn push_sub(endpoint: &str, p256dh: &str) -> Value {
+    use base64ct::Encoding;
+    json!({ "endpoint": endpoint, "keys": { "p256dh": p256dh, "auth": base64ct::Base64UrlUnpadded::encode_string(&[9; 16]) } })
+}
+
+fn device_key() -> String {
+    use base64ct::Encoding;
+    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    let point = p256::SecretKey::from_slice(&[1; 32]).unwrap().public_key().to_encoded_point(false);
+    base64ct::Base64UrlUnpadded::encode_string(point.as_bytes())
+}
+
+#[test]
+fn push_subscriptions_take_our_page_and_end_with_the_session() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("PUSH_HOSTS", "push.test")]);
+    let bot = bot_auth(&s);
+    let cookie = s.cookie();
+    let (c, o) = (format!("Cookie: {cookie}"), format!("Origin: http://127.0.0.1:{}", s.port));
+    let page = |method: &str, path: &str, body: Value| s.raw(method, path, &[&c, &o, PAGE[0], PAGE[1], PAGE[2]], &body.to_string());
+    let rows = || s.db().query_row("SELECT count(*) FROM push_subs", [], |r| r.get::<_, i64>(0)).unwrap();
+    let key = device_key();
+
+    // Only the public key, 65 bytes; never to a Bot.
+    let (code, _, body) = s.with_cookie("GET", "/api/push/key", &cookie);
+    let public = serde_json::from_str::<Value>(&body).unwrap()["key"].as_str().unwrap().to_string();
+    assert!(code == 200 && public.len() == 87, "{code} {body}");
+    let private = std::fs::read_to_string(s.dir.join("data/vapid.key")).unwrap();
+    assert!(!body.contains(private.trim()));
+    assert_eq!(s.http_as("GET", "/api/push/key", &bot, Value::Null).0, 403);
+
+    // AC3: no home network, no http, no bad keys; the answer never repeats the value.
+    for ep in ["https://192.168.1.10/x", "http://fcm.googleapis.com/x", "https://fcm.googleapis.com.evil.test/x"] {
+        let (code, _, body) = page("PUT", "/api/push/subscription", push_sub(ep, &key));
+        assert!(code == 400 && !body.contains(ep), "{ep}: {code} {body}");
+    }
+    let (code, _, body) = page("PUT", "/api/push/subscription", push_sub("https://fcm.googleapis.com/x", "BAAAsecret"));
+    assert!(code == 400 && !body.contains("BAAAsecret"), "{code} {body}");
+    assert_eq!(page("PUT", "/api/push/subscription", json!("nope")).0, 400);
+    // A Bot, Basic from a script, or a page without our Origin: refused.
+    let ok = push_sub("https://fcm.googleapis.com/fcm/send/a", &key).to_string();
+    assert_eq!(s.raw("PUT", "/api/push/subscription", &[&format!("Authorization: {bot}"), PAGE[2]], &ok).0, 403);
+    assert_eq!(s.raw("PUT", "/api/push/subscription", &[&format!("Authorization: {USER}"), PAGE[2]], &ok).0, 403);
+    assert_eq!(s.raw("PUT", "/api/push/subscription", &[&c, PAGE[0], PAGE[2]], &ok).0, 403);
+    assert_eq!(s.raw("PUT", "/api/push/subscription", &[&c, "Origin: http://evil.test", PAGE[0], PAGE[2]], &ok).0, 403);
+    assert_eq!(s.raw("PUT", "/api/push/subscription", &[&c, &o, PAGE[0], "Sec-Fetch-Site: cross-site", PAGE[2]], &ok).0, 403);
+    assert_eq!(rows(), 0);
+
+    // From our page: saved once per endpoint, tied to this session, with our origin.
+    assert_eq!(page("PUT", "/api/push/subscription", push_sub("https://fcm.googleapis.com/fcm/send/a", &key)).0, 204);
+    assert_eq!(page("PUT", "/api/push/subscription", push_sub("https://fcm.googleapis.com/fcm/send/a", &key)).0, 204);
+    assert_eq!(page("PUT", "/api/push/subscription", push_sub("https://push.test:8443/b", &key)).0, 204);
+    let (session, origin): (Option<String>, String) = s.db().query_row("SELECT session_key, origin FROM push_subs LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert!(session.is_some() && origin == format!("http://127.0.0.1:{}", s.port));
+    assert_eq!(rows(), 2);
+    // At most 20 devices.
+    for i in 0..18 {
+        assert_eq!(page("PUT", "/api/push/subscription", push_sub(&format!("https://web.push.apple.com/{i}"), &key)).0, 204);
+    }
+    let (code, _, body) = page("PUT", "/api/push/subscription", push_sub("https://web.push.apple.com/one-more", &key));
+    assert!(code == 409 && body.contains("Too many devices"), "{code} {body}");
+    // Removing: by endpoint, also one that isn't there; a Bot can't.
+    assert_eq!(s.raw("DELETE", "/api/push/subscription", &[&format!("Authorization: {bot}"), PAGE[2]], &json!({ "endpoint": "https://push.test:8443/b" }).to_string()).0, 403);
+    assert_eq!(page("DELETE", "/api/push/subscription", json!({ "endpoint": "https://push.test:8443/b" })).0, 204);
+    assert_eq!(page("DELETE", "/api/push/subscription", json!({ "endpoint": "https://push.test:8443/b" })).0, 204);
+    assert_eq!(rows(), 19);
+
+    // Presence: our page only.
+    assert_eq!(page("POST", "/api/presence", json!({ "visible": true })).0, 204);
+    assert_eq!(page("POST", "/api/presence", json!({ "visible": "yes" })).0, 400);
+    assert_eq!(s.raw("POST", "/api/presence", &[&format!("Authorization: {bot}"), PAGE[2]], r#"{"visible":true}"#).0, 403);
+
+    // AC7: logging out removes this session's subscriptions.
+    assert_eq!(s.with_cookie("POST", "/api/logout", &cookie).0, 200);
+    assert_eq!(rows(), 0);
+}
+
+#[test]
+fn without_a_password_push_still_takes_our_page() {
+    let s = Server::start();
+    let ok = push_sub("https://fcm.googleapis.com/fcm/send/a", &device_key()).to_string();
+    let o = format!("Origin: http://127.0.0.1:{}", s.port);
+    // No middleware check without a password: the route checks the origin itself.
+    assert_eq!(s.raw("PUT", "/api/push/subscription", &[PAGE[2]], &ok).0, 403);
+    assert_eq!(s.raw("PUT", "/api/push/subscription", &[PAGE[0], "Origin: http://evil.test", PAGE[2]], &ok).0, 403);
+    assert_eq!(s.raw("POST", "/api/presence", &[PAGE[2]], r#"{"visible":true}"#).0, 403);
+    assert_eq!(s.raw("PUT", "/api/push/subscription", &[PAGE[0], &o, PAGE[2]], &ok).0, 204);
+    let session: Option<String> = s.db().query_row("SELECT session_key FROM push_subs", [], |r| r.get(0)).unwrap();
+    assert_eq!(session, None);
 }

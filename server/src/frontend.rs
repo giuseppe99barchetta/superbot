@@ -20,7 +20,7 @@ use std::{
     path::PathBuf,
 };
 
-fn browser(user: User, headers: &HeaderMap) -> Result<(), ApiError> {
+pub(crate) fn browser(user: User, headers: &HeaderMap) -> Result<(), ApiError> {
     if user_view(user.0, headers) && crate::login::same_origin(&axum::http::Method::GET, headers) {
         Ok(())
     } else {
