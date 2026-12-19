@@ -34,6 +34,33 @@ pub fn same_origin(allowed: &Url, target: &Url) -> bool {
     allowed.origin() == target.origin()
 }
 
+/// The webview may stay on the configured origin; about:blank is the empty page every webview starts from.
+pub fn nav_allowed(allowed: &Url, target: &Url) -> bool {
+    target.as_str() == "about:blank" || same_origin(allowed, target)
+}
+
+/// A page that finished loading somewhere other than the configured origin is an error page (or a stray redirect).
+/// about:blank is not a failure: it is the start.
+pub fn load_failed(allowed: &Url, finished: &Url) -> bool {
+    !nav_allowed(allowed, finished)
+}
+
+/// Log form of a URL: origin and path only, never query or fragment (they may carry tokens).
+pub fn log_url(u: &Url) -> String {
+    format!("{}{}", u.origin().ascii_serialization(), u.path())
+}
+
+/// One line per event, appended; past 256 KB the old log is replaced by `.old`. Errors are ignored: logging never breaks the app.
+pub fn log_line(path: &Path, msg: &str) {
+    use io::Write;
+    if let Some(d) = path.parent() { let _ = fs::create_dir_all(d); }
+    if fs::metadata(path).map(|m| m.len() > 256 * 1024).unwrap_or(false) { let _ = fs::rename(path, path.with_extension("old")); }
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{t} {}", msg.replace(['\n', '\r'], " "));
+    }
+}
+
 pub fn load(path: &Path) -> Option<Url> {
     let c: Config = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
     validate_url(&c.url).ok() // a hand-edited file gets the same rules
@@ -80,6 +107,36 @@ mod tests {
         for s in ["https://a.example.com.evil.com/", "https://b.example.com/", "http://a.example.com/", "https://a.example.com:444/"] {
             assert!(!same_origin(&a, &Url::parse(s).unwrap()), "{s}");
         }
+    }
+
+    #[test]
+    fn navigation_filter() {
+        let a = validate_url("https://a.example.com:8443").unwrap();
+        let u = |s: &str| Url::parse(s).unwrap();
+        for s in ["about:blank", "https://a.example.com:8443", "https://a.example.com:8443/", "https://A.Example.com:8443/x?y=1#z"] {
+            assert!(nav_allowed(&a, &u(s)), "{s}");
+        }
+        for s in ["https://a.example.com/", "https://a.example.com:8444/", "http://a.example.com:8443/", "https://b.example.com:8443/",
+                  "file:///etc/passwd", "javascript:alert(1)", "about:srcdoc", "data:text/html,x", "tauri://localhost/index.html"] {
+            assert!(!nav_allowed(&a, &u(s)), "{s}");
+        }
+        // default port and explicit port are the same origin
+        let b = validate_url("https://b.example.com").unwrap();
+        assert!(nav_allowed(&b, &u("https://b.example.com:443/x")));
+    }
+
+    #[test]
+    fn failure_and_log() {
+        let a = validate_url("https://a.example.com").unwrap();
+        assert!(!load_failed(&a, &Url::parse("https://a.example.com/x").unwrap()));
+        assert!(!load_failed(&a, &Url::parse("about:blank").unwrap()));
+        assert!(load_failed(&a, &Url::parse("chrome-error://chromewebdata/").unwrap()));
+        assert_eq!(log_url(&Url::parse("https://a.example.com/p?token=s#f").unwrap()), "https://a.example.com/p");
+        let p = std::env::temp_dir().join(format!("sbl-{}/x.log", std::process::id()));
+        log_line(&p, "a\nb");
+        log_line(&p, "c");
+        assert_eq!(fs::read_to_string(&p).unwrap().lines().count(), 2);
+        let _ = fs::remove_dir_all(p.parent().unwrap());
     }
 
     #[test]

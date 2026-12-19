@@ -9,7 +9,7 @@ tauri-build = "2"
 
 [dependencies]
 superbot-desktop-core = { path = "../core" }
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2", features = ["tray-icon", "devtools"] }
 tauri-plugin-notification = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-global-shortcut = "2"

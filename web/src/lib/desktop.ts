@@ -10,6 +10,10 @@ export const BACK_MS = 10 * 60_000;
 
 /** Wraps `store.apply` like notify.watch does; a no-op in a normal browser. */
 export function watch(store: Store) {
+  try { hook(store); } catch { /* the shell's extras must never stop the app from starting */ }
+}
+
+function hook(store: Store) {
   const n = plugin();
   if (!n) return;
   let last: { id: string; at: number } | null = null;

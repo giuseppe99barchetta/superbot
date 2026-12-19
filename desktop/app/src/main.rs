@@ -1,11 +1,11 @@
 // SuperBot desktop shell: shows the web UI of the configured server; the UI itself is unchanged.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::atomic::{AtomicU64, Ordering::SeqCst}, time::Duration};
 use superbot_desktop_core as core;
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    webview::NewWindowResponse,
+    webview::{NewWindowResponse, PageLoadEvent},
     AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as _};
@@ -15,6 +15,33 @@ const SHORTCUT: &str = "CommandOrControl+Shift+Space";
 
 fn config_path(app: &AppHandle) -> PathBuf {
     app.path().app_config_dir().unwrap_or_default().join("config.json")
+}
+
+fn log_path(app: &AppHandle) -> PathBuf {
+    app.path().app_log_dir().unwrap_or_default().join("superbot.log")
+}
+
+/// Navigation events and errors only; URLs without query or fragment, never secrets.
+fn log(app: &AppHandle, msg: &str) { core::log_line(&log_path(app), msg); }
+
+const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
+static STARTED: AtomicU64 = AtomicU64::new(0);
+static DONE: AtomicU64 = AtomicU64::new(0);
+
+fn setup_window(app: &AppHandle) -> tauri::Result<()> {
+    WebviewWindowBuilder::new(app, "setup", WebviewUrl::App("index.html".into())).title("SuperBot").inner_size(480.0, 320.0).build()?;
+    Ok(())
+}
+
+/// The remote page did not load: a local window says why and offers "Change address".
+/// Builds a window, so it must never run on the main thread's event callbacks directly.
+fn show_error(app: &AppHandle, why: &str) {
+    log(app, &format!("load error: {why}"));
+    if app.get_webview_window("error").is_some() { return; }
+    let url = format!("error.html?m={}", why.replace(' ', "%20"));
+    if let Err(e) = WebviewWindowBuilder::new(app, "error", WebviewUrl::App(url.into())).title("SuperBot").inner_size(480.0, 320.0).build() {
+        log(app, &format!("error window: {e}"));
+    }
 }
 
 /// A link that leaves the configured origin goes to the system browser; the webview never follows it.
@@ -27,14 +54,38 @@ fn external(u: &Url) {
 fn open_main(app: &AppHandle, url: &Url) -> tauri::Result<()> {
     // Before the window exists: its IPC permissions are for this origin only.
     app.add_capability(core::remote_capability(url))?;
-    let (nav, new) = (url.clone(), url.clone());
+    let (nav, new, load) = (url.clone(), url.clone(), url.clone());
+    let (a_nav, a_load) = (app.clone(), app.clone());
+    log(app, &format!("open main {}", core::log_url(url)));
     WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.clone()))
         .title("SuperBot")
         .inner_size(1100.0, 800.0)
         .on_navigation(move |u| {
-            let own = core::same_origin(&nav, u);
+            let own = core::nav_allowed(&nav, u);
+            log(&a_nav, &format!("navigate {} {}", if own { "allow" } else { "deny" }, core::log_url(u)));
             if !own { external(u); }
             own
+        })
+        .on_page_load(move |w, p| {
+            let app = w.app_handle().clone();
+            match p.event() {
+                PageLoadEvent::Started => {
+                    log(&a_load, &format!("load started {}", core::log_url(p.url())));
+                    let n = STARTED.fetch_add(1, SeqCst) + 1;
+                    // No "finished" in time (offline, TLS error, hang): say so instead of a blank window.
+                    std::thread::spawn(move || {
+                        std::thread::sleep(LOAD_TIMEOUT);
+                        if DONE.load(SeqCst) < n { show_error(&app, "The server did not answer in time."); }
+                    });
+                }
+                PageLoadEvent::Finished => {
+                    DONE.store(STARTED.load(SeqCst), SeqCst);
+                    log(&a_load, &format!("load finished {}", core::log_url(p.url())));
+                    if core::load_failed(&load, p.url()) {
+                        std::thread::spawn(move || show_error(&app, "The server could not be reached."));
+                    }
+                }
+            }
         })
         .on_new_window(move |u, _| {
             if !core::same_origin(&new, &u) { external(&u); }
@@ -64,12 +115,28 @@ fn toggle(app: &AppHandle) {
 }
 
 /// Only the first-run page may call this (the capability says so, and so does this check).
+/// Async on purpose: on Windows a synchronous command that builds a window blocks the event loop,
+/// which leaves this window open and the new one blank.
 #[tauri::command]
-fn save_url(app: AppHandle, window: WebviewWindow, url: String) -> Result<(), String> {
+async fn save_url(app: AppHandle, window: WebviewWindow, url: String) -> Result<(), String> {
     if window.label() != "setup" { return Err("Not allowed".into()); }
     let u = core::validate_url(&url)?;
     core::save(&config_path(&app), &u).map_err(|e| e.to_string())?;
-    open_main(&app, &u).map_err(|e| e.to_string())?;
+    if let Err(e) = open_main(&app, &u) {
+        log(&app, &format!("open main failed: {e}"));
+        return Err(e.to_string());
+    }
+    let _ = window.close();
+    Ok(())
+}
+
+/// Only the error page may call this: forget the address and go back to the first-run page.
+#[tauri::command]
+async fn change_address(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    if window.label() != "error" { return Err("Not allowed".into()); }
+    let _ = std::fs::remove_file(config_path(&app));
+    setup_window(&app).map_err(|e| e.to_string())?;
+    if let Some(m) = app.get_webview_window("main") { let _ = m.destroy(); }
     let _ = window.close();
     Ok(())
 }
@@ -80,7 +147,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![save_url])
+        .invoke_handler(tauri::generate_handler![save_url, change_address])
         .on_window_event(|w, e| {
             if let (WindowEvent::CloseRequested { api, .. }, "main") = (e, w.label()) {
                 api.prevent_close();
@@ -89,14 +156,17 @@ fn main() {
         })
         .setup(|app| {
             let h = app.handle();
+            log(h, "start");
             match core::load(&config_path(h)) {
                 Some(u) => open_main(h, &u)?,
-                None => { WebviewWindowBuilder::new(h, "setup", WebviewUrl::App("index.html".into())).title("SuperBot").inner_size(480.0, 320.0).build()?; }
+                None => setup_window(h)?,
             }
             let auto = CheckMenuItem::with_id(h, "auto", "Start with the system", true, h.autolaunch().is_enabled().unwrap_or(false), None::<&str>)?;
             let menu = Menu::with_items(h, &[
                 &MenuItem::with_id(h, "open", "Open", true, None::<&str>)?,
                 &auto,
+                &MenuItem::with_id(h, "log", "Open log", true, None::<&str>)?,
+                &MenuItem::with_id(h, "devtools", "Developer tools", true, None::<&str>)?,
                 &PredefinedMenuItem::separator(h)?,
                 &MenuItem::with_id(h, "quit", "Quit", true, None::<&str>)?,
             ])?;
@@ -107,6 +177,13 @@ fn main() {
                 .on_menu_event(move |app, ev| match ev.id().as_ref() {
                     "open" => show(app),
                     "quit" => app.exit(0),
+                    "log" => {
+                        let p = log_path(app);
+                        if !p.exists() { log(app, "log opened"); }
+                        let _ = webbrowser::open(&p.to_string_lossy());
+                    }
+                    // Only on an explicit click; never opened by itself.
+                    "devtools" => if let Some(w) = app.get_webview_window("main") { w.open_devtools(); },
                     "auto" => {
                         let m = app.autolaunch();
                         let r = if m.is_enabled().unwrap_or(false) { m.disable() } else { m.enable() };
