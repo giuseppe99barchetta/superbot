@@ -3170,8 +3170,10 @@ fn a_claude_that_hangs_is_stopped_and_left_out() {
     assert!(t.elapsed() < Duration::from_secs(47), "{:?}", t.elapsed());
     assert!(v.get("claude").is_none() && v["codex"].is_object(), "{v}");
     for pid in [s.read("usage-pid"), s.read("usage-child")] {
-        let alive = Command::new("kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().unwrap().success();
-        assert!(!alive, "process {pid} still runs");
+        // SIGKILLed is not yet reaped: an orphan stays a zombie (`kill -0` still succeeds) until init collects it, so wait for that.
+        until(&format!("process {pid} to end"), || {
+            std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).map_or(true, |st| st.rsplit_once(") ").is_some_and(|(_, r)| r.starts_with('Z')))
+        });
     }
 }
 
