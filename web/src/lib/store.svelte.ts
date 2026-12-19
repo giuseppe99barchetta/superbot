@@ -2,7 +2,7 @@
 // Ported from the old web/app.js: same reads, same order rules, same retries.
 import * as api from "./api.ts";
 import type { BotPatch } from "./api.ts";
-import type { Bot, Limits, Message, PendingCard, Routine, ServerEvent, Task, TaskDetail } from "./types.ts";
+import type { Bot, TaskStatus, Limits, Message, PendingCard, Routine, ServerEvent, Task, TaskDetail } from "./types.ts";
 import { move } from "./motion.ts";
 import { quote } from "./msg.ts";
 import { money, sumCost } from "./format.ts";
@@ -166,6 +166,7 @@ export class Store {
   screen = $state({ url: null as string | null, error: null as string | null });
 
   // ---- Tasks view ----
+  taskStatus = $state<Record<number, TaskStatus>>({}); // last known status per task id: reads and task events (the chat's progress lines)
   board = $state<Task[] | null>(null); // every Bot's tasks of the last 24 h
   execution = $state<{bot:string;at:number;text:string;task?:number}[]>([]);
   record(bot: string, text: string, task?:number) {
@@ -268,6 +269,7 @@ export class Store {
         break;
       case "taskDraft": taskDraft[e.id] = e.text; break; // "" (the answer is final) replaces too: a stale tail never comes back
       case "task":
+        this.taskStatus[e.id] = e.status;
         this.record(e.bot,e.status,e.id);
         if (e.status === "done") this.lastSuccess[e.bot] = Date.now();
         if (e.status !== "running" && e.status !== "queued") delete taskDraft[e.id];
@@ -721,6 +723,7 @@ export class Store {
     const list = await api.getTasks(all ? null : id);
     if (this.details.bot !== id || this.allTasks() !== all) return; // another read follows
     this.tasks = Object.fromEntries(list.map((t) => [t.id, t]));
+    for (const t of list) this.taskStatus[t.id] = t.status;
     this.tasksFailed = false;
   };
   async loadTasks() {
@@ -759,6 +762,7 @@ export class Store {
   fetchBoard = async () => {
     const list = await api.getTasks(null, Date.now() - 24 * 3_600_000);
     this.board = list;
+    for (const t of list) this.taskStatus[t.id] = t.status;
     this.boardFailed = false;
   };
   async loadBoard() {

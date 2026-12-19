@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { quote, retryTarget } from "./msg.ts";
+import { progressLine, quote, retryTarget } from "./msg.ts";
 import type { Message } from "./types.ts";
 
 const m = (id: number, role: Message["role"], text = "t", error = false): Message =>
@@ -21,4 +21,12 @@ test("retry: last unanswered user message, or the failed answer; never while wor
   assert.equal(retryTarget([m(1, "user", "hi"), m(2, "bot", "ok")], false), null);
   assert.equal(retryTarget([m(1, "user", "hi")], true), null);
   assert.equal(retryTarget(undefined, false), null);
+});
+
+test("progressLine: spinner only for open tasks, still icon otherwise, never a spinner when unknown", () => {
+  assert.equal(progressLine("running").spin, true);
+  assert.equal(progressLine("queued").spin, true);
+  assert.deepEqual(progressLine("done"), { spin: false, icon: "check", text: "done" });
+  for (const s of ["failed", "cancelled", "interrupted"] as const) assert.deepEqual(progressLine(s), { spin: false, icon: "close", text: s });
+  assert.deepEqual(progressLine(undefined), { spin: false, icon: "info", text: "progress" });
 });

@@ -6,7 +6,7 @@
   import { messageContext } from "../lib/api.ts";
   import { store, botState } from "../lib/store.svelte.ts";
   import { md } from "../lib/md.ts";
-  import { retryTarget } from "../lib/msg.ts";
+  import { progressLine, retryTarget } from "../lib/msg.ts";
   import { away as awayState, awayLines } from "../lib/away.svelte.ts";
   import { HARNESS_NAMES } from "../lib/format.ts";
   import { ICONS } from "../lib/icons.ts";
@@ -83,6 +83,8 @@
   const atBottom = () => !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
   // Messages that arrive while the chat is open slide in; the history you open does not.
   let known = new Set<Message["id"]>(), knownFor: string | null = null;
+  // Progress lines need the task states: one light read of the last 24 h when the chat has some and none were read yet.
+  $effect(() => { if (store.board === null && list?.some((m) => m.progress)) store.loadBoard(); });
   $effect.pre(() => { if (b && list && knownFor !== b.id) { known = new Set(list.map((m) => m.id)); knownFor = b.id; } });
   const fresh = (m: Message) => knownFor === b?.id && !known.has(m.id);
   let stick = true;
@@ -363,7 +365,9 @@
               </div>
             {:else if m.progress}
               {#if list[i - 1]?.progress !== true || list[i - 1].replyTo !== m.replyTo}
-                <div class="event" data-kind="task"><span class="spin" aria-hidden="true"></span><span><b>Task #{m.replyTo}</b> · progress</span><span class="event-meta">{hhmm(m.at)}</span></div>
+                
+                {@const pl = progressLine(m.replyTo == null ? undefined : store.taskStatus[m.replyTo])}
+                <div class="event" data-kind="task">{#if pl.spin}<span class="spin" aria-hidden="true"></span>{:else}<Icon name={pl.icon} />{/if}<span><b>Task #{m.replyTo}</b> · {pl.text}</span><span class="event-meta">{hhmm(m.at)}</span></div>
               {/if}
               <div class="msg bot progress" class:is-error={m.error}>
                 <div class="msg-body prose">{@html rich(m.text)}</div>
