@@ -3461,7 +3461,10 @@ fn only_the_user_starts_an_update() {
     assert_eq!(s.read("update-calls"), "", "nothing ran");
 
     let (code, body) = s.http("POST", "/api/update", json!({ "expect": tip }));
-    assert_eq!((code, serde_json::from_str::<Value>(&body).unwrap()), (202, json!({ "phase": "preparing", "commit": tip })));
+    // `progress` follows update.log, which the script may already have started: only its presence is fixed.
+    let mut body = serde_json::from_str::<Value>(&body).unwrap();
+    assert!(body.as_object_mut().unwrap().remove("progress").is_some_and(|p| p.is_u64()), "preparing carries a progress");
+    assert_eq!((code, body), (202, json!({ "phase": "preparing", "commit": tip })));
     until("prepare.sh runs", || !s.read("update-calls").is_empty());
     assert_eq!(s.http("POST", "/api/update", json!({ "expect": tip })).0, 409, "one at a time");
     assert_eq!(s.json("GET", "/api/update", Value::Null)["phase"], json!("preparing"));
