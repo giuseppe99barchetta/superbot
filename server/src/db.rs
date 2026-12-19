@@ -718,6 +718,7 @@ impl Db {
     /// The palette's search: chat messages by the full-text index (best first) and tasks by substring, under one lock.
     pub fn search_all(&self, query: &str) -> rusqlite::Result<(Vec<Value>, Vec<Value>)> {
         let c = self.c();
+        let query = &query.replace('\0', " "); // NUL breaks the FTS5 parser and 500s; it is just a separator
         let mut messages = Vec::new();
         if let Some(fts) = fts_query(query) {
             // shortcut: bm25 ranks only the newest 2000 matches (all of them took ~170 ms at 200k rows); raise it if
@@ -2031,6 +2032,8 @@ mod tests {
         ] {
             assert_eq!(fts_query(q).as_deref(), fts, "{q}");
         }
+        let db = Db::open(&file("nul")).unwrap();
+        assert!(db.search_all("a\0b").is_ok(), "NUL in a query is not an error");
         assert_eq!(snip("Il  Deploy\nè fallito", "deploy"), "Il \u{E000}Deploy\u{E001} è fallito");
         assert_eq!(snip(&format!("{}x{}", "a".repeat(70), "b".repeat(70)), "X"), format!("…{}\u{E000}x\u{E001}{}…", "a".repeat(60), "b".repeat(60)));
         assert_eq!(snip("no \u{E000}match", "zz"), "no match");
