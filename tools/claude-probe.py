@@ -6,11 +6,11 @@
 Run it as the user that runs botd (same HOME), so it sees the same MCP servers, skills and CLAUDE.md.
 It reads nothing of production and writes nothing there: every call runs in a fresh scratch folder, and the only
 sessions it creates (under that folder's name in ~/.claude/projects) are deleted at the end.
-Cost: about 15 small calls on --model (default haiku).
+No permission bypass: the one tool call it makes (echo hi) is allowed by name. Cost: about 15 small calls on --model (default haiku).
 """
 import argparse, json, os, re, shutil, subprocess, sys, tempfile
 
-BASE = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions"]
+BASE = ["claude", "-p", "--output-format", "stream-json", "--verbose"]
 
 def call(args, prompt, cwd, env=None, kill_after_deltas=None):
     """Runs one call and returns its JSON events. With kill_after_deltas, kills it after that many text deltas (a run cut short)."""
@@ -96,7 +96,7 @@ def main():
         if not a.skip_sessions:
             # 2. Resume: is an appended system prompt applied again? (a rule + a new time in run 2; asked back in run 3)
             sid = subprocess.run([sys.executable, "-c", "import uuid;print(uuid.uuid4())"], capture_output=True, text=True).stdout.strip()
-            r1 = call(M + ["--session-id", sid, "--append-system-prompt", "Probe. Current time: 10:00."], "Run the shell command echo hi, then reply with the word done.", scratch)
+            r1 = call(M + ["--session-id", sid, "--allowedTools", "Bash(echo hi)", "--append-system-prompt", "Probe. Current time: 10:00."], "Run the shell command echo hi, then reply with the word done.", scratch)
             r2 = call(M + ["--resume", sid, "--append-system-prompt", "Probe. Current time: 11:45. Secret word: PINEAPPLE."], "Reply with the word ok.", scratch)
             r3 = call(M + ["--resume", sid, "--append-system-prompt", "Probe. Current time: 11:45. Secret word: PINEAPPLE."], "Say the secret word from your system prompt, or NONE.", scratch)
             ans = (result(r3) or {}).get("result", "")
