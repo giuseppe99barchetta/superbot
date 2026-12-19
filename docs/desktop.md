@@ -11,12 +11,13 @@ Type the address of your server: `https://…` (plain `http://` only for `localh
 
 ## Use
 - Closing the window hides it; the tray icon menu has **Open**, **Start with the system** and **Quit**.
+- On Windows and Linux the window has its own thin title bar (drawn by the web UI, same look and themes): drag it to move, double-click to maximize or restore, Minimize/Maximize/Close on the right (Close hides to the tray). macOS keeps its native bar. If the page does not load or the bar does not start, the native bar stays: the window never has no controls.
 - `Ctrl/Cmd+Shift+Space` shows or hides the window.
 - A Bot that needs you or replies while the window is in the background gives a system notification. Clicking it is not detected on desktop: when you bring the window back within 10 minutes, it opens that Bot's chat.
 
 ## Security
 - The window loads only the configured origin. Links to other sites open in the system browser.
-- The page gets one permission: system notifications, for that origin. No shell, file, or HTTP access.
+- The page gets these permissions, for that origin only: system notifications; minimize, maximize/restore, close, drag and "is maximized" on the main window; and `titlebar_ready` (removes the native bar, no argument). No shell, file, or HTTP access, nothing else on the window.
 - Nothing secret is stored; you log in on the web page as in a browser.
 - The first-run page has a strict CSP. For the server's pages the CSP is the server's own: the app doesn't add one.
 

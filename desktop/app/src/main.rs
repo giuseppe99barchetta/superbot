@@ -60,6 +60,9 @@ fn open_main(app: &AppHandle, url: &Url) -> tauri::Result<()> {
     WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.clone()))
         .title("SuperBot")
         .inner_size(1100.0, 800.0)
+        // Kept explicit: the page may remove the native bar (titlebar_ready), and the window must stay resizable with its shadow.
+        .resizable(true)
+        .shadow(true)
         .on_navigation(move |u| {
             let own = core::nav_allowed(&nav, u);
             log(&a_nav, &format!("navigate {} {}", if own { "allow" } else { "deny" }, core::log_url(u)));
@@ -71,6 +74,8 @@ fn open_main(app: &AppHandle, url: &Url) -> tauri::Result<()> {
             match p.event() {
                 PageLoadEvent::Started => {
                     log(&a_load, &format!("load started {}", core::log_url(p.url())));
+                    // A new page has no custom bar yet: native controls back until it asks again.
+                    let _ = w.set_decorations(true);
                     let n = STARTED.fetch_add(1, SeqCst) + 1;
                     // No "finished" in time (offline, TLS error, hang): say so instead of a blank window.
                     std::thread::spawn(move || {
@@ -130,6 +135,14 @@ async fn save_url(app: AppHandle, window: WebviewWindow, url: String) -> Result<
     Ok(())
 }
 
+/// The page drew its own title bar: drop the native one. No argument, main window only; the page is the one asking, so it is there.
+/// Not on macOS (the page does not ask there, and this refuses anyway).
+#[tauri::command]
+async fn titlebar_ready(window: WebviewWindow) -> Result<(), String> {
+    if window.label() != "main" || cfg!(target_os = "macos") { return Err("Not allowed".into()); }
+    window.set_decorations(false).map_err(|e| e.to_string())
+}
+
 /// Only the error page may call this: forget the address and go back to the first-run page.
 #[tauri::command]
 async fn change_address(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
@@ -147,7 +160,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![save_url, change_address])
+        .invoke_handler(tauri::generate_handler![save_url, change_address, titlebar_ready])
         .on_window_event(|w, e| {
             if let (WindowEvent::CloseRequested { api, .. }, "main") = (e, w.label()) {
                 api.prevent_close();

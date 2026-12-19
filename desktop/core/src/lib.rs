@@ -73,13 +73,21 @@ pub fn save(path: &Path, url: &Url) -> io::Result<()> {
     fs::rename(tmp, path)
 }
 
-/// Runtime capability: the notification plugin for the main window, on the configured origin only.
+/// Runtime capability for the main window, on the configured origin only: notifications, the title bar's window
+/// controls (and the drag region's double-click), and one app command that removes the native bar.
+pub const REMOTE_PERMISSIONS: [&str; 9] = [
+    "notification:allow-notify", "notification:allow-is-permission-granted", "notification:allow-request-permission",
+    "core:window:allow-minimize", "core:window:allow-toggle-maximize", "core:window:allow-close", "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize", "core:window:allow-is-maximized",
+];
+pub const REMOTE_APP_PERMISSION: &str = "allow-titlebar-ready";
+
 pub fn remote_capability(url: &Url) -> String {
     serde_json::json!({
         "identifier": "remote",
         "windows": ["main"],
         "remote": { "urls": [format!("{}/*", url.origin().ascii_serialization())] },
-        "permissions": ["notification:allow-notify", "notification:allow-is-permission-granted", "notification:allow-request-permission"],
+        "permissions": REMOTE_PERMISSIONS.iter().chain([&REMOTE_APP_PERMISSION]).collect::<Vec<_>>(),
     }).to_string()
 }
 
@@ -155,9 +163,13 @@ mod tests {
     }
 
     #[test]
-    fn capability_is_one_origin_and_notifications_only() {
+    fn capability_is_one_origin_and_a_short_list() {
         let v: serde_json::Value = serde_json::from_str(&remote_capability(&validate_url("https://a.example.com:8443/p").unwrap())).unwrap();
         assert_eq!(v["remote"]["urls"], serde_json::json!(["https://a.example.com:8443/*"]));
-        assert!(v["permissions"].as_array().unwrap().iter().all(|p| p.as_str().unwrap().starts_with("notification:")));
+        let p: Vec<&str> = v["permissions"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
+        assert_eq!(p.len(), 10);
+        // Never fs, shell, http, or any window call beyond minimize/maximize/close/drag/read-maximized.
+        assert!(p.iter().all(|p| p.starts_with("notification:") || p.starts_with("core:window:allow-") || *p == "allow-titlebar-ready"));
+        assert!(!p.iter().any(|p| p.contains("destroy") || p.contains("decorations") || p.contains("set-")));
     }
 }

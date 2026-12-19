@@ -13,9 +13,11 @@
   import SettingsView from "./components/SettingsView.svelte";
   import CommandPalette from "./components/CommandPalette.svelte";
   import Toasts from "./components/Toasts.svelte";
+  import TitleBar from "./components/TitleBar.svelte";
   import Login from "./components/Login.svelte";
 </script>
 
+<TitleBar />
 {#if store.auth === "login"}<Login />
 {:else if store.auth === "in"}
 <ConnBanner />

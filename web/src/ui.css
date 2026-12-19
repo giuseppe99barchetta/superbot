@@ -536,3 +536,15 @@ dialog.dialog::backdrop { background: var(--bg-scrim); backdrop-filter: blur(2px
 .login .go:hover:not(:disabled) { filter: brightness(.96); }
 .login .go:disabled { cursor: not-allowed; opacity: .6; }
 @media (forced-colors: active) { .login .go { border: 1px solid ButtonText; } .login .pw { border: 1px solid CanvasText; } }
+
+/* ---------- Desktop title bar (Tauri, not macOS): replaces the native one ---------- */
+.titlebar { flex: none; height: 32px; display: flex; align-items: center; background: var(--bg-side); border-bottom: 1px solid var(--line); user-select: none; }
+.titlebar .mark { width: 8px; height: 8px; margin: 0 var(--s-3); border-radius: 50%; background: var(--fg-dim); flex: none; }
+.titlebar .drag { flex: 1; align-self: stretch; display: flex; align-items: center; font-size: var(--t-sm); color: var(--fg-dim); }
+.titlebar .wc { width: 46px; height: 100%; display: grid; place-items: center; color: var(--fg-dim); transition: background-color var(--d-1), color var(--d-1); }
+.titlebar .wc:hover { background: var(--bg-hover); color: var(--fg); }
+.titlebar .wc:active { background: var(--bg-active); }
+.titlebar .wc.close:hover { background: #c42b1c; color: #fff; }
+.titlebar .wc:focus-visible { outline-offset: -2px; border-radius: 0; }
+.titlebar svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1; }
+html.has-titlebar .login { min-height: 0; }

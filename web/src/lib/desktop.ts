@@ -34,3 +34,16 @@ function hook(store: Store) {
     last = null;
   });
 }
+
+// Integrated title bar: only in the desktop shell, never on macOS (it keeps its native bar).
+export const showTitleBar = (tauri: boolean, platform: string) => tauri && !/mac|iphone|ipad/i.test(platform);
+export const maxLabel = (maximized: boolean) => (maximized ? "Restore" : "Maximize");
+
+type Win = { minimize(): Promise<void>; toggleMaximize(): Promise<void>; close(): Promise<void>; isMaximized(): Promise<boolean> };
+type Tauri = { core?: { invoke(c: string): Promise<unknown> }; window?: { getCurrentWindow(): Win } };
+const tauri = () => (globalThis as { __TAURI__?: Tauri }).__TAURI__;
+
+export const wantsTitleBar = () => showTitleBar(!!tauri()?.window, (navigator as { userAgentData?: { platform: string } }).userAgentData?.platform ?? navigator.platform);
+export const appWindow = () => tauri()!.window!.getCurrentWindow();
+/** Asks the shell to drop the native bar; the custom one is drawn only if this succeeds (never a window without controls). */
+export const titleBarReady = () => tauri()!.core!.invoke("titlebar_ready");
