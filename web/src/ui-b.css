@@ -185,3 +185,9 @@ dialog.dlg::backdrop { background: var(--bg-scrim); backdrop-filter: blur(2px); 
 .bud { display: inline-flex; align-items: center; gap: 4px; color: var(--fg-dim); }
 .bud input { width: 136px; text-align: right; }
 .set-budget .t-main { flex: 1; min-width: 0; } .set-budget .t-main span { white-space: normal; overflow: visible; text-overflow: clip; }
+
+/* A task's own messages in its detail */
+.said h3 { margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); color: var(--fg-dim); }
+.said-msg { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; padding: 6px 0; border-top: 1px solid var(--line); font-size: var(--t-sm); }
+.said-msg time { color: var(--fg-faint); font-variant-numeric: tabular-nums; }
+.said-msg.is-error { color: var(--fail-ink); }

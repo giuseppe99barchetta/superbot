@@ -52,6 +52,8 @@ export interface Message {
   error: boolean;
   fromBot: string | null;
   replyTo: number | null;
+  /** A task's progress bubble: `replyTo` is the task. */
+  progress?: boolean;
   at: number;
 }
 

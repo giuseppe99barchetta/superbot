@@ -12,3 +12,8 @@ test("only bot messages notify; a waiting card wins over the reply", () => {
   assert.deepEqual(toShow({ type: "message", message: msg("bot"), bot: bot([]) }, () => undefined), { id: "b1", title: "Dev replied", body: "Done." });
   assert.deepEqual(toShow({ type: "message", message: msg("bot"), bot: bot([{ id: 1, title: "Deploy?", options: ["Yes"] }]) }, () => undefined), { id: "b1", title: "Dev needs you", body: "Deploy?" });
 });
+
+test("a task's progress bubble never notifies", () => {
+  const m = { ...msg("bot"), progress: true, replyTo: 7 };
+  assert.equal(toShow({ type: "message", message: m, bot: bot([]) }, () => undefined), null);
+});

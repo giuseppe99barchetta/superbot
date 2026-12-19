@@ -19,7 +19,7 @@ export const turnOff = () => keep(false);
 
 /** What a live update would show, or null. Exported for the test. */
 export function toShow(e: ServerEvent, name: (id: string) => string | undefined) {
-  if (e.type !== "message" || e.message.role !== "bot") return null;
+  if (e.type !== "message" || e.message.role !== "bot" || e.message.progress) return null;
   const id = e.message.botId, who = e.bot?.name ?? name(id) ?? "A Bot";
   const card = e.bot?.pending?.at(-1);
   return card ? { id, title: `${who} needs you`, body: card.title } : { id, title: e.message.error ? `${who} failed` : `${who} replied`, body: e.bot?.preview || e.message.text.slice(0, 140) };

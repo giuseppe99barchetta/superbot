@@ -48,6 +48,9 @@ pub struct Message {
     /// For "bot": the message it answers. For "reply": the "peer" message that asked.
     #[serde(rename = "replyTo")]
     pub reply_to: Option<i64>,
+    /// A task's progress bubble (`reply_to` is the task): shown in the chat as work in progress.
+    /// Only set by the queries that ask for it.
+    pub progress: bool,
     #[serde(rename = "at")]
     pub created_at: i64,
 }
@@ -211,6 +214,7 @@ fn message_row(r: &Row) -> rusqlite::Result<Message> {
         status: r.get("status")?,
         from_bot: r.get("from_bot")?,
         reply_to: r.get("reply_to")?,
+        progress: r.get("progress").unwrap_or(false),
         created_at: r.get("created_at")?,
     })
 }
@@ -275,6 +279,9 @@ const GET_TASK: &str = "SELECT t.*, m.text, b.name AS bot_name, t.origin_id IS N
 /// cards that need the user.
 const IN_CHAT: &str = "(role NOT IN ('peer', 'bot') OR coalesce(json_extract(question, '$.handoff'), 0) OR coalesce(json_extract(question, '$.approval'), 0)
     OR coalesce(CASE role WHEN 'peer' THEN id ELSE reply_to END, 0) NOT IN (SELECT id FROM tasks WHERE dir IS NOT NULL))";
+
+/// A task's progress bubble: it shows in the chat but is never new (no unread, no last message, no card).
+const PROGRESS: &str = "(role = 'bot' AND question IS NULL AND reply_to IN (SELECT id FROM tasks WHERE dir IS NOT NULL))";
 
 /// A queued message from another Bot: "peer" or "reply".
 fn add_queued(c: &Connection, bot_id: &str, role: &str, text: &str, from_bot: &str, reply_to: Option<i64>) -> rusqlite::Result<Message> {
@@ -638,7 +645,7 @@ impl Db {
     pub fn messages(&self, bot_id: &str, limit: i64) -> Vec<Message> {
         let c = self.c();
         let mut s = c
-            .prepare(&format!("SELECT * FROM (SELECT * FROM messages WHERE bot_id = ? AND {IN_CHAT} ORDER BY id DESC LIMIT ?) ORDER BY id"))
+            .prepare(&format!("SELECT * FROM (SELECT *, {PROGRESS} AS progress FROM messages WHERE bot_id = ? AND ({IN_CHAT} OR {PROGRESS}) ORDER BY id DESC LIMIT ?) ORDER BY id"))
             .unwrap();
         s.query_map(params![bot_id, limit], message_row).unwrap().filter_map(Result::ok).collect()
     }
@@ -714,9 +721,18 @@ impl Db {
         get_message(&self.c(), id).ok()
     }
 
-    /// Does the user see this message in the Bot's chat?
-    pub fn in_chat(&self, id: i64) -> bool {
-        self.c().query_row(&format!("SELECT {IN_CHAT} FROM messages WHERE id = ?"), [id], |r| r.get(0)).unwrap_or(false)
+    /// The message as the Bot's chat shows it, if it shows there.
+    pub fn in_chat(&self, id: i64) -> Option<Message> {
+        let q = format!("SELECT *, {PROGRESS} AS progress FROM messages WHERE id = ? AND ({IN_CHAT} OR {PROGRESS})");
+        self.c().query_row(&q, [id], message_row).optional().ok().flatten()
+    }
+
+    /// A task's progress bubbles, the last `limit`, oldest first.
+    pub fn task_messages(&self, task: i64, limit: i64) -> Vec<Message> {
+        let c = self.c();
+        let q = format!("SELECT * FROM (SELECT *, 1 AS progress FROM messages WHERE reply_to = ? AND {PROGRESS} ORDER BY id DESC LIMIT ?) ORDER BY id");
+        let mut s = c.prepare(&q).unwrap();
+        s.query_map(params![task, limit], message_row).unwrap().filter_map(Result::ok).collect()
     }
 
     pub fn add_message(&self, bot_id: &str, role: &str, text: &str, question: Option<&Value>, error: bool, status: Option<&str>) -> Message {
@@ -975,7 +991,7 @@ impl Db {
     /// Bot bubbles after `after`, oldest first, each with the request it answers.
     pub fn bubbles_after(&self, after: i64) -> Vec<(Message, Option<Message>)> {
         let c = self.c();
-        let mut s = c.prepare("SELECT * FROM messages WHERE id > ? AND role = 'bot' ORDER BY id").unwrap();
+        let mut s = c.prepare(&format!("SELECT * FROM messages WHERE id > ? AND role = 'bot' AND {IN_CHAT} ORDER BY id")).unwrap();
         let list: Vec<Message> = s.query_map([after], message_row).unwrap().filter_map(Result::ok).collect();
         list.into_iter().map(|m| { let r = request(&c, m.reply_to); (m, r) }).collect()
     }
@@ -1747,6 +1763,26 @@ mod tests {
         assert!(db.finish_task(task.id, "failed", Some("late"), true, false).unwrap().is_none());
         assert_eq!((db.task(task.id).unwrap().status, db.messages(&ann, 9).len()), ("done".into(), 1));
         assert!(db.add_task(&ben, &ann, "tidy", None, Path::new("/t"), &Options::default()).unwrap().1, "a finished task can be asked again");
+    }
+
+    #[test]
+    fn progress_shows_in_the_chat_but_is_never_new() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        let (ann, ben) = two_bots(&db);
+        let (task, _) = db.add_task(&ben, &ann, "tidy", None, Path::new("/t"), &Options::default()).unwrap();
+        db.start_task(task.id, "claude", "/t").unwrap();
+        let p = db.add_bubble(&ben, Some(task.id), "halfway", None, false).unwrap();
+        let card = serde_json::json!({ "title": "t", "options": ["a"] });
+        db.add_bubble(&ben, Some(task.id), "", Some(&card), false);
+        let shown = db.messages(&ben, 9);
+        assert_eq!(shown.iter().map(|m| (m.id, m.progress)).collect::<Vec<_>>(), vec![(p.id, true)], "a task's own card stays out");
+        assert!(db.in_chat(p.id).is_some_and(|m| m.progress));
+        assert!(db.bot(&ben).is_some_and(|b| !b.unread), "no unread");
+        assert!(db.last_message(&ben).is_none() && db.open_cards(&ben, 0).is_empty());
+        assert!(db.bubbles_after(0).is_empty(), "nothing for Telegram");
+        assert_eq!(db.task_messages(task.id, 200).len(), 1);
+        let own = db.add_bubble(&ben, None, "hello", None, false).unwrap();
+        assert!(db.bot(&ben).unwrap().unread && !db.in_chat(own.id).unwrap().progress);
     }
 
     #[test]
