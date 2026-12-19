@@ -94,6 +94,13 @@
     if (stick) { scroller.scrollTop = scroller.scrollHeight; shownFor = b?.id ?? null; }
     away = !atBottom();
   });
+  // Keyboard opens or closes: if you were at the bottom, stay there (`away` still holds the state from before the resize).
+  $effect(() => {
+    const vv = window.visualViewport;
+    const follow = () => { if (!away) requestAnimationFrame(() => scroller && (scroller.scrollTop = scroller.scrollHeight)); };
+    vv?.addEventListener("resize", follow);
+    return () => vv?.removeEventListener("resize", follow);
+  });
   const down = () => scroller?.scrollTo({ top: scroller.scrollHeight, behavior: calm() ? "instant" : "smooth" });
 
   // ---- Focus: on a phone the chat replaces the list, so the focus goes to its Back button ----
