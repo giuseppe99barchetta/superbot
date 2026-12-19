@@ -21,9 +21,8 @@ impl Adapter for Codex {
         "codex"
     }
 
-    /// Checked with a changed memory line, a replaced rule, and "this is newer" wording: it kept the first instructions every time.
-    fn follows_updates(&self) -> bool {
-        false
+    fn instructions_in_message(&self) -> bool {
+        true
     }
 
     /// Checked: `codex exec resume` with other `developer_instructions` still answers from the first ones.
@@ -42,8 +41,11 @@ impl Adapter for Codex {
         if input.session_id.is_some() {
             a.push("resume".into());
         }
-        a.extend(["--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "-c"].map(String::from));
-        a.push(format!("developer_instructions={}", Value::String(input.system.clone())));
+        a.extend(["--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox"].map(String::from));
+        // Empty: a new session got its instructions in the first message, or a resume ignores them anyway.
+        if !input.system.is_empty() {
+            a.extend(["-c".into(), format!("developer_instructions={}", Value::String(input.system.clone()))]);
+        }
         if let Some(m) = &input.model {
             a.extend(["-m".into(), m.clone()]);
         }

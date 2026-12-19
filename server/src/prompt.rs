@@ -44,6 +44,11 @@ fn hash(text: &str) -> String {
 }
 
 impl Prompt {
+    /// The whole prompt as the start of a first message, for a harness whose system prompt would beat later updates.
+    pub fn as_message(&self) -> String {
+        format!("[SuperBot instructions. This is not a message from the user. Follow them for the whole conversation.]\n<instructions>\n{}\n</instructions>\n[End of the instructions.]\n\n", self.full)
+    }
+
     pub fn seen(&self, now_ms: i64) -> Seen {
         Seen { hashes: self.parts.iter().map(|p| (p.key.to_string(), hash(&p.text))).collect(), time_ms: now_ms }
     }

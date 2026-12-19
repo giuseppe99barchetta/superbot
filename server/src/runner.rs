@@ -589,16 +589,25 @@ impl App {
             let sys = self.system_prompt(&bot, dir, info.is_some());
             // A resumed session of a harness that fixed its prompt at the start hears what changed, once, before the message.
             let mut to_record = None::<Seen>;
-            let resumes_with_system = adapters::get(&bot.harness).is_some_and(|a| a.applies_system_on_resume());
+            let (resumes_with_system, in_message) = adapters::get(&bot.harness).map_or((true, false), |a| (a.applies_system_on_resume(), a.instructions_in_message()));
+            let mut system = sys.full.clone();
             let mut prompt_now = prompt.clone();
             if settings::get(&self.db, "prompt_updates") == 1 {
                 let at = now();
                 match &session {
-                    None => to_record = Some(sys.seen(at)),
-                    Some(sid) if adapters::get(&bot.harness).is_some_and(|a| !a.applies_system_on_resume() && a.follows_updates()) => {
+                    None => {
+                        to_record = Some(sys.seen(at));
+                        if in_message {
+                            prompt_now = format!("{}{prompt}", sys.as_message());
+                            system.clear();
+                        }
+                    }
+                    Some(sid) if !resumes_with_system => {
                         let today = Local::now().date_naive();
                         let same_day = |ms: i64| DateTime::from_timestamp_millis(ms).map(|d| d.with_timezone(&Local).date_naive()) == Some(today);
-                        if let Some(u) = sys.update(self.db.prompt_seen(sid).as_ref(), at, same_day) {
+                        let seen = self.db.prompt_seen(sid);
+                        // A session of this kind with no record began before its instructions went in the message: they would beat an update.
+                        if let Some(u) = sys.update(seen.as_ref(), at, same_day).filter(|_| seen.is_some() || !in_message) {
                             prompt_now = format!("{}\n\n{prompt}", u.text);
                             to_record = Some(u.seen);
                         }
@@ -606,10 +615,14 @@ impl App {
                     Some(_) => {}
                 }
             }
-            let (system_chars, update_chars) = (if session.is_some() && !resumes_with_system { 0 } else { sys.full.chars().count() }, prompt_now.chars().count() - prompt.chars().count());
+            let new_in_message = in_message && session.is_none();
+            let (system_chars, update_chars) = (
+                if session.is_some() && !resumes_with_system { 0 } else { sys.full.chars().count() },
+                if new_in_message { 0 } else { prompt_now.chars().count() - prompt.chars().count() },
+            );
             let input = RunInput {
                 prompt: prompt_now,
-                system: sys.full.clone(),
+                system,
                 session_id: session.clone(),
                 cwd: dir.unwrap_or(&self.cfg.workspace).to_path_buf(),
                 model: model.clone(),

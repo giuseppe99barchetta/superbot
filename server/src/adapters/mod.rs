@@ -93,10 +93,11 @@ pub trait Adapter: Send {
     fn applies_system_on_resume(&self) -> bool {
         true
     }
-    /// Does the model follow an update in the user's message over its first instructions? Checked on Codex: it does not, it keeps
-    /// answering from them, even when the update says it is newer. Then an update only costs tokens, so none is sent.
-    fn follows_updates(&self) -> bool {
-        true
+    /// Must the instructions of a new session go in its first message, not the system prompt? Checked on Codex: instructions in the
+    /// system prompt beat any later update in a message, even one that says it is newer. In the first message they are equals,
+    /// and an update replaces them (checked: memory and a full replacement both followed).
+    fn instructions_in_message(&self) -> bool {
+        false
     }
     /// The stream ended: what is still owed, e.g. the usage of a run that was cut short.
     fn finish(&mut self, _out: &mut Vec<AgentEvent>) {}

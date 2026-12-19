@@ -4232,3 +4232,18 @@ fn an_update_is_not_counted_as_heard_when_the_first_reply_is_an_api_error() {
     let runs: Vec<_> = s.raw_runs(&b).into_iter().filter(|p| p.contains("Likes tea.")).collect();
     assert!(runs.len() >= 2 && runs.last().unwrap().ends_with("three"), "{runs:?}");
 }
+
+#[test]
+fn codex_gets_its_instructions_in_the_first_message_so_updates_can_replace_them() {
+    let s = Server::start();
+    let b = s.bot_on("Ben", "codex");
+    s.script(&b, r#"echo '{"type":"thread.started","thread_id":"th1"}'; echo '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'"#);
+    s.user(&b, "one");
+    s.idle();
+    std::fs::write(s.dir.join(format!("data/bots/{b}/MEMORY.md")), "# Ben\n\nLikes tea.").unwrap();
+    s.user(&b, "two");
+    s.idle();
+    let runs = s.raw_runs(&b);
+    assert!(runs[0].starts_with("[SuperBot instructions.") && runs[0].contains("You are Ben") && runs[0].ends_with("one"), "{}", runs[0]);
+    assert!(runs[1].starts_with("[SuperBot update.") && runs[1].contains("Likes tea.") && runs[1].ends_with("two"), "{}", runs[1]);
+}
