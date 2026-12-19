@@ -270,7 +270,7 @@ export class Store {
         if (e.status === "done") this.lastSuccess[e.bot] = Date.now();
         if (e.status !== "running" && e.status !== "queued") delete taskDraft[e.id];
         if (e.bot === this.details.bot || this.allTasks()) this.refresh(this.fetchTasks);
-        if (this.view === "tasks" || this.view === "team" || this.view === "workspace") this.refresh(this.fetchBoard);
+        if (this.view === "tasks" || this.view === "team" || this.view === "workspace" || this.view === "inbox") this.refresh(this.fetchBoard);
         break;
       case "routine": {
         if (e.botId !== this.details.bot) return;
@@ -403,7 +403,7 @@ export class Store {
     this.pane = level === 0 ? "list" : level === 1 ? "main" : "panel";
     if (view) this.view = view;
     if (view === "tasks") this.tasksSel = task;
-    if ((view === "tasks" || view === "team" || view === "workspace") && this.board === null) this.loadBoard();
+    if ((view === "tasks" || view === "team" || view === "workspace" || view === "inbox") && this.board === null) this.loadBoard();
     if (panel !== "details" && this.panel === "details") this.hideDetails();
     if (panel !== "screen" && this.panel === "screen") this.hideScreen();
     if (panel === "details" && this.panel !== "details") this.showDetails();
@@ -438,7 +438,7 @@ export class Store {
     this.view = view;
     if (this.phone && view === "tasks") this.tasksSel = null;
     this.goTo(1);
-    if (view === "tasks" || view === "team" || view === "workspace") this.loadBoard();
+    if (view === "tasks" || view === "team" || view === "workspace" || view === "inbox") this.loadBoard();
     if (view === "chat") this.markRead();
   }
 

@@ -51,7 +51,7 @@ export function items(c: Ctx): Item[] {
   // The Sidebar's order: the lead first, the visible ones, then the hidden ones.
   const bots = [...c.bots.filter((b) => b.primary), ...c.bots.filter((b) => !b.primary && !b.hidden), ...c.bots.filter((b) => !b.primary && b.hidden)];
   for (const b of bots) out.push({ id: `chat:${b.id}`, group: "Bots", label: `Open chat: ${b.name}${b.hidden ? " (hidden)" : ""}`, match: b.name, run: () => c.chat(b.id) });
-  out.push({ id: "v:chat", group: "Views", label: "Chat", run: () => c.view("chat") }, { id: "v:inbox", group: "Views", label: "Needs you", run: () => c.view("inbox") },
+  out.push({ id: "v:chat", group: "Views", label: "Chat", run: () => c.view("chat") }, { id: "v:inbox", group: "Views", label: "Today", match: "Today Needs you approvals", run: () => c.view("inbox") },
     { id: "v:team", group: "Views", label: "Team", run: () => c.view("team") }, { id: "v:search", group: "Views", label: "Search chats", run: () => c.view("search") },
     { id: "v:workspace", group: "Views", label: "Workspace", run: () => c.view("workspace") },
     { id: "v:tasks", group: "Views", label: "Tasks", run: () => c.view("tasks") }, { id: "v:settings", group: "Views", label: "Settings", run: () => c.settings() });

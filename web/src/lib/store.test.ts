@@ -222,7 +222,7 @@ test("task updates read the list once for all that came together", async () => {
   assert.equal(calls.filter((c) => c.startsWith("GET /api/tasks?all=1")).length, 2, "one in load, one for the three updates");
 });
 
-test("a card answered from Needs you; a failed send opens it again", async () => {
+test("a card answered from Today; a failed send opens it again", async () => {
   const s = fresh();
   routes["/api/state"] = state([bot("p", { primary: true, attention: "wait", pending: [{ id: 1, title: "Deploy?", options: ["Approve", "Reject"], approval: true, expiresAt: 5 }] })]);
   routes["/api/bots/p/messages"] = [msg(1, "p", { question: { title: "Deploy?", options: ["Approve", "Reject"], approval: true } })];

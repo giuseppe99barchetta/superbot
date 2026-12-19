@@ -153,7 +153,7 @@
           <p>Commands <kbd>Ctrl / ⌘ K</kbd></p>
           <p>Toggle sidebar <kbd>Ctrl / ⌘ B</kbd></p>
           <p>Switch Bot <kbd>Alt ↑ / ↓</kbd></p>
-          <p>Team, Search, Needs you, Tasks <kbd>Alt 1–4</kbd></p>
+          <p>Team, Search, Today, Tasks <kbd>Alt 1–4</kbd></p>
         </details>
       {/if}
     </section>
