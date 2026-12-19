@@ -324,6 +324,10 @@
         <label for="set-debug"><b>Layout panel</b><span>A card in a corner you can copy or screenshot. Off again when you reload.</span></label>
         <input type="checkbox" role="switch" id="set-debug" checked={debug.on} onchange={(e) => (debug.on = e.currentTarget.checked)} />
       </div>
+      <div class="field-switch">
+        <p class="field-text"><b>Viewport lab</b><span>Four layout variants with live numbers, for the iPhone test.</span></p>
+        <a class="link" href="/lab">Open lab</a>
+      </div>
     </section>
   </div>
   </div>
