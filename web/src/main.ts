@@ -11,6 +11,7 @@ import * as push from "./lib/push.ts";
 import { register } from "./lib/sw.ts";
 import "./motion.css"; // last: its transitions refine the ones above
 
+document.addEventListener("touchstart", () => {}, { passive: true }); // iOS Safari applies :active (press feedback) only with a touch listener
 mount(App, { target: document.getElementById("app")! });
 followViewport();
 followChrome();

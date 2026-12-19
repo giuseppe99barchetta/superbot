@@ -41,7 +41,7 @@ for (const scheme of ["light", "dark"]) {
   ok(["minimize", "toggleMaximize", "close"].every((c) => calls.includes(c)), `${scheme}: calls ${calls}`);
   await p.keyboard.press("Tab"); await p.getByRole("button", { name: "Minimize" }).focus();
   ok(await p.locator(".wc:focus-visible").evaluate((e) => getComputedStyle(e).outlineStyle !== "none"), `${scheme}: visible focus`);
-  await p.getByRole("button", { name: "Close" }).hover();
+  await p.getByRole("button", { name: "Close" }).hover(); await p.waitForTimeout(200); // less motion still fades colours (120 ms)
   ok(await p.locator(".wc.close").evaluate((e) => getComputedStyle(e).backgroundColor) === "rgb(196, 43, 28)", `${scheme}: close red on hover`);
   await p.screenshot({ path: `titlebar-${scheme}.png`, clip: { x: 0, y: 0, width: 700, height: 120 } });
   await p.addScriptTag({ content: AXE });

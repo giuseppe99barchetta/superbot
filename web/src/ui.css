@@ -501,14 +501,20 @@ select { min-height: 36px; padding: 0 32px 0 12px; border-radius: var(--r-sm); b
 @media (prefers-reduced-motion: no-preference) { html:not([data-motion-off]) .toast { animation: toast-in var(--d-3) var(--spring) both; } }
 @keyframes toast-in { from { transform: translateY(12px); opacity: 0; } }
 
+.app > .scrim { display: none; }
 /* ---------- Phone: one pane at a time ---------- */
 @media (max-width: 720px) {
   :root { --row-h: 64px; }
+  .app > .scrim { display: block; }
   /* The three panes stack in one cell; only the open one is visible. They stay laid out (never display:none), so each keeps
      its scroll position and nothing remounts when you go back. data-slide (lib/motion.ts) shows both while one slides over. */
   .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
   .app > .side, .app > .main, .app > .panel { grid-area: 1 / 1; visibility: hidden; pointer-events: none; min-width: 0; }
-  .app > .main { z-index: 1; } .app > .panel { z-index: 2; }
+  .app > .main { z-index: 2; } .app > .panel { z-index: 4; }
+  /* Darkens the pane under the one sliding over it (lib/motion.ts sets data-over and fades it). */
+  .app > .scrim { grid-area: 1 / 1; z-index: 1; background: rgb(0 0 0 / .22); opacity: 0; pointer-events: none; visibility: hidden; }
+  .app > .scrim[data-over="main"] { z-index: 3; }
+  .app[data-slide] > .scrim { visibility: visible; }
   .app[data-view="list"] > .side, .app[data-view="main"] > .main, .app[data-view="panel"] > .panel,
   .app[data-slide] > :is(.side, .main, .panel) { visibility: visible; pointer-events: auto; }
   .app[data-slide] { overflow: hidden; }

@@ -27,6 +27,7 @@
 <ConnBanner />
 <div class="app" class:is-stale={!store.online || store.stale} class:compact={store.compact} class:collapsed={store.collapsed && !store.phone} data-view={store.pane}>
   <Sidebar />
+  <div class="scrim" aria-hidden="true"></div>
   {#if store.view === "workspace"}<Workspace />{:else if store.view === "inbox"}<Today />{:else if store.view === "tasks"}<TasksView />{:else if store.view === "team"}<TeamView />{:else if store.view === "search"}<SearchView />{:else}<Chat />{/if}
   {#if store.panel === "details"}<Details />{:else if store.panel === "screen"}<Screen />{/if}
   <Resize />
