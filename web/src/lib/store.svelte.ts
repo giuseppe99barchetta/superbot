@@ -11,6 +11,7 @@ import { away } from "./away.svelte.ts";
 import { readProjects, type Project } from "./workspace.ts";
 import { backoffMs } from "./backoff.ts";
 import { clearCaches } from "./sw.ts";
+import * as push from "./push.ts";
 
 export type View = "chat" | "inbox" | "tasks" | "team" | "search" | "workspace";
 export type Pane = "list" | "main" | "panel"; // phone: the one pane on screen
@@ -843,12 +844,14 @@ export class Store {
     this.load();
     this.loadLimits();
     this.checkUpdate();
+    void push.sync();
   }
 
   /** Ends this browser's session; the reload drops what was loaded. */
   async logout() {
     try { await api.logout(); } catch (err) { this.toast(`Couldn't sign out: ${message(err)}`); return; }
     await clearCaches();
+    await push.forget();
     location.reload();
   }
 

@@ -9,6 +9,7 @@
   import { store, type Scheme } from "../lib/store.svelte.ts";
   import * as api from "../lib/api.ts";
   import * as notify from "../lib/notify.ts";
+  import * as push from "../lib/push.ts";
   import { HARNESS_NAMES, money, parseBudget } from "../lib/format.ts";
   import type { Snippet } from "svelte";
   import type { Setting, SettingsView, Tools } from "../lib/types.ts";
@@ -86,14 +87,35 @@
   const SOURCE: Record<string, string> = { env: "from .env", default: "default" };
 
   // ---- Notifications ----
-  let notifyOn = $state(notify.enabled() && notify.supported() && Notification.permission === "granted");
-  let notifyWhy = $state(notify.supported() ? "" : "Not supported in this browser");
+  // With Web Push (a PWA on iOS, Android, desktop) one switch turns the server's pushes on for this device; elsewhere the old local one.
+  const pushable = push.available();
+  let notifyOn = $state(pushable ? push.on() : notify.enabled() && notify.supported() && Notification.permission === "granted");
+  let notifyWhy = $state(pushable ? "" : push.needsInstall() ? push.INSTALL_HINT : notify.supported() ? "" : "Not supported in this browser");
+  let notifyBusy = $state(false);
   async function setNotify(e: Event & { currentTarget: HTMLInputElement }) {
     const el = e.currentTarget;
-    if (!el.checked) { notify.turnOff(); notifyOn = false; notifyWhy = ""; return; }
-    const r = await notify.turnOn();
-    notifyOn = el.checked = r.on;
-    notifyWhy = r.why ?? "";
+    notifyBusy = true;
+    try {
+      if (!el.checked) { notify.turnOff(); if (pushable) await push.disable(); notifyOn = false; notifyWhy = ""; return; }
+      const r = await (pushable ? push.enable() : notify.turnOn());
+      notifyOn = el.checked = r.on;
+      notifyWhy = r.why ?? "";
+    } finally { notifyBusy = false; }
+  }
+  const PUSH_TYPES: [string, string, string][] = [
+    ["push_approval", "Approvals and questions", "A Bot waits for your answer."],
+    ["push_reply", "Replies", "A Bot finished in a chat you are not looking at."],
+    ["push_failed", "Failures", "A Bot's answer failed, or delegated work failed or was interrupted."],
+    ["push_done", "Finished tasks", "Delegated work completed."],
+  ];
+  let testWait = $state(false);
+  async function sendTest() {
+    testWait = true;
+    setTimeout(() => (testWait = false), 10_000); // the server allows one a 10 s
+    try {
+      const r = await api.pushTest();
+      store.toast(r.sent ? `Test sent to ${r.sent} device${r.sent === 1 ? "" : "s"}.` : r.failed ? "The push service refused the test." : "No device to send to. Turn push off and on again.");
+    } catch (err) { store.toast(`Test failed: ${err instanceof Error ? err.message : String(err)}`); }
   }
 
   // ---- Skills & tools (per harness) ----
@@ -188,16 +210,23 @@
     </section>
 
     <section id="set-notifications" class="set-sec" hidden={!shown("notifications")} aria-label="Notifications">
-      {@render head("Notifications", "When this tab is in the background")}
-      <!-- Slot for the push switch of P4 ("Push notifications on this device"): it goes here, above the local ones. -->
+      {@render head("Notifications", "Alerts from your Bots")}
       <div class="field-switch">
-        <label for="set-notify"><b>Browser notifications</b><span>A Bot that needs you or replies. This browser only; nothing when the page is closed.</span>{#if notifyWhy}<span class="field-err" role="status">{notifyWhy}</span>{/if}</label>
-        <input type="checkbox" role="switch" id="set-notify" checked={notifyOn} disabled={!notify.supported()} onchange={setNotify} />
+        <label for="set-notify"><b>{pushable ? "Push notifications on this device" : "Browser notifications"}</b><span>{pushable ? "A Bot that needs you or replies, even with the app closed. This device only." : "A Bot that needs you or replies. This browser only; nothing when the page is closed."}</span>{#if notifyWhy}<span class="field-err" role="status">{notifyWhy}</span>{/if}</label>
+        <input type="checkbox" role="switch" id="set-notify" checked={notifyOn} disabled={notifyBusy || (pushable ? false : !notify.supported())} onchange={setNotify} />
       </div>
-      <div class="field-switch">
-        <label for="task-alerts"><b>Task failures</b><span>Also notify me when delegated work fails or is interrupted.</span></label>
-        <input type="checkbox" role="switch" id="task-alerts" disabled={!notifyOn} checked={store.taskAlerts} onchange={e=>store.setTaskAlerts(e.currentTarget.checked)} />
-      </div>
+      {#if pushable && notifyOn}
+        {@render serverPart(pushTypes)}
+        <div class="field-switch">
+          <label for="set-push-test"><b>Test</b><span>Sends a notification to your devices now.</span></label>
+          <button type="button" class="btn" id="set-push-test" disabled={testWait} onclick={sendTest}>Send test notification</button>
+        </div>
+      {:else if !pushable}
+        <div class="field-switch">
+          <label for="task-alerts"><b>Task failures</b><span>Also notify me when delegated work fails or is interrupted.</span></label>
+          <input type="checkbox" role="switch" id="task-alerts" disabled={!notifyOn} checked={store.taskAlerts} onchange={e=>store.setTaskAlerts(e.currentTarget.checked)} />
+        </div>
+      {/if}
       {@render serverPart(tg)}
     </section>
 
@@ -307,6 +336,15 @@
       {@render note(s)}</label>
     <input type="checkbox" role="switch" id="set-tg" checked={!!s.value} disabled={!server!.telegram.on} onchange={(e) => save(s, e.currentTarget.checked, e.currentTarget)} />
   </div>{/if}
+{/snippet}
+
+{#snippet pushTypes()}
+  {#each PUSH_TYPES as [k, title, sub] (k)}{@const s = setting(k)}{#if s}
+    <div class="field-switch">
+      <label for="set-{k}"><b>{title}</b><span>{sub}</span>{@render note(s)}</label>
+      <input type="checkbox" role="switch" id="set-{k}" checked={!!s.value} onchange={(e) => save(s, e.currentTarget.checked, e.currentTarget)} />
+    </div>
+  {/if}{/each}
 {/snippet}
 
 {#snippet workers()}

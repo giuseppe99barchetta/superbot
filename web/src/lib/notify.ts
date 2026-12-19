@@ -1,8 +1,9 @@
 // Browser notifications (off by default; the permission is asked only from the switch in Settings).
 // Only for live bot messages while this page is in the background. Shown through the service worker when there is one
-// (the only way on Android and iOS); a closed page still shows nothing: there is no push.
+// (the only way on Android and iOS). A closed page is covered by Web Push (push.ts); a device with push on shows nothing here.
 import type { Store } from "./store.svelte.ts";
 import type { ServerEvent } from "./types.ts";
+import * as push from "./push.ts";
 
 export const supported = () => typeof window !== "undefined" && "Notification" in window;
 const KEY = "notify";
@@ -43,7 +44,7 @@ export function watch(store: Store) {
   const apply = store.apply.bind(store);
   store.apply = (e: ServerEvent) => {
     apply(e);
-    if (!enabled() || !supported() || Notification.permission !== "granted") return;
+    if (push.on() || !enabled() || !supported() || Notification.permission !== "granted") return;
     if (document.visibilityState === "visible" && document.hasFocus()) return;
     if (e.type==="task" && (e.status==="failed" || e.status==="interrupted") && store.taskAlerts) {
       void show("Task #"+e.id+" "+e.status, {body:store.bot(e.bot)?.name, tag:"task-"+e.id}, {task:String(e.id)}, ()=>store.openTask(e.id));
