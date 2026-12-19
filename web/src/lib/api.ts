@@ -103,3 +103,10 @@ export const getPrompts = (bot: string) => get<Prompt[]>(`/api/bots/${q(bot)}/pr
 export const createPrompt = (bot: string, name: string, text: string) => api<Prompt>("POST", `/api/bots/${q(bot)}/prompts`, { name, text });
 export const patchPrompt = (id: number, body: { name?: string; text?: string }) => api<Prompt>("PATCH", `/api/prompts/${id}`, body);
 export const deletePrompt = (id: number) => api("DELETE", `/api/prompts/${id}`);
+
+// Web Push (user only, from this page): the public key, this device's subscription, the test, and whether a page is in view.
+export const pushKey = () => get<{ key: string }>("/api/push/key");
+export const putPushSub = (sub: unknown) => api<unknown>("PUT", "/api/push/subscription", sub);
+export const delPushSub = (endpoint: string) => api<unknown>("DELETE", "/api/push/subscription", { endpoint });
+export const pushTest = () => api<{ sent: number; removed: number; failed: number }>("POST", "/api/push/test", {});
+export const presence = (visible: boolean) => api<unknown>("POST", "/api/presence", { visible });

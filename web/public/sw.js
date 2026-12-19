@@ -1,5 +1,5 @@
-// Minimal service worker: no push, no data. It keeps the static shell for network drops, shows an offline page when
-// opening the app fails, and shows local notifications. /api/* and anything not in SHELL is never touched or cached.
+// Minimal service worker: no data of its own. It keeps the static shell for network drops, shows an offline page when
+// opening the app fails, and shows notifications (local, and Web Push with a generic text). /api/* and anything not in SHELL is never touched or cached.
 // Kill switch: serve docs/sw-kill-switch.js as /sw.js (never remove the route: on a 404 browsers keep the old worker).
 const BUILD = "__BUILD__"; // replaced by the build (vite.config.ts) with a hash of the files below: a deploy = a new worker
 const CACHE = `shell-${BUILD}`;
@@ -62,4 +62,16 @@ self.addEventListener("notificationclick", (e) => {
     await win.focus();
     win.postMessage({ type: "open", ...d });
   })());
+});
+
+// Web Push: the payload is only {k, chat|task} (no text). It is always shown: browsers drop subscriptions whose pushes show nothing.
+const TITLES = { approval: "Approval needed", reply: "A Bot replied", failed: "Something failed", done: "Task finished", test: "Test notification" };
+self.addEventListener("push", (e) => {
+  let d = null;
+  try { d = e.data?.json(); } catch { /* unreadable: the generic one below */ }
+  if (!d || typeof d !== "object" || !Object.hasOwn(TITLES, d.k)) d = {};
+  const id = d.chat ?? d.task;
+  const data = d.chat != null ? { chat: String(d.chat) } : d.task != null ? { task: String(d.task) } : {}; // what notificationclick opens
+  const tag = d.k && id != null ? `${d.k}-${id}` : d.k;
+  e.waitUntil(self.registration.showNotification(TITLES[d.k] ?? "SuperBot", { body: "Open SuperBot to read it.", icon: "/icon-192.png", data, ...(tag && { tag, renotify: true }) }));
 });

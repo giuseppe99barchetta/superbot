@@ -9,7 +9,7 @@ const ORIGIN = "https://bots.example";
 function boot(net: (u: string) => Promise<Response>) {
   const on: Record<string, (e: any) => void> = {};
   const store = new Map<string, Map<string, Response>>();
-  const posted: unknown[] = [], opened: string[] = [];
+  const posted: unknown[] = [], opened: string[] = [], shown: [string, any][] = [];
   const caches = {
     open: async (n: string) => { const m = store.get(n) ?? store.set(n, new Map()).get(n)!; return { put: async (k: string, r: Response) => void m.set(k, r) }; },
     keys: async () => [...store.keys()],
@@ -18,12 +18,12 @@ function boot(net: (u: string) => Promise<Response>) {
   };
   const win = { url: ORIGIN + "/", focus: async () => {}, postMessage: (m: unknown) => posted.push(m) };
   const self: any = {
-    addEventListener: (t: string, f: (e: any) => void) => (on[t] = f), location: { origin: ORIGIN }, skipWaiting: () => (self.skipped = true),
+    addEventListener: (t: string, f: (e: any) => void) => (on[t] = f), location: { origin: ORIGIN }, registration: { showNotification: async (t: string, o: any) => void shown.push([t, o]) }, skipWaiting: () => (self.skipped = true),
     clients: { claim: async () => {}, matchAll: async () => (self.noWindow ? [] : [win]), openWindow: async (u: string) => void opened.push(u) },
   };
   const code = readFileSync(new URL("../../public/sw.js", import.meta.url), "utf8").replace("__BUILD__", "v1");
   vm.runInNewContext(code, { self, caches, fetch: (r: Request | string) => net(typeof r === "string" ? r : r.url), Request: Req, Response, URL, URLSearchParams, Promise });
-  return { on, store, self, posted, opened };
+  return { on, store, self, posted, opened, shown };
 }
 const req = (path: string, o: { mode?: string; method?: string } = {}) => ({ url: ORIGIN + path, method: o.method ?? "GET", mode: o.mode ?? "no-cors" });
 const basic = (r: Response) => Object.defineProperty(r, "type", { value: "basic" }); // what a same-origin fetch gives
@@ -118,4 +118,26 @@ test("?task= opens only a positive integer", () => {
   for (const t of ["abc", "0", "-3", "1.5", ""]) open(store, { task: t });
   open(store, { task: "7" }); open(store, { task: 9 });
   assert.deepEqual(got, [7, 9]);
+});
+
+test("push: generic title and tag per kind, data for the click, and always a notification", async () => {
+  const w = boot(() => ok());
+  let done: Promise<unknown> = Promise.resolve();
+  const push = async (data: unknown) => { w.on.push({ data: { json: () => (typeof data === "function" ? (data as () => never)() : data) }, waitUntil: (p: Promise<unknown>) => (done = p) }); await done; return JSON.parse(JSON.stringify(w.shown.at(-1))) as [string, any]; };
+  const [t1, o1] = await push({ k: "approval", chat: "b1" });
+  assert.deepEqual([t1, o1.tag, o1.data, o1.body], ["Approval needed", "approval-b1", { chat: "b1" }, "Open SuperBot to read it."]);
+  const [t2, o2] = await push({ k: "failed", task: 12 });
+  assert.deepEqual([t2, o2.tag, o2.data], ["Something failed", "failed-12", { task: "12" }]);
+  assert.deepEqual((await push({ k: "test" }))[0], "Test notification");
+  for (const bad of [() => { throw new SyntaxError("x"); }, null, 5, "x", { k: "constructor", chat: "b1" }]) { // unreadable or foreign: still shown, opens nothing
+    const [t, o] = await push(bad);
+    assert.deepEqual([t, o.data, o.tag], ["SuperBot", {}, undefined], String(bad));
+  }
+  w.on.push({ data: null, waitUntil: (p: Promise<unknown>) => (done = p) }); // a push without a body
+  await done;
+  assert.equal(w.shown.at(-1)![0], "SuperBot");
+  // the click it leads to is the existing one
+  w.on.notificationclick({ notification: { data: o1.data, close() {} }, waitUntil: (p: Promise<unknown>) => (done = p) });
+  await done;
+  assert.deepEqual(JSON.parse(JSON.stringify(w.posted.at(-1))), { type: "open", chat: "b1" });
 });
