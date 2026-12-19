@@ -1,0 +1,82 @@
+# SuperBot design
+
+The look is "Graphite & Signal". Source of truth for values: `src/tokens.css`. Rules in this file are what the code must keep to; `npm run contrast` checks the colour rules.
+
+## 1. Principles
+
+- **Quiet chrome, loud Bots.** The interface is warm graphite and white. The colour comes from the Bots' avatars.
+- **Status without green.** Working is a filled dot with a pulse. Amber means "needs you". Red means "failed". Never rely on colour alone: pair each with text or shape.
+- **One accent, neutral.** The primary action is white on dark, graphite on light. No brand colour in the chrome.
+- **Hairlines first.** Dividers and edges are 1px lines. Shadow is only for things that float (menus, dialogs).
+- **Calm by default.** Motion is short, moves only `transform` and `opacity`, and turns off when the system or the in-app switch asks.
+
+## 2. Colour
+
+- Every colour is a `light-dark()` pair, so the theme follows `color-scheme`. The theme choice lives in a `<meta name="color-scheme">`.
+- Neutrals have hue 75 and almost no chroma: warm, never beige.
+- Text tokens: `--fg` (primary), `--fg-dim` (secondary, at least 4.5:1 on every surface), `--fg-faint` (icons and large meta, at least 3:1).
+- Status: `--attn` (needs you), `--fail` (failed), `--live` (working, same as `--signal`). Status as text uses `--attn-ink` and `--fail-ink`, which pass 4.5:1.
+- Focus ring: `--focus` (= `--signal`), at least 3:1 against the surface.
+- Forced colours and `prefers-contrast: more` swap in system colours and stronger lines.
+- Rule: no hex or `rgb()` in components. Use tokens. Only `tokens.css` defines colour values.
+
+## 3. Type
+
+- Font: Bricolage Grotesque (`public/font.woff2`, OFL), with system fallbacks. Mono: system monospace for code.
+- Scale: `--t-xs` 12, `--t-sm` 13, `--t-md` 15 (body), `--t-lg` 17, `--t-xl` 21, `--t-2xl` 28, `--t-3xl` 36. Sizes are `rem`, so the OS text size is respected.
+- Weights: 400, 520, 620, 720.
+- Rule: no font size outside the scale. No text below 12px.
+- Line length: body text at most `--measure` (68ch).
+- Rule: inputs are at least 16px on touch screens, so iOS does not zoom. Today only the composer textarea meets this (`ui.css`).
+
+## 4. Space and shape
+
+- Space: 4px base. `--s-1` (4) to `--s-12` (48).
+- Radius: concentric. A child's radius is its parent's radius minus its padding. Scale: `--r-xs` 6, `--r-sm` 10, `--r-md` 14, `--r-lg` 20, `--r-xl` 28, `--r-pill`.
+- Touch target: `--tap` 44px. Target for every control on touch layouts. Today `.btn-icon` is 36px, so icon buttons on touch are below the target (see the audit).
+
+## 5. Depth and layout
+
+- Edges: `--edge` (1px inset line). Surfaces: `--bg` (canvas), `--bg-side` (sidebar, rails), `--bg-raised` (cards, composer, dialogs), `--bg-sunken` (wells, code, tracks), `--bg-bubble` (your messages).
+- Shadows: `--lift` for cards at rest, `--float` for menus and dialogs. No shadow on plain text blocks.
+- Layout: sidebar `--side-w` 288px, side panel `--panel-w` 380px. Below 720px the app shows one pane at a time.
+- Rule: use flex, grid and intrinsic sizes. No layout from JS measurements.
+
+## 6. Motion
+
+The motion system. Tokens: `--motion-*` in `tokens.css`. Only `transform` and `opacity` move; nothing here changes layout or blocks clicks.
+
+| Job | Token | Duration |
+|---|---|---|
+| Hover, press | `--motion-press` | 120ms |
+| A message, toast or banner arriving | `--motion-enter` | 180ms |
+| Leaving (quicker than arriving) | `--motion-exit` | 140ms |
+| Switching views | `--motion-view` | 120ms |
+| Right panel, dialogs | `--motion-panel` | 240ms |
+| Timeline bars, counters | `--motion-grow` | 420ms |
+
+- Slide distance: `--motion-shift` 8px.
+- Easing: `--motion-ease-out` for arriving, `--motion-ease-in` for leaving, `--motion-spring` for small overshoot.
+- Off switch: every duration is 0 under `prefers-reduced-motion: reduce`, under `html[data-motion-off]` (the in-app switch), and the status dot and text still show the state.
+- Rule: no `transition: all`. No animation on layout properties. Animations must be interruptible.
+
+## 7. Accessibility floor
+
+- Contrast: text 4.5:1, large text and icons 3:1, controls and focus 3:1. Checked by `npm run contrast` (solid colour pairs only).
+- Focus: visible on every control with `:focus-visible`. Inputs may hide the default outline only if a ring or border replaces it.
+- Names: every icon-only button has `aria-label`. Status changes that matter are announced (`aria-live`).
+- Keyboard: every action reachable with Tab. Shortcuts are listed in `aria-keyshortcuts`.
+- Zoom: layout holds at 200%.
+
+## 8. Components
+
+- Global classes live in `src/ui.css` and `src/ui-b.css`. Components use those classes.
+- Rule (ADR 0006): no `<style>` blocks in components. Not yet met: 27 of 37 components still have one (see the audit). Put new styles in `ui.css`, or in a scoped `:global` block only if a class cannot reach the element.
+- Icons: one set, `Icon.svelte`. Do not add a second icon set.
+- Avatars: `Avatar.svelte`. A light colour gets an outline so it shows on a light surface.
+
+## 9. Checks
+
+- `npm run contrast`: colour pairs in both themes. Exit 1 on a failure.
+- `npm run check`: types.
+- Before a visual change ships, look at it at 375px and 1280px, in both themes.
