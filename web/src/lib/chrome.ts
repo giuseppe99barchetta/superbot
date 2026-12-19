@@ -1,4 +1,4 @@
-// Colour of what is under the status bar: follows the background of the view on screen (list, chat, panel, Settings),
+// Colour of what is under the status bar (iOS standalone: apple-mobile-web-app-status-bar-style black-translucent, bar transparent): follows the background of the view on screen (list, chat, panel, Settings),
 // in the page itself (--chrome, used by body) and in <meta name=theme-color>. Light/dark/auto come out of the computed colour.
 const cx = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
 
@@ -17,6 +17,9 @@ export function syncChrome() {
   const c = el && hex(getComputedStyle(el).backgroundColor);
   if (!c) return;
   document.documentElement.style.setProperty("--chrome", c);
+  // iOS black-translucent: the status-bar text is always white, so a light view gets a dark band in the safe area (ui-b.css)
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+  document.documentElement.toggleAttribute("data-light-chrome", 0.2126 * r + 0.7152 * g + 0.0722 * b > 128);
   document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach((m) => { if (m.content !== c) m.content = c; });
 }
 

@@ -221,3 +221,9 @@ dialog.dlg::backdrop { background: var(--bg-scrim); backdrop-filter: blur(2px); 
 
 /* Touch screens of any width: icon buttons reach the 44px target (DESIGN.md §4). */
 @media (pointer: coarse) { .btn-icon, .btn-icon.sm, .side-top .btn-icon { width: var(--tap); height: var(--tap); } }
+
+/* iOS standalone, black-translucent: the bar is transparent with white text. Light views get a dark band exactly as tall as the
+   safe area (0 where there is no notch/bar, so invisible elsewhere); dark views already show their own dark colour there. */
+html[data-light-chrome] body, html[data-light-chrome] dialog.dialog, html[data-light-chrome] dialog.dlg {
+  background-image: linear-gradient(#141210, #25211d); background-size: 100% env(safe-area-inset-top); background-repeat: no-repeat;
+}
