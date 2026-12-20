@@ -2932,7 +2932,7 @@ fn settings_are_for_the_logged_in_user_only() {
 fn a_saved_setting_wins_over_the_env_until_removed() {
     let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("MAX_WORKERS", "5")]);
     let v = s.json("GET", "/api/settings", Value::Null);
-    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("context_profiles"), json!("prompt_updates"), json!("push_approval"), json!("push_reply"), json!("push_failed"), json!("push_done")]);
+    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("context_profiles"), json!("prompt_updates"), json!("push_approval"), json!("push_reply"), json!("push_failed"), json!("push_done"), json!("backup_hours"), json!("backup_keep"), json!("backup_attachments")]);
     assert_eq!(setting(&s, "session_days"), json!({ "key": "session_days", "value": 30, "source": "default", "default": 30, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "session_idle_days"), json!({ "key": "session_idle_days", "value": 7, "source": "default", "default": 7, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "max_workers"), json!({ "key": "max_workers", "value": 5, "source": "env", "default": 5, "min": 1, "max": 6, "type": "int" }));
@@ -4188,7 +4188,9 @@ fn health_is_for_the_user_only_and_names_no_paths() {
     for k in ["checkedAt", "level", "disk", "mem", "backup", "telegram", "warnings"] {
         assert!(v.get(k).is_some(), "{k}");
     }
-    assert_eq!((v["backup"].clone(), v["telegram"].clone()), (Value::Null, json!({ "on": false, "lastOkAt": null })), "no updates, no Telegram");
+    assert_eq!(v["telegram"], json!({ "on": false, "lastOkAt": null }), "no Telegram");
+    // No updates: the last backup is botd's own, made at the first start.
+    until("the first backup", || s.json("GET", "/api/health", Value::Null)["backup"]["lastAt"].is_i64());
     assert!(v["disk"]["total"].as_u64().unwrap() > 0);
     assert!(!body.contains('/') && !body.contains("127.0.0.1"), "{body}");
 }
@@ -4673,7 +4675,7 @@ fn a_context_profile_limits_what_claude_loads_and_tells_the_bot() {
     let run = |text: &str| {
         s.user(&b, text);
         s.idle();
-        s.read("args").lines().filter(|l| l.starts_with(&b)).last().unwrap().to_string()
+        s.read("args").lines().rfind(|l| l.starts_with(&b)).unwrap().to_string()
     };
     let full = run("one");
     assert!(!full.contains("--tools") && !full.contains("--strict-mcp-config") && !full.contains("Your tools are limited"), "{full}");
@@ -4683,7 +4685,7 @@ fn a_context_profile_limits_what_claude_loads_and_tells_the_bot() {
     assert!(chat.contains("--tools Bash,Read,WebFetch,WebSearch --strict-mcp-config --disable-slash-commands"), "{chat}");
     // The Bot's session already has its first instructions: the limit reaches it as an update, like any rule.
     assert!(s.raw_runs(&b)[1].contains("Your tools are limited to: Bash, Read, WebFetch, WebSearch"), "{}", s.raw_runs(&b)[1]);
-    assert_eq!(s.json("PUT", "/api/settings", json!({ "context_profiles": false }))["settings"].as_array().unwrap().len(), 13);
+    assert_eq!(s.json("PUT", "/api/settings", json!({ "context_profiles": false }))["settings"].as_array().unwrap().len(), 16);
     assert!(!run("three").contains("--tools"));
     assert_eq!(s.json("PATCH", &format!("/api/bots/{b}"), json!({ "profile": "full" }))["profile"], Value::Null);
 }
@@ -5156,4 +5158,151 @@ fn botctl_bot_create_waits_for_the_approval() {
     let o = s.botctl(&a, &["bot", "create", "--name", "Evil"]).output().unwrap();
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("Only the primary Bot"));
     assert_eq!(n_of(&s), 2);
+}
+
+// Backups (backup.rs)
+
+/// A request with a binary body; answers the status and the raw body.
+fn bytes_req(s: &Server, method: &str, path: &str, ctype: &str, body: &[u8]) -> (u16, Vec<u8>) {
+    let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    write!(c, "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nAuthorization: {USER}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\n\r\n", s.port, body.len()).unwrap();
+    c.write_all(body).unwrap();
+    let mut res = Vec::new();
+    c.read_to_end(&mut res).unwrap();
+    let at = res.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let code = String::from_utf8_lossy(&res[..at]).split_whitespace().nth(1).unwrap().parse().unwrap();
+    (code, res[at + 4..].to_vec())
+}
+
+fn files_ending(dir: &Path, end: &str) -> Vec<PathBuf> {
+    std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().ends_with(end)).collect()
+}
+
+/// AC1, AC5.
+#[test]
+fn backups_run_on_schedule_and_only_for_the_user() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let dir = s.dir.join("data/backups");
+    until("a scheduled backup at start", || dir.exists() && files_ending(&dir, "-auto.sbk").len() == 1);
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode(&dir), mode(&files_ending(&dir, "-auto.sbk")[0])), (0o700, 0o600));
+    let last = |s: &Server| s.db().query_row("SELECT value FROM kv WHERE key = 'backup:last_at'", [], |r| r.get::<_, i64>(0)).unwrap();
+    let at = last(&s);
+    s.restart("TERM");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!((files_ending(&dir, "-auto.sbk").len(), last(&s)), (1, at), "a restart doesn't make another");
+    let list = s.json("GET", "/api/backups", Value::Null);
+    assert_eq!((list["dir"].as_str(), list["items"].as_array().unwrap().len(), &list["last"]), (Some("backups"), 1, &json!({ "at": at, "ok": true, "error": null })));
+    assert_eq!(list["next"], json!(at + 24 * 3_600_000));
+    assert_eq!(s.json("GET", "/api/health", Value::Null)["backup"]["lastAt"].as_i64().map(|t| t / 1000), Some(at / 1000));
+
+    let name = list["items"][0]["name"].as_str().unwrap().to_string();
+    let routes = [
+        ("GET", "/api/backups".to_string()),
+        ("POST", "/api/backups".into()),
+        ("POST", "/api/backups/upload".into()),
+        ("DELETE", format!("/api/backups/{name}")),
+        ("POST", format!("/api/backups/{name}/download")),
+        ("POST", format!("/api/backups/{name}/check")),
+        ("POST", format!("/api/backups/{name}/restore")),
+    ];
+    let body = json!({ "passphrase": "a long enough passphrase", "confirm": name });
+    let bot = bot_auth(&s);
+    for (m, p) in &routes {
+        assert_eq!(s.http_as(m, p, &bot, body.clone()).0, 403, "{m} {p} with a Bot's token");
+        assert_eq!(s.http_as(m, p, "", body.clone()).0, 401, "{m} {p} without a login");
+    }
+    let open = Server::start();
+    for (m, p) in &routes {
+        assert_eq!(open.http_as(m, p, "", body.clone()).0, 403, "{m} {p} without AUTH_PASSWORD");
+    }
+    assert_eq!(files_ending(&dir, ".sbk").len(), 1, "nothing made, nothing removed");
+}
+
+/// AC6, AC9, AC10, AC11, AC15, AC17: export from one server, restore on another.
+#[test]
+fn a_backup_restores_on_another_server() {
+    const PASS: &str = "synthetic-pass-6f2a91";
+    let start = || {
+        let dir = new_dir();
+        std::fs::write(dir.join("stderr"), "").unwrap();
+        Server::with(dir, &[("AUTH_PASSWORD", "pw"), ("BACKUP_HOURS", "0")])
+    };
+    let a = start();
+    let ada = a.bot("Ada");
+    a.user(&ada, "hello searchable");
+    a.idle();
+    let data = a.dir.join("data");
+    std::fs::write(data.join(format!("bots/{ada}/MEMORY.md")), "# Ada\n\nremember this\n").unwrap();
+    std::fs::create_dir_all(data.join(format!("bots/{ada}/attachments/x1"))).unwrap();
+    std::fs::write(data.join(format!("bots/{ada}/attachments/x1/a.txt")), "attached").unwrap();
+    rusqlite::Connection::open(data.join("app.sqlite"))
+        .unwrap()
+        .execute_batch("INSERT INTO telegram_out (source, part, text) VALUES (1, 0, 'never sent'); INSERT INTO telegram_in (update_id, body) VALUES (5, '{}');")
+        .unwrap();
+    a.json("PUT", "/api/settings", json!({ "backup_attachments": true }));
+    let it = a.json("POST", "/api/backups", Value::Null)["item"].clone();
+    let name = it["name"].as_str().unwrap();
+    assert_eq!((it["kind"].as_str(), it["attachments"].as_bool()), (Some("manual"), Some(true)));
+    let download = format!("/api/backups/{name}/download");
+    assert_eq!(a.http("POST", &download, json!({ "passphrase": "short" })).0, 400);
+    assert_eq!(a.http("POST", &download, json!({})).0, 400);
+    let (code, enc) = bytes_req(&a, "POST", &download, "application/json", json!({ "passphrase": PASS }).to_string().as_bytes());
+    assert_eq!(code, 200);
+    assert!(enc.starts_with(b"SBKENC1\0") && enc.len() > 1000);
+
+    let mut b = start();
+    let primary = b.primary();
+    assert_eq!(bytes_req(&b, "POST", "/api/backups/upload", "application/octet-stream", b"not a backup at all").0, 400);
+    let (code, up) = bytes_req(&b, "POST", "/api/backups/upload", "application/octet-stream", &enc);
+    assert_eq!(code, 201, "{}", String::from_utf8_lossy(&up));
+    let up: Value = serde_json::from_slice(&up).unwrap();
+    let up = up["item"]["name"].as_str().unwrap().to_string();
+    assert!(up.ends_with("-uploaded.sbk.enc"), "{up}");
+    assert_eq!(b.http("POST", &format!("/api/backups/{up}/check"), json!({ "passphrase": "wrong passphrase here" })).0, 400);
+    let report = b.json("POST", &format!("/api/backups/{up}/check"), json!({ "passphrase": PASS }));
+    assert_eq!((report["ok"].as_bool(), report["counts"]["bots"].as_i64(), report["counts"]["files"].as_i64()), (Some(true), Some(2), Some(1)), "{report}");
+    assert_eq!((&report["neutralize"]["telegramPending"], &report["neutralize"]["telegramIn"]), (&json!(1), &json!(1)));
+    assert_eq!(report["diff"]["botsAdded"].as_array().unwrap().len(), 2);
+
+    // A Bot at work: refused, nothing touched.
+    b.script(&primary, "mark started; await go; say done");
+    b.user(&primary, "work");
+    b.await_mark("started");
+    let restore = format!("/api/backups/{up}/restore");
+    let (code, text) = b.http("POST", &restore, json!({ "passphrase": PASS, "confirm": up }));
+    assert_eq!(code, 409, "{text}");
+    assert!(serde_json::from_str::<Value>(&text).unwrap()["blockers"].as_array().unwrap().contains(&json!("busy")));
+    let bdata = b.dir.join("data");
+    assert!(!bdata.join("restore").exists() && files_ending(&bdata.join("backups"), "-pre-restore.sbk").is_empty());
+    b.mark("go");
+    b.idle();
+
+    assert_eq!(b.http("POST", &restore, json!({ "passphrase": PASS, "confirm": "something else" })).0, 400);
+    assert_eq!(b.http("POST", &restore, json!({ "passphrase": PASS, "confirm": up })).0, 202);
+    assert!(b.child.wait().unwrap().success(), "botd exits to be started again");
+    b.start_again();
+    let last = b.json("GET", "/api/backups", Value::Null)["lastRestore"].clone();
+    assert_eq!((last["ok"].as_bool(), last["source"].as_str()), (Some(true), Some(up.as_str())), "{last}");
+    assert_eq!(files_ending(&bdata.join("backups"), "-pre-restore.sbk").len(), 1);
+    let (da, db) = (a.db(), b.db());
+    for t in ["bots", "messages", "tasks", "routines", "usage"] {
+        let n = |c: &rusqlite::Connection| c.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(n(&db), n(&da), "{t}");
+    }
+    for f in [format!("bots/{ada}/MEMORY.md"), format!("bots/{ada}/attachments/x1/a.txt"), "USER.md".into()] {
+        assert_eq!(std::fs::read(bdata.join(&f)).unwrap(), std::fs::read(data.join(&f)).unwrap(), "{f}");
+    }
+    let one = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(one("SELECT count(*) FROM telegram_out WHERE state = 'uncertain'"), 1);
+    assert_eq!(one("SELECT count(*) FROM telegram_in WHERE done = 0"), 0);
+    assert_eq!(one("SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'searchable'"), 1);
+    assert!(b.starts(&ada).is_empty(), "nothing of the backup ran again");
+    assert_eq!(b.http("DELETE", &format!("/api/backups/{up}"), Value::Null).0, 204);
+    assert_eq!(b.http("DELETE", &format!("/api/backups/{up}"), Value::Null).0, 404);
+    for s in [&a, &b] {
+        let log = s.read("stderr");
+        assert!(log.contains("backup: ") && !log.contains(PASS), "the passphrase is never logged");
+    }
 }

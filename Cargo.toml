@@ -5,3 +5,7 @@ resolver = "3"
 [profile.release]
 strip = true
 lto = "thin"
+
+# PBKDF2 (600k rounds, backup.rs) takes seconds per passphrase unoptimized: tests run it often.
+[profile.dev.package.sha2]
+opt-level = 3

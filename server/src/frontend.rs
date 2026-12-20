@@ -105,6 +105,14 @@ pub struct Upload {
     name: String,
 }
 
+/// A name to save a file under: the part after the last `/` or `\\`, only `[A-Za-z0-9._-]` (the rest
+/// becomes `_`), at most 120 characters. None for "", "." and "..".
+pub(crate) fn safe_name(name: &str) -> Option<String> {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let s: String = base.chars().take(120).map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' }).collect();
+    (!s.is_empty() && s != "." && s != "..").then_some(s)
+}
+
 fn save_upload(bot_dir: PathBuf, name: String, data: Bytes) -> std::io::Result<PathBuf> {
     fs::create_dir_all(&bot_dir)?;
     let expected = bot_dir.canonicalize()?.join("attachments");
@@ -151,21 +159,7 @@ pub async fn upload(
         return Err(crate::forbidden());
     }
     need_bot(&app, &id)?;
-    let name: String = q
-        .name
-        .chars()
-        .take(120)
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if name.is_empty() || name == "." || name == ".." {
-        return Err(bad("Invalid filename"));
-    }
+    let name = safe_name(&q.name).ok_or_else(|| bad("Invalid filename"))?;
     let bot_dir = app.bot_dir(&id);
     let path = tokio::task::spawn_blocking(move || save_upload(bot_dir, name, data))
         .await
