@@ -119,9 +119,19 @@ def proc(pid):
     try:
         start = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[19]
         cg = open(f"/proc/{pid}/cgroup").read().strip().split("::")[-1]
-        return {"exe": sha(f"/proc/{pid}/exe"), "start": start, "cgroup": cg}
+        return {"exe": sha(f"/proc/{pid}/exe") or exe_said(pid), "start": start, "cgroup": cg}
     except (OSError, IndexError):
         return None
+
+
+def exe_said(pid):
+    """botd non dumpable: /proc/<pid>/exe non è leggibile, l'hash lo dice /healthz?exe, solo se viene da quel pid."""
+    code, body = http("/healthz?exe", auth=False)
+    try:
+        h = json.loads(body) if code == 200 else {}
+    except ValueError:
+        return None
+    return h["exe"] if isinstance(h, dict) and h.get("pid") == pid and h.get("exe") else None
 
 
 def password(key="AUTH_PASSWORD", file=None):
