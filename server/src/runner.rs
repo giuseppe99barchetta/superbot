@@ -1636,6 +1636,79 @@ impl App {
         self.cost(&p, &self.db.chain_costs(root))
     }
 
+    /// Claude's and Codex's usage windows as the router reads them, with when each was seen; `stale` counts as no data.
+    pub fn router_quota(&self, p: &PolicyV2) -> Value {
+        self.read_codex_windows();
+        let one = |h: &str, w: &str, max_age: i64| {
+            self.db.window(h, w).map(|(u, seen, status)| json!({ "used": u, "seenAt": seen, "stale": (now() - seen) / 60_000 > max_age, "rejected": status == "rejected" }))
+        };
+        let both = |h: &str| json!({ "five_hour": one(h, "five_hour", p.caps.max_age_5h_minutes), "seven_day": one(h, "seven_day", p.caps.max_age_week_minutes) });
+        json!({ "claude": both("claude"), "codex": both("codex") })
+    }
+
+    /// The router's part of the statistics (spec 31 §6): outcomes by kind, and what shadow mode would have changed.
+    /// Money is API-equivalent; the shadow figures price the same tokens at both models.
+    pub fn router_report(&self, from: i64, to: i64, bot: Option<&str>, harness: Option<&str>) -> Value {
+        let p = match router::load(&self.db) {
+            Ok(Any::V2(p)) => *p,
+            _ => PolicyV2::default(),
+        };
+        let mut kinds = std::collections::BTreeMap::<String, (i64, i64, i64, i64, f64)>::new();
+        for c in self.tuning_chains(&p, from).into_iter().filter(|c| c.at < to && bot.is_none_or(|b| c.bot_id == b)) {
+            let e = kinds.entry(c.kind.unwrap_or_else(|| "no kind".into())).or_default();
+            *e = (e.0 + 1, e.1 + i64::from(c.success), e.2 + i64::from(c.escalated), e.3 + i64::from(c.rejected), e.4 + c.cost);
+        }
+        let by_kind: Vec<Value> = kinds.into_iter()
+            .map(|(k, (n, ok, up, no, cost))| json!({ "key": k, "chains": n, "successPct": 100.0 * ok as f64 / n as f64, "escalated": up, "rejected": no, "avgCostUsd": cost / n as f64 }))
+            .collect();
+
+        let mut lists = std::collections::HashMap::new();
+        let (mut tasks, mut changed, mut unpriced, mut now_usd, mut shadow_usd) = (0i64, 0i64, 0i64, 0.0, 0.0);
+        let mut by = std::collections::BTreeMap::<String, (i64, i64, i64, i64)>::new();
+        for r in self.db.shadow_rows(from, to, bot, harness) {
+            let list = lists.entry(r.harness.clone()).or_insert_with(|| listing(|| adapters::models(&r.harness)));
+            let id = |m: &str| router::find(list, m).map_or_else(|| m.to_string(), |o| o.id.clone());
+            let runs = self.db.task_costs(r.task);
+            // What really ran: the run's own report, else what was asked for.
+            let ran = id(runs.iter().find_map(|x| x.model.as_deref()).unwrap_or(&r.model));
+            let would = id(&r.shadow_model);
+            let differs = ran != would || r.effort.is_some() && r.shadow_effort.is_some() && r.effort != r.shadow_effort;
+            let (mut up, mut down) = (0, 0);
+            match (p.price(&ran), p.price(&would)) {
+                (Some(a), Some(b)) if !runs.is_empty() => {
+                    let sum = |price: &router::Price| runs.iter().map(|x| router::estimate(price, x)).sum::<f64>();
+                    let (a, b) = (sum(&a), sum(&b));
+                    (up, down) = (i64::from(b > a), i64::from(b < a));
+                    (now_usd, shadow_usd) = (now_usd + a, shadow_usd + b);
+                }
+                _ => unpriced += 1,
+            }
+            tasks += 1;
+            changed += i64::from(differs);
+            let e = by.entry(r.kind.unwrap_or_else(|| "no kind".into())).or_default();
+            *e = (e.0 + 1, e.1 + i64::from(differs), e.2 + up, e.3 + down);
+        }
+        let shadow_kinds: Vec<Value> = by.into_iter().map(|(k, (n, c, up, down))| json!({ "key": k, "tasks": n, "changed": c, "dearer": up, "cheaper": down })).collect();
+        json!({
+            "byKind": by_kind,
+            "shadow": { "tasks": tasks, "changed": changed, "agreePct": if tasks == 0 { 0.0 } else { 100.0 * (tasks - changed) as f64 / tasks as f64 },
+                        "estNowUsd": now_usd, "estShadowUsd": shadow_usd, "unpricedTasks": unpriced, "byKind": shadow_kinds },
+            "pricesVerified": p.prices.values().all(|x| x.verified),
+        })
+    }
+
+    /// The chain of `task` if it's over its hard budget now (applied v2 only): what the user can allow.
+    pub fn chain_over(&self, task: i64) -> Option<Value> {
+        let Ok(Any::V2(p)) = router::load(&self.db) else { return None };
+        if !p.enabled || p.shadow_mode || !p.task_budget.enabled {
+            return None;
+        }
+        let root = self.db.chain_root(task);
+        let (usd, allowed) = self.chain_budget(&p, root);
+        let b = router::budget(&p, usd, allowed);
+        (b.state == "hard").then(|| json!({ "root": root, "chainUsd": b.chain_usd, "hardUsd": b.hard }))
+    }
+
     /// A chain's cost so far, and the hard limit the user raised it to.
     fn chain_budget(&self, p: &PolicyV2, root: i64) -> (f64, Option<f64>) {
         (self.cost(p, &self.db.chain_costs(root)), self.db.kv(&format!("budget_allow:{root}")).map(|cents| cents as f64 / 100.0))

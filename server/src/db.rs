@@ -189,6 +189,17 @@ impl Route {
     }
 }
 
+/// A decision only logged: what ran and what the router would have picked.
+pub struct ShadowRow {
+    pub task: i64,
+    pub kind: Option<String>,
+    pub harness: String,
+    pub model: String,
+    pub effort: Option<String>,
+    pub shadow_model: String,
+    pub shadow_effort: Option<String>,
+}
+
 /// One run's tokens and cost, for a cost estimate.
 #[derive(Debug, Default)]
 pub struct CostRow {
@@ -495,7 +506,7 @@ fn get_message(c: &Connection, id: i64) -> rusqlite::Result<Message> {
 const GET_TASK: &str = "SELECT t.*, m.text, b.name AS bot_name, t.origin_id IS NOT NULL AND t.origin_id IN (SELECT id FROM tasks) AS nested,
     (SELECT SUM(u.cost_run) FROM usage u WHERE u.task_id = t.id) AS cost_usd,
     (SELECT SUM(u.cost_usd) FROM usage u WHERE u.task_id = t.id AND u.cost_basis IS NULL) AS cost_unverified_usd,
-    (SELECT json_object('level', r.level, 'model', r.model, 'effort', r.effort, 'source', r.source, 'cap', r.cap, 'step', r.step,
+    (SELECT json_object('harness', r.harness, 'level', r.level, 'model', r.model, 'effort', r.effort, 'source', r.source, 'cap', r.cap, 'step', r.step,
       'reason', r.reason, 'caps', json(r.caps), 'signals', json(r.signals), 'ctxMode', r.ctx_mode, 'switchedFrom', r.switched_from, 'budget', json(r.budget),
       'shadow', CASE WHEN r.shadow_source IS NULL THEN NULL ELSE json_object('level', r.shadow_level, 'model', r.shadow_model, 'effort', r.shadow_effort,
         'source', r.shadow_source, 'reason', r.shadow_reason) END)
@@ -1551,6 +1562,22 @@ impl Db {
             Ok((r.get(0)?, CostRow { harness: r.get(1)?, model: r.get(2)?, cost_run: r.get(3)?, input: r.get(4)?, cached: r.get(5)?, cache_create: r.get(6)?, output: r.get(7)? }))
         };
         self.c().prepare(sql).unwrap().query_map(params![since, serde_json::to_string(bots).unwrap(), until], row).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// Shadow decisions from `from` to `to` (ms) of tasks that ran: (task, root, kind, harness, model logged, effort, shadow model, shadow effort).
+    pub fn shadow_rows(&self, from: i64, to: i64, bot: Option<&str>, harness: Option<&str>) -> Vec<ShadowRow> {
+        let sql = "SELECT r.task_id, t.kind, r.harness, r.model, r.effort, r.shadow_model, r.shadow_effort FROM route_log r JOIN tasks t ON t.id = r.task_id
+                   WHERE r.source = 'shadow' AND r.shadow_model IS NOT NULL AND r.created_at >= ?1 AND r.created_at < ?2
+                     AND (?3 IS NULL OR r.bot_id = ?3) AND (?4 IS NULL OR r.harness = ?4) ORDER BY r.created_at DESC LIMIT 5000";
+        let row = |r: &rusqlite::Row| {
+            Ok(ShadowRow { task: r.get(0)?, kind: r.get(1)?, harness: r.get(2)?, model: r.get(3)?, effort: r.get(4)?, shadow_model: r.get(5)?, shadow_effort: r.get(6)? })
+        };
+        self.c().prepare(sql).unwrap().query_map(params![from, to, bot, harness], row).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// Runs of one task, for its cost.
+    pub fn task_costs(&self, task: i64) -> Vec<CostRow> {
+        self.cost_rows("task_id = ?1", params![task])
     }
 
     pub fn route(&self, task: i64) -> Option<Route> {

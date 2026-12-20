@@ -245,6 +245,7 @@ async fn main() {
         .route("/health", get(health))
         .route("/settings", get(get_settings).put(put_settings))
         .route("/router", get(get_router).put(put_router))
+        .route("/router/convert", post(convert_router))
         .route("/router/history/{id}/restore", post(restore_router))
         .route("/router/proposals/{id}", post(decide_proposal))
         .route("/push/key", get(push::key))
@@ -947,6 +948,7 @@ async fn show_task(State(app): State<AppState>, Extension(User(user)): Extension
     v["usage"] = json!(app.db.task_usage(id));
     if user_view(user, &headers) {
         v["draft"] = json!(app.task_draft(id));
+        v["chainOver"] = json!(app.chain_over(id));
     }
     Ok(Json(v))
 }
@@ -977,7 +979,16 @@ async fn show_stats(State(app): State<AppState>, Extension(user): Extension<User
     let pick = |k: &str| q.get(k).filter(|v| !v.is_empty()).cloned();
     let f = stats::Filter { bot: pick("bot"), harness: pick("harness"), model: pick("model"), effort: pick("effort"), project: pick("project") };
     let to = db::now();
-    Ok(Json(tokio::task::spawn_blocking(move || stats::stats(&app.db, to - days * 86_400_000, to, &f)).await.unwrap_or_default()))
+    let from = to - days * 86_400_000;
+    let all = tokio::task::spawn_blocking(move || {
+        let mut v = stats::stats(&app.db, from, to, &f);
+        let report = app.router_report(from, to, f.bot.as_deref(), f.harness.as_deref());
+        if let (Some(router), Value::Object(report)) = (v["router"].as_object_mut(), report) {
+            router.extend(report);
+        }
+        v
+    });
+    Ok(Json(all.await.unwrap_or_default()))
 }
 
 /// How much of each harness's usage windows is used. Harnesses that can't tell are left out.
@@ -1006,6 +1017,7 @@ async fn get_router(State(app): State<AppState>, Extension(user): Extension<User
     let default = router::default_text(&app.db);
     let text = saved.clone().unwrap_or_else(|| default.to_string());
     let bots = app.db.bots();
+    let shown = text.clone();
     let v = tokio::task::spawn_blocking(move || {
         let (policy, error, warnings) = match router::parse(&text) {
             Ok(p) => match p.validate(&text, &bots, &adapters::models, false) {
@@ -1026,6 +1038,21 @@ async fn get_router(State(app): State<AppState>, Extension(user): Extension<User
         })
     });
     let mut v = v.await.map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't read the policy".into()))?;
+    // Version, mode, quota readings and prices: from the v2 policy, or its defaults where there is none.
+    let v2 = match router::parse(&shown) {
+        Ok(router::Any::V2(p)) => Some(*p),
+        _ => None,
+    };
+    v["version"] = json!(if v2.is_some() { 2 } else { 1 });
+    v["shadow"] = json!(v2.as_ref().is_some_and(|p| p.shadow_mode));
+    let p = v2.unwrap_or_default();
+    v["quota"] = app.router_quota(&p);
+    let mut prices: std::collections::BTreeMap<String, router::Price> = router::prices_default().into_iter().map(|(m, p)| (m.to_string(), p)).collect();
+    prices.extend(p.prices.clone());
+    v["prices"] = json!(prices.into_iter().map(|(m, x)| json!({
+        "model": m, "input": x.input, "output": x.output, "cacheRead": x.cache_read, "cacheWrite": x.cache_write,
+        "verified": x.verified, "source": x.source, "override": p.prices.contains_key(&m),
+    })).collect::<Vec<_>>());
     v["week"] = json!(app.db.claude_week().map(|(u, at)| json!({ "utilization": u, "resetsAt": at })));
     let proposals: Vec<Value> = app.db.proposals(db::now() - router::tuning::WINDOW).into_iter().map(|p| {
         let mut v = json!(p);
@@ -1057,6 +1084,21 @@ async fn put_router(State(app): State<AppState>, Extension(user): Extension<User
     }
     app.db.set_router_text(text.as_deref(), "user", None).map_err(|e| fail(ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't save: {e}"))))?;
     get_router(State(app), Extension(user)).await.map_err(fail)
+}
+
+/// The v1 policy in force (or `{text}`) written as a v2 one in shadow mode, for the user to read and save. Saves nothing.
+async fn convert_router(State(app): State<AppState>, Extension(user): Extension<User>, Json(v): Json<Value>) -> Res {
+    user_only(user)?;
+    let text = match &v["text"] {
+        Value::String(t) if t.len() <= router::MAX_TEXT => t.clone(),
+        Value::Null => app.db.router_text().unwrap_or_else(|| router::default_text(&app.db).to_string()),
+        _ => return Err(bad("text must be a v1 policy")),
+    };
+    if !matches!(router::parse(&text), Ok(router::Any::V1(_))) {
+        return Err(bad("Only a valid v1 policy can be converted"));
+    }
+    let (text, warnings) = router::convert_v1(&text).map_err(|e| bad(e.to_string()))?;
+    Ok(Json(json!({ "text": text, "warnings": warnings })))
 }
 
 /// Puts a version from the history back in force, checked like a save (the Bots or the models may have changed since).

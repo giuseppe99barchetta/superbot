@@ -1,5 +1,6 @@
 <script lang="ts">
   import { routeBadge } from "../lib/router.ts";
+  import RouteDetail from "./RouteDetail.svelte";
   // Developer B: the tasks dashboard. Stats, a timeline with one row per Bot (overlapping tasks stack), the selected
   // task's steps, tokens and cost. 6 h and Today come from store.board (24 h, re-read on task updates); 7 days reads
   // its own list each time the board changes.
@@ -122,6 +123,10 @@
   // Retry: one click, one task; the button waits for the answer. Relaunch: the same with the text changed.
   let retrying = $state(false);
   let relaunch = $state<TextDialog>();
+  async function allow(id: number, root: number) {
+    try { await api.allowBudget(root, 5); store.toast(`Chain #${root} may spend $5 more.`); await store.loadResult(id); }
+    catch (e) { store.toast(e instanceof Error ? e.message : String(e)); }
+  }
   async function retry(t: Task) {
     if (retrying) return;
     retrying = true;
@@ -224,13 +229,14 @@
       </ol>
       <dl class="facts">
         <dt>Task</dt><dd>#{task.id}{task.attempts > 1 ? ` · attempt ${task.attempts}` : ""}</dd>
-        <dt>Model</dt><dd>{task.model || b?.model || "Default model"}{#if routeBadge(task)} <span class="tag" data-route>{routeBadge(task)}</span>{/if}</dd>{#if task.route?.cap}<dt></dt><dd class="fine">Lowered by a limit: {task.route.cap}</dd>{/if}
+        <dt>Model</dt><dd>{task.route?.switchedFrom && task.route.source === "fallback_switch" ? task.route.model : task.model || b?.model || "Default model"}{#if routeBadge(task)} <span class="tag" data-route>{routeBadge(task)}</span>{/if}</dd>{#if task.route}<dt></dt><dd><RouteDetail task={task} bot={b?.model} /></dd>{/if}
         {#if detail?.usage}
           <dt>Tokens</dt><dd class="num">{tokens(detail.usage.input)} in · {tokens(detail.usage.output)} out</dd>
           {#if costText(detail.usage.costUsd, detail.usage.costUnverifiedUsd)}<dt>Cost</dt><dd>{costText(detail.usage.costUsd, detail.usage.costUnverifiedUsd)} API-equivalent</dd>{/if}
           {#if detail.usage.costUnknownRuns}<dt></dt><dd class="fine">{detail.usage.costUnknownRuns} run{detail.usage.costUnknownRuns > 1 ? "s" : ""} without a cost: it can't be told.</dd>{/if}
           {#if detail.usage.partialRuns}<dt></dt><dd class="fine">{detail.usage.partialRuns} run{detail.usage.partialRuns > 1 ? "s were" : " was"} cut short: tokens are what it showed.</dd>{/if}
         {:else if full === "loading"}<dt>Tokens</dt><dd>Loading…</dd>{/if}
+        {#if detail?.chainOver}{@const over = detail.chainOver}<dt>Budget</dt><dd role="status">Chain #{over.root} is over its budget: {money(over.chainUsd)} of {money(over.hardUsd)}. It gets no new run.{#if store.password} <button type="button" class="btn sm" onclick={() => allow(task.id, over.root)}>Allow $5 more</button>{/if}</dd>{/if}
         {#if detail?.error || task.error}<dt>Error</dt><dd class="t-err">{detail?.error || task.error}</dd>{/if}
       </dl>
       <section class="said" aria-label="Messages of this task">

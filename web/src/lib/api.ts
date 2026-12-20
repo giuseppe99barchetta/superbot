@@ -125,6 +125,10 @@ export const presence = (visible: boolean) => api<unknown>("POST", "/api/presenc
 // Model router (user only). A refused policy comes back as 400 {error, line}.
 export const getRouter = () => get<RouterView>("/api/router");
 export const putRouter = (text: string | null) => api<RouterView>("PUT", "/api/router", { text });
+export const convertRouter = () => api<{ text: string; warnings: string[] }>("POST", "/api/router/convert", {});
+export const restoreRouter = (id: number) => api<RouterView>("POST", `/api/router/history/${id}/restore`);
+export const decideProposal = (id: number, action: "approve" | "reject") => api<{ message: string }>("POST", `/api/router/proposals/${id}`, { action });
+export const allowBudget = (root: number, extra_usd: number) => api("POST", `/api/tasks/${root}/budget`, { extra_usd });
 
 // Backups (user only). A passphrase only ever goes in a JSON body, never in the address.
 export const getBackups = () => get<BackupList>("/api/backups");

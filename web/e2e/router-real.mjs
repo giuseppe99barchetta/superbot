@@ -1,4 +1,4 @@
-// Settings → Model router against a REAL botd in an isolated HOME/DATA (never production): the real policy, the real refusal with its line, switch, default, Stats.
+// Settings → Model router against a REAL botd in an isolated HOME/DATA (never production): a new install's v2 shadow policy, the real refusal with its line, shadow off, v1 conversion, history, Stats.
 // BOTD = path of the botd binary (built with the current web/dist); PW = path of playwright; SHOTS = screenshot folder (optional).
 import { spawn } from "node:child_process"; import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import net from "node:net";
 const { chromium } = await import(process.env.PW ?? "playwright");
@@ -22,34 +22,44 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
   await p.locator("dialog[open]").waitFor();
   if (phone && !(await p.locator(".set-nav").isVisible())) await p.locator("#set-back").click();
   await p.locator("#set-go-router").click();
-  const ta = p.locator("#set-router textarea"), sw = p.locator("#set-router input[role=switch]");
+  const ta = p.locator("#set-router textarea"), status = p.locator("#set-router .rt-status").first();
   await ta.waitFor();
+  const api = async () => (await fetch(base + "/api/router", { headers: { authorization: "Basic " + Buffer.from(`:${PASS}`).toString("base64") } })).json();
+  const saveBtn = p.getByRole("button", { name: "Save policy" }), note = p.locator(".bk-note");
+  const save = async (text) => { await ta.fill(text); await Promise.all([p.waitForResponse((r) => r.url().endsWith("/api/router") && r.request().method() === "PUT"), saveBtn.click()]); await p.waitForTimeout(200); };
+  if (!phone) await save(""), await p.getByRole("button", { name: "Restore default" }).click(), await p.getByRole("button", { name: "Restore default" }).last().click(), await note.filter({ hasText: "Back to the built-in" }).waitFor();
   const first = await ta.inputValue();
-  ok(/^enabled = false/m.test(first) && /\[levels\.claude\]/.test(first), `${name}: the built-in policy from the real server`);
-  const status = await p.locator(".rt-status").innerText();
-  ok(/Off/.test(status) && /built-in/.test(status), `${name}: off and built-in (${status.replace(/\s+/g, " ")})`);
-  // A policy the server refuses: its message and line come from the real parser
-  const bad = first.replace("enabled = false", "enabled = false\nnonsense_key = 1");
-  await ta.fill(bad); await p.getByRole("button", { name: "Save policy" }).click();
-  await p.locator("#set-router [role=alert]").waitFor();
+  ok(/^version = 2/m.test(first) && /^shadow_mode = true/m.test(first), `${name}: a new install gets the v2 policy in shadow from the real server`);
+  const st = await status.innerText();
+  ok(/v2 · Shadow/.test(st) && /built-in/.test(st), `${name}: status (${st.replace(/\s+/g, " ")})`);
+  ok(/Claude 5h: no data/.test(await p.locator(".rt-quota").innerText()), `${name}: no quota reading is shown as no data`);
+  ok(/claude-opus-5-5/.test(await p.locator("#set-router [aria-label='Model prices']").innerText()), `${name}: built-in prices`);
+  ok(/No shadow decision/.test(await p.locator("#set-router").innerText()) && /No open proposal/.test(await p.locator("#set-router").innerText()), `${name}: empty report and proposals`);
+  // A policy the server refuses: its message and line come from the real parser.
+  await save(first.replace("enabled = true", "enabled = true\nnonsense_key = 1"));
   const err = await p.locator("#set-router [role=alert]").innerText();
-  ok(/^Line \d+: /.test(err) && /nonsense_key|unknown/i.test(err), `${name}: real refusal with a line (${err.slice(0, 60)})`);
+  ok(/^Line \d+: /.test(err) && /nonsense_key|unknown/i.test(err) && !/nonsense_key/.test((await api()).text), `${name}: real refusal with a line, nothing saved (${err.slice(0, 60)})`);
   if (shots) await p.screenshot({ path: path.join(shots, `reale-${name}-errore.png`) });
-  const g = await (await fetch(base + "/api/router", { headers: { authorization: "Basic " + Buffer.from(`:${PASS}`).toString("base64") } })).json();
-  ok(!/nonsense_key/.test(g.text), `${name}: nothing saved after the refusal`);
-  // The switch: the real server either saves it or says why (a model its harness doesn't list)
-  await p.getByRole("button", { name: "Revert" }).click();
-  await Promise.all([p.waitForResponse((r) => r.url().endsWith("/api/router") && r.request().method() === "PUT"), sw.click()]);
-  await p.waitForTimeout(300);
-  const on = await sw.isChecked();
-  const after = await (await fetch(base + "/api/router", { headers: { authorization: "Basic " + Buffer.from(`:${PASS}`).toString("base64") } })).json();
-  ok(on ? after.enabled && after.saved : (await p.locator("#set-router [role=alert]").count()) === 1 && !after.saved, `${name}: switch ${on ? "saved, server says enabled" : "refused with a message, nothing saved"}`);
-  if (shots) await p.screenshot({ path: path.join(shots, `reale-${name}-interruttore.png`) });
-  if (on) {
-    await p.getByRole("button", { name: "Restore default" }).click(); await p.getByRole("button", { name: "Restore default" }).last().click();
-    await p.locator(".bk-note", { hasText: "Back to the built-in" }).waitFor();
-    ok(!(await sw.isChecked()), `${name}: Restore default goes back to off`);
-  }
+  // The fake Codex lists no models, so keep only Claude's levels; then shadow off, v1 and back.
+  const claude = first.replace(/\[levels\.codex\][^[]*\n(?=\[\[rule)/, "");
+  await save(claude);
+  ok((await api()).saved && (await api()).version === 2, `${name}: a Claude-only v2 policy saves`);
+  await p.getByRole("button", { name: "Turn off shadow" }).click(); await p.locator("dialog.dlg-confirm button[value=ok]").click();
+  await status.filter({ hasText: "v2 · Active" }).waitFor();
+  ok((await api()).shadow === false, `${name}: shadow off, saved by the real server`);
+  const v1 = 'enabled = true\nbots = []\nstart = "mid"\n\n[levels.claude]\nlow = { model = "haiku" }\nmid = { model = "sonnet" }\nhigh = { model = "opus" }\n';
+  await save(v1);
+  ok(/v1 · On/.test(await status.innerText()), `${name}: a v1 policy is still v1`);
+  await p.getByRole("button", { name: "Convert to v2" }).click();
+  await note.filter({ hasText: "Converted to v2" }).waitFor();
+  ok((await api()).version === 1, `${name}: converting saves nothing`);
+  await save(await ta.inputValue());
+  ok((await api()).version === 2 && (await api()).shadow === true, `${name}: the converted text saves as v2 in shadow`);
+  const before = (await api()).history[1];
+  await p.getByRole("button", { name: `Restore version ${before.id}` }).click(); await p.locator("dialog.dlg-confirm button[value=ok]").click();
+  await note.filter({ hasText: `Version #${before.id} restored` }).waitFor();
+  ok((await api()).version === 1 && (await api()).history[0].source === "restore", `${name}: restore from the history brings v1 back`);
+  if (shots) await p.screenshot({ path: path.join(shots, `reale-${name}-storico.png`) });
   // Stats: no routed task yet, so no card, and no error
   if (phone) await p.locator("#set-back").click();
   await p.locator("#set-go-stats").click();

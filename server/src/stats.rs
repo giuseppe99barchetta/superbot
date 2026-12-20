@@ -31,10 +31,16 @@ fn pct(v: &mut [f64], p: f64) -> Option<f64> {
 
 pub fn stats(db: &Db, from: i64, to: i64, f: &Filter) -> Value {
     // Before the lock below: prices for the router's estimate, from the policy in force (or the built-in one).
-    // v1 price weights; v2 statistics come with spec 31 T5.
-    let policy = match crate::router::load(db) {
-        Ok(crate::router::Any::V1(p)) => p,
-        _ => crate::router::Policy::parse(crate::router::DEFAULT).unwrap_or_default(),
+    // A v1 policy gives relative weights; with v2, USD prices (only their ratio counts here).
+    let policy = crate::router::load(db).unwrap_or_else(|_| crate::router::Any::V1(crate::router::Policy::parse(crate::router::DEFAULT).unwrap_or_default()));
+    // Model lists only for v2, which stores aliases but prices ids.
+    let lists: Vec<_> = match &policy {
+        crate::router::Any::V1(_) => Vec::new(),
+        crate::router::Any::V2(_) => crate::adapters::NAMES.iter().flat_map(|h| crate::adapters::models(h)).collect(),
+    };
+    let price = |m: &str| match &policy {
+        crate::router::Any::V1(p) => p.price_of(m),
+        crate::router::Any::V2(p) => p.price(crate::router::find(&lists, m).map_or(m, |o| &o.id)).map(|x| x.input),
     };
     let c = db.c();
     use rusqlite::types::Value as V;
@@ -138,7 +144,7 @@ pub fn stats(db: &Db, from: i64, to: i64, f: &Filter) -> Value {
             Vec::new()
         })
     };
-    let router = router_numbers(&routed, &|m| policy.price_of(m));
+    let router = router_numbers(&routed, &price);
     let out = json!({ "from": from, "to": to, "total": total, "before": before, "groups": groups, "perTask": per_task, "contextBuckets": buckets, "callsPast": calls_past,
                       "topSessions": sessions, "tools": tool_list, "toolResultBytes": tool_bytes, "ends": ends, "odd": odd, "rateLimits": limits, "router": router });
     let tips = suggestions(&out);

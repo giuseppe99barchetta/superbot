@@ -6060,7 +6060,7 @@ fn only_the_user_reads_and_saves_the_router_policy() {
     s.delivered(&a, t);
     let task = s.json("GET", &format!("/api/tasks/{t}"), Value::Null);
     let v2 = json!({ "reason": null, "caps": null, "signals": null, "ctxMode": null, "switchedFrom": null, "budget": null, "shadow": null }); // a v1 decision
-    let mut want = json!({ "level": "mid", "model": "sonnet", "effort": null, "source": "kind", "cap": null, "step": 0 });
+    let mut want = json!({ "harness": "claude", "level": "mid", "model": "sonnet", "effort": null, "source": "kind", "cap": null, "step": 0 });
     want.as_object_mut().unwrap().extend(v2.as_object().unwrap().clone());
     assert_eq!(task["route"], want);
     assert!(s.json("GET", "/api/tasks?all=1", Value::Null).as_array().unwrap().iter().any(|x| x["id"] == t && x["route"]["model"] == "sonnet"));
@@ -6676,4 +6676,53 @@ fn v2_falls_back_to_the_other_harness_only_on_a_long_pause() {
     assert_eq!(logged, ("claude".into(), "shadow".into(), Some("fallback_switch".into()), Some("claude".into())));
     s.delegate(&a, &["Ben", "Another one"]); // schedules again
     assert_eq!((s.task(six).0, run_harness(six)), ("queued".into(), None));
+}
+
+/// Spec 31 T5: what the settings page reads: version and mode, quota readings with their age, prices, the v1
+/// conversion, the shadow report by kind, and a chain over its budget on the task itself. Only the user.
+#[test]
+fn the_v2_router_page_gets_quota_prices_shadow_numbers_and_the_budget() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let token = bot_auth(&s);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.set_model(&b, "opus", None);
+
+    // An existing install: v1. Converting reads it and saves nothing.
+    let v = s.json("GET", "/api/router", Value::Null);
+    assert_eq!((&v["version"], &v["shadow"]), (&json!(1), &json!(false)));
+    let c = s.json("POST", "/api/router/convert", json!({}));
+    assert!(c["text"].as_str().unwrap().contains("version = 2") && c["text"].as_str().unwrap().contains("shadow_mode = true"), "{c}");
+    assert!(!c["warnings"].as_array().unwrap().is_empty());
+    assert_eq!(s.json("GET", "/api/router", Value::Null)["saved"], false);
+    assert_eq!(s.http("POST", "/api/router/convert", json!({ "text": c["text"] })).0, 400, "already v2");
+    assert_eq!(s.http_as("POST", "/api/router/convert", &token, json!({})).0, 403);
+
+    // Shadow: the Bot's opus runs, the router would have picked haiku.
+    s.router(&ROUTER_V2.replace(r#"bots = ["*"]"#, r#"bots = ["Ben"]"#));
+    s.rate("five_hour", 0.51);
+    let t = s.delegate(&a, &["--kind", "mechanical", "Ben", "Rename the files"]);
+    s.delivered_later(&a, t);
+    s.idle();
+    s.exec("UPDATE usage SET input = 1000000, output = 100000, cached = 0, cost_run = NULL, model = 'opus', model_used = 'claude-opus-5-5' WHERE task_id = ?", [t]);
+    let v = s.json("GET", "/api/router", Value::Null);
+    assert_eq!((&v["version"], &v["shadow"]), (&json!(2), &json!(true)));
+    assert_eq!((&v["quota"]["claude"]["five_hour"]["used"], &v["quota"]["claude"]["five_hour"]["stale"]), (&json!(0.51), &json!(false)));
+    assert!(v["quota"]["claude"]["seven_day"].is_null() && v["quota"]["codex"]["five_hour"].is_null(), "no data is null, never 0: {}", v["quota"]);
+    let opus = v["prices"].as_array().unwrap().iter().find(|p| p["model"] == "claude-opus-5-5").unwrap();
+    assert_eq!((&opus["input"], &opus["verified"], &opus["override"]), (&json!(4.0), &json!(true), &json!(false)));
+    let r = &s.json("GET", "/api/stats?days=7", Value::Null)["router"];
+    assert_eq!((&r["shadow"]["tasks"], &r["shadow"]["changed"], &r["pricesVerified"]), (&json!(1), &json!(1), &json!(true)), "{r}");
+    assert_eq!(r["shadow"]["byKind"][0], json!({ "key": "mechanical", "tasks": 1, "changed": 1, "dearer": 0, "cheaper": 1 }));
+    // 1 MTok in + 0.1 out: opus 4 + 2 = 6 $, haiku 0.1 + 0.05.
+    assert!((r["shadow"]["estNowUsd"].as_f64().unwrap() - 6.0).abs() < 1e-9 && (r["shadow"]["estShadowUsd"].as_f64().unwrap() - 0.15).abs() < 1e-9, "{r}");
+    assert_eq!((&r["byKind"][0]["key"], &r["byKind"][0]["chains"], &r["byKind"][0]["successPct"]), (&json!("mechanical"), &json!(1), &json!(100.0)), "{r}");
+
+    // Over the hard budget: the task says so while the router applies, and not in shadow.
+    s.exec("UPDATE usage SET cost_run = 16 WHERE task_id = ?", [t]);
+    assert!(s.json("GET", &format!("/api/tasks/{t}"), Value::Null)["chainOver"].is_null());
+    s.router(&routing_v2(r#""Ben""#));
+    let over = s.json("GET", &format!("/api/tasks/{t}"), Value::Null)["chainOver"].clone();
+    assert_eq!((&over["root"], &over["chainUsd"], &over["hardUsd"]), (&json!(t), &json!(16.0), &json!(15.0)), "{over}");
+    s.json("POST", &format!("/api/tasks/{t}/budget"), json!({ "extra_usd": 5 }));
+    assert!(s.json("GET", &format!("/api/tasks/{t}"), Value::Null)["chainOver"].is_null());
 }

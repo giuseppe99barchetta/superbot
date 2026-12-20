@@ -155,7 +155,7 @@
         <li><b>Chains that went up a level</b><span>{r.chainsUp} of {r.chains} ({Math.round(r.chainsUpPct)}%)</span></li>
         <li><b>Estimated saving, net</b><span>{usd(r.estNetUsd)} <small>est.</small></span></li>
       </ul>
-      <p class="fine">Estimate: the tasks' cost at the Bot's own model, minus the cost at the model picked, minus the attempts that had to be redone. It uses the relative prices in the policy, not what each model would really have used.{r.unpricedTasks ? ` ${r.unpricedTasks} task${r.unpricedTasks > 1 ? "s" : ""} without a price are left out.` : ""} Tasks with a model you named are not counted.</p>
+      <p class="fine">Estimate: the tasks' cost at the Bot's own model, minus the cost at the model picked, minus the attempts that had to be redone. It uses the prices in the policy, not what each model would really have used.{r.unpricedTasks ? ` ${r.unpricedTasks} task${r.unpricedTasks > 1 ? "s" : ""} without a price are left out.` : ""} Tasks with a model you named are not counted.</p>
     {/if}
 
     <h5>Runs that did not go well</h5>

@@ -25,6 +25,28 @@ const sums = { runs: 3, input: 3000, output: 900, cacheRead: 0, cacheCreate: 0, 
 const stats = { from: T - 7 * 864e5, to: T, total: sums, before: sums, groups: { bot: [], model: [], harness: [], effort: [], project: [] }, perTask: { tasks: 3, apiCalls: {}, toolCalls: {}, costUsd: {}, tokens: {}, peakContext: {}, top: [] },
   contextBuckets: [], callsPast: { total: 0, over100k: 0, over150k: 0, over200k: 0, over250k: 0 }, topSessions: [], tools: [], toolResultBytes: 0, ends: [{ end: "done", runs: 3 }], odd: { zeroTokenRuns: 0, partialRuns: 0, retriedRuns: 0, unknownCostRuns: 0, noUsageRuns: 0 }, rateLimits: [], suggestions: [],
   router: { tasks: 3, byLevel: [grp("mid", 1), grp("high", 1, 100)], bySource: [], tokensByModel: [], chains: 2, chainsUp: 1, chainsUpPct: 50, estSavedUsd: 2.5, estWastedUsd: 0.4, estNetUsd: 2.1, unpricedTasks: 1 } };
+// Router v2: what the server sends with a v2 policy.
+let v2 = false, version = 2, decided = false, allowed = false;
+const win = (used, min, stale = false) => ({ used, seenAt: Date.now() - min * 60_000, stale, rejected: false });
+const price = (model, o = {}) => ({ model, input: 4, output: 20, cacheRead: 0.2, cacheWrite: 8, verified: true, source: "https://platform.claude.com/docs/en/about-claude/pricing (2026-12-20)", override: false, ...o });
+const view2 = () => {
+  const text = saved ?? (version === 2 ? "version = 2\nenabled = true\nshadow_mode = true\n" : DEF), enabled = !/^enabled\s*=\s*false/m.test(text);
+  return { ...view(), text, enabled, version, shadow: version === 2 && !/^shadow_mode = false/m.test(text),
+    quota: { claude: { five_hour: win(0.51, 3), seven_day: win(0.83, 500, true) }, codex: { five_hour: null, seven_day: null } },
+    prices: [price("claude-opus-5-5"), price("gpt-6.3-astra", { cacheWrite: 0, source: "https://platform.openai.com/docs/pricing (2026-12-20)" }), price("claude-sonnet-5-5", { verified: false, source: "manual", override: true })],
+    proposals: decided ? [] : [
+      { id: 5, createdAt: T, state: "ready", target: "kind.docs", from: "mid", to: "low", reason: "kind docs: 12 of 12 succeeded one level down", stats: { trial: { tasks: 9, changed: 2 } } },
+      { id: 6, createdAt: T, state: "trial", target: "caps.groups.dev.day_usd", from: "120", to: "140", reason: "group dev: daily cost p90 $139.00 over 20 days", stats: {} }],
+    history: [{ id: 3, source: "tuning", note: "proposal #4", createdAt: T - 36e5 }, { id: 2, source: "user", note: null, createdAt: T - 864e5 }] };
+};
+const tasks2 = [
+  { ...tasks[0], kind: "docs", route: route({ source: "shadow", level: null, model: "opus", harness: "claude", reason: null, caps: null, signals: null,
+    shadow: { level: "mid", model: "sonnet", effort: "medium", source: "kind", reason: "kind docs → mid" } }) },
+  { ...tasks[1], route: route({ model: "gpt-6.3-astra", effort: "high", level: "high", step: 1, source: "fallback_switch", harness: "codex", switchedFrom: "claude", ctxMode: "handoff",
+    cap: "claude 5h 0.83", reason: "kind security → high; claude waits → codex", caps: [{ cap: "claude 5h 0.83", ageMin: 4 }], signals: ["review_rejected"], budget: { chainUsd: 3.2, soft: 5, hard: 15, state: "ok" } }) },
+];
+const stats2 = { ...stats, router: { ...stats.router, pricesVerified: false, byKind: [{ key: "security", chains: 4, successPct: 75, escalated: 1, rejected: 1, avgCostUsd: 2.4 }],
+  shadow: { tasks: 8, changed: 3, agreePct: 62.5, estNowUsd: 9.4, estShadowUsd: 6.1, unpricedTasks: 0, byKind: [{ key: "docs", tasks: 5, changed: 3, dearer: 0, cheaper: 3 }] } } };
 const json = (r, v, c = 200) => r.writeHead(c, { "content-type": "application/json" }).end(JSON.stringify(v));
 const body = (q) => new Promise((ok) => { const c = []; q.on("data", (x) => c.push(x)); q.on("end", () => { try { ok(JSON.parse(Buffer.concat(c).toString() || "{}")); } catch { ok({}); } }); });
 const S = (key, value, min, max, type = "int") => ({ key, value, source: "default", default: value, min, max, type });
@@ -34,14 +56,22 @@ const srv = http.createServer(async (q, r) => {
   if (u === "/api/session") return json(r, { password: true, ok: true });
   if (u === "/api/state") return json(r, { me: { name: "G" }, harnesses: ["claude"], defaultHarness: "claude", bots: [bot], paused: {} });
   if (u === "/api/settings") return json(r, { settings: [S("max_workers", 3, 1, 10)], telegram: { on: false } });
-  if (u === "/api/router" && m === "GET") return json(r, view());
+  if (v2 && u === "/api/router/convert") { puts.push("convert"); return json(r, { text: "version = 2\nshadow_mode = true\n", warnings: ["escalate_after_rounds is gone"] }); }
+  if (v2 && u.startsWith("/api/router/history/")) { puts.push(u); return json(r, view2()); }
+  if (v2 && u.startsWith("/api/router/proposals/")) { const b = await body(q); puts.push(`${u} ${b.action}`); decided = true; return json(r, { message: `Proposal #5 ${b.action === "approve" ? "applied" : "rejected"}.` }); }
+  if (v2 && u === "/api/tasks/13/budget") { const b = await body(q); puts.push(`budget ${b.extra_usd}`); allowed = true; return json(r, {}); }
+  if (v2 && u === "/api/tasks/13") return json(r, { ...tasks2[1], result: "done", usage: null, chainOver: allowed ? null : { root: 13, chainUsd: 16.4, hardUsd: 15 } });
+  if (v2 && u === "/api/tasks/12") return json(r, { ...tasks2[0], result: "done", usage: null, chainOver: null });
+  if (v2 && u === "/api/tasks") return json(r, tasks2);
+  if (v2 && u === "/api/stats") return json(r, stats2);
+  if (u === "/api/router" && m === "GET") return json(r, v2 ? view2() : view());
   if (u === "/api/router" && m === "PUT") {
     const b = await body(q); puts.push(b);
     if (refuse) return json(r, { error: "can't check codex's models now", line: null }, 400);
     if (b.text === null) saved = null;
     else if (/BAD/.test(b.text)) return json(r, { error: "unknown key `bad`", line: b.text.split("\n").findIndex((l) => /BAD/.test(l)) + 1 }, 400);
     else saved = b.text;
-    return json(r, view());
+    return json(r, v2 ? view2() : view());
   }
   if (u === "/api/stats") return json(r, stats);
   if (u === "/api/tasks") return json(r, tasks);
@@ -134,6 +164,84 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
     await ctx.close();
   }
 }
+// Router v2: status, quotas, shadow report, proposals, history, prices, conversion, decision detail, budget.
+v2 = true;
+for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { width: 1280, height: 800 }]]) {
+  const phone = name === "phone";
+  for (const scheme of ["light", "dark"]) {
+    const tag = `v2 ${name}/${scheme}`;
+    const ctx = await br.newContext({ viewport: vp, hasTouch: phone, isMobile: phone, deviceScaleFactor: phone ? 2 : 1, colorScheme: scheme });
+    const p = await ctx.newPage();
+    const errs = []; p.on("pageerror", (e) => errs.push(String(e.stack ?? e).slice(0, 400)));
+    const shot = (n) => shots && p.screenshot({ path: path.join(shots, `v2-${name}-${scheme}-${n}.png`) });
+    const see = async (sel, n) => { await p.locator(sel).first().evaluate((e) => e.scrollIntoView({ block: "start" })); await shot(n); };
+    saved = null; puts = []; warnings = []; decided = false; allowed = false; version = 2;
+    const openRouter = async () => {
+      await p.goto("about:blank"); await p.goto(url); await p.getByText("Ada").first().waitFor();
+      await p.getByRole("button", { name: "Settings" }).first().click(); await p.locator("dialog[open]").waitFor();
+      if (phone && !(await p.locator(".set-nav").isVisible())) await p.locator("#set-back").click();
+      await p.locator("#set-go-router").click(); await p.locator("#set-router textarea").waitFor();
+    };
+    await openRouter();
+    ok(/v2 · Shadow/.test(await p.locator(".rt-status").first().innerText()), `${tag}: version and mode`);
+    const q = await p.locator(".rt-quota").innerText();
+    ok(/Claude 5h 51% · 3 minutes ago/.test(q) && /Claude week 83%.*too old/.test(q) && /Codex week: no data/.test(q), `${tag}: quotas with their age; no data isn't zero`);
+    await see("#set-router .rt-status", "1-stato");
+    await p.locator("#set-router table").first().waitFor();
+    const all = await p.locator("#set-router").innerText();
+    ok(/63% agreement: 3 of 8/.test(all) && /\$9\.40 as run, \$6\.10 as routed/.test(all) && /not verified/.test(all), `${tag}: shadow report with estimate and unverified warning`);
+    await see("#set-router h5:has-text('Shadow report')", "2-shadow");
+    const regions = p.locator("#set-router [role=region]");
+    ok(await regions.count() === 3 && (await regions.evaluateAll((a) => a.every((e) => e.tabIndex === 0 && e.getAttribute("aria-label") && e.querySelector("caption")))), `${tag}: tables in labelled focusable regions`);
+    ok(/not reported/.test(await regions.last().innerText()) && /sonnet-5-5\s*not verified/i.test(await regions.last().innerText()), `${tag}: prices, Codex cache writes, unverified badge`);
+    await see("#set-router h5:has-text('Prices')", "4-prezzi");
+    await see("#set-router h5:has-text('Weekly proposals')", "3-proposte");
+    ok(await p.getByRole("button", { name: "Approve proposal 6" }).count() === 0, `${tag}: a proposal on trial can't be approved`);
+    await p.getByRole("button", { name: "Restore version 2" }).click();
+    ok(/Restore version #2\?/.test(await p.locator("dialog.dlg-confirm").innerText()) && !puts.length, `${tag}: restore asks first`);
+    await p.locator("dialog.dlg-confirm button[value=ok]").click();
+    await p.locator(".bk-note", { hasText: "Version #2 restored" }).waitFor();
+    ok(puts.includes("/api/router/history/2/restore"), `${tag}: restore posted`);
+    await p.getByRole("button", { name: "Turn off shadow" }).click(); await p.locator("dialog.dlg-confirm button[value=ok]").click();
+    await p.locator(".rt-status", { hasText: "v2 · Active" }).waitFor();
+    ok(/^shadow_mode = false$/m.test(puts.at(-1).text), `${tag}: shadow off saved in the text`);
+    await p.getByRole("button", { name: "Approve proposal 5" }).click();
+    await p.locator(".bk-note", { hasText: "applied" }).waitFor();
+    ok(puts.includes("/api/router/proposals/5 approve"), `${tag}: approve posted, message shown`);
+    ok(!(await p.evaluate(() => [...document.querySelectorAll("dialog[open] .set-body")].some((e) => e.scrollWidth > e.clientWidth + 1))), `${tag}: no horizontal page scroll`);
+    if (phone) {
+      const small = await p.locator("#set-router button").evaluateAll((a) => a.filter((e) => e.offsetParent && !e.classList.contains("rt-link") && e.getBoundingClientRect().height < 43.5).length);
+      ok(small === 0, `${tag}: buttons >= 44px`);
+    }
+    // v1: convert puts the v2 text in the editor, unsaved.
+    version = 1; saved = null; puts = [];
+    await openRouter();
+    await p.getByRole("button", { name: "Convert to v2" }).click();
+    await p.locator(".bk-note", { hasText: "Converted to v2" }).waitFor();
+    ok((await p.locator("#set-router textarea").inputValue()).startsWith("version = 2") && saved === null && puts.join() === "convert" && !(await p.getByRole("button", { name: "Save policy" }).isDisabled()), `${tag}: convert fills the editor, saves nothing`);
+    version = 2;
+    // Decision detail and budget, on the task (opened from the latest decisions).
+    const openTask = async (title) => {
+      await openRouter();
+      await p.locator(".rt-recent button", { hasText: title }).click();
+      await p.locator(".rd summary").click();
+    };
+    await openTask("Fix the login bug");
+    ok(/Applied: opus \(Bot\) · Would have picked: sonnet\/medium mid/.test(await p.locator(".rd-line").innerText()) && /kind docs → mid/.test(await p.locator(".rd dl").innerText()), `${tag}: shadow decision on the task`);
+    await openTask("Audit the auth code");
+    const why = await p.locator(".rd dl").innerText();
+    ok(/gpt-6\.3-astra\/high · level high/.test(why) && /claude 5h 0\.83 \(read 4 min before\)/.test(why) && /review_rejected/.test(why) && /own skills/.test(why) && /handoff/.test(why) && /soft \$5\.00, hard \$15\.00/.test(why), `${tag}: model, effort, reason, limits, signals, switch, context, budget`);
+    await see(".rd", "5-dettaglio");
+    ok(!/(^|\n)opus/.test(await p.locator(".facts").innerText()), `${tag}: the model shown is the one it switched to`);
+    ok(/over its budget: \$16\.40 of \$15\.00/.test(await p.locator(".facts").innerText()), `${tag}: chain over budget on the task`);
+    await p.getByRole("button", { name: "Allow $5 more" }).click();
+    await p.getByRole("button", { name: "Allow $5 more" }).waitFor({ state: "detached" });
+    ok(puts.includes("budget 5"), `${tag}: allow posts extra_usd`);
+    ok(errs.length === 0, `${tag}: no page errors ${errs.join("|")}`);
+    await ctx.close();
+  }
+}
+v2 = false; saved = null;
 // Task badge: board and detail (outside Settings)
 {
   const ctx = await br.newContext({ viewport: { width: 1280, height: 800 } }); const p = await ctx.newPage();

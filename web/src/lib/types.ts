@@ -95,7 +95,13 @@ export interface Task {
   kind?: string | null; // --kind, for the router
   route?: TaskRoute | null; // how the router picked its model; null/absent = it didn't
 }
-export interface TaskRoute { level: string | null; model: string; effort: string | null; source: string; cap: string | null; step: number }
+/** The fields after `step` come from router v2; null on a v1 decision, absent on an older server. */
+export interface TaskRoute {
+  level: string | null; model: string; effort: string | null; source: string; cap: string | null; step: number;
+  harness?: string; reason?: string | null; caps?: { cap: string; ageMin: number | null }[] | null; signals?: string[] | null;
+  ctxMode?: string | null; switchedFrom?: string | null; budget?: { chainUsd: number; soft: number; hard: number; state: string } | null;
+  shadow?: { level: string | null; model: string | null; effort: string | null; source: string; reason: string | null } | null;
+}
 
 export interface UsageTotals {
   runs: number;
@@ -113,6 +119,7 @@ export interface UsageTotals {
 export interface TaskDetail extends Omit<Task, "phase" | "updatedAt" | "waitsFor"> {
   result: string | null;
   usage: UsageTotals | null;
+  chainOver?: { root: number; chainUsd: number; hardUsd: number } | null; // over its hard budget now (user only)
 }
 
 /** GET /api/usage?since=&bot= : one row per Bot and harness. */
@@ -270,12 +277,27 @@ export interface RouterGroup { key: string; tasks: number; costUsd: number; toke
 export interface RouterStats {
   tasks: number; byLevel: RouterGroup[]; bySource: RouterGroup[]; tokensByModel: RouterGroup[];
   chains: number; chainsUp: number; chainsUpPct: number; estSavedUsd: number; estWastedUsd: number; estNetUsd: number; unpricedTasks: number;
+  byKind?: { key: string; chains: number; successPct: number; escalated: number; rejected: number; avgCostUsd: number }[];
+  shadow?: { tasks: number; changed: number; agreePct: number; estNowUsd: number; estShadowUsd: number; unpricedTasks: number;
+    byKind: { key: string; tasks: number; changed: number; dearer: number; cheaper: number }[] };
+  pricesVerified?: boolean;
+}
+export interface QuotaWindow { used: number; seenAt: number; stale: boolean; rejected: boolean }
+export interface RouterPrice { model: string; input: number; output: number; cacheRead: number; cacheWrite: number; verified: boolean; source: string | null; override: boolean }
+export interface RouterProposal {
+  id: number; createdAt: number; state: string; target: string; from: string | null; to: string | null; reason: string;
+  stats: { trial?: { tasks: number; changed: number }; error?: string } | null;
 }
 
 /** GET/PUT /api/router (user only). `line` is the 1-based line of `error` in `text`. */
 export interface RouterView {
   text: string; saved: boolean; enabled: boolean; valid: boolean; error: string | null; line: number | null; warnings: string[]; defaults: string;
   week: { utilization: number; resetsAt: number } | null;
+  // Router v2; an older server leaves them out.
+  version?: number; shadow?: boolean;
+  quota?: Record<string, Record<"five_hour" | "seven_day", QuotaWindow | null>>;
+  prices?: RouterPrice[]; proposals?: RouterProposal[];
+  history?: { id: number; source: string; note: string | null; createdAt: number }[];
   bots: { id: string; name: string; harness: string; routed: boolean; levels: Record<string, { model: string; effort: string | null }> }[];
 }
 
