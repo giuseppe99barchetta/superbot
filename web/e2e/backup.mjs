@@ -77,6 +77,10 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
       ok(small === 0, `${name}: buttons >= 44px`);
     }
     await p.evaluate(() => document.querySelector("#set-backup")?.scrollIntoView());
+    const TRUST = /Restore only backups you made yourself\. A backup holds routines, saved prompts and Bot instructions: one made by someone else can make the Bots run its commands on this server\./;
+    ok(TRUST.test(await p.locator("#set-backup .bk-trust").first().innerText()) && await p.locator("#set-backup > .bk-trust, #set-backup .bk-trust").first().isVisible(), `${name}/${scheme}: trust warning next to Upload`);
+    await p.locator("#set-backup .bk-act").scrollIntoViewIfNeeded(); await shot("1b-upload");
+    await p.evaluate(() => document.querySelector("#set-backup")?.scrollIntoView());
     await shot("1-lista");
 
     // Export now → straight to the encrypted download dialog
@@ -125,6 +129,7 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
     busyBlock = false;
     await row.getByRole("button", { name: /^Restore/ }).click();
     await p.locator(".bk-report").waitFor();
+    ok(TRUST.test(await p.locator(".bk-dlg .bk-trust").innerText()) && await p.locator(".bk-dlg .bk-trust").isVisible(), "restore dialog: trust warning before the confirm");
     const go = p.getByRole("button", { name: "Restore and restart" });
     ok(await go.isDisabled(), "restore: disabled until the name is typed");
     await p.locator(".bk-dlg .dlg-field input").fill("nope");

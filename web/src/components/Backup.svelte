@@ -118,6 +118,7 @@
   </dl>
   {#if list.lastRestore}<p class={list.lastRestore.ok ? "fine" : "field-err"}>Last restore {when(list.lastRestore.at)}: {list.lastRestore.ok ? "done" : `failed (${list.lastRestore.error ?? "unknown"}), nothing was changed`}.</p>{/if}
 
+  {@render trust()}
   <div class="bk-act">
     <button type="button" class="btn" disabled={!!working} onclick={exportNow}><Icon name="download" />{working === "export" ? "Creating…" : "Export now"}</button>
     <label class="btn" class:is-off={!!working} aria-disabled={!!working}><Icon name="plus" />{working === "upload" ? "Uploading…" : "Upload backup"}
@@ -149,6 +150,11 @@
   <p class="fine">Backups are kept on this server's own disk: they protect against mistakes and bad restores, not against a failed disk. To keep a copy elsewhere, download it. Downloads are always encrypted with a passphrase you choose. Not included: sign-ins, push subscriptions, browser profiles of the Bots, and the project folder. Restoring on another machine needs notifications turned on again and the Bots to sign in again.</p>
 {/if}
 
+<!-- Always shown, can't be dismissed: a backup carries routines, prompts and Bot instructions (R5). -->
+{#snippet trust()}
+  <p class="notice bk-trust" role="note"><Icon name="info" /><span>Restore only backups you made yourself. A backup holds routines, saved prompts and Bot instructions: one made by someone else can make the Bots run its commands on this server.</span></p>
+{/snippet}
+
 <dialog class="dlg bk-dlg" bind:this={dialog} aria-labelledby="{id}-t" closedby={phase === "restarting" ? "none" : "any"} oncancel={closing} onclose={() => { shown = false; pass = pass2 = ""; if (phase === "result") load(); }}
   onclick={(e) => { if (e.target === dialog && phase !== "restarting") dialog?.close(); }}>
   {#if shown && it}<form onsubmit={submit}>
@@ -157,6 +163,7 @@
       {#if phase !== "restarting"}<button type="button" class="btn-icon" aria-label="Close" onclick={() => dialog?.close()}><Icon name="close" /></button>{/if}
     </header>
     <p class="dlg-hint"><code>{it.name}</code></p>
+    {#if mode === "restore" && phase !== "restarting" && phase !== "result"}{@render trust()}{/if}
 
     {#if phase === "form"}
       <label class="dlg-field"><b>Passphrase</b>
@@ -212,6 +219,8 @@
   .bk-facts div { display: flex; gap: 12px; font-size: var(--t-sm); }
   .bk-facts dt { width: 84px; flex-shrink: 0; color: var(--fg-dim); }
   .bk-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+  .bk-trust { align-items: flex-start; margin: 8px 0 0; }
+  .bk-trust :global(.ic) { flex-shrink: 0; margin-top: 1px; }
   .bk-act { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 4px; }
   .bk-act :global(.btn) { cursor: pointer; }
   .bk-act label:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
