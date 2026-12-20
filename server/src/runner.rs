@@ -82,7 +82,7 @@ struct Run {
 
 impl Run {
     fn new(message: i64, screen: bool) -> Run {
-        let key = crate::random_bytes(16).iter().map(|x| format!("{x:02x}")).collect();
+        let key = crate::random_hex(16);
         Run { message, screen, key, abort: watch::channel(None).0, status: "Thinking".into(), active_at: now(), draft: String::new(), draft_sent_at: 0, draft_shown: false }
     }
 
@@ -248,6 +248,11 @@ impl App {
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Like `state`: a panic elsewhere must not break every later ask, approval, and handoff.
+    fn waiters(&self) -> std::sync::MutexGuard<'_, HashMap<i64, oneshot::Sender<String>>> {
+        self.waiters.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// What the web app sees for a Bot.
@@ -419,7 +424,15 @@ impl App {
         insert(&mut s.queue, msg);
         if !s.draining {
             s.draining = true;
-            tokio::spawn(self.clone().drain(bot_id));
+            let app = self.clone();
+            tokio::spawn(async move {
+                // A run that panics (a failed database write, say) must not leave the Bot "working" forever:
+                // drain again, which clears the run and goes on with the queue.
+                while tokio::spawn(app.clone().drain(bot_id.clone())).await.is_err() {
+                    eprintln!("runner: a run of {bot_id} stopped on an internal error");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            });
         }
     }
 
@@ -507,7 +520,17 @@ impl App {
                 st.workers.remove(&task.id);
                 continue;
             }
-            tokio::spawn(self.clone().run_task(msg, dir, abort));
+            let (app, id, bot) = (self.clone(), task.id, msg.bot_id.clone());
+            tokio::spawn(async move {
+                // A task that panics must not keep its place, and its asker must hear that it ended.
+                if tokio::spawn(app.clone().run_task(msg, dir, abort)).await.is_err() {
+                    eprintln!("runner: task #{id} stopped on an internal error");
+                    app.state().workers.remove(&id);
+                    app.finish_task(id, ("failed", Some("An internal error stopped it.".into())), false);
+                    app.push_bot(&bot);
+                    app.schedule();
+                }
+            });
         }
         changed
     }
@@ -879,7 +902,7 @@ impl App {
     /// then the second value says where, and `waiter` is dropped.
     fn add_task(self: &Arc<Self>, from: &Bot, caller: Caller, to: &Bot, text: &str, o: &Options, waiter: Option<oneshot::Sender<String>>) -> Result<(i64, Option<String>), String> {
         // Held until the waiter is in, so the task can't end in between. See `finish_task`.
-        let mut waiters = self.waiters.lock().unwrap();
+        let mut waiters = self.waiters();
         let (msg, new) = {
             // The asking task can't end before this one is stored, so it finds it when it does.
             let mut st = self.state();
@@ -1043,7 +1066,7 @@ impl App {
         if let Ok(reply) = tokio::time::timeout(wait, &mut rx).await {
             return Ok(reply.ok());
         }
-        let mut waiters = self.waiters.lock().unwrap();
+        let mut waiters = self.waiters();
         if !caller.worker {
             waiters.remove(&id); // from here on a message is promised
         }
@@ -1092,11 +1115,11 @@ impl App {
         let q = json!({ "title": text, "options": ["Done", "I can't right now"], "handoff": true });
         let m = self.db.add_bubble(&bot.id, caller.run, "", Some(&q), false)?;
         let (tx, rx) = oneshot::channel();
-        self.waiters.lock().unwrap().insert(m.id, tx);
+        self.waiters().insert(m.id, tx);
         self.push_message(&m);
         let answer = tokio::time::timeout(wait, rx).await.ok().and_then(Result::ok);
         if answer.is_none() {
-            self.waiters.lock().unwrap().remove(&m.id);
+            self.waiters().remove(&m.id);
         }
         answer
     }
@@ -1108,10 +1131,10 @@ impl App {
         let q = json!({ "title": text, "options": ["Approve", "Deny"], "approval": true, "expiresAt": now() + wait.as_millis() as i64 });
         let Some(m) = self.db.add_bubble(&bot.id, caller.run, "", Some(&q), false) else { return NO_ANSWER };
         let (tx, rx) = oneshot::channel();
-        self.waiters.lock().unwrap().insert(m.id, tx);
+        self.waiters().insert(m.id, tx);
         self.push_message(&m);
         let _ = tokio::time::timeout(wait, rx).await;
-        self.waiters.lock().unwrap().remove(&m.id);
+        self.waiters().remove(&m.id);
         match self.db.settle_approval(m.id, None, now()) {
             Settle::Already(q) if q["expired"].is_null() && q["picked"] == 0 => "Approved",
             Settle::Already(q) if q["expired"].is_null() => "Denied",
@@ -1148,7 +1171,7 @@ impl App {
         let msg = self.db.add_message(bot_id, "user", answer, None, false, Some("done"));
         self.push_message(&msg);
         // Only wakes the Bot: it reads the decision from the card.
-        if let Some(tx) = self.waiters.lock().unwrap().remove(&id) {
+        if let Some(tx) = self.waiters().remove(&id) {
             let _ = tx.send(answer.into());
         }
         Ok(msg)
@@ -1157,7 +1180,7 @@ impl App {
     /// Takes the waiter for a handoff card, if its Bot is still waiting.
     pub fn take_handoff(&self, message_id: i64) -> Option<oneshot::Sender<String>> {
         let is_handoff = self.db.message(message_id).and_then(|m| m.question).is_some_and(|q| q["handoff"] == json!(true));
-        if is_handoff { self.waiters.lock().unwrap().remove(&message_id) } else { None }
+        if is_handoff { self.waiters().remove(&message_id) } else { None }
     }
 
     /// Ends a task and hands its outcome to whoever asked: the waiting `botctl ask`, or, if nobody
@@ -1165,7 +1188,7 @@ impl App {
     /// started. False if there was nothing to end.
     fn finish_task(self: &Arc<Self>, id: i64, (status, error): End, queued: bool) -> bool {
         // Held until the task has ended, so nobody joins it once its waiter is taken.
-        let mut waiters = self.waiters.lock().unwrap();
+        let mut waiters = self.waiters();
         let waiting = waiters.get(&id).is_some_and(|tx| !tx.is_closed());
         let Some((text, reply, others, next)) = self.db.finish_task(id, status, error.as_deref(), !waiting, queued).unwrap() else { return false };
         let unsent = match waiters.remove(&id).filter(|_| waiting) {

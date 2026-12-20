@@ -15,6 +15,9 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::watch;
 
+/// Bytes of a harness's stderr kept for its error message.
+const STDERR_TAIL: usize = 4096;
+
 pub enum AgentEvent {
     /// Harness session to resume next time.
     Session(String),
@@ -370,10 +373,14 @@ pub async fn run(
     let pid = child.id();
 
     let mut stderr = child.stderr.take().unwrap();
-    let stderr_task = tokio::spawn(async move {
-        let mut s = String::new();
-        let _ = stderr.read_to_string(&mut s).await;
-        s
+    // Only the end is shown, so only the end is kept: a chatty run can't fill memory.
+    let mut stderr_task = tokio::spawn(async move {
+        let (mut tail, mut buf) = (Vec::new(), [0u8; 8192]);
+        while let Ok(n @ 1..) = stderr.read(&mut buf).await {
+            tail.extend_from_slice(&buf[..n]);
+            tail.drain(..tail.len().saturating_sub(STDERR_TAIL));
+        }
+        String::from_utf8_lossy(&tail).into_owned()
     });
 
     // JSON lines. Split only on "\n": some harnesses put U+2028 inside JSON strings.
@@ -412,7 +419,9 @@ pub async fn run(
     adapter.finish(&mut out);
     out.drain(..).for_each(&mut emit);
     let status = child.wait().await;
-    let stderr = stderr_task.await.unwrap_or_default();
+    // A process the harness left behind may still hold stderr open: don't wait on it past a few seconds.
+    let stderr = tokio::time::timeout(std::time::Duration::from_secs(5), &mut stderr_task).await.ok().and_then(Result::ok).unwrap_or_default();
+    stderr_task.abort();
     let ok = status.as_ref().is_ok_and(|s| s.success());
     if !ok && !saw_error && !aborted {
         let tail: Vec<&str> = stderr.trim().lines().rev().take(3).collect();
@@ -463,7 +472,7 @@ pub fn new_uuid() -> String {
     let mut b = crate::random_bytes(16);
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
-    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    let h = crate::login::hex(&b);
     format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
 }
 

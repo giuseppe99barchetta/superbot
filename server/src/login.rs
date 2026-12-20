@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{LazyLock, Mutex};
 
@@ -19,6 +19,9 @@ const FREE: u32 = 3;
 const MAX_WAIT: i64 = 15 * 60_000;
 /// Failures from all addresses together, per window, before every login waits.
 const GLOBAL_MAX: usize = 100;
+/// Addresses that logged in since the start skip the overall limit, so an attack spread over many addresses
+/// can't lock the user out of their usual one. At most this many are kept.
+const KNOWN_MAX: usize = 64;
 const WINDOW: i64 = 15 * 60_000;
 /// An address with no failure for this long starts over.
 const FORGET: i64 = DAY;
@@ -32,7 +35,7 @@ pub fn sha256(b: &[u8]) -> [u8; 32] {
     Sha256::digest(b).into()
 }
 
-fn hex(b: &[u8]) -> String {
+pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
@@ -59,6 +62,7 @@ pub struct Limiter {
     /// address -> (failures in a row, no attempt before, last failure), in ms.
     ips: HashMap<IpAddr, (u32, i64, i64)>,
     global: VecDeque<i64>,
+    known: HashSet<IpAddr>,
 }
 
 /// The wait after `fails` failures in a row.
@@ -75,12 +79,15 @@ impl Limiter {
         if let Some(&(_, until, _)) = self.ips.get(&ip).filter(|e| e.1 > now) {
             return Err(secs(until - now));
         }
-        if self.global.len() >= GLOBAL_MAX {
+        if self.global.len() >= GLOBAL_MAX && !self.known.contains(&ip) {
             return Err(secs(self.global[0] + WINDOW - now).max(1));
         }
         let ok = check();
         if ok {
             self.ips.remove(&ip);
+            if self.known.len() < KNOWN_MAX {
+                self.known.insert(ip);
+            }
         } else {
             let e = self.ips.entry(ip).or_default();
             e.0 += 1;
@@ -118,7 +125,8 @@ pub fn client_ip(peer: IpAddr, headers: &HeaderMap) -> IpAddr {
 
 /// Basic credentials (what follows "Basic "): any username, the password checked and counted like the login's.
 pub fn basic(peer: IpAddr, headers: &HeaderMap, creds: &str) -> Result<bool, i64> {
-    let creds = crate::base64_decode(creds).unwrap_or_default();
+    use base64ct::Encoding;
+    let creds = base64ct::Base64::decode_vec(creds.trim()).unwrap_or_default();
     let pass = creds.splitn(2, |b| *b == b':').nth(1).unwrap_or_default();
     LIMITER.lock().unwrap().attempt(client_ip(peer, headers), db::now(), || password_ok(pass))
 }
@@ -361,6 +369,12 @@ mod tests {
         }
         assert_eq!(l.attempt("192.0.2.9".parse().unwrap(), 1000 + 60_000, || true), Err(14 * 60));
         assert_eq!(l.attempt("192.0.2.9".parse().unwrap(), 1000 + WINDOW, || true), Ok(true), "the window moved on");
+        // An address that logged in before still gets in during an attack from others.
+        for i in 0..GLOBAL_MAX as u32 {
+            assert_eq!(l.attempt(IpAddr::from([10, 1, (i / 256) as u8, (i % 256) as u8]), 2 * WINDOW, || false), Ok(false));
+        }
+        assert_eq!(l.attempt("192.0.2.9".parse().unwrap(), 2 * WINDOW, || true), Ok(true), "known");
+        assert!(l.attempt("192.0.2.10".parse().unwrap(), 2 * WINDOW, || true).is_err(), "unknown");
     }
 
     #[test]

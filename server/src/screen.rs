@@ -108,7 +108,7 @@ impl Screens {
     }
 
     async fn start(&self, slot: u16) -> std::io::Result<Screen> {
-        let token: String = crate::random_bytes(16).iter().map(|x| format!("{x:02x}")).collect();
+        let token = crate::random_hex(16);
         let mut s = Screen { slot, token, used: Instant::now(), procs: Vec::new() };
         let Info { display, bus, port, .. } = self.info(&s);
         let n = self.base + slot;

@@ -40,7 +40,7 @@ pub struct Update {
 }
 
 fn hash(text: &str) -> String {
-    sha256(text.as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect()
+    crate::login::hex(&sha256(text.as_bytes())[..8])
 }
 
 impl Prompt {
