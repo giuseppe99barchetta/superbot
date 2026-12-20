@@ -19,6 +19,7 @@
   import Login from "./components/Login.svelte";
   import DebugPanel from "./components/DebugPanel.svelte";
   import ConfirmDialog from "./components/ConfirmDialog.svelte";
+  import RecallPanel from "./components/RecallPanel.svelte";
 </script>
 
 <TitleBar />
@@ -36,5 +37,6 @@
 <CommandPalette />
 {/if}
 <ConfirmDialog />
+<RecallPanel />
 <Toasts />
 <DebugPanel />

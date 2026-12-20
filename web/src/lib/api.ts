@@ -1,5 +1,6 @@
 // The server's HTTP API, typed. Errors throw with the server's message and `status`; none when no answer came.
 import type { RouterView, Away, BackupItem, BackupList, BackupReport, Bot, Health, Limits, Message, Model, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Tools, UpdateState, UsageRow, VersionView, Stats } from "./types.ts";
+import type { RecallOpen, RecallResult, RecallStatus } from "./recall.ts";
 
 // The login cookie counts on writes only with this header (botd's CSRF check): another site can't send it.
 const OURS = { "x-requested-with": "SuperBot" };
@@ -145,3 +146,10 @@ export async function downloadBackup(name: string, passphrase: string): Promise<
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `Download failed (HTTP ${res.status})`);
   return res.blob();
 }
+
+// Recall (spec 24). `as` is a Bot id: the user sees what that Bot could (the user's own view when absent).
+export const recall = (text: string, o: { as?: string; kind?: string; k?: number } = {}, signal?: AbortSignal) =>
+  api<RecallResult>("GET", `/api/recall?q=${q(text)}&k=${o.k ?? 5}${o.kind ? `&kind=${q(o.kind)}` : ""}${o.as ? `&as=${q(o.as)}` : ""}`, undefined, signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000));
+export const recallOpen = (ref: string, as?: string) => get<RecallOpen>(`/api/recall/open?ref=${q(ref)}${as ? `&as=${q(as)}` : ""}`);
+export const recallStatus = () => get<RecallStatus>("/api/recall/status");
+export const recallReindex = () => api("POST", "/api/recall/reindex", {});

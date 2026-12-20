@@ -259,3 +259,10 @@ html[data-light-chrome] :is(dialog.dlg, dialog.nb) { border-top-color: #141210; 
   .set-sec :is(.field-select, .field-switch) > select { width: 100%; min-height: var(--tap); }
   .set-sec :is(.field-switch, .field-step) > label { min-width: 0; }
 }
+
+/* ---------- Recall: a source named in a Bot's message is a button ---------- */
+button.ref { display: inline; max-width: 100%; padding: 0 6px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--bg-sunken); color: inherit;
+  font: inherit; font-size: .92em; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+button.ref:hover { border-color: var(--field-focus); }
+button.ref:focus-visible { outline: 2px solid var(--field-focus); outline-offset: 2px; }
+@media (pointer: coarse) { button.ref { min-height: 32px; } }

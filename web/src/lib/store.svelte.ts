@@ -14,6 +14,7 @@ import { clearCaches } from "./sw.ts";
 import * as push from "./push.ts";
 import { nav, ownBack } from "./nav.ts";
 import { navlog } from "./navlog.ts";
+import { target as refTarget } from "./recall.ts";
 
 export type View = "chat" | "inbox" | "tasks" | "team" | "search" | "workspace";
 export type Pane = "list" | "main" | "panel"; // phone: the one pane on screen
@@ -101,6 +102,8 @@ export class Store {
   newBotOpen = $state(false); // asks the Sidebar to open the New Bot window
   tasksSel = $state<number | null>(null); // the task the Tasks view shows in detail
   searchBot = $state<string | undefined>();
+  /** The source open in the excerpt panel (Recall): `as` is the Bot whose view the user chose, if any. */
+  recallRef = $state<{ ref: string; as?: string } | null>(null);
   lastSuccess = $state<Record<string, number>>({});
   favorites = $state<string[]>([]);
   collapsed = $state(ls.get("sidebar") === "collapsed");
@@ -454,6 +457,13 @@ export class Store {
   }
 
   searchQuery = "";
+  /** A source from Recall: a chat message or a task opens in its own view, the rest in the excerpt panel. */
+  openRef(ref: string, as?: string) {
+    const t = refTarget(ref);
+    if (t && "chat" in t && this.bot(t.chat.bot)) move("view", () => this.openChat(t.chat.bot, t.chat.id));
+    else if (t && "task" in t) move("view", () => this.openTask(t.task));
+    else this.recallRef = { ref, as };
+  }
   openSearch(bot?: string, query = "") { this.searchBot = bot; this.searchQuery = query; this.go("search"); }
   toggleFavorite(id: string) {
     this.favorites = this.favorites.includes(id) ? this.favorites.filter((b) => b !== id) : [...this.favorites, id];

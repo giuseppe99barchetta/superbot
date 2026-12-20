@@ -6,6 +6,7 @@
   import { messageContext } from "../lib/api.ts";
   import { store, botState } from "../lib/store.svelte.ts";
   import { md } from "../lib/md.ts";
+  import { isRef, linkRefs } from "../lib/recall.ts";
   import { progressLine, retryTarget } from "../lib/msg.ts";
   import { away as awayState, awayLines } from "../lib/away.svelte.ts";
   import { HARNESS_NAMES } from "../lib/format.ts";
@@ -59,7 +60,7 @@
   }
   // Markdown plus what only the chat needs: a Copy button on code blocks, and wide tables you can scroll with the keyboard.
   const COPY = `<button type="button" class="copy" aria-label="Copy code" title="Copy"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS.copy}</svg></button>`;
-  const rich = (text: string) => md(text).replaceAll("<pre><code>", `<pre>${COPY}<code>`).replaceAll('<div class="table-wrap">', '<div class="table-wrap" tabindex="0" role="region" aria-label="Table">');
+  const rich = (text: string) => linkRefs(md(text)).replaceAll("<pre><code>", `<pre>${COPY}<code>`).replaceAll('<div class="table-wrap">', '<div class="table-wrap" tabindex="0" role="region" aria-label="Table">');
 
   // The cursor sits at the end of the text that is being written, inside its last paragraph.
   const CARET = '<span class="caret" aria-hidden="true"></span>';
@@ -218,6 +219,8 @@
     tapped = tapped === id ? null : id;
   }
   async function click(e: MouseEvent) {
+    const ref = (e.target as Element).closest<HTMLButtonElement>("button.ref");
+    if (ref?.dataset.ref && isRef(ref.dataset.ref)) { store.openRef(ref.dataset.ref); return; }
     const act = (e.target as Element).closest<HTMLButtonElement>("button.act");
     if (act) {
       if (act.closest(".menu")) menu = null;

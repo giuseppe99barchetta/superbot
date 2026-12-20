@@ -22,6 +22,7 @@
   import Updates from "./Updates.svelte";
   import Backup from "./Backup.svelte";
   import Router from "./Router.svelte";
+  import RecallStatus from "./RecallStatus.svelte";
   import { debug } from "../lib/debug.svelte.ts";
   import StatsView from "./StatsView.svelte";
 
@@ -39,6 +40,7 @@
     ["bots", "Bots & models", "star", "Model, effort, context", "Bots"],
     ["limits", "Limits", "users", "Parallel work, daily budget", "Bots"],
     ["router", "Model router", "bolt", "Pick the model for each task", "Bots"],
+    ["recall", "Memory and files", "search", "What search can find, rebuild the index", "Advanced & info"],
     ["stats", "Statistics", "chart", "Usage and where it goes", "Advanced & info"],
     ["tools", "Skills & tools", "bolt", "What the harnesses offer", "Advanced & info"],
     ["backup", "Backup", "down", "Automatic copies, export, restore", "Advanced & info"],
@@ -325,6 +327,11 @@
     <section id="set-router" class="set-sec" hidden={!shown("router") || !store.password} aria-label="Model router">
       {@render head("Model router", "Which model each task gets, by rules you can read and edit")}
       <Router active={store.settingsOpen && shown("router") && !!store.password} />
+    </section>
+
+    <section id="set-recall" class="set-sec" hidden={!shown("recall")} aria-label="Memory and files">
+      {@render head("Memory and files", "The index behind search of memories, tasks, attachments and project folders")}
+      <RecallStatus active={store.settingsOpen && shown("recall")} />
     </section>
 
     <section id="set-backup" class="set-sec" hidden={!shown("backup") || !store.password} aria-label="Backup">
