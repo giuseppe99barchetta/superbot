@@ -14,6 +14,7 @@ mod push;
 mod stats;
 mod runner;
 mod screen;
+mod router;
 mod settings;
 mod telegram;
 mod update;

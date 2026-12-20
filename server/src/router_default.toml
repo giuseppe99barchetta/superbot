@@ -1,0 +1,42 @@
+# Model router: picks the model of a task from its kind, never by asking a model.
+# An explicit --model always wins. Levels, not model names, in the rules: each harness maps them.
+enabled = false
+# Only these Bots are routed. Others keep their own model.
+bots = ["Developer", "Architect", "Designer", "Business", "Personal", "Domotica"]
+start = "mid"                 # level when no rule matches
+max_steps = 1                 # escalations per task chain (continue chain)
+escalate_after_rounds = 2     # the 2nd --continue of a chain goes one level up
+auto_escalate = true          # a Bot's `botctl escalate` continues the task one level up
+
+[levels.claude]
+low  = { model = "haiku" }
+mid  = { model = "sonnet" }
+high = { model = "opus" }
+[levels.codex]                # not routed by default (no Codex Bot in `bots`)
+mid  = { model = "gpt-6.3-astra", effort = "low" }
+high = { model = "gpt-6.3-astra", effort = "medium" }
+
+[[rule]]                      # first match wins
+kind = ["security", "concurrency", "migration", "protocol"]
+level = "high"
+[[rule]]
+kind = ["mechanical"]
+level = "low"
+[[rule]]
+kind = ["docs", "ui", "test", "report", "deploy", "review", "research", "feature", "bugfix"]
+level = "mid"
+[[rule]]                      # only when the task has no --kind: title + first 2000 chars, case-insensitive, whole words
+words = ["security", "sicurezza", "auth", "login", "token", "migration", "migrazione", "race", "concorrenza", "concurrency", "deadlock"]
+level = "high"
+
+[caps]
+claude_week_high = 0.80       # Claude 7-day window over this: no automatic "high" (rule or escalation), stays "mid"
+claude_week_all  = 0.95       # over this: start at most "mid", no escalation
+bot_day_budget   = true       # a Bot over its daily budget (budget:<bot>): no automatic "high"
+[caps.groups]                 # department = list of Bots, daily API-equivalent USD over which no automatic "high"
+dev = { bots = ["Developer", "Architect", "Reviewer"], day_usd = 60 }
+
+[price]                       # relative cost per token, only for the savings estimate. Check against the public price list.
+haiku = 1
+sonnet = 3
+opus = 5
