@@ -30,6 +30,8 @@ fn pct(v: &mut [f64], p: f64) -> Option<f64> {
 }
 
 pub fn stats(db: &Db, from: i64, to: i64, f: &Filter) -> Value {
+    // Before the lock below: prices for the router's estimate, from the policy in force (or the built-in one).
+    let policy = crate::router::load(db).or_else(|_| crate::router::Policy::parse(crate::router::DEFAULT)).unwrap_or_default();
     let c = db.c();
     use rusqlite::types::Value as V;
     let text = |o: &Option<String>| o.clone().map_or(V::Null, V::Text);
@@ -114,12 +116,84 @@ pub fn stats(db: &Db, from: i64, to: i64, f: &Filter) -> Value {
         s.query_map(params![from, to], |r| Ok(json!({ "harness": r.get::<_, String>(0)?, "window": r.get::<_, String>(1)?, "at": r.get::<_, i64>(2)?, "utilization": r.get::<_, f64>(3)?,
                                                       "resetsAt": r.get::<_, i64>(4)?, "status": r.get::<_, String>(5)? }))).unwrap().flatten().collect()
     };
+    // The model router: one row per task it decided (or that had --model), with that task's runs.
+    let routed: Vec<Routed> = {
+        let sql = "SELECT r.root, r.level, r.model, r.baseline, r.source,
+              EXISTS (SELECT 1 FROM route_log x WHERE x.root = r.root AND x.step > r.step),
+              (SELECT SUM(u.cost_run) FROM usage u WHERE u.task_id = r.task_id AND u.cost_basis IN ('delta', 'exact')),
+              (SELECT coalesce(SUM(u.input + u.output), 0) FROM usage u WHERE u.task_id = r.task_id)
+            FROM route_log r WHERE r.created_at >= ?1 AND r.created_at < ?2 AND (?3 IS NULL OR r.bot_id = ?3) AND (?4 IS NULL OR r.harness = ?4)
+              AND (?5 IS NULL OR r.model = ?5) AND (?6 IS NULL OR coalesce(r.effort, 'default') = ?6)
+              AND (?7 IS NULL OR coalesce((SELECT tk.project FROM tasks tk WHERE tk.id = r.task_id), '—') = ?7) LIMIT 20000";
+        let row = |r: &rusqlite::Row| -> rusqlite::Result<Routed> {
+            Ok(Routed { root: r.get(0)?, level: r.get(1)?, model: r.get(2)?, baseline: r.get(3)?, source: r.get(4)?, went_up_later: r.get(5)?, cost: r.get(6)?, tokens: r.get(7)? })
+        };
+        let rows = c.prepare(sql).and_then(|mut s| s.query_map(p(from, to), row)?.collect());
+        rows.unwrap_or_else(|e| {
+            eprintln!("statistics: {e}");
+            Vec::new()
+        })
+    };
+    let router = router_numbers(&routed, &|m| policy.price_of(m));
     let out = json!({ "from": from, "to": to, "total": total, "before": before, "groups": groups, "perTask": per_task, "contextBuckets": buckets, "callsPast": calls_past,
-                      "topSessions": sessions, "tools": tool_list, "toolResultBytes": tool_bytes, "ends": ends, "odd": odd, "rateLimits": limits });
+                      "topSessions": sessions, "tools": tool_list, "toolResultBytes": tool_bytes, "ends": ends, "odd": odd, "rateLimits": limits, "router": router });
     let tips = suggestions(&out);
     let mut out = out;
     out["suggestions"] = json!(tips);
     out
+}
+
+/// A task the router decided, with its runs' verified cost and tokens.
+struct Routed {
+    root: i64,
+    level: Option<String>,
+    model: String,
+    baseline: Option<String>,
+    source: String,
+    /// A later task of its chain went a level up: this attempt was thrown away.
+    went_up_later: bool,
+    cost: Option<f64>,
+    tokens: i64,
+}
+
+/// Tasks per level and per source, chains that went up, tokens per model, and the estimated saving: the cost of each
+/// routed task at its baseline (the Bot's model) minus what it cost, by the policy's relative prices, less what the
+/// attempts later escalated cost. Only verified costs count. `est*`: an estimate (another model uses other tokens).
+fn router_numbers(rows: &[Routed], price: &dyn Fn(&str) -> Option<f64>) -> Value {
+    let up: std::collections::HashSet<i64> = rows.iter().filter(|r| r.went_up_later).map(|r| r.root).collect();
+    let chains: std::collections::HashSet<i64> = rows.iter().map(|r| r.root).collect();
+    let group = |key: &dyn Fn(&Routed) -> String| -> Vec<Value> {
+        let mut g: BTreeMap<String, (i64, f64, i64, i64)> = BTreeMap::new();
+        for r in rows {
+            let e = g.entry(key(r)).or_default();
+            *e = (e.0 + 1, e.1 + r.cost.unwrap_or(0.0), e.2 + r.tokens, e.3 + i64::from(up.contains(&r.root)));
+        }
+        g.into_iter().map(|(k, (n, cost, tokens, ups))| json!({ "key": k, "tasks": n, "costUsd": cost, "tokens": tokens, "upPct": 100.0 * ups as f64 / n as f64 })).collect()
+    };
+    let (mut saved, mut wasted, mut unpriced) = (0.0, 0.0, 0);
+    for r in rows.iter().filter(|r| !matches!(r.source.as_str(), "manual" | "fallback")) {
+        let Some(cost) = r.cost else { continue };
+        if r.went_up_later {
+            wasted += cost;
+        }
+        match (r.baseline.as_deref().map(price), price(&r.model)) {
+            (Some(Some(base)), Some(own)) => saved += cost * (base / own - 1.0),
+            _ => unpriced += 1,
+        }
+    }
+    json!({
+        "tasks": rows.len(),
+        "byLevel": group(&|r| r.level.clone().unwrap_or_else(|| r.source.clone())),
+        "bySource": group(&|r| r.source.clone()),
+        "tokensByModel": group(&|r| r.model.clone()),
+        "chains": chains.len(),
+        "chainsUp": up.len(),
+        "chainsUpPct": if chains.is_empty() { 0.0 } else { 100.0 * up.len() as f64 / chains.len() as f64 },
+        "estSavedUsd": saved,
+        "estWastedUsd": wasted,
+        "estNetUsd": saved - wasted,
+        "unpricedTasks": unpriced,
+    })
 }
 
 /// Fixed rules. Each one shows the numbers it stands on and whether a saving it names is measured or estimated.
@@ -170,6 +244,29 @@ fn suggestions(s: &Value) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn router_saving_is_measured_on_verified_costs() {
+        let r = |root, level: &str, model: &str, source: &str, up, cost: Option<f64>| Routed {
+            root, level: Some(level.into()), model: model.into(), baseline: Some("opus".into()), source: source.into(), went_up_later: up, cost, tokens: 10,
+        };
+        let rows = [
+            r(1, "mid", "sonnet", "start", true, Some(3.0)),  // thrown away: its chain went up
+            r(1, "high", "opus", "escalate", false, Some(5.0)), // same model as the baseline: no saving
+            r(2, "low", "haiku", "kind", false, Some(1.0)),
+            r(3, "mid", "sonnet", "words", false, None),        // no verified cost
+            r(4, "high", "haiku", "manual", false, Some(2.0)),  // the asker's choice, not the router's
+        ];
+        let price = |m: &str| [("haiku", 1.0), ("sonnet", 3.0), ("opus", 5.0)].into_iter().find(|(k, _)| m.contains(k)).map(|(_, v)| v);
+        let v = router_numbers(&rows, &price);
+        // sonnet 3.0 * (5/3 - 1) = 2.0; haiku 1.0 * (5/1 - 1) = 4.0
+        assert!((v["estSavedUsd"].as_f64().unwrap() - 6.0).abs() < 1e-9, "{v}");
+        assert_eq!((v["estWastedUsd"].as_f64(), v["estNetUsd"].as_f64()), (Some(3.0), Some(3.0)));
+        assert_eq!((v["tasks"].as_i64(), v["chains"].as_i64(), v["chainsUp"].as_i64(), v["chainsUpPct"].as_f64()), (Some(5), Some(4), Some(1), Some(25.0)));
+        let mid = v["byLevel"].as_array().unwrap().iter().find(|g| g["key"] == "mid").unwrap();
+        assert_eq!((mid["tasks"].as_i64(), mid["costUsd"].as_f64(), mid["upPct"].as_f64()), (Some(2), Some(3.0), Some(50.0)));
+        assert_eq!(router_numbers(&[], &price)["chainsUpPct"], 0.0);
+    }
 
     #[test]
     fn rules_fire_on_evidence_and_stay_quiet_without() {

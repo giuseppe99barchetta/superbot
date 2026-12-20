@@ -169,6 +169,18 @@ Optional. Set `TELEGRAM_ENV_FILE` to a file with `TELEGRAM_BOT_TOKEN` and `TELEG
 - Reverse proxy: the token is in the URL, so the proxy's access log has it. Leave `/hooks/` out of that log, or use `POST /hooks` with the Bearer header. Example for Caddy: `log_skip /hooks/*` in the site block. A webhook URL is `https://<your-host>/hooks/<token>`.
 - Limits: the body is read by the Bot, so a webhook routine should not do irreversible actions without `botctl approve` (the fence lowers prompt injection, doesn't remove it). The HMAC secret is in clear in the database, which the Bots can read (same system user). GitHub's "Redeliver" reuses the delivery id, so it is a duplicate: use Test in the app. Each run is a paid harness run.
 
+## Model router
+
+`server/src/router.rs`, decision in [ADR 0015](adr/0015-model-router.md). Off until the policy says `enabled = true`, and only for the Bots it lists.
+
+- Policy: TOML in `router_policy` (none = `server/src/router_default.toml`, off). `bots`, `start`, `max_steps` (0-2), `escalate_after_rounds` (1-5), `auto_escalate`, `[levels.<harness>]` with `low|mid|high|max = { model, effort? }`, `[[rule]]` with `kind` or `words` and a `level` (first match wins), `[caps]` (`claude_week_high`, `claude_week_all`, `bot_day_budget`, `[caps.groups]` with `bots` and `day_usd`), `[price]` (relative, for the estimate only). Unknown keys, kinds, levels or harnesses are refused; at most 16 KB.
+- A task's model: its `--model` (source `manual`), else the router for a listed Bot, else the Bot's model. Decided once before the first run and stored in `route_log` (`level, model, effort, baseline, source, rule, cap, root, step, ask_up`); every later run uses it. Sources: `manual`, `kind`, `words`, `start`, `escalate`, `ask`, `rounds`, `fallback` (the chosen model isn't listed by its harness now: the Bot's model).
+- `botctl delegate --kind K` (security, concurrency, migration, protocol, feature, bugfix, ui, docs, test, report, deploy, review, research, mechanical), `--continue N --escalate` (one level up; only for routed Bots, not with `--model`). Inside a routed task `botctl escalate "<why>"` (`POST /api/tasks/:id/escalate {from, reason}`: 1-300 characters; 403 another Bot's task, 409 not running, not routed or already asked): when the task ends `done`, the server continues it one level up in the same session, and the result ends with `Escalated to <model> as task #M` or `Asked for a stronger model; not done: <why>`.
+- Chains never go down; at most `max_steps` steps up and never past `high`. Caps lower only the router's own pick and never block a task; the asker's result header says `Routed to <model>: <cap>`.
+- `GET /api/router` (the user only): `{text, saved, enabled, valid, error, line, warnings, defaults, week, bots: [{id, name, harness, routed, levels}]}`. `PUT /api/router {text}` checks it against the Bots and each harness's model list (an empty list is refused) and saves it whole; 400 `{error, line}`. `{text: null}` goes back to the default. A Bot's token gets 403.
+- Tasks carry `kind` and `route: {level, model, effort, source, cap, step}`. `GET /api/stats` has `router`: tasks, cost and tokens per level, source and model with `upPct`, chains that went up, `estSavedUsd`, `estWastedUsd` (attempts later escalated), `estNetUsd`, on verified costs only. `GET /api/health` has `router.error` when the stored policy can't be read; then the router is off.
+- Backups carry both tables. Restoring a backup from before the router brings it back off.
+
 ## Not built yet
 
 Approvals enforced by the harness, Vault for secrets, per-Bot resource limits, Slack.

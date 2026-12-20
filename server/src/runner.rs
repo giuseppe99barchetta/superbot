@@ -3,7 +3,8 @@
 //! prompt (identity, rules, memory), streams harness events to the web app, and saves replies.
 
 use crate::adapters::{self, AbortReason, AgentEvent, RunInput, UsageDetail};
-use crate::db::{now, reply_text, Bot, BotPatch, Db, Message, Options, Settle, Task, UsageRun};
+use crate::db::{now, reply_text, Bot, BotPatch, Db, Message, Options, Route, Settle, Task, UsageRun};
+use crate::router::{self, Policy, Prev, Reading};
 use crate::screen::{self, Screens};
 use crate::profile::{self, Profile};
 use crate::prompt::{Part, Prompt, Seen};
@@ -135,20 +136,28 @@ struct State {
 }
 
 /// A model that another harness lists but the Bot's own doesn't (`opus` for a Codex Bot) only fails once the run
-/// starts: refuse it now. A name nobody lists passes, since the lists aren't complete (Claude's is fixed).
+/// starts: refuse it now. A name nobody lists passes, since the lists aren't complete (Claude's is fixed). When the
+/// Bot's harness can't list its models now, a name another harness has (or a Claude alias) is refused too.
 fn wrong_model(bot: &str, harness: &str, model: &str) -> Result<(), String> {
     let lists = |name: &str| -> Vec<adapters::ModelOption> { adapters::models(name) };
     let has = |l: &[adapters::ModelOption]| l.iter().any(|o| o.id == model || o.aliases.iter().any(|a| a == model));
-    let multi = tokio::runtime::Handle::try_current().is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
     let work = || {
         let own = lists(harness);
-        (!own.is_empty() && !has(&own)).then(|| (own, adapters::NAMES.iter().any(|n| *n != harness && has(&lists(n)))))
+        let other = adapters::NAMES.into_iter().find(|n| *n != harness && has(&lists(n)));
+        let other = other.or((harness != "claude" && ["opus", "sonnet", "haiku", "fable"].contains(&model)).then_some("claude"));
+        (own.is_empty() || !has(&own)).then_some((own, other))
     };
-    // Listing runs the harness's own command (cached 10 minutes): off the async workers.
-    match if multi { tokio::task::block_in_place(work) } else { work() } {
-        Some((own, true)) => Err(format!("{bot} uses {harness}, which has no model {model}. Valid models: {}.", own.iter().map(|o| o.id.as_str()).collect::<Vec<_>>().join(", "))),
+    match listing(work) {
+        Some((own, Some(other))) if own.is_empty() => Err(format!("Can't check {harness}'s models now; {model} is a {other} model, and {bot} uses {harness}.")),
+        Some((own, Some(_))) => Err(format!("{bot} uses {harness}, which has no model {model}. Valid models: {}.", own.iter().map(|o| o.id.as_str()).collect::<Vec<_>>().join(", "))),
         _ => Ok(()),
     }
+}
+
+/// Listing models runs the harness's own command (cached 10 minutes): off the async workers.
+fn listing<T>(work: impl FnOnce() -> T) -> T {
+    let multi = tokio::runtime::Handle::try_current().is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+    if multi { tokio::task::block_in_place(work) } else { work() }
 }
 
 impl State {
@@ -553,6 +562,9 @@ impl App {
         if end.0 == "queued" {
             self.push_task(msg.id);
         } else if !closing {
+            if end.0 == "done" {
+                self.escalate_done(msg.id, &msg.bot_id);
+            }
             self.finish_task(msg.id, end, false);
         }
         self.state().workers.remove(&msg.id);
@@ -593,7 +605,12 @@ impl App {
         self.init_bot_files(&bot);
         let from = || msg.from_bot.as_deref().and_then(|id| self.db.bot(id)).map(|b| format!("{} (id {})", b.name, b.id)).unwrap_or("another Bot".into());
         let task = dir.and_then(|_| self.db.task(msg.id));
-        let before = task.as_ref().and_then(|t| t.after_id).and_then(|id| self.db.task(id));
+        let route = task.as_ref().and_then(|t| self.route(&bot, t, &msg.text)).filter(Route::routed);
+        let effort = route.as_ref().and_then(|r| r.effort.clone()).or(bot.effort.clone());
+        let up = route.as_ref().filter(|_| router::load(&self.db).is_ok_and(|p| p.auto_escalate));
+        let up = if up.is_some() { " If this is beyond you, run `botctl escalate \"<why>\"` and stop." } else { "" };
+        // A continue that waited for the task it goes on with has its result in the session already.
+        let before = task.as_ref().filter(|t| t.after_id != t.continues).and_then(|t| t.after_id).and_then(|id| self.db.task(id));
         let before = before.zip(task.as_ref()).map(|(t, me)| match self.db.same_request(t.origin_id, me.origin_id) {
             true => format!("Result of task #{}, which this one waited for:\n{}\n\nYour task:\n", t.id, reply_text(t.id, "done", t.result.as_deref().unwrap_or(""), None)),
             false => format!("Task #{}, which this one waited for, is done. Its result belongs to another request, so it isn't here.\n\nYour task:\n", t.id),
@@ -603,7 +620,7 @@ impl App {
                 Some(run) => crate::webhook::prompt(&msg.text, &run, &crate::random_hex(8)),
                 None => format!("(Scheduled routine) {}", msg.text),
             },
-            "peer" => format!("(Task #{} from {}, another Bot. Your reply goes back to them, not the user.)\n\n{}{}", msg.id, from(), before.unwrap_or_default(), msg.text),
+            "peer" => format!("(Task #{} from {}, another Bot. Your reply goes back to them, not the user.{up})\n\n{}{}", msg.id, from(), before.unwrap_or_default(), msg.text),
             "reply" => format!("{}\n\n{}", self.result_header(msg, &from()), msg.text),
             _ => msg.text.clone(),
         };
@@ -614,7 +631,7 @@ impl App {
             None => self.db.update_bot(&bot.id, BotPatch { session_id: Some(s), ..Default::default() }),
         };
         let (mut session, model) = match task {
-            Some(t) => (t.session_id, t.model.or(bot.model.clone())),
+            Some(t) => (t.session_id, t.model.or(route.map(|r| r.model)).or(bot.model.clone())),
             None => (bot.session_id.clone(), bot.model.clone()),
         };
         for attempt in 0..2 {
@@ -683,7 +700,7 @@ impl App {
                 session_id: session.clone(),
                 cwd: dir.unwrap_or(&self.cfg.workspace).to_path_buf(),
                 model: model.clone(),
-                effort: bot.effort.clone(),
+                effort: effort.clone(),
                 profile,
                 env,
                 state_dir: self.bot_dir(&bot.id),
@@ -793,7 +810,7 @@ impl App {
                     None => "none",
                 };
                 self.db.add_usage(&UsageRun {
-                    bot_id: &id, task_id: dir.map(|_| msg.id), msg_id: msg.id, harness: &bot.harness, model: model.as_deref(), effort: bot.effort.as_deref(),
+                    bot_id: &id, task_id: dir.map(|_| msg.id), msg_id: msg.id, harness: &bot.harness, model: model.as_deref(), effort: effort.as_deref(),
                     tokens: used, ms, attempt: attempt as i64, end, status, cost_usd: cost, session_id: session.as_deref(), session_new: new_session,
                     detail: detail.as_deref(), keep_turns: settings::get(&self.db, "usage_turn_days") > 0, system_chars, update_chars,
                 });
@@ -889,10 +906,12 @@ impl App {
         let asked = task.text.map(|t| format!(" You asked: \"{}\".", quote(&t))).unwrap_or_default();
         let partial = if task.status != "done" && task.started_at.is_some() { " Part of it may already be done: check the real state before asking again." } else { "" };
         let request = self.db.request(task.origin_id).map(|m| format!(" It belongs to this request: \"{}\".", quote(&m.text)));
+        let capped = self.db.route(task.id).and_then(|r| Some(format!(" Routed to {}: {}.", r.model, router::cap_text(&r.cap?))));
         format!(
-            "(Result of task #{} from {from}: {}.{partial}{asked}{} Tell the user what matters, or delegate the next step.)",
+            "(Result of task #{} from {from}: {}.{}{partial}{asked}{} Tell the user what matters, or delegate the next step.)",
             task.id,
             task.status,
+            capped.unwrap_or_default(),
             request.unwrap_or_default()
         )
     }
@@ -967,7 +986,9 @@ impl App {
         let text = text.or_else(|| t.text.clone()).ok_or("The task's text is gone")?;
         // A task's own folder stays its own: the new task gets a new one.
         let dir = t.dir.clone().filter(|d| t.repo.is_none() && Path::new(d) != self.task_dirs().join(t.id.to_string()));
-        let o = Options { title: t.title.clone(), project: t.project.clone(), dir, repo: t.repo.clone(), model: t.model.clone(), timeout: t.timeout_min, ..Default::default() };
+        // A routed task goes again at the level it had: a failure may be a limit or a timeout, not difficulty.
+        let route = self.db.route(t.id).filter(|r| r.source != "manual").map(|r| Route { root: None, step: 0, ..r });
+        let o = Options { title: t.title.clone(), project: t.project.clone(), dir, repo: t.repo.clone(), model: t.model.clone(), timeout: t.timeout_min, kind: t.kind.clone(), route, ..Default::default() };
         let caller = Caller { run: None, worker: false };
         let o = self.check(&from, caller, &to, o)?;
         Ok(self.add_task(&from, caller, &to, &text, &o, None)?.0)
@@ -975,11 +996,22 @@ impl App {
 
     /// Checks the options of a new task and fills in what follows from them.
     fn check(&self, from: &Bot, caller: Caller, to: &Bot, mut o: Options) -> Result<Options, String> {
-        for s in [&mut o.title, &mut o.project, &mut o.dir, &mut o.repo, &mut o.lock, &mut o.model] {
+        for s in [&mut o.title, &mut o.project, &mut o.dir, &mut o.repo, &mut o.lock, &mut o.model, &mut o.kind] {
             *s = s.take().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
         }
         if let Some(m) = &o.model {
             wrong_model(&to.name, &to.harness, m)?;
+        }
+        if o.kind.as_ref().is_some_and(|k| !router::KINDS.contains(&k.as_str())) {
+            return Err(format!("--kind must be one of: {}", router::KINDS.join(", ")));
+        }
+        if o.escalate {
+            if o.continues.is_none() || o.model.is_some() {
+                return Err("--escalate goes with --continue, and without --model".into());
+            }
+            if !router::load(&self.db).is_ok_and(|p| p.routes(to)) {
+                return Err(format!("{} isn't routed: use --model", to.name));
+            }
         }
         if o.timeout.is_some_and(|m| !(1..=self.cfg.max_task_timeout).contains(&m)) {
             return Err(format!("--timeout must be between 1 and {} minutes", self.cfg.max_task_timeout));
@@ -1016,12 +1048,120 @@ impl App {
             o.lock = o.lock.or(t.lock);
             o.project = t.project;
             o.model = o.model.or(t.model.filter(|_| t.harness.as_ref() == Some(&to.harness)));
+            if o.escalate && o.model.is_some() {
+                return Err(format!("Task #{id} has its own model: use --model"));
+            }
         }
         if o.project.is_none() {
             let folder = o.repo.as_ref().or(o.dir.as_ref()).and_then(|p| Path::new(p).file_name());
             o.project = folder.map(|n| n.to_string_lossy().into());
         }
         Ok(o)
+    }
+
+    /// How a task's model is picked: once, before its first run; every later run (a limit, a restart) keeps it.
+    /// An explicit --model is "manual". None: the router doesn't route it, and the Bot's model applies.
+    fn route(&self, bot: &Bot, t: &Task, text: &str) -> Option<Route> {
+        if let Some(r) = self.db.route(t.id) {
+            return Some(r);
+        }
+        let r = match &t.model {
+            Some(m) => Route { harness: bot.harness.clone(), model: m.clone(), baseline: bot.model.clone(), source: "manual".into(), ..Default::default() },
+            None => self.decide(bot, t, text)?,
+        };
+        if let Err(e) = self.db.add_route(t.id, &bot.id, &r) {
+            eprintln!("router: task #{}: {e}", t.id);
+        }
+        self.db.route(t.id)
+    }
+
+    /// The router's choice for a task without --model, if it routes its Bot.
+    fn decide(&self, bot: &Bot, t: &Task, text: &str) -> Option<Route> {
+        let p = router::load(&self.db).ok().filter(|p| p.routes(bot))?;
+        let mut chain = None;
+        if let Some(id) = t.continues {
+            // The same session goes on: only a chain the router began stays routed, and never goes down.
+            if self.db.task(id)?.harness.as_deref() == Some(&bot.harness) {
+                let r = self.db.route(id).filter(Route::routed)?;
+                chain = Some((self.prev(&r), r.root));
+            }
+        }
+        let text = format!("{}
+{text}", t.title.as_deref().unwrap_or(""));
+        let input = router::Input {
+            harness: &bot.harness,
+            kind: t.kind.as_deref(),
+            text: &text,
+            prev: chain.as_ref().map(|c| c.0.clone()),
+            round: self.db.chain_round(t.id),
+            escalate: t.escalate,
+            ask: false,
+            caps: self.reading(&p, bot),
+        };
+        Some(self.to_route(bot, router::decide(&p, &input), chain.and_then(|c| c.1)))
+    }
+
+    /// The Bot asked for a stronger model (`botctl escalate`) and its task is done: it goes on one level up, in the
+    /// same session and folder, after it. Only a task that ended well: nothing is redone blindly. What happened is
+    /// the task's last line, so its asker reads it in the result.
+    fn escalate_done(self: &Arc<Self>, id: i64, bot_id: &str) {
+        let Some(r) = self.db.route(id) else { return };
+        let Some(reason) = r.ask_up.clone() else { return };
+        let go = || -> Result<String, String> {
+            let (t, to) = self.db.task(id).zip(self.db.bot(bot_id)).ok_or("the task or its Bot is gone")?;
+            let from = self.db.bot(&t.asker_id).ok_or("the Bot that asked for it was deleted")?;
+            let p = router::load(&self.db).ok().filter(|p| p.routes(&to)).ok_or(format!("{} isn't routed any more", to.name))?;
+            if !p.auto_escalate {
+                return Err("auto_escalate is off".into());
+            }
+            let prev = self.prev(&r);
+            let input = router::Input { harness: &to.harness, prev: Some(prev.clone()), round: self.db.chain_round(id) + 1, ask: true, caps: self.reading(&p, &to), ..Default::default() };
+            let d = router::decide(&p, &input);
+            if !d.up(&prev) {
+                return Err(router::cap_text(d.cap.as_deref().unwrap_or("top")));
+            }
+            let route = self.to_route(&to, d, r.root);
+            if !route.routed() {
+                return Err(format!("{} doesn't list that model now", to.harness));
+            }
+            let model = route.model.clone();
+            let o = Options {
+                title: t.title.clone(), project: t.project.clone(), dir: t.dir.clone(), lock: t.lock.clone(), after: Some(id), continues: Some(id),
+                kind: t.kind.clone(), route: Some(route), ..Default::default()
+            };
+            let text = format!("The previous attempt on {} stopped: {reason}. Go on from where it stopped.", r.model);
+            let (m, _) = self.add_task(&from, Caller { run: t.origin_id, worker: false }, &to, &text, &o, None)?;
+            Ok(format!("Escalated to {model} as task #{m}."))
+        };
+        let line = go().unwrap_or_else(|why| format!("Asked for a stronger model; not done: {why}."));
+        self.say(bot_id, id, &line, false);
+    }
+
+    fn prev(&self, r: &Route) -> Prev {
+        let level = r.level.as_deref().and_then(|l| router::LEVELS.iter().position(|x| *x == l)).unwrap_or(1);
+        Prev { level, step: r.step, source: r.source.clone(), rule: r.rule, asked: r.root.is_some_and(|root| self.db.chain_asked(root)) }
+    }
+
+    /// A decision as stored. A model its harness doesn't list (any more) falls back to the Bot's own.
+    fn to_route(&self, bot: &Bot, d: router::Decision, root: Option<i64>) -> Route {
+        let listed = d.target.as_ref().is_some_and(|t| router::find(&listing(|| adapters::models(&bot.harness)), &t.model).is_some());
+        let base = Route { harness: bot.harness.clone(), baseline: bot.model.clone(), rule: d.rule, cap: d.cap, root, step: d.step, ..Default::default() };
+        match d.target.filter(|_| listed) {
+            Some(t) => Route { level: Some(router::LEVELS[d.level].into()), model: t.model, effort: t.effort, source: d.source, ..base },
+            None => Route { model: bot.model.clone().unwrap_or_default(), source: "fallback".into(), ..base },
+        }
+    }
+
+    /// The caps as they are now: Claude's week, the Bot's daily budget, its groups' daily cost.
+    fn reading(&self, p: &Policy, bot: &Bot) -> Reading {
+        let (midnight, _) = today();
+        let over_budget = self.db.kv(&format!("budget:{}", bot.id)).is_some_and(|cents| self.db.spent_since(std::slice::from_ref(&bot.id), midnight) >= cents as f64 / 100.0);
+        let bots = self.db.bots();
+        let over_group = p.caps.groups.iter().filter(|(_, g)| g.bots.iter().any(|w| router::names(w, bot))).find(|(_, g)| {
+            let ids: Vec<String> = bots.iter().filter(|b| g.bots.iter().any(|w| router::names(w, b))).map(|b| b.id.clone()).collect();
+            self.db.spent_since(&ids, midnight) >= g.day_usd
+        });
+        Reading { week: self.db.claude_week().map(|w| w.0), over_budget, over_group: over_group.map(|(n, _)| n.clone()) }
     }
 
     /// Temporary files of one run.
@@ -1362,7 +1502,8 @@ impl App {
             None => "Update these files yourself when you learn something lasting, without asking.".to_string(),
         };
         let task = dir.map(|d| task_prompt(d, &self.cfg.workspace)).unwrap_or_default();
-        let bots = if dir.is_some() { ask_prompt(&botctl) } else { delegate_prompt(&botctl, bot.primary) };
+        let routed = dir.is_none() && router::load(&self.db).is_ok_and(|p| p.enabled);
+        let bots = if dir.is_some() { ask_prompt(&botctl) } else { delegate_prompt(&botctl, bot.primary, routed) };
         let screen = match screen {
             true => screen_prompt(&botctl),
             false if self.screens.is_some() => OWN_BROWSER.to_string(),
@@ -1565,12 +1706,13 @@ fn task_prompt(dir: &Path, shared: &Path) -> String {
     )
 }
 
-fn delegate_prompt(botctl: &str, primary: bool) -> String {
+fn delegate_prompt(botctl: &str, primary: bool, routed: bool) -> String {
     let free = if primary { " Delegate long work, so you stay free for the user." } else { "" };
+    let routed = if routed { " Add `--kind` (security, migration, docs, mechanical, …) so the router picks the model; `--escalate` with `--continue` when a review failed." } else { "" };
     format!(
         r#"- To hand another Bot a task, run: {botctl} delegate "<Bot name or id>" "<task>". It returns at once. Then finish your turn: the result arrives later as a new message.{free}
 - The Bot does each task in a new session, next to its own chat: it sees its memory and your text, nothing else. Put all the context it needs in the text.
-- Options go before the Bot's name. `--repo PATH` gives the task its own git worktree and branch; `--dir PATH` runs it in an existing folder, e.g. to review what another task did there. `--after ID` starts it when that task is done, with its result if both serve the same request. `--continue ID` sends more work to a finished task, in the same session and folder, e.g. corrections after a review. Only within the same request from the user and the same project; for a later request, give a new task with the context it needs, and `--dir` if it may use the same files. `--lock NAME` is for something only one task may use at a time. `--timeout MINUTES` for a task that needs more, or less, than the usual limit. Also `--model`, `--title`, `--project`, `--urgent`.
+- Options go before the Bot's name. `--repo PATH` gives the task its own git worktree and branch; `--dir PATH` runs it in an existing folder, e.g. to review what another task did there. `--after ID` starts it when that task is done, with its result if both serve the same request. `--continue ID` sends more work to a finished task, in the same session and folder, e.g. corrections after a review. Only within the same request from the user and the same project; for a later request, give a new task with the context it needs, and `--dir` if it may use the same files. `--lock NAME` is for something only one task may use at a time. `--timeout MINUTES` for a task that needs more, or less, than the usual limit. Also `--model`, `--title`, `--project`, `--urgent`.{routed}
 - Never wait for a task or check on it in a loop. `{botctl} tasks` lists what you handed out, `{botctl} task <id>` shows one in full, `{botctl} cancel <id>` stops it.
 - Only for a quick question you need answered right now: {botctl} ask --wait "<Bot name or id>" "<message>". It prints their reply. Give the command a long timeout (10 minutes). If they take longer, their reply arrives later as a new message."#
     )

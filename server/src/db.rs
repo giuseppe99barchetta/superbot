@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Mutex;
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct Bot {
     pub id: String,
     pub name: String,
@@ -136,6 +136,38 @@ pub struct Task {
     /// What older runs reported, which counted a session's earlier runs again: only an upper bound.
     #[serde(rename = "costUnverifiedUsd")]
     pub cost_unverified_usd: Option<f64>,
+    /// What the asker said it is (`--kind`), for the router.
+    pub kind: Option<String>,
+    /// `--escalate`: this continue goes one level up.
+    pub escalate: bool,
+    /// How the router picked its model: {level, model, effort, source, cap, step}. None before it starts, or not routed.
+    pub route: Option<Value>,
+}
+
+/// How a task's model was picked: a row of `route_log`.
+#[derive(Clone, Debug, Default)]
+pub struct Route {
+    pub harness: String,
+    pub level: Option<String>,
+    pub model: String,
+    pub effort: Option<String>,
+    /// The Bot's model when it started: what it would have used without the router.
+    pub baseline: Option<String>,
+    /// manual | kind | words | start | escalate | ask | rounds | fallback
+    pub source: String,
+    pub rule: Option<i64>,
+    pub cap: Option<String>,
+    /// The first task of its chain. None when stored: the task itself.
+    pub root: Option<i64>,
+    pub step: i64,
+    pub ask_up: Option<String>,
+}
+
+impl Route {
+    /// Did the router pick the model? Not for an explicit --model, nor when it fell back to the Bot's.
+    pub fn routed(&self) -> bool {
+        !matches!(self.source.as_str(), "manual" | "fallback")
+    }
 }
 
 /// How a task runs, as `botctl delegate` says it.
@@ -154,6 +186,13 @@ pub struct Options {
     pub urgent: bool,
     /// Minutes it may run. None = RUN_TIMEOUT_MINUTES.
     pub timeout: Option<i64>,
+    /// One of `router::KINDS`.
+    pub kind: Option<String>,
+    /// With `continue`: one level up.
+    pub escalate: bool,
+    /// Already decided (a retry, or a continue the Bot asked for): stored with the task, in its transaction.
+    #[serde(skip)]
+    pub route: Option<Route>,
 }
 
 /// A task's outcome: what to tell the asker, the "reply" message if one was queued, those of
@@ -268,6 +307,9 @@ fn task_row(r: &Row) -> rusqlite::Result<Task> {
         finished_at: r.get("finished_at")?,
         cost_usd: r.get("cost_usd")?,
         cost_unverified_usd: r.get("cost_unverified_usd")?,
+        kind: r.get("kind")?,
+        escalate: r.get("escalate")?,
+        route: r.get::<_, Option<String>>("route")?.and_then(|j| serde_json::from_str(&j).ok()),
     })
 }
 
@@ -346,7 +388,9 @@ fn get_message(c: &Connection, id: i64) -> rusqlite::Result<Message> {
 
 const GET_TASK: &str = "SELECT t.*, m.text, b.name AS bot_name, t.origin_id IS NOT NULL AND t.origin_id IN (SELECT id FROM tasks) AS nested,
     (SELECT SUM(u.cost_run) FROM usage u WHERE u.task_id = t.id) AS cost_usd,
-    (SELECT SUM(u.cost_usd) FROM usage u WHERE u.task_id = t.id AND u.cost_basis IS NULL) AS cost_unverified_usd
+    (SELECT SUM(u.cost_usd) FROM usage u WHERE u.task_id = t.id AND u.cost_basis IS NULL) AS cost_unverified_usd,
+    (SELECT json_object('level', r.level, 'model', r.model, 'effort', r.effort, 'source', r.source, 'cap', r.cap, 'step', r.step)
+      FROM route_log r WHERE r.task_id = t.id) AS route
     FROM tasks t LEFT JOIN messages m ON m.id = t.id LEFT JOIN bots b ON b.id = t.bot_id";
 
 /// Messages the user sees in a Bot's chat. A task's own messages stay out of it, except the
@@ -394,6 +438,15 @@ fn add_reply(c: &Connection, id: i64, text: &str) -> rusqlite::Result<Option<Mes
     let of = "SELECT t.asker_id, t.bot_id FROM tasks t JOIN bots b ON b.id = t.asker_id WHERE t.id = ?";
     let ids: Option<(String, String)> = c.query_row(of, [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
     ids.map(|(asker, bot)| add_queued(c, &asker, "reply", text, &bot, Some(id))).transpose()
+}
+
+fn insert_route(c: &Connection, task: i64, bot: &str, r: &Route) -> rusqlite::Result<()> {
+    c.execute(
+        "INSERT OR IGNORE INTO route_log (task_id, bot_id, harness, level, model, effort, baseline, source, rule, cap, root, step, ask_up, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)",
+        params![task, bot, r.harness, r.level, r.model, r.effort, r.baseline, r.source, r.rule, r.cap, r.root.unwrap_or(task), r.step, now()],
+    )
+    .map(|_| ())
 }
 
 fn tg_queue(c: &Connection, source: Option<i64>, parts: &[String], markup: Option<&str>) -> rusqlite::Result<()> {
@@ -603,6 +656,7 @@ impl Db {
         for col in [
             "title TEXT", "project TEXT", "dir TEXT", "repo TEXT", "lock TEXT", "model TEXT", "harness TEXT", "session_id TEXT",
             "after_id INTEGER", "continues INTEGER", "priority INTEGER NOT NULL DEFAULT 0", "attempts INTEGER NOT NULL DEFAULT 0", "timeout_min INTEGER",
+            "kind TEXT", "escalate INTEGER NOT NULL DEFAULT 0",
         ] {
             let _ = c.execute(&format!("ALTER TABLE tasks ADD COLUMN {col}"), []);
         }
@@ -711,7 +765,17 @@ impl Db {
             COMMIT;",
         ).inspect_err(|_| { let _ = c.execute_batch("ROLLBACK"); })?;
         c.prepare("SELECT reply_to FROM messages LIMIT 0")?;
-        c.prepare("SELECT title, project, dir, repo, lock, model, harness, session_id, after_id, continues, priority, attempts, timeout_min FROM tasks LIMIT 0")?; // a failed migration must stop the start
+        c.prepare("SELECT title, project, dir, repo, lock, model, harness, session_id, after_id, continues, priority, attempts, timeout_min, kind, escalate FROM tasks LIMIT 0")?;
+        // The model router: the user's policy (one row; none = the built-in one, off) and how each task's model was picked.
+        // New tables only: a version before them ignores them, and so does a task row without one.
+        c.execute_batch(
+            "CREATE TABLE IF NOT EXISTS router_policy (id INTEGER PRIMARY KEY CHECK (id = 1), text TEXT NOT NULL, updated_at INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS route_log (task_id INTEGER PRIMARY KEY, bot_id TEXT NOT NULL, harness TEXT NOT NULL,
+              level TEXT, model TEXT NOT NULL, effort TEXT, baseline TEXT, source TEXT NOT NULL, rule INTEGER, cap TEXT,
+              root INTEGER NOT NULL, step INTEGER NOT NULL DEFAULT 0, ask_up TEXT, created_at INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS route_log_root ON route_log(root);
+            CREATE INDEX IF NOT EXISTS route_log_time ON route_log(created_at);",
+        )?; // a failed migration must stop the start
         // One primary Bot: the oldest stays.
         c.execute_batch(
             "UPDATE bots SET primary_bot = 0 WHERE primary_bot = 1
@@ -998,10 +1062,13 @@ impl Db {
         let routine = request(&tx, origin).is_some_and(|m| m.role == "routine");
         let priority = if o.urgent { 1 } else { -i64::from(routine) };
         tx.execute(
-            "INSERT INTO tasks (id, bot_id, asker_id, origin_id, status, title, project, dir, repo, lock, model, after_id, continues, priority, timeout_min, created_at)
-              VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            params![m.id, to, from, origin, title(o.title.as_deref().unwrap_or(text)), o.project, dir, o.repo, o.lock, o.model, o.after, o.continues, priority, o.timeout, m.created_at],
+            "INSERT INTO tasks (id, bot_id, asker_id, origin_id, status, title, project, dir, repo, lock, model, after_id, continues, priority, timeout_min, created_at, kind, escalate)
+              VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![m.id, to, from, origin, title(o.title.as_deref().unwrap_or(text)), o.project, dir, o.repo, o.lock, o.model, o.after, o.continues, priority, o.timeout, m.created_at, o.kind, o.escalate],
         )?;
+        if let Some(r) = &o.route {
+            insert_route(&tx, m.id, to, r)?;
+        }
         if let Some(id) = o.continues {
             tx.execute("UPDATE tasks SET (session_id, harness) = (SELECT session_id, harness FROM tasks WHERE id = ?) WHERE id = ?", [id, m.id])?;
         }
@@ -1159,6 +1226,78 @@ impl Db {
     /// Queues the outcome of a task for its asker. None if the asker was deleted.
     pub fn add_reply(&self, id: i64, text: &str) -> rusqlite::Result<Option<Message>> {
         add_reply(&self.c(), id, text)
+    }
+
+    // Model router
+
+    /// The user's router policy, if one was saved.
+    pub fn router_text(&self) -> Option<String> {
+        self.c().query_row("SELECT text FROM router_policy WHERE id = 1", [], |r| r.get(0)).optional().unwrap()
+    }
+
+    /// Saves the policy, or with None goes back to the built-in one. One statement: all or nothing.
+    pub fn set_router_text(&self, text: Option<&str>) -> rusqlite::Result<()> {
+        let c = self.c();
+        match text {
+            Some(t) => c.execute(
+                "INSERT INTO router_policy (id, text, updated_at) VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at",
+                params![t, now()],
+            ),
+            None => c.execute("DELETE FROM router_policy", []),
+        }
+        .map(|_| ())
+    }
+
+    pub fn route(&self, task: i64) -> Option<Route> {
+        let sql = "SELECT harness, level, model, effort, baseline, source, rule, cap, root, step, ask_up FROM route_log WHERE task_id = ?";
+        self.c()
+            .query_row(sql, [task], |r| {
+                Ok(Route {
+                    harness: r.get(0)?, level: r.get(1)?, model: r.get(2)?, effort: r.get(3)?, baseline: r.get(4)?, source: r.get(5)?,
+                    rule: r.get(6)?, cap: r.get(7)?, root: r.get(8)?, step: r.get(9)?, ask_up: r.get(10)?,
+                })
+            })
+            .optional()
+            .unwrap()
+    }
+
+    /// Stores how a task's model was picked, unless it already was: the first decision stays.
+    pub fn add_route(&self, task: i64, bot: &str, r: &Route) -> rusqlite::Result<()> {
+        insert_route(&self.c(), task, bot, r)
+    }
+
+    /// Which `--continue` of its chain a task is: 0 for the first. At most 50 back.
+    pub fn chain_round(&self, task: i64) -> i64 {
+        let sql = "WITH RECURSIVE up(id, n) AS (SELECT continues, 0 FROM tasks WHERE id = ?1
+                     UNION ALL SELECT t.continues, up.n + 1 FROM tasks t JOIN up ON t.id = up.id WHERE up.n < 50)
+                   SELECT COUNT(*) FROM up WHERE id IS NOT NULL";
+        self.c().query_row(sql, [task], |r| r.get(0)).unwrap()
+    }
+
+    /// Did a task of this chain already go up because its Bot asked?
+    pub fn chain_asked(&self, root: i64) -> bool {
+        self.c().query_row("SELECT EXISTS (SELECT 1 FROM route_log WHERE root = ? AND source = 'ask' AND step > 0)", [root], |r| r.get(0)).unwrap()
+    }
+
+    /// The Bot asks, once, for a stronger model for the task it runs. False if it already did, or it isn't routed.
+    pub fn ask_up(&self, task: i64, reason: &str) -> bool {
+        let sql = "UPDATE route_log SET ask_up = ? WHERE task_id = ? AND ask_up IS NULL AND source NOT IN ('manual', 'fallback')";
+        self.c().execute(sql, params![reason, task]).unwrap() == 1
+    }
+
+    /// Claude's 7-day window (0..1) and when it resets (ms), from its last reading if that hasn't reset yet.
+    pub fn claude_week(&self) -> Option<(f64, i64)> {
+        // Claude reports seconds; a value already in ms is taken as it is.
+        let sql = "SELECT utilization, resets_at FROM (SELECT utilization, CASE WHEN resets_at < 100000000000 THEN resets_at * 1000 ELSE resets_at END AS resets_at
+                     FROM rate_limit WHERE harness = 'claude' AND win = 'seven_day' ORDER BY rowid DESC LIMIT 1) WHERE resets_at > ?";
+        self.c().query_row(sql, [now()], |r| Ok((r.get(0)?, r.get(1)?))).optional().unwrap()
+    }
+
+    /// API-equivalent cost of these Bots since `since` (ms).
+    pub fn spent_since(&self, bots: &[String], since: i64) -> f64 {
+        let ids = serde_json::to_string(bots).unwrap();
+        let sql = "SELECT coalesce(SUM(cost_run), 0) FROM usage WHERE created_at >= ? AND bot_id IN (SELECT value FROM json_each(?))";
+        self.c().query_row(sql, params![since, ids], |r| r.get(0)).unwrap()
     }
 
     /// Do two origins go back to the same request?

@@ -5683,3 +5683,394 @@ fn without_a_password_no_webhook_is_made() {
     assert_eq!(s.http("GET", &format!("/api/routines/{r}/webhooks"), Value::Null).0, 200);
     assert_eq!(s.post_hook(TOKEN, &[], "{}").0, 202);
 }
+
+// Model router (spec 22): the policy is written straight into the database, as `PUT /api/router` would save it.
+
+const ROUTER: &str = include_str!("../src/router_default.toml");
+
+/// The default policy, on, routing these Bots (TOML strings, e.g. `"Dev", "Ops"`).
+fn routing(bots: &str) -> String {
+    let list = r#"bots = ["Developer", "Architect", "Designer", "Business", "Personal", "Domotica"]"#;
+    assert!(ROUTER.contains(list));
+    ROUTER.replace("enabled = false", "enabled = true").replace(list, &format!("bots = [{bots}]"))
+}
+
+impl Server {
+    fn router(&self, text: &str) {
+        let db = rusqlite::Connection::open(self.dir.join("data/app.sqlite")).unwrap();
+        db.busy_timeout(Duration::from_secs(5)).unwrap();
+        db.execute("INSERT OR REPLACE INTO router_policy (id, text, updated_at) VALUES (1, ?, 0)", [text]).unwrap();
+    }
+
+    /// The model and effort each run of this Bot was given, "" when none: what the harness got on its command line.
+    fn models(&self, bot: &str) -> Vec<(String, String)> {
+        let flag = |a: &str, f: &str| a.split_once(f).map_or("", |(_, r)| r.split(' ').next().unwrap()).to_string();
+        let args = self.read("args");
+        let runs = args.lines().filter_map(|l| l.strip_prefix(&format!("{bot} ")));
+        // After the session flag: the system prompt before it may name options too.
+        let tail = |a: &str| a.rsplit_once(" --session-id ").or(a.rsplit_once(" --resume ")).map_or(a.to_string(), |(_, t)| t.to_string());
+        runs.map(|a| (flag(&tail(a), " --model "), flag(&tail(a), " --effort "))).collect()
+    }
+
+    /// (level, model, source, cap, step) as the router stored it.
+    fn route(&self, task: i64) -> Option<(String, String, String, Option<String>, i64)> {
+        let sql = "SELECT coalesce(level, ''), model, source, cap, step FROM route_log WHERE task_id = ?";
+        self.db().query_row(sql, [task], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).ok()
+    }
+
+    /// Without AUTH_PASSWORD nobody may change a Bot's model through the API.
+    fn set_model(&self, bot: &str, model: &str, effort: Option<&str>) {
+        let db = rusqlite::Connection::open(self.dir.join("data/app.sqlite")).unwrap();
+        db.busy_timeout(Duration::from_secs(5)).unwrap();
+        db.execute("UPDATE bots SET model = ?, effort = ? WHERE id = ?", rusqlite::params![model, effort, bot]).unwrap();
+    }
+
+    fn rate(&self, win: &str, utilization: f64) {
+        let db = rusqlite::Connection::open(self.dir.join("data/app.sqlite")).unwrap();
+        db.busy_timeout(Duration::from_secs(5)).unwrap();
+        db.execute("INSERT INTO rate_limit VALUES (?, 'claude', ?, ?, ?, 'allowed')", rusqlite::params![db_now(), win, utilization, db_now() / 1000 + 86_400]).unwrap();
+    }
+}
+
+#[test]
+fn the_router_is_off_until_turned_on() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.set_model(&b, "opus", Some("high"));
+    // No policy, then the default (off) saved: the Bot's own model, no decision stored.
+    let one = s.delegate(&a, &["Ben", "Fix login token refresh"]);
+    s.delivered(&a, one);
+    s.router(ROUTER);
+    let two = s.delegate(&a, &["Ben", "Fix login token refresh again"]);
+    s.delivered(&a, two);
+    assert_eq!(s.models(&b), [("opus".into(), "high".into()), ("opus".into(), "high".into())]);
+    assert_eq!((s.route(one), s.route(two)), (None, None));
+    // On, but Ben isn't listed (AC3).
+    s.router(&routing(r#""Cat""#));
+    let three = s.delegate(&a, &["Ben", "Fix login token refresh, third"]);
+    s.delivered(&a, three);
+    assert_eq!((s.models(&b)[2].0.as_str(), s.route(three)), ("opus", None));
+    // An explicit model is manual and always wins (AC2), also for a routed Bot.
+    s.router(&routing(r#""Ben""#));
+    let four = s.delegate(&a, &["--model", "haiku", "Ben", "Fix login token refresh, fourth"]);
+    s.delivered(&a, four);
+    assert_eq!(s.models(&b)[3], ("haiku".into(), "high".into()));
+    assert_eq!(s.route(four), Some(("".into(), "haiku".into(), "manual".into(), None, 0)));
+}
+
+#[test]
+fn a_routed_task_gets_its_model_once() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.set_model(&b, "opus", Some("high"));
+    s.router(&routing(r#""Ben""#));
+    // Words in the title or text, else `start` (AC4 without --kind).
+    let hard = s.delegate(&a, &["Ben", "Fix login token refresh"]);
+    s.delivered(&a, hard);
+    let plain = s.delegate(&a, &["Ben", "Write the changelog"]);
+    s.delivered(&a, plain);
+    assert_eq!(s.route(hard), Some(("high".into(), "opus".into(), "words".into(), None, 0)));
+    assert_eq!(s.route(plain), Some(("mid".into(), "sonnet".into(), "start".into(), None, 0)));
+    // The level's effort, else the Bot's.
+    assert_eq!(s.models(&b), [("opus".into(), "high".into()), ("sonnet".into(), "high".into())]);
+    let t = s.json("GET", &format!("/api/tasks/{plain}"), Value::Null);
+    assert_eq!((&t["model"], &t["route"]["model"], &t["route"]["source"]), (&Value::Null, &json!("sonnet"), &json!("start")), "the task's own model stays empty");
+
+    // A plain continue keeps its chain's level, whatever its words say.
+    let more = s.delegate(&a, &["--continue", &plain.to_string(), "Ben", "now the token part"]);
+    s.delivered(&a, more);
+    assert_eq!(s.route(more), Some(("mid".into(), "sonnet".into(), "start".into(), None, 0)));
+}
+
+#[test]
+fn a_decision_survives_the_limit_and_a_retry() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    bot_auth(&s);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.router(&routing(r#""Ben""#));
+    // The first run meets the limit; meanwhile the policy changes: the second run keeps the first decision (AC11).
+    let limit = claude_limit(r#"Claude AI usage limit reached|'$(($(date +%s) + 2))'"#);
+    s.script(&b, &format!(r#"if [ ! -e "$FAKE_DIR/hit" ]; then mark hit; {limit}; fi; say ben"#));
+    let one = s.delegate(&a, &["Ben", "Write the changelog"]);
+    until("back in the queue", || s.attempts(one) == 1);
+    s.router(&routing(r#""Ben""#).replace("start = \"mid\"", "start = \"low\""));
+    assert_eq!(s.delivered_later(&a, one), "ben");
+    assert_eq!(s.models(&b).iter().map(|m| m.0.as_str()).collect::<Vec<_>>(), ["sonnet", "sonnet"]);
+    // A retry keeps the level too, as a new chain.
+    let again = s.json("POST", &format!("/api/tasks/{one}/retry"), Value::Null)["id"].as_i64().unwrap();
+    s.delivered_later(&a, again);
+    assert_eq!(s.route(again), Some(("mid".into(), "sonnet".into(), "start".into(), None, 0)));
+    let root: i64 = s.db().query_row("SELECT root FROM route_log WHERE task_id = ?", [again], |r| r.get(0)).unwrap();
+    assert_eq!(root, again);
+    // A new task follows the new policy.
+    let fresh = s.delegate(&a, &["Ben", "Write the release notes"]);
+    s.delivered_later(&a, fresh);
+    assert_eq!(s.route(fresh).unwrap().1, "haiku");
+}
+
+#[test]
+fn caps_lower_what_the_router_picks_and_the_asker_hears_it() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.router(&routing(r#""Ben""#));
+    s.rate("seven_day", 0.86);
+    let one = s.delegate(&a, &["Ben", "Fix login token refresh"]);
+    s.delivered(&a, one);
+    assert_eq!(s.route(one), Some(("mid".into(), "sonnet".into(), "words".into(), Some("week 0.86".into()), 0)));
+    assert!(s.runs(&a).iter().any(|p| p.starts_with(&format!("(Result of task #{one} from Ben (id {b}): done. Routed to sonnet: Claude week at 86%."))), "{:?}", s.runs(&a));
+    // An explicit model is never capped.
+    let two = s.delegate(&a, &["--model", "opus", "Ben", "Fix login token refresh, manual"]);
+    s.delivered(&a, two);
+    assert_eq!(s.route(two).unwrap().2, "manual");
+    assert_eq!(s.models(&b)[1].0, "opus");
+
+    // Its daily budget, then its group's daily cost.
+    s.rate("seven_day", 0.10);
+    let db = rusqlite::Connection::open(s.dir.join("data/app.sqlite")).unwrap();
+    db.execute("INSERT INTO usage (bot_id, harness, input, output, cached, ms, created_at, cost_run, cost_basis) VALUES (?, 'claude', 0, 0, 0, 0, ?, 70, 'delta')", rusqlite::params![b, db_now()]).unwrap();
+    db.execute("INSERT INTO kv (key, value) VALUES (?, 5000)", [format!("budget:{b}")]).unwrap();
+    let three = s.delegate(&a, &["Ben", "Fix login token refresh, third"]);
+    s.delivered(&a, three);
+    assert_eq!(s.route(three).unwrap().3.as_deref(), Some("budget"));
+    db.execute("DELETE FROM kv WHERE key = ?", [format!("budget:{b}")]).unwrap();
+    s.router(&routing(r#""Ben""#).replace(r#"dev = { bots = ["Developer", "Architect", "Reviewer"], day_usd = 60 }"#, r#"dev = { bots = ["Ben", "Cat"], day_usd = 60 }"#));
+    let four = s.delegate(&a, &["Ben", "Fix login token refresh, fourth"]);
+    s.delivered(&a, four);
+    assert_eq!(s.route(four).unwrap().3.as_deref(), Some("group dev"));
+    assert_eq!(s.task(four).0, "done", "a cap never blocks a task");
+}
+
+#[test]
+fn kind_and_chains_set_the_level() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.router(&routing(r#""Ben""#));
+    // AC4 with --kind: it wins over the words.
+    let sec = s.delegate(&a, &["--kind", "security", "Ben", "Look at the header"]);
+    s.delivered(&a, sec);
+    let mech = s.delegate(&a, &["--kind", "mechanical", "Ben", "Rename the token variable"]);
+    s.delivered(&a, mech);
+    assert_eq!((s.route(sec).unwrap().1, s.route(mech).unwrap().1), ("opus".into(), "haiku".into()));
+    assert_eq!(s.json("GET", &format!("/api/tasks/{sec}"), Value::Null)["kind"], "security");
+    assert!(refused(&s, &a, &["delegate", "--kind", "chores", "Ben", "x"]).contains("--kind must be one of"));
+
+    // AC7: --escalate goes up once; then the step cap; a continue never goes down, not even over the week cap.
+    let root = s.delegate(&a, &["Ben", "Write the changelog"]);
+    s.delivered(&a, root);
+    let up = s.delegate(&a, &["--continue", &root.to_string(), "--escalate", "Ben", "The review failed: redo it"]);
+    s.delivered(&a, up);
+    let again = s.delegate(&a, &["--continue", &up.to_string(), "--escalate", "Ben", "Failed again"]);
+    s.delivered(&a, again);
+    s.rate("seven_day", 0.99);
+    let last = s.delegate(&a, &["--continue", &again.to_string(), "Ben", "Last touch"]);
+    s.delivered(&a, last);
+    assert_eq!(s.route(root), Some(("mid".into(), "sonnet".into(), "start".into(), None, 0)));
+    assert_eq!(s.route(up), Some(("high".into(), "opus".into(), "escalate".into(), None, 1)));
+    assert_eq!(s.route(again), Some(("high".into(), "opus".into(), "escalate".into(), Some("max steps".into()), 1)));
+    assert_eq!(s.route(last).unwrap().1, "opus");
+    let models: Vec<String> = s.models(&b).into_iter().map(|m| m.0).collect();
+    assert_eq!(models[2..], ["sonnet", "opus", "opus", "opus"]);
+    for (args, why) in [
+        (vec!["--escalate", "Ben", "x"], "--escalate goes with --continue"),
+        (vec!["--continue", &root.to_string(), "--escalate", "--model", "opus", "Ben", "x"], "without --model"),
+    ] {
+        assert!(refused(&s, &a, &[&["delegate"], &args[..]].concat()).contains(why));
+    }
+    s.rate("seven_day", 0.10);
+
+    // AC8: the 2nd continue of a chain goes up by itself, the 1st doesn't.
+    let r2 = s.delegate(&a, &["Ben", "Write the readme"]);
+    s.delivered(&a, r2);
+    let c1 = s.delegate(&a, &["--continue", &r2.to_string(), "Ben", "fix one"]);
+    s.delivered(&a, c1);
+    let c2 = s.delegate(&a, &["--continue", &c1.to_string(), "Ben", "fix two"]);
+    s.delivered(&a, c2);
+    assert_eq!((s.route(c1).unwrap().1, s.route(c2)), ("sonnet".into(), Some(("high".into(), "opus".into(), "rounds".into(), None, 1))));
+
+    // A Bot that isn't routed can't be escalated: the asker picks the model.
+    let c = s.bot("Cat");
+    let t = s.delegate(&a, &["Cat", "x"]);
+    s.delivered(&a, t);
+    assert!(refused(&s, &a, &["delegate", "--continue", &t.to_string(), "--escalate", "Cat", "y"]).contains("Cat isn't routed: use --model"));
+    assert!(s.models(&c).iter().all(|m| m.0.is_empty()));
+}
+
+#[test]
+fn a_bot_asks_for_a_stronger_model() {
+    let s = Server::start();
+    let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cat"));
+    s.router(&routing(r#""Ben""#));
+    s.script(&b, r#"case "$PROMPT" in
+      *"previous attempt"*) say "finished";;
+      *fail*) botctl escalate "too hard"; exit 3;;
+      *) botctl escalate "too hard" > "$FAKE_DIR/esc1" 2>&1; botctl escalate "again" > "$FAKE_DIR/esc2" 2>&1; echo $? > "$FAKE_DIR/esc2.code"; say "half";;
+    esac"#);
+    let one = s.delegate(&a, &["Ben", "Write the changelog"]);
+    let result = s.delivered_later(&a, one);
+    assert!(s.runs(&b)[0].contains(r#"If this is beyond you, run `botctl escalate "<why>"` and stop."#), "{}", s.runs(&b)[0]);
+    assert!(s.read("esc1").starts_with("Noted.") && s.read("esc2").contains("Already asked") && s.read("esc2.code").trim() != "0");
+    let next: i64 = s.db().query_row("SELECT id FROM tasks WHERE continues = ?", [one], |r| r.get(0)).unwrap();
+    assert!(result.starts_with("half\n\nEscalated to opus as task #") && result.contains(&format!("#{next}.")), "{result}");
+    assert_eq!(s.delivered_later(&a, next), "finished");
+    assert_eq!(s.route(next), Some(("high".into(), "opus".into(), "ask".into(), None, 1)));
+    let prompt = s.runs(&b).into_iter().find(|p| p.contains("previous attempt")).unwrap();
+    assert!(prompt.contains("The previous attempt on sonnet stopped: too hard. Go on from where it stopped.") && !prompt.contains("which this one waited for"), "{prompt}");
+    let starts = s.starts(&b);
+    assert_eq!((&starts[1].1, &starts[1].2), (&starts[0].1, &starts[0].2), "same session and folder");
+    assert_eq!(s.models(&b).iter().map(|m| m.0.as_str()).collect::<Vec<_>>(), ["sonnet", "opus"]);
+
+    // A task that failed isn't taken up again.
+    let bad = s.delegate(&a, &["Ben", "This will fail"]);
+    s.delivered_later(&a, bad);
+    s.idle();
+    assert_eq!(s.task(bad).0, "failed");
+    let none: i64 = s.db().query_row("SELECT count(*) FROM tasks WHERE continues = ?", [bad], |r| r.get(0)).unwrap();
+    assert_eq!(none, 0);
+
+    // Not your task, not running, not routed, no reason.
+    let esc = |id: i64, from: &str, reason: &str| s.http("POST", &format!("/api/tasks/{id}/escalate"), json!({ "from": from, "reason": reason })).0;
+    assert_eq!((esc(one, &c, "x"), esc(one, &b, "x"), esc(one, &b, ""), esc(999_999, &b, "x")), (403, 409, 400, 404));
+    s.script(&b, "mark started; await go; say ok");
+    let manual = s.delegate(&a, &["--model", "opus", "Ben", "manual one"]);
+    s.await_mark("started");
+    assert_eq!((esc(manual, &b, "x"), esc(manual, &c, "x")), (409, 403));
+    s.mark("go");
+    s.delivered_later(&a, manual);
+    assert!(refused(&s, &b, &["escalate", "x"]).contains("Only inside a task"));
+}
+
+#[test]
+fn a_codex_bot_never_gets_a_claude_model() {
+    let dir = new_dir();
+    // Codex lists the model of the default policy's levels.
+    let codex = dir.join("bin/codex");
+    let list = r#"{"models":[{"slug":"gpt-6.3-astra","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"}]}]}"#;
+    let fake = std::fs::read_to_string(&codex).unwrap().replacen("#!/bin/sh\n", &format!("#!/bin/sh\n[ \"$1\" = debug ] && {{ echo '{list}'; exit 0; }}\n"), 1);
+    std::fs::write(&codex, fake).unwrap();
+    let s = Server::with(dir, &[]);
+    let (a, d) = (s.primary(), s.bot_on("Dan", "codex"));
+    s.router(&routing(r#""Dan""#));
+    s.script(&d, r#"echo '{"type":"item.completed","item":{"type":"agent_message","text":"dan"}}'; echo '{"type":"turn.completed"}'"#);
+    let t = s.delegate(&a, &["--kind", "security", "Dan", "Check the auth"]);
+    assert_eq!(s.delivered(&a, t), "dan");
+    assert_eq!(s.route(t), Some(("high".into(), "gpt-6.3-astra".into(), "kind".into(), None, 0)));
+    let args = s.read("args");
+    assert!(args.contains("-m gpt-6.3-astra -c model_reasoning_effort=\"medium\"") && !args.contains("-m opus"), "{args}");
+}
+
+#[test]
+fn a_claude_model_is_refused_when_codex_cant_list_its_own() {
+    // The fake codex lists nothing (AC6, spec 3.10); routing then falls back to the Bot's own model (AC5).
+    let s = Server::start();
+    let (a, d) = (s.primary(), s.bot_on("Dan", "codex"));
+    for model in ["opus", "sonnet"] {
+        let err = refused(&s, &a, &["delegate", "--model", model, "Dan", "x"]);
+        assert!(err.contains(&format!("Can't check codex's models now; {model} is a claude model")), "{err}");
+    }
+    s.delegate(&a, &["--model", "gpt-9-new", "Dan", "a name nobody lists"]);
+    s.idle();
+    s.router(&routing(r#""Dan""#));
+    s.script(&d, r#"echo '{"type":"item.completed","item":{"type":"agent_message","text":"dan"}}'; echo '{"type":"turn.completed"}'"#);
+    let t = s.delegate(&a, &["--kind", "security", "Dan", "y"]);
+    s.delivered(&a, t);
+    assert_eq!(s.route(t).map(|r| r.2), Some("fallback".into()));
+    assert!(!s.read("args").contains("-m opus") && !s.read("args").contains("gpt-6.3-astra"));
+}
+
+#[test]
+fn the_coordinator_hears_about_kind_only_when_the_router_is_on() {
+    let s = Server::start();
+    let a = s.primary();
+    s.user(&a, "hi");
+    s.idle();
+    s.router(&routing(r#""Ben""#));
+    s.user(&a, "hi again");
+    s.idle();
+    let args: Vec<String> = s.read("args").lines().filter(|l| l.starts_with(&format!("{a} "))).map(String::from).collect();
+    let hint = "so the router picks the model";
+    assert!(!args[0].contains(hint) && args.iter().any(|l| l.contains(hint)), "{args:?}");
+}
+
+#[test]
+fn only_the_user_reads_and_saves_the_router_policy() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let bot = bot_auth(&s);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    let _pia = s.bot_on("Pia", "pi");
+    let v = s.json("GET", "/api/router", Value::Null);
+    assert_eq!((&v["saved"], &v["enabled"], v["defaults"].as_str() == v["text"].as_str()), (&json!(false), &json!(false), true));
+    // The fake Codex lists nothing: the default's Codex levels can't be checked (AC5).
+    assert!(v["error"].as_str().unwrap().contains("Can't check the models of codex"), "{v}");
+    let (code, body) = s.http("PUT", "/api/router", json!({ "text": routing(r#""Ben""#) }));
+    assert!(code == 400 && body.contains("Can't check the models of codex"), "{code} {body}");
+
+    let good = routing(r#""Ben""#).replace("[levels.codex]", "#").replace("mid  = { model = \"gpt-6.3-astra\", effort = \"low\" }\n", "").replace("high = { model = \"gpt-6.3-astra\", effort = \"medium\" }\n", "");
+    let v = s.json("PUT", "/api/router", json!({ "text": good }));
+    assert_eq!((&v["saved"], &v["enabled"], &v["valid"]), (&json!(true), &json!(true), &json!(true)), "{v}");
+    let ben = v["bots"].as_array().unwrap().iter().find(|x| x["id"] == b).unwrap().clone();
+    assert_eq!((&ben["routed"], &ben["levels"]["high"]["model"]), (&json!(true), &json!("opus")));
+
+    // A Bot can't, nobody without the login can (AC12).
+    assert_eq!(s.http_as("PUT", "/api/router", &bot, json!({ "text": ROUTER })).0, 403);
+    assert_eq!(s.http_as("GET", "/api/router", &bot, Value::Null).0, 403);
+    assert_eq!(s.http_as("PUT", "/api/router", "", json!({ "text": ROUTER })).0, 401);
+    // Bad policies: 400 with the line, and nothing saved.
+    let line_of = |text: &str, needle: &str| json!(text.lines().position(|l| l.contains(needle)).unwrap() + 1);
+    let kind = good.replace("\"mechanical\"]", "\"chores\"]");
+    let harness = good.replace("[levels.claude]", "[levels.other]");
+    let pia = good.replace(r#"bots = ["Ben"]"#, r#"bots = ["Ben", "Pia"]"#);
+    for (text, why, line) in [
+        (kind.clone(), "Unknown kind \"chores\"", line_of(&kind, "\"chores\"")),
+        (harness.clone(), "Unknown harness \"other\"", line_of(&harness, "levels.other")),
+        (pia, "levels.pi needs \"mid\"", Value::Null),
+        (good.replace(r#"bots = ["Ben"]"#, r#"bots = ["Nobody"]"#), "No Bot named \"Nobody\"", line_of(&good, "bots = [")),
+        (format!("{good}\n#{}", "x".repeat(16 * 1024)), "over 16 KB", Value::Null),
+        ("enabled = ".into(), "", json!(1)),
+    ] {
+        let (code, body) = s.http("PUT", "/api/router", json!({ "text": text }));
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert!(code == 400 && body["error"].as_str().unwrap().contains(why), "{code} {body}");
+        if !line.is_null() {
+            assert_eq!(body["line"], line, "{body}");
+        }
+    }
+    assert_eq!(s.json("GET", "/api/router", Value::Null)["text"], json!(good), "nothing saved");
+
+    // The task view and the statistics show the decisions.
+    let t = s.delegate(&a, &["--kind", "docs", "Ben", "Write it"]);
+    s.delivered(&a, t);
+    let task = s.json("GET", &format!("/api/tasks/{t}"), Value::Null);
+    assert_eq!(task["route"], json!({ "level": "mid", "model": "sonnet", "effort": null, "source": "kind", "cap": null, "step": 0 }));
+    assert!(s.json("GET", "/api/tasks?all=1", Value::Null).as_array().unwrap().iter().any(|x| x["id"] == t && x["route"]["model"] == "sonnet"));
+    let r = &s.json("GET", "/api/stats?days=7", Value::Null)["router"];
+    assert_eq!((&r["tasks"], &r["bySource"][0]["key"]), (&json!(1), &json!("kind")), "{r}");
+    assert!(r["estSavedUsd"].is_number() && r["estNetUsd"].is_number());
+
+    // A policy spoiled by hand: the server goes on, the router is off, and it says why (AC13).
+    s.router("enabled = true\nbots = [");
+    assert!(s.json("GET", "/api/health", Value::Null)["router"]["error"].as_str().is_some_and(|e| e.starts_with("line ")));
+    assert_eq!(s.json("GET", "/api/router", Value::Null)["valid"], false);
+    let off = s.delegate(&a, &["--kind", "security", "Ben", "Again"]);
+    s.delivered(&a, off);
+    assert_eq!(s.route(off), None);
+    // Back to the default, off.
+    let v = s.json("PUT", "/api/router", json!({ "text": null }));
+    assert_eq!((&v["saved"], &v["enabled"]), (&json!(false), &json!(false)));
+    assert_eq!(s.json("GET", "/api/health", Value::Null)["router"]["error"], Value::Null);
+}
+
+#[test]
+fn a_codex_level_must_be_a_codex_model() {
+    let dir = new_dir();
+    let codex = dir.join("bin/codex");
+    let list = r#"{"models":[{"slug":"gpt-6.3-astra","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"}]}]}"#;
+    let fake = std::fs::read_to_string(&codex).unwrap().replacen("#!/bin/sh\n", &format!("#!/bin/sh\n[ \"$1\" = debug ] && {{ echo '{list}'; exit 0; }}\n"), 1);
+    std::fs::write(&codex, fake).unwrap();
+    let s = Server::with(dir, &[("AUTH_PASSWORD", "pw")]);
+    s.bot("Ben");
+    let good = routing(r#""Ben""#);
+    assert_eq!(s.json("PUT", "/api/router", json!({ "text": good }))["valid"], true);
+    let opus = good.replace(r#"high = { model = "gpt-6.3-astra", effort = "medium" }"#, r#"high = { model = "opus" }"#);
+    let (code, body) = s.http("PUT", "/api/router", json!({ "text": opus }));
+    assert!(code == 400 && body.contains("codex has no model opus"), "{code} {body}");
+}

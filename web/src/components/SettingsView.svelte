@@ -21,6 +21,7 @@
   import ModelPicker from "./ModelPicker.svelte";
   import Updates from "./Updates.svelte";
   import Backup from "./Backup.svelte";
+  import Router from "./Router.svelte";
   import { debug } from "../lib/debug.svelte.ts";
   import StatsView from "./StatsView.svelte";
 
@@ -37,13 +38,14 @@
     ["general", "Appearance", "sliders", "Theme, accent, animations", "App"],
     ["bots", "Bots & models", "star", "Model, effort, context", "Bots"],
     ["limits", "Limits", "users", "Parallel work, daily budget", "Bots"],
+    ["router", "Model router", "bolt", "Pick the model for each task", "Bots"],
     ["stats", "Statistics", "chart", "Usage and where it goes", "Advanced & info"],
     ["tools", "Skills & tools", "bolt", "What the harnesses offer", "Advanced & info"],
     ["backup", "Backup", "down", "Automatic copies, export, restore", "Advanced & info"],
     ["updates", "Updates", "down", "This server's version", "Advanced & info"],
     ["diagnostics", "Diagnostics", "sliders", "Layout numbers and navigation log for a bug report", "Advanced & info"],
   ];
-  const SECTIONS = $derived(ALL_SECTIONS.filter(([k]) => (k !== "account" && k !== "stats" && k !== "backup") || store.password)); // no password, no login to end
+  const SECTIONS = $derived(ALL_SECTIONS.filter(([k]) => (k !== "account" && k !== "stats" && k !== "backup" && k !== "router") || store.password)); // no password, no login to end
   const GROUPS = $derived([...new Set(SECTIONS.map((x) => x[4]))].map((g) => [g, SECTIONS.filter((x) => x[4] === g)] as const));
   const shown = (s: string) => store.settingsSection === s;
   const here = $derived(SECTIONS.find(([k]) => k === store.settingsSection) ?? SECTIONS[0]);
@@ -318,6 +320,11 @@
           <ul class="tool-list" aria-labelledby="set-mcp">{#each t.mcp as m (m.name)}<li class="row"><b>{m.name}</b><span class="tag">{m.kind === "url" ? "URL" : "command"}</span></li>{/each}</ul>
         {/if}
       {/if}
+    </section>
+
+    <section id="set-router" class="set-sec" hidden={!shown("router") || !store.password} aria-label="Model router">
+      {@render head("Model router", "Which model each task gets, by rules you can read and edit")}
+      <Router active={store.settingsOpen && shown("router") && !!store.password} />
     </section>
 
     <section id="set-backup" class="set-sec" hidden={!shown("backup") || !store.password} aria-label="Backup">

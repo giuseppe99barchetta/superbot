@@ -14,6 +14,7 @@ mod push;
 mod stats;
 mod runner;
 mod screen;
+mod router;
 mod settings;
 mod telegram;
 mod update;
@@ -229,12 +230,14 @@ async fn main() {
         .route("/tasks/{id}/messages", get(task_messages))
         .route("/tasks/{id}/cancel", post(cancel_task))
         .route("/tasks/{id}/retry", post(retry_task))
+        .route("/tasks/{id}/escalate", post(escalate_task))
         .route("/usage", get(usage))
         .route("/limits", get(usage_limits))
         .route("/stats", get(show_stats))
         .route("/tools", get(tools))
         .route("/health", get(health))
         .route("/settings", get(get_settings).put(put_settings))
+        .route("/router", get(get_router).put(put_router))
         .route("/push/key", get(push::key))
         .route("/push/subscription", axum::routing::put(push::subscribe).delete(push::unsubscribe))
         .route("/push/test", post(push::test))
@@ -870,7 +873,7 @@ async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Exten
 }
 
 /// Options of `botctl delegate`, see `db::Options`.
-const OPTIONS: [&str; 10] = ["title", "project", "dir", "repo", "lock", "model", "after", "continue", "urgent", "timeout"];
+const OPTIONS: [&str; 12] = ["title", "project", "dir", "repo", "lock", "model", "after", "continue", "urgent", "timeout", "kind", "escalate"];
 
 // Bot to Bot: `botctl delegate` and `botctl ask`. Answers in plain text. With `wait`, the text is
 // the reply. Without it, only the primary Bot doesn't wait: it has to stay free for the user.
@@ -980,7 +983,62 @@ async fn usage_limits() -> Json<Value> {
 async fn health(State(app): State<AppState>, Extension(user): Extension<User>) -> Res {
     user_only(user)?;
     let dir = app.cfg.data_dir.clone();
-    Ok(Json(tokio::task::spawn_blocking(move || health::check(&dir)).await.unwrap_or_default()))
+    let mut v = tokio::task::spawn_blocking(move || health::check(&dir)).await.unwrap_or_default();
+    v["router"] = json!({ "error": router::load(&app.db).err().map(|e| e.to_string()) });
+    Ok(Json(v))
+}
+
+// The model router's policy: only the user reads or changes it. A Bot must not send itself to a stronger model.
+
+async fn get_router(State(app): State<AppState>, Extension(user): Extension<User>) -> Res {
+    user_only(user)?;
+    let saved = app.db.router_text();
+    let text = saved.clone().unwrap_or_else(|| router::DEFAULT.to_string());
+    let bots = app.db.bots();
+    let v = tokio::task::spawn_blocking(move || {
+        let (policy, error, warnings) = match router::Policy::parse(&text) {
+            Ok(p) => match p.validate(&text, &bots, &adapters::models, false) {
+                Ok(w) => (Some(p), None, w),
+                Err(e) => (Some(p), Some(e), vec![]),
+            },
+            Err(e) => (None, Some(e), vec![]),
+        };
+        let list: Vec<Value> = bots.iter().map(|b| {
+            let levels = policy.as_ref().and_then(|p| p.levels.get(&b.harness));
+            let levels: serde_json::Map<String, Value> = levels.into_iter().flatten().map(|(l, t)| (l.clone(), json!({ "model": t.model, "effort": t.effort }))).collect();
+            json!({ "id": b.id, "name": b.name, "harness": b.harness, "routed": policy.as_ref().is_some_and(|p| p.routes(b)), "levels": levels })
+        }).collect();
+        json!({
+            "text": text, "saved": saved.is_some(), "enabled": policy.as_ref().is_some_and(|p| p.enabled), "valid": error.is_none(),
+            "error": error.as_ref().map(|e| e.message.clone()), "line": error.as_ref().and_then(|e| e.line), "warnings": warnings,
+            "defaults": router::DEFAULT, "bots": list,
+        })
+    });
+    let mut v = v.await.map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't read the policy".into()))?;
+    v["week"] = json!(app.db.claude_week().map(|(u, at)| json!({ "utilization": u, "resetsAt": at })));
+    Ok(Json(v))
+}
+
+/// `{text}` saves a policy, all or nothing, after checking it against the Bots and the models each harness lists now;
+/// `{text: null}` goes back to the built-in one (off). 400 says what is wrong and on which line.
+async fn put_router(State(app): State<AppState>, Extension(user): Extension<User>, Json(v): Json<Value>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let fail = |e: ApiError| (e.0, Json(json!({ "error": e.1 })));
+    user_only(user).map_err(fail)?;
+    let text = match &v["text"] {
+        Value::Null => None,
+        Value::String(t) => Some(t.clone()),
+        _ => return Err(fail(bad("text must be the policy as TOML, or null for the default"))),
+    };
+    if let Some(text) = &text {
+        let bots = app.db.bots();
+        let t = text.clone();
+        let checked = tokio::task::spawn_blocking(move || router::Policy::parse(&t).and_then(|p| p.validate(&t, &bots, &adapters::models, true)));
+        if let Err(e) = checked.await.map_err(|_| fail(bad("Couldn't check the policy")))? {
+            return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string(), "line": e.line }))));
+        }
+    }
+    app.db.set_router_text(text.as_deref()).map_err(|e| fail(ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't save: {e}"))))?;
+    get_router(State(app), Extension(user)).await.map_err(fail)
 }
 
 /// Skills and MCP servers of a harness, `?harness=<name>`: names only, never their config.
@@ -1053,6 +1111,30 @@ async fn retry_task(State(app): State<AppState>, Path(id): Path<i64>, Extension(
     };
     let new = app.retry_task(&task, text).map_err(bad)?;
     Ok((StatusCode::CREATED, Json(json!({ "id": new }))))
+}
+
+/// The Bot running a routed task asks for a stronger model: `botctl escalate`. Once per task; the task goes on one
+/// level up when it's done, if the policy and its caps allow. `{from, reason}`.
+async fn escalate_task(State(app): State<AppState>, Path(id): Path<i64>, Json(v): Json<Value>) -> Result<String, ApiError> {
+    let reason = v["reason"].as_str().map(|r| r.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+    if !(1..=300).contains(&reason.chars().count()) || reason.chars().any(char::is_control) {
+        return Err(bad("Say why in 1 to 300 characters of plain text"));
+    }
+    let task = app.db.task(id).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Only inside a task: this run isn't one".into()))?;
+    if v["from"].as_str() != Some(task.bot_id.as_str()) {
+        return Err(ApiError(StatusCode::FORBIDDEN, format!("Task #{id} isn't yours")));
+    }
+    let conflict = |m: &str| ApiError(StatusCode::CONFLICT, m.into());
+    if task.status != "running" {
+        return Err(conflict("Only while the task runs"));
+    }
+    if !app.db.route(id).is_some_and(|r| r.routed()) {
+        return Err(conflict("This task isn't routed: its model was set by hand or by the Bot"));
+    }
+    if !app.db.ask_up(id, &reason) {
+        return Err(conflict("Already asked for this task"));
+    }
+    Ok("Noted. Finish your turn now and say where you stopped: the task goes on with a stronger model if the router allows it.".into())
 }
 
 // Screens: the live view of a Bot's screen. Opening it starts the screen.

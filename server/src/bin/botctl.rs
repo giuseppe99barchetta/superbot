@@ -23,6 +23,9 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
       --after ID       Once that task is done, and with its result
       --continue ID    More work for a finished task: same session and folder
       --timeout MIN    Stop it after MIN minutes. Default: the server's limit (RUN_TIMEOUT_MINUTES)
+      --kind K         What it is, so the model router picks the model: security, concurrency, migration, protocol,
+                       feature, bugfix, ui, docs, test, report, deploy, review, research, mechanical
+      --escalate       With --continue: one model level up (e.g. a review failed). Only for routed Bots
       --model M, --title T, --project P, --urgent
   botctl ask [--wait] "<Bot name or id>" "<message>"
                                                    Ask another Bot; prints its reply. The primary Bot needs --wait for that
@@ -31,6 +34,7 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
   botctl task <id>                                 Show one task with its full result
   botctl cancel <id>                               Cancel a task you handed out
   botctl usage [--since 24h]                       Tokens used per Bot and harness (since: 30m, 24h, 7d)
+  botctl escalate "<why>"                          Inside a routed task: ask for a stronger model, then finish your turn
   botctl remember "<one line>"                     Add a dated line to your memory file
   botctl handoff "<what you need>"                 Ask the user to take over your screen; waits for "Done"
   botctl screen <command> [args]                   Run a command on your screen (it starts the screen). agent-browser and agent-desktop do it by themselves
@@ -111,8 +115,8 @@ fn delegate_options<'a>(args: &[&'a str]) -> Result<(String, [&'a str; 2]), Stri
     let (mut fields, mut rest, mut it) = (String::new(), Vec::new(), args.iter());
     while let Some(arg) = it.next() {
         let value = match *arg {
-            "--urgent" => "true".to_string(),
-            "--title" | "--project" | "--dir" | "--repo" | "--lock" | "--model" | "--after" | "--continue" | "--timeout" => {
+            "--urgent" | "--escalate" => "true".to_string(),
+            "--title" | "--project" | "--dir" | "--repo" | "--lock" | "--model" | "--after" | "--continue" | "--timeout" | "--kind" => {
                 let v = it.next().ok_or(format!("{arg} needs a value"))?;
                 if *arg == "--timeout" {
                     v.parse::<i64>().map_err(|_| "--timeout needs a number of minutes".to_string())?.to_string()
@@ -174,6 +178,10 @@ fn run(args: &[String]) -> Result<String, String> {
         }
         ["usage"] => usage("24h"),
         ["usage", "--since", since] => usage(since),
+        ["escalate", why] => {
+            let run = std::env::var("BOT_RUN").ok().and_then(|r| r.parse::<i64>().ok()).ok_or("Only inside a task")?;
+            api("POST", &format!("/api/tasks/{run}/escalate"), Some(format!("{{\"from\":{},\"reason\":{}}}", json_str(&bot), json_str(why))))
+        }
         ["remember", text] => {
             api("POST", &format!("/api/bots/{bot}/memory"), Some(format!("{{\"text\":{}}}", json_str(text)))).map(|_| "Saved.".into())
         }
