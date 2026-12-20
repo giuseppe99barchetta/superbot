@@ -90,6 +90,12 @@ fn pick<'a>(a: &[&'a str]) -> &'a str {
 
 #[tokio::main]
 async fn main() {
+    // Bots run as the same system user: without this they could read AUTH_PASSWORD and the other
+    // secrets from /proc/<botd>/environ or /proc/<botd>/mem. Not inherited past exec, so harnesses are unaffected.
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
+        eprintln!("Can't make botd non-dumpable: {}", std::io::Error::last_os_error());
+        std::process::exit(1);
+    }
     health::STARTED.store(db::now(), std::sync::atomic::Ordering::Relaxed);
     let port: u16 = env("PORT", "3000").parse().expect("PORT must be a number");
     let host = env("HOST", "127.0.0.1");
@@ -212,7 +218,7 @@ async fn main() {
         .nest("/api", api)
         .fallback(get(web))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
-        .route("/healthz", get(|| async { Json(json!({ "ok": true })) }))
+        .route("/healthz", get(healthz))
         // Outside the login: the browser and home screens fetch them without credentials, and they hold nothing private.
         .route("/manifest.webmanifest", get(web))
         .route("/icon-192.png", get(web))
@@ -1071,6 +1077,18 @@ async fn approve(State(app): State<AppState>, Json(v): Json<Value>) -> Result<St
 }
 
 // Version and updates (deploy/update): the user starts one in the app; a Bot only through an approval card.
+
+/// `/healthz?exe`: /proc/<botd>/exe is closed to the deploy script too, so botd tells it which binary runs.
+/// Hashed once, on the first ask: only the deploy script asks.
+async fn healthz(uri: axum::http::Uri) -> Json<Value> {
+    static EXE: OnceLock<String> = OnceLock::new();
+    if uri.query() != Some("exe") {
+        return Json(json!({ "ok": true }));
+    }
+    let hash = || std::fs::read("/proc/self/exe").map(|b| login::sha256(&b).iter().map(|x| format!("{x:02x}")).collect()).unwrap_or_default();
+    let exe = tokio::task::spawn_blocking(move || EXE.get_or_init(hash).clone()).await.unwrap_or_default();
+    Json(json!({ "ok": true, "pid": std::process::id(), "exe": exe }))
+}
 
 fn updater() -> Result<&'static update::Updater, ApiError> {
     update::get().ok_or_else(|| ApiError(StatusCode::SERVICE_UNAVAILABLE, "Updates are off on this server: set UPDATE_DIR and update.conf (deploy/update/README.md).".into()))

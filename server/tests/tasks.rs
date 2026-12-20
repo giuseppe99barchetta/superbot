@@ -2653,6 +2653,29 @@ fn harnesses_do_not_inherit_the_secrets() {
     assert_eq!(s.read("botctl").trim(), "ok", "botctl works inside the run");
 }
 
+#[test]
+fn a_bot_cannot_read_the_secrets_from_botd_proc() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("CHILD_ENV_DENY", "DEPLOY_SECRET"), ("DEPLOY_SECRET", "deploy-marker-dump")]);
+    let a = s.primary();
+    // The harness is botd's child, same user: what any Bot could try.
+    s.script(&a, r#"p=$PPID; echo $p > "$FAKE_DIR/ppid"
+if cat /proc/$p/environ > "$FAKE_DIR/environ" 2>/dev/null; then echo read; else echo denied; fi >> "$FAKE_DIR/proc"
+if (exec 3< /proc/$p/mem) 2>/dev/null; then echo opened; else echo denied; fi >> "$FAKE_DIR/proc"
+cat /proc/$p/cmdline > "$FAKE_DIR/cmdline"; say ok"#);
+    s.user(&a, "proc");
+    s.idle();
+    assert_eq!(s.read("ppid").trim(), s.child.id().to_string(), "the harness is botd's child");
+    assert_eq!(s.read("proc"), "denied\ndenied\n", "environ, mem");
+    assert!(s.read("environ").is_empty() && !s.read("cmdline").contains("marker-dump") && !s.read("cmdline").contains("pw"));
+    // The test itself, same user too.
+    let err = std::fs::read(format!("/proc/{}/environ", s.child.id())).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    // What the deploy script reads instead of /proc/<botd>/exe.
+    let health = s.json("GET", "/healthz?exe", Value::Null);
+    let sum = Command::new("sha256sum").arg(env!("CARGO_BIN_EXE_botd")).output().unwrap().stdout;
+    assert_eq!((health["pid"].as_u64(), health["exe"].as_str()), (Some(s.child.id().into()), String::from_utf8_lossy(&sum).split_whitespace().next()));
+}
+
 /// Writes an executable into the test's bin folder, ahead of the system's on PATH.
 fn fake_bin(dir: &Path, name: &str, sh: &str) {
     let bin = dir.join("bin").join(name);
