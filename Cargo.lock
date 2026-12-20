@@ -146,6 +146,7 @@ dependencies = [
  "base64ct",
  "chrono",
  "hkdf",
+ "hmac",
  "libc",
  "p256",
  "pbkdf2",

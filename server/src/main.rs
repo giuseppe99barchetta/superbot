@@ -17,6 +17,7 @@ mod screen;
 mod settings;
 mod telegram;
 mod update;
+mod webhook;
 
 use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::{header, StatusCode};
@@ -246,6 +247,9 @@ async fn main() {
         .route("/session", get(login::state));
     let router = Router::new()
         .nest("/api", api)
+        // Webhooks: behind the Host check, outside the login (not under /api/): the token is the credential.
+        .route("/hooks", post(webhook::by_bearer))
+        .route("/hooks/{token}", post(webhook::by_path))
         .fallback(get(web))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .route("/healthz", get(healthz))

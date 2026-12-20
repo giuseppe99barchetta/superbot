@@ -599,7 +599,10 @@ impl App {
             false => format!("Task #{}, which this one waited for, is done. Its result belongs to another request, so it isn't here.\n\nYour task:\n", t.id),
         });
         let prompt = match msg.role.as_str() {
-            "routine" => format!("(Scheduled routine) {}", msg.text),
+            "routine" => match self.db.run_for_message(msg.id) {
+                Some(run) => crate::webhook::prompt(&msg.text, &run, &crate::random_hex(8)),
+                None => format!("(Scheduled routine) {}", msg.text),
+            },
             "peer" => format!("(Task #{} from {}, another Bot. Your reply goes back to them, not the user.)\n\n{}{}", msg.id, from(), before.unwrap_or_default(), msg.text),
             "reply" => format!("{}\n\n{}", self.result_header(msg, &from()), msg.text),
             _ => msg.text.clone(),

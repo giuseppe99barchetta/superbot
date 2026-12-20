@@ -285,6 +285,51 @@ fn routine_row(r: &Row) -> rusqlite::Result<Routine> {
     })
 }
 
+const HOUR: i64 = 3_600_000;
+/// Accepted runs per webhook in an hour, runs of one routine waiting to start, runs per webhook whose payload is kept.
+pub const HOOK_RUNS_PER_HOUR: i64 = 30;
+pub const RUNS_WAITING: i64 = 3;
+const PAYLOADS_KEPT: i64 = 20;
+
+pub fn token_hash(token: &str) -> String {
+    crate::login::hex(&crate::login::sha256(token.as_bytes()))
+}
+
+pub struct Hook {
+    pub id: String,
+    pub routine_id: String,
+    pub secret: Option<String>,
+}
+
+/// What a webhook or test run brings: the payload is UTF-8, possibly empty.
+pub struct NewRun<'a> {
+    pub delivery: Option<&'a str>,
+    pub signed: bool,
+    pub content_type: Option<&'a str>,
+    pub event: Option<&'a str>,
+    pub payload: &'a str,
+}
+
+#[derive(Debug)]
+pub enum Accept {
+    Queued(i64, Message),
+    Duplicate(i64),
+    /// Seconds until the webhook may run again.
+    Hourly(i64),
+    Waiting,
+    Paused,
+}
+
+pub struct RunInfo {
+    pub origin: String,
+    pub label: String,
+    pub payload: Option<String>,
+    pub bytes: i64,
+    pub content_type: Option<String>,
+    pub event: Option<String>,
+    pub signed: bool,
+}
+
 fn get_message(c: &Connection, id: i64) -> rusqlite::Result<Message> {
     c.query_row("SELECT * FROM messages WHERE id = ?", [id], message_row)
 }
@@ -605,6 +650,19 @@ impl Db {
               message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE, created_at INTEGER NOT NULL, PRIMARY KEY (bot_id, client_id));
             CREATE INDEX IF NOT EXISTS client_ids_message ON client_ids(message_id);
             CREATE INDEX IF NOT EXISTS client_ids_time ON client_ids(created_at);",
+        )?;
+        // Webhooks of the routines (only the token's SHA-256 is kept) and the history of every routine run, its
+        // payload for the last ones. New tables only: a version before them ignores them.
+        c.execute_batch(
+            "CREATE TABLE IF NOT EXISTS webhooks (id TEXT PRIMARY KEY, routine_id TEXT NOT NULL REFERENCES routines(id) ON DELETE CASCADE,
+              label TEXT NOT NULL DEFAULT '', token_hash TEXT NOT NULL UNIQUE, hint TEXT NOT NULL, secret TEXT,
+              created_at INTEGER NOT NULL, last_used_at INTEGER, last_status TEXT);
+            CREATE TABLE IF NOT EXISTS routine_runs (id INTEGER PRIMARY KEY, routine_id TEXT NOT NULL REFERENCES routines(id) ON DELETE CASCADE,
+              webhook_id TEXT, origin TEXT NOT NULL, message_id INTEGER, delivery TEXT, signed INTEGER NOT NULL DEFAULT 0,
+              bytes INTEGER NOT NULL DEFAULT 0, content_type TEXT, event TEXT, payload TEXT, at INTEGER NOT NULL);
+            CREATE UNIQUE INDEX IF NOT EXISTS routine_runs_delivery ON routine_runs(webhook_id, delivery) WHERE delivery IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS routine_runs_routine ON routine_runs(routine_id, at);
+            CREATE INDEX IF NOT EXISTS routine_runs_message ON routine_runs(message_id);",
         )?;
         // Login sessions: the key is a hash of the cookie's token, never the token. A version before it ignores the table.
         c.execute_batch(
@@ -1581,6 +1639,90 @@ impl Db {
 
     pub fn delete_routine(&self, id: &str) {
         self.c().execute("DELETE FROM routines WHERE id = ?", [id]).unwrap();
+    }
+
+    /// Notes a run of a routine that is already a message (cron). Its history only: a failure changes nothing.
+    pub fn add_run(&self, routine: &str, origin: &str, message: i64) {
+        let _ = self.c().execute(
+            "INSERT INTO routine_runs (routine_id, origin, message_id, at) VALUES (?, ?, ?, ?)",
+            params![routine, origin, message, now()],
+        );
+    }
+
+    /// A webhook or test run, decided in one transaction: a repeated delivery id gives the first run, then the
+    /// hourly limit of the webhook, the runs of the routine still waiting, and the routine read again.
+    pub fn accept_run(&self, routine: &str, webhook: Option<&str>, r: &NewRun) -> rusqlite::Result<Accept> {
+        let mut c = self.c();
+        let t = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let (Some(w), Some(d)) = (webhook, r.delivery) {
+            let first = "SELECT id FROM routine_runs WHERE webhook_id = ? AND delivery = ?";
+            if let Some(id) = t.query_row(first, params![w, d], |r| r.get(0)).optional()? {
+                return Ok(Accept::Duplicate(id));
+            }
+        }
+        let now = now();
+        if let Some(w) = webhook {
+            let (n, oldest): (i64, Option<i64>) = t.query_row(
+                "SELECT count(*), min(at) FROM routine_runs WHERE webhook_id = ? AND at > ?",
+                params![w, now - HOUR],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if n >= HOOK_RUNS_PER_HOUR {
+                return Ok(Accept::Hourly((oldest.unwrap_or(now) + HOUR - now + 999) / 1000));
+            }
+        }
+        let waiting: i64 = t.query_row(
+            "SELECT count(*) FROM routine_runs r JOIN messages m ON m.id = r.message_id WHERE r.routine_id = ? AND m.status = 'queued'",
+            [routine],
+            |r| r.get(0),
+        )?;
+        if waiting >= RUNS_WAITING {
+            return Ok(Accept::Waiting);
+        }
+        let row = "SELECT bot_id, name || ': ' || instruction, enabled FROM routines WHERE id = ?";
+        let Some((bot, text, true)) = t.query_row(row, [routine], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?))).optional()? else {
+            return Ok(Accept::Paused);
+        };
+        t.execute("INSERT INTO messages (bot_id, role, text, status, created_at) VALUES (?, 'routine', ?, 'queued', ?)", params![bot, text, now])?;
+        let msg = get_message(&t, t.last_insert_rowid())?;
+        t.execute(
+            "INSERT INTO routine_runs (routine_id, webhook_id, origin, message_id, delivery, signed, bytes, content_type, event, payload, at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![routine, webhook, if webhook.is_some() { "webhook" } else { "test" }, msg.id, r.delivery, r.signed, r.payload.len() as i64, r.content_type, r.event, Some(r.payload).filter(|p| !p.is_empty()), now],
+        )?;
+        let run = t.last_insert_rowid();
+        // Payloads of the last 20 runs only, per webhook (tests: per routine).
+        t.execute(
+            "UPDATE routine_runs SET payload = NULL WHERE payload IS NOT NULL AND routine_id = ?1 AND webhook_id IS ?2 AND origin != 'cron'
+              AND id NOT IN (SELECT id FROM routine_runs WHERE routine_id = ?1 AND webhook_id IS ?2 AND origin != 'cron' ORDER BY id DESC LIMIT ?3)",
+            params![routine, webhook, PAYLOADS_KEPT],
+        )?;
+        t.commit()?;
+        Ok(Accept::Queued(run, msg))
+    }
+
+    /// The webhook or test run behind a routine's message: what the Bot's prompt needs.
+    pub fn run_for_message(&self, message: i64) -> Option<RunInfo> {
+        let q = "SELECT r.origin, coalesce(w.label, ''), r.payload, r.bytes, r.content_type, r.event, r.signed FROM routine_runs r
+                 LEFT JOIN webhooks w ON w.id = r.webhook_id WHERE r.message_id = ? AND r.origin != 'cron'";
+        let row = |r: &Row| Ok(RunInfo { origin: r.get(0)?, label: r.get(1)?, payload: r.get(2)?, bytes: r.get(3)?, content_type: r.get(4)?, event: r.get(5)?, signed: r.get(6)? });
+        self.c().query_row(q, [message], row).optional().ok().flatten()
+    }
+
+    /// Runs older than `before` go, delivery ids with them.
+    pub fn prune_runs(&self, before: i64) {
+        let _ = self.c().execute("DELETE FROM routine_runs WHERE at < ?", [before]);
+    }
+
+    /// The webhook of a token, by its hash.
+    pub fn webhook_by_token(&self, token: &str) -> Option<Hook> {
+        let q = "SELECT id, routine_id, secret FROM webhooks WHERE token_hash = ?";
+        let row = |r: &Row| Ok(Hook { id: r.get(0)?, routine_id: r.get(1)?, secret: r.get(2)? });
+        self.c().query_row(q, [token_hash(token)], row).optional().ok().flatten()
+    }
+
+    pub fn webhook_used(&self, id: &str, status: &str) {
+        let _ = self.c().execute("UPDATE webhooks SET last_used_at = ?, last_status = ? WHERE id = ?", params![now(), status, id]);
     }
 
     // Prompts
