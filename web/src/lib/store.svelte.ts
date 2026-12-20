@@ -12,6 +12,7 @@ import { readProjects, type Project } from "./workspace.ts";
 import { backoffMs } from "./backoff.ts";
 import { clearCaches } from "./sw.ts";
 import * as push from "./push.ts";
+import { nav } from "./nav.ts";
 
 export type View = "chat" | "inbox" | "tasks" | "team" | "search" | "workspace";
 export type Pane = "list" | "main" | "panel"; // phone: the one pane on screen
@@ -397,7 +398,7 @@ export class Store {
 
   goTo(level: number, panel: Panel = null) {
     if (level) this.pane = level === 1 ? "main" : "panel";
-    if (this.phone) history[depth() < level ? "pushState" : "replaceState"]({ depth: level, panel, view: this.view }, "");
+    if (this.phone) nav.write(depth() < level, { depth: level, panel, view: this.view });
   }
 
   /** Phone: shows what the history entry says. True when the pane changed. */
@@ -427,7 +428,7 @@ export class Store {
     if (this.view !== "tasks" || (this.phone && this.pane !== "main")) this.go("tasks");
     this.tasksSel = id;
     if (this.phone) {
-      history[history.state?.task != null ? "replaceState" : "pushState"]({ depth: 1, panel: null, view: "tasks", task: id }, "");
+      nav.write(history.state?.task == null, { depth: 1, panel: null, view: "tasks", task: id });
     }
   }
   closeTask() { if (this.phone && history.state?.task != null) this.back(); else this.tasksSel = null; }
@@ -866,6 +867,7 @@ export class Store {
     addEventListener("storage", this.followDraft); // and drafts
     const phone = matchMedia("(max-width: 720px)");
     addEventListener("popstate", () => {
+      if (nav.ownPop()) return; // a dialog closed by Back, or the root sentinel pushed again: the view stays
       const own = this.#byBack; this.#byBack = false;
       // The system swipe-back (or browser Back) already animates itself: only update, no second motion, no re-render.
       if (this.phone) own ? move("pop", () => this.followHistory()) : this.followHistory();
@@ -883,11 +885,12 @@ export class Store {
     addEventListener("focus", () => { this.focused = true; this.markRead(); if (this.auth === "in") this.checkUpdate(); });
     addEventListener("blur", () => { this.focused = false; });
     document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") this.resume(); });
-    addEventListener("pageshow", (e) => { if ((e as PageTransitionEvent).persisted) this.resume(); });
+    addEventListener("pageshow", (e) => { if ((e as PageTransitionEvent).persisted) { if (this.phone) this.followHistory(); this.resume(); } }); // bfcache: show the entry, keep the state, new stream
     addEventListener("online", () => this.resume());
     addEventListener("offline", () => { this.online = false; });
     this.focused = document.hasFocus();
     if (this.phone && depth()) this.pane = "main"; // a reload starts where it was
+    nav.sentinel();
     $effect.root(() => {
       $effect(() => {
         const n = this.attentionCount;
