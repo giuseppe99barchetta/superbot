@@ -57,12 +57,12 @@
             {:else if state === "err"}<p>Last answer failed</p>
             {:else if running.length}<p>{running[0].title || running[0].text || "Running task"}{running[0].phase ? ` · ${running[0].phase}` : ""}</p>
             {:else}<p>{activity(bot) || bot.preview || "Ready for work"}</p>{/if}
-            {#if queued}<small>{queued} queued</small>{/if}
           </div>
+          <!-- one fixed line, always present: card height never depends on how many runs are active -->
+          {#if running.length}
+            <button class="btn-ghost sm task-link" title={running.map(t => `#${t.id} ${t.phase || "Running"}`).join("\n")} onclick={() => store.openTask(running[0].id)}>{running.length > 1 ? `${running.length} runs · ` : ""}#{running[0].id} · {running[0].phase || "Running"}{queued ? ` · ${queued} queued` : ""}</button>
+          {:else}<span class="task-link none">{queued ? `${queued} queued` : "No active runs"}</span>{/if}
           <div class="team-actions">
-            {#each running as task (task.id)}
-              <button class="btn-ghost sm task-link" title={task.phase || "Running"} onclick={() => store.openTask(task.id)}>#{task.id} · {task.phase || "Running"}</button>
-            {/each}
             <button class="btn" onclick={() => chat(bot)}>{state === "wait" ? "Answer" : "Open chat"} <Icon name="right" /></button>
           </div>
         </article>
@@ -76,7 +76,7 @@
 <style>
   .team-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 265px), 1fr)); gap: 16px; }
   .view-head > div { margin-right: auto; }
-  .team-card { min-width: 0; align-self: start; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 16px; background: var(--bg-raised); border: 1px solid var(--line); border-radius: var(--r-lg); }
+  .team-card { min-width: 0; display: grid; align-content: space-between; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 16px; background: var(--bg-raised); border: 1px solid var(--line); border-radius: var(--r-lg); }
   .team-head { display: flex; align-items: center; gap: 12px; }
   .team-name { flex: 1; min-width: 0; }
   h2 { font-size: var(--t-lg); margin: 0; overflow-wrap: anywhere; }
@@ -92,11 +92,12 @@
   .live .watch { position: absolute; bottom: 8px; right: 8px; }
   .watch { display: flex; align-items: center; gap: 5px; background: var(--bg-raised); color: var(--fg); border-radius: var(--r-pill); padding: 5px 10px; font-size: var(--t-xs); box-shadow: var(--edge); }
   .watch :global(svg) { width: 14px; height: 14px; }
-  .team-activity { min-height: 48px; }
+  .team-activity { height: 3em; }
   .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .attention-stat dd { color: var(--attn-ink); }
   @media (max-width: 720px) { .stats > div { padding: 10px 12px; } .stats > div:nth-child(3) { border-left: 1px solid var(--line); border-top: 0; } }
   .team-activity p { margin: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .team-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-  .team-actions .task-link { display: block; min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; }
+  .task-link { display: block; height: 28px; line-height: 28px; padding-block: 0; min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; font-size: var(--t-sm); }
+  .task-link.none { color: var(--fg-dim); padding-inline: 12px; }
 </style>
