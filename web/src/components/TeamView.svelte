@@ -84,9 +84,8 @@
   .team-name [data-state="wait"] { color: var(--attn-ink); }
   .team-name [data-state="err"] { color: var(--fail-ink); }
   .favorite[aria-pressed="true"] :global(svg) { fill: currentColor; }
-  .preview { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 44px; padding: 8px 8px 8px 12px; border-radius: var(--r-md); background: var(--bg-sunken); overflow: hidden; border: 1px solid var(--line); }
-  .preview.live { aspect-ratio: 16/9; }
-  .preview img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; visibility: hidden; }
+  .preview { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; height: 44px; padding: 8px 8px 8px 12px; border-radius: var(--r-md); background: var(--bg-sunken); overflow: hidden; border: 1px solid var(--line); }
+  .preview img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; visibility: hidden; }
   .live img { visibility: visible; }
   .screen-empty { text-align: left; overflow-wrap: anywhere; color: var(--fg-dim); font-size: var(--t-sm); }
   .live .watch { position: absolute; bottom: 8px; right: 8px; }
