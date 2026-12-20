@@ -113,6 +113,7 @@ fn run_due(app: &Arc<App>, prune: bool) {
         crate::login::LIMITER.lock().unwrap().prune(crate::db::now());
         app.db.prune_prompt_seen(crate::db::now() - 180 * 86_400_000);
         app.db.prune_usage_turns(crate::db::now() - crate::settings::get(&app.db, "usage_turn_days") * 86_400_000);
+        app.db.prune_runs(crate::db::now() - 90 * 86_400_000);
     }
     let now = Local::now();
     let minute = now.timestamp() / 60;
@@ -131,12 +132,14 @@ fn run_due(app: &Arc<App>, prune: bool) {
         if r.instruction == "/superbot usage-report" {
             let text = report(app, &r.bot_id, now.timestamp_millis());
             let msg = app.db.add_message(&r.bot_id, "routine", &r.name, None, false, Some("done"));
+            app.db.add_run(&r.id, "cron", msg.id);
             app.push_message(&msg);
             app.say(&r.bot_id, msg.id, &text, false);
             continue;
         }
         let text = format!("{}: {}", r.name, r.instruction);
         let msg = app.db.add_message(&r.bot_id, "routine", &text, None, false, Some("queued"));
+        app.db.add_run(&r.id, "cron", msg.id);
         app.push_message(&msg);
         app.enqueue(msg);
     }

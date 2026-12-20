@@ -231,10 +231,11 @@ pub fn create(db: &Path, data: &Path, dir: &Path, kind: &'static str, attachment
         live.execute("VACUUM INTO ?1", [tmp.to_str().ok_or("io")?]).map_err(io)?;
         drop(live);
         let mut c = Connection::open(&tmp).map_err(io)?;
-        // secure_delete: the sessions and subscriptions are overwritten, not left in free pages.
+        // secure_delete: the sessions, subscriptions and signed webhooks (their HMAC secret is in clear) are overwritten,
+        // not left in free pages. An unsigned webhook keeps only its token's hash: it stays.
         c.execute_batch(
             "PRAGMA journal_mode = DELETE; PRAGMA secure_delete = ON;
-             DELETE FROM push_subs; DELETE FROM sessions;
+             DELETE FROM push_subs; DELETE FROM sessions; DELETE FROM webhooks WHERE secret IS NOT NULL;
              CREATE TABLE sbk_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE sbk_files (path TEXT PRIMARY KEY, size INTEGER NOT NULL, sha256 TEXT NOT NULL, data BLOB NOT NULL);",
         )
@@ -1218,7 +1219,9 @@ pub(crate) mod tests {
         let c = Connection::open(d.join("app.sqlite")).unwrap();
         c.execute_batch(
             "INSERT INTO sessions VALUES ('MARKER-SECRET-session', 1, 1, 9999999999999);
-             INSERT INTO messages (bot_id, role, text, created_at) SELECT id, 'user', 'hello searchable', 1 FROM bots;",
+             INSERT INTO messages (bot_id, role, text, created_at) SELECT id, 'user', 'hello searchable', 1 FROM bots;
+             INSERT INTO routines (id, bot_id, name, cron, instruction, created_at) SELECT 'r1', id, 'Daily', '* * * * *', 'check', 1 FROM bots;
+             INSERT INTO webhooks (id, routine_id, token_hash, hint, secret, created_at) VALUES ('w1', 'r1', 'h1', 'abcd', 'MARKER-SECRET-hmac', 1), ('w2', 'r1', 'h2', 'ef01', NULL, 1);",
         )
         .unwrap();
         let cols: Vec<String> = c.prepare("SELECT name FROM pragma_table_info('push_subs')").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
@@ -1261,7 +1264,7 @@ pub(crate) mod tests {
         assert!(schema["messages"].contains(&"text".to_string()) && schema.contains_key("messages_fts") && !schema.contains_key("sbk_files"));
         assert!(!schema.keys().any(|t| t.starts_with("messages_fts_")), "{schema:?}");
         let n = |t: &str| c.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get::<_, i64>(0)).unwrap();
-        assert_eq!((n("sessions"), n("push_subs"), n("messages"), n("bots")), (0, 0, 1, 1));
+        assert_eq!((n("sessions"), n("push_subs"), n("messages"), n("bots"), n("webhooks")), (0, 0, 1, 1, 1));
         let mut s = c.prepare("SELECT path, size, sha256, data FROM sbk_files ORDER BY path").unwrap();
         let rows: Vec<(String, i64, String, Vec<u8>)> = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(Result::unwrap).collect();
         let paths: Vec<String> = rows.iter().map(|r| r.0.clone()).collect();
@@ -1440,7 +1443,7 @@ pub(crate) mod tests {
         assert_eq!(hashes(&d, &[]), before, "the dry run changed nothing");
         assert_eq!(r["blockers"], serde_json::json!([]), "{r}");
         assert_eq!((r["ok"].as_bool(), r["attachments"].as_bool(), r["commit"].as_str()), (Some(true), Some(true), Some(crate::update::commit())));
-        assert_eq!(r["counts"], serde_json::json!({ "bots": 1, "messages": 3, "tasks": 2, "routines": 0, "memories": 2, "files": 1, "bytes": 22 }));
+        assert_eq!(r["counts"], serde_json::json!({ "bots": 1, "messages": 3, "tasks": 2, "routines": 1, "memories": 2, "files": 1, "bytes": 22 }));
         assert_eq!(r["diff"], serde_json::json!({ "botsAdded": [], "botsRemoved": ["Zed"], "messages": 0 }));
         assert_eq!(r["neutralize"], serde_json::json!({ "queuedTasks": 2, "queuedMessages": 2, "telegramPending": 2, "telegramIn": 1 }));
         assert_eq!(check(&sbk, &d.join("app.sqlite"), known, Some((GIB, 100 * GIB)))["blockers"], serde_json::json!(["disk_low"]));

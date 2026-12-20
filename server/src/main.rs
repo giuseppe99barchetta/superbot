@@ -17,6 +17,7 @@ mod screen;
 mod settings;
 mod telegram;
 mod update;
+mod webhook;
 
 use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::{header, StatusCode};
@@ -213,6 +214,11 @@ async fn main() {
         .route("/bots/{id}/routines", get(list_routines).post(create_routine))
         .route("/routines/{id}", patch(update_routine).delete(delete_routine))
         .route("/routines/preview", get(frontend::routine_preview))
+        .route("/routines/{id}/webhooks", get(list_webhooks).post(create_webhook))
+        .route("/routines/{id}/test", post(test_routine))
+        .route("/routines/{id}/runs", get(routine_runs))
+        .route("/webhooks/{id}", axum::routing::delete(delete_webhook))
+        .route("/webhooks/{id}/rotate", post(rotate_webhook))
         .route("/bots/{id}/prompts", get(list_prompts).post(create_prompt))
         .route("/prompts/{id}", patch(update_prompt).delete(delete_prompt))
         .route("/bots/{id}/screen", get(screen_info))
@@ -251,6 +257,9 @@ async fn main() {
         .route("/session", get(login::state));
     let router = Router::new()
         .nest("/api", api)
+        // Webhooks: behind the Host check, outside the login (not under /api/): the token is the credential.
+        .route("/hooks", post(webhook::by_bearer))
+        .route("/hooks/{token}", post(webhook::by_path))
         .fallback(get(web))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .route("/healthz", get(healthz))
@@ -1244,6 +1253,76 @@ async fn delete_routine(State(app): State<AppState>, Path(id): Path<String>) -> 
     app.db.delete_routine(&id);
     app.push_routine(&bot_id, &id);
     Ok(Json(json!({ "ok": true })))
+}
+
+// Webhooks of a routine. Listing, revoking and the runs: the Bots too. Creating, rotating and testing:
+// only the user, since a token is a lasting way in from outside (ADR 0014). Token and secret show once.
+
+async fn list_webhooks(State(app): State<AppState>, Path(id): Path<String>) -> Res {
+    app.db.routine(&id).ok_or_else(|| not_found("Routine"))?;
+    Ok(Json(json!(app.db.webhooks(&id))))
+}
+
+fn shown_once(app: &App, (mut w, token, secret): (Value, String, Option<String>)) -> Response {
+    let routine = w["routineId"].as_str().unwrap_or_default().to_string();
+    if let Some(r) = app.db.routine(&routine) {
+        app.push_routine(&r.bot_id, &r.id);
+    }
+    w["path"] = json!(format!("/hooks/{token}"));
+    w["token"] = json!(token);
+    if let Some(s) = secret {
+        w["secret"] = json!(s);
+    }
+    (StatusCode::CREATED, [(header::CACHE_CONTROL, "no-store")], Json(w)).into_response()
+}
+
+async fn create_webhook(State(app): State<AppState>, Path(id): Path<String>, Extension(user): Extension<User>, Json(v): Json<Value>) -> Res<Response> {
+    user_only(user)?;
+    app.db.routine(&id).ok_or_else(|| not_found("Routine"))?;
+    let label = v["label"].as_str().unwrap_or_default().trim();
+    if label.chars().count() > 64 || label.chars().any(char::is_control) {
+        return Err(bad("The label has at most 64 characters, none of them control characters."));
+    }
+    let made = app.db.add_webhook(&id, label, v["signed"].as_bool().unwrap_or(false)).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't save: {e}")))?;
+    let made = made.ok_or_else(|| ApiError(StatusCode::CONFLICT, format!("At most {} webhooks per routine.", db::MAX_WEBHOOKS)))?;
+    Ok(shown_once(&app, made))
+}
+
+async fn rotate_webhook(State(app): State<AppState>, Path(id): Path<String>, Extension(user): Extension<User>) -> Res<Response> {
+    user_only(user)?;
+    Ok(shown_once(&app, app.db.rotate_webhook(&id).ok_or_else(|| not_found("Webhook"))?))
+}
+
+async fn delete_webhook(State(app): State<AppState>, Path(id): Path<String>) -> Res {
+    let w = app.db.webhook(&id).ok_or_else(|| not_found("Webhook"))?;
+    app.db.delete_webhook(&id);
+    if let Some(r) = w["routineId"].as_str().and_then(|r| app.db.routine(r)) {
+        app.push_routine(&r.bot_id, &r.id);
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Runs the routine as a webhook would, with this payload, without a token.
+async fn test_routine(State(app): State<AppState>, Path(id): Path<String>, Extension(user): Extension<User>, Json(v): Json<Value>) -> Res<Response> {
+    user_only(user)?;
+    app.db.routine(&id).ok_or_else(|| not_found("Routine"))?;
+    let payload = match &v["payload"] {
+        Value::Null => "",
+        Value::String(s) => s.as_str(),
+        _ => return Err(bad("payload is text")),
+    };
+    if payload.len() > webhook::MAX_BODY {
+        return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, "The payload is over 256 KiB.".into()));
+    }
+    let run = db::NewRun { delivery: None, signed: false, content_type: None, event: None, payload };
+    let (code, status, res) = webhook::start(&app, &id, None, &run);
+    res.ok_or_else(|| ApiError(code, status[4..].into()))
+}
+
+async fn routine_runs(State(app): State<AppState>, Path(id): Path<String>, Query(q): Query<HashMap<String, String>>) -> Res {
+    app.db.routine(&id).ok_or_else(|| not_found("Routine"))?;
+    let limit = q.get("limit").and_then(|l| l.parse().ok()).unwrap_or(20i64).clamp(1, 100);
+    Ok(Json(json!(app.db.routine_runs(&id, limit))))
 }
 
 // Prompts: saved texts per Bot, typed after `/` in the composer. Only the user.
