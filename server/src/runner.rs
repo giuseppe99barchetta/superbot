@@ -611,6 +611,17 @@ impl App {
             r => r.and_then(Result::ok).flatten(),
         };
         let route = route.filter(|r| r.routed() && r.harness == bot.harness); // a decision made for another harness (the Bot was switched) is not reused
+        // Router v2, applied: how a continue carries its context (§4.7). Only the session it goes on with is left for a new one;
+        // the task's own, from an earlier attempt of it, is resumed. Shadow and v1 have no `ctx_mode` here: they always resume.
+        let ctx_mode = route.as_ref().and_then(|r| r.ctx_mode.clone());
+        let prev_task = task.as_ref().and_then(|t| t.continues);
+        let inherited = task.as_ref().is_some_and(|t| t.session_id.is_none() || t.session_id == prev_task.and_then(|id| self.db.task(id)?.session_id));
+        let handoff = ctx_mode.as_deref() == Some("handoff") && inherited;
+        let native = ctx_mode.as_deref() == Some("native") && inherited && bot.harness == "claude";
+        let handoff_text = match task.as_ref().filter(|_| handoff) {
+            Some(t) => self.context_handoff(t).await,
+            None => String::new(),
+        };
         let effort = route.as_ref().and_then(|r| r.effort.clone()).or(bot.effort.clone());
         let up = route.as_ref().filter(|_| router::load(&self.db).is_ok_and(|p| p.auto_escalate(&bot)));
         let up = if up.is_some() { " If this is beyond you, run `botctl escalate \"<why>\"` and stop." } else { "" };
@@ -625,7 +636,7 @@ impl App {
                 Some(run) => crate::webhook::prompt(&msg.text, &run, &crate::random_hex(8)),
                 None => format!("(Scheduled routine) {}", msg.text),
             },
-            "peer" => format!("(Task #{} from {}, another Bot. Your reply goes back to them, not the user.{up})\n\n{}{}", msg.id, from(), before.unwrap_or_default(), msg.text),
+            "peer" => format!("(Task #{} from {}, another Bot. Your reply goes back to them, not the user.{up})\n\n{}{handoff_text}{}", msg.id, from(), before.unwrap_or_default(), msg.text),
             "reply" => format!("{}\n\n{}", self.result_header(msg, &from()), msg.text),
             _ => msg.text.clone(),
         };
@@ -639,6 +650,9 @@ impl App {
             Some(t) => (t.session_id, t.model.or(route.map(|r| r.model)).or(bot.model.clone())),
             None => (bot.session_id.clone(), bot.model.clone()),
         };
+        if handoff {
+            session = None; // a session id never moves to a new session, nor between harnesses (start_task)
+        }
         for attempt in 0..2 {
             let mut env = HashMap::from([
                 ("BOT_ID".to_string(), bot.id.clone()),
@@ -710,6 +724,10 @@ impl App {
                 env,
                 state_dir: self.bot_dir(&bot.id),
             };
+            if attempt == 0 && native && session.is_some() {
+                let seen = (settings::get(&self.db, "prompt_updates") == 1).then(|| sys.seen(now()));
+                self.compact(&bot, msg, &input, prev_task, seen, abort.clone()).await;
+            }
 
             let mut errors: Vec<String> = Vec::new();
             let (mut replies, mut acted) = (0, 0);
@@ -865,6 +883,70 @@ impl App {
             };
         }
         unreachable!("the second attempt always returns")
+    }
+
+    /// Router v2 `context.compact = "native"`: Claude Code's own /compact on the session, by the chain's last model, before the
+    /// task resumes it. Once per task: a retry or a restart doesn't repeat it. A failed one leaves the session as it was.
+    async fn compact(&self, bot: &Bot, msg: &Message, input: &RunInput, prev: Option<i64>, seen: Option<Seen>, abort: watch::Receiver<AbortReason>) {
+        let key = format!("router_compact:{}", msg.id);
+        if self.db.kv(&key).is_some() {
+            return;
+        }
+        self.db.set_kv(&key, now());
+        let (model, effort, _) = prev.and_then(|id| self.db.last_run(id)).unwrap_or_default();
+        let run = RunInput {
+            prompt: "/compact".into(), system: input.system.clone(), session_id: input.session_id.clone(), cwd: input.cwd.clone(),
+            model: model.or(input.model.clone()), effort: effort.or(input.effort.clone()), profile: None, env: input.env.clone(), state_dir: input.state_dir.clone(),
+        };
+        let (model, effort) = (run.model.clone(), run.effort.clone());
+        let (started, mut used, mut cost, mut detail, mut failed, mut compacted, mut heard) = (std::time::Instant::now(), [0u64; 3], None::<f64>, None::<Box<UsageDetail>>, false, false, false);
+        adapters::run(adapters::get(&bot.harness).unwrap(), run, abort, |e| { heard = true; match e {
+            AgentEvent::Compacted => compacted = true,
+            AgentEvent::Usage { input, output, cached, cost_usd } => {
+                used = [used[0] + input, used[1] + output, used[2] + cached];
+                cost = cost_usd.map(|c| c + cost.unwrap_or(0.0)).or(cost);
+            }
+            AgentEvent::Detail(d) => detail = Some(d),
+            AgentEvent::Error(_) => failed = true,
+            AgentEvent::Recovered => failed = false,
+            _ => {}
+        }})
+        .await;
+        if let (true, Some(seen), Some(sid)) = (compacted, seen, &input.session_id) {
+            self.db.set_prompt_seen(sid, &seen); // Claude Code records the compacting run's prompt as the session's new one
+        }
+        if heard {
+            let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            self.db.add_usage(&UsageRun {
+                bot_id: &bot.id, task_id: Some(msg.id), msg_id: msg.id, harness: &bot.harness, model: model.as_deref(), effort: effort.as_deref(), tokens: used, ms,
+                end: if failed { "error" } else { "done" }, status: if detail.as_ref().is_some_and(|d| d.complete) || detail.is_none() && used != [0; 3] { "complete" } else { "partial" },
+                cost_usd: cost, session_id: input.session_id.as_deref(), detail: detail.as_deref(), keep_turns: settings::get(&self.db, "usage_turn_days") > 0, ..Default::default()
+            });
+        }
+    }
+
+    /// The handoff block of a continue that starts a new session (router v2, §4.7): the chain's earlier attempts, and git.
+    async fn context_handoff(&self, t: &Task) -> String {
+        let preserve = match router::load(&self.db) {
+            Ok(Any::V2(p)) => p.context.preserve.clone(),
+            _ => return String::new(),
+        };
+        let root = self.db.chain_root(t.id);
+        let first = self.db.task(root);
+        let root_text = self.db.message(root).map(|m| m.text).unwrap_or_default();
+        let attempts = self.db.chain_attempts(root, t.id);
+        let signals = self.db.chain_signal_details(root);
+        let dir = t.dir.clone();
+        let git = match dir {
+            Some(d) => tokio::task::spawn_blocking(move || git_info(Path::new(&d))).await.ok().flatten(),
+            None => None,
+        };
+        let first = first.as_ref();
+        let h = router::handoff::HandoffInput {
+            title: first.and_then(|f| f.title.as_deref()), kind: first.and_then(|f| f.kind.as_deref()), project: first.and_then(|f| f.project.as_deref()),
+            root_text: &root_text, attempts: &attempts, signals: &signals, git: git.as_ref(),
+        };
+        format!("{}\n", router::handoff::build(&h, &preserve, &crate::random_hex(8)))
     }
 
     /// The harness is at its limit: its tasks wait until `until`, then start again on their own.
@@ -1099,10 +1181,11 @@ impl App {
     fn route_v2(&self, p: &PolicyV2, bot: &Bot, t: &Task, text: &str) -> Result<Option<Route>, String> {
         let root = self.db.chain_root(t.id);
         // Only a chain on the same harness goes on from its level: a session never moves between harnesses.
-        let prev = t.continues.filter(|id| self.db.task(*id).is_some_and(|c| c.harness.as_deref() == Some(&bot.harness)));
-        let prev = prev.and_then(|id| self.db.route(id)).and_then(|r| prev_v2(&r));
+        let prev_id = t.continues.filter(|id| self.db.task(*id).is_some_and(|c| c.harness.as_deref() == Some(&bot.harness)));
+        let prev = prev_id.and_then(|id| self.db.route(id)).and_then(|r| prev_v2(&r));
+        let ctx = prev_id.and_then(|id| self.db.last_run(id)?.2);
         let text = format!("{}\n{text}", t.title.as_deref().unwrap_or(""));
-        let d = self.decide_v2(p, bot, t.kind.as_deref(), &text, t.model.is_some(), prev, root);
+        let d = self.decide_v2(p, bot, t.kind.as_deref(), &text, t.model.is_some(), prev, root, ctx);
         if d.apply == Apply::Block {
             return Err(self.blocked(root, &d.budget));
         }
@@ -1110,12 +1193,11 @@ impl App {
     }
 
     #[allow(clippy::too_many_arguments)] // the inputs of one decision, each read from a different place
-    fn decide_v2(&self, p: &PolicyV2, bot: &Bot, kind: Option<&str>, text: &str, manual: bool, prev: Option<router::PrevV2>, root: i64) -> router::DecisionV2 {
+    fn decide_v2(&self, p: &PolicyV2, bot: &Bot, kind: Option<&str>, text: &str, manual: bool, prev: Option<router::PrevV2>, root: i64, ctx_last: Option<i64>) -> router::DecisionV2 {
         let (chain_usd, allowed_usd) = self.chain_budget(p, root);
         let input = router::InputV2 {
             kind, text, manual, prev, signals: self.db.chain_signals(root),
-            ctx_last: None, // T4: the chain's last context, once a new session can start with a handoff
-            caps: self.reading_v2(p, bot), chain_usd, allowed_usd, ..Default::default()
+            ctx_last, caps: self.reading_v2(p, bot), chain_usd, allowed_usd, ..Default::default()
         };
         router::decide_v2(p, bot, &input)
     }
@@ -1289,7 +1371,8 @@ impl App {
                 Any::V2(p) => {
                     let prev = prev_v2(&r).ok_or("this task isn't routed")?;
                     let root = self.db.chain_root(id);
-                    let d = self.decide_v2(p, &to, t.kind.as_deref(), "", false, Some(prev.clone()), root);
+                    let ctx = self.db.last_run(id).and_then(|r| r.2);
+                    let d = self.decide_v2(p, &to, t.kind.as_deref(), "", false, Some(prev.clone()), root, ctx);
                     if d.apply == Apply::Block {
                         return Err(self.blocked(root, &d.budget));
                     }
@@ -1905,14 +1988,29 @@ fn prev_v2(r: &Route) -> Option<router::PrevV2> {
 
 /// HEAD and `git status --porcelain` of a folder as one number; None outside a git work tree or on any error.
 /// No shell, no optional locks, no secrets, 10 s at most.
+/// A git command in `dir`, without a shell, with a time limit; its stdout.
+fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let mut c = std::process::Command::new("git");
+    c.arg("-C").arg(dir).arg("--no-optional-locks").args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).no_secrets();
+    adapters::run_limited(c, Duration::from_secs(10))
+}
+
+/// What a handoff says about a task's folder; None outside a git worktree.
+fn git_info(dir: &Path) -> Option<router::handoff::GitState> {
+    let s = |args: &[&str]| git(dir, args).map(|o| String::from_utf8_lossy(&o).into_owned()).unwrap_or_default();
+    let head = s(&["rev-parse", "--short", "HEAD"]).trim().to_string();
+    if head.is_empty() {
+        return None;
+    }
+    Some(router::handoff::GitState {
+        branch: s(&["rev-parse", "--abbrev-ref", "HEAD"]).trim().into(), head, status: s(&["status", "--porcelain"]),
+        diff_stat: s(&["diff", "--stat", "HEAD"]), log: s(&["log", "--oneline", "-10"]),
+    })
+}
+
 fn git_state(dir: &Path) -> Option<i64> {
-    let git = |args: &[&str]| {
-        let mut c = std::process::Command::new("git");
-        c.arg("-C").arg(dir).arg("--no-optional-locks").args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).no_secrets();
-        adapters::run_limited(c, Duration::from_secs(10))
-    };
-    let head = git(&["rev-parse", "--verify", "HEAD"]).filter(|h| h.len() >= 40)?;
-    let status = git(&["status", "--porcelain"])?;
+    let head = git(dir, &["rev-parse", "--verify", "HEAD"]).filter(|h| h.len() >= 40)?;
+    let status = git(dir, &["status", "--porcelain"])?;
     let hash = crate::login::sha256(&[head, status].concat());
     Some(i64::from_le_bytes(hash[..8].try_into().ok()?))
 }

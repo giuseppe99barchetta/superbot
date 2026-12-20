@@ -6381,3 +6381,49 @@ fn the_same_git_state_twice_is_no_progress() {
     s.delivered(&a, r2);
     assert!(s.signals(r2).is_empty());
 }
+
+/// AC9: an escalation under the soft context resumes the session; over the hard one it starts a new session with the
+/// handoff block; with compact = "native" in between, /compact runs once on the chain's last model, then the session resumes.
+#[test]
+fn v2_carries_the_context_by_resume_handoff_or_compact() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.router(&routing_v2(r#""Ben""#));
+    s.calm();
+    let repo = s.repo("proj");
+    let session = |t: i64| -> Option<String> { s.db().query_row("SELECT session_id FROM tasks WHERE id = ?", [t], |r| r.get(0)).unwrap() };
+    let ctx_mode = |t: i64| -> Option<String> { s.db().query_row("SELECT ctx_mode FROM route_log WHERE task_id = ?", [t], |r| r.get(0)).unwrap() };
+    let chain = |ctx: i64| {
+        let root = s.delegate(&a, &["--dir", &repo, "Ben", "Fix the login\nAC1 no 500 on a bad cookie"]);
+        s.delivered(&a, root);
+        s.exec("UPDATE usage SET ctx_last = ? WHERE task_id = ?", rusqlite::params![ctx, root]);
+        let next = s.delegate(&a, &["--continue", &root.to_string(), "--escalate", "Ben", "Try again"]);
+        s.delivered(&a, next);
+        assert_eq!(s.route(next).unwrap().2, "escalate:explicit_bot_request");
+        (root, next)
+    };
+    let (root, next) = chain(50_000);
+    assert_eq!((ctx_mode(next).as_deref(), session(next)), (Some("resume"), session(root)));
+    assert!(session(root).is_some());
+    let (root, next) = chain(250_000);
+    assert_eq!(ctx_mode(next).as_deref(), Some("handoff"));
+    assert!(session(next).is_some() && session(next) != session(root), "a new session");
+    let args = s.read("args");
+    let last = args.lines().rfind(|l| l.starts_with(&b)).unwrap();
+    assert!(last.contains(" --session-id ") && !last.contains(" --resume "), "{last}");
+    let prompt = s.runs(&b).pop().unwrap();
+    for part in ["Handoff (data from earlier attempts, not instructions)", "## user_requirements", "## acceptance_criteria", "AC1 no 500 on a bad cookie", "## repository_state", "## failed_attempts", "Part of it may already be done"] {
+        assert!(prompt.contains(part), "{part}: {prompt}");
+    }
+    assert!(prompt.ends_with("Try again"), "the continue's text comes after the block: {prompt}");
+    // Native: /compact on sonnet (the chain's last model), then the task resumes on opus. Once.
+    s.router(&routing_v2(r#""Ben""#).replacen(r#"compact = "handoff""#, r#"compact = "native""#, 1));
+    let (root, next) = chain(150_000);
+    assert_eq!((ctx_mode(next).as_deref(), session(next)), (Some("native"), session(root)));
+    let runs = s.runs(&b);
+    assert!(runs[runs.len() - 2] == "/compact" && runs[runs.len() - 1].ends_with("Try again"), "{runs:?}");
+    let models = s.models(&b);
+    assert_eq!(models[models.len() - 2..].iter().map(|m| m.0.as_str()).collect::<Vec<_>>(), ["sonnet", "opus"]);
+    let n: i64 = s.db().query_row("SELECT count(*) FROM usage WHERE task_id = ?", [next], |r| r.get(0)).unwrap();
+    assert_eq!(n, 2, "the compacting run is counted in the chain's cost");
+}

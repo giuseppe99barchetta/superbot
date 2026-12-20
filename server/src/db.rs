@@ -1375,13 +1375,13 @@ impl Db {
     }
 
     pub fn route(&self, task: i64) -> Option<Route> {
-        let sql = "SELECT harness, level, model, effort, baseline, source, rule, cap, root, step, ask_up, shadow_level, shadow_source FROM route_log WHERE task_id = ?";
+        let sql = "SELECT harness, level, model, effort, baseline, source, rule, cap, root, step, ask_up, shadow_level, shadow_source, ctx_mode FROM route_log WHERE task_id = ?";
         self.c()
             .query_row(sql, [task], |r| {
                 Ok(Route {
                     harness: r.get(0)?, level: r.get(1)?, model: r.get(2)?, effort: r.get(3)?, baseline: r.get(4)?, source: r.get(5)?,
                     rule: r.get(6)?, cap: r.get(7)?, root: r.get(8)?, step: r.get(9)?, ask_up: r.get(10)?, shadow_level: r.get(11)?,
-                    shadow_source: r.get(12)?, ..Default::default()
+                    shadow_source: r.get(12)?, ctx_mode: r.get(13)?, ..Default::default()
                 })
             })
             .optional()
@@ -1440,6 +1440,30 @@ impl Db {
                      AND (r.source LIKE 'escalate:%' OR r.shadow_source LIKE 'escalate:%') AND (s.task_id < r.task_id OR (s.task_id = r.task_id AND s.by = 'asker')))
                    ORDER BY id";
         self.c().prepare(sql).unwrap().query_map([root], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// The model, effort and last context size of a task's latest run.
+    pub fn last_run(&self, task: i64) -> Option<(Option<String>, Option<String>, Option<i64>)> {
+        let sql = "SELECT coalesce(model_used, model), effort, ctx_last FROM usage WHERE task_id = ? ORDER BY id DESC LIMIT 1";
+        self.c().query_row(sql, [task], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().unwrap()
+    }
+
+    /// The tasks of a chain before `before`, oldest first, with how each was routed and how its last run ended: for a handoff.
+    pub fn chain_attempts(&self, root: i64, before: i64) -> Vec<crate::router::handoff::Attempt> {
+        let sql = "WITH RECURSIVE down(id) AS (SELECT ?1 UNION SELECT t.id FROM tasks t JOIN down ON t.continues = down.id)
+                   SELECT t.id, t.status, r.level, coalesce(r.model, (SELECT coalesce(model_used, model) FROM usage WHERE task_id = t.id ORDER BY id DESC LIMIT 1)),
+                     (SELECT end_reason FROM usage WHERE task_id = t.id ORDER BY id DESC LIMIT 1), t.result
+                   FROM tasks t JOIN down ON t.id = down.id LEFT JOIN route_log r ON r.task_id = t.id WHERE t.id < ?2 ORDER BY t.id";
+        let row = |r: &rusqlite::Row| {
+            Ok(crate::router::handoff::Attempt { id: r.get(0)?, status: r.get(1)?, level: r.get(2)?, model: r.get(3)?, end: r.get(4)?, result: r.get(5)? })
+        };
+        self.c().prepare(sql).unwrap().query_map([root, before], row).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// Every signal of a chain with its detail, oldest first: (task, code, detail).
+    pub fn chain_signal_details(&self, root: i64) -> Vec<(i64, String, Option<String>)> {
+        let sql = "SELECT task_id, code, detail FROM route_signal WHERE root = ? ORDER BY id";
+        self.c().prepare(sql).unwrap().query_map([root], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect()
     }
 
     /// Runs of a chain, for its cost.
