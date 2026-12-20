@@ -4673,7 +4673,7 @@ fn a_context_profile_limits_what_claude_loads_and_tells_the_bot() {
     let run = |text: &str| {
         s.user(&b, text);
         s.idle();
-        s.read("args").lines().filter(|l| l.starts_with(&b)).last().unwrap().to_string()
+        s.read("args").lines().rfind(|l| l.starts_with(&b)).unwrap().to_string()
     };
     let full = run("one");
     assert!(!full.contains("--tools") && !full.contains("--strict-mcp-config") && !full.contains("Your tools are limited"), "{full}");

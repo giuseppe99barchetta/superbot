@@ -28,7 +28,8 @@ pub static LAST_OK: AtomicI64 = AtomicI64::new(0);
 const HELP: &str = "Write a message for the main Bot, or /name text for another Bot. /bots lists them.\n\
 Read only: /oggi (summary), /stato (/status), /approvazioni (pending, with buttons), /limiti (/limits), /costi (limits and use today), /salute (health), /task [id] (/tasks), /ultimi (last 5 finished).\n\
 /stop cancels every open task and pauses the routines, after a confirmation button.\n\
-These names win over a Bot's.";
+These names win over a Bot's.\n\
+You can send photos, files and voice messages too: they reach the Bot as attachments (up to 20 MB).";
 /// How long the \"Si, ferma tutto\" button of /stop stays valid.
 const STOP_MS: i64 = 10 * 60_000;
 /// The largest file taken from Telegram: the Bot API's getFile limit.
@@ -45,6 +46,9 @@ const PHOTO_MAX: u64 = 10 << 20;
 const MAX_FILES: usize = 5;
 /// The line of a Bot's answer that sends a file: "Send file: /absolute/path".
 const SEND_FILE: &str = "Send file:";
+/// Files from Telegram are kept this many days.
+const TG_KEEP_DAYS: u64 = 30;
+const DAY: Duration = Duration::from_secs(86_400);
 /// Fixed commands: (name, description in Italian). They win over a Bot called the same.
 const FIXED: [(&str, &str); 15] = [
     ("start", "Come si usa"),
@@ -942,7 +946,16 @@ async fn send_loop(app: Arc<App>, tg: Tg, wake: Arc<Notify>) {
     }
     let mut cursor = app.db.kv("tg_cursor").unwrap_or_default(); // set before the loops start
     let mut events = app.tx.subscribe();
+    let mut swept: Option<std::time::Instant> = None;
     loop {
+        if swept.is_none_or(|t| t.elapsed() > DAY) {
+            swept = Some(std::time::Instant::now());
+            let data = app.cfg.data_dir.clone();
+            let gone = tokio::task::spawn_blocking(move || sweep(&data, std::time::SystemTime::now())).await.unwrap_or(0);
+            if gone > 0 {
+                log(&format!("removed {gone} folders of files from Telegram older than {TG_KEEP_DAYS} days"));
+            }
+        }
         for (m, request) in app.db.bubbles_after(cursor) {
             cursor = m.id;
             match outgoing(&app, &m, request.as_ref()) {
@@ -957,6 +970,37 @@ async fn send_loop(app: Arc<App>, tg: Tg, wake: Arc<Notify>) {
             _ = tokio::time::sleep(Duration::from_secs(5)) => {}
         }
     }
+}
+
+/// Removes `bots/*/attachments/tg-<digits>` folders older than TG_KEEP_DAYS, and `.part` downloads older
+/// than a day. Never through a link. How many folders went.
+fn sweep(data_dir: &std::path::Path, now: std::time::SystemTime) -> usize {
+    let old = |p: &std::path::Path, age: Duration| {
+        std::fs::symlink_metadata(p).and_then(|m| m.modified()).is_ok_and(|t| now.duration_since(t).is_ok_and(|d| d > age))
+    };
+    let real_dir = |p: &std::path::Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+    let mut gone = 0;
+    for bot in std::fs::read_dir(data_dir.join("bots")).into_iter().flatten().flatten() {
+        let att = bot.path().join("attachments");
+        if !real_dir(&bot.path()) || !real_dir(&att) {
+            continue;
+        }
+        for d in std::fs::read_dir(&att).into_iter().flatten().flatten() {
+            let name = d.file_name();
+            let tg = name.to_str().and_then(|n| n.strip_prefix("tg-")).is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()));
+            let p = d.path();
+            if !tg || !real_dir(&p) {
+                continue;
+            }
+            if old(&p, DAY * TG_KEEP_DAYS as u32) {
+                // remove_dir_all removes links inside, never what they point to.
+                gone += usize::from(std::fs::remove_dir_all(&p).is_ok());
+            } else if old(&p.join(".part"), DAY) {
+                let _ = std::fs::remove_file(p.join(".part"));
+            }
+        }
+    }
+    gone
 }
 
 /// Sends what is queued, in order.
@@ -1677,5 +1721,53 @@ mod tests {
         assert_eq!(sent(&seen).into_iter().map(|s| s.0).collect::<Vec<_>>(), ["sendPhoto"]);
         app.db.tg_unsure();
         assert!(app.db.tg_next().is_none());
+    }
+
+    #[test]
+    fn old_telegram_folders_go_and_nothing_else() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("sb-tg-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let att = dir.join("data/bots/b1/attachments");
+        let outside = dir.join("outside");
+        for d in ["tg-1", "tg-2", "tg-3", "0123abcd", "tg-x"] {
+            std::fs::create_dir_all(att.join(d)).unwrap();
+            std::fs::write(att.join(d).join("f"), "x").unwrap();
+        }
+        std::fs::create_dir_all(outside.join("tg-9")).unwrap();
+        std::fs::write(outside.join("keep"), "x").unwrap();
+        std::fs::write(att.join("tg-2/.part"), "x").unwrap();
+        std::fs::write(att.join("tg-3/.part"), "x").unwrap();
+        symlink(&outside, att.join("tg-4")).unwrap();
+        symlink(&outside, att.join("tg-1/link")).unwrap();
+        std::fs::create_dir_all(dir.join("data/bots/b2")).unwrap();
+        symlink(&outside, dir.join("data/bots/b2/attachments")).unwrap();
+        let ago = |days: u64| std::time::SystemTime::now() - DAY * days as u32;
+        let touch = |p: &std::path::Path, t| std::fs::File::open(p).unwrap().set_modified(t).unwrap();
+        for p in ["tg-1", "0123abcd", "tg-x"] {
+            touch(&att.join(p), ago(31));
+        }
+        touch(&att.join("tg-2/.part"), ago(2));
+        touch(&outside, ago(40));
+        touch(&outside.join("tg-9"), ago(40));
+        assert_eq!(sweep(&dir.join("data"), std::time::SystemTime::now()), 1);
+        let mut left: Vec<String> = std::fs::read_dir(&att).unwrap().map(|d| d.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["0123abcd", "tg-2", "tg-3", "tg-4", "tg-x"]);
+        assert!(!att.join("tg-2/.part").exists() && att.join("tg-3/.part").exists() && att.join("tg-2/f").exists());
+        assert!(outside.join("keep").exists() && outside.join("tg-9").exists(), "links not followed");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_sent_while_an_approval_waits_does_not_decide_it() {
+        let app = app("approval-file");
+        let b = app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        let q = json!({ "title": "Deploy?", "options": ["Approve", "Deny"], "approval": true, "expiresAt": now() + 600_000 });
+        let card = app.db.add_message(&b.id, "bot", "", Some(&q), false, None);
+        let (tg, _) = files(b"x".to_vec(), 1).await;
+        let (msg, _) = handled(&app, &tg, update(3, json!({ "caption": "Approve", "document": { "file_id": "f", "file_name": "a.txt" } }))).await;
+        assert!(msg.unwrap().text.starts_with(&format!("{PREFIX}Approve\nAttachment: a.txt")));
+        assert!(app.db.open_cards(&b.id, now()).iter().any(|c| c["id"] == json!(card.id) && c["picked"].is_null()), "still open");
     }
 }

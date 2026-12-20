@@ -581,10 +581,10 @@ impl Db {
             "ctx_last INTEGER", "tool_results INTEGER", "tool_bytes INTEGER", "tools TEXT", "compactions INTEGER", "system_chars INTEGER", "update_chars INTEGER",
         ] {
             // Only "already there" is fine: anything else would leave the INSERT below without its column.
-            if let Err(e) = c.execute(&format!("ALTER TABLE usage ADD COLUMN {col}"), []) {
-                if !e.to_string().contains("duplicate column") {
-                    return Err(e);
-                }
+            if let Err(e) = c.execute(&format!("ALTER TABLE usage ADD COLUMN {col}"), [])
+                && !e.to_string().contains("duplicate column")
+            {
+                return Err(e);
             }
         }
         c.execute_batch(

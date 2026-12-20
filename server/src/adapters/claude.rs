@@ -308,7 +308,9 @@ mod tests {
         out
     }
 
-    fn usage_of(out: &[AgentEvent]) -> (Vec<(u64, u64, u64, Option<f64>)>, Vec<UsageDetail>) {
+    type Usage = (u64, u64, u64, Option<f64>);
+
+    fn usage_of(out: &[AgentEvent]) -> (Vec<Usage>, Vec<UsageDetail>) {
         let u = out.iter().filter_map(|e| if let AgentEvent::Usage { input, output, cached, cost_usd } = e { Some((*input, *output, *cached, *cost_usd)) } else { None }).collect();
         let d = out.iter().filter_map(|e| if let AgentEvent::Detail(d) = e { Some((**d).clone()) } else { None }).collect();
         (u, d)
