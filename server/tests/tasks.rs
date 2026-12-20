@@ -5582,3 +5582,104 @@ fn only_the_last_payloads_are_kept_and_old_runs_go() {
     s.restart("TERM");
     until("the old runs to go", || s.count("SELECT count(*) FROM routine_runs") == 1);
 }
+
+fn github_signature(secret: &str, body: &str) -> String {
+    use hmac::Mac;
+    let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+    mac.update(body.as_bytes());
+    format!("sha256={}", mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>())
+}
+
+/// AC9, AC10, AC11, AC17: only the user creates, rotates and tests; token and secret show once, the
+/// database keeps the token's hash; the Bots list, revoke and read the runs.
+#[test]
+fn webhooks_are_managed_by_the_user_and_their_token_shows_once() {
+    let dir = new_dir();
+    std::fs::write(dir.join("stderr"), "").unwrap();
+    let s = Server::with(dir, &[("AUTH_PASSWORD", "pw")]);
+    let bot = bot_auth(&s);
+    let a = s.primary();
+    let r = s.routine(&a);
+    let seen = updates(&s);
+    let hooks = format!("/api/routines/{r}/webhooks");
+    for (method, path) in [("POST", hooks.clone()), ("POST", format!("/api/routines/{r}/test"))] {
+        assert_eq!(s.http_as(method, &path, &bot, json!({ "signed": true })).0, 403, "{path}");
+    }
+    let (code, made) = s.http("POST", &hooks, json!({ "label": "GitHub", "signed": true }));
+    assert_eq!(code, 201, "{made}");
+    let made: Value = serde_json::from_str(&made).unwrap();
+    let (id, token, secret) = (made["id"].as_str().unwrap(), made["token"].as_str().unwrap().to_string(), made["secret"].as_str().unwrap().to_string());
+    assert_eq!((token.len(), secret.len(), made["path"].as_str().unwrap()), (64, 64, format!("/hooks/{token}").as_str()));
+    assert_eq!((made["hint"].as_str().unwrap(), &made["signed"]), (&token[60..], &json!(true)));
+    assert_eq!(s.http_as("POST", &format!("/api/webhooks/{id}/rotate"), &bot, Value::Null).0, 403);
+
+    // The database: the token's hash only.
+    use sha2::Digest;
+    let hash: String = sha2::Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(s.count(&format!("SELECT count(*) FROM webhooks WHERE token_hash = '{hash}'")), 1);
+    let raw = std::fs::read(s.dir.join("data/app.sqlite")).unwrap();
+    assert!(!raw.windows(64).any(|w| w == token.as_bytes()), "the token is in the database");
+
+    let body = r#"{"ref":"refs/heads/main"}"#;
+    let (code, v) = s.post_hook(&token, &[("X-Hub-Signature-256", &github_signature(&secret, body)), ("X-GitHub-Delivery", "d-1")], body);
+    assert_eq!(code, 202, "{v}");
+
+    // Rotate: the old token stops, the new one and its new secret work.
+    let (code, rotated) = s.http("POST", &format!("/api/webhooks/{id}/rotate"), Value::Null);
+    assert_eq!(code, 201);
+    let rotated: Value = serde_json::from_str(&rotated).unwrap();
+    let (token2, secret2) = (rotated["token"].as_str().unwrap().to_string(), rotated["secret"].as_str().unwrap().to_string());
+    assert!(token2 != token && secret2 != secret && rotated["id"] == id);
+    assert_eq!(s.post_hook(&token, &[("X-Hub-Signature-256", &github_signature(&secret, body))], body).0, 404);
+    assert_eq!(s.post_hook(&token2, &[("X-Hub-Signature-256", &github_signature(&secret, body))], body).0, 401);
+    assert_eq!(s.post_hook(&token2, &[("X-Hub-Signature-256", &github_signature(&secret2, body))], body).0, 202);
+
+    // A test run, without a token: the routine's prompt with the label "test".
+    let (code, t) = s.http("POST", &format!("/api/routines/{r}/test"), json!({ "payload": "{\"hello\":1}" }));
+    assert_eq!(code, 202, "{t}");
+    s.idle();
+    assert!(s.runs(&a).iter().any(|p| p.starts_with("(Routine started by webhook \"test\") Daily: check") && p.contains(r#"{"hello":1}"#)), "{:?}", s.runs(&a));
+
+    // The Bots: list, runs, revoke. Never a token or a secret.
+    let listed = s.http_as("GET", &hooks, &bot, Value::Null);
+    let runs = s.http_as("GET", &format!("/api/routines/{r}/runs?limit=20"), &bot, Value::Null);
+    assert_eq!((listed.0, runs.0), (200, 200));
+    let runs: Value = serde_json::from_str(&runs.1).unwrap();
+    let origins: Vec<&str> = runs.as_array().unwrap().iter().map(|r| r["origin"].as_str().unwrap()).collect();
+    assert_eq!(origins, ["test", "webhook", "webhook"]);
+    assert_eq!((&runs[2]["delivery"], &runs[2]["signed"], &runs[0]["status"]), (&json!("d-1"), &json!(true), &json!("done")));
+    let out = s.ok(&a, &["webhooks", &r]);
+    assert!(out.starts_with(&format!("{id} GitHub ****{} signed, last used ", &token2[60..])) && out.ends_with("(202 queued)"), "{out}");
+    let out_runs = s.ok(&a, &["runs", &r]);
+    assert!(out_runs.lines().count() == 3 && out_runs.contains(" test ") && out_runs.contains(" done ("), "{out_runs}");
+    assert!(s.ok(&a, &["help"]).contains("Webhooks are created only by the user"));
+    let events = format!("{:?}", seen.lock().unwrap());
+    assert!(events.contains(&r));
+    for (what, text) in [("list", listed.1), ("runs", runs.to_string()), ("botctl", out + &out_runs), ("events", events), ("log", s.read("stderr"))] {
+        for secret in [&token, &secret, &token2, &secret2, &hash] {
+            assert!(!text.contains(secret.as_str()), "{what}: {text}");
+        }
+    }
+    assert_eq!(s.ok(&a, &["webhook", "revoke", id]), "Revoked.");
+    assert_eq!(s.post_hook(&token2, &[("X-Hub-Signature-256", &github_signature(&secret2, body))], body).0, 404);
+    assert_eq!(s.ok(&a, &["webhooks", &r]), "No webhooks. The user creates them in the app (Routine, Webhooks).");
+
+    // At most 5 per routine.
+    for n in 0..6 {
+        assert_eq!(s.http("POST", &hooks, json!({ "label": format!("h{n}") })).0, if n < 5 { 201 } else { 409 });
+    }
+    assert_eq!(s.http("POST", &hooks, json!({ "label": "x".repeat(65) })).0, 400);
+}
+
+/// AC11: without AUTH_PASSWORD nobody is the user.
+#[test]
+fn without_a_password_no_webhook_is_made() {
+    let s = Server::start();
+    let r = s.routine(&s.primary());
+    let w = s.hook(&r, TOKEN, None);
+    assert_eq!(s.http("POST", &format!("/api/routines/{r}/webhooks"), json!({})).0, 403);
+    assert_eq!(s.http("POST", &format!("/api/webhooks/{w}/rotate"), Value::Null).0, 403);
+    assert_eq!(s.http("POST", &format!("/api/routines/{r}/test"), json!({})).0, 403);
+    assert_eq!(s.http("GET", &format!("/api/routines/{r}/webhooks"), Value::Null).0, 200);
+    assert_eq!(s.post_hook(TOKEN, &[], "{}").0, 202);
+}

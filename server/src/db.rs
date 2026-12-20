@@ -286,9 +286,11 @@ fn routine_row(r: &Row) -> rusqlite::Result<Routine> {
 }
 
 const HOUR: i64 = 3_600_000;
-/// Accepted runs per webhook in an hour, runs of one routine waiting to start, runs per webhook whose payload is kept.
+/// Accepted runs per webhook in an hour, runs of one routine waiting to start, webhooks per routine,
+/// runs per webhook whose payload is kept.
 pub const HOOK_RUNS_PER_HOUR: i64 = 30;
 pub const RUNS_WAITING: i64 = 3;
+pub const MAX_WEBHOOKS: i64 = 5;
 const PAYLOADS_KEPT: i64 = 20;
 
 pub fn token_hash(token: &str) -> String {
@@ -328,6 +330,14 @@ pub struct RunInfo {
     pub content_type: Option<String>,
     pub event: Option<String>,
     pub signed: bool,
+}
+
+fn webhook_json(r: &Row) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "id": r.get::<_, String>("id")?, "routineId": r.get::<_, String>("routine_id")?, "label": r.get::<_, String>("label")?,
+        "hint": r.get::<_, String>("hint")?, "signed": r.get::<_, Option<String>>("secret")?.is_some(), "createdAt": r.get::<_, i64>("created_at")?,
+        "lastUsedAt": r.get::<_, Option<i64>>("last_used_at")?, "lastStatus": r.get::<_, Option<String>>("last_status")?,
+    }))
 }
 
 fn get_message(c: &Connection, id: i64) -> rusqlite::Result<Message> {
@@ -1709,9 +1719,74 @@ impl Db {
         self.c().query_row(q, [message], row).optional().ok().flatten()
     }
 
+    /// A routine's last runs, newest first, never their payload. Status from the message.
+    pub fn routine_runs(&self, routine: &str, limit: i64) -> Vec<Value> {
+        let c = self.c();
+        let q = "SELECT r.id, r.origin, r.webhook_id, coalesce(m.status, 'gone'), m.error, r.at, r.bytes, r.signed, r.delivery
+                 FROM routine_runs r LEFT JOIN messages m ON m.id = r.message_id WHERE r.routine_id = ? ORDER BY r.id DESC LIMIT ?";
+        let mut s = c.prepare(q).unwrap();
+        let row = |r: &Row| {
+            let status = if r.get::<_, Option<bool>>(4)?.unwrap_or(false) { "failed".into() } else { r.get::<_, String>(3)? };
+            Ok(json!({ "id": r.get::<_, i64>(0)?, "origin": r.get::<_, String>(1)?, "webhookId": r.get::<_, Option<String>>(2)?, "status": status,
+                "at": r.get::<_, i64>(5)?, "bytes": r.get::<_, i64>(6)?, "signed": r.get::<_, bool>(7)?, "delivery": r.get::<_, Option<String>>(8)? }))
+        };
+        s.query_map(params![routine, limit], row).unwrap().filter_map(Result::ok).collect()
+    }
+
     /// Runs older than `before` go, delivery ids with them.
     pub fn prune_runs(&self, before: i64) {
         let _ = self.c().execute("DELETE FROM routine_runs WHERE at < ?", [before]);
+    }
+
+    // Webhooks: only the token's SHA-256 is stored; the token (and the secret of a signed one) shows once.
+
+    /// A new webhook, or None with MAX_WEBHOOKS already on the routine. Returns it with its token and secret.
+    pub fn add_webhook(&self, routine: &str, label: &str, signed: bool) -> rusqlite::Result<Option<(Value, String, Option<String>)>> {
+        let mut c = self.c();
+        let t = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if t.query_row("SELECT count(*) FROM webhooks WHERE routine_id = ?", [routine], |r| r.get::<_, i64>(0))? >= MAX_WEBHOOKS {
+            return Ok(None);
+        }
+        let (id, token, secret) = (crate::short_id(), crate::random_hex(32), signed.then(|| crate::random_hex(32)));
+        t.execute(
+            "INSERT INTO webhooks (id, routine_id, label, token_hash, hint, secret, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            params![id, routine, label, token_hash(&token), &token[60..], secret, now()],
+        )?;
+        let w = t.query_row("SELECT * FROM webhooks WHERE id = ?", [&id], webhook_json)?;
+        t.commit()?;
+        Ok(Some((w, token, secret)))
+    }
+
+    /// A new token, and a new secret if it is signed, in one update: the old ones stop at once.
+    pub fn rotate_webhook(&self, id: &str) -> Option<(Value, String, Option<String>)> {
+        let c = self.c();
+        let (token, secret) = (crate::random_hex(32), crate::random_hex(32));
+        let n = c
+            .execute(
+                "UPDATE webhooks SET token_hash = ?, hint = ?, secret = CASE WHEN secret IS NULL THEN NULL ELSE ? END WHERE id = ?",
+                params![token_hash(&token), &token[60..], secret, id],
+            )
+            .unwrap();
+        (n == 1).then(|| {
+            let w = c.query_row("SELECT * FROM webhooks WHERE id = ?", [id], webhook_json).unwrap();
+            let signed = w["signed"] == true;
+            (w, token, signed.then_some(secret))
+        })
+    }
+
+    pub fn delete_webhook(&self, id: &str) -> bool {
+        self.c().execute("DELETE FROM webhooks WHERE id = ?", [id]).unwrap() == 1
+    }
+
+    /// The webhooks of a routine, for the user: never the token's hash nor the secret.
+    pub fn webhooks(&self, routine: &str) -> Vec<Value> {
+        let c = self.c();
+        let mut s = c.prepare("SELECT * FROM webhooks WHERE routine_id = ? ORDER BY created_at, id").unwrap();
+        s.query_map([routine], webhook_json).unwrap().filter_map(Result::ok).collect()
+    }
+
+    pub fn webhook(&self, id: &str) -> Option<Value> {
+        self.c().query_row("SELECT * FROM webhooks WHERE id = ?", [id], webhook_json).optional().ok().flatten()
     }
 
     /// The webhook of a token, by its hash.
