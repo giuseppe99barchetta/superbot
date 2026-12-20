@@ -63,6 +63,9 @@ pub struct Limiter {
     ips: HashMap<IpAddr, (u32, i64, i64)>,
     global: VecDeque<i64>,
     known: HashSet<IpAddr>,
+    /// Per address only, no overall cap: for secrets nobody can guess (webhook tokens), where the cap would only
+    /// let anyone lock out every new address.
+    no_global: bool,
 }
 
 /// The wait after `fails` failures in a row.
@@ -71,6 +74,10 @@ fn wait(fails: u32) -> i64 {
 }
 
 impl Limiter {
+    pub fn per_address() -> Limiter {
+        Limiter { no_global: true, ..Default::default() }
+    }
+
     /// Runs `check` unless the address or everyone must wait: then Err(seconds to wait). Check and count
     /// happen under one lock, so parallel attempts can't get past the count.
     pub fn attempt(&mut self, ip: IpAddr, now: i64, check: impl FnOnce() -> bool) -> Result<bool, i64> {
@@ -79,7 +86,7 @@ impl Limiter {
         if let Some(&(_, until, _)) = self.ips.get(&ip).filter(|e| e.1 > now) {
             return Err(secs(until - now));
         }
-        if self.global.len() >= GLOBAL_MAX && !self.known.contains(&ip) {
+        if !self.no_global && self.global.len() >= GLOBAL_MAX && !self.known.contains(&ip) {
             return Err(secs(self.global[0] + WINDOW - now).max(1));
         }
         let ok = check();
@@ -92,7 +99,9 @@ impl Limiter {
             let e = self.ips.entry(ip).or_default();
             e.0 += 1;
             *e = (e.0, now + wait(e.0), now);
-            self.global.push_back(now);
+            if !self.no_global {
+                self.global.push_back(now);
+            }
         }
         Ok(ok)
     }

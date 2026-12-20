@@ -22,8 +22,8 @@ pub const MAX_BODY: usize = 256 * 1024;
 const PROMPT_CHARS: usize = 32_000;
 const PROMPT_BYTES: usize = 64_000;
 
-/// Failed tokens and signatures, per address; apart from the login's, so neither locks out the other.
-static LIMITER: LazyLock<Mutex<Limiter>> = LazyLock::new(Default::default);
+/// Failed tokens and signatures, per address only; apart from the login's, so neither locks out the other.
+static LIMITER: LazyLock<Mutex<Limiter>> = LazyLock::new(|| Mutex::new(Limiter::per_address()));
 /// Unknown tokens since the last log line: (when it was written, how many, from which addresses).
 static UNKNOWN: LazyLock<Mutex<(i64, u32, HashSet<IpAddr>)>> = LazyLock::new(Default::default);
 
@@ -200,6 +200,27 @@ mod tests {
 
     fn run(payload: &str) -> RunInfo {
         RunInfo { origin: "webhook".into(), label: "CI\u{7}x".into(), payload: Some(payload.into()), bytes: payload.len() as i64, content_type: Some("application/json".into()), event: Some("push".into()), signed: true }
+    }
+
+    /// Review R1: 100 failures from 40 addresses don't stop a new client with a valid token; one address that keeps failing still waits.
+    #[test]
+    fn many_wrong_tokens_never_block_other_addresses() {
+        let mut l = Limiter::per_address();
+        for i in 0..100u32 {
+            assert_eq!(l.attempt(IpAddr::from([10, 0, 0, (i % 40) as u8]), 1000, || false), Ok(false), "{i}");
+        }
+        assert_eq!(l.attempt(IpAddr::from([192, 0, 2, 1]), 1000, || true), Ok(true));
+        let ip = IpAddr::from([192, 0, 2, 2]);
+        for _ in 0..3 {
+            assert_eq!(l.attempt(ip, 2000, || false), Ok(false));
+        }
+        assert!(l.attempt(ip, 2000, || true).is_err());
+        // The login's limiter keeps its overall cap.
+        let mut login = Limiter::default();
+        for i in 0..100u32 {
+            let _ = login.attempt(IpAddr::from([10, 0, (i / 2) as u8, 0]), 1000, || false);
+        }
+        assert!(login.attempt(IpAddr::from([192, 0, 2, 1]), 1000, || true).is_err());
     }
 
     #[test]
