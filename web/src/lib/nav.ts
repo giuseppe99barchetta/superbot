@@ -1,6 +1,7 @@
 // Phone history beyond the panes: modal dialogs get an entry (Back closes them, the view stays), a sentinel entry
 // keeps the system's Back at the root from leaving a dead page, and a push waits for a Back we asked for.
 // Pane entries ({depth, panel, view}) stay in the store; this only adds `dlg` and `base`.
+import { navlog } from "./navlog.ts";
 export interface Env { hist: History; win: EventTarget; doc: EventTarget; phone: () => boolean; standalone: boolean }
 
 export function createNav(env: Env) {
@@ -25,7 +26,8 @@ export function createNav(env: Env) {
     if ((hist.state?.dlg ?? 0) > open.length) { waiting++; hist.back(); } // closed by the app or Esc, not by Back
   }, true);
 
-  win.addEventListener("popstate", () => {
+  win.addEventListener("popstate", (e) => {
+    navlog.pop(e);
     if (waiting) { waiting--; handled = true; if (!waiting) flush(); return; }
     const level = hist.state?.dlg ?? 0;
     if (open.length > level) { handled = true; open[open.length - 1].close(); return; } // that close sees dlg == length: no second Back
@@ -49,6 +51,11 @@ export function createNav(env: Env) {
     },
   };
 }
+
+/** The in-app Back slides out only for its own popstate: a back() that moved nothing must not make the next system
+ *  swipe slide twice, so the ask expires; and a Back the browser already animated (iOS swipe, Safari 18+) never slides. */
+export const BACK_MS = 1000;
+export const ownBack = (askedAt: number, now: number, uaMoved?: boolean) => !uaMoved && now - askedAt >= 0 && now - askedAt < BACK_MS;
 
 const browser = typeof window !== "undefined";
 const stub = { state: null, pushState() {}, replaceState() {}, back() {} } as unknown as History; // Node (unit tests of the store)

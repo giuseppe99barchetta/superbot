@@ -12,7 +12,8 @@ import { readProjects, type Project } from "./workspace.ts";
 import { backoffMs } from "./backoff.ts";
 import { clearCaches } from "./sw.ts";
 import * as push from "./push.ts";
-import { nav } from "./nav.ts";
+import { nav, ownBack } from "./nav.ts";
+import { navlog } from "./navlog.ts";
 
 export type View = "chat" | "inbox" | "tasks" | "team" | "search" | "workspace";
 export type Pane = "list" | "main" | "panel"; // phone: the one pane on screen
@@ -310,6 +311,7 @@ export class Store {
     es.onmessage = (ev) => {
       if (old()) return;
       const e = JSON.parse(ev.data) as ServerEvent;
+      navlog.sse(e.type);
       if (e.type === "resync") return void this.load();
       if (this.#reading) return void this.#waiting.push(e);
       this.apply(e);
@@ -418,8 +420,8 @@ export class Store {
   }
 
   /** Back, on a phone; on a wide window nothing is under the view. */
-  back() { this.#byBack = true; history.back(); }
-  #byBack = false; // only the in-app Back slides out; the system's own swipe-back already animates itself
+  back() { this.#backAt = performance.now(); history.back(); }
+  #backAt = -Infinity; // only the in-app Back slides out (ownBack); the system's own swipe-back already animates itself
   /** On a phone, Back closes what covers the view. */
   #closeOr(hide: () => void) { if (this.phone && depth() === 2) this.back(); else hide(); } // back(): it slides like the Back button
 
@@ -866,9 +868,12 @@ export class Store {
     addEventListener("storage", this.applyPrefs); // another tab changed them
     addEventListener("storage", this.followDraft); // and drafts
     const phone = matchMedia("(max-width: 720px)");
-    addEventListener("popstate", () => {
-      if (nav.ownPop()) return; // a dialog closed by Back, or the root sentinel pushed again: the view stays
-      const own = this.#byBack; this.#byBack = false;
+    addEventListener("popstate", (e) => {
+      // read and cleared on every popstate, even one nav keeps: a stale ask would slide the next system swipe a second time
+      const own = ownBack(this.#backAt, performance.now(), (e as PopStateEvent & { hasUAVisualTransition?: boolean }).hasUAVisualTransition);
+      this.#backAt = -Infinity;
+      if (nav.ownPop()) { navlog.note("  nav kept it (dialog or sentinel)"); return; } // a dialog closed by Back, or the root sentinel pushed again: the view stays
+      navlog.note(`  store follows, app slide ${own && this.phone}`);
       // The system swipe-back (or browser Back) already animates itself: only update, no second motion, no re-render.
       if (this.phone) own ? move("pop", () => this.followHistory()) : this.followHistory();
     });

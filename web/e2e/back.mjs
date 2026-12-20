@@ -59,4 +59,36 @@ await p.locator(".bot-row").first().click(); await settle();
 const before = errs.length; // the mock answers {} to routes it does not know: those errors are older
 await p.evaluate(() => { const e = new Event("pageshow"); e.persisted = true; window.dispatchEvent(e); }); await settle();
 s = await pane(); ok(s.pane === "main" && errs.length === before, "pageshow persisted: same view, no new errors");
+// debug off: history is the browser's own (the log costs nothing)
+ok(await p.evaluate(() => history.pushState.toString().includes("[native code]")), "log off: history not patched");
+// an in-app Back that moved nothing (no entry behind) must not make the next system Back slide a second time
+await p.evaluate(() => { window.__realBack = history.back; history.back = () => {}; });
+await p.getByRole("button", { name: "Back to Bots" }).click();
+await p.evaluate(() => { history.back = window.__realBack; window.__anim = 0; }); await p.waitForTimeout(1100);
+await p.goBack(); await settle(); s = await pane();
+ok(s.pane === "list" && await p.evaluate(() => window.__anim) === 0, "stale in-app Back: the next system Back does not slide");
+// fast Backs one after the other: the panes end where history is, nothing left sliding
+await p.locator(".bot-row").first().click(); await settle();
+await p.getByRole("button", { name: "Details" }).first().click(); await settle();
+await p.evaluate(() => { history.back(); setTimeout(() => history.back(), 30); }); await settle();
+s = await pane(); const left = await p.evaluate(() => ({ a: document.getAnimations().filter((x) => x.effect?.getTiming().iterations !== Infinity).length, /* the avatars' idle loops stay */ slide: document.querySelector(".app")?.hasAttribute("data-slide"), panel: !!document.querySelector(".app > .panel") }));
+ok(s.pane === "list" && s.st?.depth === 0 && !left.a && !left.slide && !left.panel, "two fast Backs: list, no animation left, panel closed " + JSON.stringify(left));
+// an SSE update right before and during a Back: the Back still lands, the update is kept
+await p.locator(".bot-row").first().click(); await settle();
+push({ type: "message", message: msg(2, "bot", "while going back") });
+await p.evaluate(() => history.back()); push({ type: "message", message: msg(3, "bot", "during the back") }); await settle();
+s = await pane(); ok(s.pane === "list" && s.st?.depth === 0, "SSE around a Back: list");
+await p.locator(".bot-row").first().click(); await settle();
+ok(await p.getByText("during the back").count() === 1, "SSE around a Back: the message is there once");
+await p.close(); const nap = () => new Promise((r) => setTimeout(r, 450));
+// Diagnostics on (?debug=1): the navigation log shows the Back, the store's choice, the work and the root sentinel's push
+const d = await ctx.newPage(); await d.goto(url + "?debug=1"); await d.locator(".bot-row").first().waitFor();
+await d.getByRole("button", { name: "Move" }).click(); // the card sits over the list otherwise
+await d.locator(".bot-row").first().click(); await nap();
+await d.goBack(); await nap(); await d.goBack(); await nap(); await nap();
+const log = await d.locator(".dbg pre.nav").textContent();
+ok(/popstate d1→d0/.test(log) && /store follows, app slide false/.test(log) && /popstate work [\d.]+ms/.test(log), "debug log: popstate, choice, work");
+ok(/popstate d0→base/.test(log) && /pushState base→d0 .*inside popstate/.test(log), "debug log: root sentinel push inside popstate");
+ok(await d.getByRole("button", { name: "Copy log" }).count() === 1, "debug panel: Copy log button");
+await d.screenshot({ path: process.env.SHOT ?? "/tmp/back-debug.png" });
 await br.close(); srv.close(); console.log(fails ? `${fails} FAIL` : "all ok"); process.exit(fails ? 1 : 0);
