@@ -38,6 +38,13 @@ const MAX_VOICE_S: i64 = 180;
 /// How long TELEGRAM_STT_CMD may take, and how much it may print.
 const STT_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
 const STT_MAX: u64 = 8 << 10;
+/// The largest file sent: the Bot API's upload limit. A picture up to PHOTO_MAX goes as a photo.
+const MAX_OUT: u64 = 50 << 20;
+const PHOTO_MAX: u64 = 10 << 20;
+/// The most files one answer sends.
+const MAX_FILES: usize = 5;
+/// The line of a Bot's answer that sends a file: "Send file: /absolute/path".
+const SEND_FILE: &str = "Send file:";
 /// Fixed commands: (name, description in Italian). They win over a Bot called the same.
 const FIXED: [(&str, &str); 15] = [
     ("start", "Come si usa"),
@@ -218,12 +225,14 @@ fn bridge_state(file: &std::path::Path) -> Result<Option<(Option<i64>, i64)>, St
 
 /// One Bot API call through curl. The config, token included, goes on stdin.
 async fn call(tg: &Tg, method: &str, body: &Value, max_time: u64) -> Result<Value, Fail> {
-    let data = body.to_string().replace('\\', "\\\\").replace('"', "\\\"");
-    let config = format!(
-        "url = \"{}/bot{}/{method}\"\nheader = \"Content-Type: application/json\"\ndata-binary = \"{data}\"\nsilent\nmax-time = {max_time}\nwrite-out = \"\\n%{{http_code}}\"\n",
-        tg.base, tg.token
-    );
-    let out = curl(&config).await?;
+    let data = quoted(&body.to_string());
+    request(tg, method, &format!("header = \"Content-Type: application/json\"\ndata-binary = \"{data}\"\nmax-time = {max_time}\n"), None).await
+}
+
+/// A Bot API request with these curl config `lines`; `file`, if any, is the child's fd 3.
+async fn request(tg: &Tg, method: &str, lines: &str, file: Option<&std::fs::File>) -> Result<Value, Fail> {
+    let config = format!("url = \"{}/bot{}/{method}\"\n{lines}silent\nwrite-out = \"\\n%{{http_code}}\"\n", tg.base, tg.token);
+    let out = curl(&config, file).await?;
     let exit = out.status.code();
     let out = String::from_utf8_lossy(&out.stdout);
     let (body, code) = out.rsplit_once('\n').unwrap_or(("", &out));
@@ -520,7 +529,7 @@ async fn download(tg: &Tg, file_path: &str, bot_dir: &std::path::Path, update: i
         tg.token,
         quoted(&part.to_string_lossy())
     );
-    let exit = match curl(&config).await {
+    let exit = match curl(&config, None).await {
         Ok(out) => out.status.code(),
         Err(_) => return fail("curl non disponibile"),
     };
@@ -584,15 +593,27 @@ async fn transcribe(cmd: &std::path::Path, file: &std::path::Path, limit: Durati
     if text.is_empty() { Err(failed) } else { Ok(text) }
 }
 
-/// Runs curl with `config`, token included, on stdin.
-async fn curl(config: &str) -> Result<std::process::Output, Fail> {
-    let mut child = tokio::process::Command::new("curl")
-        .no_secrets()
+/// Runs curl with `config`, token included, on stdin. `file`, if any, is open in curl as fd 3: what was
+/// checked is what goes, even if its path changes meanwhile.
+async fn curl(config: &str, file: Option<&std::fs::File>) -> Result<std::process::Output, Fail> {
+    use std::os::fd::AsRawFd;
+    let mut cmd = tokio::process::Command::new("curl");
+    cmd.no_secrets()
         .args(["-q", "-K", "-"]) // -q first: no ~/.curlrc, which could trace the token
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
+        .kill_on_drop(true);
+    if let Some(fd) = file.map(|f| f.as_raw_fd()) {
+        // SAFETY: only async-signal-safe calls, between fork and exec. dup2 onto itself would keep close-on-exec.
+        unsafe {
+            cmd.pre_exec(move || {
+                let r = if fd == 3 { libc::fcntl(3, libc::F_SETFD, 0) } else { libc::dup2(fd, 3) };
+                if r < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+            });
+        }
+    }
+    let mut child = cmd
         .spawn()
         .map_err(|e| Fail::NotSent(format!("can't run curl: {}", e.kind())))?;
     let mut stdin = child.stdin.take().unwrap();
@@ -925,13 +946,11 @@ async fn send_loop(app: Arc<App>, tg: Tg, wake: Arc<Notify>) {
         for (m, request) in app.db.bubbles_after(cursor) {
             cursor = m.id;
             match outgoing(&app, &m, request.as_ref()) {
-                Some((text, buttons)) => app.db.tg_queue(m.id, &html::split(&text), buttons.map(|b| b.to_string()).as_deref()),
+                Some((text, buttons, files)) => app.db.tg_queue(m.id, &html::split(&text), buttons.map(|b| b.to_string()).as_deref(), &files),
                 None => app.db.set_kv("tg_cursor", cursor),
             }
         }
-        while let Some((id, text, markup, is_html)) = app.db.tg_next() {
-            send(&app, &tg, id, text, markup, is_html).await;
-        }
+        send_queued(&app, &tg).await;
         tokio::select! {
             _ = wake.notified() => {}
             _ = events.recv() => {}
@@ -940,10 +959,38 @@ async fn send_loop(app: Arc<App>, tg: Tg, wake: Arc<Notify>) {
     }
 }
 
+/// Sends what is queued, in order.
+async fn send_queued(app: &App, tg: &Tg) {
+    while let Some((id, text, markup, is_html)) = app.db.tg_next() {
+        match app.db.tg_file(id) {
+            Some((file, bot)) => send_file(app, tg, id, &file, &bot).await,
+            None => send(app, tg, id, text, markup, is_html).await,
+        }
+    }
+}
+
+/// The Bot's text without its "Send file: /path" lines, and those paths, at most MAX_FILES.
+fn files_to_send(text: &str) -> (String, Vec<String>) {
+    let (mut keep, mut files) = (vec![], vec![]);
+    for line in text.lines() {
+        match line.trim().strip_prefix(SEND_FILE).map(str::trim) {
+            Some(path) if path.starts_with('/') => files.push(path.to_string()),
+            _ => keep.push(line),
+        }
+    }
+    let mut text = keep.join("\n");
+    if files.len() > MAX_FILES {
+        text.push_str(&format!("\n\n({} file non inviati: al massimo {MAX_FILES} per risposta.)", files.len() - MAX_FILES));
+        files.truncate(MAX_FILES);
+    }
+    (text, files)
+}
+
 /// What goes to Telegram for a Bot bubble, as HTML: answers to a request from Telegram, up to a
 /// day later, and approval cards, with buttons: all of them, or with the setting
 /// `telegram_approvals` off only those for a request from Telegram. The Bot's text is Markdown; the rest is ours.
-fn outgoing(app: &App, m: &Message, request: Option<&Message>) -> Option<Out> {
+/// Answers to Telegram also send the files their "Send file:" lines name.
+fn outgoing(app: &App, m: &Message, request: Option<&Message>) -> Option<(String, Option<Value>, Vec<String>)> {
     let q = m.question.as_ref();
     let approval = q.is_some_and(|q| q["approval"] == json!(true) && q["picked"].is_null());
     let from_tg = request.is_some_and(|r| r.role == "user" && now() - r.created_at < FOLLOW_MS && app.db.came_from_telegram(r.id));
@@ -963,12 +1010,15 @@ fn outgoing(app: &App, m: &Message, request: Option<&Message>) -> Option<Out> {
         }
     });
     let card = html::escape(card.as_deref().unwrap_or("").trim());
-    let text = [html::to_html(m.text.trim()), card].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
+    let (said, files) = if from_tg { files_to_send(&m.text) } else { (m.text.clone(), vec![]) };
+    let text = [html::to_html(said.trim()), card].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
     let buttons = approval.then(|| {
         let b = |i: usize, t: &str| json!({ "text": t, "callback_data": format!("approval:{}:{i}", m.id) });
         json!({ "inline_keyboard": [[b(0, "Approve"), b(1, "Deny")]] })
     });
-    Some((html::escape(&label) + &text, buttons))
+    // Only files: no label alone.
+    let text = if text.is_empty() { text } else { html::escape(&label) + &text };
+    Some((text, buttons, files))
 }
 
 /// Sends one part. Tries again only when it surely didn't arrive; when unsure, marks it for a check by hand.
@@ -991,6 +1041,11 @@ async fn send(app: &App, tg: &Tg, id: i64, text: String, markup: Option<String>,
         body.as_object_mut().unwrap().remove("parse_mode");
         result = call(tg, "sendMessage", &body, 30).await;
     }
+    settle(app, id, result, "sendMessage").await;
+}
+
+/// Records how sending part `id` went. Again later only when it surely didn't arrive; when unsure, never.
+async fn settle(app: &App, id: i64, result: Result<Value, Fail>, what: &str) {
     let f = match result {
         Ok(_) => return app.db.tg_set(id, "sent"),
         Err(f) => f,
@@ -1001,9 +1056,55 @@ async fn send(app: &App, tg: &Tg, id: i64, text: String, markup: Option<String>,
         _ => "pending",
     });
     if matches!(f, Fail::Unsure(_)) {
-        log(&format!("sendMessage: part {id} may not have arrived; not sent again, check by hand"));
+        log(&format!("{what}: part {id} may not have arrived; not sent again, check by hand"));
     }
-    pause(app, &f, "sendMessage").await;
+    pause(app, &f, what).await;
+}
+
+/// The file `path` a Bot asked to send, opened, if it may go: a regular file reached without a final link, at most
+/// MAX_OUT, really under the workspace (not in DATA_DIR) or the Bot's own attachments, and not `.env*` or a
+/// database. Checked on the open file, so a path swapped afterwards changes nothing. (file, name, size).
+fn allowed(app: &App, bot: &str, path: &str) -> Option<(std::fs::File, String, u64)> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    if !path.starts_with('/') {
+        return None;
+    }
+    let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()?;
+    let real = std::fs::read_link(format!("/proc/self/fd/{}", f.as_raw_fd())).ok()?;
+    let size = f.metadata().ok().filter(|m| m.is_file() && m.len() <= MAX_OUT)?.len();
+    let root = |p: &std::path::Path| p.canonicalize().ok();
+    let (att, ws, data) = (root(&app.bot_dir(bot).join("attachments")), root(&app.cfg.workspace), root(&app.cfg.data_dir));
+    let under = |r: &Option<PathBuf>| r.as_ref().is_some_and(|r| real.starts_with(r));
+    // In DATA_DIR only the attachments, and the workspace if it is there.
+    let in_ws = under(&ws) && (!under(&data) || matches!((&ws, &data), (Some(w), Some(d)) if w.starts_with(d)));
+    let place = under(&att) || in_ws;
+    let name = real.file_name()?.to_str()?;
+    let secret = name == ".env" || name.starts_with(".env.") || name.contains(".sqlite");
+    (place && !secret).then(|| (f, crate::frontend::safe_name(name).unwrap_or_else(|| "file".into()), size))
+}
+
+/// Sends a file a Bot named, checked now: a picture up to PHOTO_MAX as a photo (as a document if Telegram
+/// refuses it), anything else as a document. One that may not go is "failed", and the user told its name.
+async fn send_file(app: &App, tg: &Tg, id: i64, path: &str, bot: &str) {
+    let Some((file, name, size)) = allowed(app, bot, path) else {
+        app.db.tg_set(id, "failed");
+        let shown = crate::frontend::safe_name(path).unwrap_or_else(|| "file".into());
+        return app.db.tg_notice(&html::split(&html::escape(&format!("File non inviato (non consentito o non trovato): {shown}"))));
+    };
+    let picture = [".jpg", ".jpeg", ".png", ".webp"].iter().any(|e| name.to_ascii_lowercase().ends_with(e));
+    let upload = |method: &'static str| {
+        let field = if method == "sendPhoto" { "photo" } else { "document" };
+        let lines = format!("form-string = \"chat_id={}\"\nform = \"{field}=@/dev/fd/3;filename={name}\"\nmax-time = 300\n", tg.chat);
+        let file = &file;
+        async move { request(tg, method, &lines, Some(file)).await }
+    };
+    app.db.tg_set(id, "sending");
+    let mut result = upload(if picture && size <= PHOTO_MAX { "sendPhoto" } else { "sendDocument" }).await;
+    if picture && size <= PHOTO_MAX && matches!(result, Err(Fail::Refused(400) | Fail::BadHtml)) {
+        result = upload("sendDocument").await; // once
+    }
+    settle(app, id, result, "sendFile").await;
 }
 
 #[cfg(test)]
@@ -1452,5 +1553,129 @@ mod tests {
         // SAFETY: signal 0 only checks the process exists.
         assert!(unsafe { libc::kill(pid, 0) } != 0, "the sleep is gone too");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A message from Telegram for the main Bot, and the Bot's answer to it with `answer`.
+    fn answered(app: &App, answer: &str) -> (Message, Message) {
+        let b = app.db.bots().into_iter().find(|b| b.primary).unwrap();
+        let id = app.db.last_id() + 1000;
+        app.db.tg_store(&[(id, "{}".into())], id + 1).unwrap();
+        let asked = app.db.tg_deliver(id, Some((&b.id, "[da Telegram] manda")), &[]).unwrap().unwrap();
+        (asked, app.db.add_message(&b.id, "bot", answer, None, false, None))
+    }
+
+    /// Queues the answer as send_loop does and sends it; the states of its rows, in order.
+    async fn send_answer(app: &App, tg: &Tg, asked: &Message, answer: &Message) -> Vec<String> {
+        let (text, buttons, files) = outgoing(app, answer, Some(asked)).unwrap();
+        app.db.tg_queue(answer.id, &html::split(&text), buttons.map(|b| b.to_string()).as_deref(), &files);
+        send_queued(app, tg).await;
+        let c = rusqlite::Connection::open(app.cfg.data_dir.join("app.sqlite")).unwrap();
+        let mut q = c.prepare("SELECT state FROM telegram_out WHERE source = ? ORDER BY part").unwrap();
+        q.query_map([answer.id], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// (method, body) of each request.
+    fn sent(seen: &Seen) -> Vec<(String, String)> {
+        seen.lock().unwrap().drain(..).map(|(p, b)| (p.rsplit('/').next().unwrap().to_string(), String::from_utf8_lossy(&b).into_owned())).collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_answer_sends_the_files_it_names() {
+        let app = app("send");
+        app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        let ws = app.cfg.workspace.clone();
+        std::fs::write(ws.join("a.png"), "PNGDATA").unwrap();
+        std::fs::write(ws.join("r b.pdf"), "PDFDATA").unwrap();
+        let (tg, seen) = fake(|_, _| ok(json!({}))).await;
+        let (asked, answer) = answered(&app, &format!("Ecco\nSend file: {}\n  Send file: {}\nfine", ws.join("a.png").display(), ws.join("r b.pdf").display()));
+        assert_eq!(send_answer(&app, &tg, &asked, &answer).await, ["sent", "sent", "sent"]);
+        let s = sent(&seen);
+        assert_eq!(s.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["sendMessage", "sendPhoto", "sendDocument"]);
+        assert!(s[0].1.contains("Ecco\\nfine") && !s[0].1.contains("Send file"), "{}", s[0].1);
+        assert!(s[1].1.contains("name=\"photo\"; filename=\"a.png\"") && s[1].1.contains("PNGDATA") && s[1].1.contains("name=\"chat_id\"\r\n\r\n42"));
+        assert!(s[2].1.contains("name=\"document\"; filename=\"r_b.pdf\"") && s[2].1.contains("PDFDATA"));
+        // Only files: no text part. Over 5: a note.
+        let many: Vec<String> = (0..7).map(|_| format!("Send file: {}", ws.join("a.png").display())).collect();
+        let (asked, answer) = answered(&app, &many.join("\n"));
+        assert_eq!(send_answer(&app, &tg, &asked, &answer).await.len(), 6);
+        let s = sent(&seen);
+        assert!(s[0].0 == "sendMessage" && s[0].1.contains("2 file non inviati"), "{s:?}");
+        let (asked, answer) = answered(&app, &format!("Send file: {}", ws.join("a.png").display()));
+        assert_eq!(send_answer(&app, &tg, &asked, &answer).await, ["sent"]);
+        // Not an answer to Telegram: the line stays text, nothing is sent.
+        let b = app.db.bots()[0].clone();
+        let web = app.db.add_message(&b.id, "user", "dal web", None, false, None);
+        assert!(outgoing(&app, &answer, Some(&web)).is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn files_out_of_bounds_are_not_sent() {
+        use std::os::unix::fs::symlink;
+        let app = app("bounds");
+        let b = app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        let (ws, data) = (app.cfg.workspace.clone(), app.cfg.data_dir.clone());
+        let outside = std::env::temp_dir().join(format!("sb-tg-outside-{}", std::process::id()));
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "x").unwrap();
+        std::fs::write(ws.join("ok.txt"), "x").unwrap();
+        std::fs::write(ws.join(".env"), "x").unwrap();
+        std::fs::write(ws.join("copy.sqlite-wal"), "x").unwrap();
+        std::fs::write(data.join("vapid.key"), "x").unwrap();
+        std::fs::File::create(ws.join("huge.bin")).unwrap().set_len(MAX_OUT + 1).unwrap();
+        symlink(ws.join("ok.txt"), ws.join("link.txt")).unwrap();
+        symlink(&outside, ws.join("out")).unwrap();
+        let att = app.bot_dir(&b.id).join("attachments/tg-1");
+        std::fs::create_dir_all(&att).unwrap();
+        std::fs::write(att.join("in.txt"), "x").unwrap();
+        let (tg, seen) = fake(|_, _| ok(json!({}))).await;
+        let bad = [
+            outside.join("secret.txt"),
+            ws.join("out/secret.txt"),
+            ws.join("link.txt"),
+            ws.join(".env"),
+            ws.join("copy.sqlite-wal"),
+            data.join("app.sqlite"),
+            data.join("vapid.key"),
+            ws.join("huge.bin"),
+            ws.join("missing.txt"),
+            ws.join("../vapid.key"),
+        ];
+        for p in &bad {
+            let (asked, answer) = answered(&app, &format!("Send file: {}", p.display()));
+            assert_eq!(send_answer(&app, &tg, &asked, &answer).await, ["failed"], "{}", p.display());
+            send_queued(&app, &tg).await; // the notice
+            let s = sent(&seen);
+            let name = p.file_name().unwrap().to_string_lossy().replace(' ', "_");
+            assert!(s.len() == 1 && s[0].0 == "sendMessage" && s[0].1.contains(&format!("File non inviato (non consentito o non trovato): {name}")), "{s:?}");
+            assert!(!s[0].1.contains(&*outside.to_string_lossy()) && !s[0].1.contains(&*ws.to_string_lossy()), "never the path");
+        }
+        for p in [ws.join("ok.txt"), att.join("in.txt")] {
+            let (asked, answer) = answered(&app, &format!("Send file: {}", p.display()));
+            assert_eq!(send_answer(&app, &tg, &asked, &answer).await, ["sent"], "{}", p.display());
+        }
+        std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_photo_goes_once_as_a_document_and_an_unsure_one_never_again() {
+        let app = app("photo-out");
+        app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        let ws = app.cfg.workspace.clone();
+        std::fs::write(ws.join("p.png"), "PNG").unwrap();
+        std::fs::File::create(ws.join("big.png")).unwrap().set_len(PHOTO_MAX + 1).unwrap();
+        let (tg, seen) = fake(|p, _| if p.ends_with("/sendPhoto") { (400, br#"{"ok":false,"description":"Bad Request: IMAGE_PROCESS_FAILED"}"#.to_vec()) } else { ok(json!({})) }).await;
+        let (asked, answer) = answered(&app, &format!("Send file: {}", ws.join("p.png").display()));
+        assert_eq!(send_answer(&app, &tg, &asked, &answer).await, ["sent"]);
+        assert_eq!(sent(&seen).into_iter().map(|s| s.0).collect::<Vec<_>>(), ["sendPhoto", "sendDocument"]);
+        let (asked, answer) = answered(&app, &format!("Send file: {}", ws.join("big.png").display()));
+        assert_eq!(send_answer(&app, &tg, &asked, &answer).await, ["sent"]);
+        assert_eq!(sent(&seen).into_iter().map(|s| s.0).collect::<Vec<_>>(), ["sendDocument"], "over 10 MB: a document");
+        // No clear answer: uncertain, never again, not even as a document or after a restart.
+        let (tg, seen) = fake(|_, _| (502, vec![])).await;
+        let (asked, answer) = answered(&app, &format!("Send file: {}", ws.join("p.png").display()));
+        assert_eq!(send_answer(&app, &tg, &asked, &answer).await, ["uncertain"]);
+        assert_eq!(sent(&seen).into_iter().map(|s| s.0).collect::<Vec<_>>(), ["sendPhoto"]);
+        app.db.tg_unsure();
+        assert!(app.db.tg_next().is_none());
     }
 }
