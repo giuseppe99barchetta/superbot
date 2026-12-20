@@ -136,6 +136,8 @@ async fn main() {
     let data_dir = abs(env("DATA_DIR", "data"));
     let workspace = abs(env("WORKSPACE_DIR", "workspace"));
     std::fs::create_dir_all(&data_dir).expect("create DATA_DIR");
+    // A restore from the app: applied (or rolled back) before anything opens the database.
+    let restored = backup::apply_pending(&data_dir);
     push::init(&data_dir).expect("load DATA_DIR/vapid.key");
     // Tasks are kept apart by the real path of their folders.
     std::fs::create_dir_all(workspace.join("tasks")).expect("create WORKSPACE_DIR");
@@ -162,6 +164,12 @@ async fn main() {
         limits,
     }, screens);
 
+    // After a restore: the folders and memories of restored Bots that aren't on disk.
+    if restored {
+        for bot in app.db.bots() {
+            app.init_bot_files(&bot);
+        }
+    }
     // First start: create the primary Bot.
     if app.db.bots().is_empty() {
         let name = env("PRIMARY_BOT_NAME", "Assistant");
@@ -268,17 +276,22 @@ async fn main() {
         use tokio::signal::unix::{signal, SignalKind};
         let (mut term, mut int) = (signal(SignalKind::terminate()).unwrap(), signal(SignalKind::interrupt()).unwrap());
         tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} }
-        shutdown_app.shutdown();
-        for _ in 0..60 {
-            if shutdown_app.is_idle() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        std::process::exit(0);
+        stop_and_exit(&shutdown_app).await;
     });
 
     axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
+}
+
+/// Stops the agents, waits up to 6 s for them, and exits 0: the service manager starts botd again.
+async fn stop_and_exit(app: &App) -> ! {
+    app.shutdown();
+    for _ in 0..60 {
+        if app.is_idle() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    std::process::exit(0);
 }
 
 // Errors

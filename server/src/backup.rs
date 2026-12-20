@@ -8,7 +8,7 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use rusqlite::{params, Connection, OpenFlags};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -22,6 +22,8 @@ const GIB: u64 = 1 << 30;
 
 /// Table name -> its column names, sorted.
 pub type Schema = BTreeMap<String, Vec<String>>;
+/// The tables of this binary, and its triggers and views as `type:name`.
+pub type Known = (Schema, BTreeSet<String>);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -364,6 +366,405 @@ pub fn decrypt(mut r: impl Read, mut w: impl Write, pass: &str) -> std::io::Resu
     Err(bad())
 }
 
+// Restore. `check` is the dry run; `prepare` stages the files in DATA_DIR/restore/new and writes the
+// journal restore/plan.json; `apply_pending` swaps them in at the next start, before the database opens,
+// and rolls back if the new database doesn't open.
+
+/// A private copy of a backup in `dir/.staging`, decrypted; removed when dropped.
+pub struct Staged(pub PathBuf);
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Copies backup `name` of `dir` to `dir/.staging`, decrypting a `.enc` one: what is checked and
+/// restored is this copy, which nobody else changes. Errors: `not_found`, `wrong_passphrase_or_damaged`, `io`.
+pub fn stage_copy(dir: &Path, name: &str, pass: Option<&str>) -> Result<Staged, &'static str> {
+    let it = item(dir, name).ok_or("not_found")?;
+    let staging = dir.join(".staging");
+    ensure_dir(&staging).map_err(io)?;
+    let s = Staged(staging.join(format!("{}.sbk", crate::random_hex(8))));
+    let mut out = new_file(&s.0).map_err(io)?;
+    let src = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(dir.join(name)).map_err(io)?;
+    let r = if it.encrypted { decrypt(std::io::BufReader::new(src), &mut out, pass.unwrap_or_default()) } else { std::io::copy(&mut &src, &mut out).map(|_| ()) };
+    match r.and_then(|_| out.sync_all()) {
+        Ok(()) => Ok(s),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => Err("wrong_passphrase_or_damaged"),
+        Err(e) => Err(io(e)),
+    }
+}
+
+/// Triggers and views by name.
+fn objects_of(c: &Connection) -> rusqlite::Result<BTreeSet<String>> {
+    c.prepare("SELECT type || ':' || name FROM sqlite_master WHERE type IN ('trigger', 'view')")?.query_map([], |r| r.get(0))?.collect()
+}
+
+/// What this binary's database holds: tables with their columns, triggers and views. From a new
+/// empty database in `tmp_dir`, once.
+pub fn known(tmp_dir: &Path) -> Result<&'static Known, &'static str> {
+    static KNOWN: std::sync::OnceLock<Known> = std::sync::OnceLock::new();
+    if let Some(k) = KNOWN.get() {
+        return Ok(k);
+    }
+    ensure_dir(tmp_dir).map_err(io)?;
+    let p = tmp_dir.join(format!("known-{}.sqlite", crate::random_hex(8)));
+    let r = crate::db::Db::open(&p).map_err(io).and_then(|db| {
+        drop(db);
+        let c = Connection::open(&p).map_err(io)?;
+        Ok((schema_of(&c).map_err(io)?, objects_of(&c).map_err(io)?))
+    });
+    for ext in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{ext}", p.display()));
+    }
+    let k = r?;
+    Ok(KNOWN.get_or_init(|| k))
+}
+
+/// Why a staged backup can't be restored, whatever the server is doing: `damaged` or `newer_schema`.
+fn verify(c: &Connection, known: &Known) -> Result<(), &'static str> {
+    integrity(c).map_err(|_| "damaged")?;
+    let format: String = c.query_row("SELECT value FROM sbk_meta WHERE key = 'format'", [], |r| r.get(0)).map_err(|_| "damaged")?;
+    if format != "1" {
+        return Err("damaged");
+    }
+    let schema = schema_of(c).map_err(|_| "damaged")?;
+    let newer = schema.iter().any(|(t, cols)| known.0.get(t).is_none_or(|k| cols.iter().any(|col| !k.contains(col))));
+    if newer || !objects_of(c).map_err(|_| "damaged")?.is_subset(&known.1) {
+        return Err("newer_schema");
+    }
+    let bots: BTreeSet<String> = c.prepare("SELECT id FROM bots").and_then(|mut s| s.query_map([], |r| r.get(0))?.collect()).map_err(|_| "damaged")?;
+    let mut s = c.prepare("SELECT path, size, sha256, data FROM sbk_files").map_err(|_| "damaged")?;
+    let mut rows = s.query([]).map_err(|_| "damaged")?;
+    while let Some(r) = rows.next().map_err(|_| "damaged")? {
+        let row = || -> rusqlite::Result<(String, i64, String, Vec<u8>)> { Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)) };
+        let (path, size, sha, data) = row().map_err(|_| "damaged")?;
+        let bot_ok = path.split('/').nth(1).is_none_or(|id| path == "USER.md" || bots.contains(id));
+        if !valid_path(&path) || !bot_ok || size != data.len() as i64 || sha != hex_sha256(&data) {
+            return Err("damaged");
+        }
+    }
+    Ok(())
+}
+
+fn count(c: &Connection, sql: &str) -> i64 {
+    c.query_row(sql, [], |r| r.get(0)).unwrap_or(0)
+}
+
+/// The dry run of restoring the staged copy `p` over the live database `live`. Changes nothing.
+/// `{ok, createdAt, commit, attachments, counts, diff, neutralize, disk, blockers}`; the caller adds
+/// the blockers of the running server (`busy`, `update`).
+pub fn check(p: &Path, live: &Path, known: &Known, disk: Option<(u64, u64)>) -> serde_json::Value {
+    let mut blockers = vec![];
+    let size = fs::metadata(p).map_or(0, |m| m.len());
+    if !room(disk, size, 3) {
+        blockers.push("disk_low");
+    }
+    let disk = serde_json::json!({ "need": size.saturating_mul(3).saturating_add(GIB), "free": disk.map_or(0, |d| d.0) });
+    let c = Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|_| "damaged").and_then(|c| verify(&c, known).map(|_| c));
+    let c = match c {
+        Ok(c) => c,
+        Err(b) => {
+            blockers.push(b);
+            return serde_json::json!({ "ok": false, "createdAt": 0, "commit": "", "attachments": false, "counts": {}, "diff": {}, "neutralize": {}, "disk": disk, "blockers": blockers });
+        }
+    };
+    let meta = |k: &str| c.query_row("SELECT value FROM sbk_meta WHERE key = ?", [k], |r| r.get::<_, String>(0)).unwrap_or_default();
+    let bots = |c: &Connection| -> BTreeMap<String, String> { c.prepare("SELECT id, name FROM bots").and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()).unwrap_or_default() };
+    let (mine, theirs) = (bots(&c), Connection::open_with_flags(live, OpenFlags::SQLITE_OPEN_READ_ONLY).map(|l| (bots(&l), count(&l, "SELECT count(*) FROM messages"))).unwrap_or_default());
+    let names = |a: &BTreeMap<String, String>, b: &BTreeMap<String, String>| a.iter().filter(|(id, _)| !b.contains_key(*id)).map(|(_, n)| n.clone()).collect::<Vec<_>>();
+    let messages = count(&c, "SELECT count(*) FROM messages");
+    serde_json::json!({
+        "ok": blockers.is_empty(),
+        "createdAt": meta("created_at").parse::<i64>().unwrap_or(0),
+        "commit": meta("commit"),
+        "attachments": meta("attachments") == "1",
+        "counts": {
+            "bots": mine.len(), "messages": messages, "tasks": count(&c, "SELECT count(*) FROM tasks"),
+            "routines": count(&c, "SELECT count(*) FROM routines"),
+            "memories": count(&c, "SELECT count(*) FROM sbk_files WHERE path LIKE '%MEMORY.md' OR path = 'USER.md'"),
+            "files": count(&c, "SELECT count(*) FROM sbk_files WHERE path LIKE 'bots/%/attachments/%'"),
+            "bytes": count(&c, "SELECT coalesce(sum(size), 0) FROM sbk_files"),
+        },
+        "diff": { "botsAdded": names(&mine, &theirs.0), "botsRemoved": names(&theirs.0, &mine), "messages": messages - theirs.1 },
+        "neutralize": {
+            "queuedTasks": count(&c, "SELECT count(*) FROM tasks WHERE status IN ('queued', 'running')"),
+            "queuedMessages": count(&c, "SELECT count(*) FROM messages WHERE status IN ('queued', 'running')"),
+            "telegramPending": count(&c, "SELECT count(*) FROM telegram_out WHERE state IN ('pending', 'sending')"),
+            "telegramIn": count(&c, "SELECT count(*) FROM telegram_in WHERE done = 0"),
+        },
+        "disk": disk,
+        "blockers": blockers,
+    })
+}
+
+#[derive(Serialize, serde::Deserialize, Default)]
+pub struct Plan {
+    /// staged, swapping, swapped, then done, rolled_back or rollback_failed.
+    pub phase: String,
+    pub source: String,
+    pub at: i64,
+    /// (target, new or none, previous), relative to DATA_DIR, in order.
+    pub moves: Vec<(String, Option<String>, String)>,
+    /// How many moves are complete.
+    pub done: usize,
+    /// Starts that tried to open the swapped-in database.
+    pub tries: u32,
+    pub error: Option<String>,
+    pub finished_at: Option<i64>,
+}
+
+pub fn plan_path(data: &Path) -> PathBuf {
+    data.join("restore/plan.json")
+}
+
+pub fn read_plan(data: &Path) -> Option<Plan> {
+    serde_json::from_str(&fs::read_to_string(plan_path(data)).ok()?).ok()
+}
+
+/// tmp + fsync + rename: a crash leaves the old journal or the new one, never half of one.
+fn save_plan(data: &Path, plan: &Plan) -> std::io::Result<()> {
+    let p = plan_path(data);
+    let tmp = p.with_extension("tmp");
+    let _ = fs::remove_file(&tmp);
+    let mut f = new_file(&tmp)?;
+    f.write_all(&serde_json::to_vec(plan)?)?;
+    f.sync_all()?;
+    fs::rename(&tmp, &p)?;
+    fs::File::open(p.parent().unwrap())?.sync_all()
+}
+
+/// A restore waits for the next start.
+pub fn pending(data: &Path) -> bool {
+    read_plan(data).is_some_and(|p| ["staged", "swapping", "swapped"].contains(&p.phase.as_str()))
+}
+
+/// Stages the checked copy `p` of backup `source` for the next start: the database without the
+/// backup's own tables, and its files written only under a new `DATA_DIR/restore/new`. The caller
+/// made the pre-restore backup and holds BUSY.
+pub fn prepare(p: &Path, data: &Path, source: &str) -> Result<(), &'static str> {
+    if pending(data) {
+        return Err("pending");
+    }
+    let root = data.join("restore");
+    ensure_dir(&root).map_err(io)?;
+    for d in ["new", "prev"] {
+        let _ = fs::remove_dir_all(root.join(d));
+    }
+    let _ = fs::remove_file(plan_path(data));
+    fs::DirBuilder::new().mode(0o700).create(root.join("new")).map_err(io)?;
+    let new = root.join("new").canonicalize().map_err(io)?;
+    let db = new.join("app.sqlite");
+    std::io::copy(&mut fs::File::open(p).map_err(io)?, &mut new_file(&db).map_err(io)?).map_err(io)?;
+    let c = Connection::open(&db).map_err(io)?;
+    c.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA journal_mode = DELETE;").map_err(io)?;
+    let attachments = c.query_row("SELECT value FROM sbk_meta WHERE key = 'attachments'", [], |r| r.get::<_, String>(0)).map_err(io)? == "1";
+    let bots: Vec<String> = c.prepare("SELECT id FROM bots").and_then(|mut s| s.query_map([], |r| r.get(0))?.collect()).map_err(io)?;
+    let mut paths = vec![];
+    {
+        let mut s = c.prepare("SELECT path, data FROM sbk_files").map_err(io)?;
+        let mut rows = s.query([]).map_err(io)?;
+        while let Some(r) = rows.next().map_err(io)? {
+            let (path, bytes): (String, Vec<u8>) = (r.get(0).map_err(io)?, r.get(1).map_err(io)?);
+            if !valid_path(&path) {
+                return Err("damaged");
+            }
+            // Only the validated parts, made by us under a folder we just made empty.
+            let target = new.join(&path);
+            fs::DirBuilder::new().recursive(true).mode(0o700).create(target.parent().unwrap()).map_err(io)?;
+            let mut f = new_file(&target).map_err(io)?;
+            f.write_all(&bytes).and_then(|_| f.sync_all()).map_err(io)?;
+            paths.push(path);
+        }
+    }
+    c.execute_batch("DROP TABLE sbk_meta; DROP TABLE sbk_files; VACUUM;").map_err(io)?;
+    integrity(&c)?;
+    drop(c);
+    fs::File::open(&db).and_then(|f| f.sync_all()).map_err(io)?;
+    let mv = |t: &str, n: bool| (t.to_string(), n.then(|| format!("restore/new/{t}")), format!("restore/prev/{t}"));
+    let mut moves = vec![mv("app.sqlite", true), mv("app.sqlite-wal", false), mv("app.sqlite-shm", false)];
+    moves.extend(paths.iter().filter(|p| !p.contains("/attachments/")).map(|p| mv(p, true)));
+    if attachments {
+        for id in bots.iter().filter(|id| valid_id(id)) {
+            fs::DirBuilder::new().recursive(true).mode(0o700).create(new.join(format!("bots/{id}/attachments"))).map_err(io)?;
+            moves.push(mv(&format!("bots/{id}/attachments"), true));
+        }
+    }
+    let plan = Plan { phase: "staged".into(), source: source.into(), at: crate::db::now(), moves, ..Default::default() };
+    save_plan(data, &plan).map_err(io)?;
+    eprintln!("backup: restore of {source} staged for the next start");
+    Ok(())
+}
+
+/// The jobs and messages of the backup's past never run again (they may have run since), and its
+/// Telegram messages are never sent again nor its updates handled again; old pauses are gone.
+fn neutralize(c: &Connection) -> rusqlite::Result<()> {
+    let t = c.unchecked_transaction()?;
+    t.execute("UPDATE tasks SET status = 'cancelled', error = 'Cancelled by a restore.', finished_at = ? WHERE status IN ('queued', 'running')", [crate::db::now()])?;
+    t.execute_batch(
+        "UPDATE messages SET status = 'done' WHERE status IN ('queued', 'running');
+         UPDATE telegram_out SET state = 'uncertain' WHERE state IN ('pending', 'sending');
+         UPDATE telegram_in SET done = 1 WHERE done = 0;
+         DELETE FROM kv WHERE key LIKE 'pause:%';",
+    )?;
+    t.commit()
+}
+
+/// The logins and push subscriptions of this machine, from the database the restore replaced: the
+/// user stays logged in. Best effort: without them the user logs in again.
+fn keep_logins(c: &Connection, prev: &Path) {
+    if !prev.exists() {
+        return;
+    }
+    let r = (|| -> rusqlite::Result<()> {
+        c.execute("ATTACH DATABASE ?1 AS prev", [prev.to_string_lossy()])?;
+        let t = c.unchecked_transaction()?;
+        for table in ["sessions", "push_subs"] {
+            let cols: Vec<String> = t
+                .prepare("SELECT name FROM pragma_table_info(?1, 'main') WHERE name IN (SELECT name FROM pragma_table_info(?1, 'prev'))")?
+                .query_map([table], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            if !cols.is_empty() {
+                let cols = cols.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ");
+                t.execute(&format!("INSERT OR IGNORE INTO main.{table} ({cols}) SELECT {cols} FROM prev.{table}"), [])?;
+            }
+        }
+        t.commit()?;
+        c.execute("DETACH DATABASE prev", []).map(|_| ())
+    })();
+    if let Err(e) = r {
+        eprintln!("backup: logins not kept after the restore: {e}");
+    }
+}
+
+/// Opens the swapped-in database like a start does, then neutralizes it and keeps the logins.
+fn open_new(data: &Path) -> Result<(), &'static str> {
+    let db = data.join("app.sqlite");
+    drop(crate::db::Db::open(&db).map_err(|_| "open")?);
+    let c = Connection::open(&db).map_err(|_| "open")?;
+    integrity(&c)?;
+    neutralize(&c).map_err(|_| "neutralize")?;
+    keep_logins(&c, &data.join("restore/prev/app.sqlite"));
+    Ok(())
+}
+
+fn exists(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_ok()
+}
+
+fn remove(p: &Path) -> std::io::Result<()> {
+    if fs::symlink_metadata(p)?.is_dir() { fs::remove_dir_all(p) } else { fs::remove_file(p) }
+}
+
+/// Moves `target -> prev` and `new -> target`, one move at a time, the journal saved after each.
+fn swap(data: &Path, plan: &mut Plan) -> std::io::Result<()> {
+    plan.phase = "swapping".into();
+    save_plan(data, plan)?;
+    for i in plan.done..plan.moves.len() {
+        step(data, &plan.moves[i])?;
+        plan.done = i + 1;
+        save_plan(data, plan)?;
+    }
+    plan.phase = "swapped".into();
+    save_plan(data, plan)
+}
+
+fn step(data: &Path, (t, n, p): &(String, Option<String>, String)) -> std::io::Result<()> {
+    let (t, p) = (data.join(t), data.join(p));
+    if exists(&t) {
+        fs::create_dir_all(p.parent().unwrap())?;
+        fs::rename(&t, &p)?;
+    }
+    if let Some(n) = n {
+        fs::create_dir_all(t.parent().unwrap())?;
+        fs::rename(data.join(n), &t)?;
+    }
+    Ok(())
+}
+
+/// Puts back what the moves took, last first. A move is complete if counted as done, or if its
+/// new file is gone; then what is at its target is new and goes. True if all went back.
+fn roll_back(data: &Path, plan: &Plan) -> bool {
+    let mut ok = true;
+    for (i, (t, n, p)) in plan.moves.iter().enumerate().take(plan.done + 1).rev() {
+        let (t, p) = (data.join(t), data.join(p));
+        let complete = i < plan.done || n.as_ref().is_some_and(|n| !exists(&data.join(n)));
+        let r = (|| {
+            if complete && exists(&t) {
+                remove(&t)?;
+            }
+            if exists(&p) {
+                fs::rename(&p, &t)?;
+            }
+            Ok::<_, std::io::Error>(())
+        })();
+        if let Err(e) = r {
+            eprintln!("backup: can't put back {}: {e}", t.display());
+            ok = false;
+        }
+    }
+    ok
+}
+
+/// At start, before anything opens the database: applies a staged restore, or finishes or rolls
+/// back one a crash or kill interrupted. True when a restore was applied now. Without a journal it
+/// does nothing.
+pub fn apply_pending(data: &Path) -> bool {
+    let Some(mut plan) = read_plan(data) else { return false };
+    let safe = |s: &str| !s.is_empty() && Path::new(s).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !plan.moves.iter().all(|(t, n, p)| safe(t) && safe(p) && n.as_deref().is_none_or(safe)) {
+        eprintln!("backup: restore journal not valid, ignored");
+        return false;
+    }
+    let error = match plan.phase.as_str() {
+        "staged" => match swap(data, &mut plan) {
+            Ok(()) => None,
+            Err(e) => Some(io(e)),
+        },
+        // Killed while moving files: back to how it was.
+        "swapping" => Some("interrupted"),
+        "swapped" => None,
+        _ => return false,
+    };
+    let error = error.or_else(|| {
+        // A start that dies opening it (a panic, an abort) doesn't loop: the third try rolls back.
+        plan.tries += 1;
+        if plan.tries > 2 {
+            return Some("open");
+        }
+        if let Err(e) = save_plan(data, &plan) {
+            return Some(io(e));
+        }
+        std::panic::catch_unwind(|| open_new(data)).unwrap_or(Err("open")).err()
+    });
+    plan.finished_at = Some(crate::db::now());
+    match error {
+        None => {
+            plan.phase = "done".into();
+            for d in ["new", "prev"] {
+                let _ = fs::remove_dir_all(data.join("restore").join(d));
+            }
+            eprintln!("backup: restored {}", plan.source);
+        }
+        Some(e) => {
+            let ok = roll_back(data, &plan);
+            if ok {
+                for d in ["new", "prev"] {
+                    let _ = fs::remove_dir_all(data.join("restore").join(d));
+                }
+            }
+            plan.phase = if ok { "rolled_back" } else { "rollback_failed" }.into();
+            plan.error = Some(e.into());
+            eprintln!("backup: restore of {} failed ({e}), {}", plan.source, if ok { "previous data back" } else { "ROLLBACK INCOMPLETE: see DATA_DIR/restore/prev" });
+        }
+    }
+    if let Err(e) = save_plan(data, &plan) {
+        eprintln!("backup: can't save the restore journal: {e}");
+    }
+    plan.phase == "done"
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -552,5 +953,204 @@ pub(crate) mod tests {
         let mut dropped = e[..HEAD].to_vec();
         dropped.extend(&e[HEAD + block..]);
         wrong(&dropped, "first block removed");
+    }
+
+    /// Every file under `d` but `skip` folders and SQLite's shared memory, with its sha256.
+    fn hashes(d: &Path, skip: &[&str]) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        let mut todo = vec![d.to_path_buf()];
+        while let Some(x) = todo.pop() {
+            for e in fs::read_dir(&x).unwrap().flatten() {
+                let rel = e.path().strip_prefix(d).unwrap().to_string_lossy().into_owned();
+                if skip.contains(&rel.as_str()) || rel.ends_with("-shm") {
+                    continue;
+                }
+                let m = fs::symlink_metadata(e.path()).unwrap();
+                if m.is_dir() {
+                    todo.push(e.path());
+                } else {
+                    out.insert(rel, if m.is_file() { hex_sha256(&fs::read(e.path()).unwrap()) } else { "link".into() });
+                }
+            }
+        }
+        out
+    }
+
+    fn n(p: &Path, sql: &str) -> i64 {
+        Connection::open(p).unwrap().query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    /// A data dir with work in flight, and a backup of it taken then.
+    fn with_backup(tag: &str) -> (PathBuf, String, PathBuf) {
+        let (d, bot) = data_dir(tag);
+        let c = Connection::open(d.join("app.sqlite")).unwrap();
+        c.execute_batch(&format!(
+            "INSERT INTO messages (id, bot_id, role, text, status, created_at) VALUES (100, '{bot}', 'user', 'do it', 'queued', 1), (101, '{bot}', 'peer', 'run', 'running', 1);
+             INSERT INTO tasks (id, bot_id, asker_id, status, created_at) VALUES (100, '{bot}', 'user', 'queued', 1), (101, '{bot}', '{bot}', 'running', 1);
+             INSERT INTO telegram_out (source, part, text, state) VALUES (100, 0, 'a', 'pending'), (100, 1, 'b', 'sending'), (100, 2, 'c', 'sent');
+             INSERT INTO telegram_in (update_id, body, done) VALUES (7, '{{}}', 0), (8, '{{}}', 1);
+             INSERT INTO kv (key, value) VALUES ('pause:claude', 99999999999999), ('tg_cursor', 9);"
+        ))
+        .unwrap();
+        drop(c);
+        let out = d.join("backups");
+        let it = create(&d.join("app.sqlite"), &d, &out, "manual", true, ROOMY).unwrap();
+        (d, bot, out.join(it.name))
+    }
+
+    /// AC7, AC8.
+    #[test]
+    fn check_reports_and_refuses() {
+        let (d, bot, sbk) = with_backup("check");
+        let known = known(&d.join("tmp")).unwrap();
+        let live = crate::db::Db::open(&d.join("app.sqlite")).unwrap();
+        live.create_bot("Zed", "#fff", "bean", "claude", None, false);
+        let before = hashes(&d, &[]);
+        let r = check(&sbk, &d.join("app.sqlite"), known, ROOMY(&d));
+        assert_eq!(hashes(&d, &[]), before, "the dry run changed nothing");
+        assert_eq!(r["blockers"], serde_json::json!([]), "{r}");
+        assert_eq!((r["ok"].as_bool(), r["attachments"].as_bool(), r["commit"].as_str()), (Some(true), Some(true), Some(crate::update::commit())));
+        assert_eq!(r["counts"], serde_json::json!({ "bots": 1, "messages": 3, "tasks": 2, "routines": 0, "memories": 2, "files": 1, "bytes": 22 }));
+        assert_eq!(r["diff"], serde_json::json!({ "botsAdded": [], "botsRemoved": ["Zed"], "messages": 0 }));
+        assert_eq!(r["neutralize"], serde_json::json!({ "queuedTasks": 2, "queuedMessages": 2, "telegramPending": 2, "telegramIn": 1 }));
+        assert_eq!(check(&sbk, &d.join("app.sqlite"), known, Some((GIB, 100 * GIB)))["blockers"], serde_json::json!(["disk_low"]));
+        drop(live);
+
+        // Each change on a copy: what `check` says.
+        let bad = |why: &str, sql: &str, want: &str| {
+            let p = d.join("bad.sbk");
+            fs::copy(&sbk, &p).unwrap();
+            Connection::open(&p).unwrap().execute_batch(sql).unwrap();
+            assert_eq!(check(&p, &d.join("app.sqlite"), known, ROOMY(&d))["blockers"], serde_json::json!([want]), "{why}");
+        };
+        bad("sha of a file", "UPDATE sbk_files SET data = X'00' || data WHERE path = 'USER.md'", "damaged");
+        bad("size of a file", "UPDATE sbk_files SET size = size + 1 WHERE path = 'USER.md'", "damaged");
+        bad("format", "UPDATE sbk_meta SET value = '2' WHERE key = 'format'", "damaged");
+        bad("bot not in the backup", &format!("UPDATE sbk_files SET path = 'bots/zz/MEMORY.md' WHERE path = 'bots/{bot}/MEMORY.md'"), "damaged");
+        for path in ["../x", "/etc/passwd", "bots/../../x", "bots/ABC/MEMORY.md", &format!("bots/{bot}/browser/Cookies"), "USER.md\\x", &format!("bots/{bot}/attachments/a/b/c")] {
+            bad(path, &format!("UPDATE sbk_files SET path = '{path}' WHERE path = 'USER.md'"), "damaged");
+        }
+        bad("NUL in a path", "UPDATE sbk_files SET path = 'USER.md' || char(0) WHERE path = 'USER.md'", "damaged");
+        bad("a new column", "ALTER TABLE bots ADD COLUMN x TEXT", "newer_schema");
+        bad("a new table", "CREATE TABLE future (a)", "newer_schema");
+        bad("a new trigger", "CREATE TRIGGER evil AFTER INSERT ON bots BEGIN DELETE FROM messages; END", "newer_schema");
+        let p = d.join("bad.sbk");
+        fs::write(&p, "not a database at all").unwrap();
+        assert_eq!(check(&p, &d.join("app.sqlite"), known, ROOMY(&d))["blockers"], serde_json::json!(["damaged"]), "not SQLite");
+        let mut raw = fs::read(&sbk).unwrap();
+        let len = raw.len();
+        raw[4096..len / 2].fill(0x55);
+        fs::write(&p, raw).unwrap();
+        assert_eq!(check(&p, &d.join("app.sqlite"), known, ROOMY(&d))["blockers"], serde_json::json!(["damaged"]), "pages overwritten");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// AC6 on files: a wrong passphrase leaves nothing in .staging; the right one gives the same bytes.
+    #[test]
+    fn staging_decrypts_or_leaves_nothing() {
+        let (d, _, sbk) = with_backup("stage");
+        let dir = sbk.parent().unwrap();
+        let name = "superbot-20261220-120000-uploaded.sbk.enc";
+        encrypt(fs::File::open(&sbk).unwrap(), fs::File::create(dir.join(name)).unwrap(), "a long passphrase").unwrap();
+        assert_eq!(stage_copy(dir, name, Some("not the passphrase")).err(), Some("wrong_passphrase_or_damaged"));
+        assert_eq!(stage_copy(dir, name, None).err(), Some("wrong_passphrase_or_damaged"));
+        assert_eq!(fs::read_dir(dir.join(".staging")).unwrap().count(), 0);
+        let s = stage_copy(dir, name, Some("a long passphrase")).unwrap();
+        assert_eq!(fs::read(&s.0).unwrap(), fs::read(&sbk).unwrap());
+        drop(s);
+        assert_eq!(fs::read_dir(dir.join(".staging")).unwrap().count(), 0);
+        assert_eq!(stage_copy(dir, "superbot-20261220-120000-manual.sbk", None).err(), Some("not_found"));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// AC10, AC11, AC13, AC15: applied at the next start; nothing of the past runs again.
+    #[test]
+    fn a_restore_applies_at_the_next_start() {
+        let (d, bot, sbk) = with_backup("apply");
+        assert!(!apply_pending(&d), "no journal: nothing to do");
+        assert!(!d.join("restore").exists());
+        let want = hashes(&d, &["backups", "app.sqlite", format!("bots/{bot}/attachments/link.txt").as_str()]);
+        // After the backup: a new Bot, a changed memory, a new login.
+        let live = crate::db::Db::open(&d.join("app.sqlite")).unwrap();
+        let zed = live.create_bot("Zed", "#fff", "bean", "claude", None, false).id;
+        drop(live);
+        fs::write(d.join(format!("bots/{bot}/MEMORY.md")), "changed").unwrap();
+        fs::write(d.join(format!("bots/{bot}/attachments/new.txt")), "new").unwrap();
+        Connection::open(d.join("app.sqlite")).unwrap().execute("INSERT INTO sessions VALUES ('keep-me', 1, 1, 9999999999999)", []).unwrap();
+        prepare(&staged(&sbk), &d, "x.sbk").unwrap();
+        assert_eq!(prepare(&staged(&sbk), &d, "x.sbk").err(), Some("pending"), "one at a time");
+        assert!(apply_pending(&d));
+        let db = d.join("app.sqlite");
+        let mut got = hashes(&d, &["backups", "app.sqlite", "restore", format!("bots/{zed}").as_str()]);
+        got.retain(|k, _| !k.starts_with("app.sqlite"));
+        assert_eq!(got, want, "memories and attachments are the backup's");
+        assert_eq!(n(&db, "SELECT count(*) FROM bots"), 1);
+        assert_eq!(n(&db, "SELECT count(*) FROM sessions WHERE key IN ('keep-me', 'MARKER-SECRET-session')"), 2, "the user stays logged in");
+        assert_eq!(n(&db, "SELECT count(*) FROM push_subs"), 1);
+        assert_eq!(n(&db, "SELECT count(*) FROM tasks WHERE status = 'cancelled' AND error = 'Cancelled by a restore.' AND finished_at > 0"), 2);
+        assert_eq!(n(&db, "SELECT count(*) FROM messages WHERE status IN ('queued', 'running')"), 0);
+        assert_eq!(n(&db, "SELECT count(*) FROM telegram_out WHERE state = 'uncertain'"), 2);
+        assert_eq!(n(&db, "SELECT count(*) FROM telegram_in WHERE done = 0"), 0);
+        assert_eq!(n(&db, "SELECT count(*) FROM kv WHERE key LIKE 'pause:%'"), 0);
+        assert_eq!(n(&db, "SELECT value FROM kv WHERE key = 'tg_cursor'"), 9);
+        assert_eq!(n(&db, "SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'searchable'"), 1, "search works");
+        assert_eq!(n(&db, "SELECT count(*) FROM sqlite_master WHERE name LIKE 'sbk%'"), 0);
+        let plan = read_plan(&d).unwrap();
+        assert_eq!((plan.phase.as_str(), plan.error, plan.source.as_str()), ("done", None, "x.sbk"));
+        assert!(!d.join("restore/new").exists() && !d.join("restore/prev").exists());
+        let after = hashes(&d, &[]);
+        assert!(!apply_pending(&d), "a second start does nothing");
+        assert_eq!(hashes(&d, &[]), after);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    fn staged(sbk: &Path) -> PathBuf {
+        let p = sbk.with_extension("copy");
+        fs::copy(sbk, &p).unwrap();
+        p
+    }
+
+    /// AC12: killed in the middle of the moves, or a new database that doesn't open: all goes back.
+    #[test]
+    fn a_failed_restore_rolls_back() {
+        for case in ["0", "1", "3+half", "half", "all", "bad db", "panic"] {
+            let (d, bot, sbk) = with_backup(&format!("rb-{}", case.replace([' ', '+'], "")));
+            Connection::open(d.join("app.sqlite")).unwrap().execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS t (a); INSERT INTO t VALUES (1);").unwrap();
+            fs::write(d.join(format!("bots/{bot}/MEMORY.md")), "after the backup").unwrap();
+            prepare(&staged(&sbk), &d, "x.sbk").unwrap();
+            let before = hashes(&d, &["restore", "backups"]);
+            let mut plan = read_plan(&d).unwrap();
+            let k = match case {
+                "0" => 0,
+                "1" => 1,
+                "3+half" => 3,
+                "half" => plan.moves.len() / 2,
+                _ => plan.moves.len(),
+            };
+            match case {
+                "bad db" => fs::write(d.join("restore/new/app.sqlite"), "garbage").unwrap(),
+                "panic" => plan.tries = 2,
+                _ => {
+                    for m in &plan.moves[..k] {
+                        step(&d, m).unwrap();
+                    }
+                    if case == "3+half" {
+                        // Killed between the two renames of a move: the old file is in prev, the new one not yet in place.
+                        fs::create_dir_all(d.join("restore/prev")).unwrap();
+                        fs::rename(d.join(&plan.moves[3].0), d.join(&plan.moves[3].2)).unwrap();
+                    }
+                    (plan.phase, plan.done) = ("swapping".into(), k);
+                }
+            }
+            save_plan(&d, &plan).unwrap();
+            assert!(!apply_pending(&d), "{case}");
+            assert_eq!(hashes(&d, &["restore", "backups"]), before, "{case}");
+            let plan = read_plan(&d).unwrap();
+            assert_eq!(plan.phase, "rolled_back", "{case}");
+            assert_eq!(plan.error.as_deref(), Some(if matches!(case, "bad db" | "panic") { "open" } else { "interrupted" }), "{case}");
+            assert_eq!(n(&d.join("app.sqlite"), "SELECT count(*) FROM t"), 1, "{case}: the old database");
+            assert!(!apply_pending(&d));
+            fs::remove_dir_all(&d).unwrap();
+        }
     }
 }
