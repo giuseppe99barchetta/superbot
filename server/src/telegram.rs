@@ -68,6 +68,8 @@ enum Reply {
 struct Tg {
     token: String,
     chat: i64,
+    /// The Bot API's address: Telegram's, or a stand-in in tests.
+    base: String,
 }
 
 enum Fail {
@@ -128,7 +130,7 @@ pub fn start(app: Arc<App>) {
         if wait > 0 {
             tokio::time::sleep(Duration::from_millis(wait as u64)).await;
         }
-        let tg = Tg { token, chat };
+        let tg = Tg { token, chat, base: "https://api.telegram.org".into() };
         let wake = Arc::new(Notify::new());
         tokio::spawn(send_loop(app.clone(), tg.clone(), wake.clone()));
         tokio::spawn(commands_loop(app.clone(), tg.clone()));
@@ -208,8 +210,8 @@ fn bridge_state(file: &std::path::Path) -> Result<Option<(Option<i64>, i64)>, St
 async fn call(tg: &Tg, method: &str, body: &Value, max_time: u64) -> Result<Value, Fail> {
     let data = body.to_string().replace('\\', "\\\\").replace('"', "\\\"");
     let config = format!(
-        "url = \"https://api.telegram.org/bot{}/{method}\"\nheader = \"Content-Type: application/json\"\ndata-binary = \"{data}\"\nsilent\nmax-time = {max_time}\nwrite-out = \"\\n%{{http_code}}\"\n",
-        tg.token
+        "url = \"{}/bot{}/{method}\"\nheader = \"Content-Type: application/json\"\ndata-binary = \"{data}\"\nsilent\nmax-time = {max_time}\nwrite-out = \"\\n%{{http_code}}\"\n",
+        tg.base, tg.token
     );
     let mut child = tokio::process::Command::new("curl")
         .no_secrets()
@@ -314,12 +316,26 @@ async fn pause(app: &App, f: &Fail, what: &str) {
     tokio::time::sleep(Duration::from_secs(secs)).await;
 }
 
-/// Is it from the user, in their private chat? Forwards, edits, and other kinds are not.
+/// Kinds of message refused by name. Checked before a file: an animation carries a `document` too.
+const OTHER_KINDS: [&str; 13] = ["animation", "audio", "video", "video_note", "sticker", "contact", "location", "venue", "poll", "dice", "game", "story", "paid_media"];
+
+/// The file a message brings: Ok("photo" | "document" | "voice"), Err(kind) for one we don't take, None for none.
+fn kind(m: &Value) -> Option<Result<&'static str, &'static str>> {
+    if let Some(k) = OTHER_KINDS.iter().find(|k| m.get(**k).is_some_and(|v| !v.is_null())) {
+        return Some(Err(k));
+    }
+    if m["photo"].as_array().is_some_and(|a| !a.is_empty()) {
+        return Some(Ok("photo"));
+    }
+    ["document", "voice"].into_iter().find(|k| m[*k].is_object()).map(Ok)
+}
+
+/// Is it from the user, in their private chat, with text, a caption, or a file? Forwards and edits are not.
 fn mine(tg: &Tg, m: &Value) -> bool {
     m["chat"]["type"] == json!("private")
         && m["chat"]["id"].as_i64() == Some(tg.chat)
         && m["from"]["id"].as_i64() == Some(tg.chat)
-        && m["text"].is_string()
+        && (m["text"].is_string() || m["caption"].is_string() || kind(m).is_some())
         && !m.as_object().is_some_and(|o| o.keys().any(|k| k.starts_with("forward") || ["via_bot", "sender_chat", "edit_date"].contains(&k.as_str())))
 }
 
@@ -343,7 +359,16 @@ async fn handle(app: &Arc<App>, tg: &Tg, update: i64, u: &Value, bridge_mid: i64
     }
     let m = &u["message"];
     // The bridge delivered up to bridge_mid before botd took over.
-    let (deliver, reply) = if mine(tg, m) && m["message_id"].as_i64().unwrap_or(0) > bridge_mid { route(app, m) } else { (None, None) };
+    let (deliver, reply) = match kind(m) {
+        _ if !mine(tg, m) || m["message_id"].as_i64().unwrap_or(0) <= bridge_mid => (None, None),
+        Some(Err(k)) => (None, Some(Reply::Plain(format!("Tipo non supportato: {k}")))),
+        Some(Ok(_)) => match route(app, m, true) {
+            // A file goes only to a Bot: a command, or an error, never takes it.
+            (_, Some(_)) => (None, Some(Reply::Plain("I comandi non accettano file.".into()))),
+            r => r,
+        },
+        None => route(app, m, false),
+    };
     if deliver.is_none() && reply.is_none() && !mine(tg, m) {
         log("ignored an update from another chat or of another kind");
     }
@@ -377,9 +402,9 @@ async fn handle(app: &Arc<App>, tg: &Tg, update: i64, u: &Value, bridge_mid: i64
     }
 }
 
-/// Where a message goes: (Bot, text), or a reply for the user.
-fn route(app: &App, m: &Value) -> (Option<(String, String)>, Option<Reply>) {
-    let text = m["text"].as_str().unwrap_or("").trim();
+/// Where a message goes: (Bot, text), or a reply for the user. With a `file` the text may be empty.
+fn route(app: &App, m: &Value, file: bool) -> (Option<(String, String)>, Option<Reply>) {
+    let text = m["text"].as_str().or(m["caption"].as_str()).unwrap_or("").trim();
     let bots = app.db.bots();
     let (bot, text) = match text.strip_prefix('/') {
         None => match bots.iter().find(|b| b.primary) {
@@ -414,13 +439,13 @@ fn route(app: &App, m: &Value) -> (Option<(String, String)>, Option<Reply>) {
                         None => plain(format!("No task #{id}.")),
                     };
                 }
-                (_, [b], rest) if !rest.is_empty() => (*b, rest),
+                (_, [b], rest) if !rest.is_empty() || file => (*b, rest),
                 (_, [_], _) => return plain(format!("Write the message after the name: /{cmd} text")),
                 _ => return plain("No Bot by that name. /bots lists them.".into()),
             }
         }
     };
-    ((!text.is_empty()).then(|| (bot.id.clone(), text.to_string())), None)
+    ((!text.is_empty() || file).then(|| (bot.id.clone(), text.to_string())), None)
 }
 
 /// Text that Markdown shows as it is.
@@ -788,7 +813,7 @@ mod tests {
 
     #[test]
     fn only_the_users_private_texts() {
-        let tg = Tg { token: String::new(), chat: 42 };
+        let tg = Tg { token: String::new(), chat: 42, base: String::new() };
         let m = |extra: Value| {
             let mut m = json!({ "message_id": 1, "chat": { "id": 42, "type": "private" }, "from": { "id": 42 }, "text": "hi" });
             m.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
@@ -800,6 +825,138 @@ mod tests {
         assert!(!mine(&tg, &m(json!({ "from": { "id": 7 } }))));
         assert!(!mine(&tg, &m(json!({ "forward_origin": {} }))));
         assert!(!mine(&tg, &m(json!({ "text": null, "photo": [] }))));
+        assert!(!mine(&tg, &m(json!({ "edit_date": 1 }))));
+        assert!(!mine(&tg, &m(json!({ "text": null, "via_bot": {}, "document": {} }))));
+        assert!(mine(&tg, &m(json!({ "text": null, "photo": [{ "file_id": "a" }] }))));
+        assert!(mine(&tg, &m(json!({ "text": null, "caption": "c", "document": {} }))));
+        assert!(mine(&tg, &m(json!({ "text": null, "voice": {} }))));
+        assert!(mine(&tg, &m(json!({ "text": null, "sticker": {} }))), "answered with \"not supported\"");
+        assert!(!mine(&tg, &m(json!({ "text": null, "photo": [{}], "chat": { "id": 43, "type": "private" } }))));
+        assert_eq!(kind(&json!({ "animation": {}, "document": {} })), Some(Err("animation")));
+        assert_eq!(kind(&json!({ "document": {}, "caption": "x" })), Some(Ok("document")));
+        assert_eq!(kind(&json!({ "text": "x" })), None);
+    }
+
+    #[test]
+    fn file_names_stay_in_their_folder() {
+        use crate::frontend::safe_name;
+        for (name, want) in [
+            ("../../x\n.sh", Some("x_.sh")),
+            ("..", None),
+            (".", None),
+            ("", None),
+            ("a/", None),
+            ("C:\\Users\\x.pdf", Some("x.pdf")),
+            ("città è.txt", Some("citt___.txt")),
+            ("report-1_v2.pdf", Some("report-1_v2.pdf")),
+        ] {
+            assert_eq!(safe_name(name).as_deref(), want, "{name:?}");
+        }
+        assert_eq!(safe_name(&"a".repeat(300)).unwrap().len(), 120);
+    }
+
+    type Seen = Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
+    type Handler = Arc<dyn Fn(&str, &[u8]) -> (u16, Vec<u8>) + Send + Sync>;
+
+    /// A Telegram on 127.0.0.1: answers each request with `h(path, body)` and keeps (path, body) in order.
+    async fn fake(h: impl Fn(&str, &[u8]) -> (u16, Vec<u8>) + Send + Sync + 'static) -> (Tg, Seen) {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (h, seen): (Handler, Seen) = (Arc::new(h), Default::default());
+        let s = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((sock, _)) = l.accept().await {
+                let (h, s) = (h.clone(), s.clone());
+                tokio::spawn(async move {
+                    let (r, mut w) = sock.into_split();
+                    let mut r = BufReader::new(r);
+                    let mut line = String::new();
+                    r.read_line(&mut line).await.unwrap();
+                    let path = line.split(' ').nth(1).unwrap_or("").to_string();
+                    let (mut len, mut cont) = (0, false);
+                    loop {
+                        let mut l = String::new();
+                        r.read_line(&mut l).await.unwrap();
+                        let l = l.trim_end().to_ascii_lowercase();
+                        if l.is_empty() {
+                            break;
+                        }
+                        if let Some(v) = l.strip_prefix("content-length:") {
+                            len = v.trim().parse().unwrap();
+                        }
+                        cont |= l.starts_with("expect:");
+                    }
+                    if cont {
+                        w.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await.unwrap();
+                    }
+                    let mut body = vec![0; len];
+                    r.read_exact(&mut body).await.unwrap();
+                    let (code, out) = h(&path, &body);
+                    s.lock().unwrap().push((path, body));
+                    let head = format!("HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", out.len());
+                    let _ = w.write_all(head.as_bytes()).await;
+                    let _ = w.write_all(&out).await;
+                });
+            }
+        });
+        (Tg { token: "123:abc".into(), chat: 42, base }, seen)
+    }
+
+    fn ok(v: Value) -> (u16, Vec<u8>) {
+        (200, json!({ "ok": true, "result": v }).to_string().into_bytes())
+    }
+
+    /// A message of the user's, with `extra` fields, as update `id`.
+    fn update(id: i64, extra: Value) -> Value {
+        let mut m = json!({ "message_id": id, "chat": { "id": 42, "type": "private" }, "from": { "id": 42 } });
+        m.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        json!({ "update_id": id, "message": m })
+    }
+
+    /// Records and handles an update, as poll_loop does. The user's message, if any, and the replies queued.
+    async fn handled(app: &Arc<App>, tg: &Tg, u: Value) -> (Option<Message>, Vec<String>) {
+        let id = u["update_id"].as_i64().unwrap();
+        app.db.tg_store(&[(id, u.to_string())], id + 1).unwrap();
+        let before = app.db.last_id();
+        handle(app, tg, id, &u, 0).await;
+        let msg = app.db.message(before + 1).filter(|m| m.role == "user");
+        let mut replies = vec![];
+        while let Some((rid, text, ..)) = app.db.tg_next() {
+            app.db.tg_set(rid, "sent");
+            replies.push(text);
+        }
+        (msg, replies)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn calls_go_to_the_base_with_the_token_off_the_command_line() {
+        let (tg, seen) = fake(|p, _| if p.ends_with("/getMe") { ok(json!({ "id": 1 })) } else { (404, vec![]) }).await;
+        assert_eq!(call(&tg, "getMe", &json!({}), 5).await.ok(), Some(json!({ "id": 1 })));
+        assert!(matches!(call(&tg, "nope", &json!({}), 5).await, Err(Fail::Denied)));
+        assert_eq!(seen.lock().unwrap()[0].0, "/bot123:abc/getMe");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn files_with_commands_and_other_kinds_are_refused_unread() {
+        let app = app("kinds");
+        app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        let (tg, seen) = fake(|_, _| ok(json!({}))).await;
+        let doc = json!({ "file_id": "f", "file_name": "a.pdf", "file_size": 10 });
+        let (msg, r) = handled(&app, &tg, update(1, json!({ "caption": "/stato", "document": doc }))).await;
+        assert!(msg.is_none() && r == ["I comandi non accettano file."], "{r:?}");
+        for (i, k) in ["video", "sticker", "audio"].into_iter().enumerate() {
+            let (msg, r) = handled(&app, &tg, update(2 + i as i64, json!({ (k): { "file_id": "f" }, "caption": "ciao" }))).await;
+            assert!(msg.is_none() && r == [format!("Tipo non supportato: {k}")], "{k}: {r:?}");
+        }
+        // Another chat, a forward, an edit: nothing at all.
+        for (i, extra) in [json!({ "chat": { "id": 7, "type": "private" } }), json!({ "forward_origin": {} }), json!({ "edit_date": 5 })].into_iter().enumerate() {
+            let mut e = json!({ "document": doc });
+            e.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let (msg, r) = handled(&app, &tg, update(20 + i as i64, e)).await;
+            assert!(msg.is_none() && r.is_empty());
+        }
+        assert!(seen.lock().unwrap().is_empty(), "nothing downloaded");
     }
 
     fn app(name: &str) -> Arc<App> {
@@ -817,7 +974,7 @@ mod tests {
     }
 
     fn say(app: &App, text: &str) -> (Option<(String, String)>, Option<Reply>) {
-        route(app, &json!({ "text": text }))
+        route(app, &json!({ "text": text }), false)
     }
 
     #[test]
@@ -877,7 +1034,7 @@ mod tests {
         let app = app("stop");
         let b = app.db.create_bot("Main", "#000", "circle", "pi", None, true);
         let r = app.db.add_routine(&b.id, "r", "0 9 * * *", "do", "always");
-        let tg = Tg { token: String::new(), chat: 42 };
+        let tg = Tg { token: String::new(), chat: 42, base: String::new() };
         let press = |from: i64, data: String| answer_button(&app, &tg, &json!({ "from": { "id": from }, "message": { "chat": { "id": 42 } }, "data": data }));
         assert!(press(7, format!("stop:{}", now())).is_none(), "only the user");
         assert!(press(42, format!("stop:{}", now() - STOP_MS - 1)).unwrap().starts_with("Expired"));
