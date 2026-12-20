@@ -245,6 +245,8 @@ async fn main() {
         .route("/health", get(health))
         .route("/settings", get(get_settings).put(put_settings))
         .route("/router", get(get_router).put(put_router))
+        .route("/router/history/{id}/restore", post(restore_router))
+        .route("/router/proposals/{id}", post(decide_proposal))
         .route("/push/key", get(push::key))
         .route("/push/subscription", axum::routing::put(push::subscribe).delete(push::unsubscribe))
         .route("/push/test", post(push::test))
@@ -1025,6 +1027,13 @@ async fn get_router(State(app): State<AppState>, Extension(user): Extension<User
     });
     let mut v = v.await.map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't read the policy".into()))?;
     v["week"] = json!(app.db.claude_week().map(|(u, at)| json!({ "utilization": u, "resetsAt": at })));
+    let proposals: Vec<Value> = app.db.proposals(db::now() - router::tuning::WINDOW).into_iter().map(|p| {
+        let mut v = json!(p);
+        v["stats"] = serde_json::from_str(&p.stats).unwrap_or(Value::Null);
+        v
+    }).collect();
+    v["proposals"] = json!(proposals);
+    v["history"] = json!(app.db.policy_history(20).into_iter().map(|(id, source, note, at)| json!({ "id": id, "source": source, "note": note, "createdAt": at })).collect::<Vec<_>>());
     Ok(Json(v))
 }
 
@@ -1046,8 +1055,36 @@ async fn put_router(State(app): State<AppState>, Extension(user): Extension<User
             return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string(), "line": e.line }))));
         }
     }
-    app.db.set_router_text(text.as_deref()).map_err(|e| fail(ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't save: {e}"))))?;
+    app.db.set_router_text(text.as_deref(), "user", None).map_err(|e| fail(ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't save: {e}"))))?;
     get_router(State(app), Extension(user)).await.map_err(fail)
+}
+
+/// Puts a version from the history back in force, checked like a save (the Bots or the models may have changed since).
+async fn restore_router(State(app): State<AppState>, Extension(user): Extension<User>, Path(id): Path<i64>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let fail = |e: ApiError| (e.0, Json(json!({ "error": e.1 })));
+    user_only(user).map_err(fail)?;
+    let text = app.db.policy_version(id).ok_or_else(|| fail(not_found("Version")))?;
+    if let Some(t) = text.clone() {
+        let bots = app.db.bots();
+        let checked = tokio::task::spawn_blocking(move || router::parse(&t).and_then(|p| p.validate(&t, &bots, &adapters::models, true)));
+        if let Err(e) = checked.await.map_err(|_| fail(bad("Couldn't check the policy")))? {
+            return Err((StatusCode::CONFLICT, Json(json!({ "error": format!("Version #{id} isn't valid now: {e}"), "line": e.line }))));
+        }
+    }
+    let note = format!("version #{id}");
+    app.db.set_router_text(text.as_deref(), "restore", Some(&note)).map_err(|e| fail(ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't save: {e}"))))?;
+    get_router(State(app), Extension(user)).await.map_err(fail)
+}
+
+/// `{action: "approve" | "reject"}` on one of tuning's proposals. Approve applies it to the policy as it is now.
+async fn decide_proposal(State(app): State<AppState>, Extension(user): Extension<User>, Path(id): Path<i64>, Json(v): Json<Value>) -> Res {
+    user_only(user)?;
+    let action = v["action"].as_str().unwrap_or_default().to_string();
+    let done = tokio::task::spawn_blocking(move || app.decide_proposal(id, &action)).await;
+    match done.map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't decide".into()))? {
+        Ok(message) => Ok(Json(json!({ "message": message }))),
+        Err((code, e)) => Err(ApiError(StatusCode::from_u16(code).unwrap_or(StatusCode::CONFLICT), e)),
+    }
 }
 
 /// Skills and MCP servers of a harness, `?harness=<name>`: names only, never their config.

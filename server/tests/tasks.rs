@@ -6427,3 +6427,142 @@ fn v2_carries_the_context_by_resume_handoff_or_compact() {
     let n: i64 = s.db().query_row("SELECT count(*) FROM usage WHERE task_id = ?", [next], |r| r.get(0)).unwrap();
     assert_eq!(n, 2, "the compacting run is counted in the chain's cost");
 }
+
+#[test]
+fn v2_tuning_proposes_tries_in_shadow_and_applies_only_when_the_user_says() {
+    let mut s = telegram_with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    bot_auth(&s);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    // Without Codex's levels: its models can't be listed here, and saves are checked against them.
+    let full = routing_v2(r#""Ben""#);
+    let base = format!("{}{}", &full[..full.find("[levels.codex]").unwrap()], &full[full.find("[[rule]]").unwrap()..]);
+    assert!(base.contains("mode = \"off\""));
+    // mode = "off": a due week doesn't run.
+    s.json("PUT", "/api/router", json!({ "text": base }));
+    s.calm();
+    let docs: Vec<i64> = (0..5).map(|i| {
+        let t = s.delegate(&a, &["--kind", "docs", "Ben", &format!("Write doc {i}")]);
+        s.delivered(&a, t);
+        t
+    }).collect();
+    let last_at = |s: &Server| s.db().query_row("SELECT value FROM kv WHERE key = 'tuning:last_at'", [], |r| r.get::<_, i64>(0)).unwrap();
+    let proposals = |s: &Server| s.db().query_row("SELECT count(*) FROM router_proposal", [], |r| r.get::<_, i64>(0)).unwrap();
+    s.exec("INSERT INTO kv (key, value) VALUES ('tuning:last_at', 1)", []);
+    s.restart("TERM");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!((last_at(&s), proposals(&s)), (1, 0), "off: tuning doesn't run");
+
+    // propose, budgets locked: 5 docs chains at mid, 2 with a rejected review (40%) → docs up, on trial.
+    let policy = base.replace("mode = \"off\"", "mode = \"propose\"\nmin_sample = 5\nlocked = [\"task_budget.soft_limit_usd\", \"task_budget.hard_limit_usd\"]");
+    let user_ver = s.json("PUT", "/api/router", json!({ "text": policy }))["text"].clone();
+    assert_eq!(user_ver, json!(policy));
+    for t in &docs[..2] {
+        s.exec("INSERT INTO route_signal (task_id, root, code, detail, by, created_at) VALUES (?1, ?1, 'review_rejected', 'x', 'asker', ?2)", [*t, db_now()]);
+    }
+    s.restart("TERM");
+    until("tuning", || proposals(&s) == 1);
+    let row = |s: &Server| s.db().query_row("SELECT id, state, target, from_value, to_value FROM router_proposal", [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?))).unwrap();
+    let (id, state, target, from, to) = row(&s);
+    assert_eq!((state.as_str(), target.as_str(), from.as_str(), to.as_str()), ("trial", "kind.docs", "mid", "high"));
+    let ran = last_at(&s);
+    assert!(ran > 1);
+    // A restart in the same week doesn't run it again.
+    s.restart("KILL");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!((last_at(&s), proposals(&s)), (ran, 1));
+    bot_auth(&s); // a new start, a new token
+
+    // On trial: the candidate's level is logged, the model doesn't change.
+    let t = s.delegate(&a, &["--kind", "docs", "Ben", "One more doc"]);
+    s.delivered(&a, t);
+    assert_eq!(s.route(t).unwrap().0, "mid");
+    assert_eq!(s.models(&b).last().unwrap().0, "sonnet");
+    let cand: String = s.db().query_row("SELECT cand_level FROM route_log WHERE task_id = ?", [t], |r| r.get(0)).unwrap();
+    assert_eq!(cand, "high");
+    let decide = |s: &Server, action: &str| s.http("POST", &format!("/api/router/proposals/{id}"), json!({ "action": action }));
+    assert!(decide(&s, "approve").1.contains("still on trial"));
+    assert_eq!(decide(&s, "maybe").0, 400);
+
+    // A week later the trial ends: ready, with what it saw, and one notice.
+    s.exec("UPDATE router_proposal SET created_at = created_at - 8 * 86400000", []);
+    s.exec("UPDATE kv SET value = 1 WHERE key = 'tuning:last_at'", []);
+    s.restart("TERM");
+    until("the trial ends", || row(&s).1 == "ready");
+    let token = bot_auth(&s);
+    // Only the user decides: a Bot's token can't approve or restore.
+    assert_eq!(s.http_as("POST", &format!("/api/router/proposals/{id}"), &token, json!({ "action": "approve" })).0, 403);
+    assert_eq!(s.http_as("POST", "/api/router/history/1/restore", &token, Value::Null).0, 403);
+    let stats: Value = serde_json::from_str(&s.db().query_row("SELECT stats FROM router_proposal", [], |r| r.get::<_, String>(0)).unwrap()).unwrap();
+    assert_eq!(stats["trial"], json!({ "tasks": 1, "changed": 1 }));
+    until("the notice", || s.db().query_row("SELECT count(*) FROM telegram_out WHERE text LIKE 'Router: 1 proposal ready%'", [], |r| r.get::<_, i64>(0)).unwrap() == 1);
+    let v = s.json("GET", "/api/router", Value::Null);
+    assert_eq!((&v["proposals"][0]["state"], &v["proposals"][0]["stats"]["trial"]["changed"]), (&json!("ready"), &json!(1)));
+
+    // Approve: a new version from tuning, and docs now runs on high.
+    let (code, body) = decide(&s, "approve");
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(decide(&s, "reject").0, 409, "already applied");
+    let v = s.json("GET", "/api/router", Value::Null);
+    let history = v["history"].as_array().unwrap();
+    assert_eq!((&history[0]["source"], &history[0]["note"]), (&json!("tuning"), &json!(format!("proposal #{id}"))));
+    assert!(v["text"].as_str().unwrap().contains("kind = [\"docs\"]\nlevel = \"high\""), "{}", v["text"]);
+    let t = s.delegate(&a, &["--kind", "docs", "Ben", "A doc on high"]);
+    s.delivered(&a, t);
+    assert_eq!(s.route(t).unwrap().0, "high");
+    let applied: Option<i64> = s.db().query_row("SELECT applied_ver FROM router_proposal WHERE id = ?", [id], |r| r.get(0)).unwrap();
+    assert_eq!(applied, history[0]["id"].as_i64());
+
+    // Restore the user's version: the text before tuning.
+    let before = history[1]["id"].as_i64().unwrap();
+    let v = s.json("POST", &format!("/api/router/history/{before}/restore"), Value::Null);
+    assert_eq!(v["text"], json!(policy));
+    assert_eq!(v["history"][0]["source"], json!("restore"));
+    assert_eq!(s.http("POST", "/api/router/history/999/restore", Value::Null).0, 404);
+
+    // Reject a proposal on trial; then it's closed.
+    s.exec("INSERT INTO router_proposal (created_at, state, target, from_value, to_value, reason, stats) VALUES (0, 'trial', 'kind.test', 'mid', 'high', 'r', '{}')", []);
+    let other: i64 = s.db().query_row("SELECT max(id) FROM router_proposal", [], |r| r.get(0)).unwrap();
+    assert_eq!(s.http("POST", &format!("/api/router/proposals/{other}"), json!({ "action": "reject" })).0, 200);
+    assert_eq!(s.http("POST", &format!("/api/router/proposals/{other}"), json!({ "action": "reject" })).0, 409);
+}
+
+#[test]
+fn v2_tuning_in_auto_applies_after_the_trial_and_reverts_what_got_worse() {
+    let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    bot_auth(&s);
+    let (a, _) = (s.primary(), s.bot("Ben"));
+    let full = routing_v2(r#""Ben""#);
+    let base = format!("{}{}", &full[..full.find("[levels.codex]").unwrap()], &full[full.find("[[rule]]").unwrap()..]);
+    let policy = base.replace("mode = \"off\"", "mode = \"auto\"\nmin_sample = 5\nlocked = [\"task_budget.soft_limit_usd\", \"task_budget.hard_limit_usd\"]");
+    s.json("PUT", "/api/router", json!({ "text": policy }));
+    s.calm();
+    let before = r#"{"at":{"n":5,"success":1.0,"escalated":0.0,"failed":0.0,"noProgress":0.0,"cost":0.0}}"#;
+    s.exec("INSERT INTO router_proposal (created_at, state, target, from_value, to_value, reason, stats) VALUES (?, 'trial', 'kind.docs', 'mid', 'high', 'r', ?)", rusqlite::params![db_now() - 8 * 86_400_000, before]);
+    s.exec("INSERT INTO kv (key, value) VALUES ('tuning:last_at', 1)", []);
+    let state = |s: &Server| s.db().query_row("SELECT state FROM router_proposal", [], |r| r.get::<_, String>(0)).unwrap();
+    let text = |s: &Server| s.json("GET", "/api/router", Value::Null);
+    s.restart("TERM");
+    until("applied", || state(&s) == "applied");
+    let v = text(&s);
+    assert_eq!(v["history"][0]["source"], json!("tuning"));
+    assert!(v["text"].as_str().unwrap().contains("kind = [\"docs\"]\nlevel = \"high\""));
+    // At high, 2 of 5 docs chains get a rejected review: success 100% → 60%. Checked 14 days on: reverted by itself.
+    bot_auth(&s);
+    for i in 0..5 {
+        let t = s.delegate(&a, &["--kind", "docs", "Ben", &format!("Doc {i}")]);
+        s.delivered(&a, t);
+        assert_eq!(s.route(t).unwrap().0, "high");
+        if i < 2 {
+            s.exec("INSERT INTO route_signal (task_id, root, code, detail, by, created_at) VALUES (?1, ?1, 'review_rejected', 'x', 'asker', ?2)", [t, db_now()]);
+        }
+    }
+    s.exec("UPDATE router_proposal SET decided_at = decided_at - 15 * 86400000", []);
+    s.exec("UPDATE kv SET value = 1 WHERE key = 'tuning:last_at'", []);
+    s.restart("TERM");
+    until("reverted", || state(&s) == "reverted");
+    let v = text(&s);
+    assert_eq!((&v["history"][0]["source"], &v["history"][0]["note"]), (&json!("revert"), &json!("tuning: revert #1")));
+    assert!(v["text"].as_str().unwrap().contains("kind = [\"docs\"]\nlevel = \"mid\""), "{}", v["text"]);
+    let n: i64 = s.db().query_row("SELECT count(*) FROM router_proposal", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 1, "docs changed lately: no new proposal for it");
+}

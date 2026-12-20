@@ -4,7 +4,7 @@
 
 use crate::adapters::{self, AbortReason, AgentEvent, RunInput, UsageDetail};
 use crate::db::{now, reply_text, Bot, BotPatch, Db, Message, Options, Route, Settle, Task, UsageRun};
-use crate::router::{self, Any, Apply, Policy, PolicyV2, Prev, Reading};
+use crate::router::{self, tuning, Any, Apply, Policy, PolicyV2, Prev, Reading};
 use crate::screen::{self, Screens};
 use crate::profile::{self, Profile};
 use crate::prompt::{Part, Prompt, Seen};
@@ -1185,21 +1185,23 @@ impl App {
         let prev = prev_id.and_then(|id| self.db.route(id)).and_then(|r| prev_v2(&r));
         let ctx = prev_id.and_then(|id| self.db.last_run(id)?.2);
         let text = format!("{}\n{text}", t.title.as_deref().unwrap_or(""));
-        let d = self.decide_v2(p, bot, t.kind.as_deref(), &text, t.model.is_some(), prev, root, ctx);
+        let (d, cand) = self.decide_v2(p, bot, t.kind.as_deref(), &text, t.model.is_some(), prev, root, ctx);
         if d.apply == Apply::Block {
             return Err(self.blocked(root, &d.budget));
         }
-        Ok(Some(self.to_route_v2(bot, &d, t.model.as_deref(), root)))
+        Ok(Some(Route { cand_level: cand, ..self.to_route_v2(bot, &d, t.model.as_deref(), root) }))
     }
 
     #[allow(clippy::too_many_arguments)] // the inputs of one decision, each read from a different place
-    fn decide_v2(&self, p: &PolicyV2, bot: &Bot, kind: Option<&str>, text: &str, manual: bool, prev: Option<router::PrevV2>, root: i64, ctx_last: Option<i64>) -> router::DecisionV2 {
+    /// The decision, and the level the policy with tuning's proposals on trial would pick (only logged).
+    fn decide_v2(&self, p: &PolicyV2, bot: &Bot, kind: Option<&str>, text: &str, manual: bool, prev: Option<router::PrevV2>, root: i64, ctx_last: Option<i64>) -> (router::DecisionV2, Option<String>) {
         let (chain_usd, allowed_usd) = self.chain_budget(p, root);
         let input = router::InputV2 {
             kind, text, manual, prev, signals: self.db.chain_signals(root),
             ctx_last, caps: self.reading_v2(p, bot), chain_usd, allowed_usd, ..Default::default()
         };
-        router::decide_v2(p, bot, &input)
+        let cand = self.candidate().filter(|c| c.routes(bot)).map(|c| router::decide_v2(&c, bot, &input).level_name().to_string());
+        (router::decide_v2(p, bot, &input), cand)
     }
 
     /// A v2 decision as stored. Not applied (shadow, --model): the model that runs, and v2's pick in the shadow columns.
@@ -1258,6 +1260,245 @@ impl App {
             p.price(m).or_else(|| p.price(&router::find(&listing(|| adapters::models(&r.harness)), m)?.id))
         };
         rows.iter().filter_map(|r| r.cost_run.filter(|c| *c > 0.0).or_else(|| price(r).map(|pr| router::estimate(&pr, r)))).sum()
+    }
+
+    // Router v2 weekly tuning (spec 31 §4.13): deterministic, from the router's log; the pure part is router::tuning.
+
+    /// The policy in force as text: the saved one, or the built-in one.
+    fn policy_text(&self) -> String {
+        self.db.router_text().unwrap_or_else(|| router::default_text(&self.db).to_string())
+    }
+
+    /// The policy with tuning's proposals on trial put in, if there are any: what `cand_level` is decided with.
+    fn candidate(&self) -> Option<PolicyV2> {
+        let trials: Vec<_> = self.db.proposals(i64::MAX).into_iter().filter(|p| p.state == "trial").collect();
+        if trials.is_empty() {
+            return None;
+        }
+        let mut text = self.policy_text();
+        for t in trials.iter().rev() {
+            if let Some(next) = t.to.as_ref().and_then(|to| tuning::edit(&text, &t.target, to).ok()) {
+                text = next;
+            }
+        }
+        PolicyV2::parse(&text).ok()
+    }
+
+    /// The policy with a proposal applied, if the target still has the value it was proposed from; checked like a save.
+    fn with_proposal(&self, text: &str, target: &str, from: Option<&str>, to: Option<&str>) -> Result<String, String> {
+        let now = PolicyV2::parse(text).map_err(|e| e.to_string())?;
+        if tuning::current(&now, target).as_deref() != from {
+            return Err(format!("{target} is no longer {}", from.unwrap_or("set")));
+        }
+        let t = tuning::edit(text, target, to.ok_or("nothing to set")?)?;
+        let bots = self.db.bots();
+        listing(|| router::parse(&t).and_then(|p| p.validate(&t, &bots, &adapters::models, true))).map_err(|e| e.to_string())?;
+        Ok(t)
+    }
+
+    /// The level a run's model and effort have on the policy's map: the level it really ran at.
+    fn ran_at(&self, p: &PolicyV2, harness: &str, model: &str, effort: Option<&str>) -> Option<usize> {
+        let list = listing(|| adapters::models(harness));
+        let id = |m: &str| router::find(&list, m).map_or_else(|| m.to_string(), |o| o.id.clone());
+        let (m, levels) = (id(model), p.levels.get(harness)?);
+        let hit = |strict: bool| router::LEVELS_V2.iter().position(|l| levels.get(*l).is_some_and(|t| id(&t.model) == m && (!strict || t.effort.as_deref() == effort)));
+        hit(true).or_else(|| if effort.is_none() { hit(false) } else { None })
+    }
+
+    /// The chains of the last 4 weeks as tuning reads them.
+    fn tuning_chains(&self, p: &PolicyV2, since: i64) -> Vec<tuning::Chain> {
+        let rows = self.db.tuning_chains(since);
+        rows.into_iter()
+            .map(|c| {
+                let codes: Vec<&str> = c.signals.split(',').filter(|s| !s.is_empty()).collect();
+                let failed = codes.iter().any(|s| router::SIGNALS.iter().any(|(k, _)| k == s));
+                tuning::Chain {
+                    at: c.at, level: self.ran_at(p, &c.harness, &c.model, c.effort.as_deref()), success: c.status.as_deref() == Some("done") && !failed,
+                    escalated: c.escalated, rejected: codes.contains(&"review_rejected"), no_progress: codes.contains(&"no_progress"),
+                    cost: self.cost(p, &self.db.chain_costs(c.root)), bot: c.bot, bot_id: c.bot_id, kind: c.kind, source: c.source,
+                }
+            })
+            .collect()
+    }
+
+    /// Each group's cost per day with any, from `since` to the start of today.
+    fn group_days(&self, p: &PolicyV2, since: i64) -> std::collections::BTreeMap<String, Vec<f64>> {
+        let (bots, (midnight, _)) = (self.db.bots(), today());
+        let groups = p.caps.groups.iter().map(|(g, grp)| {
+            let ids: Vec<String> = bots.iter().filter(|b| grp.bots.iter().any(|w| router::names(w, b))).map(|b| b.id.clone()).collect();
+            let mut days = std::collections::BTreeMap::<String, f64>::new();
+            for (day, row) in self.db.costs_by_day(&ids, since, midnight) {
+                *days.entry(day).or_default() += self.cost(p, std::slice::from_ref(&row));
+            }
+            (g.clone(), days.into_values().filter(|v| *v > 0.0).collect())
+        });
+        groups.collect()
+    }
+
+    /// How a target did since it changed, at its new level; None until there are `min_sample` chains.
+    fn rate_since(p: &PolicyV2, chains: &[tuning::Chain], pr: &crate::db::Proposal) -> Option<tuning::Rate> {
+        let (since, level) = (pr.decided_at?, router::level_v2(pr.to.as_deref()?)?);
+        let bot = pr.target.strip_prefix("bot_policy.").and_then(|t| t.strip_suffix(".start"));
+        let kind = pr.target.strip_prefix("kind.");
+        let mine = |c: &&tuning::Chain| match (kind, bot) {
+            (Some(k), _) => c.kind.as_deref() == Some(k),
+            (_, Some(x)) => (c.bot.eq_ignore_ascii_case(x) || c.bot_id == x) && c.kind.is_none() && matches!(c.source.as_str(), "bot" | "start"),
+            _ => false,
+        };
+        let r = tuning::rate(chains.iter().filter(mine).filter(|c| c.at >= since && c.level == Some(level)));
+        (r.n as i64 >= p.tuning.min_sample).then_some(r)
+    }
+
+    /// Decisions on trial for a proposal's target: how many, and how many the candidate would have put elsewhere.
+    fn trial_result(&self, pr: &crate::db::Proposal) -> Value {
+        let bot = pr.target.strip_prefix("bot_policy.").and_then(|t| t.strip_suffix(".start"));
+        let kind = pr.target.strip_prefix("kind.");
+        let rows = self.db.trial_decisions(pr.created_at);
+        let mine: Vec<_> = rows.iter().filter(|(k, b, _, _)| match (kind, bot) {
+            (Some(x), _) => k.as_deref() == Some(x),
+            (_, Some(x)) => b.eq_ignore_ascii_case(x) && k.is_none(),
+            _ => true,
+        }).collect();
+        json!({ "tasks": mine.len(), "changed": mine.iter().filter(|(_, _, l, c)| l.as_deref() != Some(c.as_str())).count() })
+    }
+
+    /// Once a week, after Sunday 05:00 (from the hourly check): trials end, ready proposals expire, applied ones are
+    /// checked 14 days on, new ones start a trial; `auto` applies and reverts by itself. All of it, with
+    /// `tuning:last_at`, in one transaction: a restart neither repeats a week nor leaves half of one.
+    pub fn tune<Tz: chrono::TimeZone>(&self, at: &DateTime<Tz>) {
+        let Ok(Any::V2(p)) = router::load(&self.db) else { return };
+        if p.tuning.mode == "off" || !tuning::due(self.db.kv("tuning:last_at"), at) {
+            return;
+        }
+        let (now, ver, auto) = (at.timestamp_millis(), self.db.policy_ver(), p.tuning.mode == "auto");
+        let mut text = self.policy_text();
+        let chains = self.tuning_chains(&p, now - tuning::WINDOW);
+        let known = self.db.proposals(now - 2 * tuning::WINDOW);
+        let (mut moves, mut add, mut applied) = (Vec::new(), Vec::new(), Vec::new());
+        let new = |state: &str, target: &str, from: Option<String>, to: Option<String>, reason: String, stats: Value| crate::db::Proposal {
+            created_at: now, state: state.into(), target: target.into(), from, to, reason, stats: stats.to_string(), ..Default::default()
+        };
+        for pr in &known {
+            let mut stats: Value = serde_json::from_str(&pr.stats).unwrap_or_else(|_| json!({}));
+            let (from, to) = (pr.from.as_deref(), pr.to.as_deref());
+            match pr.state.as_str() {
+                "trial" if now - pr.created_at >= p.tuning.trial_days * tuning::DAY => {
+                    let trial = self.trial_result(pr);
+                    let share = trial["changed"].as_f64().unwrap_or(0.0) / trial["tasks"].as_f64().unwrap_or(0.0).max(1.0);
+                    stats["trial"] = trial;
+                    let state = if !auto || share > 0.30 {
+                        "ready"
+                    } else {
+                        match self.with_proposal(&text, &pr.target, from, to) {
+                            Ok(t) => {
+                                text = t;
+                                applied.push(format!("#{}", pr.id));
+                                "applied"
+                            }
+                            Err(e) => {
+                                stats["error"] = json!(e);
+                                "rejected"
+                            }
+                        }
+                    };
+                    moves.push(crate::db::Move { id: pr.id, from: "trial", to: state, stats: Some(stats.to_string()) });
+                }
+                "ready" if now - pr.created_at >= p.tuning.trial_days * tuning::DAY + tuning::CHECK_AFTER => {
+                    moves.push(crate::db::Move { id: pr.id, from: "ready", to: "expired", stats: None });
+                }
+                "applied" if pr.decided_at.is_some_and(|d| now - d >= tuning::CHECK_AFTER) && stats.get("checked").is_none() && stats.get("revertOf").is_none() => {
+                    let level = pr.target.starts_with("kind.") || pr.target.ends_with(".start");
+                    let after = Self::rate_since(&p, &chains, pr);
+                    if level && after.is_none() {
+                        continue; // not enough chains yet: next week
+                    }
+                    stats["checked"] = json!({ "after": after });
+                    let before: Option<tuning::Rate> = serde_json::from_value(stats["at"].clone()).ok();
+                    let worse = matches!((&before, &after), (Some(b), Some(a)) if tuning::worse(b, a));
+                    let mut state = "applied";
+                    if worse && auto {
+                        match self.with_proposal(&text, &pr.target, to, from) {
+                            Ok(t) => {
+                                text = t;
+                                applied.push(format!("revert #{}", pr.id));
+                                state = "reverted";
+                            }
+                            Err(e) => stats["checked"]["error"] = json!(e),
+                        }
+                    } else if worse {
+                        let why = format!("revert #{}: {} got worse at {}", pr.id, pr.target, to.unwrap_or(""));
+                        add.push(new("ready", &pr.target, pr.to.clone(), pr.from.clone(), why, json!({ "revertOf": pr.id, "at": after, "before": before })));
+                    }
+                    moves.push(crate::db::Move { id: pr.id, from: "applied", to: state, stats: Some(stats.to_string()) });
+                }
+                _ => {}
+            }
+        }
+        let recent: Vec<String> = known
+            .iter()
+            .filter(|x| now - x.created_at < tuning::WINDOW || now - x.decided_at.unwrap_or(0) < tuning::WINDOW || matches!(x.state.as_str(), "trial" | "ready"))
+            .map(|x| x.target.clone())
+            .chain(add.iter().map(|x| x.target.clone()))
+            .collect();
+        for x in tuning::propose(&p, &chains, &self.group_days(&p, now - tuning::WINDOW), &recent) {
+            add.push(new("trial", &x.target, Some(x.from), Some(x.to), x.reason, x.stats));
+        }
+        let note = format!("tuning: {}", applied.join(", "));
+        let source = if applied.iter().all(|a| a.starts_with("revert")) { "revert" } else { "tuning" };
+        let changed = (!applied.is_empty()).then_some((Some(text.as_str()), source, note.as_str()));
+        match self.db.tuning_commit(ver, changed, &moves, &add, Some(now)) {
+            Ok(true) => {}
+            Ok(false) => return eprintln!("router: tuning found the policy changed meanwhile; it runs again within the hour"),
+            Err(e) => return eprintln!("router: tuning not saved: {e}"),
+        }
+        let ready = self.db.proposals(now).iter().filter(|x| x.state == "ready").count();
+        if ready > 0 {
+            crate::telegram::notice(&self.db, &format!("Router: {ready} proposal{} ready (Settings → Router).", if ready == 1 { "" } else { "s" }));
+        }
+    }
+
+    /// The user approves or rejects a proposal. Approve applies it to the policy as it is now, checked like a save.
+    /// Err: (HTTP status, message).
+    pub fn decide_proposal(&self, id: i64, action: &str) -> Result<String, (u16, String)> {
+        let pr = self.db.proposal(id).ok_or((404, "No such proposal".to_string()))?;
+        let state: &'static str = match pr.state.as_str() {
+            "trial" => "trial",
+            "ready" => "ready",
+            other => return Err((409, format!("Proposal #{id} is already {other}"))),
+        };
+        let gone = || (409, "The policy or the proposal changed meanwhile: reload and try again".to_string());
+        match action {
+            "reject" => match self.db.tuning_commit(None, None, &[crate::db::Move { id, from: state, to: "rejected", stats: None }], &[], None) {
+                Ok(true) => Ok(format!("Proposal #{id} rejected.")),
+                Ok(false) => Err(gone()),
+                Err(e) => Err((500, e.to_string())),
+            },
+            "approve" if state == "ready" => {
+                let ver = self.db.policy_ver();
+                let mut stats: Value = serde_json::from_str(&pr.stats).unwrap_or_else(|_| json!({}));
+                let text = match self.with_proposal(&self.policy_text(), &pr.target, pr.from.as_deref(), pr.to.as_deref()) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        stats["error"] = json!(e);
+                        let _ = self.db.tuning_commit(None, None, &[crate::db::Move { id, from: "ready", to: "rejected", stats: Some(stats.to_string()) }], &[], None);
+                        return Err((409, format!("Can't apply it to the policy as it is now ({e}): it was set aside.")));
+                    }
+                };
+                let mut moves = vec![crate::db::Move { id, from: "ready", to: "applied", stats: None }];
+                let revert = stats["revertOf"].as_i64();
+                if let Some(of) = revert.filter(|of| self.db.proposal(*of).is_some_and(|o| o.state == "applied")) {
+                    moves.push(crate::db::Move { id: of, from: "applied", to: "reverted", stats: None });
+                }
+                let (source, note) = if revert.is_some() { ("revert", format!("proposal #{id}")) } else { ("tuning", format!("proposal #{id}")) };
+                match self.db.tuning_commit(ver, Some((Some(&text), source, &note)), &moves, &[], None) {
+                    Ok(true) => Ok(format!("Proposal #{id} applied.")),
+                    Ok(false) => Err(gone()),
+                    Err(e) => Err((500, e.to_string())),
+                }
+            }
+            "approve" => Err((409, format!("Proposal #{id} is still on trial"))),
+            _ => Err((400, "action must be \"approve\" or \"reject\"".into())),
+        }
     }
 
     /// A chain's cost so far, with the policy's prices or the built-in ones.
@@ -1372,14 +1613,14 @@ impl App {
                     let prev = prev_v2(&r).ok_or("this task isn't routed")?;
                     let root = self.db.chain_root(id);
                     let ctx = self.db.last_run(id).and_then(|r| r.2);
-                    let d = self.decide_v2(p, &to, t.kind.as_deref(), "", false, Some(prev.clone()), root, ctx);
+                    let (d, cand) = self.decide_v2(p, &to, t.kind.as_deref(), "", false, Some(prev.clone()), root, ctx);
                     if d.apply == Apply::Block {
                         return Err(self.blocked(root, &d.budget));
                     }
                     if d.apply != Apply::Route || d.step <= prev.step {
                         return Err(router::cap_text(d.cap.as_deref().unwrap_or("top")));
                     }
-                    self.to_route_v2(&to, &d, None, root)
+                    Route { cand_level: cand, ..self.to_route_v2(&to, &d, None, root) }
                 }
             };
             if !route.routed() {

@@ -117,6 +117,7 @@ fn run_due(app: &Arc<App>, prune: bool) {
         if let Ok(crate::router::Any::V2(p)) = crate::router::load(&app.db) {
             app.db.prune_routes(crate::db::now() - p.telemetry.retention_days * 86_400_000);
         }
+        app.tune(&Local::now());
     }
     let now = Local::now();
     let minute = now.timestamp() / 60;

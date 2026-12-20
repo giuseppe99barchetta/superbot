@@ -175,6 +175,8 @@ pub struct Route {
     pub ctx_mode: Option<String>,
     pub switched_from: Option<String>,
     pub budget: Option<String>,
+    /// The level the policy with tuning's proposals on trial would pick (spec 31 §4.13); never applied.
+    pub cand_level: Option<String>,
 }
 
 impl Route {
@@ -194,6 +196,71 @@ pub struct CostRow {
     pub cached: i64,
     pub cache_create: Option<i64>,
     pub output: i64,
+}
+
+/// A proposal of the router's weekly tuning. States: trial → ready → applied | rejected | reverted | expired.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Proposal {
+    pub id: i64,
+    #[serde(rename = "createdAt")]
+    pub created_at: i64,
+    pub state: String,
+    pub target: String,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub reason: String,
+    /// JSON: the numbers behind it, the trial, the check after.
+    pub stats: String,
+    #[serde(rename = "baseVer")]
+    pub base_ver: Option<i64>,
+    #[serde(rename = "appliedVer")]
+    pub applied_ver: Option<i64>,
+    #[serde(rename = "decidedAt")]
+    pub decided_at: Option<i64>,
+}
+
+/// A state change of a proposal, from the state it was read in.
+#[derive(Debug)]
+pub struct Move {
+    pub id: i64,
+    pub from: &'static str,
+    pub to: &'static str,
+    pub stats: Option<String>,
+}
+
+/// A chain whose first task the router logged, as tuning reads it.
+#[derive(Debug)]
+pub struct TuningChain {
+    pub root: i64,
+    pub at: i64,
+    pub bot_id: String,
+    pub bot: String,
+    pub harness: String,
+    pub kind: Option<String>,
+    pub model: String,
+    pub effort: Option<String>,
+    /// How v2 picked the level, applied or not.
+    pub source: String,
+    /// The status of the chain's last task.
+    pub status: Option<String>,
+    pub escalated: bool,
+    /// Signal codes, comma-separated.
+    pub signals: String,
+}
+
+fn save_policy(tx: &Connection, text: Option<&str>, source: &str, note: Option<&str>) -> rusqlite::Result<i64> {
+    match text {
+        Some(t) => tx.execute(
+            "INSERT INTO router_policy (id, text, updated_at) VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at",
+            params![t, now()],
+        ),
+        None => tx.execute("DELETE FROM router_policy", []),
+    }?;
+    // Every version is kept (the last 100), so a decision says which one made it.
+    tx.execute("INSERT INTO router_policy_history (text, source, note, created_at) VALUES (?, ?, ?, ?)", params![text, source, note, now()])?;
+    let ver = tx.last_insert_rowid();
+    tx.execute("DELETE FROM router_policy_history WHERE id <= ? - 100", [ver])?;
+    Ok(ver)
 }
 
 /// The first task of a task's `--continue` chain. At most 50 back.
@@ -478,11 +545,11 @@ fn add_reply(c: &Connection, id: i64, text: &str) -> rusqlite::Result<Option<Mes
 fn insert_route(c: &Connection, task: i64, bot: &str, r: &Route) -> rusqlite::Result<()> {
     c.execute(
         "INSERT OR IGNORE INTO route_log (task_id, bot_id, harness, level, model, effort, baseline, source, rule, cap, root, step, ask_up, created_at,
-           policy_ver, reason, caps, signals, shadow_level, shadow_model, shadow_effort, shadow_source, shadow_reason, ctx_mode, switched_from, budget)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+           policy_ver, reason, caps, signals, shadow_level, shadow_model, shadow_effort, shadow_source, shadow_reason, ctx_mode, switched_from, budget, cand_level)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         params![
             task, bot, r.harness, r.level, r.model, r.effort, r.baseline, r.source, r.rule, r.cap, r.root.unwrap_or(task), r.step, now(),
-            r.policy_ver, r.reason, r.caps, r.signals, r.shadow_level, r.shadow_model, r.shadow_effort, r.shadow_source, r.shadow_reason, r.ctx_mode, r.switched_from, r.budget
+            r.policy_ver, r.reason, r.caps, r.signals, r.shadow_level, r.shadow_model, r.shadow_effort, r.shadow_source, r.shadow_reason, r.ctx_mode, r.switched_from, r.budget, r.cand_level
         ],
     )
     .map(|_| ())
@@ -844,7 +911,9 @@ impl Db {
             "CREATE TABLE IF NOT EXISTS route_signal (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, root INTEGER NOT NULL,
               code TEXT NOT NULL, detail TEXT, by TEXT NOT NULL, created_at INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS route_signal_root ON route_signal(root);
-            CREATE TABLE IF NOT EXISTS router_policy_history (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, source TEXT NOT NULL, note TEXT, created_at INTEGER NOT NULL);",
+            CREATE TABLE IF NOT EXISTS router_policy_history (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, source TEXT NOT NULL, note TEXT, created_at INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS router_proposal (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL, state TEXT NOT NULL,
+              target TEXT NOT NULL, from_value TEXT, to_value TEXT, reason TEXT NOT NULL, stats TEXT NOT NULL, base_ver INTEGER, applied_ver INTEGER, decided_at INTEGER);",
         )?;
         c.prepare("SELECT policy_ver, reason, caps, signals, shadow_level, shadow_model, shadow_effort, shadow_source, shadow_reason, cand_level, ctx_mode, switched_from, budget FROM route_log LIMIT 0")?;
         c.prepare("SELECT signal FROM tasks LIMIT 0")?;
@@ -1357,21 +1426,118 @@ impl Db {
         self.c().query_row("SELECT text FROM router_policy WHERE id = 1", [], |r| r.get(0)).optional().unwrap()
     }
 
-    /// Saves the policy, or with None goes back to the built-in one. One statement: all or nothing.
-    pub fn set_router_text(&self, text: Option<&str>) -> rusqlite::Result<()> {
+    /// Saves the policy, or with None goes back to the built-in one, all or nothing; `source`: user | restore | tuning | revert.
+    /// The id of the new version in the history.
+    pub fn set_router_text(&self, text: Option<&str>, source: &str, note: Option<&str>) -> rusqlite::Result<i64> {
         let mut c = self.c();
         let tx = c.transaction()?;
-        match text {
-            Some(t) => tx.execute(
-                "INSERT INTO router_policy (id, text, updated_at) VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at",
-                params![t, now()],
-            ),
-            None => tx.execute("DELETE FROM router_policy", []),
-        }?;
-        // Every version is kept (the last 100), so a decision says which one made it.
-        tx.execute("INSERT INTO router_policy_history (text, source, created_at) VALUES (?, 'user', ?)", params![text, now()])?;
-        tx.execute("DELETE FROM router_policy_history WHERE id <= (SELECT max(id) FROM router_policy_history) - 100", [])?;
-        tx.commit()
+        let ver = save_policy(&tx, text, source, note)?;
+        tx.commit()?;
+        Ok(ver)
+    }
+
+    /// A version of the policy in the history: its text (None = the built-in one).
+    pub fn policy_version(&self, id: i64) -> Option<Option<String>> {
+        self.c().query_row("SELECT text FROM router_policy_history WHERE id = ?", [id], |r| r.get(0)).optional().unwrap()
+    }
+
+    /// The last versions of the policy, newest first: (id, source, note, created_at).
+    pub fn policy_history(&self, n: i64) -> Vec<(i64, String, Option<String>, i64)> {
+        let sql = "SELECT id, source, note, created_at FROM router_policy_history ORDER BY id DESC LIMIT ?";
+        self.c().prepare(sql).unwrap().query_map([n], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// Tuning's proposals made since `since` or still open, newest first.
+    pub fn proposals(&self, since: i64) -> Vec<Proposal> {
+        self.proposals_where("created_at >= ?1 OR state IN ('trial', 'ready')", since)
+    }
+
+    pub fn proposal(&self, id: i64) -> Option<Proposal> {
+        self.proposals_where("id = ?1", id).pop()
+    }
+
+    fn proposals_where(&self, filter: &str, arg: i64) -> Vec<Proposal> {
+        let sql = format!("SELECT id, created_at, state, target, from_value, to_value, reason, stats, base_ver, applied_ver, decided_at FROM router_proposal
+                   WHERE {filter} ORDER BY id DESC LIMIT 200");
+        let row = |r: &rusqlite::Row| {
+            Ok(Proposal {
+                id: r.get(0)?, created_at: r.get(1)?, state: r.get(2)?, target: r.get(3)?, from: r.get(4)?, to: r.get(5)?, reason: r.get(6)?,
+                stats: r.get(7)?, base_ver: r.get(8)?, applied_ver: r.get(9)?, decided_at: r.get(10)?,
+            })
+        };
+        self.c().prepare(&sql).unwrap().query_map([arg], row).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// Tuning's changes in one transaction: a new policy text if `text` (only while the version in force is still
+    /// `ver`), state changes (each only from the state it was read in), new proposals, and `tuning:last_at` if
+    /// `ran_at`. False, and nothing written, if something changed meanwhile.
+    pub fn tuning_commit(&self, ver: Option<i64>, text: Option<(Option<&str>, &str, &str)>, moves: &[Move], add: &[Proposal], ran_at: Option<i64>) -> rusqlite::Result<bool> {
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        let mut applied = None;
+        if let Some((t, source, note)) = text {
+            let now_ver: Option<i64> = tx.query_row("SELECT max(id) FROM router_policy_history", [], |r| r.get(0))?;
+            if now_ver != ver {
+                return Ok(false);
+            }
+            applied = Some(save_policy(&tx, t, source, Some(note))?);
+        }
+        for m in moves {
+            let sql = "UPDATE router_proposal SET state = ?, stats = coalesce(?, stats), decided_at = CASE WHEN ? THEN ? ELSE decided_at END,
+                         applied_ver = coalesce(CASE WHEN ? = 'applied' THEN ? END, applied_ver) WHERE id = ? AND state = ?";
+            let decided = !matches!(m.to, "trial" | "ready") && m.from != m.to;
+            if tx.execute(sql, params![m.to, m.stats, decided, now(), m.to, applied, m.id, m.from])? != 1 {
+                return Ok(false);
+            }
+        }
+        for p in add {
+            tx.execute(
+                "INSERT INTO router_proposal (created_at, state, target, from_value, to_value, reason, stats, base_ver) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                params![p.created_at, p.state, p.target, p.from, p.to, p.reason, p.stats, ver],
+            )?;
+        }
+        if let Some(at) = ran_at {
+            tx.execute("INSERT INTO kv (key, value) VALUES ('tuning:last_at', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [at])?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// The chains whose first task the router logged since `since`, with how they went. Their cost is the caller's.
+    pub fn tuning_chains(&self, since: i64) -> Vec<TuningChain> {
+        let sql = "WITH roots AS (SELECT * FROM route_log WHERE task_id = root AND created_at >= ?1),
+                   chain AS (SELECT r.task_id AS root, t.id FROM roots r JOIN tasks t ON t.id = r.task_id
+                     UNION SELECT chain.root, t.id FROM tasks t JOIN chain ON t.continues = chain.id)
+                   SELECT r.task_id, r.created_at, r.bot_id, coalesce(b.name, r.bot_id), r.harness, t.kind, r.model, r.effort,
+                     CASE WHEN r.source IN ('shadow', 'manual', 'fallback') THEN coalesce(r.shadow_source, r.source) ELSE r.source END,
+                     (SELECT s.status FROM tasks s JOIN chain c ON c.id = s.id WHERE c.root = r.task_id ORDER BY s.id DESC LIMIT 1),
+                     EXISTS (SELECT 1 FROM route_log e WHERE e.root = r.task_id AND (e.source LIKE 'escalate:%' OR e.shadow_source LIKE 'escalate:%')),
+                     (SELECT group_concat(code) FROM route_signal WHERE root = r.task_id)
+                   FROM roots r JOIN tasks t ON t.id = r.task_id LEFT JOIN bots b ON b.id = r.bot_id ORDER BY r.task_id";
+        let row = |r: &rusqlite::Row| {
+            Ok(TuningChain {
+                root: r.get(0)?, at: r.get(1)?, bot_id: r.get(2)?, bot: r.get(3)?, harness: r.get(4)?, kind: r.get(5)?, model: r.get(6)?, effort: r.get(7)?,
+                source: r.get(8)?, status: r.get(9)?, escalated: r.get(10)?, signals: r.get::<_, Option<String>>(11)?.unwrap_or_default(),
+            })
+        };
+        self.c().prepare(sql).unwrap().query_map([since], row).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// Decisions since `since` made while a proposal was on trial: (kind, bot name, level v2 picked, level the candidate picked).
+    pub fn trial_decisions(&self, since: i64) -> Vec<(Option<String>, String, Option<String>, String)> {
+        let sql = "SELECT t.kind, coalesce(b.name, r.bot_id), coalesce(r.level, r.shadow_level), r.cand_level FROM route_log r
+                   JOIN tasks t ON t.id = r.task_id LEFT JOIN bots b ON b.id = r.bot_id WHERE r.created_at >= ? AND r.cand_level IS NOT NULL";
+        self.c().prepare(sql).unwrap().query_map([since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// Runs of these Bots from `since` to `until` with their local day (YYYY-MM-DD), for daily costs.
+    pub fn costs_by_day(&self, bots: &[String], since: i64, until: i64) -> Vec<(String, CostRow)> {
+        let sql = "SELECT date(created_at / 1000, 'unixepoch', 'localtime'), harness, coalesce(model_used, model), cost_run, input, cached, cache_create, output
+                   FROM usage WHERE created_at >= ?1 AND created_at < ?3 AND bot_id IN (SELECT value FROM json_each(?2))";
+        let row = |r: &rusqlite::Row| {
+            Ok((r.get(0)?, CostRow { harness: r.get(1)?, model: r.get(2)?, cost_run: r.get(3)?, input: r.get(4)?, cached: r.get(5)?, cache_create: r.get(6)?, output: r.get(7)? }))
+        };
+        self.c().prepare(sql).unwrap().query_map(params![since, serde_json::to_string(bots).unwrap(), until], row).unwrap().map(Result::unwrap).collect()
     }
 
     pub fn route(&self, task: i64) -> Option<Route> {
@@ -1492,6 +1658,7 @@ impl Db {
         let c = self.c();
         c.execute("DELETE FROM route_log WHERE created_at < ?", [before]).unwrap();
         c.execute("DELETE FROM route_signal WHERE created_at < ?", [before]).unwrap();
+        c.execute("DELETE FROM router_proposal WHERE created_at < ? AND state NOT IN ('trial', 'ready')", [before]).unwrap();
         c.execute("DELETE FROM kv WHERE (key LIKE 'progress:%' OR key LIKE 'budget_allow:%') AND CAST(substr(key, instr(key, ':') + 1) AS INTEGER) NOT IN (SELECT root FROM route_log)", []).unwrap();
     }
 
@@ -2372,8 +2539,8 @@ mod tests {
         assert!(!db.route(root).unwrap().routed() && !db.ask_up(root, "x") && !db.ask_up_signal(root, "explicit_request", "x"));
         // Each saved policy is a version.
         assert_eq!(db.policy_ver(), None);
-        db.set_router_text(Some("enabled = false")).unwrap();
-        db.set_router_text(None).unwrap();
+        db.set_router_text(Some("enabled = false"), "user", None).unwrap();
+        db.set_router_text(None, "user", None).unwrap();
         assert_eq!((db.policy_ver(), db.router_text()), (Some(2), None));
     }
 
