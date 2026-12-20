@@ -31,6 +31,10 @@ Read only: /oggi (summary), /stato (/status), /approvazioni (pending, with butto
 These names win over a Bot's.";
 /// How long the \"Si, ferma tutto\" button of /stop stays valid.
 const STOP_MS: i64 = 10 * 60_000;
+/// The largest file taken from Telegram: the Bot API's getFile limit.
+const MAX_IN: u64 = 20 << 20;
+/// The longest voice message taken, in seconds.
+const MAX_VOICE_S: i64 = 180;
 /// Fixed commands: (name, description in Italian). They win over a Bot called the same.
 const FIXED: [(&str, &str); 15] = [
     ("start", "Come si usa"),
@@ -213,19 +217,7 @@ async fn call(tg: &Tg, method: &str, body: &Value, max_time: u64) -> Result<Valu
         "url = \"{}/bot{}/{method}\"\nheader = \"Content-Type: application/json\"\ndata-binary = \"{data}\"\nsilent\nmax-time = {max_time}\nwrite-out = \"\\n%{{http_code}}\"\n",
         tg.base, tg.token
     );
-    let mut child = tokio::process::Command::new("curl")
-        .no_secrets()
-        .args(["-q", "-K", "-"]) // -q first: no ~/.curlrc, which could trace the token
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| Fail::NotSent(format!("can't run curl: {}", e.kind())))?;
-    let mut stdin = child.stdin.take().unwrap();
-    let _ = stdin.write_all(config.as_bytes()).await;
-    drop(stdin);
-    let out = child.wait_with_output().await.map_err(|e| Fail::Unsure(e.kind().to_string()))?;
+    let out = curl(&config).await?;
     let exit = out.status.code();
     let out = String::from_utf8_lossy(&out.stdout);
     let (body, code) = out.rsplit_once('\n').unwrap_or(("", &out));
@@ -372,7 +364,26 @@ async fn handle(app: &Arc<App>, tg: &Tg, update: i64, u: &Value, bridge_mid: i64
     if deliver.is_none() && reply.is_none() && !mine(tg, m) {
         log("ignored an update from another chat or of another kind");
     }
-    let text = deliver.as_ref().map(|(bot, t)| (bot.as_str(), format!("{PREFIX}{t}")));
+    // Notices for the user, as plain text, after the reply.
+    let mut notes: Vec<String> = vec![];
+    let mut text = deliver.as_ref().map(|(bot, t)| (bot.as_str(), format!("{PREFIX}{t}")));
+    if let (Some((bot, t)), Some(Ok(k))) = (&deliver, kind(m)) {
+        let (name, got) = fetch(app, tg, update, bot, m, k).await;
+        let lines = match got {
+            Ok(path) => format!("Attachment: {name}\nFile path: {}\n", path.display()),
+            Err(why) => {
+                log(&format!("update {update}: file not downloaded ({why})"));
+                notes.push(format!("File non scaricato: {why}. Rimandalo."));
+                format!("Attachment: {name} (non scaricato: {why})\n")
+            }
+        };
+        // Without text and without the file, the Bot has nothing: only the user hears of it.
+        text = match (t.is_empty(), notes.is_empty()) {
+            (true, false) => None,
+            (true, true) => Some((bot, format!("{}\n{lines}", PREFIX.trim_end()))),
+            (false, _) => Some((bot, format!("{PREFIX}{t}\n{lines}"))),
+        };
+    }
     // Reports read files and may run a harness: off the async threads.
     let report = |f: fn(&App) -> String| {
         let app = app.clone();
@@ -396,10 +407,144 @@ async fn handle(app: &Arc<App>, tg: &Tg, update: i64, u: &Value, bridge_mid: i64
     };
     let mut replies: Vec<_> = parts.into_iter().map(|p| (p, None)).collect();
     replies.extend(cards.into_iter().map(|(t, m)| (html::split(&t), m.map(|m| m.to_string()))));
+    replies.extend(notes.iter().map(|n| (html::split(&html::escape(n)), None)));
     if let Some(Some(msg)) = app.db.tg_deliver(update, text.as_ref().map(|(b, t)| (*b, t.as_str())), &replies) {
         app.push_message(&msg);
         app.enqueue(msg);
     }
+}
+
+/// Text for a curl config line, between double quotes.
+fn quoted(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r")
+}
+
+/// The file of a message, downloaded to `<Bot>/attachments/tg-<update>/<name>`: (name, path or why not).
+/// The folder is the update's: after a crash the same download lands in the same place, once.
+async fn fetch(app: &App, tg: &Tg, update: i64, bot: &str, m: &Value, kind: &str) -> (String, Result<PathBuf, &'static str>) {
+    let (f, name) = match kind {
+        "photo" => (m["photo"].as_array().and_then(|a| a.last()).unwrap_or(&Value::Null), format!("photo-{update}.jpg")),
+        "voice" => (&m["voice"], format!("voice-{update}.ogg")),
+        _ => {
+            let d = &m["document"];
+            let ext = match d["mime_type"].as_str().unwrap_or("") {
+                "image/jpeg" => ".jpg",
+                "image/png" => ".png",
+                "image/webp" => ".webp",
+                "application/pdf" => ".pdf",
+                "audio/ogg" => ".ogg",
+                "text/plain" => ".txt",
+                _ => "",
+            };
+            // ".part" is the download's own name.
+            let name = d["file_name"].as_str().and_then(crate::frontend::safe_name).filter(|n| n != ".part");
+            (d, name.unwrap_or_else(|| format!("file-{update}{ext}")))
+        }
+    };
+    let got = async {
+        if kind == "voice" && f["duration"].as_i64().unwrap_or(0) > MAX_VOICE_S {
+            return Err("vocale oltre 3 minuti");
+        }
+        let big = |v: &Value| v["file_size"].as_u64().unwrap_or(0) > MAX_IN;
+        if big(f) {
+            return Err("oltre 20 MB");
+        }
+        let info = call(tg, "getFile", &json!({ "file_id": f["file_id"] }), 30).await.map_err(|e| match e {
+            Fail::Refused(_) => "Telegram non lo consegna (forse oltre 20 MB)",
+            _ => "Telegram non risponde",
+        })?;
+        let path = info["file_path"].as_str().unwrap_or("");
+        let valid = !path.is_empty() && !path.contains("..") && path.bytes().all(|c| c.is_ascii_alphanumeric() || b"/_.-".contains(&c));
+        if !valid {
+            return Err("risposta di Telegram non valida");
+        }
+        if big(&info) {
+            return Err("oltre 20 MB");
+        }
+        download(tg, path, &app.bot_dir(bot), update, &name).await
+    };
+    (name.clone(), got.await)
+}
+
+/// Downloads `file_path` to `.part` in the update's folder (0700), checks it, then renames it to `name` (0600).
+/// On failure nothing is left but the folder, removed when empty.
+async fn download(tg: &Tg, file_path: &str, bot_dir: &std::path::Path, update: i64, name: &str) -> Result<PathBuf, &'static str> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    let no_dir = "cartella degli allegati non disponibile";
+    let att = bot_dir.join("attachments");
+    std::fs::create_dir_all(&att).map_err(|_| no_dir)?;
+    // A link put in place of the folder would send the file elsewhere.
+    if att.canonicalize().ok() != bot_dir.canonicalize().ok().map(|b| b.join("attachments")) {
+        return Err(no_dir);
+    }
+    let dir = att.join(format!("tg-{update}"));
+    // Already there after a crash: fine if it is a folder, not a link.
+    let made = std::fs::DirBuilder::new().mode(0o700).create(&dir);
+    if made.is_err_and(|e| e.kind() != std::io::ErrorKind::AlreadyExists || !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir())) {
+        return Err(no_dir);
+    }
+    let part = dir.join(".part");
+    let fail = |why| {
+        let _ = std::fs::remove_file(&part);
+        let _ = std::fs::remove_dir(&dir); // only if empty
+        Err(why)
+    };
+    // Made here, 0600 and not through a link; curl writes into it.
+    if std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&part).is_err() {
+        return fail(no_dir);
+    }
+    let config = format!(
+        "url = \"{}/file/bot{}/{file_path}\"\noutput = \"{}\"\nfail\nsilent\nmax-time = 120\nmax-filesize = {MAX_IN}\n",
+        tg.base,
+        tg.token,
+        quoted(&part.to_string_lossy())
+    );
+    let exit = match curl(&config).await {
+        Ok(out) => out.status.code(),
+        Err(_) => return fail("curl non disponibile"),
+    };
+    let why = match exit {
+        Some(0) => None,
+        Some(63) => Some("oltre 20 MB"),
+        Some(22) => Some("Telegram non lo consegna"),
+        Some(28) => Some("tempo scaduto"),
+        _ => Some("errore di rete"),
+    };
+    if let Some(why) = why {
+        return fail(why);
+    }
+    let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(&part) {
+        Ok(f) => f,
+        Err(_) => return fail("file scaricato non leggibile"),
+    };
+    match file.metadata() {
+        Ok(m) if m.is_file() && m.len() <= MAX_IN => {}
+        Ok(m) if m.is_file() => return fail("oltre 20 MB"),
+        _ => return fail("file scaricato non leggibile"),
+    }
+    let saved = file.sync_all().and_then(|_| file.set_permissions(std::fs::Permissions::from_mode(0o600)));
+    let path = dir.join(name);
+    if saved.and_then(|_| std::fs::rename(&part, &path)).is_err() {
+        return fail("file non salvato");
+    }
+    Ok(path)
+}
+
+/// Runs curl with `config`, token included, on stdin.
+async fn curl(config: &str) -> Result<std::process::Output, Fail> {
+    let mut child = tokio::process::Command::new("curl")
+        .no_secrets()
+        .args(["-q", "-K", "-"]) // -q first: no ~/.curlrc, which could trace the token
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| Fail::NotSent(format!("can't run curl: {}", e.kind())))?;
+    let mut stdin = child.stdin.take().unwrap();
+    let _ = stdin.write_all(config.as_bytes()).await;
+    drop(stdin);
+    child.wait_with_output().await.map_err(|e| Fail::Unsure(e.kind().to_string()))
 }
 
 /// Where a message goes: (Bot, text), or a reply for the user. With a `file` the text may be empty.
@@ -920,7 +1065,8 @@ mod tests {
         app.db.tg_store(&[(id, u.to_string())], id + 1).unwrap();
         let before = app.db.last_id();
         handle(app, tg, id, &u, 0).await;
-        let msg = app.db.message(before + 1).filter(|m| m.role == "user");
+        // Runs of the stand-in harness may add bubbles meanwhile.
+        let msg = (before + 1..=app.db.last_id()).filter_map(|i| app.db.message(i)).find(|m| m.role == "user");
         let mut replies = vec![];
         while let Some((rid, text, ..)) = app.db.tg_next() {
             app.db.tg_set(rid, "sent");
@@ -1064,5 +1210,133 @@ mod tests {
         u.sort();
         u.dedup();
         assert_eq!(u.len(), fixed, "no repeated name");
+    }
+
+    /// A Telegram that serves `body` as every file, and says `size` in getFile.
+    async fn files(body: Vec<u8>, size: u64) -> (Tg, Seen) {
+        fake(move |p, _| match p {
+            _ if p.ends_with("/getFile") => ok(json!({ "file_id": "f", "file_path": "documents/file_7.pdf", "file_size": size })),
+            _ if p.starts_with("/file/bot123:abc/") => (200, body.clone()),
+            _ => ok(json!({})),
+        })
+        .await
+    }
+
+    fn users(app: &App, bot: &str) -> usize {
+        app.db.messages(bot, 99).iter().filter(|m| m.role == "user").count()
+    }
+
+    /// The files under a Bot's attachments, with their modes: (path from attachments, mode).
+    fn saved(app: &App, bot: &str) -> Vec<(String, u32)> {
+        use std::os::unix::fs::PermissionsExt;
+        let att = app.bot_dir(bot).join("attachments");
+        let mut out = vec![];
+        for d in std::fs::read_dir(&att).into_iter().flatten().flatten() {
+            out.push((d.file_name().to_string_lossy().into_owned(), d.metadata().unwrap().permissions().mode() & 0o777));
+            for f in std::fs::read_dir(d.path()).into_iter().flatten().flatten() {
+                out.push((format!("{}/{}", d.file_name().to_string_lossy(), f.file_name().to_string_lossy()), f.metadata().unwrap().permissions().mode() & 0o777));
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_photo_reaches_the_main_bot_and_its_answer_goes_back() {
+        let app = app("photo");
+        let b = app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        let (tg, seen) = files(b"jpeg".to_vec(), 4).await;
+        let photo = json!([{ "file_id": "small", "file_size": 1 }, { "file_id": "big", "file_size": 4 }]);
+        let (msg, r) = handled(&app, &tg, update(5, json!({ "caption": "guarda", "photo": photo }))).await;
+        let msg = msg.unwrap();
+        let path = app.bot_dir(&b.id).join("attachments/tg-5/photo-5.jpg");
+        assert_eq!(msg.text, format!("{PREFIX}guarda\nAttachment: photo-5.jpg\nFile path: {}\n", path.display()));
+        assert_eq!((msg.bot_id.as_str(), r.len()), (b.id.as_str(), 0));
+        assert_eq!(std::fs::read(&path).unwrap(), b"jpeg");
+        assert_eq!(saved(&app, &b.id), [("tg-5".into(), 0o700), ("tg-5/photo-5.jpg".into(), 0o600)]);
+        assert!(String::from_utf8_lossy(&seen.lock().unwrap()[0].1).contains("\"big\""), "the largest size");
+        let answer = app.db.add_message(&b.id, "bot", "visto", None, false, None);
+        assert!(outgoing(&app, &answer, Some(&msg)).is_some(), "the answer goes back to Telegram");
+        // No caption: only the attachment lines.
+        let (msg, _) = handled(&app, &tg, update(6, json!({ "photo": photo }))).await;
+        assert!(msg.unwrap().text.starts_with("[da Telegram]\nAttachment: photo-6.jpg\nFile path: "));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_document_goes_to_the_named_bot_under_a_safe_name() {
+        let app = app("doc");
+        let main = app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        let ann = app.db.create_bot("Ann", "#000", "circle", "nope", None, false);
+        let (tg, _) = files(b"%PDF".to_vec(), 4).await;
+        let doc = |name: &str| json!({ "file_id": "f", "file_name": name, "mime_type": "application/pdf", "file_size": 4 });
+        let (msg, _) = handled(&app, &tg, update(7, json!({ "caption": "/ann leggi", "document": doc("a.pdf") }))).await;
+        let msg = msg.unwrap();
+        assert_eq!(msg.bot_id, ann.id);
+        assert!(msg.text.starts_with(&format!("{PREFIX}leggi\nAttachment: a.pdf\n")));
+        let (msg, _) = handled(&app, &tg, update(8, json!({ "caption": "/ann", "document": doc("b.pdf") }))).await;
+        assert_eq!(msg.unwrap().bot_id, ann.id, "a file needs no text");
+        for (id, name, want) in [(9, "../../x\n.sh", "x_.sh"), (10, "..", "file-10.pdf"), (11, "ünï©ødé", "_n___d_"), (12, ".part", "file-12.pdf")] {
+            let (msg, _) = handled(&app, &tg, update(id, json!({ "document": doc(name) }))).await;
+            let text = msg.unwrap().text;
+            let path = app.bot_dir(&main.id).join(format!("attachments/tg-{id}/{want}"));
+            assert_eq!(text, format!("[da Telegram]\nAttachment: {want}\nFile path: {}\n", path.display()), "{name:?}");
+            assert!(path.is_file());
+        }
+        assert_eq!(saved(&app, &main.id).len(), 8, "only inside tg-<update>/");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_over_20_mb_is_not_kept() {
+        let app = app("big");
+        let b = app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        let doc = |size: u64| json!({ "file_id": "f", "file_name": "big.bin", "file_size": size });
+        // Said too big: not even asked for.
+        let (tg, seen) = files(vec![], 0).await;
+        let (msg, r) = handled(&app, &tg, update(1, json!({ "document": doc(MAX_IN + 1) }))).await;
+        assert!(msg.is_none() && r == ["File non scaricato: oltre 20 MB. Rimandalo."], "{r:?}");
+        assert!(seen.lock().unwrap().is_empty());
+        // Bigger than said: cut off, nothing left, the caption still reaches the Bot once.
+        let (tg, _) = files(vec![b'x'; MAX_IN as usize + 1], 10).await;
+        let (msg, r) = handled(&app, &tg, update(2, json!({ "caption": "eccolo", "document": doc(10) }))).await;
+        assert_eq!(msg.unwrap().text, format!("{PREFIX}eccolo\nAttachment: big.bin (non scaricato: oltre 20 MB)\n"));
+        assert_eq!(r, ["File non scaricato: oltre 20 MB. Rimandalo."]);
+        assert!(saved(&app, &b.id).is_empty(), "{:?}", saved(&app, &b.id));
+        handle(&app, &tg, 2, &update(2, json!({ "caption": "eccolo", "document": doc(10) })), 0).await;
+        assert_eq!(users(&app, &b.id), 1, "never twice");
+        // Exactly 20 MB is fine.
+        let (tg, _) = files(vec![b'x'; MAX_IN as usize], 10).await;
+        assert!(handled(&app, &tg, update(3, json!({ "document": doc(10) }))).await.0.unwrap().text.contains("File path: "));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_bad_file_path_or_a_refusal_downloads_nothing() {
+        let app = app("badpath");
+        let b = app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        for (i, reply) in [ok(json!({ "file_path": "../etc/passwd" })), ok(json!({ "file_path": "a b" })), (400, br#"{"ok":false,"description":"Bad Request: file is too big"}"#.to_vec())].into_iter().enumerate() {
+            let (tg, seen) = fake(move |_, _| reply.clone()).await;
+            let (msg, r) = handled(&app, &tg, update(i as i64 + 1, json!({ "document": { "file_id": "f", "file_name": "a.txt" } }))).await;
+            assert!(msg.is_none() && r.len() == 1 && r[0].starts_with("File non scaricato"), "{r:?}");
+            assert_eq!(seen.lock().unwrap().len(), 1, "getFile only");
+        }
+        assert!(saved(&app, &b.id).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_crash_before_delivery_downloads_again_into_the_same_place() {
+        let app = app("crash");
+        let b = app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        let (tg, _) = files(b"data".to_vec(), 4).await;
+        let u = update(4, json!({ "caption": "x", "document": { "file_id": "f", "file_name": "a.txt", "file_size": 4 } }));
+        app.db.tg_store(&[(4, u.to_string())], 5).unwrap();
+        // Downloaded, then a crash before tg_deliver; a stale .part from an earlier try too.
+        fetch(&app, &tg, 4, &b.id, &u["message"], "document").await.1.unwrap();
+        std::fs::write(app.bot_dir(&b.id).join("attachments/tg-4/.part"), "old").unwrap();
+        assert_eq!(app.db.tg_todo().len(), 1, "still to do");
+        for (id, u) in app.db.tg_todo() {
+            handle(&app, &tg, id, &u, 0).await;
+        }
+        handle(&app, &tg, 4, &u, 0).await; // Telegram sends it again
+        assert_eq!(users(&app, &b.id), 1);
+        assert_eq!(saved(&app, &b.id), [("tg-4".into(), 0o700), ("tg-4/a.txt".into(), 0o600)]);
     }
 }
