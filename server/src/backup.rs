@@ -765,6 +765,363 @@ pub fn apply_pending(data: &Path) -> bool {
     plan.phase == "done"
 }
 
+// The routes, all for the logged-in user only (the middleware already refused other sites and
+// unknown Hosts), and the scheduler. Errors: `{error, code}`; logs name files and sizes, never a
+// passphrase.
+
+use crate::{user_only, AppState, User};
+use axum::body::{Body, Bytes};
+use axum::extract::{Path as UrlPath, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+use serde_json::json;
+use std::sync::atomic::Ordering;
+
+/// BACKUP_DIR, set at start.
+pub static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+/// The last backup failed: a warning in /api/health.
+pub static FAILED: AtomicBool = AtomicBool::new(false);
+/// `backup:last_error` in `kv` holds the position here, plus 1.
+const ERRORS: [&str; 3] = ["disk_low", "io", "integrity"];
+const MAX_UPLOAD: u64 = 2 * GIB;
+
+fn dir() -> &'static Path {
+    DIR.get().expect("BACKUP_DIR set at start")
+}
+
+/// An error answer: status, stable code, short text.
+struct Fail(StatusCode, &'static str, &'static str);
+
+impl IntoResponse for Fail {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": self.2, "code": self.1 }))).into_response()
+    }
+}
+
+fn fail(status: StatusCode, code: &'static str, text: &'static str) -> Fail {
+    Fail(status, code, text)
+}
+
+fn failed(code: &'static str) -> Fail {
+    match code {
+        "disk_low" => fail(StatusCode::INSUFFICIENT_STORAGE, code, "Not enough free disk space."),
+        "not_found" => fail(StatusCode::NOT_FOUND, code, "Backup not found."),
+        "wrong_passphrase_or_damaged" => fail(StatusCode::BAD_REQUEST, code, "Wrong passphrase, or the file is damaged."),
+        "busy" => fail(StatusCode::CONFLICT, code, "Another backup or restore is running. Try again in a moment."),
+        "update" => fail(StatusCode::CONFLICT, code, "An update is being prepared or installed."),
+        "pending" => fail(StatusCode::CONFLICT, code, "A restore is already waiting for the restart."),
+        _ => fail(StatusCode::INTERNAL_SERVER_ERROR, code, "The backup failed. See the server log."),
+    }
+}
+
+/// Holds BUSY until dropped.
+struct Busy;
+
+impl Busy {
+    fn take() -> Result<Busy, Fail> {
+        if BUSY.swap(true, Ordering::SeqCst) { Err(failed("busy")) } else { Ok(Busy) }
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        BUSY.store(false, Ordering::SeqCst);
+    }
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, Fail> {
+    tokio::task::spawn_blocking(f).await.map_err(|_| failed("io"))
+}
+
+fn deploying() -> bool {
+    crate::update::get().is_some_and(|u| u.deploying())
+}
+
+fn record(db: &crate::db::Db, r: &Result<Item, &'static str>) {
+    db.set_kv("backup:last_at", crate::db::now());
+    db.set_kv("backup:last_ok", r.is_ok() as i64);
+    match r {
+        Ok(_) => db.del_kv("backup:last_error"),
+        Err(e) => db.set_kv("backup:last_error", ERRORS.iter().position(|x| x == e).map_or(0, |i| i as i64 + 1)),
+    }
+    FAILED.store(r.is_err(), Ordering::Relaxed);
+}
+
+/// A backup now, recorded for the app and /api/health; retention after a scheduled one. The caller holds BUSY.
+fn run(app: &crate::runner::App, kind: &'static str) -> Result<Item, &'static str> {
+    let data = &app.cfg.data_dir;
+    let r = create(&data.join("app.sqlite"), data, dir(), kind, crate::settings::get(&app.db, "backup_attachments") == 1, crate::health::disk);
+    if kind != "pre-restore" {
+        record(&app.db, &r);
+    }
+    if r.is_ok() && kind == "auto" {
+        retention(dir(), crate::settings::get(&app.db, "backup_keep") as usize);
+    }
+    r
+}
+
+/// A scheduled backup is due: `hours` (0 = off) since the last one, or there never was one.
+fn due(last: Option<i64>, hours: i64, now: i64) -> bool {
+    hours > 0 && last.is_none_or(|l| now - l >= hours * 3_600_000)
+}
+
+/// At start and then every 10 minutes: a scheduled backup if one is due. The time of the last one
+/// is in the database, so a restart doesn't make another.
+pub fn start(app: AppState) {
+    FAILED.store(app.db.kv("backup:last_ok") == Some(0), Ordering::Relaxed);
+    tokio::spawn(async move {
+        loop {
+            if due(app.db.kv("backup:last_at"), crate::settings::get(&app.db, "backup_hours"), crate::db::now())
+                && let Ok(b) = Busy::take()
+            {
+                let app = app.clone();
+                let _ = blocking(move || {
+                    let _b = b;
+                    run(&app, "auto")
+                })
+                .await;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+        }
+    });
+}
+
+pub async fn list_backups(State(app): State<AppState>, Extension(user): Extension<User>) -> Response {
+    if let Err(e) = user_only(user) {
+        return e.into_response();
+    }
+    let v = blocking(move || {
+        let db = &app.db;
+        let (at, hours) = (db.kv("backup:last_at"), crate::settings::get(db, "backup_hours"));
+        let restore = read_plan(&app.cfg.data_dir).filter(|p| p.finished_at.is_some());
+        let disk = crate::health::disk(dir()).unwrap_or_default();
+        json!({
+            "dir": dir().file_name().map(|n| n.to_string_lossy()),
+            "items": list(dir()),
+            "last": { "at": at, "ok": db.kv("backup:last_ok").map(|v| v == 1), "error": db.kv("backup:last_error").and_then(|i| ERRORS.get((i - 1) as usize)) },
+            "next": (hours > 0).then(|| at.map_or(crate::db::now(), |l| l + hours * 3_600_000)),
+            "lastRestore": restore.map(|p| json!({ "at": p.finished_at, "ok": p.phase == "done", "error": p.error, "source": p.source })),
+            "disk": { "free": disk.0, "total": disk.1 },
+        })
+    })
+    .await;
+    v.map(|v| Json(v).into_response()).unwrap_or_else(|e| e.into_response())
+}
+
+pub async fn create_backup(State(app): State<AppState>, Extension(user): Extension<User>) -> Response {
+    if let Err(e) = user_only(user) {
+        return e.into_response();
+    }
+    let b = match Busy::take() {
+        Ok(b) => b,
+        Err(e) => return e.into_response(),
+    };
+    match blocking(move || {
+        let _b = b;
+        run(&app, "manual")
+    })
+    .await
+    {
+        Ok(Ok(it)) => (StatusCode::CREATED, Json(json!({ "item": it }))).into_response(),
+        Ok(Err(code)) => failed(code).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// The raw file as the body, streamed to disk: `.sbk` or `.sbk.enc`, told apart by its first bytes.
+pub async fn upload(Extension(user): Extension<User>, headers: HeaderMap, body: Body) -> Response {
+    if let Err(e) = user_only(user) {
+        return e.into_response();
+    }
+    if deploying() {
+        return failed("update").into_response();
+    }
+    let _b = match Busy::take() {
+        Ok(b) => b,
+        Err(e) => return e.into_response(),
+    };
+    let len = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+    if len.is_some_and(|l| l > MAX_UPLOAD) {
+        return fail(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "Backups up to 2 GiB.").into_response();
+    }
+    if !room(crate::health::disk(dir()), len.unwrap_or(MAX_UPLOAD), 3) {
+        return failed("disk_low").into_response();
+    }
+    let tmp = dir().join(format!(".upload-{}", crate::random_hex(8)));
+    let r = save_upload(&tmp, body).await;
+    if r.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    match r {
+        Ok(name) => {
+            eprintln!("backup: {name} uploaded");
+            (StatusCode::CREATED, Json(json!({ "item": item(dir(), &name) }))).into_response()
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn save_upload(tmp: &Path, body: Body) -> Result<String, Fail> {
+    use tokio_stream::StreamExt;
+    let mut f = new_file(tmp).map_err(|e| failed(io(e)))?;
+    let (mut n, mut head) = (0u64, Vec::with_capacity(16));
+    let mut stream = body.into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| fail(StatusCode::BAD_REQUEST, "upload", "The upload was cut."))?;
+        n += chunk.len() as u64;
+        if n > MAX_UPLOAD {
+            return Err(fail(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "Backups up to 2 GiB."));
+        }
+        let missing = 16usize.saturating_sub(head.len()).min(chunk.len());
+        head.extend_from_slice(&chunk[..missing]);
+        tokio::task::block_in_place(|| f.write_all(&chunk)).map_err(|e| failed(io(e)))?;
+    }
+    tokio::task::block_in_place(|| f.sync_all()).map_err(|e| failed(io(e)))?;
+    let ext = if head.starts_with(b"SQLite format 3\0") {
+        ".sbk"
+    } else if head.starts_with(MAGIC) {
+        ".sbk.enc"
+    } else {
+        return Err(fail(StatusCode::BAD_REQUEST, "not_a_backup", "This is not a SuperBot backup."));
+    };
+    let tmp = tmp.to_path_buf();
+    blocking(move || publish(&tmp, dir(), "uploaded", ext)).await?.map_err(|e| failed(io(e)))
+}
+
+#[derive(serde::Deserialize)]
+pub struct Req {
+    passphrase: Option<String>,
+    confirm: Option<String>,
+}
+
+/// The backup encrypted with `{passphrase}` (at least 12 characters), streamed; one uploaded
+/// encrypted goes as it is.
+pub async fn download(Extension(user): Extension<User>, UrlPath(name): UrlPath<String>, Json(b): Json<Req>) -> Response {
+    if let Err(e) = user_only(user) {
+        return e.into_response();
+    }
+    let Some(it) = item(dir(), &name) else { return failed("not_found").into_response() };
+    let pass = b.passphrase.unwrap_or_default();
+    if !it.encrypted && pass.chars().count() < MIN_PASSPHRASE {
+        return fail(StatusCode::BAD_REQUEST, "weak_passphrase", "The passphrase needs at least 12 characters.").into_response();
+    }
+    let Ok(file) = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(dir().join(&name)) else { return failed("not_found").into_response() };
+    let (tx, rx) = tokio::sync::mpsc::channel::<std::io::Result<Bytes>>(4);
+    let filename = if it.encrypted { name.clone() } else { format!("{name}.enc") };
+    tokio::task::spawn_blocking(move || {
+        struct Out(tokio::sync::mpsc::Sender<std::io::Result<Bytes>>);
+        impl Write for Out {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.blocking_send(Ok(Bytes::copy_from_slice(b))).map_err(|_| std::io::Error::other("download closed"))?;
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut w = std::io::BufWriter::with_capacity(256 * 1024, Out(tx.clone()));
+        let r = if it.encrypted { std::io::copy(&mut &file, &mut w).map(|_| ()) } else { encrypt(std::io::BufReader::new(&file), &mut w, &pass) };
+        match r.and_then(|_| w.flush()) {
+            Ok(()) => eprintln!("backup: {name} downloaded"),
+            Err(e) => {
+                eprintln!("backup: download of {name} stopped: {e}");
+                let _ = tx.blocking_send(Err(e));
+            }
+        }
+    });
+    let headers = [
+        (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+        (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{filename}\"")),
+        (header::CACHE_CONTROL, "no-store".to_string()),
+    ];
+    (headers, Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx))).into_response()
+}
+
+/// The staged copy and its dry-run report, with the server's own blockers.
+fn dry_run(app: &crate::runner::App, name: &str, pass: Option<&str>) -> Result<(Staged, serde_json::Value), &'static str> {
+    let known = known(&dir().join(".staging"))?;
+    let s = stage_copy(dir(), name, pass)?;
+    let data = &app.cfg.data_dir;
+    let mut r = check(&s.0, &data.join("app.sqlite"), known, crate::health::disk(data));
+    let b = r["blockers"].as_array_mut().unwrap();
+    for (on, code) in [(!app.is_idle(), "busy"), (deploying(), "update")] {
+        if on {
+            b.push(json!(code));
+        }
+    }
+    r["ok"] = json!(b.is_empty());
+    Ok((s, r))
+}
+
+pub async fn check_backup(State(app): State<AppState>, Extension(user): Extension<User>, UrlPath(name): UrlPath<String>, Json(b): Json<Req>) -> Response {
+    if let Err(e) = user_only(user) {
+        return e.into_response();
+    }
+    match blocking(move || dry_run(&app, &name, b.passphrase.as_deref()).map(|(_, r)| r)).await {
+        Ok(Ok(r)) => Json(r).into_response(),
+        Ok(Err(code)) => failed(code).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// `{passphrase?, confirm: <name>}`: checks again, makes a pre-restore backup, stages the restore,
+/// then stops botd so the service manager starts it again and the restore is applied.
+pub async fn restore(State(app): State<AppState>, Extension(user): Extension<User>, UrlPath(name): UrlPath<String>, Json(b): Json<Req>) -> Response {
+    if let Err(e) = user_only(user) {
+        return e.into_response();
+    }
+    if b.confirm.as_deref() != Some(name.as_str()) {
+        return fail(StatusCode::BAD_REQUEST, "confirm", "Type the backup's name to confirm.").into_response();
+    }
+    let busy = match Busy::take() {
+        Ok(b) => b,
+        Err(e) => return e.into_response(),
+    };
+    let a = app.clone();
+    let r = blocking(move || -> Result<Result<(), serde_json::Value>, &'static str> {
+        let (s, report) = dry_run(&a, &name, b.passphrase.as_deref())?;
+        if report["ok"] != json!(true) {
+            return Ok(Err(report["blockers"].clone()));
+        }
+        let pre = run(&a, "pre-restore")?;
+        eprintln!("backup: {} kept before the restore", pre.name);
+        prepare(&s.0, &a.cfg.data_dir, &name)?;
+        Ok(Ok(()))
+    })
+    .await;
+    match r {
+        Ok(Ok(Ok(()))) => {
+            // BUSY stays taken until the exit: nothing else starts meanwhile.
+            std::mem::forget(busy);
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                crate::stop_and_exit(&app).await;
+            });
+            (StatusCode::ACCEPTED, Json(json!({ "restarting": true }))).into_response()
+        }
+        Ok(Ok(Err(blockers))) => (StatusCode::CONFLICT, Json(json!({ "error": "The backup can't be restored now.", "code": "blocked", "blockers": blockers }))).into_response(),
+        Ok(Err(code)) => failed(code).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+pub async fn delete_backup(Extension(user): Extension<User>, UrlPath(name): UrlPath<String>) -> Response {
+    if let Err(e) = user_only(user) {
+        return e.into_response();
+    }
+    if item(dir(), &name).is_none() {
+        return failed("not_found").into_response();
+    }
+    match fs::remove_file(dir().join(&name)) {
+        Ok(()) => {
+            eprintln!("backup: {name} deleted");
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => failed(io(e)).into_response(),
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1152,5 +1509,21 @@ pub(crate) mod tests {
             assert!(!apply_pending(&d));
             fs::remove_dir_all(&d).unwrap();
         }
+    }
+
+    /// AC1 (when), AC4 (a failure is kept for the app and /api/health).
+    #[test]
+    fn schedule_and_outcome() {
+        let (h, t) = (3_600_000, 1000 * 3_600_000);
+        assert!(due(None, 24, t) && due(Some(t - 24 * h), 24, t) && !due(Some(t - 23 * h), 24, t) && !due(None, 0, t));
+        let d = tmp("record");
+        let db = crate::db::Db::open(&d.join("app.sqlite")).unwrap();
+        record(&db, &Err("disk_low"));
+        assert_eq!((db.kv("backup:last_ok"), db.kv("backup:last_error"), FAILED.load(Ordering::Relaxed)), (Some(0), Some(1), true));
+        assert_eq!(ERRORS[0], "disk_low");
+        let it = Item { name: "x".into(), kind: "auto", size: 1, created_at: 1, attachments: false, encrypted: false };
+        record(&db, &Ok(it));
+        assert_eq!((db.kv("backup:last_ok"), db.kv("backup:last_error"), FAILED.load(Ordering::Relaxed)), (Some(1), None, false));
+        fs::remove_dir_all(&d).unwrap();
     }
 }

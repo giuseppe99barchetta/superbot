@@ -138,6 +138,16 @@ async fn main() {
     std::fs::create_dir_all(&data_dir).expect("create DATA_DIR");
     // A restore from the app: applied (or rolled back) before anything opens the database.
     let restored = backup::apply_pending(&data_dir);
+    let backup_dir = match std::env::var("BACKUP_DIR").ok().filter(|d| !d.is_empty()) {
+        Some(d) if std::path::Path::new(&d).is_absolute() => PathBuf::from(d),
+        Some(_) => {
+            eprintln!("BACKUP_DIR must be an absolute path.");
+            std::process::exit(1);
+        }
+        None => data_dir.join("backups"),
+    };
+    backup::init(&backup_dir).expect("create BACKUP_DIR");
+    backup::DIR.set(backup_dir).unwrap();
     push::init(&data_dir).expect("load DATA_DIR/vapid.key");
     // Tasks are kept apart by the real path of their folders.
     std::fs::create_dir_all(workspace.join("tasks")).expect("create WORKSPACE_DIR");
@@ -224,6 +234,12 @@ async fn main() {
         .route("/version", get(version))
         .route("/update", get(update_state).post(update_start))
         .route("/update/ask", post(update_ask))
+        .route("/backups", get(backup::list_backups).post(backup::create_backup))
+        .route("/backups/upload", post(backup::upload))
+        .route("/backups/{name}", axum::routing::delete(backup::delete_backup))
+        .route("/backups/{name}/download", post(backup::download))
+        .route("/backups/{name}/check", post(backup::check_backup))
+        .route("/backups/{name}/restore", post(backup::restore))
         // Before the login: the middleware lets these through.
         .route("/login", post(login::login))
         .route("/logout", post(login::logout))
@@ -245,6 +261,7 @@ async fn main() {
     cron::start(app.clone());
     telegram::start(app.clone());
     push::start(app.clone());
+    backup::start(app.clone());
     if app.screens.is_some() {
         // agent-browser and agent-desktop in a Bot's PATH are botctl: it gets the screen, then runs the real tool.
         let shims = app.shims_dir();
