@@ -170,7 +170,7 @@ impl State {
 /// Who runs a command: the message a Bot is working on, and whether that is a task.
 #[derive(Clone, Copy)]
 pub struct Caller {
-    run: Option<i64>,
+    pub run: Option<i64>,
     pub worker: bool,
 }
 

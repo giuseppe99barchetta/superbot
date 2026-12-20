@@ -561,7 +561,7 @@ fn bots_by_user(User(user): User) -> Result<(), ApiError> {
 }
 
 /// The user creates a Bot right away. The primary Bot, with PRIMARY_BOT_TOKEN, only asks: the user
-/// approves each one, at most `PRIMARY_CREATES_PER_DAY` a day (ADR 0012). Other Bots can't.
+/// approves each one, seeing every field it will have (ADR 0012). Other Bots can't.
 async fn create_bot(State(app): State<AppState>, Extension(user): Extension<User>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
     let auth = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or("");
     let by_primary = !user.0 && bearer(auth, &app.cfg.primary_token);
@@ -574,17 +574,23 @@ async fn create_bot(State(app): State<AppState>, Extension(user): Extension<User
     let name = p.name.ok_or_else(|| bad("Name is required"))?;
     let harness = p.harness.unwrap_or_else(|| app.cfg.default_harness.clone());
     let model = p.model.flatten();
-    let new = |app: &App| {
-        app.db.create_bot(&name, p.color.as_deref().unwrap_or(pick(&COLORS)), p.shape.as_deref().unwrap_or(pick(&SHAPES)), &harness, model.as_deref(), false)
-    };
+    // Picked now, so the approval card shows what will be created.
+    let (color, shape) = (p.color.unwrap_or_else(|| pick(&COLORS).into()), p.shape.unwrap_or_else(|| pick(&SHAPES).into()));
+    let new = |app: &App| app.db.create_bot(&name, &color, &shape, &harness, model.as_deref(), false);
     let bot = if by_primary {
-        let audit = |outcome: &str| eprintln!("bots: the primary Bot asked to create \"{name}\": {outcome}");
-        let r = primary_creates(&app, &name, &harness, model.as_deref(), job, v["run"].as_i64(), new).await;
+        let audit = |outcome: &str| eprintln!("bots: the primary Bot asked to create {name:?}: {outcome}");
+        let r = match primary_fields(&v) {
+            Ok(()) => {
+                let fields = format!("name {name:?}; harness {harness}; model {}; color {color}; shape {shape}; job: {}", model.as_deref().unwrap_or("default"), job.unwrap_or("none"));
+                primary_creates(&app, &name, &fields, v["run"].as_i64(), new).await
+            }
+            Err(e) => Err(e),
+        };
         audit(&r.as_ref().map_or_else(|e| e.1.clone(), |b| format!("approved, created {}", b.id)));
         r?
     } else {
         let bot = new(&app);
-        eprintln!("bots: the user created \"{name}\" ({})", bot.id);
+        eprintln!("bots: the user created {name:?} ({})", bot.id);
         bot
     };
     app.init_bot_with_job(&bot, job);
@@ -592,36 +598,87 @@ async fn create_bot(State(app): State<AppState>, Extension(user): Extension<User
     Ok((StatusCode::CREATED, Json(app.bot_view(&bot))))
 }
 
+/// Stricter than for the user: what the card shows is exactly what is sent, nothing dropped or cut.
+fn primary_fields(v: &Value) -> Result<(), ApiError> {
+    let name = v["name"].as_str().unwrap_or("").trim();
+    if name.chars().count() > 40 || !name.chars().all(|c| c.is_ascii_alphanumeric() || " -_".contains(c)) {
+        return Err(bad("Name: up to 40 ASCII letters, digits, spaces, - or _"));
+    }
+    let model = v["model"].as_str().unwrap_or("").trim();
+    if model.len() > 60 || !model.chars().all(|c| c.is_ascii_alphanumeric() || ".-_:/[]".contains(c)) {
+        return Err(bad("Model: up to 60 ASCII letters, digits, or . - _ : / [ ]"));
+    }
+    if v["job"].as_str().is_some_and(|j| j.chars().any(|c| c.is_control() && c != '\n')) {
+        return Err(bad("Job: no control characters but new lines"));
+    }
+    for (k, ok) in [("color", bot_patch(&json!({ "color": v["color"] })).ok().and_then(|p| p.color).is_some()), ("shape", SHAPES.contains(&v["shape"].as_str().unwrap_or("")))] {
+        if !v[k].is_null() && !ok {
+            return Err(bad(format!("Invalid {k}")));
+        }
+    }
+    Ok(())
+}
+
 const PRIMARY_CREATES_PER_DAY: i64 = 3;
+/// Approval cards a day, denied and unanswered too, so the user isn't flooded.
+const PRIMARY_ASKS_PER_DAY: i64 = 6;
 
 /// Checks, asks the user with an approval card written here, then checks again and creates.
-async fn primary_creates(app: &App, name: &str, harness: &str, model: Option<&str>, job: Option<&str>, run: Option<i64>, new: impl FnOnce(&App) -> db::Bot) -> Result<db::Bot, ApiError> {
+async fn primary_creates(app: &App, name: &str, fields: &str, run: Option<i64>, new: impl FnOnce(&App) -> db::Bot) -> Result<db::Bot, ApiError> {
     // One check-and-create at a time, so two approved requests can't both pass the name or the limit.
     static CREATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let key = format!("primary_creates:{}", runner::today().1);
-    let check = || {
-        if app.db.bots().iter().any(|b| b.name.trim().eq_ignore_ascii_case(name.trim())) {
-            return Err(ApiError(StatusCode::CONFLICT, format!("A Bot named \"{name}\" already exists")));
+    // One request waits for the user at a time.
+    static ASKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    struct Asking;
+    impl Drop for Asking {
+        fn drop(&mut self) {
+            ASKING.store(false, std::sync::atomic::Ordering::SeqCst);
         }
-        if app.db.kv(&key).unwrap_or(0) >= PRIMARY_CREATES_PER_DAY {
-            return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, format!("The primary Bot may create at most {PRIMARY_CREATES_PER_DAY} Bots a day; the user can create more in the app")));
+    }
+    let key = |what: &str| format!("primary_{what}:{}", chrono::Utc::now().format("%Y%m%d"));
+    let check = |app: &App| {
+        if app.db.bots().iter().any(|b| b.name.trim().to_lowercase() == name.trim().to_lowercase()) {
+            return Err(ApiError(StatusCode::CONFLICT, format!("A Bot named {name:?} already exists")));
+        }
+        if app.db.kv(&key("creates")).unwrap_or(0) >= PRIMARY_CREATES_PER_DAY {
+            return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, format!("The primary Bot may create at most {PRIMARY_CREATES_PER_DAY} Bots a day (UTC); the user can create more in the app")));
         }
         Ok(())
     };
-    check()?;
+    check(app)?;
     let primary = app.db.bots().into_iter().find(|b| b.primary).ok_or_else(|| ApiError(StatusCode::CONFLICT, "No primary Bot".into()))?;
     let caller = app.caller(&primary.id, run).map_err(bad)?;
-    let model = model.map(|m| format!(", model {m}")).unwrap_or_default();
-    let job = job.map(|j| format!(". Job: {j}")).unwrap_or_default();
-    let text: String = format!("Create a new Bot \"{name}\" ({harness}{model}){job}").chars().take(300).collect();
+    if ASKING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Another Bot creation is already waiting for the user".into()));
+    }
+    let _asking = Asking;
+    {
+        let _one = CREATING.lock().unwrap_or_else(|e| e.into_inner());
+        let asks = app.db.kv(&key("asks")).unwrap_or(0);
+        if asks >= PRIMARY_ASKS_PER_DAY {
+            return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, format!("The primary Bot may ask to create Bots at most {PRIMARY_ASKS_PER_DAY} times a day (UTC)")));
+        }
+        app.db.set_kv(&key("asks"), asks + 1);
+    }
+    let origin = match caller.run.and_then(|id| app.db.message(id)) {
+        Some(m) if m.role == "user" => "in the user's chat".to_string(),
+        Some(m) if m.role == "routine" => "in a routine".into(),
+        Some(m) if m.role == "peer" => {
+            let from = m.from_bot.and_then(|id| app.db.bot(&id)).map_or("a deleted Bot".into(), |b| b.name);
+            format!("in task #{} from {from}", m.id)
+        }
+        Some(m) => format!("in message #{}", m.id),
+        None => "outside any run".into(),
+    };
+    let text = format!("{} asks, {origin}, to create a Bot: {fields}", primary.name);
     match app.approve(&primary, caller, &text, app.cfg.ask_timeout).await {
         "Approved" => {}
         "Denied" => return Err(ApiError(StatusCode::FORBIDDEN, "The user denied it: no Bot created".into())),
         _ => return Err(ApiError(StatusCode::REQUEST_TIMEOUT, "The user didn't answer: no Bot created".into())),
     }
     let _one = CREATING.lock().unwrap_or_else(|e| e.into_inner());
-    check()?;
-    app.db.set_kv(&key, app.db.kv(&key).unwrap_or(0) + 1);
+    check(app)?;
+    app.db.set_kv(&key("creates"), app.db.kv(&key("creates")).unwrap_or(0) + 1);
     Ok(new(app))
 }
 

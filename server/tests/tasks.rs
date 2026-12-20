@@ -4962,7 +4962,8 @@ fn the_primary_bot_creates_bots_only_with_the_users_approval() {
     let (code, body) = create_as(&s, &primary, json!({ "name": "Zed", "harness": "codex", "job": "Watch the logs" }), Some(1));
     assert_eq!(code, 403, "{body}");
     let card = s.messages(&a).into_iter().rfind(|m| m["question"]["approval"] == json!(true)).unwrap();
-    assert_eq!(card["question"]["title"], json!("Create a new Bot \"Zed\" (codex). Job: Watch the logs"), "written by the server");
+    let title = card["question"]["title"].as_str().unwrap();
+    assert!(title.starts_with("Assistant asks, outside any run, to create a Bot: name \"Zed\"; harness codex; model default; color #") && title.ends_with("; job: Watch the logs"), "written by the server: {title}");
     let (code, body) = create_as(&s, &primary, json!({ "name": "Zed" }), None);
     assert_eq!(code, 408, "{body}");
     assert_eq!(n_of(&s), 2);
@@ -4970,15 +4971,24 @@ fn the_primary_bot_creates_bots_only_with_the_users_approval() {
     for bad in [json!({}), json!({ "name": "X", "harness": "nope" }), json!({ "name": "X", "job": "j".repeat(2001) })] {
         assert_eq!(create_as(&s, &primary, bad, None).0, 400);
     }
+    // Stricter for the primary: nothing the card would hide, cut or drop (review 1ce55b4, 1 and 4).
+    for bad in [json!({ "name": "SysAdm\u{456}n" }), json!({ "name": "A\nB" }), json!({ "name": "N".repeat(41) }), json!({ "name": "X", "model": "m".repeat(61) }),
+        json!({ "name": "X", "model": "a b" }), json!({ "name": "X", "color": "red" }), json!({ "name": "X", "shape": "star" }), json!({ "name": "X", "job": "a\u{1b}[2Jb" })] {
+        assert_eq!(create_as(&s, &primary, bad.clone(), None).0, 400, "{bad}");
+    }
     assert_eq!(create_as(&s, &primary, json!({ "name": " ben " }), None).0, 409, "a name taken, in any case");
+    assert_eq!(s.messages(&a).iter().filter(|m| m["question"]["approval"] == json!(true)).count(), 2, "no card for any of them");
 
-    // Approved: created, with its job.
-    let (code, body) = create_as(&s, &primary, json!({ "name": "Zed", "harness": "codex", "job": "Watch the logs" }), Some(0));
+    // Approved: created as the card said, with its whole job.
+    let job = format!("Watch the logs.{} Then do X.", " ok".repeat(650));
+    let (code, body) = create_as(&s, &primary, json!({ "name": "Zed", "harness": "codex", "model": "gpt-5", "shape": "gem", "job": job }), Some(0));
     assert_eq!(code, 201, "{body}");
     let z: Value = serde_json::from_str(&body).unwrap();
     assert_eq!((z["name"].as_str(), z["harness"].as_str(), z["primary"].as_bool()), (Some("Zed"), Some("codex"), Some(false)));
+    let title = s.messages(&a).into_iter().rfind(|m| m["question"]["approval"] == json!(true)).unwrap()["question"]["title"].as_str().unwrap().to_string();
+    assert!(title.ends_with(&format!("model gpt-5; color {}; shape gem; job: {job}", z["color"].as_str().unwrap())), "the card shows every field, whole: {title}");
     let mem = std::fs::read_to_string(s.dir.join("data/bots").join(z["id"].as_str().unwrap()).join("MEMORY.md")).unwrap();
-    assert!(mem.contains("Watch the logs"), "{mem}");
+    assert!(mem.contains("Then do X."), "{mem}");
     // Changing or deleting stays the user's, with either Bot token.
     let path = format!("/api/bots/{}", z["id"].as_str().unwrap());
     for auth in [&bearer, &primary] {
@@ -4997,6 +5007,21 @@ fn the_primary_bot_creates_bots_only_with_the_users_approval() {
     assert_eq!((code, cards(&s)), (429, before), "{body}");
     assert_eq!(s.http("POST", "/api/bots", json!({ "name": "Four" })).0, 201);
     assert_eq!(n_of(&s), 6);
+    // One request waits at a time; six cards a day, denied and unanswered too (review 1ce55b4, 2).
+    let day = chrono::Utc::now().format("%Y%m%d").to_string();
+    let rw = rusqlite::Connection::open(s.dir.join("data/app.sqlite")).unwrap();
+    rw.execute("UPDATE kv SET value = 0 WHERE key = ?", [format!("primary_creates:{day}")]).unwrap();
+    let (code, second) = std::thread::scope(|t| {
+        let first = t.spawn(|| create_as(&s, &primary, json!({ "name": "Five" }), None));
+        until("the card", || cards(&s) == before + 1);
+        let second = create_as(&s, &primary, json!({ "name": "Six" }), None);
+        assert_eq!(first.join().unwrap().0, 408);
+        second
+    });
+    assert_eq!((code, cards(&s)), (429, before + 1), "{second}");
+    let (code, body) = create_as(&s, &primary, json!({ "name": "Six" }), None);
+    assert_eq!((code, cards(&s)), (429, before + 1), "{body}");
+    assert!(body.contains("6 times a day"), "{body}");
     let log = s.read("stderr");
     assert!(log.contains("bots: the primary Bot asked to create \"Zed\": The user denied it") && log.contains("bots: the user created \"Four\""), "audit: {log}");
 
@@ -5014,6 +5039,8 @@ fn botctl_bot_create_waits_for_the_approval() {
     s.user(&a, "make Zed");
     let open = || s.messages(&a).into_iter().find(|m| m["question"]["approval"] == json!(true) && m["question"]["picked"].is_null());
     until("the card", || open().is_some());
+    let title = open().unwrap()["question"]["title"].as_str().unwrap().to_string();
+    assert!(title.starts_with("Assistant asks, in the user's chat, to create a Bot: name \"Zed\";") && title.contains("; shape bean; job: Watch the logs"), "{title}");
     assert_eq!(answer(&s, &a, &open().unwrap(), 0, USER).0, 202);
     until("botctl exits", || !s.read("exit").is_empty());
     let zed = s.json("GET", "/api/bots", Value::Null).as_array().unwrap().iter().find(|b| b["name"] == "Zed").unwrap()["id"].as_str().unwrap().to_string();
