@@ -297,6 +297,14 @@ impl Any {
         }
     }
 
+    /// May the Bot ask for a stronger model on its own?
+    pub fn auto_escalate(&self, bot: &Bot) -> bool {
+        match self {
+            Any::V1(p) => p.auto_escalate,
+            Any::V2(p) => !p.shadow_mode && p.escalation.enabled && p.bot_policy(bot).and_then(|b| b.auto_escalate).unwrap_or(p.escalation.auto_escalate),
+        }
+    }
+
     pub fn levels(&self) -> &BTreeMap<String, BTreeMap<String, Target>> {
         match self {
             Any::V1(p) => &p.levels,
@@ -305,9 +313,14 @@ impl Any {
     }
 }
 
-/// The policy in force: the user's, or the built-in one (off).
-pub fn load(db: &crate::db::Db) -> Result<Policy, Error> {
-    Policy::parse(db.router_text().as_deref().unwrap_or(DEFAULT))
+/// The built-in policy: v2 in shadow mode on a new install, v1 off on one from before v2 (spec 31 §4.10).
+pub fn default_text(db: &crate::db::Db) -> &'static str {
+    if db.kv("router:fresh").is_some() { DEFAULT_V2 } else { DEFAULT }
+}
+
+/// The policy in force: the user's, or the built-in one.
+pub fn load(db: &crate::db::Db) -> Result<Any, Error> {
+    parse(&db.router_text().unwrap_or_else(|| default_text(db).to_string()))
 }
 
 pub fn find<'a>(list: &'a [ModelOption], model: &str) -> Option<&'a ModelOption> {

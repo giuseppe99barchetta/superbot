@@ -44,6 +44,10 @@ impl Server {
         let port = free_port();
         let mut s = Server { child: spawn(&dir, port, envs), dir, port, envs: envs.to_vec() };
         s.wait_up();
+        // Like an install from before router v2 (its router stays off), unless the test is about a new one.
+        if !envs.iter().any(|(k, _)| *k == "ROUTER_FRESH") {
+            s.exec("DELETE FROM kv WHERE key = 'router:fresh'", []);
+        }
         s
     }
 
@@ -5705,6 +5709,12 @@ fn routing(bots: &str) -> String {
 }
 
 impl Server {
+    fn exec(&self, sql: &str, p: impl rusqlite::Params) {
+        let db = rusqlite::Connection::open(self.dir.join("data/app.sqlite")).unwrap();
+        db.busy_timeout(Duration::from_secs(5)).unwrap();
+        db.execute(sql, p).unwrap();
+    }
+
     fn router(&self, text: &str) {
         let db = rusqlite::Connection::open(self.dir.join("data/app.sqlite")).unwrap();
         db.busy_timeout(Duration::from_secs(5)).unwrap();
@@ -6049,7 +6059,10 @@ fn only_the_user_reads_and_saves_the_router_policy() {
     let t = s.delegate(&a, &["--kind", "docs", "Ben", "Write it"]);
     s.delivered(&a, t);
     let task = s.json("GET", &format!("/api/tasks/{t}"), Value::Null);
-    assert_eq!(task["route"], json!({ "level": "mid", "model": "sonnet", "effort": null, "source": "kind", "cap": null, "step": 0 }));
+    let v2 = json!({ "reason": null, "caps": null, "signals": null, "ctxMode": null, "switchedFrom": null, "budget": null, "shadow": null }); // a v1 decision
+    let mut want = json!({ "level": "mid", "model": "sonnet", "effort": null, "source": "kind", "cap": null, "step": 0 });
+    want.as_object_mut().unwrap().extend(v2.as_object().unwrap().clone());
+    assert_eq!(task["route"], want);
     assert!(s.json("GET", "/api/tasks?all=1", Value::Null).as_array().unwrap().iter().any(|x| x["id"] == t && x["route"]["model"] == "sonnet"));
     let r = &s.json("GET", "/api/stats?days=7", Value::Null)["router"];
     assert_eq!((&r["tasks"], &r["bySource"][0]["key"]), (&json!(1), &json!("kind")), "{r}");
@@ -6216,4 +6229,155 @@ fn a_decision_for_another_harness_is_not_reused() {
     s.delivered_later(&a, again);
     let args = s.read("args");
     assert!(args.contains("exec") && !args.contains("-m opus"), "{args}");
+}
+
+// Router v2 (spec 31).
+
+const ROUTER_V2: &str = include_str!("../src/router_default_v2.toml");
+
+/// The built-in v2 policy, applied (not shadow), for these Bots.
+fn routing_v2(bots: &str) -> String {
+    assert!(ROUTER_V2.contains("shadow_mode = true") && ROUTER_V2.contains(r#"bots = ["*"]"#));
+    ROUTER_V2.replacen("shadow_mode = true", "shadow_mode = false", 1).replace(r#"bots = ["*"]"#, &format!("bots = [{bots}]"))
+}
+
+impl Server {
+    /// (code, by) of a task's signals.
+    fn signals(&self, task: i64) -> Vec<(String, String)> {
+        let db = self.db();
+        let mut q = db.prepare("SELECT code, by FROM route_signal WHERE task_id = ? ORDER BY id").unwrap();
+        q.query_map([task], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect::<Vec<_>>()
+    }
+
+    /// Fresh, low readings of Claude's windows: no cap.
+    fn calm(&self) {
+        self.rate("five_hour", 0.1);
+        self.rate("seven_day", 0.1);
+    }
+}
+
+#[test]
+fn a_new_install_routes_in_shadow_mode() {
+    let s = Server::with(new_dir(), &[("ROUTER_FRESH", "1")]);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.set_model(&b, "opus", Some("high"));
+    let fresh: i64 = s.db().query_row("SELECT value FROM kv WHERE key = 'router:fresh'", [], |r| r.get(0)).unwrap();
+    assert_eq!(fresh, 1);
+    s.calm();
+    s.script(&b, r#"botctl escalate "too hard" > "$FAKE_DIR/esc" 2>&1; say ben"#);
+    let t = s.delegate(&a, &["--kind", "mechanical", "Ben", "Rename the files"]);
+    assert_eq!(s.delivered(&a, t), "ben");
+    assert_eq!(s.models(&b), [("opus".into(), "high".into())], "the Bot's own model runs");
+    let sql = "SELECT source, level, model, shadow_level, shadow_model, shadow_effort, shadow_source, ask_up IS NULL FROM route_log WHERE task_id = ?";
+    let row: (String, Option<String>, String, String, String, String, String, bool) =
+        s.db().query_row(sql, [t], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))).unwrap();
+    assert_eq!(row, ("shadow".into(), None, "opus".into(), "low".into(), "haiku".into(), "low".into(), "kind".into(), true));
+    // Asking for a stronger model is only noted, and changes nothing.
+    assert!(s.read("esc").starts_with("Noted (shadow"), "{}", s.read("esc"));
+    assert_eq!(s.signals(t), [("explicit_request".into(), "bot".into())]);
+    let n: i64 = s.db().query_row("SELECT count(*) FROM tasks WHERE continues = ?", [t], |r| r.get(0)).unwrap();
+    assert_eq!(n, 0);
+    let route = &s.json("GET", &format!("/api/tasks/{t}"), Value::Null)["route"];
+    assert_eq!((&route["source"], &route["shadow"]["model"]), (&json!("shadow"), &json!("haiku")));
+    assert!(route["reason"].as_str().unwrap().contains("kind mechanical → low"), "{route}");
+}
+
+#[test]
+fn v2_goes_up_only_on_failure_signals() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.router(&routing_v2(r#""Ben""#));
+    s.calm();
+    let go = |prev: i64, extra: &[&str]| {
+        let id = s.delegate(&a, &[&["--continue", &prev.to_string()], extra, &["Ben", "more"]].concat());
+        s.delivered(&a, id);
+        id
+    };
+    let root = s.delegate(&a, &["Ben", "Write the changelog"]);
+    s.delivered(&a, root);
+    assert_eq!(s.route(root), Some(("mid".into(), "sonnet".into(), "start".into(), None, 0)));
+    // No signal: never up, not even on the third continue (no rounds in v2).
+    let mut last = root;
+    for _ in 0..3 {
+        last = go(last, &[]);
+        assert_eq!(s.route(last).unwrap().0, "mid");
+    }
+    // One rejected review isn't enough; two in the chain are. Then the count starts again.
+    let one = go(last, &["--signal", "review_rejected"]);
+    assert_eq!(s.route(one).unwrap().0, "mid");
+    let two = go(one, &["--signal", "review_rejected"]);
+    assert_eq!(s.route(two), Some(("high".into(), "opus".into(), "escalate:repeated_review_rejection".into(), None, 1)));
+    let three = go(two, &["--signal", "review_rejected"]);
+    assert_eq!(s.route(three).unwrap().0, "high");
+    assert_eq!(s.signals(three), [("review_rejected".into(), "asker".into())]);
+    // A code nobody escalates for: refused with --signal no_progress, 422 from the Bot.
+    assert!(refused(&s, &a, &["delegate", "--continue", &three.to_string(), "--signal", "no_progress", "Ben", "x"]).contains("--signal must be one of"));
+    assert!(refused(&s, &a, &["delegate", "--signal", "tests_failed", "Ben", "x"]).contains("--signal goes with --continue"));
+    s.script(&b, r#"botctl escalate --signal network_error "the network is down" > "$FAKE_DIR/esc" 2>&1; botctl signal tests_failed "3 tests fail" > "$FAKE_DIR/sig" 2>&1; say ok"#);
+    let four = go(three, &[]);
+    assert!(s.read("esc").contains("Not a reason for a stronger model"), "{}", s.read("esc"));
+    assert_eq!(s.read("sig").trim(), "Noted.");
+    assert_eq!(s.signals(four), [("tests_failed".into(), "bot".into())]);
+    // The Bot's failure plus the asker's: two test failures, one up, to critical (Ben goes up to high only).
+    let five = go(four, &["--signal", "tests_failed"]);
+    let r = s.route(five).unwrap();
+    assert_eq!((r.0.as_str(), r.3.as_deref()), ("high", Some("max level")));
+}
+
+#[test]
+fn a_chain_over_its_hard_budget_waits_for_the_user() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let token = bot_auth(&s);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.router(&routing_v2(r#""Ben""#));
+    s.calm();
+    let root = s.delegate(&a, &["Ben", "Write the changelog"]);
+    s.delivered_later(&a, root);
+    s.idle(); // the asker's chat is over: the next delegate belongs to no run
+    // Runs of the chain cost 16 $ (API-equivalent); a Codex-like run without a cost is estimated from its tokens.
+    s.exec("INSERT INTO usage (bot_id, task_id, harness, model, input, output, cached, ms, created_at, cost_run) VALUES (?, ?, 'claude', 'sonnet', 0, 0, 0, 0, 1, 15.5)", rusqlite::params![b, root]);
+    s.exec("INSERT INTO usage (bot_id, task_id, harness, model, input, output, cached, ms, created_at, cost_run) VALUES (?, ?, 'codex', 'gpt-6.3-astra', 100000, 2500, 0, 0, 1, 0)", rusqlite::params![b, root]);
+    let err = refused(&s, &a, &["delegate", "--continue", &root.to_string(), "Ben", "more"]);
+    assert!(err.contains(&format!("Chain #{root} is over its hard budget ($16.40 of $15.00): the user must allow it")), "{err}");
+    let retry = s.http("POST", &format!("/api/tasks/{root}/retry"), Value::Null);
+    assert!(retry.0 == 400 && retry.1.contains("over its hard budget"), "{retry:?}");
+    // Only the user allows more.
+    assert_eq!(s.http_as("POST", &format!("/api/tasks/{root}/budget"), &token, json!({ "extra_usd": 10 })).0, 403);
+    assert_eq!(s.http("POST", &format!("/api/tasks/{root}/budget"), json!({ "extra_usd": -1 })).0, 400);
+    let v = s.json("POST", &format!("/api/tasks/{root}/budget"), json!({ "extra_usd": 10 }));
+    assert_eq!(v["allowedUsd"], json!(26.4));
+    let more = s.delegate(&a, &["--continue", &root.to_string(), "Ben", "more"]);
+    s.delivered_later(&a, more);
+    s.idle();
+    let budget: String = s.db().query_row("SELECT budget FROM route_log WHERE task_id = ?", [more], |r| r.get(0)).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&budget).unwrap()["state"], "soft");
+    // Shadow: only noted.
+    s.router(&ROUTER_V2.replace(r#"bots = ["*"]"#, r#"bots = ["Ben"]"#));
+    s.exec("INSERT INTO usage (bot_id, task_id, harness, model, input, output, cached, ms, created_at, cost_run) VALUES (?, ?, 'claude', 'sonnet', 0, 0, 0, 0, 1, 50)", rusqlite::params![b, more]);
+    let shadow = s.delegate(&a, &["--continue", &more.to_string(), "Ben", "more"]);
+    s.delivered_later(&a, shadow);
+}
+
+#[test]
+fn the_same_git_state_twice_is_no_progress() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.router(&routing_v2(r#""Ben""#));
+    s.calm();
+    let repo = s.repo("proj");
+    let one = s.delegate(&a, &["--dir", &repo, "Ben", "Write the changelog"]);
+    s.delivered(&a, one);
+    let two = s.delegate(&a, &["--continue", &one.to_string(), "Ben", "again"]);
+    s.delivered(&a, two);
+    assert_eq!((s.signals(one), s.signals(two)), (vec![], vec![("no_progress".into(), "server".into())]));
+    let three = s.delegate(&a, &["--continue", &two.to_string(), "Ben", "again"]);
+    s.delivered(&a, three);
+    assert_eq!(s.route(three).unwrap().2, "escalate:no_verifiable_progress");
+    // A task that only reads never reports it.
+    let _ = b;
+    let r1 = s.delegate(&a, &["--dir", &repo, "--kind", "review", "Ben", "Review it"]);
+    s.delivered(&a, r1);
+    let r2 = s.delegate(&a, &["--continue", &r1.to_string(), "Ben", "again"]);
+    s.delivered(&a, r2);
+    assert!(s.signals(r2).is_empty());
 }

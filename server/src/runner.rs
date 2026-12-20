@@ -4,7 +4,7 @@
 
 use crate::adapters::{self, AbortReason, AgentEvent, RunInput, UsageDetail};
 use crate::db::{now, reply_text, Bot, BotPatch, Db, Message, Options, Route, Settle, Task, UsageRun};
-use crate::router::{self, Policy, Prev, Reading};
+use crate::router::{self, Any, Apply, Policy, PolicyV2, Prev, Reading};
 use crate::screen::{self, Screens};
 use crate::profile::{self, Profile};
 use crate::prompt::{Part, Prompt, Seen};
@@ -562,6 +562,7 @@ impl App {
         if end.0 == "queued" {
             self.push_task(msg.id);
         } else if !closing {
+            self.progress(msg.id).await;
             if end.0 == "done" {
                 self.escalate_done(msg.id, &msg.bot_id);
             }
@@ -605,9 +606,13 @@ impl App {
         self.init_bot_files(&bot);
         let from = || msg.from_bot.as_deref().and_then(|id| self.db.bot(id)).map(|b| format!("{} (id {})", b.name, b.id)).unwrap_or("another Bot".into());
         let task = dir.and_then(|_| self.db.task(msg.id));
-        let route = task.as_ref().and_then(|t| self.route(&bot, t, &msg.text)).filter(|r| r.routed() && r.harness == bot.harness); // a decision made for another harness (the Bot was switched) is not reused
+        let route = match task.as_ref().map(|t| self.route(&bot, t, &msg.text)) {
+            Some(Err(why)) => return self.fail(&bot.id, msg.id, "failed", why), // over the chain's hard budget: nothing ran
+            r => r.and_then(Result::ok).flatten(),
+        };
+        let route = route.filter(|r| r.routed() && r.harness == bot.harness); // a decision made for another harness (the Bot was switched) is not reused
         let effort = route.as_ref().and_then(|r| r.effort.clone()).or(bot.effort.clone());
-        let up = route.as_ref().filter(|_| router::load(&self.db).is_ok_and(|p| p.auto_escalate));
+        let up = route.as_ref().filter(|_| router::load(&self.db).is_ok_and(|p| p.auto_escalate(&bot)));
         let up = if up.is_some() { " If this is beyond you, run `botctl escalate \"<why>\"` and stop." } else { "" };
         // A continue that waited for the task it goes on with has its result in the session already.
         let before = task.as_ref().filter(|t| t.after_id != t.continues).and_then(|t| t.after_id).and_then(|id| self.db.task(id));
@@ -779,7 +784,7 @@ impl App {
                     saw_usage = true;
                 }
                 AgentEvent::Detail(d) => detail = Some(d),
-                AgentEvent::RateLimit { window, utilization, resets_at, status } => self.db.add_rate_limit(&bot.harness, &window, utilization, resets_at, &status),
+                AgentEvent::RateLimit { window, utilization, resets_at, status } => self.db.add_rate_limit(&bot.harness, &window, utilization, resets_at, &status, now()),
             }})
             .await;
             // The session has what this run told it only if the model answered: a limit or an API error comes as a first reply too.
@@ -990,20 +995,30 @@ impl App {
         let route = self.db.route(t.id).filter(|r| r.source != "manual").map(|r| Route { root: None, step: 0, ..r });
         let o = Options { title: t.title.clone(), project: t.project.clone(), dir, repo: t.repo.clone(), model: t.model.clone(), timeout: t.timeout_min, kind: t.kind.clone(), route, ..Default::default() };
         let caller = Caller { run: None, worker: false };
+        self.chain_blocked(t.id)?;
         let o = self.check(&from, caller, &to, o)?;
         Ok(self.add_task(&from, caller, &to, &text, &o, None)?.0)
     }
 
     /// Checks the options of a new task and fills in what follows from them.
     fn check(&self, from: &Bot, caller: Caller, to: &Bot, mut o: Options) -> Result<Options, String> {
-        for s in [&mut o.title, &mut o.project, &mut o.dir, &mut o.repo, &mut o.lock, &mut o.model, &mut o.kind] {
+        for s in [&mut o.title, &mut o.project, &mut o.dir, &mut o.repo, &mut o.lock, &mut o.model, &mut o.kind, &mut o.signal] {
             *s = s.take().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
         }
         if let Some(m) = &o.model {
             wrong_model(&to.name, &to.harness, m)?;
         }
-        if o.kind.as_ref().is_some_and(|k| !router::KINDS.contains(&k.as_str())) {
-            return Err(format!("--kind must be one of: {}", router::KINDS.join(", ")));
+        let kinds: &[&str] = if matches!(router::load(&self.db), Ok(Any::V2(_))) { &router::KINDS_V2 } else { &router::KINDS };
+        if o.kind.as_ref().is_some_and(|k| !kinds.contains(&k.as_str())) {
+            return Err(format!("--kind must be one of: {}", kinds.join(", ")));
+        }
+        if let Some(code) = &o.signal {
+            if o.continues.is_none() {
+                return Err("--signal goes with --continue".into());
+            }
+            if !router::asker_signal(code) {
+                return Err(format!("--signal must be one of: tests_failed, review_rejected, complexity_limit, explicit_request, {}", router::IGNORED.join(", ")));
+            }
         }
         if o.escalate {
             if o.continues.is_none() || o.model.is_some() {
@@ -1035,6 +1050,7 @@ impl App {
             if t.finished_at.is_none() {
                 return Err(format!("Task #{id} hasn't finished. Use --after to add work that follows it."));
             }
+            self.chain_blocked(id)?;
             // The session remembers everything it was told, so it stays with what it was told for.
             let border = match &o.project {
                 _ if !self.db.same_request(t.origin_id, caller.run) => Some("belongs to another request"),
@@ -1061,23 +1077,168 @@ impl App {
 
     /// How a task's model is picked: once, before its first run; every later run (a limit, a restart) keeps it.
     /// An explicit --model is "manual". None: the router doesn't route it, and the Bot's model applies.
-    fn route(&self, bot: &Bot, t: &Task, text: &str) -> Option<Route> {
+    /// Err: a v2 chain over its hard budget, which gets no new run.
+    fn route(&self, bot: &Bot, t: &Task, text: &str) -> Result<Option<Route>, String> {
         if let Some(r) = self.db.route(t.id) {
-            return Some(r);
+            return Ok(Some(r));
         }
-        let r = match &t.model {
-            Some(m) => Route { harness: bot.harness.clone(), model: m.clone(), baseline: bot.model.clone(), source: "manual".into(), ..Default::default() },
-            None => self.decide(bot, t, text)?,
+        let manual = |m: &String| Route { harness: bot.harness.clone(), model: m.clone(), baseline: bot.model.clone(), source: "manual".into(), ..Default::default() };
+        let r = match router::load(&self.db) {
+            Ok(Any::V2(p)) if p.routes(bot) => self.route_v2(&p, bot, t, text)?,
+            Ok(Any::V1(p)) if t.model.is_none() => self.decide(&p, bot, t, text),
+            _ => t.model.as_ref().map(manual),
         };
+        let Some(r) = r else { return Ok(None) };
         if let Err(e) = self.db.add_route(t.id, &bot.id, &r) {
             eprintln!("router: task #{}: {e}", t.id);
         }
-        self.db.route(t.id)
+        Ok(self.db.route(t.id))
+    }
+
+    /// Router v2: the decision is stored even when it isn't applied (shadow mode, an explicit --model).
+    fn route_v2(&self, p: &PolicyV2, bot: &Bot, t: &Task, text: &str) -> Result<Option<Route>, String> {
+        let root = self.db.chain_root(t.id);
+        // Only a chain on the same harness goes on from its level: a session never moves between harnesses.
+        let prev = t.continues.filter(|id| self.db.task(*id).is_some_and(|c| c.harness.as_deref() == Some(&bot.harness)));
+        let prev = prev.and_then(|id| self.db.route(id)).and_then(|r| prev_v2(&r));
+        let text = format!("{}\n{text}", t.title.as_deref().unwrap_or(""));
+        let d = self.decide_v2(p, bot, t.kind.as_deref(), &text, t.model.is_some(), prev, root);
+        if d.apply == Apply::Block {
+            return Err(self.blocked(root, &d.budget));
+        }
+        Ok(Some(self.to_route_v2(bot, &d, t.model.as_deref(), root)))
+    }
+
+    #[allow(clippy::too_many_arguments)] // the inputs of one decision, each read from a different place
+    fn decide_v2(&self, p: &PolicyV2, bot: &Bot, kind: Option<&str>, text: &str, manual: bool, prev: Option<router::PrevV2>, root: i64) -> router::DecisionV2 {
+        let (chain_usd, allowed_usd) = self.chain_budget(p, root);
+        let input = router::InputV2 {
+            kind, text, manual, prev, signals: self.db.chain_signals(root),
+            ctx_last: None, // T4: the chain's last context, once a new session can start with a handoff
+            caps: self.reading_v2(p, bot), chain_usd, allowed_usd, ..Default::default()
+        };
+        router::decide_v2(p, bot, &input)
+    }
+
+    /// A v2 decision as stored. Not applied (shadow, --model): the model that runs, and v2's pick in the shadow columns.
+    fn to_route_v2(&self, bot: &Bot, d: &router::DecisionV2, manual: Option<&str>, root: i64) -> Route {
+        let listed = d.target.as_ref().is_some_and(|t| router::find(&listing(|| adapters::models(&d.harness)), &t.model).is_some());
+        let base = Route {
+            harness: bot.harness.clone(), baseline: bot.model.clone(), root: Some(root), step: d.step, policy_ver: self.db.policy_ver(),
+            reason: Some(d.reason.clone()), caps: Some(json!(d.caps).to_string()), signals: Some(json!({ "codes": d.signals, "triggers": d.triggers }).to_string()),
+            ctx_mode: d.ctx_mode.map(Into::into), switched_from: d.switched_from.clone(), budget: Some(json!(d.budget).to_string()), ..Default::default()
+        };
+        let shadow = |source: &str, model: String, effort: Option<String>| Route {
+            model, effort, source: source.into(), shadow_level: Some(d.level_name().into()), shadow_model: d.target.as_ref().map(|t| t.model.clone()),
+            shadow_effort: d.target.as_ref().and_then(|t| t.effort.clone()), shadow_source: Some(d.source.clone()), shadow_reason: Some(d.reason.clone()), ..base.clone()
+        };
+        match (d.apply, d.target.clone().filter(|_| listed)) {
+            (Apply::Manual, _) => shadow("manual", manual.unwrap_or_default().into(), None),
+            (Apply::Route, Some(t)) => Route { level: Some(d.level_name().into()), model: t.model, effort: t.effort, source: d.source.clone(), rule: d.rule, cap: d.cap.clone(), ..base },
+            (Apply::Route, None) => Route { model: bot.model.clone().unwrap_or_default(), source: "fallback".into(), ..base },
+            _ => shadow("shadow", bot.model.clone().unwrap_or_default(), bot.effort.clone()),
+        }
+    }
+
+    /// The caps v2 reads: the windows of the Bot's own harness with their age, its daily budget, its groups (Codex estimated).
+    fn reading_v2(&self, p: &PolicyV2, bot: &Bot) -> router::ReadingV2 {
+        if bot.harness == "codex" {
+            self.read_codex_windows();
+        }
+        let win = |w: &str| self.db.window(&bot.harness, w).map(|(used, seen_at, status)| router::Window { used, seen_at, rejected: status == "rejected" });
+        let (midnight, _) = today();
+        let spent = |ids: &[String]| self.cost(p, &self.db.costs_since(ids, midnight));
+        let over_budget = self.db.kv(&format!("budget:{}", bot.id)).is_some_and(|cents| spent(std::slice::from_ref(&bot.id)) >= cents as f64 / 100.0);
+        let bots = self.db.bots();
+        let over_group = p.caps.groups.iter().filter(|(_, g)| g.bots.iter().any(|w| router::names(w, bot))).find(|(_, g)| {
+            let ids: Vec<String> = bots.iter().filter(|b| g.bots.iter().any(|w| router::names(w, b))).map(|b| b.id.clone()).collect();
+            spent(&ids) >= g.day_usd
+        });
+        router::ReadingV2 { now: now(), five_hour: win("five_hour"), week: win("seven_day"), over_budget, over_group: over_group.map(|(n, _)| n.clone()) }
+    }
+
+    /// Codex writes its windows only in its session files: each new reading is kept like Claude's, with when Codex saw it.
+    fn read_codex_windows(&self) {
+        let Some(v) = listing(|| adapters::limits("codex")) else { return };
+        let seen = v["seen_at"].as_i64().unwrap_or_else(now);
+        for (key, win) in [("five_hour", "five_hour"), ("week", "seven_day")] {
+            if let (Some(used), Some(resets)) = (v[key]["used_percent"].as_f64(), v[key]["resets_at"].as_i64()) {
+                self.db.add_rate_limit("codex", win, used / 100.0, resets, if used >= 100.0 { "rejected" } else { "allowed" }, seen);
+            }
+        }
+    }
+
+    /// API-equivalent cost of these runs: the harness's own figure, else an estimate from the tokens (Codex reports none).
+    /// Read each time, so a price change also changes the past.
+    fn cost(&self, p: &PolicyV2, rows: &[crate::db::CostRow]) -> f64 {
+        let price = |r: &crate::db::CostRow| {
+            let m = r.model.as_deref()?;
+            p.price(m).or_else(|| p.price(&router::find(&listing(|| adapters::models(&r.harness)), m)?.id))
+        };
+        rows.iter().filter_map(|r| r.cost_run.filter(|c| *c > 0.0).or_else(|| price(r).map(|pr| router::estimate(&pr, r)))).sum()
+    }
+
+    /// A chain's cost so far, with the policy's prices or the built-in ones.
+    pub fn chain_cost(&self, root: i64) -> f64 {
+        let p = match router::load(&self.db) {
+            Ok(Any::V2(p)) => *p,
+            _ => PolicyV2::default(),
+        };
+        self.cost(&p, &self.db.chain_costs(root))
+    }
+
+    /// A chain's cost so far, and the hard limit the user raised it to.
+    fn chain_budget(&self, p: &PolicyV2, root: i64) -> (f64, Option<f64>) {
+        (self.cost(p, &self.db.chain_costs(root)), self.db.kv(&format!("budget_allow:{root}")).map(|cents| cents as f64 / 100.0))
+    }
+
+    /// Router v2, applied: the chain of `task` is over its hard budget, so it gets no new run until the user allows it.
+    fn chain_blocked(&self, task: i64) -> Result<(), String> {
+        let Ok(Any::V2(p)) = router::load(&self.db) else { return Ok(()) };
+        if !p.enabled || p.shadow_mode || !p.task_budget.enabled {
+            return Ok(());
+        }
+        let root = self.db.chain_root(task);
+        let (usd, allowed) = self.chain_budget(&p, root);
+        let b = router::budget(&p, usd, allowed);
+        if b.state == "hard" { Err(self.blocked(root, &b)) } else { Ok(()) }
+    }
+
+    /// What the asker hears; the user hears it once per limit.
+    fn blocked(&self, root: i64, b: &router::Budget) -> String {
+        let why = router::over_hard(root, b);
+        let key = format!("budget_noticed:{root}");
+        let cents = (b.hard * 100.0).round() as i64;
+        if self.db.kv(&key) != Some(cents) {
+            self.db.set_kv(&key, cents);
+            crate::telegram::notice(&self.db, &format!("Router: {why} (Settings → Router)."));
+        }
+        why
+    }
+
+    /// After a run of a task in a git folder: the same HEAD and the same changes as at the end of the chain's last run is
+    /// `no_progress`. Only with a v2 policy for the Bot, never for a task that only reads. A git error is no data, not "no progress".
+    async fn progress(&self, id: i64) {
+        let Some(t) = self.db.task(id) else { return };
+        let (Some(dir), Some(bot)) = (t.dir.clone(), self.db.bot(&t.bot_id)) else { return };
+        let root = self.db.chain_root(id);
+        let kind = t.kind.clone().or_else(|| self.db.task(root)?.kind); // a continue has the kind of its chain
+        if kind.is_some_and(|k| router::READ_ONLY.contains(&k.as_str())) || !matches!(router::load(&self.db), Ok(Any::V2(p)) if p.routes(&bot)) {
+            return;
+        }
+        let Ok(Some(state)) = tokio::task::spawn_blocking(move || git_state(Path::new(&dir))).await else { return };
+        let key = format!("progress:{root}");
+        if self.db.kv(&key) == Some(state) {
+            let _ = self.db.add_signal(id, "no_progress", Some("HEAD and git status as after the last run"), "server");
+        }
+        self.db.set_kv(&key, state);
     }
 
     /// The router's choice for a task without --model, if it routes its Bot.
-    fn decide(&self, bot: &Bot, t: &Task, text: &str) -> Option<Route> {
-        let p = router::load(&self.db).ok().filter(|p| p.routes(bot))?;
+    fn decide(&self, p: &Policy, bot: &Bot, t: &Task, text: &str) -> Option<Route> {
+        if !p.routes(bot) {
+            return None;
+        }
         let mut chain = None;
         if let Some(id) = t.continues {
             // The same session goes on: only a chain the router began stays routed, and never goes down.
@@ -1096,9 +1257,9 @@ impl App {
             round: self.db.chain_round(t.id),
             escalate: t.escalate,
             ask: false,
-            caps: self.reading(&p, bot),
+            caps: self.reading(p, bot),
         };
-        Some(self.to_route(bot, router::decide(&p, &input), chain.and_then(|c| c.1)))
+        Some(self.to_route(bot, router::decide(p, &input), chain.and_then(|c| c.1)))
     }
 
     /// The Bot asked for a stronger model (`botctl escalate`) and its task is done: it goes on one level up, in the
@@ -1111,16 +1272,33 @@ impl App {
             let (t, to) = self.db.task(id).zip(self.db.bot(bot_id)).ok_or("the task or its Bot is gone")?;
             let from = self.db.bot(&t.asker_id).ok_or("the Bot that asked for it was deleted")?;
             let p = router::load(&self.db).ok().filter(|p| p.routes(&to)).ok_or(format!("{} isn't routed any more", to.name))?;
-            if !p.auto_escalate {
+            if !p.auto_escalate(&to) {
                 return Err("auto_escalate is off".into());
             }
-            let prev = self.prev(&r);
-            let input = router::Input { harness: &to.harness, prev: Some(prev.clone()), round: self.db.chain_round(id) + 1, ask: true, caps: self.reading(&p, &to), ..Default::default() };
-            let d = router::decide(&p, &input);
-            if !d.up(&prev) {
-                return Err(router::cap_text(d.cap.as_deref().unwrap_or("top")));
-            }
-            let route = self.to_route(&to, d, r.root);
+            let route = match &p {
+                Any::V1(p) => {
+                    let prev = self.prev(&r);
+                    let input = router::Input { harness: &to.harness, prev: Some(prev.clone()), round: self.db.chain_round(id) + 1, ask: true, caps: self.reading(p, &to), ..Default::default() };
+                    let d = router::decide(p, &input);
+                    if !d.up(&prev) {
+                        return Err(router::cap_text(d.cap.as_deref().unwrap_or("top")));
+                    }
+                    self.to_route(&to, d, r.root)
+                }
+                // The Bot's signal is in the chain: the continue is decided as if the asker sent it.
+                Any::V2(p) => {
+                    let prev = prev_v2(&r).ok_or("this task isn't routed")?;
+                    let root = self.db.chain_root(id);
+                    let d = self.decide_v2(p, &to, t.kind.as_deref(), "", false, Some(prev.clone()), root);
+                    if d.apply == Apply::Block {
+                        return Err(self.blocked(root, &d.budget));
+                    }
+                    if d.apply != Apply::Route || d.step <= prev.step {
+                        return Err(router::cap_text(d.cap.as_deref().unwrap_or("top")));
+                    }
+                    self.to_route_v2(&to, &d, None, root)
+                }
+            };
             if !route.routed() {
                 return Err(format!("{} doesn't list that model now", to.harness));
             }
@@ -1504,8 +1682,8 @@ impl App {
             None => "Update these files yourself when you learn something lasting, without asking.".to_string(),
         };
         let task = dir.map(|d| task_prompt(d, &self.cfg.workspace)).unwrap_or_default();
-        let routed = dir.is_none() && router::load(&self.db).is_ok_and(|p| p.enabled);
-        let bots = if dir.is_some() { ask_prompt(&botctl) } else { delegate_prompt(&botctl, bot.primary, routed) };
+        let policy = router::load(&self.db).ok().filter(|p| dir.is_none() && p.enabled());
+        let bots = if dir.is_some() { ask_prompt(&botctl) } else { delegate_prompt(&botctl, bot.primary, policy.is_some(), matches!(policy, Some(Any::V2(_)))) };
         let screen = match screen {
             true => screen_prompt(&botctl),
             false if self.screens.is_some() => OWN_BROWSER.to_string(),
@@ -1713,9 +1891,36 @@ fn task_prompt(dir: &Path, shared: &Path) -> String {
     )
 }
 
-fn delegate_prompt(botctl: &str, primary: bool, routed: bool) -> String {
+/// A stored decision as a v2 chain's previous one: what v2 picked, applied or in shadow. None after an explicit --model.
+fn prev_v2(r: &Route) -> Option<router::PrevV2> {
+    let (level, source) = match r.source.as_str() {
+        "shadow" => (r.shadow_level.as_deref()?, r.shadow_source.clone()?),
+        _ if r.routed() => (r.level.as_deref()?, r.source.clone()),
+        _ => return None,
+    };
+    // A v1 decision in the chain: same order, v1 "max" is "critical".
+    let level = router::level_v2(level).or_else(|| router::LEVELS.iter().position(|l| *l == level))?;
+    Some(router::PrevV2 { level, step: r.step, source, rule: r.rule })
+}
+
+/// HEAD and `git status --porcelain` of a folder as one number; None outside a git work tree or on any error.
+/// No shell, no optional locks, no secrets, 10 s at most.
+fn git_state(dir: &Path) -> Option<i64> {
+    let git = |args: &[&str]| {
+        let mut c = std::process::Command::new("git");
+        c.arg("-C").arg(dir).arg("--no-optional-locks").args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).no_secrets();
+        adapters::run_limited(c, Duration::from_secs(10))
+    };
+    let head = git(&["rev-parse", "--verify", "HEAD"]).filter(|h| h.len() >= 40)?;
+    let status = git(&["status", "--porcelain"])?;
+    let hash = crate::login::sha256(&[head, status].concat());
+    Some(i64::from_le_bytes(hash[..8].try_into().ok()?))
+}
+
+fn delegate_prompt(botctl: &str, primary: bool, routed: bool, v2: bool) -> String {
     let free = if primary { " Delegate long work, so you stay free for the user." } else { "" };
-    let routed = if routed { " Add `--kind` (security, migration, docs, mechanical, …) so the router picks the model; `--escalate` with `--continue` when a review failed." } else { "" };
+    let v2 = if v2 { " With `--continue` after a failed review or tests, add `--signal review_rejected|tests_failed`." } else { "" };
+    let routed = if routed { format!(" Add `--kind` (security, migration, docs, mechanical, …) so the router picks the model; `--escalate` with `--continue` when a review failed.{v2}") } else { String::new() };
     format!(
         r#"- To hand another Bot a task, run: {botctl} delegate "<Bot name or id>" "<task>". It returns at once. Then finish your turn: the result arrives later as a new message.{free}
 - The Bot does each task in a new session, next to its own chat: it sees its memory and your text, nothing else. Put all the context it needs in the text.

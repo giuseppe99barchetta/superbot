@@ -1,8 +1,8 @@
 //! Router v2 decision (spec 31 §4.3): pure, from the policy, the Bot, and what the runner read. Never asks a model.
 //! Each step may only lower what the one before chose, except escalation (up) and the harness switch.
 
-use super::{level_v2, names, tokens, PolicyV2, Target, LEVELS_V2, WORDS_IN};
-use crate::db::Bot;
+use super::{level_v2, names, tokens, PolicyV2, Price, Target, LEVELS_V2, WORDS_IN};
+use crate::db::{Bot, CostRow};
 
 const MID: usize = 1;
 const CRITICAL: usize = 3;
@@ -18,6 +18,11 @@ pub const SIGNALS: [(&str, &str); 5] = [
 /// Failures a stronger model doesn't fix: recorded, never a reason to go up. Fixed in code on purpose.
 pub const IGNORED: [&str; 10] =
     ["network_error", "tool_unavailable", "permission_denied", "rate_limit", "quota_exhausted", "missing_credentials", "user_input_required", "external_service_error", "timeout", "lost_session"];
+/// May an asker send this code with `--signal`? Not `no_progress`: only the server sees that.
+pub fn asker_signal(code: &str) -> bool {
+    code != "no_progress" && (SIGNALS.iter().any(|(c, _)| *c == code) || IGNORED.contains(&code))
+}
+
 /// Kinds that only read: they never report `no_progress`.
 pub const READ_ONLY: [&str; 5] = ["review", "research", "analysis", "report", "planning"];
 
@@ -123,7 +128,10 @@ pub struct DecisionV2 {
     pub source: String,
     pub rule: Option<i64>,
     pub caps: Vec<Cap>,
-    /// The triggers the chain's signals meet.
+    /// The cap that kept it lower than it would be, if one did: what the asker hears.
+    pub cap: Option<String>,
+    /// The chain's signals since its last escalation, and the triggers they meet.
+    pub signals: Vec<String>,
     pub triggers: Vec<String>,
     pub step: i64,
     pub reason: String,
@@ -137,6 +145,13 @@ impl DecisionV2 {
     pub fn level_name(&self) -> &'static str {
         LEVELS_V2[self.level]
     }
+}
+
+/// The API-equivalent cost of a run from its tokens: what isn't cached, cache writes, cache reads, output.
+pub fn estimate(p: &Price, r: &CostRow) -> f64 {
+    let write = r.cache_create.unwrap_or(0);
+    let fresh = (r.input - r.cached - write).max(0);
+    (fresh as f64 * p.input + write as f64 * p.cache_write + r.cached as f64 * p.cache_read + r.output as f64 * p.output) / 1e6
 }
 
 /// What the asker reads when a chain is over its hard budget.
@@ -173,10 +188,13 @@ fn base(p: &PolicyV2, bot: &Bot, i: &InputV2) -> (usize, String, Option<i64>, St
 }
 
 /// The highest level the caps allow, why, and whether they also stop escalation.
-fn caps(p: &PolicyV2, bot: &Bot, r: &ReadingV2) -> (usize, Vec<Cap>, Vec<String>, Option<String>) {
+fn caps(p: &PolicyV2, bot: &Bot, r: &ReadingV2) -> (usize, Vec<Cap>, Vec<String>, Option<String>, Option<String>) {
     let unknown = level_v2(&p.caps.unknown_usage_max_level).unwrap_or(MID);
-    let (mut top, mut caps, mut why, mut no_up) = (CRITICAL, Vec::new(), Vec::new(), None);
+    let (mut top, mut caps, mut why, mut no_up, mut lowest) = (CRITICAL, Vec::new(), Vec::new(), None, None);
     let mut lower = |to: usize, cap: String, age_min: Option<i64>, stops: bool, text: String| {
+        if to < top {
+            lowest = Some(cap.clone());
+        }
         top = top.min(to);
         if stops && no_up.is_none() {
             no_up = Some(cap.clone());
@@ -194,7 +212,7 @@ fn caps(p: &PolicyV2, bot: &Bot, r: &ReadingV2) -> (usize, Vec<Cap>, Vec<String>
     let wins = match bot.harness.as_str() {
         "claude" => [("5h", &r.five_hour, c.claude_5h_high, c.claude_5h_all, c.max_age_5h_minutes), ("week", &r.week, c.claude_week_high, c.claude_week_all, c.max_age_week_minutes)],
         "codex" => [("5h", &r.five_hour, c.codex_5h_high, c.codex_5h_all, c.max_age_5h_minutes), ("week", &r.week, c.codex_week_high, c.codex_week_all, c.max_age_week_minutes)],
-        _ => return (top, caps, why, no_up), // no usage windows: nothing to read, nothing to cap
+        _ => return (top, caps, why, no_up, lowest), // no usage windows: nothing to read, nothing to cap
     };
     let h = &bot.harness;
     for (name, w, high, all, max_age) in wins {
@@ -209,19 +227,20 @@ fn caps(p: &PolicyV2, bot: &Bot, r: &ReadingV2) -> (usize, Vec<Cap>, Vec<String>
             Some(_) => {}
         }
     }
-    (top, caps, why, no_up)
+    (top, caps, why, no_up, lowest)
 }
 
-fn budget(p: &PolicyV2, i: &InputV2) -> Budget {
+/// Where a chain stands against its budget; `allowed` is the hard limit the user raised it to.
+pub fn budget(p: &PolicyV2, chain_usd: f64, allowed: Option<f64>) -> Budget {
     let tb = &p.task_budget;
-    let hard = i.allowed_usd.map_or(tb.hard_limit_usd, |a| a.max(tb.hard_limit_usd));
+    let hard = allowed.map_or(tb.hard_limit_usd, |a| a.max(tb.hard_limit_usd));
     let state = match () {
         _ if !tb.enabled => "off",
-        _ if i.chain_usd >= hard => "hard",
-        _ if i.chain_usd >= tb.soft_limit_usd => "soft",
+        _ if chain_usd >= hard => "hard",
+        _ if chain_usd >= tb.soft_limit_usd => "soft",
         _ => "ok",
     };
-    Budget { chain_usd: i.chain_usd, soft: tb.soft_limit_usd, hard, state }
+    Budget { chain_usd, soft: tb.soft_limit_usd, hard, state }
 }
 
 /// The triggers the signals meet, in the policy's list only.
@@ -253,7 +272,7 @@ fn fallback<'a>(p: &'a PolicyV2, bot: &Bot, i: &InputV2) -> Option<&'a String> {
 
 /// The level, model and effort of a task, and what the runner does with them.
 pub fn decide_v2(p: &PolicyV2, bot: &Bot, i: &InputV2) -> DecisionV2 {
-    let budget = budget(p, i);
+    let budget = budget(p, i.chain_usd, i.allowed_usd);
     let (_, min, max) = p.range(bot);
     let mut why = Vec::new();
     let (mut level, mut source, rule, mut step) = match &i.prev {
@@ -267,7 +286,8 @@ pub fn decide_v2(p: &PolicyV2, bot: &Bot, i: &InputV2) -> DecisionV2 {
             (prev.level.min(CRITICAL), prev.source.clone(), prev.rule, prev.step)
         }
     };
-    let (top, mut caps, cap_why, no_up) = caps(p, bot, &i.caps);
+    let (top, mut caps, cap_why, no_up, lowest) = caps(p, bot, &i.caps);
+    let mut cap = None;
     let triggers = triggers(p, &i.signals);
     let mut escalated = false;
     if let (Some(_), Some(t)) = (&i.prev, triggers.first()) {
@@ -287,6 +307,7 @@ pub fn decide_v2(p: &PolicyV2, bot: &Bot, i: &InputV2) -> DecisionV2 {
                 if n == "task soft" {
                     caps.push(Cap { cap: n.clone(), age_min: None });
                 }
+                cap = Some(n.clone());
                 why.push(format!("{t}: no escalation ({n})"));
             }
             None => {
@@ -302,6 +323,7 @@ pub fn decide_v2(p: &PolicyV2, bot: &Bot, i: &InputV2) -> DecisionV2 {
     }
     if level > top {
         level = top;
+        cap = lowest;
         why.extend(cap_why);
         if top < min {
             caps.push(Cap { cap: "cap below min".into(), age_min: None });
@@ -328,6 +350,7 @@ pub fn decide_v2(p: &PolicyV2, bot: &Bot, i: &InputV2) -> DecisionV2 {
         level = unknown;
         target = map(&bot.harness, level);
         caps.push(Cap { cap: "unknown fable week".into(), age_min: None });
+        cap = Some("unknown fable week".into());
         why.push(format!("Fable week unknown → {}", LEVELS_V2[level]));
     }
     let mut apply = match () {
@@ -355,7 +378,7 @@ pub fn decide_v2(p: &PolicyV2, bot: &Bot, i: &InputV2) -> DecisionV2 {
         apply = Apply::Block;
         why.insert(0, format!("chain ${:.2} ≥ hard ${:.2}", budget.chain_usd, budget.hard));
     }
-    DecisionV2 { apply, harness, level, target, source, rule, caps, triggers, step, reason: why.join("; "), ctx_mode, switched_from, budget }
+    DecisionV2 { apply, harness, level, target, source, rule, caps, cap, signals: i.signals.clone(), triggers, step, reason: why.join("; "), ctx_mode, switched_from, budget }
 }
 
 #[cfg(test)]
@@ -540,7 +563,8 @@ codex = ["claude"]
         let sec = |caps: ReadingV2| decide_v2(&p, &dev, &InputV2 { caps, ..input(Some("security"), "") });
         let d = sec(ReadingV2 { five_hour: win(0.83, 3), ..calm() });
         assert_eq!((d.level_name(), caps_of(&d)), ("mid", vec!["claude 5h 0.83"]));
-        assert_eq!(d.caps[0].age_min, Some(3));
+        assert_eq!((d.caps[0].age_min, d.cap.as_deref()), (Some(3), Some("claude 5h 0.83")));
+        assert_eq!(sec(calm()).cap, None);
         assert!(d.reason.contains("claude 5h 0.83 > 0.80 → max mid"), "{}", d.reason);
         let d = sec(ReadingV2 { five_hour: win(0.10, 31), ..calm() });
         assert_eq!((d.level_name(), caps_of(&d)), ("mid", vec!["unknown claude 5h"]));
@@ -643,6 +667,28 @@ codex = ["claude"]
         assert_eq!(decide_v2(&p, &dev, &input(None, &late)).source, "start");
         // A kind given: words don't count.
         assert_eq!(decide_v2(&p, &dev, &input(Some("mechanical"), "deadlock")).level_name(), "low");
+    }
+
+    /// AC11: the token estimate with the built-in prices matches what Claude Code reported, within 2% (real runs, 20/12/2026;
+    /// 390 of the last 400 runs over 5 cents were within 2%).
+    #[test]
+    fn the_estimate_matches_reported_costs() {
+        let p = policy(&[]);
+        let runs = [
+            ("claude-opus-5-5", 4_945_567, 4_794_182, 151_301, 57_175, 3.31308),
+            ("claude-opus-5-5", 7_692_302, 7_435_986, 256_218, 70_602, 4.949373),
+            ("claude-sonnet-5-5", 2_980_353, 2_973_602, 6_731, 3_311, 0.357434),
+            ("claude-sonnet-5-5", 4_648_901, 4_630_452, 18_415, 5_938, 0.596153),
+            ("claude-sonnet-5-5", 5_692_119, 5_561_310, 130_689, 44_743, 1.526557),
+        ];
+        for (model, input, cached, write, output, reported) in runs {
+            let r = CostRow { harness: "claude".into(), model: Some(model.into()), cost_run: None, input, cached, cache_create: Some(write), output };
+            let e = estimate(&p.price(model).unwrap(), &r);
+            assert!((e / reported - 1.0).abs() < 0.02, "{model}: {e} vs {reported}");
+        }
+        // Codex reports no cache writes: input less cached at the input price.
+        let r = CostRow { harness: "codex".into(), model: Some("gpt-6.3-astra".into()), input: 100_000, cached: 40_000, output: 2_500, ..Default::default() };
+        assert!((estimate(&p.price("gpt-6.3-astra").unwrap(), &r) - (0.48 + 0.016 + 0.1)).abs() < 1e-9);
     }
 
     #[test]

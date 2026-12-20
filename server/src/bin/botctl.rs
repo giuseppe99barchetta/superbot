@@ -26,6 +26,7 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
       --kind K         What it is, so the model router picks the model: security, concurrency, migration, protocol,
                        feature, bugfix, ui, docs, test, report, deploy, review, research, mechanical
       --escalate       With --continue: one model level up (e.g. a review failed). Only for routed Bots
+      --signal CODE    With --continue: why the last attempt failed (tests_failed, review_rejected, ...). Router v2
       --model M, --title T, --project P, --urgent
   botctl ask [--wait] "<Bot name or id>" "<message>"
                                                    Ask another Bot; prints its reply. The primary Bot needs --wait for that
@@ -34,7 +35,10 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
   botctl task <id>                                 Show one task with its full result
   botctl cancel <id>                               Cancel a task you handed out
   botctl usage [--since 24h]                       Tokens used per Bot and harness (since: 30m, 24h, 7d)
-  botctl escalate "<why>"                          Inside a routed task: ask for a stronger model, then finish your turn
+  botctl escalate [--signal complexity_limit] "<why>"
+                                                   Inside a routed task: ask for a stronger model, then finish your turn
+  botctl signal <tests_failed|review_rejected|...> "<detail>"
+                                                   Inside a task: report a failure; it counts for the next --continue
   botctl remember "<one line>"                     Add a dated line to your memory file
   botctl recall "<question>" [-k 5] [--kind chat,task,file,memory,user,attachment] [--since 7d]
                                                    Find what the team decided or wrote; read this before opening whole files
@@ -145,7 +149,7 @@ fn delegate_options<'a>(args: &[&'a str]) -> Result<(String, [&'a str; 2]), Stri
     while let Some(arg) = it.next() {
         let value = match *arg {
             "--urgent" | "--escalate" => "true".to_string(),
-            "--title" | "--project" | "--dir" | "--repo" | "--lock" | "--model" | "--after" | "--continue" | "--timeout" | "--kind" => {
+            "--title" | "--project" | "--dir" | "--repo" | "--lock" | "--model" | "--after" | "--continue" | "--timeout" | "--kind" | "--signal" => {
                 let v = it.next().ok_or(format!("{arg} needs a value"))?;
                 if *arg == "--timeout" {
                     v.parse::<i64>().map_err(|_| "--timeout needs a number of minutes".to_string())?.to_string()
@@ -207,9 +211,14 @@ fn run(args: &[String]) -> Result<String, String> {
         }
         ["usage"] => usage("24h"),
         ["usage", "--since", since] => usage(since),
-        ["escalate", why] => {
+        ["escalate", why] | ["escalate", "--signal", _, why] => {
             let run = std::env::var("BOT_RUN").ok().and_then(|r| r.parse::<i64>().ok()).ok_or("Only inside a task")?;
-            api("POST", &format!("/api/tasks/{run}/escalate"), Some(format!("{{\"from\":{},\"reason\":{}}}", json_str(&bot), json_str(why))))
+            let signal = if a.len() == 4 { format!(",\"signal\":{}", json_str(a[2])) } else { String::new() };
+            api("POST", &format!("/api/tasks/{run}/escalate"), Some(format!("{{\"from\":{},\"reason\":{}{signal}}}", json_str(&bot), json_str(why))))
+        }
+        ["signal", code, detail] => {
+            let run = std::env::var("BOT_RUN").ok().and_then(|r| r.parse::<i64>().ok()).ok_or("Only inside a task")?;
+            api("POST", &format!("/api/tasks/{run}/signal"), Some(format!("{{\"from\":{},\"code\":{},\"detail\":{}}}", json_str(&bot), json_str(code), json_str(detail))))
         }
         ["remember", text] => {
             api("POST", &format!("/api/bots/{bot}/memory"), Some(format!("{{\"text\":{}}}", json_str(text)))).map(|_| "Saved.".into())

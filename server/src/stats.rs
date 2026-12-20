@@ -31,7 +31,11 @@ fn pct(v: &mut [f64], p: f64) -> Option<f64> {
 
 pub fn stats(db: &Db, from: i64, to: i64, f: &Filter) -> Value {
     // Before the lock below: prices for the router's estimate, from the policy in force (or the built-in one).
-    let policy = crate::router::load(db).or_else(|_| crate::router::Policy::parse(crate::router::DEFAULT)).unwrap_or_default();
+    // v1 price weights; v2 statistics come with spec 31 T5.
+    let policy = match crate::router::load(db) {
+        Ok(crate::router::Any::V1(p)) => p,
+        _ => crate::router::Policy::parse(crate::router::DEFAULT).unwrap_or_default(),
+    };
     let c = db.c();
     use rusqlite::types::Value as V;
     let text = |o: &Option<String>| o.clone().map_or(V::Null, V::Text);

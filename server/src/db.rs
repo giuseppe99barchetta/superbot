@@ -161,14 +161,44 @@ pub struct Route {
     pub root: Option<i64>,
     pub step: i64,
     pub ask_up: Option<String>,
+    /// Policy v2 only (spec 31 §4.11); None on v1 rows. JSON for caps, signals and budget.
+    pub policy_ver: Option<i64>,
+    pub reason: Option<String>,
+    pub caps: Option<String>,
+    pub signals: Option<String>,
+    /// What v2 would have picked, when it didn't apply it (shadow mode, or an explicit --model).
+    pub shadow_level: Option<String>,
+    pub shadow_model: Option<String>,
+    pub shadow_effort: Option<String>,
+    pub shadow_source: Option<String>,
+    pub shadow_reason: Option<String>,
+    pub ctx_mode: Option<String>,
+    pub switched_from: Option<String>,
+    pub budget: Option<String>,
 }
 
 impl Route {
-    /// Did the router pick the model? Not for an explicit --model, nor when it fell back to the Bot's.
+    /// Did the router pick the model? Not for an explicit --model, nor when it fell back to the Bot's, nor in shadow mode.
     pub fn routed(&self) -> bool {
-        !matches!(self.source.as_str(), "manual" | "fallback")
+        !matches!(self.source.as_str(), "manual" | "fallback" | "shadow")
     }
 }
+
+/// One run's tokens and cost, for a cost estimate.
+#[derive(Debug, Default)]
+pub struct CostRow {
+    pub harness: String,
+    pub model: Option<String>,
+    pub cost_run: Option<f64>,
+    pub input: i64,
+    pub cached: i64,
+    pub cache_create: Option<i64>,
+    pub output: i64,
+}
+
+/// The first task of a task's `--continue` chain. At most 50 back.
+const CHAIN_ROOT: &str = "WITH RECURSIVE up(id, n) AS (SELECT ?1, 0 UNION ALL SELECT t.continues, up.n + 1 FROM tasks t JOIN up ON t.id = up.id
+    WHERE t.continues IS NOT NULL AND up.n < 50) SELECT id FROM up ORDER BY n DESC LIMIT 1";
 
 /// How a task runs, as `botctl delegate` says it.
 #[derive(Clone, Default, Deserialize)]
@@ -190,6 +220,8 @@ pub struct Options {
     pub kind: Option<String>,
     /// With `continue`: one level up.
     pub escalate: bool,
+    /// With `continue`: why the last attempt failed (router v2 signal code).
+    pub signal: Option<String>,
     /// Already decided (a retry, or a continue the Bot asked for): stored with the task, in its transaction.
     #[serde(skip)]
     pub route: Option<Route>,
@@ -389,7 +421,10 @@ fn get_message(c: &Connection, id: i64) -> rusqlite::Result<Message> {
 const GET_TASK: &str = "SELECT t.*, m.text, b.name AS bot_name, t.origin_id IS NOT NULL AND t.origin_id IN (SELECT id FROM tasks) AS nested,
     (SELECT SUM(u.cost_run) FROM usage u WHERE u.task_id = t.id) AS cost_usd,
     (SELECT SUM(u.cost_usd) FROM usage u WHERE u.task_id = t.id AND u.cost_basis IS NULL) AS cost_unverified_usd,
-    (SELECT json_object('level', r.level, 'model', r.model, 'effort', r.effort, 'source', r.source, 'cap', r.cap, 'step', r.step)
+    (SELECT json_object('level', r.level, 'model', r.model, 'effort', r.effort, 'source', r.source, 'cap', r.cap, 'step', r.step,
+      'reason', r.reason, 'caps', json(r.caps), 'signals', json(r.signals), 'ctxMode', r.ctx_mode, 'switchedFrom', r.switched_from, 'budget', json(r.budget),
+      'shadow', CASE WHEN r.shadow_source IS NULL THEN NULL ELSE json_object('level', r.shadow_level, 'model', r.shadow_model, 'effort', r.shadow_effort,
+        'source', r.shadow_source, 'reason', r.shadow_reason) END)
       FROM route_log r WHERE r.task_id = t.id) AS route
     FROM tasks t LEFT JOIN messages m ON m.id = t.id LEFT JOIN bots b ON b.id = t.bot_id";
 
@@ -442,11 +477,21 @@ fn add_reply(c: &Connection, id: i64, text: &str) -> rusqlite::Result<Option<Mes
 
 fn insert_route(c: &Connection, task: i64, bot: &str, r: &Route) -> rusqlite::Result<()> {
     c.execute(
-        "INSERT OR IGNORE INTO route_log (task_id, bot_id, harness, level, model, effort, baseline, source, rule, cap, root, step, ask_up, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)",
-        params![task, bot, r.harness, r.level, r.model, r.effort, r.baseline, r.source, r.rule, r.cap, r.root.unwrap_or(task), r.step, now()],
+        "INSERT OR IGNORE INTO route_log (task_id, bot_id, harness, level, model, effort, baseline, source, rule, cap, root, step, ask_up, created_at,
+           policy_ver, reason, caps, signals, shadow_level, shadow_model, shadow_effort, shadow_source, shadow_reason, ctx_mode, switched_from, budget)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        params![
+            task, bot, r.harness, r.level, r.model, r.effort, r.baseline, r.source, r.rule, r.cap, r.root.unwrap_or(task), r.step, now(),
+            r.policy_ver, r.reason, r.caps, r.signals, r.shadow_level, r.shadow_model, r.shadow_effort, r.shadow_source, r.shadow_reason, r.ctx_mode, r.switched_from, r.budget
+        ],
     )
     .map(|_| ())
+}
+
+fn add_signal(c: &Connection, task: i64, code: &str, detail: Option<&str>, by: &str) -> rusqlite::Result<()> {
+    let root: i64 = c.query_row(CHAIN_ROOT, [task], |r| r.get(0))?;
+    c.execute("INSERT INTO route_signal (task_id, root, code, detail, by, created_at) VALUES (?, ?, ?, ?, ?, ?)", params![task, root, code, detail, by, now()])?;
+    Ok(())
 }
 
 fn tg_queue(c: &Connection, source: Option<i64>, parts: &[String], markup: Option<&str>) -> rusqlite::Result<()> {
@@ -597,6 +642,8 @@ const CLIENT_ID_DAYS: i64 = 7;
 impl Db {
     pub fn open(path: &std::path::Path) -> rusqlite::Result<Db> {
         let c = Connection::open(path)?;
+        // A database without Bots yet is a new install: its router starts in v2 shadow mode (spec 31 §4.10). Bots is the first table.
+        let fresh: bool = c.query_row("SELECT count(*) = 0 FROM sqlite_master WHERE name = 'bots'", [], |r| r.get(0))?;
         c.execute_batch(
             "PRAGMA journal_mode = WAL;
             PRAGMA foreign_keys = ON;
@@ -777,6 +824,33 @@ impl Db {
             CREATE INDEX IF NOT EXISTS route_log_root ON route_log(root);
             CREATE INDEX IF NOT EXISTS route_log_time ON route_log(created_at);",
         )?; // a failed migration must stop the start
+        // Router v2 (spec 31 §6): added columns, NULL on older rows (read as v1), and new tables. A version before them ignores them.
+        for col in [
+            "policy_ver INTEGER", "reason TEXT", "caps TEXT", "signals TEXT", "shadow_level TEXT", "shadow_model TEXT", "shadow_effort TEXT",
+            "shadow_source TEXT", "shadow_reason TEXT", "cand_level TEXT", "ctx_mode TEXT", "switched_from TEXT", "budget TEXT",
+        ] {
+            if let Err(e) = c.execute(&format!("ALTER TABLE route_log ADD COLUMN {col}"), [])
+                && !e.to_string().contains("duplicate column")
+            {
+                return Err(e);
+            }
+        }
+        if let Err(e) = c.execute("ALTER TABLE tasks ADD COLUMN signal TEXT", [])
+            && !e.to_string().contains("duplicate column")
+        {
+            return Err(e);
+        }
+        c.execute_batch(
+            "CREATE TABLE IF NOT EXISTS route_signal (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, root INTEGER NOT NULL,
+              code TEXT NOT NULL, detail TEXT, by TEXT NOT NULL, created_at INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS route_signal_root ON route_signal(root);
+            CREATE TABLE IF NOT EXISTS router_policy_history (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, source TEXT NOT NULL, note TEXT, created_at INTEGER NOT NULL);",
+        )?;
+        c.prepare("SELECT policy_ver, reason, caps, signals, shadow_level, shadow_model, shadow_effort, shadow_source, shadow_reason, cand_level, ctx_mode, switched_from, budget FROM route_log LIMIT 0")?;
+        c.prepare("SELECT signal FROM tasks LIMIT 0")?;
+        if fresh {
+            c.execute("INSERT OR IGNORE INTO kv (key, value) VALUES ('router:fresh', 1)", [])?;
+        }
         // One primary Bot: the oldest stays.
         c.execute_batch(
             "UPDATE bots SET primary_bot = 0 WHERE primary_bot = 1
@@ -1113,6 +1187,12 @@ impl Db {
         }
         if let Some(id) = o.continues {
             tx.execute("UPDATE tasks SET (session_id, harness) = (SELECT session_id, harness FROM tasks WHERE id = ?) WHERE id = ?", [id, m.id])?;
+            // The asker says why the last attempt failed: it counts for this continue's level (router v2).
+            let code = o.signal.as_deref().or(o.escalate.then_some("explicit_request"));
+            if let Some(code) = code {
+                tx.execute("UPDATE tasks SET signal = ? WHERE id = ?", params![code, m.id])?;
+                add_signal(&tx, m.id, code, Some(&text.chars().take(300).collect::<String>()), "asker")?;
+            }
         }
         tx.commit()?;
         Ok((m, true))
@@ -1279,24 +1359,29 @@ impl Db {
 
     /// Saves the policy, or with None goes back to the built-in one. One statement: all or nothing.
     pub fn set_router_text(&self, text: Option<&str>) -> rusqlite::Result<()> {
-        let c = self.c();
+        let mut c = self.c();
+        let tx = c.transaction()?;
         match text {
-            Some(t) => c.execute(
+            Some(t) => tx.execute(
                 "INSERT INTO router_policy (id, text, updated_at) VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at",
                 params![t, now()],
             ),
-            None => c.execute("DELETE FROM router_policy", []),
-        }
-        .map(|_| ())
+            None => tx.execute("DELETE FROM router_policy", []),
+        }?;
+        // Every version is kept (the last 100), so a decision says which one made it.
+        tx.execute("INSERT INTO router_policy_history (text, source, created_at) VALUES (?, 'user', ?)", params![text, now()])?;
+        tx.execute("DELETE FROM router_policy_history WHERE id <= (SELECT max(id) FROM router_policy_history) - 100", [])?;
+        tx.commit()
     }
 
     pub fn route(&self, task: i64) -> Option<Route> {
-        let sql = "SELECT harness, level, model, effort, baseline, source, rule, cap, root, step, ask_up FROM route_log WHERE task_id = ?";
+        let sql = "SELECT harness, level, model, effort, baseline, source, rule, cap, root, step, ask_up, shadow_level, shadow_source FROM route_log WHERE task_id = ?";
         self.c()
             .query_row(sql, [task], |r| {
                 Ok(Route {
                     harness: r.get(0)?, level: r.get(1)?, model: r.get(2)?, effort: r.get(3)?, baseline: r.get(4)?, source: r.get(5)?,
-                    rule: r.get(6)?, cap: r.get(7)?, root: r.get(8)?, step: r.get(9)?, ask_up: r.get(10)?,
+                    rule: r.get(6)?, cap: r.get(7)?, root: r.get(8)?, step: r.get(9)?, ask_up: r.get(10)?, shadow_level: r.get(11)?,
+                    shadow_source: r.get(12)?, ..Default::default()
                 })
             })
             .optional()
@@ -1323,8 +1408,77 @@ impl Db {
 
     /// The Bot asks, once, for a stronger model for the task it runs. False if it already did, or it isn't routed.
     pub fn ask_up(&self, task: i64, reason: &str) -> bool {
-        let sql = "UPDATE route_log SET ask_up = ? WHERE task_id = ? AND ask_up IS NULL AND source NOT IN ('manual', 'fallback')";
+        let sql = "UPDATE route_log SET ask_up = ? WHERE task_id = ? AND ask_up IS NULL AND source NOT IN ('manual', 'fallback', 'shadow')";
         self.c().execute(sql, params![reason, task]).unwrap() == 1
+    }
+
+    /// v2: the Bot asks for a stronger model, once per task, with the signal that says why; one transaction.
+    pub fn ask_up_signal(&self, task: i64, code: &str, reason: &str) -> bool {
+        let mut c = self.c();
+        let tx = c.transaction().unwrap();
+        let sql = "UPDATE route_log SET ask_up = ? WHERE task_id = ? AND ask_up IS NULL AND source NOT IN ('manual', 'fallback', 'shadow')";
+        let done = tx.execute(sql, params![reason, task]).unwrap() == 1 && add_signal(&tx, task, code, Some(reason), "bot").is_ok();
+        if done {
+            tx.commit().unwrap();
+        }
+        done
+    }
+
+    pub fn chain_root(&self, task: i64) -> i64 {
+        self.c().query_row(CHAIN_ROOT, [task], |r| r.get(0)).unwrap()
+    }
+
+    /// Records a failure signal of a task, in its chain.
+    pub fn add_signal(&self, task: i64, code: &str, detail: Option<&str>, by: &str) -> rusqlite::Result<()> {
+        add_signal(&self.c(), task, code, detail, by)
+    }
+
+    /// The signal codes of a chain since its last escalation (applied or shadow), oldest first. The escalated task's own
+    /// asker signal went into it; what its Bot or the server reported during its run counts for the next one.
+    pub fn chain_signals(&self, root: i64) -> Vec<String> {
+        let sql = "SELECT code FROM route_signal s WHERE root = ?1 AND NOT EXISTS (SELECT 1 FROM route_log r WHERE r.root = ?1
+                     AND (r.source LIKE 'escalate:%' OR r.shadow_source LIKE 'escalate:%') AND (s.task_id < r.task_id OR (s.task_id = r.task_id AND s.by = 'asker')))
+                   ORDER BY id";
+        self.c().prepare(sql).unwrap().query_map([root], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// Runs of a chain, for its cost.
+    pub fn chain_costs(&self, root: i64) -> Vec<CostRow> {
+        self.cost_rows("task_id IN (WITH RECURSIVE down(id) AS (SELECT ?1 UNION SELECT t.id FROM tasks t JOIN down ON t.continues = down.id) SELECT id FROM down)", params![root])
+    }
+
+    /// Runs of these Bots since `since` (ms), chats included.
+    pub fn costs_since(&self, bots: &[String], since: i64) -> Vec<CostRow> {
+        self.cost_rows("created_at >= ?1 AND bot_id IN (SELECT value FROM json_each(?2))", params![since, serde_json::to_string(bots).unwrap()])
+    }
+
+    fn cost_rows(&self, filter: &str, p: impl rusqlite::Params) -> Vec<CostRow> {
+        let sql = format!("SELECT harness, coalesce(model_used, model), cost_run, input, cached, cache_create, output FROM usage WHERE {filter}");
+        let row = |r: &rusqlite::Row| Ok(CostRow { harness: r.get(0)?, model: r.get(1)?, cost_run: r.get(2)?, input: r.get(3)?, cached: r.get(4)?, cache_create: r.get(5)?, output: r.get(6)? });
+        self.c().prepare(&sql).unwrap().query_map(p, row).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// The id of the policy in force in the history; None before the first save.
+    pub fn policy_ver(&self) -> Option<i64> {
+        self.c().query_row("SELECT max(id) FROM router_policy_history", [], |r| r.get(0)).unwrap()
+    }
+
+    /// Drops router rows older than `before` (ms), with the chain state they leave behind.
+    pub fn prune_routes(&self, before: i64) {
+        let c = self.c();
+        c.execute("DELETE FROM route_log WHERE created_at < ?", [before]).unwrap();
+        c.execute("DELETE FROM route_signal WHERE created_at < ?", [before]).unwrap();
+        c.execute("DELETE FROM kv WHERE (key LIKE 'progress:%' OR key LIKE 'budget_allow:%') AND CAST(substr(key, instr(key, ':') + 1) AS INTEGER) NOT IN (SELECT root FROM route_log)", []).unwrap();
+    }
+
+    /// The last reading of a usage window that hasn't reset: (used 0..1, when it was last seen in ms, status).
+    pub fn window(&self, harness: &str, win: &str) -> Option<(f64, i64, String)> {
+        // Claude reports seconds; a value already in ms is taken as it is.
+        let sql = "SELECT utilization, created_at, status FROM (SELECT utilization, created_at, status, CASE WHEN resets_at < 100000000000 THEN resets_at * 1000 ELSE resets_at END AS resets_at
+                     FROM rate_limit WHERE harness = ? AND win = ? ORDER BY rowid DESC LIMIT 1) WHERE resets_at > ?";
+        let last: Option<(f64, i64, String)> = self.c().query_row(sql, params![harness, win, now()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().unwrap();
+        let seen = self.kv(&format!("rate_seen:{harness}:{win}"));
+        last.map(|(u, at, s)| (u, seen.map_or(at, |seen| seen.max(at)), s))
     }
 
     /// Claude's 7-day window (0..1) and when it resets (ms), from its last reading if that hasn't reset yet.
@@ -1478,17 +1632,21 @@ impl Db {
         tx.commit().unwrap();
     }
 
-    /// Keeps a reading of a usage window unless it says what the last one did.
-    pub fn add_rate_limit(&self, harness: &str, win: &str, utilization: f64, resets_at: i64, status: &str) {
+    /// Keeps a reading of a usage window unless it says what the last one did; either way it was seen at `seen_at` (ms).
+    /// When is in kv, not a column: a version before it inserts rows without naming columns.
+    pub fn add_rate_limit(&self, harness: &str, win: &str, utilization: f64, resets_at: i64, status: &str, seen_at: i64) {
         let c = self.c();
         let last: Option<(f64, i64, String)> = c
             .query_row("SELECT utilization, resets_at, status FROM rate_limit WHERE harness = ? AND win = ? ORDER BY rowid DESC LIMIT 1", params![harness, win], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .optional()
             .unwrap();
+        let key = format!("rate_seen:{harness}:{win}");
         if last.is_some_and(|(u, r, s)| r == resets_at && s == status && (u - utilization).abs() < 0.01) {
+            c.execute("INSERT INTO kv (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = max(value, ?2)", params![key, seen_at]).unwrap();
             return;
         }
-        c.execute("INSERT INTO rate_limit VALUES (?, ?, ?, ?, ?, ?)", params![now(), harness, win, utilization, resets_at, status]).unwrap();
+        c.execute("INSERT INTO rate_limit VALUES (?, ?, ?, ?, ?, ?)", params![seen_at, harness, win, utilization, resets_at, status]).unwrap();
+        c.execute("INSERT INTO kv (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2", params![key, seen_at]).unwrap();
     }
 
     /// What the session was last told, if known.
@@ -2153,6 +2311,49 @@ mod tests {
     }
 
     #[test]
+    fn router_v2_state() {
+        let path = file("router-v2");
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.kv("router:fresh"), Some(1), "a new install");
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.kv("router:fresh"), Some(1), "and it stays one");
+        // A reading that doesn't change only moves when it was seen: no new row.
+        let resets = now() + 3_600_000;
+        db.add_rate_limit("codex", "five_hour", 0.5, resets, "allowed", now() - 600_000);
+        db.add_rate_limit("codex", "five_hour", 0.504, resets, "allowed", now() - 60_000);
+        let rows: i64 = db.c().query_row("SELECT count(*) FROM rate_limit", [], |r| r.get(0)).unwrap();
+        let (used, seen, _) = db.window("codex", "five_hour").unwrap();
+        assert_eq!((rows, used), (1, 0.5));
+        assert!((now() - seen - 60_000).abs() < 5_000, "{}", now() - seen);
+        assert_eq!(db.window("codex", "seven_day"), None);
+        db.add_rate_limit("codex", "seven_day", 0.2, now() - 1, "allowed", now());
+        assert_eq!(db.window("codex", "seven_day"), None, "already reset");
+        // Signals count in their chain since its last escalation.
+        let (a, b) = two_bots(&db);
+        let dirs = std::env::temp_dir();
+        let root = db.add_task(&b, &a, "one", None, &dirs, &Options::default()).unwrap().0.id;
+        db.c().execute("UPDATE tasks SET status = 'done' WHERE id = ?", [root]).unwrap();
+        let o = Options { continues: Some(root), signal: Some("review_rejected".into()), ..Default::default() };
+        let next = db.add_task(&b, &a, "two", None, &dirs, &o).unwrap().0.id;
+        assert_eq!((db.chain_root(next), db.chain_root(root)), (root, root));
+        db.add_signal(root, "tests_failed", Some("x"), "bot").unwrap();
+        assert_eq!(db.chain_signals(root), ["review_rejected", "tests_failed"]);
+        db.add_route(next, &b, &Route { harness: "claude".into(), model: "opus".into(), source: "escalate:repeated_review_rejection".into(), root: Some(root), step: 1, ..Default::default() }).unwrap();
+        assert!(db.chain_signals(root).is_empty(), "used by the escalation");
+        db.add_signal(next, "no_progress", None, "server").unwrap();
+        assert_eq!(db.chain_signals(root), ["no_progress"], "reported during the escalated run");
+        // Shadow decisions are never routed, and a Bot can't ask up on them.
+        db.add_route(root, &b, &Route { harness: "claude".into(), model: "sonnet".into(), source: "shadow".into(), ..Default::default() }).unwrap();
+        assert!(!db.route(root).unwrap().routed() && !db.ask_up(root, "x") && !db.ask_up_signal(root, "explicit_request", "x"));
+        // Each saved policy is a version.
+        assert_eq!(db.policy_ver(), None);
+        db.set_router_text(Some("enabled = false")).unwrap();
+        db.set_router_text(None).unwrap();
+        assert_eq!((db.policy_ver(), db.router_text()), (Some(2), None));
+    }
+
+    #[test]
     fn migrates_old_data_once() {
         let path = file("migrate");
         Connection::open(&path).unwrap().execute_batch(include_str!("../tests/old_schema.sql")).unwrap();
@@ -2161,6 +2362,7 @@ mod tests {
             let db = Db::open(&path).unwrap();
             assert_eq!((db.bots().len(), db.messages("aaaa", 9).len(), db.messages("bbbb", 9).len()), (2, 1, 2));
             assert_eq!(tasks(&path), [row(2, "running"), row(3, "queued")]);
+            assert_eq!(db.kv("router:fresh"), None, "an install from before router v2 keeps its router off");
         }
         // Rolled back: the old version finished one, and a new one came in.
         Connection::open(&path).unwrap().execute_batch(
