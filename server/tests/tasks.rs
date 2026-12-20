@@ -1894,6 +1894,25 @@ fn a_task_that_meets_the_limit_waits_for_it() {
 }
 
 #[test]
+fn a_limit_pause_survives_a_restart() {
+    let mut s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    let limit = claude_limit(r#"Claude AI usage limit reached|'$(($(date +%s) + 8))'"#);
+    s.script(&b, &format!(r#"if [ ! -e "$FAKE_DIR/hit" ]; then mark hit; {limit}; fi; say ben"#));
+    let ben = task_id(&s.ok(&a, &["delegate", "Ben", "one"]));
+    until("back in the queue", || s.attempts(ben) == 1);
+    let until_ms = s.paused()["claude"].as_i64().unwrap();
+    s.restart("TERM");
+    assert_eq!(s.paused()["claude"], until_ms, "the same limit, not a new one found by a run");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!((s.runs(&b).len(), s.attempts(ben), s.task(ben).0.as_str()), (1, 1, "queued"), "nothing ran during the pause");
+    assert_eq!(s.delivered_later(&a, ben), "ben");
+    assert_eq!(s.paused(), json!({}));
+    let rows: i64 = s.db().query_row("SELECT COUNT(*) FROM kv WHERE key LIKE 'pause:%'", [], |r| r.get(0)).unwrap();
+    assert_eq!(rows, 0, "the saved pause goes when it ends");
+}
+
+#[test]
 fn a_task_that_did_something_is_never_repeated() {
     let s = Server::with(new_dir(), &[("QUOTA_PAUSE_MINUTES", "0")]);
     let (a, b) = (s.primary(), s.bot("Ben"));
@@ -3546,7 +3565,7 @@ const BUILD_COMMIT: &str = match option_env!("SUPERBOT_COMMIT") {
 fn version_without_updates_configured() {
     let s = Server::start();
     let v = s.json("GET", "/api/version", Value::Null);
-    assert_eq!(v, json!({ "commit": BUILD_COMMIT, "update": null, "state": null }), "a build by hand, no update.conf");
+    assert_eq!(v, json!({ "commit": BUILD_COMMIT, "update": null, "state": null, "running": 0 }), "a build by hand, no update.conf");
     assert_eq!(s.http("GET", "/api/update", Value::Null).0, 503);
     // No password: nobody is the user, so nobody starts an update.
     assert_eq!(s.http("POST", "/api/update", json!({ "expect": "0".repeat(40) })).0, 403);
@@ -3656,6 +3675,21 @@ fn botctl_update_arms_only_when_approved() {
     let check = s.ok(&a, &["update", "--check"]);
     let check: Value = serde_json::from_str(&check).unwrap();
     assert_eq!((&check["update"]["tip"], &check["state"]["phase"]), (&json!(tip), &json!("armed")));
+}
+
+#[test]
+fn the_update_card_and_the_version_say_how_many_tasks_would_be_interrupted() {
+    let (s, tip) = update_server(&[("AUTH_PASSWORD", "pw")]);
+    bot_auth(&s);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    assert_eq!(s.json("GET", "/api/version", Value::Null)["running"], 0);
+    s.script(&b, "mark started; await go; say ok");
+    s.delegate(&a, &["Ben", "long"]);
+    s.await_mark("started");
+    assert_eq!(s.json("GET", "/api/version", Value::Null)["running"], 1);
+    let card = update_card(&s, &a);
+    assert_eq!(card["question"]["title"], json!(format!("Update SuperBot to {} (2 new commits; 1 task running now would be interrupted)", &tip[..7])));
+    s.mark("go");
 }
 
 #[test]
@@ -4387,6 +4421,45 @@ fn statistics_sum_the_runs_and_keep_the_usage_windows_that_moved() {
     assert!(v["ends"].as_array().is_some_and(|e| !e.is_empty()) && v["topSessions"].is_array() && v["contextBuckets"].is_array() && v["groups"]["model"].as_array().is_some_and(|m| !m.is_empty()));
     assert_eq!(s.http("GET", "/api/stats?days=0", Value::Null).0, 400);
     assert_eq!(s.json("GET", &format!("/api/stats?days=7&bot={b}&harness=codex"), Value::Null)["total"]["runs"], 0);
+}
+
+#[test]
+fn statistics_group_and_filter_by_project() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    bot_auth(&s);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&b, "say ok");
+    s.user(&b, "no project");
+    s.idle();
+    for (project, text) in [("shop", "one"), ("shop", "two"), ("blog", "three")] {
+        let id = s.delegate(&a, &["--project", project, "Ben", text]);
+        s.delivered(&a, id);
+    }
+    let v = s.json("GET", "/api/stats?days=7", Value::Null);
+    let runs = |name: &str| v["groups"]["project"].as_array().unwrap().iter().find(|g| g["name"] == name).map(|g| g["runs"].as_i64().unwrap());
+    assert_eq!((runs("shop"), runs("blog")), (Some(2), Some(1)), "{}", v["groups"]["project"]);
+    assert_eq!(s.json("GET", "/api/stats?days=7&project=shop", Value::Null)["total"]["runs"], 2);
+    assert_eq!(s.json("GET", "/api/stats?days=7&project=%E2%80%94", Value::Null)["total"]["runs"].as_i64(), runs("—")); // chats and results have no project
+    assert_eq!(s.json("GET", "/api/stats?days=7&project=nope", Value::Null)["total"]["runs"], 0);
+}
+
+#[test]
+fn a_model_of_another_harness_is_refused_when_the_task_is_handed_over() {
+    let dir = new_dir();
+    // A Codex that lists one model, as `codex debug models` does.
+    let codex = dir.join("bin/codex");
+    let fake = std::fs::read_to_string(&codex).unwrap().replacen("#!/bin/sh\n", "#!/bin/sh\n[ \"$1\" = debug ] && { echo '{\"models\":[{\"slug\":\"gpt-5\",\"visibility\":\"list\"}]}'; exit 0; }\n", 1);
+    std::fs::write(&codex, fake).unwrap();
+    let s = Server::with(dir, &[]);
+    let (a, _, _) = (s.primary(), s.bot_on("Dan", "codex"), s.bot("Ben"));
+    let out = s.botctl(&a, &["delegate", "--model", "opus", "Dan", "x"]).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("Dan uses codex") && err.contains("gpt-5"), "{err}");
+    assert!(s.ok(&a, &["tasks"]).trim() == "[]", "no task was made");
+    // Its own model, and a name nobody lists, go through; Claude's alias goes to a Claude Bot.
+    s.delegate(&a, &["--model", "gpt-5", "Dan", "y"]);
+    s.delegate(&a, &["--model", "gpt-9-new", "Dan", "z"]);
+    s.delegate(&a, &["--model", "opus", "Ben", "w"]);
 }
 
 #[test]

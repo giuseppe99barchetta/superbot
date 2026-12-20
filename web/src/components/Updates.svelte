@@ -91,7 +91,7 @@
 
 <dialog class="up-confirm" bind:this={confirm} aria-labelledby="up-title" aria-describedby="up-desc">
   <h2 id="up-title">Update to <code>{short(v?.update?.tip)}</code>?</h2>
-  <p id="up-desc">{v?.update?.count} new commit{v?.update?.count === 1 ? "" : "s"}. The server builds and tests this exact version, then installs it when no Bot is working. If it doesn't pass the checks, it goes back by itself.</p>
+  <p id="up-desc">{v?.update?.count} new commit{v?.update?.count === 1 ? "" : "s"}. The server builds and tests this exact version, then installs it when no Bot is working. If it doesn't pass the checks, it goes back by itself.{#if v?.running} {v.running} task{v.running === 1 ? "" : "s"} running now would be interrupted.{/if}</p>
   <footer>
     <!-- svelte-ignore a11y_autofocus -->
     <!-- Focus on the safe choice; the browser returns it to Update on close. -->

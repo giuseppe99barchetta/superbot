@@ -70,7 +70,7 @@ export const getTaskMessages = (id: number) => get<Message[]>(`/api/tasks/${id}/
 export const cancelTask = (id: number) => api("POST", `/api/tasks/${id}/cancel`);
 export const getUsage = (since: number, bot?: string) => get<UsageRow[]>(`/api/usage?since=${since}${bot ? `&bot=${q(bot)}` : ""}`);
 export const getLimits = () => get<Limits>("/api/limits");
-export const getStats = (days: number, f: Partial<Record<"bot" | "harness" | "model" | "effort", string>> = {}) =>
+export const getStats = (days: number, f: Partial<Record<"bot" | "harness" | "model" | "effort" | "project", string>> = {}) =>
   get<Stats>(`/api/stats?days=${days}${Object.entries(f).filter(([, v]) => v).map(([k, v]) => `&${k}=${q(v!)}`).join("")}`);
 export const getTools = (harness: string) => get<Tools>(`/api/tools?harness=${q(harness)}`);
 export const getSettings = () => get<SettingsView>("/api/settings");

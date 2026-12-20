@@ -1004,6 +1004,11 @@ impl Db {
         self.ids("SELECT id FROM tasks WHERE status IN ('queued', 'running') AND origin_id = ?", params![id])
     }
 
+    /// Tasks running right now: what a restart would interrupt.
+    pub fn running_tasks(&self) -> i64 {
+        self.c().query_row("SELECT COUNT(*) FROM tasks WHERE status = 'running'", [], |r| r.get(0)).unwrap()
+    }
+
     /// Open tasks that another task asked for.
     pub fn open_nested(&self) -> Vec<i64> {
         self.ids("SELECT id FROM tasks WHERE status IN ('queued', 'running') AND origin_id IN (SELECT id FROM tasks)", [])
