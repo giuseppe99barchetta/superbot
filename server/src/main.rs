@@ -230,6 +230,7 @@ async fn main() {
         .route("/tasks/{id}/messages", get(task_messages))
         .route("/tasks/{id}/cancel", post(cancel_task))
         .route("/tasks/{id}/retry", post(retry_task))
+        .route("/tasks/{id}/escalate", post(escalate_task))
         .route("/usage", get(usage))
         .route("/limits", get(usage_limits))
         .route("/stats", get(show_stats))
@@ -871,7 +872,7 @@ async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Exten
 }
 
 /// Options of `botctl delegate`, see `db::Options`.
-const OPTIONS: [&str; 10] = ["title", "project", "dir", "repo", "lock", "model", "after", "continue", "urgent", "timeout"];
+const OPTIONS: [&str; 12] = ["title", "project", "dir", "repo", "lock", "model", "after", "continue", "urgent", "timeout", "kind", "escalate"];
 
 // Bot to Bot: `botctl delegate` and `botctl ask`. Answers in plain text. With `wait`, the text is
 // the reply. Without it, only the primary Bot doesn't wait: it has to stay free for the user.
@@ -1054,6 +1055,30 @@ async fn retry_task(State(app): State<AppState>, Path(id): Path<i64>, Extension(
     };
     let new = app.retry_task(&task, text).map_err(bad)?;
     Ok((StatusCode::CREATED, Json(json!({ "id": new }))))
+}
+
+/// The Bot running a routed task asks for a stronger model: `botctl escalate`. Once per task; the task goes on one
+/// level up when it's done, if the policy and its caps allow. `{from, reason}`.
+async fn escalate_task(State(app): State<AppState>, Path(id): Path<i64>, Json(v): Json<Value>) -> Result<String, ApiError> {
+    let reason = v["reason"].as_str().map(|r| r.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+    if !(1..=300).contains(&reason.chars().count()) || reason.chars().any(char::is_control) {
+        return Err(bad("Say why in 1 to 300 characters of plain text"));
+    }
+    let task = app.db.task(id).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Only inside a task: this run isn't one".into()))?;
+    if v["from"].as_str() != Some(task.bot_id.as_str()) {
+        return Err(ApiError(StatusCode::FORBIDDEN, format!("Task #{id} isn't yours")));
+    }
+    let conflict = |m: &str| ApiError(StatusCode::CONFLICT, m.into());
+    if task.status != "running" {
+        return Err(conflict("Only while the task runs"));
+    }
+    if !app.db.route(id).is_some_and(|r| r.routed()) {
+        return Err(conflict("This task isn't routed: its model was set by hand or by the Bot"));
+    }
+    if !app.db.ask_up(id, &reason) {
+        return Err(conflict("Already asked for this task"));
+    }
+    Ok("Noted. Finish your turn now and say where you stopped: the task goes on with a stronger model if the router allows it.".into())
 }
 
 // Screens: the live view of a Bot's screen. Opening it starts the screen.

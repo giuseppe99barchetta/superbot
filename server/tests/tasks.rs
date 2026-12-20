@@ -5839,3 +5839,154 @@ fn caps_lower_what_the_router_picks_and_the_asker_hears_it() {
     assert_eq!(s.route(four).unwrap().3.as_deref(), Some("group dev"));
     assert_eq!(s.task(four).0, "done", "a cap never blocks a task");
 }
+
+#[test]
+fn kind_and_chains_set_the_level() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.router(&routing(r#""Ben""#));
+    // AC4 with --kind: it wins over the words.
+    let sec = s.delegate(&a, &["--kind", "security", "Ben", "Look at the header"]);
+    s.delivered(&a, sec);
+    let mech = s.delegate(&a, &["--kind", "mechanical", "Ben", "Rename the token variable"]);
+    s.delivered(&a, mech);
+    assert_eq!((s.route(sec).unwrap().1, s.route(mech).unwrap().1), ("opus".into(), "haiku".into()));
+    assert_eq!(s.json("GET", &format!("/api/tasks/{sec}"), Value::Null)["kind"], "security");
+    assert!(refused(&s, &a, &["delegate", "--kind", "chores", "Ben", "x"]).contains("--kind must be one of"));
+
+    // AC7: --escalate goes up once; then the step cap; a continue never goes down, not even over the week cap.
+    let root = s.delegate(&a, &["Ben", "Write the changelog"]);
+    s.delivered(&a, root);
+    let up = s.delegate(&a, &["--continue", &root.to_string(), "--escalate", "Ben", "The review failed: redo it"]);
+    s.delivered(&a, up);
+    let again = s.delegate(&a, &["--continue", &up.to_string(), "--escalate", "Ben", "Failed again"]);
+    s.delivered(&a, again);
+    s.rate("seven_day", 0.99);
+    let last = s.delegate(&a, &["--continue", &again.to_string(), "Ben", "Last touch"]);
+    s.delivered(&a, last);
+    assert_eq!(s.route(root), Some(("mid".into(), "sonnet".into(), "start".into(), None, 0)));
+    assert_eq!(s.route(up), Some(("high".into(), "opus".into(), "escalate".into(), None, 1)));
+    assert_eq!(s.route(again), Some(("high".into(), "opus".into(), "escalate".into(), Some("max steps".into()), 1)));
+    assert_eq!(s.route(last).unwrap().1, "opus");
+    let models: Vec<String> = s.models(&b).into_iter().map(|m| m.0).collect();
+    assert_eq!(models[2..], ["sonnet", "opus", "opus", "opus"]);
+    for (args, why) in [
+        (vec!["--escalate", "Ben", "x"], "--escalate goes with --continue"),
+        (vec!["--continue", &root.to_string(), "--escalate", "--model", "opus", "Ben", "x"], "without --model"),
+    ] {
+        assert!(refused(&s, &a, &[&["delegate"], &args[..]].concat()).contains(why));
+    }
+    s.rate("seven_day", 0.10);
+
+    // AC8: the 2nd continue of a chain goes up by itself, the 1st doesn't.
+    let r2 = s.delegate(&a, &["Ben", "Write the readme"]);
+    s.delivered(&a, r2);
+    let c1 = s.delegate(&a, &["--continue", &r2.to_string(), "Ben", "fix one"]);
+    s.delivered(&a, c1);
+    let c2 = s.delegate(&a, &["--continue", &c1.to_string(), "Ben", "fix two"]);
+    s.delivered(&a, c2);
+    assert_eq!((s.route(c1).unwrap().1, s.route(c2)), ("sonnet".into(), Some(("high".into(), "opus".into(), "rounds".into(), None, 1))));
+
+    // A Bot that isn't routed can't be escalated: the asker picks the model.
+    let c = s.bot("Cat");
+    let t = s.delegate(&a, &["Cat", "x"]);
+    s.delivered(&a, t);
+    assert!(refused(&s, &a, &["delegate", "--continue", &t.to_string(), "--escalate", "Cat", "y"]).contains("Cat isn't routed: use --model"));
+    assert!(s.models(&c).iter().all(|m| m.0.is_empty()));
+}
+
+#[test]
+fn a_bot_asks_for_a_stronger_model() {
+    let s = Server::start();
+    let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cat"));
+    s.router(&routing(r#""Ben""#));
+    s.script(&b, r#"case "$PROMPT" in
+      *"previous attempt"*) say "finished";;
+      *fail*) botctl escalate "too hard"; exit 3;;
+      *) botctl escalate "too hard" > "$FAKE_DIR/esc1" 2>&1; botctl escalate "again" > "$FAKE_DIR/esc2" 2>&1; echo $? > "$FAKE_DIR/esc2.code"; say "half";;
+    esac"#);
+    let one = s.delegate(&a, &["Ben", "Write the changelog"]);
+    let result = s.delivered_later(&a, one);
+    assert!(s.runs(&b)[0].contains(r#"If this is beyond you, run `botctl escalate "<why>"` and stop."#), "{}", s.runs(&b)[0]);
+    assert!(s.read("esc1").starts_with("Noted.") && s.read("esc2").contains("Already asked") && s.read("esc2.code").trim() != "0");
+    let next: i64 = s.db().query_row("SELECT id FROM tasks WHERE continues = ?", [one], |r| r.get(0)).unwrap();
+    assert!(result.starts_with("half\n\nEscalated to opus as task #") && result.contains(&format!("#{next}.")), "{result}");
+    assert_eq!(s.delivered_later(&a, next), "finished");
+    assert_eq!(s.route(next), Some(("high".into(), "opus".into(), "ask".into(), None, 1)));
+    let prompt = s.runs(&b).into_iter().find(|p| p.contains("previous attempt")).unwrap();
+    assert!(prompt.contains("The previous attempt on sonnet stopped: too hard. Go on from where it stopped.") && !prompt.contains("which this one waited for"), "{prompt}");
+    let starts = s.starts(&b);
+    assert_eq!((&starts[1].1, &starts[1].2), (&starts[0].1, &starts[0].2), "same session and folder");
+    assert_eq!(s.models(&b).iter().map(|m| m.0.as_str()).collect::<Vec<_>>(), ["sonnet", "opus"]);
+
+    // A task that failed isn't taken up again.
+    let bad = s.delegate(&a, &["Ben", "This will fail"]);
+    s.delivered_later(&a, bad);
+    s.idle();
+    assert_eq!(s.task(bad).0, "failed");
+    let none: i64 = s.db().query_row("SELECT count(*) FROM tasks WHERE continues = ?", [bad], |r| r.get(0)).unwrap();
+    assert_eq!(none, 0);
+
+    // Not your task, not running, not routed, no reason.
+    let esc = |id: i64, from: &str, reason: &str| s.http("POST", &format!("/api/tasks/{id}/escalate"), json!({ "from": from, "reason": reason })).0;
+    assert_eq!((esc(one, &c, "x"), esc(one, &b, "x"), esc(one, &b, ""), esc(999_999, &b, "x")), (403, 409, 400, 404));
+    s.script(&b, "mark started; await go; say ok");
+    let manual = s.delegate(&a, &["--model", "opus", "Ben", "manual one"]);
+    s.await_mark("started");
+    assert_eq!((esc(manual, &b, "x"), esc(manual, &c, "x")), (409, 403));
+    s.mark("go");
+    s.delivered_later(&a, manual);
+    assert!(refused(&s, &b, &["escalate", "x"]).contains("Only inside a task"));
+}
+
+#[test]
+fn a_codex_bot_never_gets_a_claude_model() {
+    let dir = new_dir();
+    // Codex lists the model of the default policy's levels.
+    let codex = dir.join("bin/codex");
+    let list = r#"{"models":[{"slug":"gpt-6.3-astra","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"}]}]}"#;
+    let fake = std::fs::read_to_string(&codex).unwrap().replacen("#!/bin/sh\n", &format!("#!/bin/sh\n[ \"$1\" = debug ] && {{ echo '{list}'; exit 0; }}\n"), 1);
+    std::fs::write(&codex, fake).unwrap();
+    let s = Server::with(dir, &[]);
+    let (a, d) = (s.primary(), s.bot_on("Dan", "codex"));
+    s.router(&routing(r#""Dan""#));
+    s.script(&d, r#"echo '{"type":"item.completed","item":{"type":"agent_message","text":"dan"}}'; echo '{"type":"turn.completed"}'"#);
+    let t = s.delegate(&a, &["--kind", "security", "Dan", "Check the auth"]);
+    assert_eq!(s.delivered(&a, t), "dan");
+    assert_eq!(s.route(t), Some(("high".into(), "gpt-6.3-astra".into(), "kind".into(), None, 0)));
+    let args = s.read("args");
+    assert!(args.contains("-m gpt-6.3-astra -c model_reasoning_effort=\"medium\"") && !args.contains("-m opus"), "{args}");
+}
+
+#[test]
+fn a_claude_model_is_refused_when_codex_cant_list_its_own() {
+    // The fake codex lists nothing (AC6, spec 3.10); routing then falls back to the Bot's own model (AC5).
+    let s = Server::start();
+    let (a, d) = (s.primary(), s.bot_on("Dan", "codex"));
+    for model in ["opus", "sonnet"] {
+        let err = refused(&s, &a, &["delegate", "--model", model, "Dan", "x"]);
+        assert!(err.contains(&format!("Can't check codex's models now; {model} is a claude model")), "{err}");
+    }
+    s.delegate(&a, &["--model", "gpt-9-new", "Dan", "a name nobody lists"]);
+    s.idle();
+    s.router(&routing(r#""Dan""#));
+    s.script(&d, r#"echo '{"type":"item.completed","item":{"type":"agent_message","text":"dan"}}'; echo '{"type":"turn.completed"}'"#);
+    let t = s.delegate(&a, &["--kind", "security", "Dan", "y"]);
+    s.delivered(&a, t);
+    assert_eq!(s.route(t).map(|r| r.2), Some("fallback".into()));
+    assert!(!s.read("args").contains("-m opus") && !s.read("args").contains("gpt-6.3-astra"));
+}
+
+#[test]
+fn the_coordinator_hears_about_kind_only_when_the_router_is_on() {
+    let s = Server::start();
+    let a = s.primary();
+    s.user(&a, "hi");
+    s.idle();
+    s.router(&routing(r#""Ben""#));
+    s.user(&a, "hi again");
+    s.idle();
+    let args: Vec<String> = s.read("args").lines().filter(|l| l.starts_with(&format!("{a} "))).map(String::from).collect();
+    let hint = "so the router picks the model";
+    assert!(!args[0].contains(hint) && args.iter().any(|l| l.contains(hint)), "{args:?}");
+}
