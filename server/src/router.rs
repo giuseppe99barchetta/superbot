@@ -6,7 +6,9 @@ use crate::db::Bot;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
+mod decide2;
 mod v2;
+pub use decide2::*;
 pub use v2::*;
 
 /// What `delegate --kind` accepts.
