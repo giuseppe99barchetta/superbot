@@ -14,6 +14,8 @@ export const ICONS = {
   mic: '<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0014 0v-2M12 19v3"/>',
   speak: '<path d="M4 9h4l5-4v14l-5-4H4zM17 9q3 3 0 6M20 6q6 6 0 12"/>',
   pin: '<path d="M14 3l7 7-2 2-1.5-.5-4.5 5 .5 2-1.5 1.5-8-8 1.5-1.5 2 .5 5-4.5L12 5zM8 16l-5 5"/>',
+  expand: '<path d="M14 5l-7 7 7 7M18 5v14"/>',
+  full: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   up: '<path d="M12 19V5M6 11l6-6 6 6"/>',
   stop: '<rect x="7" y="7" width="10" height="10" rx="2"/>',

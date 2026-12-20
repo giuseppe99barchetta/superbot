@@ -55,10 +55,23 @@ input[role="switch"]:disabled { opacity: .45; cursor: not-allowed; }
 .panel.screen { width: min(720px, 52vw); overflow: hidden; }
 .screen-top { align-items: center; gap: 8px; padding: 10px 10px 10px 16px; }
 .screen-top h2 { flex: 1; margin: 0; font-size: var(--t-lg); font-weight: var(--w-semi); letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.take { box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--fg); }
-.take[aria-pressed="true"] { background: var(--fg); color: var(--bg); box-shadow: none; }
-.screen-view { position: relative; flex: 1; min-height: 0; margin: 0 12px; display: grid; border-radius: var(--r-md); overflow: hidden; background: var(--visor);
+.panel.screen[data-wide="true"] { width: min(1180px, 72vw); }
+.only-desk { display: inline-grid; }
+.screen-state { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin: 0 12px 10px; padding: 8px 10px; border-radius: var(--r-md); background: var(--bg-hover); }
+.screen-state .fine { flex: 1; min-width: 12ch; font-size: var(--t-sm); }
+.screen-state .pill { background: var(--bg-active); color: var(--fg); }
+.screen-state .pill i { width: 8px; height: 8px; border-radius: 50%; background: var(--fg-dim); }
+.screen-state .pill[data-st="run"] { background: var(--live-soft); color: var(--live-ink); }
+.screen-state .pill[data-st="run"] i { background: var(--live); }
+.screen-state .pill[data-st="you"] { background: var(--signal); color: var(--on-signal); }
+.screen-state .pill[data-st="you"] i { background: currentColor; }
+.take-primary { background: var(--signal); color: var(--on-signal); }
+.take-primary:hover { background: var(--signal-hover); }
+.screen-state .take { box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--fg); min-height: 36px; padding: 0 14px; }
+/* The Bot's desktop is 16:10 (SCREEN_SIZE): the frame takes that ratio, so voxl fills it with no bands. */
+.screen-view { position: relative; display: grid; margin: 0 12px 12px; aspect-ratio: 16 / 10; max-height: calc(100% - 12px); border-radius: var(--r-md); overflow: hidden; background: var(--visor);
   box-shadow: 0 0 0 1px var(--line); }
+.screen-view:fullscreen { margin: 0; max-height: none; aspect-ratio: auto; border-radius: 0; }
 .screen-view[data-taken="true"] { box-shadow: 0 0 0 2px var(--signal); }
 .screen-view iframe { width: 100%; height: 100%; border: 0; background: var(--visor); }
 .screen-shield { position: absolute; inset: 0; display: grid; place-items: end center; padding-bottom: 16px; background: transparent; cursor: pointer; }
@@ -72,7 +85,6 @@ input[role="switch"]:disabled { opacity: .45; cursor: not-allowed; }
 .screen-msg .btn-ghost { color: oklch(0.96 0.005 85); box-shadow: inset 0 0 0 1px oklch(0.7 0.01 80 / .6); }
 .screen-msg .btn-ghost:hover { background: oklch(1 0 0 / .08); }
 .screen-msg .ic { width: 18px; height: 18px; }
-.screen-note { margin: 0; padding: 8px 16px 12px; }
 
 /* ---------- Needs you ---------- */
 .ask:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
@@ -178,7 +190,9 @@ input[role="switch"]:disabled { opacity: .45; cursor: not-allowed; }
 @media (max-width: 720px) {
   .panel.screen { width: auto; }
   .app[data-view="panel"] > .panel.screen { display: flex; }
-  .screen-view { margin: 0 8px; }
+  .screen-view { margin: 0 8px 8px; }
+  .screen-state { margin: 0 8px 8px; }
+  .only-desk { display: none; }
   .screen-shield span { opacity: 1; }
   .btn, .btn-ghost, .seg button, .opt, .stepper button, select, .input { min-height: 44px; }
   .btn-icon, .btn-icon.sm { width: 44px; height: 44px; }
