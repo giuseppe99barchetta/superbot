@@ -6084,6 +6084,32 @@ fn a_codex_level_must_be_a_codex_model() {
     assert!(code == 400 && body.contains("codex has no model opus"), "{code} {body}");
 }
 
+/// Router v2 (spec 31) through the API: saved after the same checks; a refused key or a v2 key in v1 says why, on its line.
+#[test]
+fn a_v2_policy_is_checked_like_v1() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let ben = s.bot("Ben");
+    let good = "version = 2\nenabled = true\nbots = [\"Ben\"]\n[levels.claude]\nlow = { model = \"haiku\" }\nmid = { model = \"sonnet\" }\nhigh = { model = \"opus\", effort = \"medium\" }\n";
+    let v = s.json("PUT", "/api/router", json!({ "text": good }));
+    assert_eq!((&v["saved"], &v["enabled"], &v["valid"]), (&json!(true), &json!(true), &json!(true)), "{v}");
+    let b = v["bots"].as_array().unwrap().iter().find(|x| x["id"] == ben).unwrap().clone();
+    assert_eq!((&b["routed"], &b["levels"]["high"]["model"]), (&json!(true), &json!("opus")));
+    for (text, why, line) in [
+        (format!("{good}[telemetry]\nlog_escalations = true\n"), "always on", 9),
+        (good.replace("low = { model = \"haiku\" }\n", ""), "levels.claude needs \"low\"", 0),
+        (good.replace("effort = \"medium\"", "effort = \"ultra\""), "no effort \"ultra\"", 7),
+        ("enabled = true\nshadow_mode = true\n".into(), "add version = 2", 2),
+    ] {
+        let (code, body) = s.http("PUT", "/api/router", json!({ "text": text }));
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert!(code == 400 && body["error"].as_str().unwrap().contains(why), "{code} {body}");
+        if line > 0 {
+            assert_eq!(body["line"], json!(line), "{body}");
+        }
+    }
+    assert_eq!(s.json("GET", "/api/router", Value::Null)["text"], json!(good), "nothing saved");
+}
+
 // Recall (spec 24)
 
 /// AC2, AC7, AC14, AC17: what a Bot and the user get from /api/recall and `botctl recall`.

@@ -1,0 +1,73 @@
+# Model router v2, the default of a new install: it only logs what it would pick (shadow mode).
+# Models change only when you set shadow_mode = false. An explicit --model always wins.
+version = 2
+enabled = true
+shadow_mode = true            # log only: every run keeps its Bot's model
+bots = ["*"]                  # every Bot whose harness has levels below
+start = "mid"                 # level when no rule matches
+
+[levels.claude]
+low      = { model = "haiku",  effort = "low" }
+mid      = { model = "sonnet", effort = "medium" }
+high     = { model = "opus",   effort = "medium" }
+critical = { model = "opus",   effort = "high" }   # reached only by escalation
+[levels.codex]
+low      = { model = "gpt-6.3-astra", effort = "low" }
+mid      = { model = "gpt-6.3-astra", effort = "medium" }
+high     = { model = "gpt-6.3-astra", effort = "high" }
+critical = { model = "gpt-6.3-astra", effort = "xhigh" }
+
+[[rule]]                      # first match wins
+kind = ["mechanical", "format", "translation", "summary", "rename", "changelog", "extraction", "classification"]
+level = "low"
+[[rule]]
+kind = ["docs", "ui", "ux", "design", "test", "report", "deploy", "review", "research", "feature", "bugfix", "refactor", "automation", "configuration", "diagnostics", "integration", "planning", "analysis", "business"]
+level = "mid"
+[[rule]]
+kind = ["security", "concurrency", "migration", "protocol", "architecture", "performance", "regression", "data-integrity", "database-migration", "incident", "recovery"]
+level = "high"
+[[rule]]                      # only without --kind: title + first 2000 chars, whole words, any case
+words = ["deadlock", "race condition", "data corruption", "corruzione dati", "privilege escalation", "memory corruption", "breaking migration", "data loss", "perdita dati", "critical regression", "production outage", "disaster recovery"]
+level = "high"
+
+[escalation]                  # only on failure signals, never on the number of rounds
+enabled = true
+auto_escalate = true
+max_steps = 2                 # per chain
+max_same_failure = 2
+max_review_rejections = 2
+triggers = ["repeated_test_failure", "repeated_review_rejection", "no_verifiable_progress", "complexity_limit", "explicit_bot_request"]
+
+[context]
+compact_before_escalation = true
+compact = "handoff"           # "handoff" (no tokens) | "native" (Claude /compact)
+soft_limit_tokens = 100000    # below: resume the session
+hard_limit_tokens = 200000    # above: always a new session with a handoff
+
+[caps]                        # fraction of the window already used
+claude_week_high = 0.75
+claude_week_all  = 0.90
+claude_5h_high   = 0.80
+claude_5h_all    = 0.95
+codex_week_high  = 0.75
+codex_week_all   = 0.90
+codex_5h_high    = 0.80
+codex_5h_all     = 0.95
+max_age_5h_minutes   = 30     # older readings count as unknown
+max_age_week_minutes = 360
+unknown_usage_max_level = "mid"
+bot_day_budget = true
+
+[task_budget]                 # per chain, API-equivalent USD
+enabled = true
+soft_limit_usd = 5            # over: no automatic escalation
+hard_limit_usd = 15           # over: no new run of the chain until you allow it
+
+[fallback]
+enabled = false
+
+[telemetry]
+retention_days = 90
+
+[tuning]
+mode = "off"                  # "off" | "propose" | "auto"

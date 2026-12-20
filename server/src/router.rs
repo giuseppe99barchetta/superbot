@@ -6,6 +6,9 @@ use crate::db::Bot;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
+mod v2;
+pub use v2::*;
+
 /// What `delegate --kind` accepts.
 pub const KINDS: [&str; 14] =
     ["security", "concurrency", "migration", "protocol", "feature", "bugfix", "ui", "docs", "test", "report", "deploy", "review", "research", "mechanical"];
@@ -128,10 +131,7 @@ impl Policy {
         if text.len() > MAX_TEXT {
             return Err(Error { line: None, message: format!("The policy is over {} KB", MAX_TEXT / 1024) });
         }
-        let p: Policy = toml::from_str(text).map_err(|e| Error {
-            line: e.span().map(|s| text[..s.start.min(text.len())].matches('\n').count() + 1),
-            message: e.message().trim().to_string(),
-        })?;
+        let p: Policy = toml::from_str(text).map_err(|e| v2_hint(text).unwrap_or_else(|| toml_error(text, &e)))?;
         let err = |needle: &str, message: String| Err(Error { line: line_of(text, needle), message });
         for (h, map) in &p.levels {
             if !adapters::NAMES.contains(&h.as_str()) {
@@ -195,20 +195,7 @@ impl Policy {
                 warnings.push(format!("No Bot named \"{who}\": ignored"));
             }
         }
-        for (h, map) in &self.levels {
-            let list = models(h);
-            if list.is_empty() {
-                return err(h, format!("Can't check the models of {h} now (is it installed and logged in?)"));
-            }
-            for (level, t) in map {
-                let Some(m) = find(&list, &t.model) else {
-                    return err(&t.model, format!("{h} has no model {} (levels.{h}.{level})", t.model));
-                };
-                if let Some(e) = t.effort.as_ref().filter(|e| !m.efforts.contains(e)) {
-                    return err(e, format!("{} takes no effort \"{e}\". Efforts: {}", t.model, m.efforts.join(", ")));
-                }
-            }
-        }
+        check_levels(text, &self.levels, models)?;
         for b in bots.iter().filter(|b| self.bots.iter().any(|w| names(w, b))) {
             let map = self.levels.get(&b.harness);
             for need in ["mid", self.start.as_str()] {
@@ -227,6 +214,92 @@ impl Policy {
     /// The relative price of a model: its own key, or a key its name holds ("claude-opus-5-5" has "opus").
     pub fn price_of(&self, model: &str) -> Option<f64> {
         self.price.get(model).or_else(|| self.price.iter().find(|(k, _)| model.contains(k.as_str())).map(|(_, v)| v)).copied()
+    }
+}
+
+/// Each harness's models and efforts exist: a list that can't be read now is refused, not skipped.
+fn check_levels(text: &str, levels: &BTreeMap<String, BTreeMap<String, Target>>, models: &dyn Fn(&str) -> Vec<ModelOption>) -> Result<Vec<String>, Error> {
+    let err = |needle: &str, message: String| Err(Error { line: line_of(text, needle), message });
+    for (h, map) in levels {
+        let list = models(h);
+        if list.is_empty() {
+            return err(h, format!("Can't check the models of {h} now (is it installed and logged in?)"));
+        }
+        for (level, t) in map {
+            let Some(m) = find(&list, &t.model) else {
+                return err(&t.model, format!("{h} has no model {} (levels.{h}.{level})", t.model));
+            };
+            if let Some(e) = t.effort.as_ref().filter(|e| !m.efforts.contains(e)) {
+                return err(e, format!("{} takes no effort \"{e}\". Efforts: {}", t.model, m.efforts.join(", ")));
+            }
+        }
+    }
+    Ok(Vec::new())
+}
+
+fn toml_error(text: &str, e: &toml::de::Error) -> Error {
+    Error { line: e.span().map(|s| text[..s.start.min(text.len())].matches('\n').count() + 1), message: e.message().trim().to_string() }
+}
+
+/// Keys only a v2 policy has, at the top and in [caps].
+const V2_KEYS: [&str; 9] = ["shadow_mode", "bot_policy", "escalation", "context", "task_budget", "fallback", "telemetry", "tuning", "prices"];
+const V2_CAPS: [&str; 9] =
+    ["claude_5h_high", "claude_5h_all", "codex_week_high", "codex_week_all", "codex_5h_high", "codex_5h_all", "max_age_5h_minutes", "max_age_week_minutes", "unknown_usage_max_level"];
+
+/// A v1 text with a v2 key: say how to fix it rather than "unknown field".
+fn v2_hint(text: &str) -> Option<Error> {
+    let t: toml::Table = toml::from_str(text).ok()?;
+    let caps = t.get("caps").and_then(|c| c.as_table());
+    let key = V2_KEYS.iter().find(|k| t.contains_key(**k)).or_else(|| V2_CAPS.iter().find(|k| caps.is_some_and(|c| c.contains_key(**k))))?;
+    Some(Error { line: line_of(text, key), message: format!("{key} is a v2 key: add version = 2 at the top") })
+}
+
+/// A policy of either version: without `version` it's v1 and reads exactly as before.
+#[derive(Debug)]
+pub enum Any {
+    V1(Policy),
+    V2(Box<PolicyV2>),
+}
+
+/// Reads a policy of either version.
+pub fn parse(text: &str) -> Result<Any, Error> {
+    if text.len() > MAX_TEXT {
+        return Err(Error { line: None, message: format!("The policy is over {} KB", MAX_TEXT / 1024) });
+    }
+    let t: toml::Table = toml::from_str(text).map_err(|e| toml_error(text, &e))?;
+    match t.get("version") {
+        None => Policy::parse(text).map(Any::V1),
+        Some(_) => PolicyV2::parse(text).map(|p| Any::V2(Box::new(p))),
+    }
+}
+
+impl Any {
+    pub fn validate(&self, text: &str, bots: &[Bot], models: &dyn Fn(&str) -> Vec<ModelOption>, strict: bool) -> Result<Vec<String>, Error> {
+        match self {
+            Any::V1(p) => p.validate(text, bots, models, strict),
+            Any::V2(p) => p.validate(text, bots, models, strict),
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        match self {
+            Any::V1(p) => p.enabled,
+            Any::V2(p) => p.enabled,
+        }
+    }
+
+    pub fn routes(&self, bot: &Bot) -> bool {
+        match self {
+            Any::V1(p) => p.routes(bot),
+            Any::V2(p) => p.routes(bot),
+        }
+    }
+
+    pub fn levels(&self) -> &BTreeMap<String, BTreeMap<String, Target>> {
+        match self {
+            Any::V1(p) => &p.levels,
+            Any::V2(p) => &p.levels,
+        }
     }
 }
 
@@ -518,6 +591,22 @@ mod tests {
         assert!(syntax.line == Some(line("max_steps = 1", "max_steps = ")), "{syntax:?}");
         assert!(Policy::parse(&format!("{DEFAULT}\n#{}", "x".repeat(MAX_TEXT))).unwrap_err().message.contains("KB"));
         assert!(Policy::parse("").is_ok(), "an empty policy is the built-in defaults, off");
+        for (v2, key, line) in [("shadow_mode = true", "shadow_mode", 2), ("[escalation]\nmax_steps = 1", "escalation", 2), ("[caps]\nclaude_5h_high = 0.8", "claude_5h_high", 3)] {
+            let e = Policy::parse(&format!("enabled = false\n{v2}\n")).unwrap_err();
+            assert_eq!(e, Error { line: Some(line), message: format!("{key} is a v2 key: add version = 2 at the top") }, "{v2}");
+        }
+    }
+
+    #[test]
+    fn parse_dispatches_on_version() {
+        assert!(matches!(parse(DEFAULT), Ok(Any::V1(_))), "no version: v1, as before");
+        assert!(matches!(parse(DEFAULT_V2), Ok(Any::V2(_))));
+        assert!(parse("version = 1").unwrap_err().message.contains("Unknown version 1"));
+        assert!(parse("version = \"2\"").unwrap_err().message.contains("invalid type"));
+        assert!(parse("version = 2\nversion = 2").unwrap_err().line == Some(2), "duplicate keys are a syntax error");
+        assert!(parse(&format!("{DEFAULT}\n#{}", "x".repeat(MAX_TEXT))).unwrap_err().message.contains("KB"));
+        // The router in force stays v1 until v2 is wired into the runner: a saved v2 text turns it off, with the error.
+        assert!(Policy::parse(DEFAULT_V2).unwrap_err().message.contains("version"));
     }
 
     #[test]

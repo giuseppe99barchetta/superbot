@@ -1002,7 +1002,7 @@ async fn get_router(State(app): State<AppState>, Extension(user): Extension<User
     let text = saved.clone().unwrap_or_else(|| router::DEFAULT.to_string());
     let bots = app.db.bots();
     let v = tokio::task::spawn_blocking(move || {
-        let (policy, error, warnings) = match router::Policy::parse(&text) {
+        let (policy, error, warnings) = match router::parse(&text) {
             Ok(p) => match p.validate(&text, &bots, &adapters::models, false) {
                 Ok(w) => (Some(p), None, w),
                 Err(e) => (Some(p), Some(e), vec![]),
@@ -1010,12 +1010,12 @@ async fn get_router(State(app): State<AppState>, Extension(user): Extension<User
             Err(e) => (None, Some(e), vec![]),
         };
         let list: Vec<Value> = bots.iter().map(|b| {
-            let levels = policy.as_ref().and_then(|p| p.levels.get(&b.harness));
+            let levels = policy.as_ref().and_then(|p| p.levels().get(&b.harness));
             let levels: serde_json::Map<String, Value> = levels.into_iter().flatten().map(|(l, t)| (l.clone(), json!({ "model": t.model, "effort": t.effort }))).collect();
             json!({ "id": b.id, "name": b.name, "harness": b.harness, "routed": policy.as_ref().is_some_and(|p| p.routes(b)), "levels": levels })
         }).collect();
         json!({
-            "text": text, "saved": saved.is_some(), "enabled": policy.as_ref().is_some_and(|p| p.enabled), "valid": error.is_none(),
+            "text": text, "saved": saved.is_some(), "enabled": policy.as_ref().is_some_and(|p| p.enabled()), "valid": error.is_none(),
             "error": error.as_ref().map(|e| e.message.clone()), "line": error.as_ref().and_then(|e| e.line), "warnings": warnings,
             "defaults": router::DEFAULT, "bots": list,
         })
@@ -1038,7 +1038,7 @@ async fn put_router(State(app): State<AppState>, Extension(user): Extension<User
     if let Some(text) = &text {
         let bots = app.db.bots();
         let t = text.clone();
-        let checked = tokio::task::spawn_blocking(move || router::Policy::parse(&t).and_then(|p| p.validate(&t, &bots, &adapters::models, true)));
+        let checked = tokio::task::spawn_blocking(move || router::parse(&t).and_then(|p| p.validate(&t, &bots, &adapters::models, true)));
         if let Err(e) = checked.await.map_err(|_| fail(bad("Couldn't check the policy")))? {
             return Err((StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string(), "line": e.line }))));
         }
