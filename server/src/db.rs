@@ -564,6 +564,9 @@ impl Db {
         )?;
         let _ = c.execute("ALTER TABLE telegram_out ADD COLUMN html INTEGER NOT NULL DEFAULT 0", []);
         c.prepare("SELECT html FROM telegram_out LIMIT 0")?;
+        // A file to send instead of the text; NULL on every older row, which stays text. A rollback ignores it.
+        let _ = c.execute("ALTER TABLE telegram_out ADD COLUMN file TEXT", []);
+        c.prepare("SELECT file FROM telegram_out LIMIT 0")?;
         // Tokens used, one row per harness run (chats too). No foreign keys: it outlives a deleted Bot.
         c.execute_batch(
             "CREATE TABLE IF NOT EXISTS usage (id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id TEXT NOT NULL, task_id INTEGER, harness TEXT NOT NULL,
@@ -578,10 +581,10 @@ impl Db {
             "ctx_last INTEGER", "tool_results INTEGER", "tool_bytes INTEGER", "tools TEXT", "compactions INTEGER", "system_chars INTEGER", "update_chars INTEGER",
         ] {
             // Only "already there" is fine: anything else would leave the INSERT below without its column.
-            if let Err(e) = c.execute(&format!("ALTER TABLE usage ADD COLUMN {col}"), []) {
-                if !e.to_string().contains("duplicate column") {
-                    return Err(e);
-                }
+            if let Err(e) = c.execute(&format!("ALTER TABLE usage ADD COLUMN {col}"), [])
+                && !e.to_string().contains("duplicate column")
+            {
+                return Err(e);
             }
         }
         c.execute_batch(
@@ -1484,11 +1487,15 @@ impl Db {
         self.c().query_row("SELECT 1 FROM telegram_in WHERE message_id = ?", [id], |_| Ok(())).is_ok()
     }
 
-    /// Queues the parts of a bubble for Telegram, once, and moves the cursor past it.
-    pub fn tg_queue(&self, source: i64, parts: &[String], markup: Option<&str>) {
+    /// Queues the parts of a bubble for Telegram, then the files it sends, once, and moves the cursor past it.
+    pub fn tg_queue(&self, source: i64, parts: &[String], markup: Option<&str>, files: &[String]) {
         let mut c = self.c();
         let t = c.transaction().unwrap();
         tg_queue(&t, Some(source), parts, markup).unwrap();
+        for (i, f) in files.iter().enumerate() {
+            let part = (parts.len() + i) as i64;
+            t.execute("INSERT OR IGNORE INTO telegram_out (source, part, text, file) VALUES (?, ?, '', ?)", params![source, part, f]).unwrap();
+        }
         t.execute("INSERT INTO kv (key, value) VALUES ('tg_cursor', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [source]).unwrap();
         t.commit().unwrap();
     }
@@ -1502,6 +1509,12 @@ impl Db {
     pub fn tg_next(&self) -> Option<(i64, String, Option<String>, bool)> {
         let sql = "SELECT id, text, markup, html FROM telegram_out WHERE state = 'pending' ORDER BY id LIMIT 1";
         self.c().query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional().unwrap()
+    }
+
+    /// The file a part sends, and the Bot that sends it; None for a text part.
+    pub fn tg_file(&self, id: i64) -> Option<(String, String)> {
+        let sql = "SELECT o.file, m.bot_id FROM telegram_out o JOIN messages m ON m.id = o.source WHERE o.id = ? AND o.file IS NOT NULL";
+        self.c().query_row(sql, [id], |r| Ok((r.get(0)?, r.get(1)?))).optional().unwrap()
     }
 
     /// Telegram couldn't parse the part's HTML: from now on it is this plain text.
@@ -1713,10 +1726,13 @@ mod tests {
         db.tg_set(p1, "sending");
         assert_eq!(db.tg_unsure(), 1);
         assert_eq!(db.tg_next().map(|n| (n.1, n.2)), Some(("p2".into(), Some("{}".into()))));
-        db.tg_queue(m.id, &["x".into()], None);
-        db.tg_queue(m.id, &["x".into()], None);
+        db.tg_queue(m.id, &["x".into()], None, &["/f".into()]);
+        db.tg_queue(m.id, &["x".into()], None, &["/f".into()]);
         assert_eq!(db.kv("tg_cursor"), Some(m.id));
-        assert_eq!(Connection::open(&path).unwrap().query_row("SELECT count(*) FROM telegram_out WHERE source = ?", [m.id], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(Connection::open(&path).unwrap().query_row("SELECT count(*) FROM telegram_out WHERE source = ?", [m.id], |r| r.get::<_, i64>(0)).unwrap(), 2);
+        let file: i64 = Connection::open(&path).unwrap().query_row("SELECT id FROM telegram_out WHERE source = ? AND part = 1", [m.id], |r| r.get(0)).unwrap();
+        assert_eq!(db.tg_file(file), Some(("/f".into(), a.clone())));
+        assert_eq!(db.tg_file(p1), None);
         // A part Telegram couldn't parse becomes plain text, for good.
         let (p2, ..) = db.tg_next().unwrap();
         db.tg_plain(p2, "plain");
@@ -1734,6 +1750,7 @@ mod tests {
         for _ in 0..2 {
             let db = Db::open(&path).unwrap();
             assert_eq!(db.tg_next().map(|n| (n.1, n.3)), Some(("a <b> & **c**".into(), false)));
+            assert_eq!(db.tg_file(1), None, "an older row is text");
         }
     }
 

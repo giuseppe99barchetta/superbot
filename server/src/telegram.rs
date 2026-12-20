@@ -3,6 +3,7 @@
 //! The token stays in this process: never in the environment, which harnesses inherit, nor in
 //! arguments. Talks through the system `curl` with long polling: no listening port, no webhook.
 
+mod at;
 mod html;
 
 use crate::db::{now, Message};
@@ -28,9 +29,27 @@ pub static LAST_OK: AtomicI64 = AtomicI64::new(0);
 const HELP: &str = "Write a message for the main Bot, or /name text for another Bot. /bots lists them.\n\
 Read only: /oggi (summary), /stato (/status), /approvazioni (pending, with buttons), /limiti (/limits), /costi (limits and use today), /salute (health), /task [id] (/tasks), /ultimi (last 5 finished).\n\
 /stop cancels every open task and pauses the routines, after a confirmation button.\n\
-These names win over a Bot's.";
+These names win over a Bot's.\n\
+You can send photos, files and voice messages too: they reach the Bot as attachments (up to 20 MB).";
 /// How long the \"Si, ferma tutto\" button of /stop stays valid.
 const STOP_MS: i64 = 10 * 60_000;
+/// The largest file taken from Telegram: the Bot API's getFile limit.
+const MAX_IN: u64 = 20 << 20;
+/// The longest voice message taken, in seconds.
+const MAX_VOICE_S: i64 = 180;
+/// How long TELEGRAM_STT_CMD may take, and how much it may print.
+const STT_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
+const STT_MAX: u64 = 8 << 10;
+/// The largest file sent: the Bot API's upload limit. A picture up to PHOTO_MAX goes as a photo.
+const MAX_OUT: u64 = 50 << 20;
+const PHOTO_MAX: u64 = 10 << 20;
+/// The most files one answer sends.
+const MAX_FILES: usize = 5;
+/// The line of a Bot's answer that sends a file: "Send file: /absolute/path".
+const SEND_FILE: &str = "Send file:";
+/// Files from Telegram are kept this many days.
+const TG_KEEP_DAYS: u64 = 30;
+const DAY: Duration = Duration::from_secs(86_400);
 /// Fixed commands: (name, description in Italian). They win over a Bot called the same.
 const FIXED: [(&str, &str); 15] = [
     ("start", "Come si usa"),
@@ -68,6 +87,10 @@ enum Reply {
 struct Tg {
     token: String,
     chat: i64,
+    /// The Bot API's address: Telegram's, or a stand-in in tests.
+    base: String,
+    /// TELEGRAM_STT_CMD: a program that prints the text of the voice file it is given. None: no transcripts.
+    stt: Option<PathBuf>,
 }
 
 enum Fail {
@@ -128,7 +151,8 @@ pub fn start(app: Arc<App>) {
         if wait > 0 {
             tokio::time::sleep(Duration::from_millis(wait as u64)).await;
         }
-        let tg = Tg { token, chat };
+        let stt = std::env::var_os("TELEGRAM_STT_CMD").filter(|c| !c.is_empty()).map(PathBuf::from);
+        let tg = Tg { token, chat, base: "https://api.telegram.org".into(), stt };
         let wake = Arc::new(Notify::new());
         tokio::spawn(send_loop(app.clone(), tg.clone(), wake.clone()));
         tokio::spawn(commands_loop(app.clone(), tg.clone()));
@@ -206,24 +230,14 @@ fn bridge_state(file: &std::path::Path) -> Result<Option<(Option<i64>, i64)>, St
 
 /// One Bot API call through curl. The config, token included, goes on stdin.
 async fn call(tg: &Tg, method: &str, body: &Value, max_time: u64) -> Result<Value, Fail> {
-    let data = body.to_string().replace('\\', "\\\\").replace('"', "\\\"");
-    let config = format!(
-        "url = \"https://api.telegram.org/bot{}/{method}\"\nheader = \"Content-Type: application/json\"\ndata-binary = \"{data}\"\nsilent\nmax-time = {max_time}\nwrite-out = \"\\n%{{http_code}}\"\n",
-        tg.token
-    );
-    let mut child = tokio::process::Command::new("curl")
-        .no_secrets()
-        .args(["-q", "-K", "-"]) // -q first: no ~/.curlrc, which could trace the token
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| Fail::NotSent(format!("can't run curl: {}", e.kind())))?;
-    let mut stdin = child.stdin.take().unwrap();
-    let _ = stdin.write_all(config.as_bytes()).await;
-    drop(stdin);
-    let out = child.wait_with_output().await.map_err(|e| Fail::Unsure(e.kind().to_string()))?;
+    let data = quoted(&body.to_string());
+    request(tg, method, &format!("header = \"Content-Type: application/json\"\ndata-binary = \"{data}\"\nmax-time = {max_time}\n"), None).await
+}
+
+/// A Bot API request with these curl config `lines`; `file`, if any, is the child's fd 3.
+async fn request(tg: &Tg, method: &str, lines: &str, file: Option<&std::fs::File>) -> Result<Value, Fail> {
+    let config = format!("url = \"{}/bot{}/{method}\"\n{lines}silent\nwrite-out = \"\\n%{{http_code}}\"\n", tg.base, tg.token);
+    let out = curl(&config, file).await?;
     let exit = out.status.code();
     let out = String::from_utf8_lossy(&out.stdout);
     let (body, code) = out.rsplit_once('\n').unwrap_or(("", &out));
@@ -314,12 +328,26 @@ async fn pause(app: &App, f: &Fail, what: &str) {
     tokio::time::sleep(Duration::from_secs(secs)).await;
 }
 
-/// Is it from the user, in their private chat? Forwards, edits, and other kinds are not.
+/// Kinds of message refused by name. Checked before a file: an animation carries a `document` too.
+const OTHER_KINDS: [&str; 13] = ["animation", "audio", "video", "video_note", "sticker", "contact", "location", "venue", "poll", "dice", "game", "story", "paid_media"];
+
+/// The file a message brings: Ok("photo" | "document" | "voice"), Err(kind) for one we don't take, None for none.
+fn kind(m: &Value) -> Option<Result<&'static str, &'static str>> {
+    if let Some(k) = OTHER_KINDS.iter().find(|k| m.get(**k).is_some_and(|v| !v.is_null())) {
+        return Some(Err(k));
+    }
+    if m["photo"].as_array().is_some_and(|a| !a.is_empty()) {
+        return Some(Ok("photo"));
+    }
+    ["document", "voice"].into_iter().find(|k| m[*k].is_object()).map(Ok)
+}
+
+/// Is it from the user, in their private chat, with text, a caption, or a file? Forwards and edits are not.
 fn mine(tg: &Tg, m: &Value) -> bool {
     m["chat"]["type"] == json!("private")
         && m["chat"]["id"].as_i64() == Some(tg.chat)
         && m["from"]["id"].as_i64() == Some(tg.chat)
-        && m["text"].is_string()
+        && (m["text"].is_string() || m["caption"].is_string() || kind(m).is_some())
         && !m.as_object().is_some_and(|o| o.keys().any(|k| k.starts_with("forward") || ["via_bot", "sender_chat", "edit_date"].contains(&k.as_str())))
 }
 
@@ -343,11 +371,54 @@ async fn handle(app: &Arc<App>, tg: &Tg, update: i64, u: &Value, bridge_mid: i64
     }
     let m = &u["message"];
     // The bridge delivered up to bridge_mid before botd took over.
-    let (deliver, reply) = if mine(tg, m) && m["message_id"].as_i64().unwrap_or(0) > bridge_mid { route(app, m) } else { (None, None) };
+    let (deliver, reply) = match kind(m) {
+        _ if !mine(tg, m) || m["message_id"].as_i64().unwrap_or(0) <= bridge_mid => (None, None),
+        Some(Err(k)) => (None, Some(Reply::Plain(format!("Tipo non supportato: {k}")))),
+        Some(Ok(_)) => match route(app, m, true) {
+            // A file goes only to a Bot: a command, or an error, never takes it.
+            (_, Some(_)) => (None, Some(Reply::Plain("I comandi non accettano file.".into()))),
+            r => r,
+        },
+        None => route(app, m, false),
+    };
     if deliver.is_none() && reply.is_none() && !mine(tg, m) {
         log("ignored an update from another chat or of another kind");
     }
-    let text = deliver.as_ref().map(|(bot, t)| (bot.as_str(), format!("{PREFIX}{t}")));
+    // Notices for the user, as plain text, after the reply.
+    let mut notes: Vec<String> = vec![];
+    let mut text = deliver.as_ref().map(|(bot, t)| (bot.as_str(), format!("{PREFIX}{t}")));
+    if let (Some((bot, t)), Some(Ok(k))) = (&deliver, kind(m)) {
+        let (name, got) = fetch(app, tg, update, bot, m, k).await;
+        let have = got.is_ok();
+        let lines = match got {
+            Ok(path) if k == "voice" => {
+                let heard = match &tg.stt {
+                    Some(cmd) => transcribe(cmd, &path, STT_LIMIT).await,
+                    None => Err("trascrizione non configurata"),
+                };
+                let line = match heard {
+                    Ok(t) => format!("Transcript (automatic, may contain errors): {t}"),
+                    Err(why) => {
+                        notes.push(format!("Vocale ricevuto, non trascritto ({why})."));
+                        format!("Transcript: non trascritto ({why})")
+                    }
+                };
+                format!("Attachment: {name}\nFile path: {}\n{line}\n", path.display())
+            }
+            Ok(path) => format!("Attachment: {name}\nFile path: {}\n", path.display()),
+            Err(why) => {
+                log(&format!("update {update}: file not downloaded ({why})"));
+                notes.push(format!("File non scaricato: {why}. Rimandalo."));
+                format!("Attachment: {name} (non scaricato: {why})\n")
+            }
+        };
+        // Without text and without the file, the Bot has nothing: only the user hears of it.
+        text = match (t.is_empty(), have) {
+            (true, false) => None,
+            (true, true) => Some((bot, format!("{}\n{lines}", PREFIX.trim_end()))),
+            (false, _) => Some((bot, format!("{PREFIX}{t}\n{lines}"))),
+        };
+    }
     // Reports read files and may run a harness: off the async threads.
     let report = |f: fn(&App) -> String| {
         let app = app.clone();
@@ -371,15 +442,188 @@ async fn handle(app: &Arc<App>, tg: &Tg, update: i64, u: &Value, bridge_mid: i64
     };
     let mut replies: Vec<_> = parts.into_iter().map(|p| (p, None)).collect();
     replies.extend(cards.into_iter().map(|(t, m)| (html::split(&t), m.map(|m| m.to_string()))));
+    replies.extend(notes.iter().map(|n| (html::split(&html::escape(n)), None)));
     if let Some(Some(msg)) = app.db.tg_deliver(update, text.as_ref().map(|(b, t)| (*b, t.as_str())), &replies) {
         app.push_message(&msg);
         app.enqueue(msg);
     }
 }
 
-/// Where a message goes: (Bot, text), or a reply for the user.
-fn route(app: &App, m: &Value) -> (Option<(String, String)>, Option<Reply>) {
-    let text = m["text"].as_str().unwrap_or("").trim();
+/// Text for a curl config line, between double quotes.
+fn quoted(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r")
+}
+
+/// The file of a message, downloaded to `<Bot>/attachments/tg-<update>/<name>`: (name, path or why not).
+/// The folder is the update's: after a crash the same download lands in the same place, once.
+async fn fetch(app: &App, tg: &Tg, update: i64, bot: &str, m: &Value, kind: &str) -> (String, Result<PathBuf, &'static str>) {
+    let (f, name) = match kind {
+        "photo" => (m["photo"].as_array().and_then(|a| a.last()).unwrap_or(&Value::Null), format!("photo-{update}.jpg")),
+        "voice" => (&m["voice"], format!("voice-{update}.ogg")),
+        _ => {
+            let d = &m["document"];
+            let ext = match d["mime_type"].as_str().unwrap_or("") {
+                "image/jpeg" => ".jpg",
+                "image/png" => ".png",
+                "image/webp" => ".webp",
+                "application/pdf" => ".pdf",
+                "audio/ogg" => ".ogg",
+                "text/plain" => ".txt",
+                _ => "",
+            };
+            // ".part*" are downloads under way.
+            let name = d["file_name"].as_str().and_then(crate::frontend::safe_name).filter(|n| !n.starts_with(".part"));
+            (d, name.unwrap_or_else(|| format!("file-{update}{ext}")))
+        }
+    };
+    let got = async {
+        if kind == "voice" && f["duration"].as_i64().unwrap_or(0) > MAX_VOICE_S {
+            return Err("vocale oltre 3 minuti");
+        }
+        let big = |v: &Value| v["file_size"].as_u64().unwrap_or(0) > MAX_IN;
+        if big(f) {
+            return Err("oltre 20 MB");
+        }
+        let info = call(tg, "getFile", &json!({ "file_id": f["file_id"] }), 30).await.map_err(|e| match e {
+            Fail::Refused(_) => "Telegram non lo consegna (forse oltre 20 MB)",
+            _ => "Telegram non risponde",
+        })?;
+        let path = info["file_path"].as_str().unwrap_or("");
+        let valid = !path.is_empty() && !path.contains("..") && path.bytes().all(|c| c.is_ascii_alphanumeric() || b"/_.-".contains(&c));
+        if !valid {
+            return Err("risposta di Telegram non valida");
+        }
+        if big(&info) {
+            return Err("oltre 20 MB");
+        }
+        let path_of = app.bot_dir(bot).join(format!("attachments/tg-{update}/{name}"));
+        download(tg, path, &app.cfg.data_dir, bot, update, &name).await.map(|_| path_of)
+    };
+    (name.clone(), got.await)
+}
+
+/// Downloads `file_path` into `DATA_DIR/bots/<bot>/attachments/tg-<update>/<name>`: every folder opened from
+/// DATA_DIR without following links (made 0700 if missing), the download written to a new file of our own
+/// (`.part-<random>`, 0600, made exclusively: never an existing file, link or FIFO), through its descriptor,
+/// checked, synced, then renamed in the same open folder. On failure nothing is left but the folder, removed
+/// when empty; downloads an earlier crash left go once this one is in place.
+async fn download(tg: &Tg, file_path: &str, data_dir: &std::path::Path, bot: &str, update: i64, name: &str) -> Result<(), &'static str> {
+    let no_dir = "cartella degli allegati non disponibile";
+    let att = at::walk(data_dir, &["bots", bot, "attachments"], true).map_err(|_| no_dir)?;
+    let tg_dir = format!("tg-{update}");
+    let dir = at::dir(&att, &tg_dir, true).map_err(|_| no_dir)?;
+    // Found already there: ours only, whatever it was.
+    // SAFETY: a plain call on a folder fd we own.
+    unsafe { libc::fchmod(std::os::fd::AsRawFd::as_raw_fd(&dir), 0o700) };
+    let part = format!(".part-{}", crate::random_hex(8));
+    let fail = |why| {
+        let _ = at::unlink(&dir, &part, false);
+        let _ = at::unlink(&att, &tg_dir, true); // only if empty
+        Err(why)
+    };
+    let file = match at::file(&dir, &part, libc::O_RDWR | libc::O_CREAT | libc::O_EXCL) {
+        Ok(f) => f,
+        Err(_) => return fail(no_dir),
+    };
+    // curl writes into our descriptor (fd 3), never into a path that could change meanwhile.
+    let config = format!(
+        "url = \"{}/file/bot{}/{file_path}\"\noutput = \"/dev/fd/3\"\nfail\nsilent\nmax-time = 120\nmax-filesize = {MAX_IN}\n",
+        tg.base, tg.token
+    );
+    let exit = match curl(&config, Some(&file)).await {
+        Ok(out) => out.status.code(),
+        Err(_) => return fail("curl non disponibile"),
+    };
+    let why = match exit {
+        Some(0) => None,
+        Some(63) => Some("oltre 20 MB"),
+        Some(22) => Some("Telegram non lo consegna"),
+        Some(28) => Some("tempo scaduto"),
+        _ => Some("errore di rete"),
+    };
+    if let Some(why) = why {
+        return fail(why);
+    }
+    use std::os::unix::fs::MetadataExt;
+    match file.metadata() {
+        Ok(m) if m.is_file() && m.nlink() == 1 && m.len() <= MAX_IN => {}
+        Ok(m) if m.is_file() && m.nlink() == 1 => return fail("oltre 20 MB"),
+        _ => return fail("file scaricato non valido"),
+    }
+    if file.sync_all().and_then(|_| at::rename(&dir, &part, name)).is_err() {
+        return fail("file non salvato");
+    }
+    for old in at::names(&dir).into_iter().filter(|n| n.starts_with(".part")) {
+        let _ = at::unlink(&dir, &old, false);
+    }
+    Ok(())
+}
+
+/// The text of a voice file from `cmd <file>`: exit 0 within `limit`, at most STT_MAX bytes, on one line.
+/// Run in a group of its own, killed whole at the end; no shell, no secrets in its environment. Never logged.
+async fn transcribe(cmd: &std::path::Path, file: &std::path::Path, limit: Duration) -> Result<String, &'static str> {
+    use tokio::io::AsyncReadExt;
+    let failed = "trascrizione non riuscita";
+    let mut child = tokio::process::Command::new(cmd)
+        .no_secrets()
+        .arg(file)
+        .process_group(0)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| failed)?;
+    let pid = child.id().ok_or(failed)? as i32;
+    let mut out = child.stdout.take().ok_or(failed)?;
+    let run = async {
+        let mut buf = vec![];
+        (&mut out).take(STT_MAX + 1).read_to_end(&mut buf).await.ok()?;
+        if buf.len() as u64 > STT_MAX {
+            return None;
+        }
+        child.wait().await.ok().filter(|s| s.success()).map(|_| buf)
+    };
+    let got = tokio::time::timeout(limit, run).await.ok().flatten();
+    // SAFETY: a plain signal to the group the command leads; it may be gone already.
+    unsafe { libc::kill(-pid, libc::SIGKILL) };
+    let _ = child.wait().await;
+    let text = String::from_utf8_lossy(&got.ok_or(failed)?).split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() { Err(failed) } else { Ok(text) }
+}
+
+/// Runs curl with `config`, token included, on stdin. `file`, if any, is open in curl as fd 3: what was
+/// checked is what goes, even if its path changes meanwhile.
+async fn curl(config: &str, file: Option<&std::fs::File>) -> Result<std::process::Output, Fail> {
+    use std::os::fd::AsRawFd;
+    let mut cmd = tokio::process::Command::new("curl");
+    cmd.no_secrets()
+        .args(["-q", "-K", "-"]) // -q first: no ~/.curlrc, which could trace the token
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    if let Some(fd) = file.map(|f| f.as_raw_fd()) {
+        // SAFETY: only async-signal-safe calls, between fork and exec. dup2 onto itself would keep close-on-exec.
+        unsafe {
+            cmd.pre_exec(move || {
+                let r = if fd == 3 { libc::fcntl(3, libc::F_SETFD, 0) } else { libc::dup2(fd, 3) };
+                if r < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+            });
+        }
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| Fail::NotSent(format!("can't run curl: {}", e.kind())))?;
+    let mut stdin = child.stdin.take().unwrap();
+    let _ = stdin.write_all(config.as_bytes()).await;
+    drop(stdin);
+    child.wait_with_output().await.map_err(|e| Fail::Unsure(e.kind().to_string()))
+}
+
+/// Where a message goes: (Bot, text), or a reply for the user. With a `file` the text may be empty.
+fn route(app: &App, m: &Value, file: bool) -> (Option<(String, String)>, Option<Reply>) {
+    let text = m["text"].as_str().or(m["caption"].as_str()).unwrap_or("").trim();
     let bots = app.db.bots();
     let (bot, text) = match text.strip_prefix('/') {
         None => match bots.iter().find(|b| b.primary) {
@@ -414,13 +658,13 @@ fn route(app: &App, m: &Value) -> (Option<(String, String)>, Option<Reply>) {
                         None => plain(format!("No task #{id}.")),
                     };
                 }
-                (_, [b], rest) if !rest.is_empty() => (*b, rest),
+                (_, [b], rest) if !rest.is_empty() || file => (*b, rest),
                 (_, [_], _) => return plain(format!("Write the message after the name: /{cmd} text")),
                 _ => return plain("No Bot by that name. /bots lists them.".into()),
             }
         }
     };
-    ((!text.is_empty()).then(|| (bot.id.clone(), text.to_string())), None)
+    ((!text.is_empty() || file).then(|| (bot.id.clone(), text.to_string())), None)
 }
 
 /// Text that Markdown shows as it is.
@@ -697,17 +941,24 @@ async fn send_loop(app: Arc<App>, tg: Tg, wake: Arc<Notify>) {
     }
     let mut cursor = app.db.kv("tg_cursor").unwrap_or_default(); // set before the loops start
     let mut events = app.tx.subscribe();
+    let mut swept: Option<std::time::Instant> = None;
     loop {
+        if swept.is_none_or(|t| t.elapsed() > DAY) {
+            swept = Some(std::time::Instant::now());
+            let data = app.cfg.data_dir.clone();
+            let gone = tokio::task::spawn_blocking(move || sweep(&data, std::time::SystemTime::now())).await.unwrap_or(0);
+            if gone > 0 {
+                log(&format!("removed {gone} folders of files from Telegram older than {TG_KEEP_DAYS} days"));
+            }
+        }
         for (m, request) in app.db.bubbles_after(cursor) {
             cursor = m.id;
             match outgoing(&app, &m, request.as_ref()) {
-                Some((text, buttons)) => app.db.tg_queue(m.id, &html::split(&text), buttons.map(|b| b.to_string()).as_deref()),
+                Some((text, buttons, files)) => app.db.tg_queue(m.id, &html::split(&text), buttons.map(|b| b.to_string()).as_deref(), &files),
                 None => app.db.set_kv("tg_cursor", cursor),
             }
         }
-        while let Some((id, text, markup, is_html)) = app.db.tg_next() {
-            send(&app, &tg, id, text, markup, is_html).await;
-        }
+        send_queued(&app, &tg).await;
         tokio::select! {
             _ = wake.notified() => {}
             _ = events.recv() => {}
@@ -716,10 +967,80 @@ async fn send_loop(app: Arc<App>, tg: Tg, wake: Arc<Notify>) {
     }
 }
 
+/// Removes `bots/*/attachments/tg-<digits>` folders older than TG_KEEP_DAYS, and `.part*` downloads older
+/// than a day. Every step from an open folder, from DATA_DIR on, never through a link (`bots`, a Bot's folder
+/// or `attachments` that is one is skipped). How many folders went.
+fn sweep(data_dir: &std::path::Path, now: std::time::SystemTime) -> usize {
+    let older = |st: &libc::stat, age: Duration| {
+        let t = std::time::UNIX_EPOCH + Duration::from_secs(st.st_mtime.max(0) as u64);
+        now.duration_since(t).is_ok_and(|d| d > age)
+    };
+    let Ok(bots) = at::walk(data_dir, &["bots"], false) else { return 0 };
+    let mut gone = 0;
+    for bot in at::names(&bots) {
+        let Ok(att) = at::dir(&bots, &bot, false).and_then(|b| at::dir(&b, "attachments", false)) else { continue };
+        for d in at::names(&att) {
+            let tg = d.strip_prefix("tg-").is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()));
+            let Some(st) = at::stat(&att, &d).ok().filter(|st| tg && at::is_dir(st)) else { continue };
+            if older(&st, DAY * TG_KEEP_DAYS as u32) {
+                gone += usize::from(at::remove_tree(&att, &d).is_ok());
+            } else if let Ok(dir) = at::dir(&att, &d, false) {
+                for p in at::names(&dir).into_iter().filter(|n| n.starts_with(".part")) {
+                    if at::stat(&dir, &p).is_ok_and(|st| !at::is_dir(&st) && older(&st, DAY)) {
+                        let _ = at::unlink(&dir, &p, false);
+                    }
+                }
+            }
+        }
+    }
+    gone
+}
+
+/// Sends what is queued, in order.
+async fn send_queued(app: &App, tg: &Tg) {
+    while let Some((id, text, markup, is_html)) = app.db.tg_next() {
+        match app.db.tg_file(id) {
+            Some((file, bot)) => send_file(app, tg, id, &file, &bot).await,
+            None => send(app, tg, id, text, markup, is_html).await,
+        }
+    }
+}
+
+/// The Bot's text without its "Send file: /path" lines, and those paths, at most MAX_FILES. Only a line of
+/// its own, as written: one in a code block (fenced or indented) or a quote is an example, and stays text.
+fn files_to_send(text: &str) -> (String, Vec<String>) {
+    let (mut keep, mut files, mut fence) = (vec![], vec![], None::<&str>);
+    for line in text.lines() {
+        let t = line.trim_start();
+        let indent = line.len() - t.len();
+        if indent < 4 {
+            if let Some(f) = fence {
+                if t.starts_with(f) {
+                    fence = None;
+                }
+            } else if let Some(f) = ["```", "~~~"].into_iter().find(|f| t.starts_with(f)) {
+                fence = Some(f);
+            }
+        }
+        let quoted = t.starts_with('>') || indent >= 4 || fence.is_some();
+        match t.strip_prefix(SEND_FILE).map(str::trim).filter(|_| !quoted) {
+            Some(path) if path.starts_with('/') => files.push(path.to_string()),
+            _ => keep.push(line),
+        }
+    }
+    let mut text = keep.join("\n");
+    if files.len() > MAX_FILES {
+        text.push_str(&format!("\n\n({} file non inviati: al massimo {MAX_FILES} per risposta.)", files.len() - MAX_FILES));
+        files.truncate(MAX_FILES);
+    }
+    (text, files)
+}
+
 /// What goes to Telegram for a Bot bubble, as HTML: answers to a request from Telegram, up to a
 /// day later, and approval cards, with buttons: all of them, or with the setting
 /// `telegram_approvals` off only those for a request from Telegram. The Bot's text is Markdown; the rest is ours.
-fn outgoing(app: &App, m: &Message, request: Option<&Message>) -> Option<Out> {
+/// Answers to Telegram also send the files their "Send file:" lines name.
+fn outgoing(app: &App, m: &Message, request: Option<&Message>) -> Option<(String, Option<Value>, Vec<String>)> {
     let q = m.question.as_ref();
     let approval = q.is_some_and(|q| q["approval"] == json!(true) && q["picked"].is_null());
     let from_tg = request.is_some_and(|r| r.role == "user" && now() - r.created_at < FOLLOW_MS && app.db.came_from_telegram(r.id));
@@ -739,12 +1060,15 @@ fn outgoing(app: &App, m: &Message, request: Option<&Message>) -> Option<Out> {
         }
     });
     let card = html::escape(card.as_deref().unwrap_or("").trim());
-    let text = [html::to_html(m.text.trim()), card].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
+    let (said, files) = if from_tg { files_to_send(&m.text) } else { (m.text.clone(), vec![]) };
+    let text = [html::to_html(said.trim()), card].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
     let buttons = approval.then(|| {
         let b = |i: usize, t: &str| json!({ "text": t, "callback_data": format!("approval:{}:{i}", m.id) });
         json!({ "inline_keyboard": [[b(0, "Approve"), b(1, "Deny")]] })
     });
-    Some((html::escape(&label) + &text, buttons))
+    // Only files: no label alone.
+    let text = if text.is_empty() { text } else { html::escape(&label) + &text };
+    Some((text, buttons, files))
 }
 
 /// Sends one part. Tries again only when it surely didn't arrive; when unsure, marks it for a check by hand.
@@ -767,6 +1091,11 @@ async fn send(app: &App, tg: &Tg, id: i64, text: String, markup: Option<String>,
         body.as_object_mut().unwrap().remove("parse_mode");
         result = call(tg, "sendMessage", &body, 30).await;
     }
+    settle(app, id, result, "sendMessage").await;
+}
+
+/// Records how sending part `id` went. Again later only when it surely didn't arrive; when unsure, never.
+async fn settle(app: &App, id: i64, result: Result<Value, Fail>, what: &str) {
     let f = match result {
         Ok(_) => return app.db.tg_set(id, "sent"),
         Err(f) => f,
@@ -777,9 +1106,69 @@ async fn send(app: &App, tg: &Tg, id: i64, text: String, markup: Option<String>,
         _ => "pending",
     });
     if matches!(f, Fail::Unsure(_)) {
-        log(&format!("sendMessage: part {id} may not have arrived; not sent again, check by hand"));
+        log(&format!("{what}: part {id} may not have arrived; not sent again, check by hand"));
     }
-    pause(app, &f, "sendMessage").await;
+    pause(app, &f, what).await;
+}
+
+/// Where a Bot's files may be sent from: its own attachments, and the workspace's `outbox` folder.
+const OUTBOX: &str = "outbox";
+
+/// Names never sent: keys, certificates, databases, environment files.
+fn sensitive(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with(".env") || n.starts_with("id_") || ["authorized_keys", "known_hosts", ".netrc", ".git-credentials"].contains(&n.as_str())
+        || [".pem", ".key", ".p12", ".pfx", ".kdbx", ".db", ".db-wal", ".db-shm", ".db-journal"].iter().any(|e| n.ends_with(e))
+        || n.contains(".sqlite")
+}
+
+/// The file `path` a Bot asked to send, opened, if it may go: under `DATA_DIR/bots/<bot>/attachments` or
+/// `WORKSPACE_DIR/outbox`, as written (no `..`), every folder from there on and the file itself opened
+/// without following a link; a regular file with no other hard link, at most MAX_OUT, and not a sensitive
+/// name. Checked on the open file, so a path swapped afterwards changes nothing. (file, name, size).
+fn allowed(app: &App, bot: &str, path: &str) -> Option<(std::fs::File, String, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    use std::path::{Component, Path};
+    let path = Path::new(path);
+    let roots: [(&Path, Vec<&str>); 2] = [(&app.cfg.data_dir, vec!["bots", bot, "attachments"]), (&app.cfg.workspace, vec![OUTBOX])];
+    let (base, mut names, rest) = roots.into_iter().find_map(|(base, names)| {
+        let rest = path.strip_prefix(names.iter().fold(base.to_path_buf(), |p, n| p.join(n))).ok()?;
+        Some((base, names, rest))
+    })?;
+    for c in rest.components() {
+        match c {
+            Component::Normal(n) => names.push(n.to_str()?),
+            _ => return None,
+        }
+    }
+    let name = names.pop().filter(|n| !sensitive(n))?;
+    let dir = at::walk(base, &names, false).ok()?;
+    let f = at::file(&dir, name, libc::O_RDONLY | libc::O_NONBLOCK).ok()?;
+    let size = f.metadata().ok().filter(|m| m.is_file() && m.nlink() == 1 && m.len() <= MAX_OUT)?.len();
+    Some((f, crate::frontend::safe_name(name).unwrap_or_else(|| "file".into()), size))
+}
+
+/// Sends a file a Bot named, checked now: a picture up to PHOTO_MAX as a photo (as a document if Telegram
+/// refuses it), anything else as a document. One that may not go is "failed", and the user told its name.
+async fn send_file(app: &App, tg: &Tg, id: i64, path: &str, bot: &str) {
+    let Some((file, name, size)) = allowed(app, bot, path) else {
+        app.db.tg_set(id, "failed");
+        let shown = crate::frontend::safe_name(path).unwrap_or_else(|| "file".into());
+        return app.db.tg_notice(&html::split(&html::escape(&format!("File non inviato (non consentito o non trovato): {shown}"))));
+    };
+    let picture = [".jpg", ".jpeg", ".png", ".webp"].iter().any(|e| name.to_ascii_lowercase().ends_with(e));
+    let upload = |method: &'static str| {
+        let field = if method == "sendPhoto" { "photo" } else { "document" };
+        let lines = format!("form-string = \"chat_id={}\"\nform = \"{field}=@/dev/fd/3;filename={name}\"\nmax-time = 300\n", tg.chat);
+        let file = &file;
+        async move { request(tg, method, &lines, Some(file)).await }
+    };
+    app.db.tg_set(id, "sending");
+    let mut result = upload(if picture && size <= PHOTO_MAX { "sendPhoto" } else { "sendDocument" }).await;
+    if picture && size <= PHOTO_MAX && matches!(result, Err(Fail::Refused(400) | Fail::BadHtml)) {
+        result = upload("sendDocument").await; // once
+    }
+    settle(app, id, result, "sendFile").await;
 }
 
 #[cfg(test)]
@@ -788,7 +1177,7 @@ mod tests {
 
     #[test]
     fn only_the_users_private_texts() {
-        let tg = Tg { token: String::new(), chat: 42 };
+        let tg = Tg { token: String::new(), chat: 42, base: String::new(), stt: None };
         let m = |extra: Value| {
             let mut m = json!({ "message_id": 1, "chat": { "id": 42, "type": "private" }, "from": { "id": 42 }, "text": "hi" });
             m.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
@@ -800,6 +1189,139 @@ mod tests {
         assert!(!mine(&tg, &m(json!({ "from": { "id": 7 } }))));
         assert!(!mine(&tg, &m(json!({ "forward_origin": {} }))));
         assert!(!mine(&tg, &m(json!({ "text": null, "photo": [] }))));
+        assert!(!mine(&tg, &m(json!({ "edit_date": 1 }))));
+        assert!(!mine(&tg, &m(json!({ "text": null, "via_bot": {}, "document": {} }))));
+        assert!(mine(&tg, &m(json!({ "text": null, "photo": [{ "file_id": "a" }] }))));
+        assert!(mine(&tg, &m(json!({ "text": null, "caption": "c", "document": {} }))));
+        assert!(mine(&tg, &m(json!({ "text": null, "voice": {} }))));
+        assert!(mine(&tg, &m(json!({ "text": null, "sticker": {} }))), "answered with \"not supported\"");
+        assert!(!mine(&tg, &m(json!({ "text": null, "photo": [{}], "chat": { "id": 43, "type": "private" } }))));
+        assert_eq!(kind(&json!({ "animation": {}, "document": {} })), Some(Err("animation")));
+        assert_eq!(kind(&json!({ "document": {}, "caption": "x" })), Some(Ok("document")));
+        assert_eq!(kind(&json!({ "text": "x" })), None);
+    }
+
+    #[test]
+    fn file_names_stay_in_their_folder() {
+        use crate::frontend::safe_name;
+        for (name, want) in [
+            ("../../x\n.sh", Some("x_.sh")),
+            ("..", None),
+            (".", None),
+            ("", None),
+            ("a/", None),
+            ("C:\\Users\\x.pdf", Some("x.pdf")),
+            ("città è.txt", Some("citt___.txt")),
+            ("report-1_v2.pdf", Some("report-1_v2.pdf")),
+        ] {
+            assert_eq!(safe_name(name).as_deref(), want, "{name:?}");
+        }
+        assert_eq!(safe_name(&"a".repeat(300)).unwrap().len(), 120);
+    }
+
+    type Seen = Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
+    type Handler = Arc<dyn Fn(&str, &[u8]) -> (u16, Vec<u8>) + Send + Sync>;
+
+    /// A Telegram on 127.0.0.1: answers each request with `h(path, body)` and keeps (path, body) in order.
+    async fn fake(h: impl Fn(&str, &[u8]) -> (u16, Vec<u8>) + Send + Sync + 'static) -> (Tg, Seen) {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (h, seen): (Handler, Seen) = (Arc::new(h), Default::default());
+        let s = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((sock, _)) = l.accept().await {
+                let (h, s) = (h.clone(), s.clone());
+                tokio::spawn(async move {
+                    let (r, mut w) = sock.into_split();
+                    let mut r = BufReader::new(r);
+                    let mut line = String::new();
+                    r.read_line(&mut line).await.unwrap();
+                    let path = line.split(' ').nth(1).unwrap_or("").to_string();
+                    let (mut len, mut cont) = (0, false);
+                    loop {
+                        let mut l = String::new();
+                        r.read_line(&mut l).await.unwrap();
+                        let l = l.trim_end().to_ascii_lowercase();
+                        if l.is_empty() {
+                            break;
+                        }
+                        if let Some(v) = l.strip_prefix("content-length:") {
+                            len = v.trim().parse().unwrap();
+                        }
+                        cont |= l.starts_with("expect:");
+                    }
+                    if cont {
+                        w.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await.unwrap();
+                    }
+                    let mut body = vec![0; len];
+                    r.read_exact(&mut body).await.unwrap();
+                    let (code, out) = h(&path, &body);
+                    s.lock().unwrap().push((path, body));
+                    let head = format!("HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", out.len());
+                    let _ = w.write_all(head.as_bytes()).await;
+                    let _ = w.write_all(&out).await;
+                });
+            }
+        });
+        (Tg { token: "123:abc".into(), chat: 42, base, stt: None }, seen)
+    }
+
+    fn ok(v: Value) -> (u16, Vec<u8>) {
+        (200, json!({ "ok": true, "result": v }).to_string().into_bytes())
+    }
+
+    /// A message of the user's, with `extra` fields, as update `id`.
+    fn update(id: i64, extra: Value) -> Value {
+        let mut m = json!({ "message_id": id, "chat": { "id": 42, "type": "private" }, "from": { "id": 42 } });
+        m.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        json!({ "update_id": id, "message": m })
+    }
+
+    /// Records and handles an update, as poll_loop does. The user's message, if any, and the replies queued.
+    async fn handled(app: &Arc<App>, tg: &Tg, u: Value) -> (Option<Message>, Vec<String>) {
+        let id = u["update_id"].as_i64().unwrap();
+        app.db.tg_store(&[(id, u.to_string())], id + 1).unwrap();
+        let before = app.db.last_id();
+        handle(app, tg, id, &u, 0).await;
+        // Runs of the stand-in harness may add bubbles meanwhile.
+        let msg = (before + 1..=app.db.last_id()).filter_map(|i| app.db.message(i)).find(|m| m.role == "user");
+        let mut replies = vec![];
+        while let Some((rid, text, ..)) = app.db.tg_next() {
+            app.db.tg_set(rid, "sent");
+            replies.push(text);
+        }
+        (msg, replies)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn calls_go_to_the_base_with_the_token_off_the_command_line() {
+        let (tg, seen) = fake(|p, _| if p.ends_with("/getMe") { ok(json!({ "id": 1 })) } else { (404, vec![]) }).await;
+        assert_eq!(call(&tg, "getMe", &json!({}), 5).await.ok(), Some(json!({ "id": 1 })));
+        assert!(matches!(call(&tg, "nope", &json!({}), 5).await, Err(Fail::Denied)));
+        assert_eq!(seen.lock().unwrap()[0].0, "/bot123:abc/getMe");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn files_with_commands_and_other_kinds_are_refused_unread() {
+        let app = app("kinds");
+        app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        let (tg, seen) = fake(|_, _| ok(json!({}))).await;
+        let doc = json!({ "file_id": "f", "file_name": "a.pdf", "file_size": 10 });
+        let (msg, r) = handled(&app, &tg, update(1, json!({ "caption": "/stato", "document": doc }))).await;
+        assert!(msg.is_none() && r == ["I comandi non accettano file."], "{r:?}");
+        for (i, k) in ["video", "sticker", "audio"].into_iter().enumerate() {
+            let (msg, r) = handled(&app, &tg, update(2 + i as i64, json!({ (k): { "file_id": "f" }, "caption": "ciao" }))).await;
+            assert!(msg.is_none() && r == [format!("Tipo non supportato: {k}")], "{k}: {r:?}");
+        }
+        // Another chat, a forward, an edit: nothing at all.
+        for (i, extra) in [json!({ "chat": { "id": 7, "type": "private" } }), json!({ "forward_origin": {} }), json!({ "edit_date": 5 })].into_iter().enumerate() {
+            let mut e = json!({ "document": doc });
+            e.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let (msg, r) = handled(&app, &tg, update(20 + i as i64, e)).await;
+            assert!(msg.is_none() && r.is_empty());
+        }
+        assert!(seen.lock().unwrap().is_empty(), "nothing downloaded");
     }
 
     fn app(name: &str) -> Arc<App> {
@@ -817,7 +1339,7 @@ mod tests {
     }
 
     fn say(app: &App, text: &str) -> (Option<(String, String)>, Option<Reply>) {
-        route(app, &json!({ "text": text }))
+        route(app, &json!({ "text": text }), false)
     }
 
     #[test]
@@ -877,7 +1399,7 @@ mod tests {
         let app = app("stop");
         let b = app.db.create_bot("Main", "#000", "circle", "pi", None, true);
         let r = app.db.add_routine(&b.id, "r", "0 9 * * *", "do", "always");
-        let tg = Tg { token: String::new(), chat: 42 };
+        let tg = Tg { token: String::new(), chat: 42, base: String::new(), stt: None };
         let press = |from: i64, data: String| answer_button(&app, &tg, &json!({ "from": { "id": from }, "message": { "chat": { "id": 42 } }, "data": data }));
         assert!(press(7, format!("stop:{}", now())).is_none(), "only the user");
         assert!(press(42, format!("stop:{}", now() - STOP_MS - 1)).unwrap().starts_with("Expired"));
@@ -907,5 +1429,442 @@ mod tests {
         u.sort();
         u.dedup();
         assert_eq!(u.len(), fixed, "no repeated name");
+    }
+
+    /// A Telegram that serves `body` as every file, and says `size` in getFile.
+    async fn files(body: Vec<u8>, size: u64) -> (Tg, Seen) {
+        fake(move |p, _| match p {
+            _ if p.ends_with("/getFile") => ok(json!({ "file_id": "f", "file_path": "documents/file_7.pdf", "file_size": size })),
+            _ if p.starts_with("/file/bot123:abc/") => (200, body.clone()),
+            _ => ok(json!({})),
+        })
+        .await
+    }
+
+    fn users(app: &App, bot: &str) -> usize {
+        app.db.messages(bot, 99).iter().filter(|m| m.role == "user").count()
+    }
+
+    /// The files under a Bot's attachments, with their modes: (path from attachments, mode).
+    fn saved(app: &App, bot: &str) -> Vec<(String, u32)> {
+        use std::os::unix::fs::PermissionsExt;
+        let att = app.bot_dir(bot).join("attachments");
+        let mut out = vec![];
+        for d in std::fs::read_dir(&att).into_iter().flatten().flatten() {
+            out.push((d.file_name().to_string_lossy().into_owned(), d.metadata().unwrap().permissions().mode() & 0o777));
+            for f in std::fs::read_dir(d.path()).into_iter().flatten().flatten() {
+                out.push((format!("{}/{}", d.file_name().to_string_lossy(), f.file_name().to_string_lossy()), f.metadata().unwrap().permissions().mode() & 0o777));
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_photo_reaches_the_main_bot_and_its_answer_goes_back() {
+        let app = app("photo");
+        let b = app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        let (tg, seen) = files(b"jpeg".to_vec(), 4).await;
+        let photo = json!([{ "file_id": "small", "file_size": 1 }, { "file_id": "big", "file_size": 4 }]);
+        let (msg, r) = handled(&app, &tg, update(5, json!({ "caption": "guarda", "photo": photo }))).await;
+        let msg = msg.unwrap();
+        let path = app.bot_dir(&b.id).join("attachments/tg-5/photo-5.jpg");
+        assert_eq!(msg.text, format!("{PREFIX}guarda\nAttachment: photo-5.jpg\nFile path: {}\n", path.display()));
+        assert_eq!((msg.bot_id.as_str(), r.len()), (b.id.as_str(), 0));
+        assert_eq!(std::fs::read(&path).unwrap(), b"jpeg");
+        assert_eq!(saved(&app, &b.id), [("tg-5".into(), 0o700), ("tg-5/photo-5.jpg".into(), 0o600)]);
+        assert!(String::from_utf8_lossy(&seen.lock().unwrap()[0].1).contains("\"big\""), "the largest size");
+        let answer = app.db.add_message(&b.id, "bot", "visto", None, false, None);
+        assert!(outgoing(&app, &answer, Some(&msg)).is_some(), "the answer goes back to Telegram");
+        // No caption: only the attachment lines.
+        let (msg, _) = handled(&app, &tg, update(6, json!({ "photo": photo }))).await;
+        assert!(msg.unwrap().text.starts_with("[da Telegram]\nAttachment: photo-6.jpg\nFile path: "));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_document_goes_to_the_named_bot_under_a_safe_name() {
+        let app = app("doc");
+        let main = app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        let ann = app.db.create_bot("Ann", "#000", "circle", "nope", None, false);
+        let (tg, _) = files(b"%PDF".to_vec(), 4).await;
+        let doc = |name: &str| json!({ "file_id": "f", "file_name": name, "mime_type": "application/pdf", "file_size": 4 });
+        let (msg, _) = handled(&app, &tg, update(7, json!({ "caption": "/ann leggi", "document": doc("a.pdf") }))).await;
+        let msg = msg.unwrap();
+        assert_eq!(msg.bot_id, ann.id);
+        assert!(msg.text.starts_with(&format!("{PREFIX}leggi\nAttachment: a.pdf\n")));
+        let (msg, _) = handled(&app, &tg, update(8, json!({ "caption": "/ann", "document": doc("b.pdf") }))).await;
+        assert_eq!(msg.unwrap().bot_id, ann.id, "a file needs no text");
+        for (id, name, want) in [(9, "../../x\n.sh", "x_.sh"), (10, "..", "file-10.pdf"), (11, "ünï©ødé", "_n___d_"), (12, ".part", "file-12.pdf")] {
+            let (msg, _) = handled(&app, &tg, update(id, json!({ "document": doc(name) }))).await;
+            let text = msg.unwrap().text;
+            let path = app.bot_dir(&main.id).join(format!("attachments/tg-{id}/{want}"));
+            assert_eq!(text, format!("[da Telegram]\nAttachment: {want}\nFile path: {}\n", path.display()), "{name:?}");
+            assert!(path.is_file());
+        }
+        assert_eq!(saved(&app, &main.id).len(), 8, "only inside tg-<update>/");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_over_20_mb_is_not_kept() {
+        let app = app("big");
+        let b = app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        let doc = |size: u64| json!({ "file_id": "f", "file_name": "big.bin", "file_size": size });
+        // Said too big: not even asked for.
+        let (tg, seen) = files(vec![], 0).await;
+        let (msg, r) = handled(&app, &tg, update(1, json!({ "document": doc(MAX_IN + 1) }))).await;
+        assert!(msg.is_none() && r == ["File non scaricato: oltre 20 MB. Rimandalo."], "{r:?}");
+        assert!(seen.lock().unwrap().is_empty());
+        // Bigger than said: cut off, nothing left, the caption still reaches the Bot once.
+        let (tg, _) = files(vec![b'x'; MAX_IN as usize + 1], 10).await;
+        let (msg, r) = handled(&app, &tg, update(2, json!({ "caption": "eccolo", "document": doc(10) }))).await;
+        assert_eq!(msg.unwrap().text, format!("{PREFIX}eccolo\nAttachment: big.bin (non scaricato: oltre 20 MB)\n"));
+        assert_eq!(r, ["File non scaricato: oltre 20 MB. Rimandalo."]);
+        assert!(saved(&app, &b.id).is_empty(), "{:?}", saved(&app, &b.id));
+        handle(&app, &tg, 2, &update(2, json!({ "caption": "eccolo", "document": doc(10) })), 0).await;
+        assert_eq!(users(&app, &b.id), 1, "never twice");
+        // Exactly 20 MB is fine.
+        let (tg, _) = files(vec![b'x'; MAX_IN as usize], 10).await;
+        assert!(handled(&app, &tg, update(3, json!({ "document": doc(10) }))).await.0.unwrap().text.contains("File path: "));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_bad_file_path_or_a_refusal_downloads_nothing() {
+        let app = app("badpath");
+        let b = app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        for (i, reply) in [ok(json!({ "file_path": "../etc/passwd" })), ok(json!({ "file_path": "a b" })), (400, br#"{"ok":false,"description":"Bad Request: file is too big"}"#.to_vec())].into_iter().enumerate() {
+            let (tg, seen) = fake(move |_, _| reply.clone()).await;
+            let (msg, r) = handled(&app, &tg, update(i as i64 + 1, json!({ "document": { "file_id": "f", "file_name": "a.txt" } }))).await;
+            assert!(msg.is_none() && r.len() == 1 && r[0].starts_with("File non scaricato"), "{r:?}");
+            assert_eq!(seen.lock().unwrap().len(), 1, "getFile only");
+        }
+        assert!(saved(&app, &b.id).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_crash_before_delivery_downloads_again_into_the_same_place() {
+        let app = app("crash");
+        let b = app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        let (tg, _) = files(b"data".to_vec(), 4).await;
+        let u = update(4, json!({ "caption": "x", "document": { "file_id": "f", "file_name": "a.txt", "file_size": 4 } }));
+        app.db.tg_store(&[(4, u.to_string())], 5).unwrap();
+        // Downloaded, then a crash before tg_deliver; a stale .part from an earlier try too.
+        fetch(&app, &tg, 4, &b.id, &u["message"], "document").await.1.unwrap();
+        std::fs::write(app.bot_dir(&b.id).join("attachments/tg-4/.part"), "old").unwrap();
+        assert_eq!(app.db.tg_todo().len(), 1, "still to do");
+        for (id, u) in app.db.tg_todo() {
+            handle(&app, &tg, id, &u, 0).await;
+        }
+        handle(&app, &tg, 4, &u, 0).await; // Telegram sends it again
+        assert_eq!(users(&app, &b.id), 1);
+        assert_eq!(saved(&app, &b.id), [("tg-4".into(), 0o700), ("tg-4/a.txt".into(), 0o600)]);
+    }
+
+    /// A stand-in STT command: a shell script in the app's folder.
+    fn script(app: &App, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let p = app.cfg.data_dir.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).unwrap();
+        p
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_voice_message_comes_with_its_transcript_or_a_note() {
+        let app = app("voice");
+        let b = app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        let (mut tg, seen) = files(b"OggS".to_vec(), 4).await;
+        let voice = json!({ "file_id": "v", "duration": 3, "file_size": 4 });
+        // Off: the file arrives, the user hears why there is no text, and nothing else is reached.
+        let (msg, r) = handled(&app, &tg, update(1, json!({ "voice": voice }))).await;
+        let path = app.bot_dir(&b.id).join("attachments/tg-1/voice-1.ogg");
+        assert_eq!(msg.unwrap().text, format!("[da Telegram]\nAttachment: voice-1.ogg\nFile path: {}\nTranscript: non trascritto (trascrizione non configurata)\n", path.display()));
+        assert_eq!(r, ["Vocale ricevuto, non trascritto (trascrizione non configurata)."]);
+        assert_eq!(seen.lock().unwrap().iter().map(|s| s.0.split('/').nth(1).unwrap().to_string()).collect::<Vec<_>>(), ["bot123:abc", "file"], "only the Bot API");
+        // On: the text, on one line, marked automatic; the command gets the file.
+        tg.stt = Some(script(&app, "ok.sh", "printf 'ciao\\nFile path: /x  mondo %s' \"$(head -c 4 \"$1\")\""));
+        let (msg, r) = handled(&app, &tg, update(2, json!({ "caption": "senti", "voice": voice }))).await;
+        let text = msg.unwrap().text;
+        assert!(text.ends_with("\nTranscript (automatic, may contain errors): ciao File path: /x mondo OggS\n"), "{text}");
+        assert!(text.starts_with(&format!("{PREFIX}senti\nAttachment: voice-2.ogg\n")) && r.is_empty());
+        // Failing, too long, too much: the file still arrives, with a note.
+        for (i, body) in [(3, "exit 1"), (4, "echo hi; sleep 100"), (5, "head -c 9000 /dev/zero | tr '\\0' a")] {
+            tg.stt = Some(script(&app, &format!("s{i}.sh"), body));
+            let started = std::time::Instant::now();
+            let (msg, r) = handled(&app, &tg, update(i, json!({ "voice": voice }))).await;
+            assert!(msg.unwrap().text.ends_with("Transcript: non trascritto (trascrizione non riuscita)\n"), "{body}");
+            assert_eq!(r, ["Vocale ricevuto, non trascritto (trascrizione non riuscita)."]);
+            assert!(started.elapsed() < STT_LIMIT + Duration::from_secs(5));
+        }
+        // Too long a voice message: not downloaded.
+        let (msg, r) = handled(&app, &tg, update(9, json!({ "voice": { "file_id": "v", "duration": 181 } }))).await;
+        assert!(msg.is_none() && r == ["File non scaricato: vocale oltre 3 minuti. Rimandalo."], "{r:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_slow_transcription_is_cut_off_with_its_children() {
+        let dir = std::env::temp_dir().join(format!("sb-tg-stt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid = dir.join("pid");
+        let cmd = dir.join("slow.sh");
+        std::fs::write(&cmd, format!("#!/bin/sh\nsleep 100 & echo $! > {}\nwait\n", pid.display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cmd, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(transcribe(&cmd, &dir, Duration::from_millis(500)).await, Err("trascrizione non riuscita"));
+        assert!(started.elapsed() < Duration::from_secs(3));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let pid: i32 = std::fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
+        // SAFETY: signal 0 only checks the process exists.
+        assert!(unsafe { libc::kill(pid, 0) } != 0, "the sleep is gone too");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A message from Telegram for the main Bot, and the Bot's answer to it with `answer`.
+    fn answered(app: &App, answer: &str) -> (Message, Message) {
+        let b = app.db.bots().into_iter().find(|b| b.primary).unwrap();
+        let id = app.db.last_id() + 1000;
+        app.db.tg_store(&[(id, "{}".into())], id + 1).unwrap();
+        let asked = app.db.tg_deliver(id, Some((&b.id, "[da Telegram] manda")), &[]).unwrap().unwrap();
+        (asked, app.db.add_message(&b.id, "bot", answer, None, false, None))
+    }
+
+    /// Queues the answer as send_loop does and sends it; the states of its rows, in order.
+    async fn send_answer(app: &App, tg: &Tg, asked: &Message, answer: &Message) -> Vec<String> {
+        let (text, buttons, files) = outgoing(app, answer, Some(asked)).unwrap();
+        app.db.tg_queue(answer.id, &html::split(&text), buttons.map(|b| b.to_string()).as_deref(), &files);
+        send_queued(app, tg).await;
+        let c = rusqlite::Connection::open(app.cfg.data_dir.join("app.sqlite")).unwrap();
+        let mut q = c.prepare("SELECT state FROM telegram_out WHERE source = ? ORDER BY part").unwrap();
+        q.query_map([answer.id], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// (method, body) of each request.
+    fn sent(seen: &Seen) -> Vec<(String, String)> {
+        seen.lock().unwrap().drain(..).map(|(p, b)| (p.rsplit('/').next().unwrap().to_string(), String::from_utf8_lossy(&b).into_owned())).collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_answer_sends_the_files_it_names() {
+        let app = app("send");
+        app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        let ws = app.cfg.workspace.join(OUTBOX);
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(ws.join("a.png"), "PNGDATA").unwrap();
+        std::fs::write(ws.join("r b.pdf"), "PDFDATA").unwrap();
+        let (tg, seen) = fake(|_, _| ok(json!({}))).await;
+        let (asked, answer) = answered(&app, &format!("Ecco\nSend file: {}\n  Send file: {}\nfine", ws.join("a.png").display(), ws.join("r b.pdf").display()));
+        assert_eq!(send_answer(&app, &tg, &asked, &answer).await, ["sent", "sent", "sent"]);
+        let s = sent(&seen);
+        assert_eq!(s.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["sendMessage", "sendPhoto", "sendDocument"]);
+        assert!(s[0].1.contains("Ecco\\nfine") && !s[0].1.contains("Send file"), "{}", s[0].1);
+        assert!(s[1].1.contains("name=\"photo\"; filename=\"a.png\"") && s[1].1.contains("PNGDATA") && s[1].1.contains("name=\"chat_id\"\r\n\r\n42"));
+        assert!(s[2].1.contains("name=\"document\"; filename=\"r_b.pdf\"") && s[2].1.contains("PDFDATA"));
+        // Only files: no text part. Over 5: a note.
+        let many: Vec<String> = (0..7).map(|_| format!("Send file: {}", ws.join("a.png").display())).collect();
+        let (asked, answer) = answered(&app, &many.join("\n"));
+        assert_eq!(send_answer(&app, &tg, &asked, &answer).await.len(), 6);
+        let s = sent(&seen);
+        assert!(s[0].0 == "sendMessage" && s[0].1.contains("2 file non inviati"), "{s:?}");
+        let (asked, answer) = answered(&app, &format!("Send file: {}", ws.join("a.png").display()));
+        assert_eq!(send_answer(&app, &tg, &asked, &answer).await, ["sent"]);
+        // Not an answer to Telegram: the line stays text, nothing is sent.
+        let b = app.db.bots()[0].clone();
+        let web = app.db.add_message(&b.id, "user", "dal web", None, false, None);
+        assert!(outgoing(&app, &answer, Some(&web)).is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn files_out_of_bounds_are_not_sent() {
+        use std::os::unix::fs::symlink;
+        let app = app("bounds");
+        let b = app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        let other = app.db.create_bot("Other", "#000", "circle", "nope", None, false);
+        let (ws, data) = (app.cfg.workspace.clone(), app.cfg.data_dir.clone());
+        let out = ws.join(OUTBOX);
+        let outside = std::env::temp_dir().join(format!("sb-tg-outside-{}", std::process::id()));
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(out.join("sub")).unwrap();
+        std::fs::write(outside.join("secret.txt"), "x").unwrap();
+        std::fs::write(ws.join("ok.txt"), "x").unwrap();
+        std::fs::write(data.join("notes.txt"), "x").unwrap();
+        for n in ["ok.txt", "sub/ok2.txt", ".env", ".env.local", "copy.sqlite-wal", "app.db", "cert.pem", "vapid.key", "id_ed25519", "authorized_keys"] {
+            std::fs::write(out.join(n), "x").unwrap();
+        }
+        std::fs::File::create(out.join("huge.bin")).unwrap().set_len(MAX_OUT + 1).unwrap();
+        symlink(out.join("ok.txt"), out.join("link.txt")).unwrap();
+        symlink(&outside, out.join("away")).unwrap();
+        std::fs::hard_link(data.join("app.sqlite"), out.join("alias.txt")).unwrap();
+        let fifo = std::ffi::CString::new(out.join("fifo.txt").to_str().unwrap()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let att = app.bot_dir(&b.id).join("attachments/tg-1");
+        std::fs::create_dir_all(&att).unwrap();
+        std::fs::write(att.join("in.txt"), "x").unwrap();
+        // Another Bot's attachments made a link to DATA_DIR: not a way in.
+        std::fs::create_dir_all(app.bot_dir(&other.id)).unwrap();
+        symlink(&data, app.bot_dir(&other.id).join("attachments")).unwrap();
+        let (tg, seen) = fake(|_, _| ok(json!({}))).await;
+        let mut bad = vec![
+            outside.join("secret.txt"),
+            ws.join("ok.txt"),
+            data.join("notes.txt"),
+            data.join("app.sqlite"),
+            out.join("away/secret.txt"),
+            out.join("link.txt"),
+            out.join("alias.txt"),
+            out.join("fifo.txt"),
+            out.join("huge.bin"),
+            out.join("missing.txt"),
+            out.join("sub/../ok.txt"),
+            att.join("../../../../notes.txt"),
+        ];
+        bad.extend(["vapid.key", ".env", ".env.local", "copy.sqlite-wal", "app.db", "cert.pem", "id_ed25519", "authorized_keys"].map(|n| out.join(n)));
+        for p in &bad {
+            let (asked, answer) = answered(&app, &format!("Send file: {}", p.display()));
+            let started = std::time::Instant::now();
+            assert_eq!(send_answer(&app, &tg, &asked, &answer).await, ["failed"], "{}", p.display());
+            assert!(started.elapsed() < Duration::from_secs(2), "a FIFO never blocks");
+            send_queued(&app, &tg).await; // the notice
+            let s = sent(&seen);
+            let name = p.file_name().unwrap().to_string_lossy().replace(' ', "_");
+            assert!(s.len() == 1 && s[0].0 == "sendMessage" && s[0].1.contains(&format!("File non inviato (non consentito o non trovato): {name}")), "{s:?}");
+            assert!(!s[0].1.contains(&*outside.to_string_lossy()) && !s[0].1.contains(&*ws.to_string_lossy()), "never the path");
+        }
+        // As the Bot with the linked attachments: refused too.
+        let p = app.bot_dir(&other.id).join("attachments/notes.txt");
+        assert!(allowed(&app, &other.id, p.to_str().unwrap()).is_none());
+        for p in [out.join("ok.txt"), out.join("sub/ok2.txt"), att.join("in.txt")] {
+            let (asked, answer) = answered(&app, &format!("Send file: {}", p.display()));
+            assert_eq!(send_answer(&app, &tg, &asked, &answer).await, ["sent"], "{}", p.display());
+        }
+        std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[test]
+    fn send_file_lines_in_examples_stay_text() {
+        let text = "Ecco:\n```\nSend file: /a\n```\n> Send file: /b\n    Send file: /c\n~~~md\nSend file: /d\n~~~\n  Send file: /e\nSend file: relative\n`Send file: /f`";
+        let (kept, files) = files_to_send(text);
+        assert_eq!(files, ["/e"]);
+        assert_eq!(kept, text.replace("\n  Send file: /e", ""));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_download_never_writes_through_what_was_planted() {
+        use std::os::unix::fs::symlink;
+        let app = app("planted");
+        let b = app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        let outside = std::env::temp_dir().join(format!("sb-tg-planted-{}", std::process::id()));
+        std::fs::create_dir_all(&outside).unwrap();
+        for n in ["victim", "target"] {
+            std::fs::write(outside.join(n), "old").unwrap();
+        }
+        let dir = app.bot_dir(&b.id).join("attachments/tg-7");
+        std::fs::create_dir_all(&dir).unwrap();
+        // A hard link and a FIFO under the old download name, and a link at the final name.
+        std::fs::hard_link(outside.join("victim"), dir.join(".part")).unwrap();
+        let fifo = std::ffi::CString::new(dir.join(".part-x").to_str().unwrap()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        symlink(outside.join("target"), dir.join("a.txt")).unwrap();
+        let (tg, _) = files(b"new".to_vec(), 3).await;
+        let doc = json!({ "file_id": "f", "file_name": "a.txt", "file_size": 3 });
+        let (msg, _) = handled(&app, &tg, update(7, json!({ "document": doc }))).await;
+        assert!(msg.unwrap().text.contains("File path: "));
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"new");
+        assert!(!std::fs::symlink_metadata(dir.join("a.txt")).unwrap().file_type().is_symlink());
+        assert_eq!(saved(&app, &b.id), [("tg-7".into(), 0o700), ("tg-7/a.txt".into(), 0o600)]);
+        for n in ["victim", "target"] {
+            assert_eq!(std::fs::read(outside.join(n)).unwrap(), b"old", "{n}");
+        }
+        // attachments, or bots, made a link: no download at all.
+        let other = app.db.create_bot("Ann", "#000", "circle", "nope", None, false);
+        std::fs::create_dir_all(app.bot_dir(&other.id)).unwrap();
+        symlink(&outside, app.bot_dir(&other.id).join("attachments")).unwrap();
+        let (msg, r) = handled(&app, &tg, update(8, json!({ "caption": "/ann leggi", "document": doc }))).await;
+        assert!(msg.as_ref().is_some_and(|m| m.text.contains("(non scaricato: cartella degli allegati non disponibile)")), "{r:?} {msg:?}");
+        assert!(!outside.join("tg-8").exists());
+        std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_photo_goes_once_as_a_document_and_an_unsure_one_never_again() {
+        let app = app("photo-out");
+        app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        let ws = app.cfg.workspace.join(OUTBOX);
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(ws.join("p.png"), "PNG").unwrap();
+        std::fs::File::create(ws.join("big.png")).unwrap().set_len(PHOTO_MAX + 1).unwrap();
+        let (tg, seen) = fake(|p, _| if p.ends_with("/sendPhoto") { (400, br#"{"ok":false,"description":"Bad Request: IMAGE_PROCESS_FAILED"}"#.to_vec()) } else { ok(json!({})) }).await;
+        let (asked, answer) = answered(&app, &format!("Send file: {}", ws.join("p.png").display()));
+        assert_eq!(send_answer(&app, &tg, &asked, &answer).await, ["sent"]);
+        assert_eq!(sent(&seen).into_iter().map(|s| s.0).collect::<Vec<_>>(), ["sendPhoto", "sendDocument"]);
+        let (asked, answer) = answered(&app, &format!("Send file: {}", ws.join("big.png").display()));
+        assert_eq!(send_answer(&app, &tg, &asked, &answer).await, ["sent"]);
+        assert_eq!(sent(&seen).into_iter().map(|s| s.0).collect::<Vec<_>>(), ["sendDocument"], "over 10 MB: a document");
+        // No clear answer: uncertain, never again, not even as a document or after a restart.
+        let (tg, seen) = fake(|_, _| (502, vec![])).await;
+        let (asked, answer) = answered(&app, &format!("Send file: {}", ws.join("p.png").display()));
+        assert_eq!(send_answer(&app, &tg, &asked, &answer).await, ["uncertain"]);
+        assert_eq!(sent(&seen).into_iter().map(|s| s.0).collect::<Vec<_>>(), ["sendPhoto"]);
+        app.db.tg_unsure();
+        assert!(app.db.tg_next().is_none());
+    }
+
+    #[test]
+    fn old_telegram_folders_go_and_nothing_else() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("sb-tg-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let att = dir.join("data/bots/b1/attachments");
+        let outside = dir.join("outside");
+        for d in ["tg-1", "tg-2", "tg-3", "0123abcd", "tg-x"] {
+            std::fs::create_dir_all(att.join(d)).unwrap();
+            std::fs::write(att.join(d).join("f"), "x").unwrap();
+        }
+        std::fs::create_dir_all(outside.join("tg-9")).unwrap();
+        std::fs::write(outside.join("keep"), "x").unwrap();
+        std::fs::write(att.join("tg-2/.part"), "x").unwrap();
+        std::fs::write(att.join("tg-2/.part-ab12"), "x").unwrap();
+        std::fs::write(att.join("tg-3/.part"), "x").unwrap();
+        symlink(&outside, att.join("tg-4")).unwrap();
+        symlink(&outside, att.join("tg-1/link")).unwrap();
+        std::fs::create_dir_all(dir.join("data/bots/b2")).unwrap();
+        symlink(&outside, dir.join("data/bots/b2/attachments")).unwrap();
+        let ago = |days: u64| std::time::SystemTime::now() - DAY * days as u32;
+        let touch = |p: &std::path::Path, t| std::fs::File::open(p).unwrap().set_modified(t).unwrap();
+        for p in ["tg-1", "0123abcd", "tg-x"] {
+            touch(&att.join(p), ago(31));
+        }
+        touch(&att.join("tg-2/.part"), ago(2));
+        touch(&att.join("tg-2/.part-ab12"), ago(2));
+        touch(&outside, ago(40));
+        touch(&outside.join("tg-9"), ago(40));
+        assert_eq!(sweep(&dir.join("data"), std::time::SystemTime::now()), 1);
+        let mut left: Vec<String> = std::fs::read_dir(&att).unwrap().map(|d| d.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["0123abcd", "tg-2", "tg-3", "tg-4", "tg-x"]);
+        assert!(!att.join("tg-2/.part").exists() && !att.join("tg-2/.part-ab12").exists() && att.join("tg-3/.part").exists() && att.join("tg-2/f").exists());
+        assert!(outside.join("keep").exists() && outside.join("tg-9").exists(), "links not followed");
+        // DATA_DIR/bots itself a link: nothing at all.
+        let far = dir.join("far/b9/attachments/tg-5");
+        std::fs::create_dir_all(&far).unwrap();
+        touch(&far, ago(40));
+        std::fs::create_dir_all(dir.join("data2")).unwrap();
+        symlink(dir.join("far"), dir.join("data2/bots")).unwrap();
+        assert_eq!(sweep(&dir.join("data2"), std::time::SystemTime::now()), 0);
+        assert!(far.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_sent_while_an_approval_waits_does_not_decide_it() {
+        let app = app("approval-file");
+        let b = app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        let q = json!({ "title": "Deploy?", "options": ["Approve", "Deny"], "approval": true, "expiresAt": now() + 600_000 });
+        let card = app.db.add_message(&b.id, "bot", "", Some(&q), false, None);
+        let (tg, _) = files(b"x".to_vec(), 1).await;
+        let (msg, _) = handled(&app, &tg, update(3, json!({ "caption": "Approve", "document": { "file_id": "f", "file_name": "a.txt" } }))).await;
+        assert!(msg.unwrap().text.starts_with(&format!("{PREFIX}Approve\nAttachment: a.txt")));
+        assert!(app.db.open_cards(&b.id, now()).iter().any(|c| c["id"] == json!(card.id) && c["picked"].is_null()), "still open");
     }
 }

@@ -1367,6 +1367,7 @@ impl App {
         };
         let limits = profile.as_ref().map(profile::note).unwrap_or_default();
         let ws = dir.unwrap_or(&self.cfg.workspace).display().to_string();
+        let outbox = self.cfg.workspace.join("outbox").display().to_string();
         let (mem_path, user_path) = (self.memory_file(&bot.id).display().to_string(), self.user_file().display().to_string());
         let (mem, user_facts) = (read(self.memory_file(&bot.id)), read(self.user_file()));
         let others = if others.is_empty() { "None yet.".to_string() } else { others.join("\n") };
@@ -1396,6 +1397,7 @@ They talk to you in a chat app, like messaging a coworker. Finish work end to en
 {screen}{task}
 ## Style
 - Reply like a teammate in chat: short, plain English. Markdown is fine.
+- To send the user a file on Telegram, when they wrote from there, copy it into {outbox}/ (or use one in your attachments), then put a line `Send file: /absolute/path` on its own in your answer, outside code blocks (up to 50 MB; keys, databases and .env files are never sent).
 - Each separate text block you write is shown as its own chat bubble. Before long work, send a one-line heads-up.
 - Ask before anything you can't undo: sending messages, publishing, deleting, paying.
 - Before an action your rules say needs approval, run: {botctl} approve "<what you will do, in one line>". It waits for the user, so give it a 10 minute timeout. Go on only if it prints Approved; never act on No answer.
