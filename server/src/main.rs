@@ -2,6 +2,7 @@
 //! on its harness (Claude Code, Codex, or Pi); serves the web app and its API.
 
 mod adapters;
+mod backup;
 mod cron;
 mod db;
 mod login;
@@ -135,6 +136,18 @@ async fn main() {
     let data_dir = abs(env("DATA_DIR", "data"));
     let workspace = abs(env("WORKSPACE_DIR", "workspace"));
     std::fs::create_dir_all(&data_dir).expect("create DATA_DIR");
+    // A restore from the app: applied (or rolled back) before anything opens the database.
+    let restored = backup::apply_pending(&data_dir);
+    let backup_dir = match std::env::var("BACKUP_DIR").ok().filter(|d| !d.is_empty()) {
+        Some(d) if std::path::Path::new(&d).is_absolute() => PathBuf::from(d),
+        Some(_) => {
+            eprintln!("BACKUP_DIR must be an absolute path.");
+            std::process::exit(1);
+        }
+        None => data_dir.join("backups"),
+    };
+    backup::init(&backup_dir).expect("create BACKUP_DIR");
+    backup::DIR.set(backup_dir).unwrap();
     push::init(&data_dir).expect("load DATA_DIR/vapid.key");
     // Tasks are kept apart by the real path of their folders.
     std::fs::create_dir_all(workspace.join("tasks")).expect("create WORKSPACE_DIR");
@@ -161,6 +174,12 @@ async fn main() {
         limits,
     }, screens);
 
+    // After a restore: the folders and memories of restored Bots that aren't on disk.
+    if restored {
+        for bot in app.db.bots() {
+            app.init_bot_files(&bot);
+        }
+    }
     // First start: create the primary Bot.
     if app.db.bots().is_empty() {
         let name = env("PRIMARY_BOT_NAME", "Assistant");
@@ -215,6 +234,12 @@ async fn main() {
         .route("/version", get(version))
         .route("/update", get(update_state).post(update_start))
         .route("/update/ask", post(update_ask))
+        .route("/backups", get(backup::list_backups).post(backup::create_backup))
+        .route("/backups/upload", post(backup::upload))
+        .route("/backups/{name}", axum::routing::delete(backup::delete_backup))
+        .route("/backups/{name}/download", post(backup::download))
+        .route("/backups/{name}/check", post(backup::check_backup))
+        .route("/backups/{name}/restore", post(backup::restore))
         // Before the login: the middleware lets these through.
         .route("/login", post(login::login))
         .route("/logout", post(login::logout))
@@ -236,6 +261,7 @@ async fn main() {
     cron::start(app.clone());
     telegram::start(app.clone());
     push::start(app.clone());
+    backup::start(app.clone());
     if app.screens.is_some() {
         // agent-browser and agent-desktop in a Bot's PATH are botctl: it gets the screen, then runs the real tool.
         let shims = app.shims_dir();
@@ -267,17 +293,22 @@ async fn main() {
         use tokio::signal::unix::{signal, SignalKind};
         let (mut term, mut int) = (signal(SignalKind::terminate()).unwrap(), signal(SignalKind::interrupt()).unwrap());
         tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} }
-        shutdown_app.shutdown();
-        for _ in 0..60 {
-            if shutdown_app.is_idle() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        std::process::exit(0);
+        stop_and_exit(&shutdown_app).await;
     });
 
     axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
+}
+
+/// Stops the agents, waits up to 6 s for them, and exits 0: the service manager starts botd again.
+async fn stop_and_exit(app: &App) -> ! {
+    app.shutdown();
+    for _ in 0..60 {
+        if app.is_idle() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    std::process::exit(0);
 }
 
 // Errors

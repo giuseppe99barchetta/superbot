@@ -26,7 +26,7 @@ const fn flag(key: &'static str, default: i64) -> Setting {
 }
 
 /// The caps fit a 4 CPU, 4 GB machine: past 6 runs with their browsers it swaps.
-pub const ALL: [Setting; 13] = [
+pub const ALL: [Setting; 16] = [
     int("max_workers", "MAX_WORKERS", 3, 6),
     int("max_workers_per_bot", "MAX_WORKERS_PER_BOT", 2, 4),
     int("max_workers_per_harness", "MAX_WORKERS_PER_HARNESS", 3, 6),
@@ -45,6 +45,10 @@ pub const ALL: [Setting; 13] = [
     flag("push_reply", 1),
     flag("push_failed", 1),
     flag("push_done", 0),
+    // Scheduled backups (backup.rs): every this many hours, 0 = off; how many scheduled ones to keep; with attachments.
+    int0("backup_hours", "BACKUP_HOURS", 24, 168),
+    int("backup_keep", "BACKUP_KEEP", 7, 90),
+    flag("backup_attachments", 0),
 ];
 
 fn find(key: &str) -> Option<&'static Setting> {

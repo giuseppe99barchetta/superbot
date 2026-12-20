@@ -46,6 +46,16 @@ enum Job {
 
 static UPDATER: OnceLock<Option<Updater>> = OnceLock::new();
 
+const BUSY_PHASES: [&str; 4] = ["preparing", "armed", "installing", "rolling_back"];
+
+/// Someone holds a flock on `path` (a missing file: no). Tries a shared lock and lets it go at once.
+fn locked(path: &Path) -> bool {
+    use std::os::fd::AsRawFd;
+    let Ok(f) = std::fs::File::open(path) else { return false };
+    // SAFETY: a valid open fd; closing it releases the lock.
+    unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) != 0 }
+}
+
 /// None when updates are off: no UPDATE_DIR, or no readable update.conf with STATE and SRC.
 pub fn get() -> Option<&'static Updater> {
     UPDATER.get_or_init(|| {
@@ -163,6 +173,11 @@ impl Updater {
         v
     }
 
+    /// An update is being prepared, armed, installed or rolled back, or deploy.py holds its lock.
+    pub fn deploying(&self) -> bool {
+        BUSY_PHASES.contains(&view(&self.job.lock().unwrap(), &self.run_json())["phase"].as_str().unwrap_or_default()) || locked(&self.state.join("deploy.lock"))
+    }
+
     fn run_json(&self) -> Value {
         std::fs::read_to_string(self.state.join("run.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
     }
@@ -175,7 +190,7 @@ impl Updater {
         {
             let mut job = self.job.lock().unwrap();
             // Never over one in progress: prepare.sh would refuse it and the phase would read "failed".
-            if ["preparing", "armed", "installing", "rolling_back"].contains(&view(&job, &self.run_json())["phase"].as_str().unwrap_or_default()) {
+            if BUSY_PHASES.contains(&view(&job, &self.run_json())["phase"].as_str().unwrap_or_default()) {
                 return Err("An update is already being prepared, armed or installing: wait until it is done");
             }
             *job = Job::Preparing(sha.into());
