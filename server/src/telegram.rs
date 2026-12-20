@@ -3,6 +3,7 @@
 //! The token stays in this process: never in the environment, which harnesses inherit, nor in
 //! arguments. Talks through the system `curl` with long polling: no listening port, no webhook.
 
+mod at;
 mod html;
 
 use crate::db::{now, Message};
@@ -470,8 +471,8 @@ async fn fetch(app: &App, tg: &Tg, update: i64, bot: &str, m: &Value, kind: &str
                 "text/plain" => ".txt",
                 _ => "",
             };
-            // ".part" is the download's own name.
-            let name = d["file_name"].as_str().and_then(crate::frontend::safe_name).filter(|n| n != ".part");
+            // ".part*" are downloads under way.
+            let name = d["file_name"].as_str().and_then(crate::frontend::safe_name).filter(|n| !n.starts_with(".part"));
             (d, name.unwrap_or_else(|| format!("file-{update}{ext}")))
         }
     };
@@ -495,45 +496,41 @@ async fn fetch(app: &App, tg: &Tg, update: i64, bot: &str, m: &Value, kind: &str
         if big(&info) {
             return Err("oltre 20 MB");
         }
-        download(tg, path, &app.bot_dir(bot), update, &name).await
+        let path_of = app.bot_dir(bot).join(format!("attachments/tg-{update}/{name}"));
+        download(tg, path, &app.cfg.data_dir, bot, update, &name).await.map(|_| path_of)
     };
     (name.clone(), got.await)
 }
 
-/// Downloads `file_path` to `.part` in the update's folder (0700), checks it, then renames it to `name` (0600).
-/// On failure nothing is left but the folder, removed when empty.
-async fn download(tg: &Tg, file_path: &str, bot_dir: &std::path::Path, update: i64, name: &str) -> Result<PathBuf, &'static str> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+/// Downloads `file_path` into `DATA_DIR/bots/<bot>/attachments/tg-<update>/<name>`: every folder opened from
+/// DATA_DIR without following links (made 0700 if missing), the download written to a new file of our own
+/// (`.part-<random>`, 0600, made exclusively: never an existing file, link or FIFO), through its descriptor,
+/// checked, synced, then renamed in the same open folder. On failure nothing is left but the folder, removed
+/// when empty; downloads an earlier crash left go once this one is in place.
+async fn download(tg: &Tg, file_path: &str, data_dir: &std::path::Path, bot: &str, update: i64, name: &str) -> Result<(), &'static str> {
     let no_dir = "cartella degli allegati non disponibile";
-    let att = bot_dir.join("attachments");
-    std::fs::create_dir_all(&att).map_err(|_| no_dir)?;
-    // A link put in place of the folder would send the file elsewhere.
-    if att.canonicalize().ok() != bot_dir.canonicalize().ok().map(|b| b.join("attachments")) {
-        return Err(no_dir);
-    }
-    let dir = att.join(format!("tg-{update}"));
-    // Already there after a crash: fine if it is a folder, not a link.
-    let made = std::fs::DirBuilder::new().mode(0o700).create(&dir);
-    if made.is_err_and(|e| e.kind() != std::io::ErrorKind::AlreadyExists || !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir())) {
-        return Err(no_dir);
-    }
-    let part = dir.join(".part");
+    let att = at::walk(data_dir, &["bots", bot, "attachments"], true).map_err(|_| no_dir)?;
+    let tg_dir = format!("tg-{update}");
+    let dir = at::dir(&att, &tg_dir, true).map_err(|_| no_dir)?;
+    // Found already there: ours only, whatever it was.
+    // SAFETY: a plain call on a folder fd we own.
+    unsafe { libc::fchmod(std::os::fd::AsRawFd::as_raw_fd(&dir), 0o700) };
+    let part = format!(".part-{}", crate::random_hex(8));
     let fail = |why| {
-        let _ = std::fs::remove_file(&part);
-        let _ = std::fs::remove_dir(&dir); // only if empty
+        let _ = at::unlink(&dir, &part, false);
+        let _ = at::unlink(&att, &tg_dir, true); // only if empty
         Err(why)
     };
-    // Made here, 0600 and not through a link; curl writes into it.
-    if std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&part).is_err() {
-        return fail(no_dir);
-    }
+    let file = match at::file(&dir, &part, libc::O_RDWR | libc::O_CREAT | libc::O_EXCL) {
+        Ok(f) => f,
+        Err(_) => return fail(no_dir),
+    };
+    // curl writes into our descriptor (fd 3), never into a path that could change meanwhile.
     let config = format!(
-        "url = \"{}/file/bot{}/{file_path}\"\noutput = \"{}\"\nfail\nsilent\nmax-time = 120\nmax-filesize = {MAX_IN}\n",
-        tg.base,
-        tg.token,
-        quoted(&part.to_string_lossy())
+        "url = \"{}/file/bot{}/{file_path}\"\noutput = \"/dev/fd/3\"\nfail\nsilent\nmax-time = 120\nmax-filesize = {MAX_IN}\n",
+        tg.base, tg.token
     );
-    let exit = match curl(&config, None).await {
+    let exit = match curl(&config, Some(&file)).await {
         Ok(out) => out.status.code(),
         Err(_) => return fail("curl non disponibile"),
     };
@@ -547,21 +544,19 @@ async fn download(tg: &Tg, file_path: &str, bot_dir: &std::path::Path, update: i
     if let Some(why) = why {
         return fail(why);
     }
-    let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(&part) {
-        Ok(f) => f,
-        Err(_) => return fail("file scaricato non leggibile"),
-    };
+    use std::os::unix::fs::MetadataExt;
     match file.metadata() {
-        Ok(m) if m.is_file() && m.len() <= MAX_IN => {}
-        Ok(m) if m.is_file() => return fail("oltre 20 MB"),
-        _ => return fail("file scaricato non leggibile"),
+        Ok(m) if m.is_file() && m.nlink() == 1 && m.len() <= MAX_IN => {}
+        Ok(m) if m.is_file() && m.nlink() == 1 => return fail("oltre 20 MB"),
+        _ => return fail("file scaricato non valido"),
     }
-    let saved = file.sync_all().and_then(|_| file.set_permissions(std::fs::Permissions::from_mode(0o600)));
-    let path = dir.join(name);
-    if saved.and_then(|_| std::fs::rename(&part, &path)).is_err() {
+    if file.sync_all().and_then(|_| at::rename(&dir, &part, name)).is_err() {
         return fail("file non salvato");
     }
-    Ok(path)
+    for old in at::names(&dir).into_iter().filter(|n| n.starts_with(".part")) {
+        let _ = at::unlink(&dir, &old, false);
+    }
+    Ok(())
 }
 
 /// The text of a voice file from `cmd <file>`: exit 0 within `limit`, at most STT_MAX bytes, on one line.
@@ -972,31 +967,29 @@ async fn send_loop(app: Arc<App>, tg: Tg, wake: Arc<Notify>) {
     }
 }
 
-/// Removes `bots/*/attachments/tg-<digits>` folders older than TG_KEEP_DAYS, and `.part` downloads older
-/// than a day. Never through a link. How many folders went.
+/// Removes `bots/*/attachments/tg-<digits>` folders older than TG_KEEP_DAYS, and `.part*` downloads older
+/// than a day. Every step from an open folder, from DATA_DIR on, never through a link (`bots`, a Bot's folder
+/// or `attachments` that is one is skipped). How many folders went.
 fn sweep(data_dir: &std::path::Path, now: std::time::SystemTime) -> usize {
-    let old = |p: &std::path::Path, age: Duration| {
-        std::fs::symlink_metadata(p).and_then(|m| m.modified()).is_ok_and(|t| now.duration_since(t).is_ok_and(|d| d > age))
+    let older = |st: &libc::stat, age: Duration| {
+        let t = std::time::UNIX_EPOCH + Duration::from_secs(st.st_mtime.max(0) as u64);
+        now.duration_since(t).is_ok_and(|d| d > age)
     };
-    let real_dir = |p: &std::path::Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+    let Ok(bots) = at::walk(data_dir, &["bots"], false) else { return 0 };
     let mut gone = 0;
-    for bot in std::fs::read_dir(data_dir.join("bots")).into_iter().flatten().flatten() {
-        let att = bot.path().join("attachments");
-        if !real_dir(&bot.path()) || !real_dir(&att) {
-            continue;
-        }
-        for d in std::fs::read_dir(&att).into_iter().flatten().flatten() {
-            let name = d.file_name();
-            let tg = name.to_str().and_then(|n| n.strip_prefix("tg-")).is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()));
-            let p = d.path();
-            if !tg || !real_dir(&p) {
-                continue;
-            }
-            if old(&p, DAY * TG_KEEP_DAYS as u32) {
-                // remove_dir_all removes links inside, never what they point to.
-                gone += usize::from(std::fs::remove_dir_all(&p).is_ok());
-            } else if old(&p.join(".part"), DAY) {
-                let _ = std::fs::remove_file(p.join(".part"));
+    for bot in at::names(&bots) {
+        let Ok(att) = at::dir(&bots, &bot, false).and_then(|b| at::dir(&b, "attachments", false)) else { continue };
+        for d in at::names(&att) {
+            let tg = d.strip_prefix("tg-").is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()));
+            let Some(st) = at::stat(&att, &d).ok().filter(|st| tg && at::is_dir(st)) else { continue };
+            if older(&st, DAY * TG_KEEP_DAYS as u32) {
+                gone += usize::from(at::remove_tree(&att, &d).is_ok());
+            } else if let Ok(dir) = at::dir(&att, &d, false) {
+                for p in at::names(&dir).into_iter().filter(|n| n.starts_with(".part")) {
+                    if at::stat(&dir, &p).is_ok_and(|st| !at::is_dir(&st) && older(&st, DAY)) {
+                        let _ = at::unlink(&dir, &p, false);
+                    }
+                }
             }
         }
     }
@@ -1013,11 +1006,24 @@ async fn send_queued(app: &App, tg: &Tg) {
     }
 }
 
-/// The Bot's text without its "Send file: /path" lines, and those paths, at most MAX_FILES.
+/// The Bot's text without its "Send file: /path" lines, and those paths, at most MAX_FILES. Only a line of
+/// its own, as written: one in a code block (fenced or indented) or a quote is an example, and stays text.
 fn files_to_send(text: &str) -> (String, Vec<String>) {
-    let (mut keep, mut files) = (vec![], vec![]);
+    let (mut keep, mut files, mut fence) = (vec![], vec![], None::<&str>);
     for line in text.lines() {
-        match line.trim().strip_prefix(SEND_FILE).map(str::trim) {
+        let t = line.trim_start();
+        let indent = line.len() - t.len();
+        if indent < 4 {
+            if let Some(f) = fence {
+                if t.starts_with(f) {
+                    fence = None;
+                }
+            } else if let Some(f) = ["```", "~~~"].into_iter().find(|f| t.starts_with(f)) {
+                fence = Some(f);
+            }
+        }
+        let quoted = t.starts_with('>') || indent >= 4 || fence.is_some();
+        match t.strip_prefix(SEND_FILE).map(str::trim).filter(|_| !quoted) {
             Some(path) if path.starts_with('/') => files.push(path.to_string()),
             _ => keep.push(line),
         }
@@ -1105,27 +1111,41 @@ async fn settle(app: &App, id: i64, result: Result<Value, Fail>, what: &str) {
     pause(app, &f, what).await;
 }
 
-/// The file `path` a Bot asked to send, opened, if it may go: a regular file reached without a final link, at most
-/// MAX_OUT, really under the workspace (not in DATA_DIR) or the Bot's own attachments, and not `.env*` or a
-/// database. Checked on the open file, so a path swapped afterwards changes nothing. (file, name, size).
+/// Where a Bot's files may be sent from: its own attachments, and the workspace's `outbox` folder.
+const OUTBOX: &str = "outbox";
+
+/// Names never sent: keys, certificates, databases, environment files.
+fn sensitive(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with(".env") || n.starts_with("id_") || ["authorized_keys", "known_hosts", ".netrc", ".git-credentials"].contains(&n.as_str())
+        || [".pem", ".key", ".p12", ".pfx", ".kdbx", ".db", ".db-wal", ".db-shm", ".db-journal"].iter().any(|e| n.ends_with(e))
+        || n.contains(".sqlite")
+}
+
+/// The file `path` a Bot asked to send, opened, if it may go: under `DATA_DIR/bots/<bot>/attachments` or
+/// `WORKSPACE_DIR/outbox`, as written (no `..`), every folder from there on and the file itself opened
+/// without following a link; a regular file with no other hard link, at most MAX_OUT, and not a sensitive
+/// name. Checked on the open file, so a path swapped afterwards changes nothing. (file, name, size).
 fn allowed(app: &App, bot: &str, path: &str) -> Option<(std::fs::File, String, u64)> {
-    use std::os::fd::AsRawFd;
-    use std::os::unix::fs::OpenOptionsExt;
-    if !path.starts_with('/') {
-        return None;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::{Component, Path};
+    let path = Path::new(path);
+    let roots: [(&Path, Vec<&str>); 2] = [(&app.cfg.data_dir, vec!["bots", bot, "attachments"]), (&app.cfg.workspace, vec![OUTBOX])];
+    let (base, mut names, rest) = roots.into_iter().find_map(|(base, names)| {
+        let rest = path.strip_prefix(names.iter().fold(base.to_path_buf(), |p, n| p.join(n))).ok()?;
+        Some((base, names, rest))
+    })?;
+    for c in rest.components() {
+        match c {
+            Component::Normal(n) => names.push(n.to_str()?),
+            _ => return None,
+        }
     }
-    let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()?;
-    let real = std::fs::read_link(format!("/proc/self/fd/{}", f.as_raw_fd())).ok()?;
-    let size = f.metadata().ok().filter(|m| m.is_file() && m.len() <= MAX_OUT)?.len();
-    let root = |p: &std::path::Path| p.canonicalize().ok();
-    let (att, ws, data) = (root(&app.bot_dir(bot).join("attachments")), root(&app.cfg.workspace), root(&app.cfg.data_dir));
-    let under = |r: &Option<PathBuf>| r.as_ref().is_some_and(|r| real.starts_with(r));
-    // In DATA_DIR only the attachments, and the workspace if it is there.
-    let in_ws = under(&ws) && (!under(&data) || matches!((&ws, &data), (Some(w), Some(d)) if w.starts_with(d)));
-    let place = under(&att) || in_ws;
-    let name = real.file_name()?.to_str()?;
-    let secret = name == ".env" || name.starts_with(".env.") || name.contains(".sqlite");
-    (place && !secret).then(|| (f, crate::frontend::safe_name(name).unwrap_or_else(|| "file".into()), size))
+    let name = names.pop().filter(|n| !sensitive(n))?;
+    let dir = at::walk(base, &names, false).ok()?;
+    let f = at::file(&dir, name, libc::O_RDONLY | libc::O_NONBLOCK).ok()?;
+    let size = f.metadata().ok().filter(|m| m.is_file() && m.nlink() == 1 && m.len() <= MAX_OUT)?.len();
+    Some((f, crate::frontend::safe_name(name).unwrap_or_else(|| "file".into()), size))
 }
 
 /// Sends a file a Bot named, checked now: a picture up to PHOTO_MAX as a photo (as a document if Telegram
@@ -1627,7 +1647,8 @@ mod tests {
     async fn an_answer_sends_the_files_it_names() {
         let app = app("send");
         app.db.create_bot("Main", "#000", "circle", "nope", None, true);
-        let ws = app.cfg.workspace.clone();
+        let ws = app.cfg.workspace.join(OUTBOX);
+        std::fs::create_dir_all(&ws).unwrap();
         std::fs::write(ws.join("a.png"), "PNGDATA").unwrap();
         std::fs::write(ws.join("r b.pdf"), "PDFDATA").unwrap();
         let (tg, seen) = fake(|_, _| ok(json!({}))).await;
@@ -1657,46 +1678,111 @@ mod tests {
         use std::os::unix::fs::symlink;
         let app = app("bounds");
         let b = app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        let other = app.db.create_bot("Other", "#000", "circle", "nope", None, false);
         let (ws, data) = (app.cfg.workspace.clone(), app.cfg.data_dir.clone());
+        let out = ws.join(OUTBOX);
         let outside = std::env::temp_dir().join(format!("sb-tg-outside-{}", std::process::id()));
         std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(out.join("sub")).unwrap();
         std::fs::write(outside.join("secret.txt"), "x").unwrap();
         std::fs::write(ws.join("ok.txt"), "x").unwrap();
-        std::fs::write(ws.join(".env"), "x").unwrap();
-        std::fs::write(ws.join("copy.sqlite-wal"), "x").unwrap();
-        std::fs::write(data.join("vapid.key"), "x").unwrap();
-        std::fs::File::create(ws.join("huge.bin")).unwrap().set_len(MAX_OUT + 1).unwrap();
-        symlink(ws.join("ok.txt"), ws.join("link.txt")).unwrap();
-        symlink(&outside, ws.join("out")).unwrap();
+        std::fs::write(data.join("notes.txt"), "x").unwrap();
+        for n in ["ok.txt", "sub/ok2.txt", ".env", ".env.local", "copy.sqlite-wal", "app.db", "cert.pem", "vapid.key", "id_ed25519", "authorized_keys"] {
+            std::fs::write(out.join(n), "x").unwrap();
+        }
+        std::fs::File::create(out.join("huge.bin")).unwrap().set_len(MAX_OUT + 1).unwrap();
+        symlink(out.join("ok.txt"), out.join("link.txt")).unwrap();
+        symlink(&outside, out.join("away")).unwrap();
+        std::fs::hard_link(data.join("app.sqlite"), out.join("alias.txt")).unwrap();
+        let fifo = std::ffi::CString::new(out.join("fifo.txt").to_str().unwrap()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
         let att = app.bot_dir(&b.id).join("attachments/tg-1");
         std::fs::create_dir_all(&att).unwrap();
         std::fs::write(att.join("in.txt"), "x").unwrap();
+        // Another Bot's attachments made a link to DATA_DIR: not a way in.
+        std::fs::create_dir_all(app.bot_dir(&other.id)).unwrap();
+        symlink(&data, app.bot_dir(&other.id).join("attachments")).unwrap();
         let (tg, seen) = fake(|_, _| ok(json!({}))).await;
-        let bad = [
+        let mut bad = vec![
             outside.join("secret.txt"),
-            ws.join("out/secret.txt"),
-            ws.join("link.txt"),
-            ws.join(".env"),
-            ws.join("copy.sqlite-wal"),
+            ws.join("ok.txt"),
+            data.join("notes.txt"),
             data.join("app.sqlite"),
-            data.join("vapid.key"),
-            ws.join("huge.bin"),
-            ws.join("missing.txt"),
-            ws.join("../vapid.key"),
+            out.join("away/secret.txt"),
+            out.join("link.txt"),
+            out.join("alias.txt"),
+            out.join("fifo.txt"),
+            out.join("huge.bin"),
+            out.join("missing.txt"),
+            out.join("sub/../ok.txt"),
+            att.join("../../../../notes.txt"),
         ];
+        bad.extend(["vapid.key", ".env", ".env.local", "copy.sqlite-wal", "app.db", "cert.pem", "id_ed25519", "authorized_keys"].map(|n| out.join(n)));
         for p in &bad {
             let (asked, answer) = answered(&app, &format!("Send file: {}", p.display()));
+            let started = std::time::Instant::now();
             assert_eq!(send_answer(&app, &tg, &asked, &answer).await, ["failed"], "{}", p.display());
+            assert!(started.elapsed() < Duration::from_secs(2), "a FIFO never blocks");
             send_queued(&app, &tg).await; // the notice
             let s = sent(&seen);
             let name = p.file_name().unwrap().to_string_lossy().replace(' ', "_");
             assert!(s.len() == 1 && s[0].0 == "sendMessage" && s[0].1.contains(&format!("File non inviato (non consentito o non trovato): {name}")), "{s:?}");
             assert!(!s[0].1.contains(&*outside.to_string_lossy()) && !s[0].1.contains(&*ws.to_string_lossy()), "never the path");
         }
-        for p in [ws.join("ok.txt"), att.join("in.txt")] {
+        // As the Bot with the linked attachments: refused too.
+        let p = app.bot_dir(&other.id).join("attachments/notes.txt");
+        assert!(allowed(&app, &other.id, p.to_str().unwrap()).is_none());
+        for p in [out.join("ok.txt"), out.join("sub/ok2.txt"), att.join("in.txt")] {
             let (asked, answer) = answered(&app, &format!("Send file: {}", p.display()));
             assert_eq!(send_answer(&app, &tg, &asked, &answer).await, ["sent"], "{}", p.display());
         }
+        std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[test]
+    fn send_file_lines_in_examples_stay_text() {
+        let text = "Ecco:\n```\nSend file: /a\n```\n> Send file: /b\n    Send file: /c\n~~~md\nSend file: /d\n~~~\n  Send file: /e\nSend file: relative\n`Send file: /f`";
+        let (kept, files) = files_to_send(text);
+        assert_eq!(files, ["/e"]);
+        assert_eq!(kept, text.replace("\n  Send file: /e", ""));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_download_never_writes_through_what_was_planted() {
+        use std::os::unix::fs::symlink;
+        let app = app("planted");
+        let b = app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        let outside = std::env::temp_dir().join(format!("sb-tg-planted-{}", std::process::id()));
+        std::fs::create_dir_all(&outside).unwrap();
+        for n in ["victim", "target"] {
+            std::fs::write(outside.join(n), "old").unwrap();
+        }
+        let dir = app.bot_dir(&b.id).join("attachments/tg-7");
+        std::fs::create_dir_all(&dir).unwrap();
+        // A hard link and a FIFO under the old download name, and a link at the final name.
+        std::fs::hard_link(outside.join("victim"), dir.join(".part")).unwrap();
+        let fifo = std::ffi::CString::new(dir.join(".part-x").to_str().unwrap()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        symlink(outside.join("target"), dir.join("a.txt")).unwrap();
+        let (tg, _) = files(b"new".to_vec(), 3).await;
+        let doc = json!({ "file_id": "f", "file_name": "a.txt", "file_size": 3 });
+        let (msg, _) = handled(&app, &tg, update(7, json!({ "document": doc }))).await;
+        assert!(msg.unwrap().text.contains("File path: "));
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"new");
+        assert!(!std::fs::symlink_metadata(dir.join("a.txt")).unwrap().file_type().is_symlink());
+        assert_eq!(saved(&app, &b.id), [("tg-7".into(), 0o700), ("tg-7/a.txt".into(), 0o600)]);
+        for n in ["victim", "target"] {
+            assert_eq!(std::fs::read(outside.join(n)).unwrap(), b"old", "{n}");
+        }
+        // attachments, or bots, made a link: no download at all.
+        let other = app.db.create_bot("Ann", "#000", "circle", "nope", None, false);
+        std::fs::create_dir_all(app.bot_dir(&other.id)).unwrap();
+        symlink(&outside, app.bot_dir(&other.id).join("attachments")).unwrap();
+        let (msg, r) = handled(&app, &tg, update(8, json!({ "caption": "/ann leggi", "document": doc }))).await;
+        assert!(msg.as_ref().is_some_and(|m| m.text.contains("(non scaricato: cartella degli allegati non disponibile)")), "{r:?} {msg:?}");
+        assert!(!outside.join("tg-8").exists());
         std::fs::remove_dir_all(&outside).unwrap();
     }
 
@@ -1704,7 +1790,8 @@ mod tests {
     async fn a_refused_photo_goes_once_as_a_document_and_an_unsure_one_never_again() {
         let app = app("photo-out");
         app.db.create_bot("Main", "#000", "circle", "nope", None, true);
-        let ws = app.cfg.workspace.clone();
+        let ws = app.cfg.workspace.join(OUTBOX);
+        std::fs::create_dir_all(&ws).unwrap();
         std::fs::write(ws.join("p.png"), "PNG").unwrap();
         std::fs::File::create(ws.join("big.png")).unwrap().set_len(PHOTO_MAX + 1).unwrap();
         let (tg, seen) = fake(|p, _| if p.ends_with("/sendPhoto") { (400, br#"{"ok":false,"description":"Bad Request: IMAGE_PROCESS_FAILED"}"#.to_vec()) } else { ok(json!({})) }).await;
@@ -1737,6 +1824,7 @@ mod tests {
         std::fs::create_dir_all(outside.join("tg-9")).unwrap();
         std::fs::write(outside.join("keep"), "x").unwrap();
         std::fs::write(att.join("tg-2/.part"), "x").unwrap();
+        std::fs::write(att.join("tg-2/.part-ab12"), "x").unwrap();
         std::fs::write(att.join("tg-3/.part"), "x").unwrap();
         symlink(&outside, att.join("tg-4")).unwrap();
         symlink(&outside, att.join("tg-1/link")).unwrap();
@@ -1748,14 +1836,23 @@ mod tests {
             touch(&att.join(p), ago(31));
         }
         touch(&att.join("tg-2/.part"), ago(2));
+        touch(&att.join("tg-2/.part-ab12"), ago(2));
         touch(&outside, ago(40));
         touch(&outside.join("tg-9"), ago(40));
         assert_eq!(sweep(&dir.join("data"), std::time::SystemTime::now()), 1);
         let mut left: Vec<String> = std::fs::read_dir(&att).unwrap().map(|d| d.unwrap().file_name().into_string().unwrap()).collect();
         left.sort();
         assert_eq!(left, ["0123abcd", "tg-2", "tg-3", "tg-4", "tg-x"]);
-        assert!(!att.join("tg-2/.part").exists() && att.join("tg-3/.part").exists() && att.join("tg-2/f").exists());
+        assert!(!att.join("tg-2/.part").exists() && !att.join("tg-2/.part-ab12").exists() && att.join("tg-3/.part").exists() && att.join("tg-2/f").exists());
         assert!(outside.join("keep").exists() && outside.join("tg-9").exists(), "links not followed");
+        // DATA_DIR/bots itself a link: nothing at all.
+        let far = dir.join("far/b9/attachments/tg-5");
+        std::fs::create_dir_all(&far).unwrap();
+        touch(&far, ago(40));
+        std::fs::create_dir_all(dir.join("data2")).unwrap();
+        symlink(dir.join("far"), dir.join("data2/bots")).unwrap();
+        assert_eq!(sweep(&dir.join("data2"), std::time::SystemTime::now()), 0);
+        assert!(far.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
