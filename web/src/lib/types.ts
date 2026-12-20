@@ -262,3 +262,23 @@ export interface Stats {
   rateLimits: RateReading[];
   suggestions: { id: string; text: string; evidence: Record<string, unknown> }[];
 }
+
+/** GET /api/backups (user only). `dir` is a folder name, never a path. */
+export interface BackupItem { name: string; kind: "auto" | "manual" | "pre-restore" | "uploaded"; size: number; createdAt: number; attachments: boolean; encrypted: boolean }
+export interface BackupList {
+  dir: string;
+  items: BackupItem[];
+  last: { at: number | null; ok: boolean | null; error: string | null };
+  next: number | null;
+  lastRestore: { at: number; ok: boolean; error: string | null; source: string } | null;
+  disk: { free: number; total: number };
+}
+/** POST /api/backups/{name}/check: the dry run. `blockers` non empty = it can't be restored now. */
+export interface BackupReport {
+  ok: boolean; createdAt: number; commit: string; attachments: boolean;
+  counts: { bots: number; messages: number; tasks: number; routines: number; memories: number; files: number; bytes: number };
+  diff: { botsAdded: string[]; botsRemoved: string[]; messages: number };
+  neutralize: { queuedTasks: number; queuedMessages: number; telegramPending: number; telegramIn: number };
+  disk: { need: number; free: number };
+  blockers: string[];
+}

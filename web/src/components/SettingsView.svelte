@@ -20,6 +20,7 @@
   import { move } from "../lib/motion.ts";
   import ModelPicker from "./ModelPicker.svelte";
   import Updates from "./Updates.svelte";
+  import Backup from "./Backup.svelte";
   import { debug } from "../lib/debug.svelte.ts";
   import StatsView from "./StatsView.svelte";
 
@@ -38,10 +39,11 @@
     ["limits", "Limits", "users", "Parallel work, daily budget", "Bots"],
     ["stats", "Statistics", "chart", "Usage and where it goes", "Advanced & info"],
     ["tools", "Skills & tools", "bolt", "What the harnesses offer", "Advanced & info"],
+    ["backup", "Backup", "down", "Automatic copies, export, restore", "Advanced & info"],
     ["updates", "Updates", "down", "This server's version", "Advanced & info"],
     ["diagnostics", "Diagnostics", "sliders", "Layout numbers and navigation log for a bug report", "Advanced & info"],
   ];
-  const SECTIONS = $derived(ALL_SECTIONS.filter(([k]) => (k !== "account" && k !== "stats") || store.password)); // no password, no login to end
+  const SECTIONS = $derived(ALL_SECTIONS.filter(([k]) => (k !== "account" && k !== "stats" && k !== "backup") || store.password)); // no password, no login to end
   const GROUPS = $derived([...new Set(SECTIONS.map((x) => x[4]))].map((g) => [g, SECTIONS.filter((x) => x[4] === g)] as const));
   const shown = (s: string) => store.settingsSection === s;
   const here = $derived(SECTIONS.find(([k]) => k === store.settingsSection) ?? SECTIONS[0]);
@@ -85,6 +87,10 @@
   const SESSIONS: [string, string, string][] = [
     ["session_days", "Sign-in lasts", "Days, then every device signs in again. Recommended 30."],
     ["session_idle_days", "Unused for", "Days without use that end a sign-in. Recommended 7."],
+  ];
+  const BACKUP: [string, string, string][] = [
+    ["backup_hours", "Every (hours)", "How often a copy is made. 0 turns automatic copies off. Recommended 24."],
+    ["backup_keep", "Keep", "How many automatic copies to keep; older ones are deleted. Recommended 7."],
   ];
   const SOURCE: Record<string, string> = { env: "from .env", default: "default" };
 
@@ -314,6 +320,12 @@
       {/if}
     </section>
 
+    <section id="set-backup" class="set-sec" hidden={!shown("backup") || !store.password} aria-label="Backup">
+      {@render head("Backup", "Copies of this server's chats, tasks, routines, settings and memories, kept on its own disk")}
+      {@render serverPart(backupSettings)}
+      <Backup active={store.settingsOpen && shown("backup") && !!store.password} />
+    </section>
+
     <section id="set-updates" class="set-sec" hidden={!shown("updates")} aria-label="Updates">
       {@render head("Updates", "This server's version, from origin/main of its source checkout")}
       <Updates active={store.settingsOpen && shown("updates")} />
@@ -348,6 +360,15 @@
       <span>{server!.telegram.on ? "Answer from your phone when the browser is closed. Off: only for requests sent from Telegram." : "Telegram is not set up on this server."}</span>
       {@render note(s)}</label>
     <input type="checkbox" role="switch" id="set-tg" checked={!!s.value} disabled={!server!.telegram.on} onchange={(e) => save(s, e.currentTarget.checked, e.currentTarget)} />
+  </div>{/if}
+{/snippet}
+
+{#snippet backupSettings()}
+  {@render steps(BACKUP)}
+  {@const a = setting("backup_attachments")}
+  {#if a}<div class="field-switch">
+    <label for="set-bk-att"><b>Include attachments</b><span>Files sent to the Bots. Makes each copy bigger.</span>{@render note(a)}</label>
+    <input type="checkbox" role="switch" id="set-bk-att" checked={!!a.value} onchange={(e) => save(a, e.currentTarget.checked, e.currentTarget)} />
   </div>{/if}
 {/snippet}
 
