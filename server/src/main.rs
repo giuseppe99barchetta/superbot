@@ -2,6 +2,7 @@
 //! on its harness (Claude Code, Codex, or Pi); serves the web app and its API.
 
 mod adapters;
+mod backup;
 mod cron;
 mod db;
 mod login;

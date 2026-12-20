@@ -43,7 +43,7 @@ fn report(data_dir: &Path, at: i64) -> Value {
 }
 
 /// (free, total) bytes of the file system holding `dir`.
-fn disk(dir: &Path) -> Option<(u64, u64)> {
+pub(crate) fn disk(dir: &Path) -> Option<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
     let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
