@@ -605,7 +605,7 @@ impl App {
         self.init_bot_files(&bot);
         let from = || msg.from_bot.as_deref().and_then(|id| self.db.bot(id)).map(|b| format!("{} (id {})", b.name, b.id)).unwrap_or("another Bot".into());
         let task = dir.and_then(|_| self.db.task(msg.id));
-        let route = task.as_ref().and_then(|t| self.route(&bot, t, &msg.text)).filter(Route::routed);
+        let route = task.as_ref().and_then(|t| self.route(&bot, t, &msg.text)).filter(|r| r.routed() && r.harness == bot.harness); // a decision made for another harness (the Bot was switched) is not reused
         let effort = route.as_ref().and_then(|r| r.effort.clone()).or(bot.effort.clone());
         let up = route.as_ref().filter(|_| router::load(&self.db).is_ok_and(|p| p.auto_escalate));
         let up = if up.is_some() { " If this is beyond you, run `botctl escalate \"<why>\"` and stop." } else { "" };

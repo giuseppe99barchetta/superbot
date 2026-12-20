@@ -25,3 +25,4 @@ Date: 2026-12-20. Status: accepted.
 - `words` rules are coarse ("token" in a UI task picks `high`); `--kind` wins, and the statistics show how often `words` decided.
 - The saving is an estimate: another model uses a different number of tokens. With a subscription the real limit is the weekly window; the stats show tokens per model.
 - Bots run as the same system user and could write the database, as they can already write `tasks.model`.
+- Known limits, accepted: the E2 continue and a manual `--continue` of the same task can run together; `POST /api/tasks/{id}/escalate` trusts the `from` of the body (same system user as every Bot endpoint), so the worst case is one more step within `max_steps` and the caps.

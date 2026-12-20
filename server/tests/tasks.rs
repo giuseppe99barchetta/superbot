@@ -6172,3 +6172,22 @@ fn recall_off_makes_no_index() {
     assert!(!s.dir.join("data/recall.sqlite").exists());
     assert!(!s.read("args").contains("botctl recall"), "no line in the prompt");
 }
+
+#[test]
+fn a_decision_for_another_harness_is_not_reused() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    bot_auth(&s);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.router(&routing(r#""Ben""#));
+    let one = s.delegate(&a, &["--kind", "security", "Ben", "Check the header"]);
+    s.delivered(&a, one);
+    assert_eq!(s.route(one).unwrap().1, "opus");
+    // The Bot moves to Codex; a retry copies the stored decision, which must not reach Codex.
+    let db = rusqlite::Connection::open(s.dir.join("data/app.sqlite")).unwrap();
+    db.execute("UPDATE bots SET harness = 'codex' WHERE id = ?", [&b]).unwrap();
+    s.script(&b, r#"echo '{"type":"item.completed","item":{"type":"agent_message","text":"dan"}}'; echo '{"type":"turn.completed"}'"#);
+    let again = s.json("POST", &format!("/api/tasks/{one}/retry"), Value::Null)["id"].as_i64().unwrap();
+    s.delivered_later(&a, again);
+    let args = s.read("args");
+    assert!(args.contains("exec") && !args.contains("-m opus"), "{args}");
+}
