@@ -92,7 +92,10 @@ export interface Task {
   costUsd?: number | null; // API-equivalent, all runs of the task since the cost was verified; an older server leaves it out
   costUnverifiedUsd?: number | null; // older runs, which counted a session's earlier runs again: at most this
   draft?: string | null; // the live answer tail, only while running
+  kind?: string | null; // --kind, for the router
+  route?: TaskRoute | null; // how the router picked its model; null/absent = it didn't
 }
+export interface TaskRoute { level: string | null; model: string; effort: string | null; source: string; cap: string | null; step: number }
 
 export interface UsageTotals {
   runs: number;
@@ -261,6 +264,19 @@ export interface Stats {
   odd: { zeroTokenRuns: number; partialRuns: number; retriedRuns: number; unknownCostRuns: number; noUsageRuns: number };
   rateLimits: RateReading[];
   suggestions: { id: string; text: string; evidence: Record<string, unknown> }[];
+  router?: RouterStats; // absent on a server from before the router
+}
+export interface RouterGroup { key: string; tasks: number; costUsd: number; tokens: number; upPct: number }
+export interface RouterStats {
+  tasks: number; byLevel: RouterGroup[]; bySource: RouterGroup[]; tokensByModel: RouterGroup[];
+  chains: number; chainsUp: number; chainsUpPct: number; estSavedUsd: number; estWastedUsd: number; estNetUsd: number; unpricedTasks: number;
+}
+
+/** GET/PUT /api/router (user only). `line` is the 1-based line of `error` in `text`. */
+export interface RouterView {
+  text: string; saved: boolean; enabled: boolean; valid: boolean; error: string | null; line: number | null; warnings: string[]; defaults: string;
+  week: { utilization: number; resetsAt: number } | null;
+  bots: { id: string; name: string; harness: string; routed: boolean; levels: Record<string, { model: string; effort: string | null }> }[];
 }
 
 /** GET /api/backups (user only). `dir` is a folder name, never a path. */

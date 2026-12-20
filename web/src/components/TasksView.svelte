@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { routeBadge } from "../lib/router.ts";
   // Developer B: the tasks dashboard. Stats, a timeline with one row per Bot (overlapping tasks stack), the selected
   // task's steps, tokens and cost. 6 h and Today come from store.board (24 h, re-read on task updates); 7 days reads
   // its own list each time the board changes.
@@ -108,7 +109,7 @@
   function select(t: Task) {
     move(store.phone ? "view" : "panel", () => store.openTask(t.id));
   }
-  const label = (t: Task, name: string) => `#${t.id} ${t.title || t.text || "Task"}, ${name}, ${LABEL[ST(t)].toLowerCase()}, ${duration(end(t) - start(t))}${costText(t.costUsd, t.costUnverifiedUsd) ? `, ${costText(t.costUsd, t.costUnverifiedUsd)}` : ""}${t.project ? `, project ${t.project}` : ""}`;
+  const label = (t: Task, name: string) => `#${t.id} ${t.title || t.text || "Task"}, ${name}, ${LABEL[ST(t)].toLowerCase()}, ${duration(end(t) - start(t))}${costText(t.costUsd, t.costUnverifiedUsd) ? `, ${costText(t.costUsd, t.costUnverifiedUsd)}` : ""}${t.project ? `, project ${t.project}` : ""}${routeBadge(t) ? `, model ${routeBadge(t)}` : ""}`;
   const steps = (t: Task) => [
     { st: "done", what: "Queued", at: t.createdAt },
     { st: t.startedAt ? "done" : "todo", what: "Started", at: t.startedAt },
@@ -177,6 +178,7 @@
                 <b>{t.title || t.text || `Task #${t.id}`}</b>
                 <span>{#if bot}<Avatar {bot} size={22} />{/if}{bot?.name ?? t.botName ?? "Deleted Bot"}</span>
                 <small>#{t.id} · {duration(end(t) - start(t))}{t.phase ? ` · ${t.phase}` : ""}</small>
+                {#if routeBadge(t)}<small data-route>{routeBadge(t)}</small>{/if}
                 {#if t.waitsFor}<small>Waiting for #{t.waitsFor}</small>{/if}
               </button>
             {:else}<p>No tasks</p>{/each}
@@ -222,7 +224,7 @@
       </ol>
       <dl class="facts">
         <dt>Task</dt><dd>#{task.id}{task.attempts > 1 ? ` · attempt ${task.attempts}` : ""}</dd>
-        <dt>Model</dt><dd>{task.model || b?.model || "Default model"}</dd>
+        <dt>Model</dt><dd>{task.model || b?.model || "Default model"}{#if routeBadge(task)} <span class="tag" data-route>{routeBadge(task)}</span>{/if}</dd>{#if task.route?.cap}<dt></dt><dd class="fine">Lowered by a limit: {task.route.cap}</dd>{/if}
         {#if detail?.usage}
           <dt>Tokens</dt><dd class="num">{tokens(detail.usage.input)} in · {tokens(detail.usage.output)} out</dd>
           {#if costText(detail.usage.costUsd, detail.usage.costUnverifiedUsd)}<dt>Cost</dt><dd>{costText(detail.usage.costUsd, detail.usage.costUnverifiedUsd)} API-equivalent</dd>{/if}

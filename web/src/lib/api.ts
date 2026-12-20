@@ -1,5 +1,5 @@
 // The server's HTTP API, typed. Errors throw with the server's message and `status`; none when no answer came.
-import type { Away, BackupItem, BackupList, BackupReport, Bot, Health, Limits, Message, Model, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Tools, UpdateState, UsageRow, VersionView, Stats } from "./types.ts";
+import type { RouterView, Away, BackupItem, BackupList, BackupReport, Bot, Health, Limits, Message, Model, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Tools, UpdateState, UsageRow, VersionView, Stats } from "./types.ts";
 
 // The login cookie counts on writes only with this header (botd's CSRF check): another site can't send it.
 const OURS = { "x-requested-with": "SuperBot" };
@@ -20,7 +20,7 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401) loggedOut();
-  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status, retryAfter: data.retryAfter, blockers: data.blockers });
+  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status, retryAfter: data.retryAfter, blockers: data.blockers, line: data.line });
   return data as T;
 }
 /** For `read`: updates wait for it, so it can't take forever. */
@@ -120,6 +120,10 @@ export const putPushSub = (sub: unknown) => api<unknown>("PUT", "/api/push/subsc
 export const delPushSub = (endpoint: string) => api<unknown>("DELETE", "/api/push/subscription", { endpoint });
 export const pushTest = () => api<{ sent: number; removed: number; failed: number }>("POST", "/api/push/test", {});
 export const presence = (visible: boolean) => api<unknown>("POST", "/api/presence", { visible });
+
+// Model router (user only). A refused policy comes back as 400 {error, line}.
+export const getRouter = () => get<RouterView>("/api/router");
+export const putRouter = (text: string | null) => api<RouterView>("PUT", "/api/router", { text });
 
 // Backups (user only). A passphrase only ever goes in a JSON body, never in the address.
 export const getBackups = () => get<BackupList>("/api/backups");

@@ -144,6 +144,20 @@
       <p class="fine">Output size is measured in characters; tokens are about a quarter of that (est.).</p>
     {:else}<p class="fine">No tool data for this period (Claude Code reports it).</p>{/if}
 
+    {#if data.router?.tasks}
+      {@const r = data.router}
+      <h5>Model router</h5>
+      <div class="table-wrap"><table>
+        <caption class="sr-only">Tasks the router decided, by level</caption>
+        <thead><tr><th scope="col">Level</th><th scope="col">Tasks</th><th scope="col">Cost</th><th scope="col">Went up</th></tr></thead>
+        <tbody>{#each r.byLevel as g (g.key)}<tr><th scope="row">{g.key}</th><td>{g.tasks}</td><td>{usd(g.costUsd)}</td><td>{Math.round(g.upPct)}%</td></tr>{/each}</tbody></table></div>
+      <ul class="stat-list">
+        <li><b>Chains that went up a level</b><span>{r.chainsUp} of {r.chains} ({Math.round(r.chainsUpPct)}%)</span></li>
+        <li><b>Estimated saving, net</b><span>{usd(r.estNetUsd)} <small>est.</small></span></li>
+      </ul>
+      <p class="fine">Estimate: the tasks' cost at the Bot's own model, minus the cost at the model picked, minus the attempts that had to be redone. It uses the relative prices in the policy, not what each model would really have used.{r.unpricedTasks ? ` ${r.unpricedTasks} task${r.unpricedTasks > 1 ? "s" : ""} without a price are left out.` : ""} Tasks with a model you named are not counted.</p>
+    {/if}
+
     <h5>Runs that did not go well</h5>
     <ul class="stat-list">
       {#each data.ends as e (e.end)}<li><b>{END[e.end] ?? e.end}</b><span>{e.runs}</span></li>{/each}
