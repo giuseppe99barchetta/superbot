@@ -11,7 +11,7 @@ const bodies: any[] = []; // the JSON of every request with a body
 globalThis.fetch = (async (path: string, init?: RequestInit) => {
   calls.push(`${init?.method ?? "GET"} ${path}`);
   if (typeof init?.body === "string") bodies.push(JSON.parse(init.body));
-  path = path.replace(/since=\d+/, "since=");
+  path = path.replace(/since=\d+/, "since=").replace(/name=pasted-text-[\d-]+\.txt/, "name=pasted");
   if (!(path in routes)) return { ok: false, status: 404, json: async () => ({ error: "Not found" }) };
   const body = await routes[path];
   if (body instanceof TypeError) throw body; // no answer at all: the request may or may not have arrived
@@ -418,17 +418,77 @@ test("editing the text drops the old error and its Retry", async () => {
   assert.equal(s.sending.p, undefined);
 });
 
-test("over 100,000 characters: refused here with a clear error, draft kept, nothing sent", async () => {
+const LONG = "é".repeat(100_001);
+const up = (n: number) => calls.filter((c) => c.startsWith("POST /api/bots/p/attachments")).length;
+
+test("over 100,000 characters: uploaded as a .txt, a short attachment message goes, draft emptied", async () => {
   const s = fresh();
   await s.load();
-  const long = "a".repeat(100_001);
-  s.input = long;
+  s.input = LONG;
+  routes["/api/bots/p/attachments?name=pasted"] = { name: "x", path: "/data/p/pasted.txt" };
+  routes["/api/bots/p/messages"] = msg(9, "p");
+  bodies.length = 0;
+  assert.equal(await s.send(), true);
+  assert.match(bodies[0].text, /^Attachment: pasted-text-\d{8}-\d{6}\.txt\nFile path: \/data\/p\/pasted\.txt\n.*100,000/s);
+  assert.ok(bodies[0].text.length < 600);
+  assert.equal(s.input, "");
+  assert.equal(s.sending.p, undefined);
+  assert.match(s.toasts.at(-1)!.text, /sent as a text file/);
+});
+
+test("long text: a retry after the upload worked does not upload again, same clientId", async () => {
+  const s = fresh();
+  await s.load();
+  s.input = LONG;
+  routes["/api/bots/p/attachments?name=pasted"] = { name: "x", path: "/data/p/pasted.txt" };
+  routes["/api/bots/p/messages"] = refuse(503);
+  bodies.length = 0;
+  calls.length = 0;
+  assert.equal(await s.send(), false);
+  assert.equal(s.sending.p?.state, "unsure");
+  routes["/api/bots/p/messages"] = msg(9, "p");
+  assert.equal(await s.resend("p"), true);
+  assert.equal(up(0), 1);
+  assert.equal(bodies[0].clientId, bodies[1].clientId);
+  assert.equal(bodies[0].text, bodies[1].text);
+});
+
+test("long text: a failed upload keeps the draft and offers Retry", async () => {
+  const s = fresh();
+  await s.load();
+  s.input = LONG;
+  routes["/api/bots/p/attachments?name=pasted"] = refuse(500, "disk full");
+  calls.length = 0;
+  assert.equal(await s.send(), false);
+  assert.equal(s.sending.p?.state, "failed");
+  assert.match(s.sending.p!.error, /disk full/);
+  assert.equal(calls.some((c) => c.includes("/messages")), false);
+  assert.equal(s.input, LONG);
+});
+
+test("over 10 MB even as a file: refused with a clear error, nothing uploaded or sent", async () => {
+  const s = fresh();
+  await s.load();
+  const huge = "a".repeat(10 * 1024 * 1024 + 1);
+  s.input = huge;
   calls.length = 0;
   assert.equal(await s.send(), false);
   assert.equal(calls.length, 0);
   assert.equal(s.sending.p?.state, "toolong");
-  assert.match(s.sending.p!.error, /100,000/);
-  assert.equal(s.input, long);
+  assert.match(s.sending.p!.error, /10 MB/);
+  assert.equal(s.input, huge);
+});
+
+test("a normal text is sent as it is, no upload", async () => {
+  const s = fresh();
+  await s.load();
+  s.input = "hello";
+  routes["/api/bots/p/messages"] = msg(9, "p");
+  bodies.length = 0;
+  calls.length = 0;
+  assert.equal(await s.send(), true);
+  assert.equal(bodies[0].text, "hello");
+  assert.equal(up(0), 0);
 });
 
 test("a suggestion never overwrites a draft or a text being sent", async () => {
