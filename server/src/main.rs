@@ -1076,14 +1076,15 @@ fn updater() -> Result<&'static update::Updater, ApiError> {
     update::get().ok_or_else(|| ApiError(StatusCode::SERVICE_UNAVAILABLE, "Updates are off on this server: set UPDATE_DIR and update.conf (deploy/update/README.md).".into()))
 }
 
-/// `{commit, update: {available, tip, count, commits, checked_at, error?} | null, state: {phase, ...} | null}`.
-async fn version() -> Json<Value> {
+/// `{commit, update: {available, tip, count, commits, checked_at, error?} | null, state: {phase, ...} | null, running}`;
+/// `running` is the number of tasks an update's restart would interrupt.
+async fn version(State(app): State<AppState>) -> Json<Value> {
     let up = update::get();
     let check = match up {
         Some(u) => Some(u.check().await),
         None => None,
     };
-    Json(json!({ "commit": update::commit(), "update": check, "state": up.map(|u| u.state()) }))
+    Json(json!({ "commit": update::commit(), "update": check, "state": up.map(|u| u.state()), "running": app.db.running_tasks() }))
 }
 
 async fn update_state() -> Res {
@@ -1120,7 +1121,9 @@ async fn update_ask(State(app): State<AppState>, Json(v): Json<Value>) -> Result
     if count == 0 {
         return Ok(format!("Already up to date ({}).", &tip[..7]));
     }
-    let text = format!("Update SuperBot to {} ({count} new commit{})", &tip[..7], if count == 1 { "" } else { "s" });
+    let (plural, running) = (|n: i64| if n == 1 { "" } else { "s" }, app.db.running_tasks());
+    let interrupted = if running > 0 { format!("; {running} task{} running now would be interrupted", plural(running)) } else { String::new() };
+    let text = format!("Update SuperBot to {} ({count} new commit{}{interrupted})", &tip[..7], plural(count as i64));
     let answer = app.approve(&bot, caller, &text, app.cfg.ask_timeout).await;
     if answer != "Approved" {
         return Err(ApiError(StatusCode::CONFLICT, format!("{answer}: nothing armed.")));

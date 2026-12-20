@@ -3537,7 +3537,7 @@ const BUILD_COMMIT: &str = match option_env!("SUPERBOT_COMMIT") {
 fn version_without_updates_configured() {
     let s = Server::start();
     let v = s.json("GET", "/api/version", Value::Null);
-    assert_eq!(v, json!({ "commit": BUILD_COMMIT, "update": null, "state": null }), "a build by hand, no update.conf");
+    assert_eq!(v, json!({ "commit": BUILD_COMMIT, "update": null, "state": null, "running": 0 }), "a build by hand, no update.conf");
     assert_eq!(s.http("GET", "/api/update", Value::Null).0, 503);
     // No password: nobody is the user, so nobody starts an update.
     assert_eq!(s.http("POST", "/api/update", json!({ "expect": "0".repeat(40) })).0, 403);
@@ -3647,6 +3647,21 @@ fn botctl_update_arms_only_when_approved() {
     let check = s.ok(&a, &["update", "--check"]);
     let check: Value = serde_json::from_str(&check).unwrap();
     assert_eq!((&check["update"]["tip"], &check["state"]["phase"]), (&json!(tip), &json!("armed")));
+}
+
+#[test]
+fn the_update_card_and_the_version_say_how_many_tasks_would_be_interrupted() {
+    let (s, tip) = update_server(&[("AUTH_PASSWORD", "pw")]);
+    bot_auth(&s);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    assert_eq!(s.json("GET", "/api/version", Value::Null)["running"], 0);
+    s.script(&b, "mark started; await go; say ok");
+    s.delegate(&a, &["Ben", "long"]);
+    s.await_mark("started");
+    assert_eq!(s.json("GET", "/api/version", Value::Null)["running"], 1);
+    let card = update_card(&s, &a);
+    assert_eq!(card["question"]["title"], json!(format!("Update SuperBot to {} (2 new commits; 1 task running now would be interrupted)", &tip[..7])));
+    s.mark("go");
 }
 
 #[test]

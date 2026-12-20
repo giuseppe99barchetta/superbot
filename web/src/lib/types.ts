@@ -234,6 +234,8 @@ export interface VersionView {
   /** null: updates are off on this server. */
   update: { available: boolean; tip?: string; count?: number; commits?: { sha: string; subject: string }[]; checked_at: number; error?: string } | null;
   state: UpdateState | null;
+  /** Tasks running now: an update's restart interrupts them. */
+  running?: number;
 }
 
 /** GET /api/stats: sums of what the runs reported. Fields starting with `est` are estimates, the rest are measured. */
