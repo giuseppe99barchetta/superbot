@@ -4362,6 +4362,26 @@ fn statistics_sum_the_runs_and_keep_the_usage_windows_that_moved() {
 }
 
 #[test]
+fn statistics_group_and_filter_by_project() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    bot_auth(&s);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&b, "say ok");
+    s.user(&b, "no project");
+    s.idle();
+    for (project, text) in [("shop", "one"), ("shop", "two"), ("blog", "three")] {
+        let id = s.delegate(&a, &["--project", project, "Ben", text]);
+        s.delivered(&a, id);
+    }
+    let v = s.json("GET", "/api/stats?days=7", Value::Null);
+    let runs = |name: &str| v["groups"]["project"].as_array().unwrap().iter().find(|g| g["name"] == name).map(|g| g["runs"].as_i64().unwrap());
+    assert_eq!((runs("shop"), runs("blog")), (Some(2), Some(1)), "{}", v["groups"]["project"]);
+    assert_eq!(s.json("GET", "/api/stats?days=7&project=shop", Value::Null)["total"]["runs"], 2);
+    assert_eq!(s.json("GET", "/api/stats?days=7&project=%E2%80%94", Value::Null)["total"]["runs"].as_i64(), runs("—")); // chats and results have no project
+    assert_eq!(s.json("GET", "/api/stats?days=7&project=nope", Value::Null)["total"]["runs"], 0);
+}
+
+#[test]
 fn scheduled_usage_report_and_bot_template() {
     let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD","pw")]);
     let bot=s.json("POST","/api/bots",json!({"name":"Researcher","job":"Compare sources."}));

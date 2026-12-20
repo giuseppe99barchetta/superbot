@@ -248,7 +248,7 @@ export interface StatSession { bot: string; task: number | null; runs: number; a
 export interface RateReading { harness: string; window: string; at: number; utilization: number; resetsAt: number; status: string }
 export interface Stats {
   from: number; to: number; total: StatSums; before: StatSums;
-  groups: Record<"bot" | "model" | "harness" | "effort", StatGroup[]>;
+  groups: Record<"bot" | "model" | "harness" | "effort" | "project", StatGroup[]>;
   perTask: { tasks: number; apiCalls: Spread; toolCalls: Spread; costUsd: Spread; tokens: Spread; peakContext: Spread; top: StatTask[] };
   contextBuckets: { bucket: string; runs: number; costUsd: number | null }[];
   callsPast: { total: number; over100k: number; over150k: number; over200k: number; over250k: number };

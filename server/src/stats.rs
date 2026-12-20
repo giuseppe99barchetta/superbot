@@ -12,11 +12,14 @@ pub struct Filter {
     pub harness: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub project: Option<String>,
 }
 
-// ?1 from, ?2 to, ?3 bot, ?4 harness, ?5 model, ?6 effort.
+// ?1 from, ?2 to, ?3 bot, ?4 harness, ?5 model, ?6 effort, ?7 project.
+const PROJECT: &str = "coalesce((SELECT tk.project FROM tasks tk WHERE tk.id = u.task_id), '—')";
 const W: &str = "u.created_at >= ?1 AND u.created_at < ?2 AND (?3 IS NULL OR u.bot_id = ?3) AND (?4 IS NULL OR u.harness = ?4)
-  AND (?5 IS NULL OR coalesce(u.model, 'default') = ?5) AND (?6 IS NULL OR coalesce(u.effort, 'default') = ?6)";
+  AND (?5 IS NULL OR coalesce(u.model, 'default') = ?5) AND (?6 IS NULL OR coalesce(u.effort, 'default') = ?6)
+  AND (?7 IS NULL OR coalesce((SELECT tk.project FROM tasks tk WHERE tk.id = u.task_id), '—') = ?7)";
 const SUMS: &str = "'runs', COUNT(*), 'input', coalesce(SUM(u.input), 0), 'output', coalesce(SUM(u.output), 0), 'cacheRead', coalesce(SUM(u.cached), 0),
   'cacheCreate', SUM(u.cache_create), 'costUsd', SUM(u.cost_run), 'costUnverifiedUsd', SUM(CASE WHEN u.cost_basis IS NULL THEN u.cost_usd END),
   'apiCalls', SUM(u.turns), 'compactions', SUM(u.compactions)";
@@ -30,7 +33,7 @@ pub fn stats(db: &Db, from: i64, to: i64, f: &Filter) -> Value {
     let c = db.c();
     use rusqlite::types::Value as V;
     let text = |o: &Option<String>| o.clone().map_or(V::Null, V::Text);
-    let p = |from: i64, to: i64| rusqlite::params_from_iter([V::Integer(from), V::Integer(to), text(&f.bot), text(&f.harness), text(&f.model), text(&f.effort)]);
+    let p = |from: i64, to: i64| rusqlite::params_from_iter([V::Integer(from), V::Integer(to), text(&f.bot), text(&f.harness), text(&f.model), text(&f.effort), text(&f.project)]);
     let one = |sql: &str, from: i64, to: i64| -> Value {
         c.query_row(sql, p(from, to), |r| r.get::<_, String>(0)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null)
     };
@@ -55,6 +58,7 @@ pub fn stats(db: &Db, from: i64, to: i64, f: &Filter) -> Value {
     let groups = json!({
         "bot": by("u.bot_id", "coalesce(b.name, u.bot_id)"), "model": by("coalesce(u.model, 'default')", "coalesce(u.model, 'default')"),
         "harness": by("u.harness", "u.harness"), "effort": by("coalesce(u.effort, 'default')", "coalesce(u.effort, 'default')"),
+        "project": by(PROJECT, PROJECT),
     });
     // Per finished task: the runs of one task together.
     let tasks = many(&format!(

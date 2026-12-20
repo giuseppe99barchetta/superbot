@@ -7,9 +7,9 @@
 
   let { active }: { active: boolean } = $props();
   const DAYS = [[1, "24 hours"], [7, "7 days"], [30, "30 days"]] as const;
-  const DIMS = [["bot", "Bot"], ["model", "Model"], ["harness", "Harness"], ["effort", "Effort"]] as const;
-  let days = $state(7), dim = $state<"bot" | "model" | "harness" | "effort">("bot");
-  let filter = $state({ bot: "", harness: "", model: "", effort: "" });
+  const DIMS = [["bot", "Bot"], ["model", "Model"], ["harness", "Harness"], ["effort", "Effort"], ["project", "Project"]] as const;
+  let days = $state(7), dim = $state<"bot" | "model" | "harness" | "effort" | "project">("bot");
+  let filter = $state({ bot: "", harness: "", model: "", effort: "", project: "" });
   let data = $state<Stats | null>(null), limits = $state<Limits | null>(null), error = $state<string | null>(null), loading = $state(false);
   let options = $state<Stats["groups"] | null>(null); // the choices come from the unfiltered view, so a filter can be undone
 
@@ -53,7 +53,7 @@
     <div class="seg" role="radiogroup" aria-label="Period">
       {#each DAYS as [d, label] (d)}<button type="button" role="radio" aria-checked={days === d} onclick={() => (days = d)}>{label}</button>{/each}
     </div>
-    {#each [["bot", "Bot"], ["harness", "Harness"], ["model", "Model"], ["effort", "Effort"]] as const as [k, label] (k)}
+    {#each [["bot", "Bot"], ["harness", "Harness"], ["model", "Model"], ["effort", "Effort"], ["project", "Project"]] as const as [k, label] (k)}
       <label class="stats-filter"><span>{label}</span>
         <select class="input" bind:value={filter[k]}>
           <option value="">All</option>
