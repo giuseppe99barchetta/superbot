@@ -27,7 +27,7 @@ You message Bots like teammates. They finish work end to end and only ask you wh
 ## What you get
 
 <p align="center">
-  <img src="docs/images/superbot-features.png" alt="Features: a team of Bots, memory, routines, Bot to Bot, any agent, approvals (soon)" width="100%">
+  <img src="docs/images/superbot-features.png" alt="Features: a team of Bots, memory, routines, Bot to Bot, any agent, computer use, approvals" width="100%">
 </p>
 
 - **A team of Bots**: named teammates, each with one job, its own chat, and its own memory.
@@ -35,9 +35,10 @@ You message Bots like teammates. They finish work end to end and only ask you wh
 - **Routines**: run a Bot on a schedule. Bots create their own cron jobs.
 - **Bot to Bot**: Bots ask each other for help and pass work along.
 - **Any agent**: Claude Code, Codex, or Pi, through one small adapter each.
-- **Approvals** *(soon)*: Bots pause and ask before risky actions.
+- **Computer use**: each Bot has its own screen to drive a browser and GUI apps. You can watch it live, take over, and hand a login or CAPTCHA back to the Bot.
+- **Approvals**: a Bot can ask you before a risky action (`botctl approve`). You answer in the app or on Telegram. They are voluntary: the harness does not enforce them yet.
 
-Also planned: computer use (Bots drive the browser and GUI apps), skills, and Slack.
+Also planned: shared skills and Slack.
 
 ## How it works
 
@@ -106,7 +107,7 @@ Details: [VM specs](docs/background/grok-bot-computer-specs.md) and [running man
 
 ## Status
 
-Early. Chat with Bots on Claude Code, Codex, or Pi works, with memory, routines, and Bot to Bot. Approvals and computer use are next.
+Early. Chat with Bots on Claude Code, Codex, or Pi works, with memory, routines, and Bot to Bot. Computer use and approvals work too (approvals are not enforced by the harness yet). Next: skills, a vault for secrets, and Slack.
 
 ## License
 
