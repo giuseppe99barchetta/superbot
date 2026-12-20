@@ -8,7 +8,7 @@ function rig() {
   let t = 0; const writes: unknown[] = [];
   const win = new EventTarget() as any, doc = new EventTarget() as any;
   win.history = { state: { depth: 1 }, length: 3, pushState(s: unknown) { writes.push(["push", s]); }, replaceState(s: unknown) { writes.push(["replace", s]); } };
-  win.requestAnimationFrame = (f: () => void) => f(); // the frame at once: the log line lands in the popstate's own timer
+  win.requestAnimationFrame = (f: () => void) => { t += 16; f(); }; // frames at once, 16 ms apart: the lines land in the popstate's own timer
   doc.getAnimations = () => [1, 2];
   doc.visibilityState = "visible";
   const log = createNavLog(() => t);
@@ -36,6 +36,7 @@ test("on: popstate with direction, ua flag, animations and its work; writes insi
   assert.match(t, /sse message {2}\+200ms after popstate/);
   assert.doesNotMatch(t, /late/);
   assert.match(t, /popstate work .*ms \(listeners\+render\), frame/);
+  assert.match(t, /longest frame gap 16\.0ms in 600ms after popstate/);
   assert.deepEqual(r.writes, [["push", { depth: 0 }]]); // the real write still happens
   r.at(1200); assert.equal(r.log.busy(), false);
   r.log.stop(); r.log.note("after");

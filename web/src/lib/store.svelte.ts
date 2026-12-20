@@ -3,7 +3,7 @@
 import * as api from "./api.ts";
 import type { BotPatch } from "./api.ts";
 import type { Bot, TaskStatus, Limits, Message, PendingCard, Routine, ServerEvent, Task, TaskDetail } from "./types.ts";
-import { move } from "./motion.ts";
+import { move, settle } from "./motion.ts";
 import { quote } from "./msg.ts";
 import { money, sumCost } from "./format.ts";
 import { taskDraft } from "./taskdraft.svelte.ts";
@@ -415,7 +415,7 @@ export class Store {
     if (panel !== "screen" && this.panel === "screen") this.hideScreen();
     if (panel === "details" && this.panel !== "details") this.showDetails();
     if (panel === "screen" && this.panel !== "screen") this.showScreen();
-    this.markRead();
+    setTimeout(() => this.markRead(), 300); // after the first frames of the pane: it re-checks that the chat is still shown
     return was !== this.pane;
   }
 
@@ -875,7 +875,9 @@ export class Store {
       if (nav.ownPop()) { navlog.note("  nav kept it (dialog or sentinel)"); return; } // a dialog closed by Back, or the root sentinel pushed again: the view stays
       navlog.note(`  store follows, app slide ${own && this.phone}`);
       // The system swipe-back (or browser Back) already animates itself: only update, no second motion, no re-render.
-      if (this.phone) own ? move("pop", () => this.followHistory()) : this.followHistory();
+      if (!this.phone) return;
+      if (own) move("pop", () => this.followHistory());
+      else { settle(); this.followHistory(); }
     });
     const syncViewport = () => {
       if (this.phone === phone.matches) return;
@@ -890,7 +892,7 @@ export class Store {
     addEventListener("focus", () => { this.focused = true; this.markRead(); if (this.auth === "in") this.checkUpdate(); });
     addEventListener("blur", () => { this.focused = false; });
     document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") this.resume(); });
-    addEventListener("pageshow", (e) => { if ((e as PageTransitionEvent).persisted) { if (this.phone) this.followHistory(); this.resume(); } }); // bfcache: show the entry, keep the state, new stream
+    addEventListener("pageshow", (e) => { if ((e as PageTransitionEvent).persisted) { if (this.phone) this.followHistory(); setTimeout(() => this.resume(), 300); } }); // bfcache: show the entry, keep the state, new stream (after the first frames)
     addEventListener("online", () => this.resume());
     addEventListener("offline", () => { this.online = false; });
     this.focused = document.hasFocus();
