@@ -154,6 +154,31 @@ fn wrong_model(bot: &str, harness: &str, model: &str) -> Result<(), String> {
     }
 }
 
+/// Why a task's harness can't take it now, for a router v2 fallback (spec 31 §4.8).
+#[derive(Default)]
+struct Waits {
+    /// Its harness is paused for this many more minutes.
+    wait_min: Option<i64>,
+    /// Its harness can't run at all.
+    down: bool,
+    /// The harnesses it could move to now.
+    free: Vec<String>,
+}
+
+/// The Bot as a task runs it: on the harness a fallback moved the task to, if one did, with that harness's defaults
+/// (the Bot's model, effort and session belong to its own harness).
+fn run_bot(bot: Bot, t: &Task) -> Bot {
+    match t.run_harness.clone().filter(|h| *h != bot.harness) {
+        Some(harness) => Bot { harness, model: None, effort: None, session_id: None, ..bot },
+        None => bot,
+    }
+}
+
+/// A harness that can't run: unknown, or one that lists no models and has no limits to read (not installed, or logged out).
+fn harness_down(h: &str) -> bool {
+    adapters::get(h).is_none() || listing(|| adapters::models(h).is_empty() && adapters::limits(h).is_none())
+}
+
 /// Listing models runs the harness's own command (cached 10 minutes): off the async workers.
 fn listing<T>(work: impl FnOnce() -> T) -> T {
     let multi = tokio::runtime::Handle::try_current().is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
@@ -510,12 +535,23 @@ impl App {
             return changed;
         }
         let primary = self.db.bots().into_iter().find(|b| b.primary).map(|b| b.id).unwrap_or_default();
+        let mut policy = None; // read once, and only if a task could fall back
         for task in self.db.ready() {
             let (Some(bot), Some(msg)) = (self.db.bot(&task.bot_id), self.db.message(task.id)) else { continue };
             let dir = task.dir.clone().map(PathBuf::from).unwrap_or_else(|| self.task_dirs().join(task.id.to_string()));
+            let mut harness = task.run_harness.clone().unwrap_or(bot.harness.clone());
+            if task.run_harness.is_none() && task.model.is_none() {
+                let p = policy.get_or_insert_with(|| match router::load(&self.db) {
+                    Ok(Any::V2(p)) if p.enabled && p.fallback.enabled => Some(p),
+                    _ => None,
+                });
+                if let Some(alt) = p.as_ref().and_then(|p| self.fall_back(p, &bot, &task, &msg.text, &st.paused)) {
+                    harness = alt;
+                }
+            }
             let run = Run::new(task.id, !st.uses_screen(&task.bot_id));
             let abort = run.abort.clone();
-            let worker = Worker { bot: bot.id, harness: bot.harness.clone(), dir: dir.clone(), lock: task.lock, nested: task.nested, run, answers: HashMap::new() };
+            let worker = Worker { bot: bot.id.clone(), harness: harness.clone(), dir: dir.clone(), lock: task.lock, nested: task.nested, run, answers: HashMap::new() };
             if !st.admits(&worker, &primary, &self.cfg.limits) {
                 continue;
             }
@@ -525,7 +561,7 @@ impl App {
             }
             // In the map first, so whoever sees it running can stop it.
             st.workers.insert(task.id, worker);
-            if !self.db.start_task(task.id, &bot.harness, &dir.to_string_lossy()).unwrap() {
+            if !self.db.start_task(task.id, &harness, &dir.to_string_lossy()).unwrap() {
                 st.workers.remove(&task.id);
                 continue;
             }
@@ -600,12 +636,16 @@ impl App {
     }
 
     async fn run_one(self: &Arc<Self>, bot: Bot, msg: &Message, dir: Option<&Path>, abort: watch::Receiver<AbortReason>, timeout: Duration) -> End {
+        let task = dir.and_then(|_| self.db.task(msg.id));
+        let bot = match &task {
+            Some(t) => run_bot(bot, t),
+            None => bot,
+        };
         let Some(may_repeat) = adapters::get(&bot.harness).map(|a| a.may_repeat()) else {
             return self.fail(&bot.id, msg.id, "failed", format!("Unknown harness \"{}\".", bot.harness));
         };
         self.init_bot_files(&bot);
         let from = || msg.from_bot.as_deref().and_then(|id| self.db.bot(id)).map(|b| format!("{} (id {})", b.name, b.id)).unwrap_or("another Bot".into());
-        let task = dir.and_then(|_| self.db.task(msg.id));
         let route = match task.as_ref().map(|t| self.route(&bot, t, &msg.text)) {
             Some(Err(why)) => return self.fail(&bot.id, msg.id, "failed", why), // over the chain's hard budget: nothing ran
             r => r.and_then(Result::ok).flatten(),
@@ -870,6 +910,9 @@ impl App {
                         // Only plain text came, so running the task again repeats nothing.
                         if may_repeat && dir.is_some() && replies == 0 && acted == 0 && self.db.requeue(msg.id, MAX_ATTEMPTS) {
                             return ("queued", None);
+                        }
+                        if let Some(line) = dir.and_then(|_| self.go_on_elsewhere(&bot, msg.id)) {
+                            errors.push(line);
                         }
                     }
                     self.fail(&id, msg.id, "failed", errors.join("\n\n"))
@@ -1179,26 +1222,107 @@ impl App {
 
     /// Router v2: the decision is stored even when it isn't applied (shadow mode, an explicit --model).
     fn route_v2(&self, p: &PolicyV2, bot: &Bot, t: &Task, text: &str) -> Result<Option<Route>, String> {
+        self.route_v2_with(p, bot, t, text, None)
+    }
+
+    /// `fb`: the Bot's harness waits or can't run, so the decision may move the task to another one (§4.8).
+    fn route_v2_with(&self, p: &PolicyV2, bot: &Bot, t: &Task, text: &str, fb: Option<Waits>) -> Result<Option<Route>, String> {
         let root = self.db.chain_root(t.id);
         // Only a chain on the same harness goes on from its level: a session never moves between harnesses.
         let prev_id = t.continues.filter(|id| self.db.task(*id).is_some_and(|c| c.harness.as_deref() == Some(&bot.harness)));
         let prev = prev_id.and_then(|id| self.db.route(id)).and_then(|r| prev_v2(&r));
         let ctx = prev_id.and_then(|id| self.db.last_run(id)?.2);
         let text = format!("{}\n{text}", t.title.as_deref().unwrap_or(""));
-        let (d, cand) = self.decide_v2(p, bot, t.kind.as_deref(), &text, t.model.is_some(), prev, root, ctx);
+        let (d, cand) = self.decide_v2(p, bot, t.kind.as_deref(), &text, t.model.is_some(), prev, root, ctx, fb);
         if d.apply == Apply::Block {
             return Err(self.blocked(root, &d.budget));
         }
         Ok(Some(Route { cand_level: cand, ..self.to_route_v2(bot, &d, t.model.as_deref(), root) }))
     }
 
+    /// Why this Bot's harness can't take a task now, if it can't: paused (minutes left) or down, and where it could go.
+    fn waits(&self, p: &PolicyV2, bot: &Bot, paused: &HashMap<String, i64>) -> Option<Waits> {
+        let (alts, at) = (p.fallback.harnesses.get(&bot.harness)?, now());
+        let held = |h: &str| paused.get(h).is_some_and(|until| *until > at);
+        let wait_min = paused.get(&bot.harness).filter(|until| **until > at).map(|until| (until - at) / 60_000);
+        let down = wait_min.is_none() && p.fallback.on_harness_unavailable && harness_down(&bot.harness);
+        let free = alts.iter().filter(|h| !held(h) && !harness_down(h)).cloned().collect();
+        (wait_min.is_some() || down).then_some(Waits { wait_min, down, free })
+    }
+
+    /// Router v2 fallback (spec 31 §4.8) for a queued task whose harness waits longer than `min_wait_minutes`, or can't run:
+    /// the same level on the other harness, decided and stored before it starts there, with the move, in one transaction.
+    /// Once per chain; never for --model, an excluded Bot or kind review (`decide_v2`). In shadow mode it's only logged, once.
+    /// Returns the harness the task now runs on.
+    fn fall_back(&self, p: &PolicyV2, bot: &Bot, t: &Task, text: &str, paused: &HashMap<String, i64>) -> Option<String> {
+        if !p.routes(bot) {
+            return None;
+        }
+        let waits = self.waits(p, bot, paused)?;
+        if p.shadow_mode && self.db.route(t.id).is_some() {
+            return None;
+        }
+        let r = self.route_v2_with(p, bot, t, text, Some(waits)).ok()??;
+        r.switched_from.as_ref()?;
+        if r.source != "fallback_switch" {
+            if p.shadow_mode {
+                let _ = self.db.add_route(t.id, &bot.id, &r); // what it would have done
+            }
+            return None;
+        }
+        match self.db.switch_harness(t.id, &bot.id, &r) {
+            Ok(true) => Some(r.harness),
+            Ok(false) => None,
+            Err(e) => {
+                eprintln!("router: task #{}: {e}", t.id);
+                None
+            }
+        }
+    }
+
+    /// Router v2 fallback after a run met its harness's limit having already done something (so it can't simply go
+    /// again): a continue on the other harness, in a new session with a handoff that tells it to check what's done.
+    /// Returns what the asker reads in the failed task's result.
+    fn go_on_elsewhere(self: &Arc<Self>, bot: &Bot, id: i64) -> Option<String> {
+        let Ok(Any::V2(p)) = router::load(&self.db) else { return None };
+        let t = self.db.task(id)?;
+        if !p.enabled || !p.fallback.enabled || !p.routes(bot) || t.model.is_some() || t.run_harness.is_some() {
+            return None;
+        }
+        let waits = self.waits(&p, bot, &self.paused())?;
+        let root = self.db.chain_root(id);
+        let prev = self.db.route(id).and_then(|r| prev_v2(&r));
+        let ctx = self.db.last_run(id).and_then(|r| r.2);
+        let (d, cand) = self.decide_v2(&p, bot, t.kind.as_deref(), "", false, prev, root, ctx, Some(waits));
+        let route = Route { cand_level: cand, ..self.to_route_v2(bot, &d, None, root) };
+        if route.source != "fallback_switch" {
+            return None; // shadow mode, a short pause, nowhere to go: it fails as without a router
+        }
+        let (from, to) = (self.db.bot(&t.asker_id)?, self.db.bot(&t.bot_id)?);
+        let alt = route.harness.clone();
+        let o = Options {
+            title: t.title.clone(), project: t.project.clone(), dir: t.dir.clone(), lock: t.lock.clone(), continues: Some(id),
+            kind: t.kind.clone(), route: Some(route), run_harness: Some(alt.clone()), ..Default::default()
+        };
+        let text = format!("The previous attempt stopped at {}'s usage limit, after it had started. Go on from where it stopped.", bot.harness);
+        match self.add_task(&from, Caller { run: t.origin_id, worker: false }, &to, &text, &o, None) {
+            Ok((m, _)) => Some(format!("{} is at its limit: it goes on as task #{m} on {alt}.", bot.harness)),
+            Err(e) => {
+                eprintln!("router: task #{id}: no fallback: {e}");
+                None
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)] // the inputs of one decision, each read from a different place
     /// The decision, and the level the policy with tuning's proposals on trial would pick (only logged).
-    fn decide_v2(&self, p: &PolicyV2, bot: &Bot, kind: Option<&str>, text: &str, manual: bool, prev: Option<router::PrevV2>, root: i64, ctx_last: Option<i64>) -> (router::DecisionV2, Option<String>) {
+    fn decide_v2(&self, p: &PolicyV2, bot: &Bot, kind: Option<&str>, text: &str, manual: bool, prev: Option<router::PrevV2>, root: i64, ctx_last: Option<i64>, fb: Option<Waits>) -> (router::DecisionV2, Option<String>) {
         let (chain_usd, allowed_usd) = self.chain_budget(p, root);
+        let switched = fb.is_some() && self.db.chain_switched(root);
+        let Waits { wait_min, down, free } = fb.unwrap_or_default();
         let input = router::InputV2 {
             kind, text, manual, prev, signals: self.db.chain_signals(root),
-            ctx_last, caps: self.reading_v2(p, bot), chain_usd, allowed_usd, ..Default::default()
+            ctx_last, caps: self.reading_v2(p, bot), chain_usd, allowed_usd, wait_min, down, free, switched,
         };
         let cand = self.candidate().filter(|c| c.routes(bot)).map(|c| router::decide_v2(&c, bot, &input).level_name().to_string());
         (router::decide_v2(p, bot, &input), cand)
@@ -1218,7 +1342,9 @@ impl App {
         };
         match (d.apply, d.target.clone().filter(|_| listed)) {
             (Apply::Manual, _) => shadow("manual", manual.unwrap_or_default().into(), None),
-            (Apply::Route, Some(t)) => Route { level: Some(d.level_name().into()), model: t.model, effort: t.effort, source: d.source.clone(), rule: d.rule, cap: d.cap.clone(), ..base },
+            (Apply::Route, Some(t)) => Route {
+                harness: d.harness.clone(), level: Some(d.level_name().into()), model: t.model, effort: t.effort, source: d.source.clone(), rule: d.rule, cap: d.cap.clone(), ..base
+            },
             (Apply::Route, None) => Route { model: bot.model.clone().unwrap_or_default(), source: "fallback".into(), ..base },
             _ => shadow("shadow", bot.model.clone().unwrap_or_default(), bot.effort.clone()),
         }
@@ -1593,6 +1719,7 @@ impl App {
         let Some(reason) = r.ask_up.clone() else { return };
         let go = || -> Result<String, String> {
             let (t, to) = self.db.task(id).zip(self.db.bot(bot_id)).ok_or("the task or its Bot is gone")?;
+            let to = run_bot(to, &t); // a chain that moved to another harness goes up there
             let from = self.db.bot(&t.asker_id).ok_or("the Bot that asked for it was deleted")?;
             let p = router::load(&self.db).ok().filter(|p| p.routes(&to)).ok_or(format!("{} isn't routed any more", to.name))?;
             if !p.auto_escalate(&to) {
@@ -1613,7 +1740,7 @@ impl App {
                     let prev = prev_v2(&r).ok_or("this task isn't routed")?;
                     let root = self.db.chain_root(id);
                     let ctx = self.db.last_run(id).and_then(|r| r.2);
-                    let (d, cand) = self.decide_v2(p, &to, t.kind.as_deref(), "", false, Some(prev.clone()), root, ctx);
+                    let (d, cand) = self.decide_v2(p, &to, t.kind.as_deref(), "", false, Some(prev.clone()), root, ctx, None);
                     if d.apply == Apply::Block {
                         return Err(self.blocked(root, &d.budget));
                     }

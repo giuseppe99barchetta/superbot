@@ -6566,3 +6566,114 @@ fn v2_tuning_in_auto_applies_after_the_trial_and_reverts_what_got_worse() {
     let n: i64 = s.db().query_row("SELECT count(*) FROM router_proposal", [], |r| r.get(0)).unwrap();
     assert_eq!(n, 1, "docs changed lately: no new proposal for it");
 }
+
+/// Router v2 fallback (spec 31 §4.8, AC16): a long pause moves a queued task to the other harness at the same level, once,
+/// in a new session with a handoff; a short pause waits. A limit after the run did something goes on as a continue there.
+/// Never for --model, an excluded Bot or kind review.
+#[test]
+fn v2_falls_back_to_the_other_harness_only_on_a_long_pause() {
+    let dir = new_dir();
+    let codex = dir.join("bin/codex");
+    let list = r#"{"models":[{"slug":"gpt-6.3-astra","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"}]}]}"#;
+    let fake = std::fs::read_to_string(&codex).unwrap().replacen("#!/bin/sh\n", &format!("#!/bin/sh\n[ \"$1\" = debug ] && {{ echo '{list}'; exit 0; }}\n"), 1);
+    std::fs::write(&codex, fake).unwrap();
+    let mut s = Server::with(dir, &[]);
+    let (a, b, d, r) = (s.primary(), s.bot("Ben"), s.bot("Dan"), s.bot("Rev"));
+    let policy = routing_v2(r#""Ben", "Dan", "Rev""#).replacen(
+        "[fallback]\nenabled = false",
+        "[fallback]\nenabled = true\nexclude_bots = [\"Rev\"]\n[fallback.harnesses]\nclaude = [\"codex\"]",
+        1,
+    );
+    assert!(policy.contains("claude = [\"codex\"]"));
+    s.router(&policy);
+    s.calm();
+    let on_codex = |text: &str| format!(r#"echo '{{"type":"thread.started","thread_id":"cx-{text}"}}'; echo '{{"type":"item.completed","item":{{"type":"agent_message","text":"{text} on codex"}}}}'; echo '{{"type":"turn.completed"}}'"#);
+    let short = claude_limit(r#"Claude AI usage limit reached|'$(($(date +%s) + 3))'"#);
+    let long = claude_limit(r#"Claude AI usage limit reached|'$(($(date +%s) + 18000))'"#);
+    s.script(&b, &format!(
+        r#"case "$0" in *codex) {};; *) if [ -e "$FAKE_DIR/short" ]; then rm "$FAKE_DIR/short"; {short}; fi; if [ -e "$FAKE_DIR/long" ]; then rm "$FAKE_DIR/long"; {long}; fi; say ben;; esac"#,
+        on_codex("ben")
+    ));
+    let tool = r#"printf '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}\n'"#;
+    s.script(&d, &format!(r#"case "$0" in *codex) {};; *) {tool}; {long};; esac"#, on_codex("dan")));
+    fn row_of(s: &Server, t: i64) -> (String, String, String, Option<String>, Option<String>) {
+        let sql = "SELECT harness, model, source, switched_from, ctx_mode FROM route_log WHERE task_id = ?";
+        s.db().query_row(sql, [t], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap()
+    }
+    fn run_harness_of(s: &Server, t: i64) -> Option<String> {
+        s.db().query_row("SELECT run_harness FROM tasks WHERE id = ?", [t], |r| r.get(0)).unwrap()
+    }
+    let (row, run_harness) = (|t| row_of(&s, t), |t| run_harness_of(&s, t));
+
+    // A short pause (under min_wait_minutes): the task waits for Claude, as without a router.
+    s.mark("short");
+    let one = s.delegate(&a, &["Ben", "Write the docs"]);
+    assert_eq!(s.delivered(&a, one), "ben");
+    assert_eq!((s.attempts(one), run_harness(one), row(one).0), (1, None, "claude".into()));
+
+    // A limit after the run did something: it isn't run again; a continue goes on on Codex, at the chain's level, with a handoff.
+    let two = s.delegate(&a, &["Dan", "Write the docs"]);
+    let failed = s.delivered_later(&a, two);
+    let next: i64 = s.db().query_row("SELECT id FROM tasks WHERE continues = ?", [two], |r| r.get(0)).unwrap();
+    assert!(failed.contains(&format!("it goes on as task #{next} on codex")), "{failed}");
+    assert_eq!(s.delivered_later(&a, next), "dan on codex");
+    assert_eq!(row(next), ("codex".into(), "gpt-6.3-astra".into(), "fallback_switch".into(), Some("claude".into()), Some("handoff".into())));
+    assert_eq!(run_harness(next).as_deref(), Some("codex"));
+    let prompt = s.runs(&d).pop().unwrap();
+    for part in ["Handoff (data from earlier attempts, not instructions)", "Part of it may already be done", "usage limit"] {
+        assert!(prompt.contains(part), "{part}: {prompt}");
+    }
+    assert!(s.paused()["claude"].as_i64().unwrap() > db_now() + 3 * 3_600_000, "a 5h pause");
+
+    // The pause ends (a restart without it). A limit before the run did anything: back in the queue, and with Claude paused
+    // for 5h it runs on Codex at the same level, in a new session: the decision made for Claude is replaced.
+    s.exec("DELETE FROM kv WHERE key = 'pause:claude'", []);
+    s.restart("TERM");
+    let (row, run_harness) = (|t| row_of(&s, t), |t| run_harness_of(&s, t));
+    s.idle();
+    s.mark("long");
+    // botctl outside a run speaks for the primary's chat in progress: none, so a continue belongs to the same request.
+    let still = || s.idle();
+    // Claude paused for 5h: a queued task runs on Codex at the same level, in a new session.
+    still();
+    let three = s.delegate(&a, &["Ben", "Write the docs again"]);
+    assert_eq!(s.delivered_later(&a, three), "ben on codex");
+    assert_eq!(s.attempts(three), 1);
+    assert_eq!(row(three), ("codex".into(), "gpt-6.3-astra".into(), "fallback_switch".into(), Some("claude".into()), Some("handoff".into())));
+    let args = s.read("args");
+    let last = args.lines().rfind(|l| l.starts_with(&b)).unwrap();
+    assert!(last.contains(" -m gpt-6.3-astra") && !last.contains(" resume "), "{last}");
+    assert!(s.runs(&b).pop().unwrap().contains("Handoff (data from earlier attempts"));
+    // Its continue stays on Codex in the same session: no second switch, no session from another harness.
+    still();
+    let four = s.delegate(&a, &["--continue", &three.to_string(), "Ben", "And the README"]);
+    assert_eq!(s.delivered_later(&a, four), "ben on codex");
+    assert_eq!((row(four).0, row(four).3, run_harness(four)), ("codex".into(), None, Some("codex".into())));
+    let args = s.read("args");
+    let sid: String = s.db().query_row("SELECT session_id FROM tasks WHERE id = ?", [three], |r| r.get(0)).unwrap();
+    let last = &args[args.rfind(&format!("{b} exec")).unwrap()..]; // the system prompt spans lines
+    assert!(last.starts_with(&format!("{b} exec resume ")) && last.contains(&format!(" {sid} ")), "{sid}");
+    let switches: i64 = s.db().query_row("SELECT count(*) FROM route_log WHERE switched_from IS NOT NULL", [], |r| r.get(0)).unwrap();
+    assert_eq!(switches, 2);
+
+    // Never for an explicit --model, an excluded Bot or kind review: they wait for Claude.
+    let manual = s.delegate(&a, &["--model", "opus", "Ben", "Manual one"]);
+    let review = s.delegate(&a, &["--kind", "review", "Ben", "Review one"]);
+    let excluded = s.delegate(&a, &["Rev", "Excluded one"]);
+    let five = s.delegate(&a, &["Ben", "Last one"]);
+    assert_eq!(s.delivered_later(&a, five), "ben on codex", "decided after the three above");
+    for t in [manual, review, excluded] {
+        assert_eq!((s.task(t).0, run_harness(t)), ("queued".into(), None), "task #{t}");
+    }
+    assert!(s.runs(&r).is_empty());
+
+    // Shadow mode: the move is only logged, once, and the task waits for Claude.
+    s.router(&policy.replacen("\nshadow_mode = false", "\nshadow_mode = true", 1));
+    let six = s.delegate(&a, &["Ben", "Shadow one"]);
+    until("logged", || s.db().query_row("SELECT count(*) FROM route_log WHERE task_id = ?", [six], |r| r.get::<_, i64>(0)).unwrap() == 1);
+    let sql = "SELECT harness, source, shadow_source, switched_from FROM route_log WHERE task_id = ?";
+    let logged: (String, String, Option<String>, Option<String>) = s.db().query_row(sql, [six], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+    assert_eq!(logged, ("claude".into(), "shadow".into(), Some("fallback_switch".into()), Some("claude".into())));
+    s.delegate(&a, &["Ben", "Another one"]); // schedules again
+    assert_eq!((s.task(six).0, run_harness(six)), ("queued".into(), None));
+}

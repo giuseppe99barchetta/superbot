@@ -109,6 +109,9 @@ pub struct Task {
     /// None = the Bot's model.
     pub model: Option<String>,
     pub harness: Option<String>,
+    /// Router v2 fallback: the harness it runs on instead of its Bot's (spec 31 §4.8). None = the Bot's.
+    #[serde(rename = "runHarness")]
+    pub run_harness: Option<String>,
     #[serde(rename = "session")]
     pub session_id: Option<String>,
     /// Starts once that task is done.
@@ -292,6 +295,9 @@ pub struct Options {
     /// Already decided (a retry, or a continue the Bot asked for): stored with the task, in its transaction.
     #[serde(skip)]
     pub route: Option<Route>,
+    /// Router v2 fallback: set by the server only, never by the asker.
+    #[serde(skip)]
+    pub run_harness: Option<String>,
 }
 
 /// A task's outcome: what to tell the asker, the "reply" message if one was queued, those of
@@ -394,6 +400,7 @@ fn task_row(r: &Row) -> rusqlite::Result<Task> {
         lock: r.get("lock")?,
         model: r.get("model")?,
         harness: r.get("harness")?,
+        run_harness: r.get("run_harness")?,
         session_id: r.get("session_id")?,
         after_id: r.get("after_id")?,
         continues: r.get("continues")?,
@@ -902,10 +909,12 @@ impl Db {
                 return Err(e);
             }
         }
-        if let Err(e) = c.execute("ALTER TABLE tasks ADD COLUMN signal TEXT", [])
-            && !e.to_string().contains("duplicate column")
-        {
-            return Err(e);
+        for col in ["signal TEXT", "run_harness TEXT"] {
+            if let Err(e) = c.execute(&format!("ALTER TABLE tasks ADD COLUMN {col}"), [])
+                && !e.to_string().contains("duplicate column")
+            {
+                return Err(e);
+            }
         }
         c.execute_batch(
             "CREATE TABLE IF NOT EXISTS route_signal (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, root INTEGER NOT NULL,
@@ -1247,15 +1256,19 @@ impl Db {
         let routine = request(&tx, origin).is_some_and(|m| m.role == "routine");
         let priority = if o.urgent { 1 } else { -i64::from(routine) };
         tx.execute(
-            "INSERT INTO tasks (id, bot_id, asker_id, origin_id, status, title, project, dir, repo, lock, model, after_id, continues, priority, timeout_min, created_at, kind, escalate)
-              VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            params![m.id, to, from, origin, title(o.title.as_deref().unwrap_or(text)), o.project, dir, o.repo, o.lock, o.model, o.after, o.continues, priority, o.timeout, m.created_at, o.kind, o.escalate],
+            "INSERT INTO tasks (id, bot_id, asker_id, origin_id, status, title, project, dir, repo, lock, model, after_id, continues, priority, timeout_min, created_at, kind, escalate, run_harness)
+              VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![m.id, to, from, origin, title(o.title.as_deref().unwrap_or(text)), o.project, dir, o.repo, o.lock, o.model, o.after, o.continues, priority, o.timeout, m.created_at, o.kind, o.escalate, o.run_harness],
         )?;
         if let Some(r) = &o.route {
             insert_route(&tx, m.id, to, r)?;
         }
         if let Some(id) = o.continues {
             tx.execute("UPDATE tasks SET (session_id, harness) = (SELECT session_id, harness FROM tasks WHERE id = ?) WHERE id = ?", [id, m.id])?;
+            // A chain that moved to another harness goes on there, in its session; an explicit --model runs on the Bot's own.
+            if o.model.is_none() {
+                tx.execute("UPDATE tasks SET run_harness = coalesce(run_harness, (SELECT run_harness FROM tasks WHERE id = ?)) WHERE id = ?", [id, m.id])?;
+            }
             // The asker says why the last attempt failed: it counts for this continue's level (router v2).
             let code = o.signal.as_deref().or(o.escalate.then_some("explicit_request"));
             if let Some(code) = code {
@@ -1552,6 +1565,26 @@ impl Db {
             })
             .optional()
             .unwrap()
+    }
+
+    /// Router v2 fallback (§4.8): a queued task moves to another harness, once, with the decision made for it there
+    /// (it replaces one made for its own harness before a limit sent it back to the queue). One transaction.
+    pub fn switch_harness(&self, task: i64, bot: &str, r: &Route) -> rusqlite::Result<bool> {
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        if tx.execute("UPDATE tasks SET run_harness = ? WHERE id = ? AND status = 'queued' AND run_harness IS NULL", params![r.harness, task])? == 0 {
+            return Ok(false);
+        }
+        tx.execute("DELETE FROM route_log WHERE task_id = ?", [task])?;
+        insert_route(&tx, task, bot, r)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Did a task of this chain already move to another harness? At most one switch per chain.
+    pub fn chain_switched(&self, root: i64) -> bool {
+        let sql = "SELECT EXISTS (SELECT 1 FROM route_log WHERE root = ? AND switched_from IS NOT NULL AND source = 'fallback_switch')";
+        self.c().query_row(sql, [root], |r| r.get(0)).unwrap()
     }
 
     /// Stores how a task's model was picked, unless it already was: the first decision stays.
