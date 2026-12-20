@@ -11,6 +11,7 @@ mod frontend;
 mod profile;
 mod prompt;
 mod push;
+mod recall;
 mod stats;
 mod runner;
 mod screen;
@@ -203,6 +204,10 @@ async fn main() {
         .route("/bots/{id}/messages", get(list_messages).post(send_message))
         .route("/messages/search", get(frontend::search))
         .route("/search", get(frontend::search_all))
+        .route("/recall", get(recall::search))
+        .route("/recall/open", get(recall::open))
+        .route("/recall/status", get(recall::status))
+        .route("/recall/reindex", post(recall::reindex))
         .route("/projects", get(frontend::projects::list).put(frontend::projects::save).delete(frontend::projects::remove))
         .route("/workflows/run", post(frontend::workflow::run))
         .route("/bots/{id}/attachments", post(frontend::upload).layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024)))
@@ -279,6 +284,7 @@ async fn main() {
     telegram::start(app.clone());
     push::start(app.clone());
     backup::start(app.clone());
+    recall::start(app.clone(), restored);
     if app.screens.is_some() {
         // agent-browser and agent-desktop in a Bot's PATH are botctl: it gets the screen, then runs the real tool.
         let shims = app.shims_dir();

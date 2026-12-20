@@ -1235,6 +1235,10 @@ pub(crate) mod tests {
         fs::write(b.join("attachments/a1/photo.png"), b"png-bytes").unwrap();
         fs::write(b.join("browser/Cookies"), "MARKER-SECRET-cookie").unwrap();
         fs::write(d.join("vapid.key"), "MARKER-SECRET-vapid").unwrap();
+        // The recall index (spec 24) is derived: never in a backup.
+        for f in ["recall.sqlite", "recall.sqlite-wal"] {
+            fs::write(d.join(f), "MARKER-SECRET-recall").unwrap();
+        }
         fs::write(d.join(".env"), "AUTH_PASSWORD=MARKER-SECRET-env").unwrap();
         std::os::unix::fs::symlink(d.join(".env"), b.join("attachments/link.txt")).unwrap();
         (d, bot)

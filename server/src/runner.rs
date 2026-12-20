@@ -1231,7 +1231,9 @@ impl App {
         let start = if std::fs::read(&file).is_ok_and(|b| !b.is_empty() && !b.ends_with(b"\n")) { "\n" } else { "" };
         let line = format!("{start}- {}: {text}\n", chrono::Local::now().format("%Y-%m-%d"));
         let mut f = std::fs::OpenOptions::new().append(true).open(file).map_err(|e| e.to_string())?;
-        f.write_all(line.as_bytes()).map_err(|e| e.to_string())
+        f.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+        crate::recall::kick();
+        Ok(())
     }
 
     pub fn shims_dir(&self) -> PathBuf {
@@ -1515,6 +1517,11 @@ impl App {
         let (mem_path, user_path) = (self.memory_file(&bot.id).display().to_string(), self.user_file().display().to_string());
         let (mem, user_facts) = (read(self.memory_file(&bot.id)), read(self.user_file()));
         let others = if others.is_empty() { "None yet.".to_string() } else { others.join("\n") };
+        let recall = if crate::recall::engine().is_some_and(|e| e.conf.on) {
+            format!("\n- To find what the team decided or wrote, run: {botctl} recall \"<question>\". It gives short excerpts with sources: read them before opening whole files, and cite a source as its [ref].")
+        } else {
+            String::new()
+        };
         let now = chrono::Local::now().format("%A, %B %-d, %Y, %H:%M (UTC%:z)").to_string();
         let full = format!(
             r#"You are {name}, an AI teammate of {user}.{primary}
@@ -1527,7 +1534,7 @@ They talk to you in a chat app, like messaging a coworker. Finish work end to en
 ## Memory
 - Your memory file: {mem_path}. It holds your job, the user's rules and preferences for you, and a short dated log of important work.
 - Shared facts about the user, used by every Bot: {user_path}. Name, time zone, and similar.
-- {update} Keep them short. Never store passwords, keys, or card numbers.
+- {update} Keep them short. Never store passwords, keys, or card numbers.{recall}
 - Current contents:
 <memory>
 {mem}
@@ -1564,7 +1571,7 @@ Current time: {now}."#
             parts: vec![
                 part("identity", format!("{name}|{user}|{primary}")),
                 // Full path: some harnesses run commands in a login shell that resets PATH.
-                part("rules", format!("{botctl}|{update}|{task}|{bots}|{ws}|{mem_path}|{user_path}|{limits}")),
+                part("rules", format!("{botctl}|{update}|{task}|{bots}|{ws}|{mem_path}|{user_path}|{limits}{recall}")),
                 part("screen", screen),
                 part("others", others),
                 part("memory", mem),
