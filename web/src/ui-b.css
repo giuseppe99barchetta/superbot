@@ -49,6 +49,7 @@ input[role="switch"]:disabled { opacity: .45; cursor: not-allowed; }
 .d-form > :first-child { border-top: 0; }
 .d-form .field-select { flex-wrap: wrap; }
 .panel .field-select label, .panel .field-switch label { min-width: 140px; }
+@media (max-width: 720px) { .panel .field-select label, .panel .field-switch label { min-width: 0; } }
 
 /* ---------- Screen ---------- */
 .panel.screen { width: min(720px, 52vw); overflow: hidden; }
@@ -113,10 +114,18 @@ input[role="switch"]:disabled { opacity: .45; cursor: not-allowed; }
 .tl-now { z-index: 1; }
 
 /* ---------- Limits (sidebar) ---------- */
-.meter[data-lvl="full"] .meter-row .num { color: var(--fail-ink); }
-.meter-sub { display: flex; flex-wrap: wrap; gap: 0 6px; }
+.meter-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; }
+.meter-sub > span + span::before { content: "·"; margin-right: 6px; }
 .meter-sub [data-lvl="high"] { color: var(--attn-ink); font-weight: var(--w-semi); }
-.meter-sub [data-lvl="full"] { color: var(--fail-ink); font-weight: var(--w-semi); }
+.meter[data-lvl="full"] .meter-sub { color: var(--fail-ink); }
+.meter-sub .old { color: var(--attn-ink); display: inline-flex; align-items: center; gap: 4px; }
+.meter-sub .old::before { content: none; }
+.meter-sub .ic { width: 14px; height: 14px; }
+.meter[data-old] .meter-track { opacity: .5; }
+.meter-err { display: flex; align-items: center; gap: 8px; font-size: var(--t-sm); color: var(--fg-dim); }
+.meter-err span { flex: 1; }
+.meter-err .btn-ghost { min-height: var(--tap); }
+.meters[data-loading] .meter-track { opacity: .5; }
 
 /* ---------- Settings ---------- */
 .set-sec[hidden] { display: none; }
@@ -229,3 +238,10 @@ html[data-light-chrome] body, html[data-light-chrome] dialog.dialog {
   background-image: linear-gradient(#141210, #25211d); background-size: 100% env(safe-area-inset-top); background-repeat: no-repeat;
 }
 html[data-light-chrome] :is(dialog.dlg, dialog.nb) { border-top-color: #141210; } /* phone sheets: the band is their top border */
+
+/* Settings on a phone: a select goes under its label at full width; the label never gets squeezed to a letter a line. */
+@container set (max-width: 599.98px) {
+  .set-sec :is(.field-select, .field-switch:has(> select)) { flex-direction: column; align-items: stretch; gap: 8px; }
+  .set-sec :is(.field-select, .field-switch) > select { width: 100%; min-height: var(--tap); }
+  .set-sec :is(.field-switch, .field-step) > label { min-width: 0; }
+}

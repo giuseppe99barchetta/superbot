@@ -70,6 +70,7 @@ export class Store {
   messages = $state<Record<string, Message[]>>({}); // botId -> list, loaded on first open
   drafts = $state<Record<string, string | undefined>>({}); // botId -> streaming text
   limits = $state<Limits>({});
+  limitsState = $state<"loading" | "ok" | "error">("loading");
   settingsRev = $state(0); // +1 on every "settings" update: SettingsView reads again
 
   // ---- Login ----
@@ -386,7 +387,7 @@ export class Store {
   }
 
   loadLimits = async () => {
-    try { this.limits = await api.getLimits(); } catch { /* only a hint: keep what was there */ }
+    try { this.limits = await api.getLimits(); this.limitsState = "ok"; } catch { this.limitsState = "error"; /* only a hint: keep what was there */ }
   };
 
   // =================== Navigation ===================
