@@ -6082,6 +6082,8 @@ fn a_codex_level_must_be_a_codex_model() {
     let opus = good.replace(r#"high = { model = "gpt-6.3-astra", effort = "medium" }"#, r#"high = { model = "opus" }"#);
     let (code, body) = s.http("PUT", "/api/router", json!({ "text": opus }));
     assert!(code == 400 && body.contains("codex has no model opus"), "{code} {body}");
+}
+
 // Recall (spec 24)
 
 /// AC2, AC7, AC14, AC17: what a Bot and the user get from /api/recall and `botctl recall`.
