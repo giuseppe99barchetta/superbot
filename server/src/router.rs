@@ -168,13 +168,13 @@ impl Policy {
             return err("escalate_after_rounds", "escalate_after_rounds must be 1 to 5".into());
         }
         let c = &p.caps;
-        if !(0.0 < c.claude_week_high && c.claude_week_high <= c.claude_week_all && c.claude_week_all <= 1.0) {
+        if c.claude_week_high.is_nan() || c.claude_week_all.is_nan() || c.claude_week_high <= 0.0 || c.claude_week_high > c.claude_week_all || c.claude_week_all > 1.0 {
             return err("claude_week_high", "Caps must be 0 < claude_week_high <= claude_week_all <= 1".into());
         }
-        if let Some((g, _)) = c.groups.iter().find(|(_, g)| !(g.day_usd >= 0.0)) {
+        if let Some((g, _)) = c.groups.iter().find(|(_, g)| g.day_usd.is_nan() || g.day_usd < 0.0) {
             return err(g, format!("day_usd of group {g} must be 0 or more"));
         }
-        if let Some((m, _)) = p.price.iter().find(|(_, v)| !(**v > 0.0)) {
+        if let Some((m, _)) = p.price.iter().find(|(_, v)| v.is_nan() || **v <= 0.0) {
             return err(m, format!("The price of {m} must be over 0"));
         }
         Ok(p)
@@ -185,9 +185,11 @@ impl Policy {
     pub fn validate(&self, text: &str, bots: &[Bot], models: &dyn Fn(&str) -> Vec<ModelOption>, strict: bool) -> Result<Vec<String>, Error> {
         let err = |needle: &str, message: String| Err(Error { line: line_of(text, needle), message });
         let mut warnings = Vec::new();
-        for who in self.bots.iter().chain(self.caps.groups.values().flat_map(|g| &g.bots)) {
+        // A group may name a Bot that comes later: only a warning.
+        let groups = self.caps.groups.values().flat_map(|g| &g.bots).map(|w| (w, false));
+        for (who, routed) in self.bots.iter().map(|w| (w, true)).chain(groups) {
             if !bots.iter().any(|b| names(who, b)) {
-                if strict {
+                if strict && routed {
                     return err(who, format!("No Bot named \"{who}\""));
                 }
                 warnings.push(format!("No Bot named \"{who}\": ignored"));

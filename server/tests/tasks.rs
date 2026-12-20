@@ -5990,3 +5990,87 @@ fn the_coordinator_hears_about_kind_only_when_the_router_is_on() {
     let hint = "so the router picks the model";
     assert!(!args[0].contains(hint) && args.iter().any(|l| l.contains(hint)), "{args:?}");
 }
+
+#[test]
+fn only_the_user_reads_and_saves_the_router_policy() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let bot = bot_auth(&s);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    let _pia = s.bot_on("Pia", "pi");
+    let v = s.json("GET", "/api/router", Value::Null);
+    assert_eq!((&v["saved"], &v["enabled"], v["defaults"].as_str() == v["text"].as_str()), (&json!(false), &json!(false), true));
+    // The fake Codex lists nothing: the default's Codex levels can't be checked (AC5).
+    assert!(v["error"].as_str().unwrap().contains("Can't check the models of codex"), "{v}");
+    let (code, body) = s.http("PUT", "/api/router", json!({ "text": routing(r#""Ben""#) }));
+    assert!(code == 400 && body.contains("Can't check the models of codex"), "{code} {body}");
+
+    let good = routing(r#""Ben""#).replace("[levels.codex]", "#").replace("mid  = { model = \"gpt-6.3-astra\", effort = \"low\" }\n", "").replace("high = { model = \"gpt-6.3-astra\", effort = \"medium\" }\n", "");
+    let v = s.json("PUT", "/api/router", json!({ "text": good }));
+    assert_eq!((&v["saved"], &v["enabled"], &v["valid"]), (&json!(true), &json!(true), &json!(true)), "{v}");
+    let ben = v["bots"].as_array().unwrap().iter().find(|x| x["id"] == b).unwrap().clone();
+    assert_eq!((&ben["routed"], &ben["levels"]["high"]["model"]), (&json!(true), &json!("opus")));
+
+    // A Bot can't, nobody without the login can (AC12).
+    assert_eq!(s.http_as("PUT", "/api/router", &bot, json!({ "text": ROUTER })).0, 403);
+    assert_eq!(s.http_as("GET", "/api/router", &bot, Value::Null).0, 403);
+    assert_eq!(s.http_as("PUT", "/api/router", "", json!({ "text": ROUTER })).0, 401);
+    // Bad policies: 400 with the line, and nothing saved.
+    let line_of = |text: &str, needle: &str| json!(text.lines().position(|l| l.contains(needle)).unwrap() + 1);
+    let kind = good.replace("\"mechanical\"]", "\"chores\"]");
+    let harness = good.replace("[levels.claude]", "[levels.other]");
+    let pia = good.replace(r#"bots = ["Ben"]"#, r#"bots = ["Ben", "Pia"]"#);
+    for (text, why, line) in [
+        (kind.clone(), "Unknown kind \"chores\"", line_of(&kind, "\"chores\"")),
+        (harness.clone(), "Unknown harness \"other\"", line_of(&harness, "levels.other")),
+        (pia, "levels.pi needs \"mid\"", Value::Null),
+        (good.replace(r#"bots = ["Ben"]"#, r#"bots = ["Nobody"]"#), "No Bot named \"Nobody\"", line_of(&good, "bots = [")),
+        (format!("{good}\n#{}", "x".repeat(16 * 1024)), "over 16 KB", Value::Null),
+        ("enabled = ".into(), "", json!(1)),
+    ] {
+        let (code, body) = s.http("PUT", "/api/router", json!({ "text": text }));
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert!(code == 400 && body["error"].as_str().unwrap().contains(why), "{code} {body}");
+        if !line.is_null() {
+            assert_eq!(body["line"], line, "{body}");
+        }
+    }
+    assert_eq!(s.json("GET", "/api/router", Value::Null)["text"], json!(good), "nothing saved");
+
+    // The task view and the statistics show the decisions.
+    let t = s.delegate(&a, &["--kind", "docs", "Ben", "Write it"]);
+    s.delivered(&a, t);
+    let task = s.json("GET", &format!("/api/tasks/{t}"), Value::Null);
+    assert_eq!(task["route"], json!({ "level": "mid", "model": "sonnet", "effort": null, "source": "kind", "cap": null, "step": 0 }));
+    assert!(s.json("GET", "/api/tasks?all=1", Value::Null).as_array().unwrap().iter().any(|x| x["id"] == t && x["route"]["model"] == "sonnet"));
+    let r = &s.json("GET", "/api/stats?days=7", Value::Null)["router"];
+    assert_eq!((&r["tasks"], &r["bySource"][0]["key"]), (&json!(1), &json!("kind")), "{r}");
+    assert!(r["estSavedUsd"].is_number() && r["estNetUsd"].is_number());
+
+    // A policy spoiled by hand: the server goes on, the router is off, and it says why (AC13).
+    s.router("enabled = true\nbots = [");
+    assert!(s.json("GET", "/api/health", Value::Null)["router"]["error"].as_str().is_some_and(|e| e.starts_with("line ")));
+    assert_eq!(s.json("GET", "/api/router", Value::Null)["valid"], false);
+    let off = s.delegate(&a, &["--kind", "security", "Ben", "Again"]);
+    s.delivered(&a, off);
+    assert_eq!(s.route(off), None);
+    // Back to the default, off.
+    let v = s.json("PUT", "/api/router", json!({ "text": null }));
+    assert_eq!((&v["saved"], &v["enabled"]), (&json!(false), &json!(false)));
+    assert_eq!(s.json("GET", "/api/health", Value::Null)["router"]["error"], Value::Null);
+}
+
+#[test]
+fn a_codex_level_must_be_a_codex_model() {
+    let dir = new_dir();
+    let codex = dir.join("bin/codex");
+    let list = r#"{"models":[{"slug":"gpt-6.3-astra","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"}]}]}"#;
+    let fake = std::fs::read_to_string(&codex).unwrap().replacen("#!/bin/sh\n", &format!("#!/bin/sh\n[ \"$1\" = debug ] && {{ echo '{list}'; exit 0; }}\n"), 1);
+    std::fs::write(&codex, fake).unwrap();
+    let s = Server::with(dir, &[("AUTH_PASSWORD", "pw")]);
+    s.bot("Ben");
+    let good = routing(r#""Ben""#);
+    assert_eq!(s.json("PUT", "/api/router", json!({ "text": good }))["valid"], true);
+    let opus = good.replace(r#"high = { model = "gpt-6.3-astra", effort = "medium" }"#, r#"high = { model = "opus" }"#);
+    let (code, body) = s.http("PUT", "/api/router", json!({ "text": opus }));
+    assert!(code == 400 && body.contains("codex has no model opus"), "{code} {body}");
+}
