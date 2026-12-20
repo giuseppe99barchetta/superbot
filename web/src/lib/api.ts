@@ -1,5 +1,5 @@
 // The server's HTTP API, typed. Errors throw with the server's message and `status`; none when no answer came.
-import type { Away, Bot, Health, Limits, Message, Model, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Tools, UpdateState, UsageRow, VersionView, Stats } from "./types.ts";
+import type { Away, BackupItem, BackupList, BackupReport, Bot, Health, Limits, Message, Model, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Tools, UpdateState, UsageRow, VersionView, Stats } from "./types.ts";
 
 // The login cookie counts on writes only with this header (botd's CSRF check): another site can't send it.
 const OURS = { "x-requested-with": "SuperBot" };
@@ -20,7 +20,7 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401) loggedOut();
-  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status, retryAfter: data.retryAfter });
+  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status, retryAfter: data.retryAfter, blockers: data.blockers });
   return data as T;
 }
 /** For `read`: updates wait for it, so it can't take forever. */
@@ -110,3 +110,24 @@ export const putPushSub = (sub: unknown) => api<unknown>("PUT", "/api/push/subsc
 export const delPushSub = (endpoint: string) => api<unknown>("DELETE", "/api/push/subscription", { endpoint });
 export const pushTest = () => api<{ sent: number; removed: number; failed: number }>("POST", "/api/push/test", {});
 export const presence = (visible: boolean) => api<unknown>("POST", "/api/presence", { visible });
+
+// Backups (user only). A passphrase only ever goes in a JSON body, never in the address.
+export const getBackups = () => get<BackupList>("/api/backups");
+export const createBackup = () => api<{ item: BackupItem }>("POST", "/api/backups");
+export const deleteBackup = (name: string) => api("DELETE", `/api/backups/${q(name)}`);
+export const checkBackup = (name: string, passphrase?: string) => api<BackupReport>("POST", `/api/backups/${q(name)}/check`, { passphrase });
+export const restoreBackup = (name: string, confirm: string, passphrase?: string) => api<{ restarting: boolean }>("POST", `/api/backups/${q(name)}/restore`, { passphrase, confirm });
+export async function uploadBackup(file: File): Promise<{ item: BackupItem }> {
+  const res = await fetch("/api/backups/upload", { method: "POST", headers: { ...ours(), "content-type": "application/octet-stream" }, body: file });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) loggedOut();
+  if (!res.ok) throw new Error(data.error || `Upload failed (HTTP ${res.status})`);
+  return data;
+}
+/** The encrypted file, as a Blob (held in memory: fine up to a few hundred MB). */
+export async function downloadBackup(name: string, passphrase: string): Promise<Blob> {
+  const res = await fetch(`/api/backups/${q(name)}/download`, { method: "POST", headers: { ...ours(), "content-type": "application/json" }, body: JSON.stringify({ passphrase }) });
+  if (res.status === 401) loggedOut();
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `Download failed (HTTP ${res.status})`);
+  return res.blob();
+}
