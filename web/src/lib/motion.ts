@@ -87,8 +87,13 @@ function slide(app: HTMLElement, update: () => void) {
   if (!running.length) return done();
   app.dataset.slide = "";
   const mine = running;
+  // a finish that never comes (rendering held by a system swipe) must not leave the panes stacked: data-slide shows all of them
+  setTimeout(() => { if (running === mine) settle(); }, 400);
   Promise.all(mine.map((a) => a.finished)).catch(() => {}).finally(() => { done(); if (running === mine) { delete app.dataset.slide; mine.forEach((a) => a.cancel()); running = []; } });
 }
+/** Ends a pane slide now. A Back that is not ours (the system swipe) calls it, so the pane it lands on takes taps at once
+ *  instead of sitting under the stacked panes of data-slide; finish() resolves `finished`, which removes data-slide and the copy. */
+export function settle() { running.forEach((a) => a.finish()); }
 const pane = (app: HTMLElement, v: string) => app.querySelector<HTMLElement>(`:scope > .${v === "list" ? "side" : v}`);
 
 /** For a panel that takes the focus when it opens: returns a cleanup that, if the focus was inside it when it closed,
