@@ -490,3 +490,102 @@ fn open_gives_the_chunk_and_its_neighbours() {
     assert!(fence_open(&v, "aa").contains("<<<RECALL-aa\n"));
 }
 
+fn peak_rss_kb() -> u64 {
+    fs::read_to_string("/proc/self/status").unwrap_or_default().lines().find_map(|l| l.strip_prefix("VmHWM:")).and_then(|v| v.split_whitespace().next()?.parse().ok()).unwrap_or(0)
+}
+
+/// AC12: `cargo test -- --ignored recall_speed --nocapture`. RECALL_DB=<neutralized copy of app.sqlite> and
+/// RECALL_ROOT=<folder> measure those; without them a synthetic corpus of about 15 MB.
+#[test]
+#[ignore]
+fn recall_speed() {
+    let t = T::new("speed", |d| vec![root("p", "*", &std::env::var("RECALL_ROOT").map(PathBuf::from).unwrap_or_else(|_| d.join("p")))]);
+    let db = match std::env::var("RECALL_DB") {
+        Ok(p) => {
+            fs::copy(p, t.data().join("real.sqlite")).unwrap();
+            Db::open(&t.data().join("real.sqlite")).unwrap()
+        }
+        Err(_) => Db::open(&t.data().join("app.sqlite")).unwrap(),
+    };
+    if std::env::var("RECALL_ROOT").is_err() {
+        let words = ["webhook", "backup", "deploy", "decisione", "token", "Telegram", "memoria", "permessi", "spec", "review", "chiave", "server", "prova", "errore"];
+        let mut seed = 7u64;
+        for f in 0..1600 {
+            let mut text = String::new();
+            for s in 0..8 {
+                text.push_str(&format!("# Sezione {s}\n\n"));
+                for _ in 0..140 {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    text.push_str(words[(seed >> 33) as usize % words.len()]);
+                    text.push_str(if seed.is_multiple_of(13) { ".\n\n" } else { " " });
+                }
+                text.push('\n');
+            }
+            write(&t.dir.join(format!("p/d{}/f{f}.md", f % 40)), &text);
+        }
+    }
+    let e = Engine::new(conf(&t.data(), t.e.conf.roots.clone()));
+    let w = e.prepare(&db, true).unwrap();
+    let start = std::time::Instant::now();
+    let s = e.scan(&w, &db).unwrap();
+    let build = start.elapsed();
+    let text: i64 = w.query_row("SELECT coalesce(sum(length(CAST(text AS BLOB))), 0) FROM chunk", [], |r| r.get(0)).unwrap();
+    let chunks: i64 = w.query_row("SELECT count(*) FROM chunk", [], |r| r.get(0)).unwrap();
+    w.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+    let size = fs::metadata(e.path()).unwrap().len();
+    let rescan = std::time::Instant::now();
+    e.scan(&w, &db).unwrap();
+    let rescan = rescan.elapsed();
+    let qs = ["cosa avevamo deciso sui webhook", "backup restore", "errore deploy telegram", "permessi dei bot", "token consumi", "chiave segreta",
+        "review sicurezza", "spec memoria", "prova migrazione", "server riavvio"];
+    let mut times: Vec<f64> = Vec::new();
+    for _ in 0..10 {
+        for q in qs {
+            for scope in [Scope::User, Scope::Team] {
+                let t0 = std::time::Instant::now();
+                let _ = e.query(&db, &scope, &Ask { q: q.into(), k: 5, kinds: vec![], since: 0 });
+                times.push(t0.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+    }
+    times.sort_by(f64::total_cmp);
+    let p95 = times[times.len() * 95 / 100];
+    println!(
+        "recall_speed: sources {} (dropped secret {} toobig {} deny {}), chunks {chunks}, text {:.1} MB, file {:.1} MB ({:.2}x), build {:.1} s, rescan {:.0} ms, query p50 {:.1} ms p95 {:.1} ms, peak RSS {} MB",
+        s.indexed, s.secret, s.toobig, s.deny, text as f64 / 1e6, size as f64 / 1e6, size as f64 / text.max(1) as f64, build.as_secs_f64(), rescan.as_secs_f64() * 1000.0,
+        times[times.len() / 2], p95, peak_rss_kb() / 1024
+    );
+}
+
+/// AC13: `RECALL_ROOT=<folder> RECALL_QUESTIONS=<file> cargo test -- --ignored recall_quality --nocapture`. The file:
+/// one `question|expected path under the folder` a line. Prints recall@5 with everything and with the chat
+/// search's AND of every word (the baseline).
+#[test]
+#[ignore]
+fn recall_quality() {
+    let (Ok(rootp), Ok(qf)) = (std::env::var("RECALL_ROOT"), std::env::var("RECALL_QUESTIONS")) else { return };
+    let t = T::new("quality", |_| vec![root("p", "*", Path::new(&rootp))]);
+    t.scan();
+    let qs: Vec<(String, String)> = fs::read_to_string(qf).unwrap().lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).map(|l| {
+        let (q, f) = l.split_once('|').unwrap();
+        (q.trim().to_string(), f.trim().to_string())
+    }).collect();
+    let (mut full, mut base) = (0, 0);
+    for (q, want) in &qs {
+        let keys: Vec<String> = want.split(';').map(|w| format!("file:p/{w}#")).collect();
+        let ask = Ask { q: q.clone(), k: 5, kinds: vec![], since: 0 };
+        let got: Vec<String> = t.e.query(&t.db, &Scope::User, &ask).ok().unwrap().0.into_iter().map(|h| h.r#ref).collect();
+        let words: Vec<String> = q.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).take(8).map(|w| format!("\"{w}\"")).collect();
+        let plain = words.join(" ") + "*";
+        let got_base: Vec<String> = t.e.query_with(&t.db, &Scope::User, &ask, &[&plain]).ok().unwrap().0.into_iter().map(|h| h.r#ref).collect();
+        let has = |l: &[String]| l.iter().any(|r| keys.iter().any(|k| r.starts_with(k)));
+        let (hit, hit_base) = (has(&got), has(&got_base));
+        full += hit as usize;
+        base += hit_base as usize;
+        println!("{} {} {q}", if hit { "ok  " } else { "MISS" }, if hit_base { "and-ok" } else { "and-miss" });
+        if !hit {
+            println!("     want {want}, got {:?}", got.iter().map(|r| r.split('#').next().unwrap()).collect::<Vec<_>>());
+        }
+    }
+    println!("recall_quality: recall@5 {full}/{} with stopwords+OR+stem+synonyms, {base}/{} with AND only", qs.len(), qs.len());
+}
