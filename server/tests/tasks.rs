@@ -4915,3 +4915,111 @@ fn push_skips_what_the_open_page_shows_and_repeats() {
     until("the approval push", || pushes(&s).len() == 5);
     assert_eq!(pushes(&s)[4]["payload"]["k"], "approval");
 }
+
+// The primary Bot creates Bots (ADR 0012)
+
+/// The tokens a run of `bot` sees: (BOT_TOKEN, PRIMARY_BOT_TOKEN or "none") as headers.
+fn run_tokens(s: &Server, bot: &str) -> (String, String) {
+    s.script(bot, r#"echo "$BOT_TOKEN ${PRIMARY_BOT_TOKEN:-none}" > "$FAKE_DIR/tokens-$BOT_ID"; say ok"#);
+    s.user(bot, "tokens");
+    s.idle();
+    let t = s.read(&format!("tokens-{bot}"));
+    let (b, p) = t.trim().split_once(' ').unwrap();
+    (format!("Bearer {b}"), format!("Bearer {p}"))
+}
+
+/// POSTs a Bot with `auth` while the user answers its approval card with `option` (None: never).
+fn create_as(s: &Server, auth: &str, body: Value, option: Option<u64>) -> (u16, String) {
+    let a = s.primary();
+    let open = || s.messages(&a).into_iter().find(|m| m["question"]["approval"] == json!(true) && m["question"]["picked"].is_null());
+    std::thread::scope(|t| {
+        let req = t.spawn(|| s.http_as("POST", "/api/bots", auth, body));
+        if let Some(option) = option {
+            until("the card or the answer", || open().is_some() || req.is_finished());
+            if let Some(card) = open() {
+                assert_eq!(answer(s, &a, &card, option, USER).0, 202);
+            }
+        }
+        req.join().unwrap()
+    })
+}
+
+#[test]
+fn the_primary_bot_creates_bots_only_with_the_users_approval() {
+    let dir = new_dir();
+    std::fs::write(dir.join("stderr"), "").unwrap();
+    let mut s = Server::with(dir, &[("AUTH_PASSWORD", "pw"), ("ASK_TIMEOUT_SECONDS", "2")]);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    let (bearer, primary) = run_tokens(&s, &a);
+    assert_ne!(primary, "Bearer none");
+    assert_ne!(bearer, primary, "its own token, not the one all Bots share");
+    let (ben, none) = run_tokens(&s, &b);
+    assert_eq!((ben, none.as_str()), (bearer.clone(), "Bearer none"), "another Bot never gets it");
+
+    // The shared token: 403, no card.
+    assert_eq!(create_as(&s, &bearer, json!({ "name": "Evil" }), None).0, 403);
+    // The primary's: denied, or no answer, creates nothing.
+    let (code, body) = create_as(&s, &primary, json!({ "name": "Zed", "harness": "codex", "job": "Watch the logs" }), Some(1));
+    assert_eq!(code, 403, "{body}");
+    let card = s.messages(&a).into_iter().rfind(|m| m["question"]["approval"] == json!(true)).unwrap();
+    assert_eq!(card["question"]["title"], json!("Create a new Bot \"Zed\" (codex). Job: Watch the logs"), "written by the server");
+    let (code, body) = create_as(&s, &primary, json!({ "name": "Zed" }), None);
+    assert_eq!(code, 408, "{body}");
+    assert_eq!(n_of(&s), 2);
+    // Validated as for the user, before any card.
+    for bad in [json!({}), json!({ "name": "X", "harness": "nope" }), json!({ "name": "X", "job": "j".repeat(2001) })] {
+        assert_eq!(create_as(&s, &primary, bad, None).0, 400);
+    }
+    assert_eq!(create_as(&s, &primary, json!({ "name": " ben " }), None).0, 409, "a name taken, in any case");
+
+    // Approved: created, with its job.
+    let (code, body) = create_as(&s, &primary, json!({ "name": "Zed", "harness": "codex", "job": "Watch the logs" }), Some(0));
+    assert_eq!(code, 201, "{body}");
+    let z: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((z["name"].as_str(), z["harness"].as_str(), z["primary"].as_bool()), (Some("Zed"), Some("codex"), Some(false)));
+    let mem = std::fs::read_to_string(s.dir.join("data/bots").join(z["id"].as_str().unwrap()).join("MEMORY.md")).unwrap();
+    assert!(mem.contains("Watch the logs"), "{mem}");
+    // Changing or deleting stays the user's, with either Bot token.
+    let path = format!("/api/bots/{}", z["id"].as_str().unwrap());
+    for auth in [&bearer, &primary] {
+        assert_eq!(s.http_as("PATCH", &path, auth, json!({ "name": "Mine" })).0, 403);
+        assert_eq!(s.http_as("DELETE", &path, auth, Value::Null).0, 403);
+        assert_eq!(s.http_as("PUT", "/api/settings", auth, json!({ "max_workers": 1 })).0, 403);
+    }
+
+    // Three a day: the fourth is refused before any card; the user still creates.
+    for name in ["Two", "Three"] {
+        assert_eq!(create_as(&s, &primary, json!({ "name": name }), Some(0)).0, 201);
+    }
+    let cards = |s: &Server| s.messages(&a).iter().filter(|m| m["question"]["approval"] == json!(true)).count();
+    let before = cards(&s);
+    let (code, body) = create_as(&s, &primary, json!({ "name": "Four" }), None);
+    assert_eq!((code, cards(&s)), (429, before), "{body}");
+    assert_eq!(s.http("POST", "/api/bots", json!({ "name": "Four" })).0, 201);
+    assert_eq!(n_of(&s), 6);
+    let log = s.read("stderr");
+    assert!(log.contains("bots: the primary Bot asked to create \"Zed\": The user denied it") && log.contains("bots: the user created \"Four\""), "audit: {log}");
+
+    // A new start, a new token: the old one is refused.
+    s.restart("TERM");
+    assert_eq!(s.http_as("GET", "/api/bots", &primary, Value::Null).0, 401);
+    assert_eq!(create_as(&s, &primary, json!({ "name": "Five" }), None).0, 401);
+}
+
+#[test]
+fn botctl_bot_create_waits_for_the_approval() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let a = s.primary();
+    s.script(&a, r#"botctl bot create --name Zed --shape bean --job "Watch the logs" > "$FAKE_DIR/out" 2>&1; echo $? > "$FAKE_DIR/exit"; say finished"#);
+    s.user(&a, "make Zed");
+    let open = || s.messages(&a).into_iter().find(|m| m["question"]["approval"] == json!(true) && m["question"]["picked"].is_null());
+    until("the card", || open().is_some());
+    assert_eq!(answer(&s, &a, &open().unwrap(), 0, USER).0, 202);
+    until("botctl exits", || !s.read("exit").is_empty());
+    let zed = s.json("GET", "/api/bots", Value::Null).as_array().unwrap().iter().find(|b| b["name"] == "Zed").unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!((s.read("exit").trim(), s.read("out").trim()), ("0", format!("Created Bot \"Zed\" (id {zed}).").as_str()));
+    // Without the primary's token (any other Bot, or outside a run) it doesn't even ask.
+    let o = s.botctl(&a, &["bot", "create", "--name", "Evil"]).output().unwrap();
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("Only the primary Bot"));
+    assert_eq!(n_of(&s), 2);
+}

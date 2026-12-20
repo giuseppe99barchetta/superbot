@@ -32,6 +32,8 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
   botctl handoff "<what you need>"                 Ask the user to take over your screen; waits for "Done"
   botctl screen <command> [args]                   Run a command on your screen (it starts the screen). agent-browser and agent-desktop do it by themselves
   botctl approve "<what you will do>"              Ask the user to approve an action; waits. Exit 0 only if approved
+  botctl bot create --name N [--harness claude|codex] [--model M] [--color #hex] [--shape S] [--job "text"]
+                                                   Primary Bot only: create a Bot. Waits for the user's approval; at most 3 a day
   botctl update --check                            Running version, new commits on origin/main, update phase (JSON)
   botctl update                                    Ask the user to approve the update to origin/main; waits. If approved,
                                                    it is built, tested and installed when no Bot is working
@@ -44,12 +46,17 @@ When a routine fires, you get "<what to do>" as a message and your reply goes to
 Confirm the schedule with the user in plain words.
 
 After `delegate`, finish your turn: don't wait for the task or check on it in a loop.
-`ask --wait`, `handoff`, `approve`, and `update` can take minutes: run them with a long command timeout (10 minutes).
+`ask --wait`, `handoff`, `approve`, `bot create`, and `update` can take minutes: run them with a long command timeout (10 minutes).
 If the other Bot takes longer, its reply arrives later as a new message."#;
 
 fn api(method: &str, path: &str, body: Option<String>) -> Result<String, String> {
-    let (Ok(base), Ok(token)) = (std::env::var("BOT_API"), std::env::var("BOT_TOKEN")) else {
-        return Err("botctl only works inside a Bot run (BOT_API and BOT_TOKEN are missing).".into());
+    api_as("BOT_TOKEN", method, path, body)
+}
+
+/// With the token in the environment variable `var`.
+fn api_as(var: &str, method: &str, path: &str, body: Option<String>) -> Result<String, String> {
+    let (Ok(base), Ok(token)) = (std::env::var("BOT_API"), std::env::var(var)) else {
+        return Err(format!("botctl only works inside a Bot run (BOT_API or {var} is missing)."));
     };
     let addr = base.trim_start_matches("http://").trim_end_matches('/');
     let mut s = TcpStream::connect(addr).map_err(|e| format!("Can't reach the server: {e}"))?;
@@ -171,10 +178,33 @@ fn run(args: &[String]) -> Result<String, String> {
             // Anything but a yes is a no.
             api("POST", "/api/approve", Some(body)).and_then(|a| if a == "Approved" { Ok(a) } else { Err(a) })
         }
+        ["bot", "create", rest @ ..] => {
+            if std::env::var_os("PRIMARY_BOT_TOKEN").is_none() {
+                return Err("Only the primary Bot can create Bots. Ask the user to create it in the app.".into());
+            }
+            let body = format!("{{{}{}}}", create_fields(rest)?, run_field());
+            let bot: serde_json::Value = serde_json::from_str(&api_as("PRIMARY_BOT_TOKEN", "POST", "/api/bots", Some(body))?).map_err(|e| e.to_string())?;
+            Ok(format!("Created Bot \"{}\" (id {}).", bot["name"].as_str().unwrap_or_default(), bot["id"].as_str().unwrap_or_default()))
+        }
         ["update", "--check"] => api("GET", "/api/version", None),
         ["update"] => api("POST", "/api/update/ask", Some(format!("{{\"from\":{}{}}}", json_str(&bot), run_field()))),
         _ => Ok(HELP.into()),
     }
+}
+
+/// `--name N [--harness H] [--model M] [--color C] [--shape S] [--job J]` as JSON fields; the server validates them.
+fn create_fields(args: &[&str]) -> Result<String, String> {
+    const USAGE: &str = "Usage: botctl bot create --name N [--harness claude|codex] [--model M] [--color #hex] [--shape S] [--job \"text\"]";
+    let mut fields = Vec::new();
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let key = flag.strip_prefix("--").filter(|k| ["name", "harness", "model", "color", "shape", "job"].contains(k)).ok_or(USAGE)?;
+        fields.push(format!("{}:{}", json_str(key), json_str(it.next().ok_or(USAGE)?)));
+    }
+    if !args.contains(&"--name") {
+        return Err(USAGE.into());
+    }
+    Ok(fields.join(","))
 }
 
 fn usage(since: &str) -> Result<String, String> {
@@ -323,6 +353,14 @@ mod tests {
         assert_eq!((ago("30m"), ago("24h"), ago("7d")), (Some(1_800_000), Some(86_400_000), Some(604_800_000)));
         for bad in ["", "h", "0h", "-1d", "1w", "1.5h", "99999999999999999d"] {
             assert_eq!(ago(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn create_fields_are_json() {
+        assert_eq!(create_fields(&["--name", "Ann \"A\"", "--job", "x"]).unwrap(), r#""name":"Ann \"A\"","job":"x""#);
+        for bad in [&["--harness", "codex"][..], &["--name"], &["--name", "A", "--admin", "1"], &["name", "A"]] {
+            assert!(create_fields(bad).is_err(), "{bad:?}");
         }
     }
 
