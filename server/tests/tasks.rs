@@ -4382,6 +4382,25 @@ fn statistics_group_and_filter_by_project() {
 }
 
 #[test]
+fn a_model_of_another_harness_is_refused_when_the_task_is_handed_over() {
+    let dir = new_dir();
+    // A Codex that lists one model, as `codex debug models` does.
+    let codex = dir.join("bin/codex");
+    let fake = std::fs::read_to_string(&codex).unwrap().replacen("#!/bin/sh\n", "#!/bin/sh\n[ \"$1\" = debug ] && { echo '{\"models\":[{\"slug\":\"gpt-5\",\"visibility\":\"list\"}]}'; exit 0; }\n", 1);
+    std::fs::write(&codex, fake).unwrap();
+    let s = Server::with(dir, &[]);
+    let (a, _, _) = (s.primary(), s.bot_on("Dan", "codex"), s.bot("Ben"));
+    let out = s.botctl(&a, &["delegate", "--model", "opus", "Dan", "x"]).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("Dan uses codex") && err.contains("gpt-5"), "{err}");
+    assert!(s.ok(&a, &["tasks"]).trim() == "[]", "no task was made");
+    // Its own model, and a name nobody lists, go through; Claude's alias goes to a Claude Bot.
+    s.delegate(&a, &["--model", "gpt-5", "Dan", "y"]);
+    s.delegate(&a, &["--model", "gpt-9-new", "Dan", "z"]);
+    s.delegate(&a, &["--model", "opus", "Ben", "w"]);
+}
+
+#[test]
 fn scheduled_usage_report_and_bot_template() {
     let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD","pw")]);
     let bot=s.json("POST","/api/bots",json!({"name":"Researcher","job":"Compare sources."}));

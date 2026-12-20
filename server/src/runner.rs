@@ -134,6 +134,23 @@ struct State {
     paused: HashMap<String, i64>,
 }
 
+/// A model that another harness lists but the Bot's own doesn't (`opus` for a Codex Bot) only fails once the run
+/// starts: refuse it now. A name nobody lists passes, since the lists aren't complete (Claude's is fixed).
+fn wrong_model(bot: &str, harness: &str, model: &str) -> Result<(), String> {
+    let lists = |name: &str| -> Vec<adapters::ModelOption> { adapters::models(name) };
+    let has = |l: &[adapters::ModelOption]| l.iter().any(|o| o.id == model || o.aliases.iter().any(|a| a == model));
+    let multi = tokio::runtime::Handle::try_current().is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+    let work = || {
+        let own = lists(harness);
+        (!own.is_empty() && !has(&own)).then(|| (own, adapters::NAMES.iter().any(|n| *n != harness && has(&lists(n)))))
+    };
+    // Listing runs the harness's own command (cached 10 minutes): off the async workers.
+    match if multi { tokio::task::block_in_place(work) } else { work() } {
+        Some((own, true)) => Err(format!("{bot} uses {harness}, which has no model {model}. Valid models: {}.", own.iter().map(|o| o.id.as_str()).collect::<Vec<_>>().join(", "))),
+        _ => Ok(()),
+    }
+}
+
 impl State {
     fn run(&mut self, message: i64) -> Option<&mut Run> {
         if let Some(w) = self.workers.get_mut(&message) {
@@ -932,6 +949,9 @@ impl App {
     fn check(&self, from: &Bot, caller: Caller, to: &Bot, mut o: Options) -> Result<Options, String> {
         for s in [&mut o.title, &mut o.project, &mut o.dir, &mut o.repo, &mut o.lock, &mut o.model] {
             *s = s.take().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        }
+        if let Some(m) = &o.model {
+            wrong_model(&to.name, &to.harness, m)?;
         }
         if o.timeout.is_some_and(|m| !(1..=self.cfg.max_task_timeout).contains(&m)) {
             return Err(format!("--timeout must be between 1 and {} minutes", self.cfg.max_task_timeout));
