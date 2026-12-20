@@ -91,14 +91,7 @@ fn memories(app: &AppState, query: &str) -> Vec<serde_json::Value> {
     found
 }
 
-/// Lower case without accents, so "perche" finds "perché".
-/// shortcut: Latin-1 accents only; use Unicode normalization if memories in other scripts need it.
-fn fold(s: &str) -> String {
-    s.to_lowercase().chars().map(|c| match c {
-        'à'..='å' => 'a', 'ç' => 'c', 'è'..='ë' => 'e', 'ì'..='ï' => 'i', 'ñ' => 'n', 'ò'..='ö' => 'o', 'ù'..='ü' => 'u', 'ý' | 'ÿ' => 'y',
-        _ => c,
-    }).collect()
-}
+use crate::recall::fold;
 
 #[derive(Deserialize)]
 pub struct Upload {

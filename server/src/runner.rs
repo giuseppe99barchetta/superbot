@@ -1091,7 +1091,9 @@ impl App {
         let start = if std::fs::read(&file).is_ok_and(|b| !b.is_empty() && !b.ends_with(b"\n")) { "\n" } else { "" };
         let line = format!("{start}- {}: {text}\n", chrono::Local::now().format("%Y-%m-%d"));
         let mut f = std::fs::OpenOptions::new().append(true).open(file).map_err(|e| e.to_string())?;
-        f.write_all(line.as_bytes()).map_err(|e| e.to_string())
+        f.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+        crate::recall::kick();
+        Ok(())
     }
 
     pub fn shims_dir(&self) -> PathBuf {

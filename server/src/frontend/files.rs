@@ -198,5 +198,6 @@ pub async fn edit_memory(
         let _ = fs::remove_file(temp);
         return Err(bad("Cannot save memory"));
     }
+    crate::recall::kick();
     Ok(Json(json!({"ok":true})))
 }

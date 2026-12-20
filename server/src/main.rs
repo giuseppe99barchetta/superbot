@@ -11,6 +11,7 @@ mod frontend;
 mod profile;
 mod prompt;
 mod push;
+mod recall;
 mod stats;
 mod runner;
 mod screen;
@@ -276,6 +277,7 @@ async fn main() {
     telegram::start(app.clone());
     push::start(app.clone());
     backup::start(app.clone());
+    recall::start(app.clone(), restored);
     if app.screens.is_some() {
         // agent-browser and agent-desktop in a Bot's PATH are botctl: it gets the screen, then runs the real tool.
         let shims = app.shims_dir();

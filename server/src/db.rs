@@ -427,6 +427,7 @@ fn finish_task(c: &Connection, id: i64, status: &str, error: Option<&str>, reply
         s.query_map(params![task.bot_id, id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?.join("\n\n")
     };
     c.execute("UPDATE tasks SET status = ?, result = ?, error = ?, finished_at = ? WHERE id = ?", params![status, result, error, now(), id])?;
+    crate::recall::kick();
     c.execute("UPDATE messages SET status = 'done' WHERE id = ?", [id])?;
     let mut text = reply_text(id, status, &result, error);
     // The tasks that wait for this one start, or go down with it.
@@ -850,6 +851,47 @@ impl Db {
                 "title": r.get::<_, Option<String>>(3)?, "snippet": snip(&r.get::<_, String>(4)?, query) }))
         })?.collect::<rusqlite::Result<_>>()?;
         Ok((messages, tasks))
+    }
+
+    /// recall: chat messages matching `fts` (built by recall, never the user's syntax), best first. `bot` None: every
+    /// Bot's chat (the user); Some: only that Bot's. The filter is inside the query, the 2000-match window too.
+    /// Rows: id, bot, created_at, role, marked snippet, plain excerpt, text length.
+    #[allow(clippy::type_complexity)]
+    pub fn recall_chat(&self, fts: &str, bot: Option<&str>, since: i64, limit: usize) -> rusqlite::Result<Vec<(i64, String, i64, String, String, String, i64)>> {
+        let c = self.c();
+        let mut s = c.prepare_cached(&format!(
+            "SELECT m.id, m.bot_id, m.created_at, m.role, snippet(messages_fts, 0, char(57344), char(57345), '…', 16),
+               snippet(messages_fts, 0, '', '', '…', 64), length(m.text)
+             FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid
+             WHERE messages_fts MATCH ?1 AND (?2 IS NULL OR m.bot_id = ?2) AND m.created_at >= ?3 AND {IN_CHAT}
+               AND EXISTS (SELECT 1 FROM bots WHERE bots.id = m.bot_id)
+               AND messages_fts.rowid >= coalesce((SELECT messages_fts.rowid FROM messages_fts JOIN messages x ON x.id = messages_fts.rowid
+                 WHERE messages_fts MATCH ?1 AND (?2 IS NULL OR x.bot_id = ?2) ORDER BY messages_fts.rowid DESC LIMIT 1 OFFSET 1999), 0)
+             ORDER BY bm25(messages_fts), m.id DESC LIMIT ?4"
+        ))?;
+        s.query_map(params![fts, bot, since, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?
+            .collect()
+    }
+
+    /// recall: one chat message the caller may see (`bot` None: the user), with the ids of the chat's messages
+    /// around it. (bot, created_at, text, previous id, next id).
+    #[allow(clippy::type_complexity)]
+    pub fn recall_message(&self, id: i64, bot: Option<&str>) -> Option<(String, i64, String, Option<i64>, Option<i64>)> {
+        let c = self.c();
+        let (b, at, text): (String, i64, String) = c
+            .query_row(&format!("SELECT bot_id, created_at, text FROM messages WHERE id = ?1 AND (?2 IS NULL OR bot_id = ?2) AND {IN_CHAT}"), params![id, bot], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .optional()
+            .ok()??;
+        let near = |cmp: &str, ord: &str| {
+            c.query_row(&format!("SELECT id FROM messages WHERE bot_id = ?1 AND id {cmp} ?2 AND {IN_CHAT} ORDER BY id {ord} LIMIT 1"), params![b, id], |r| r.get(0))
+                .optional()
+                .ok()
+                .flatten()
+        };
+        let (prev, next) = (near("<", "DESC"), near(">", "ASC"));
+        Some((b, at, text, prev, next))
     }
 
     pub fn last_message(&self, bot_id: &str) -> Option<Message> {
