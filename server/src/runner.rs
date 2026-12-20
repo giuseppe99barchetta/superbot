@@ -49,6 +49,8 @@ pub struct Config {
     pub bin_dir: PathBuf,
     pub api_url: String,
     pub bot_token: String,
+    /// Only in the primary Bot's runs (PRIMARY_BOT_TOKEN): lets it ask to create a Bot, which the user still approves.
+    pub primary_token: String,
     pub run_timeout: Duration,
     /// The most minutes `botctl delegate --timeout` may give a task.
     pub max_task_timeout: i64,
@@ -168,7 +170,7 @@ impl State {
 /// Who runs a command: the message a Bot is working on, and whether that is a task.
 #[derive(Clone, Copy)]
 pub struct Caller {
-    run: Option<i64>,
+    pub run: Option<i64>,
     pub worker: bool,
 }
 
@@ -579,6 +581,9 @@ impl App {
                 ("BOT_API".to_string(), self.cfg.api_url.clone()),
                 ("BOT_TOKEN".to_string(), self.cfg.bot_token.clone()),
             ]);
+            if bot.primary {
+                env.insert("PRIMARY_BOT_TOKEN".into(), self.cfg.primary_token.clone());
+            }
             let path = std::env::var("PATH").unwrap_or_default();
             // The shims (agent-browser, agent-desktop) first: they ask for the screen, then run the real tool.
             let shims = self.screens.as_ref().map(|_| format!("{}:", self.shims_dir().display())).unwrap_or_default();
@@ -1287,7 +1292,7 @@ impl App {
         let others: Vec<String> =
             self.db.bots().iter().filter(|b| b.id != bot.id && !b.hidden).map(|b| format!("- {} (id {})", b.name, b.id)).collect();
         let primary = if bot.primary {
-            " You are their primary Bot: their main point of contact. You help them decide which Bot should own which job."
+            " You are their primary Bot: their main point of contact. You help them decide which Bot should own which job. When they ask for a new Bot, run `botctl bot create`: it waits for their approval."
         } else {
             ""
         };
@@ -1652,7 +1657,7 @@ mod settings_race {
         let limits = Limits::read(&db);
         let cfg = Config {
             data_dir: dir.clone(), workspace: dir.join("ws"), user_name: "u".into(), bin_dir: dir.clone(), api_url: String::new(),
-            bot_token: String::new(), run_timeout: Duration::from_secs(1), max_task_timeout: 1, quota_pause: Duration::from_secs(1),
+            bot_token: String::new(), primary_token: String::new(), run_timeout: Duration::from_secs(1), max_task_timeout: 1, quota_pause: Duration::from_secs(1),
             ask_timeout: Duration::from_secs(1), default_harness: "pi".into(), limits,
         };
         (App::new(db, cfg, None), dir)
