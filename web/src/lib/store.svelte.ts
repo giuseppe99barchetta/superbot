@@ -35,8 +35,10 @@ const status = (err: unknown) => (err as { status?: number })?.status;
 /** The server keeps at most this many characters of a message. */
 export const MAX_TEXT = 100_000;
 /** A message on its way, or why it didn't go: "busy" while the request is out; "failed" refused for sure (4xx),
- *  Retry; "unsure" no answer came, it may have arrived: check the chat first; "toolong" never sent. */
-export type Sending = { text: string; state: "busy" | "failed" | "unsure" | "toolong"; error: string; clientId?: string };
+ *  Retry; "unsure" no answer came, it may have arrived: check the chat first; "toolong" never sent (over 10 MB even as a file). A text over MAX_TEXT goes as a .txt: `path` is its upload, kept for a retry. */
+export type Sending = { text: string; state: "busy" | "failed" | "unsure" | "toolong"; error: string; clientId?: string; path?: string; name?: string };
+const MAX_FILE = 10 * 1024 * 1024; // the server's upload limit
+const pad = (n: number) => String(n).padStart(2, "0");
 /** A message's own id, so the server takes it once. getRandomValues, unlike randomUUID, works on plain http too. */
 export const newClientId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 
@@ -541,27 +543,44 @@ export class Store {
   async send(id = this.activeId, text = this.draftOf(id).trim(), again = false) {
     if (!id || !this.bot(id) || !text || this.draftOf(id).trim() !== text || this.sending[id]?.state === "busy" || this.uploading[id]) return false;
     if (this.sending[id]?.state === "unsure" && this.sending[id]!.text === text && !again) return false; // it may have arrived: only Send again repeats it
-    const n = [...text].length;
-    if (n > MAX_TEXT) {
-      this.sending[id] = { text, state: "toolong", error: `Too long to send: ${n.toLocaleString("en")} characters, the limit is ${MAX_TEXT.toLocaleString("en")}. Shorten it or send it in parts.` };
+    const prev = this.sending[id];
+    const long = [...text].length > MAX_TEXT;
+    if (long && new TextEncoder().encode(text).length > MAX_FILE) {
+      this.sending[id] = { text, state: "toolong", error: `Too large to send, even as a file: the limit is 10 MB. Shorten it or send it in parts.` };
       return false;
     }
     // The same text again, after it failed or may have arrived, keeps its id: botd won't post it twice.
-    const prev = this.sending[id];
     const clientId = (prev?.text === text && prev.clientId) || newClientId();
-    this.sending[id] = { text, state: "busy", error: "", clientId };
+    let { path, name } = prev?.text === text ? prev : ({} as Sending);
+    this.sending[id] = { text, state: "busy", error: "", clientId, path, name };
+    let body = text.startsWith("//") ? text.slice(1) : text; // "//x" sends "/x" as written
+    if (long) {
+      try {
+        if (!path) {
+          const d = new Date();
+          name = `pasted-text-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.txt`;
+          path = (await api.uploadAttachment(id, new File([text], name, { type: "text/plain" }))).path;
+        }
+      } catch (err) {
+        this.sending[id] = { text, state: "failed", error: `Couldn't upload the text as a file: ${message(err)}. Your message is still here.`, clientId };
+        return false;
+      }
+      this.sending[id] = { ...this.sending[id]!, path, name };
+      body = `Attachment: ${name}\nFile path: ${path}\nThis long text (over ${MAX_TEXT.toLocaleString("en")} characters) was sent as a text file. Start:\n${[...text].slice(0, 300).join("")}`;
+    }
     try {
       // botd confirms with the queued message (202); anything else, e.g. a proxy's 200 login page, isn't a confirmation.
-      const m = (await api.sendMessage(id, text.startsWith("//") ? text.slice(1) : text, undefined, clientId)) as Partial<Message> | null; // "//x" sends "/x" as written
+      const m = (await api.sendMessage(id, body, undefined, clientId)) as Partial<Message> | null; // "//x" sends "/x" as written
       if (typeof m?.id !== "number" || m.botId !== id) throw new Error("no confirmation");
     } catch (err) {
       const s = status(err);
       this.sending[id] = s && s < 500
-        ? { text, state: "failed", error: `Couldn't send: ${message(err)}. Your message is still here.`, clientId }
-        : { text, state: "unsure", error: "Not sure it was sent: check the chat first. Your message is still here.", clientId };
+        ? { text, state: "failed", error: `Couldn't send: ${message(err)}. Your message is still here.`, clientId, path, name }
+        : { text, state: "unsure", error: "Not sure it was sent: check the chat first. Your message is still here.", clientId, path, name };
       return false;
     }
     delete this.sending[id];
+    if (long) this.toast(`Text over ${MAX_TEXT.toLocaleString("en")} characters sent as a text file`);
     // Memory and storage apart: another tab may have written a new draft for this Bot meanwhile.
     if (this.inputs[id]?.trim() === text) delete this.inputs[id]; // then the field shows what storage holds
     if (ls.get(`draft:${id}`)?.trim() === text) ls.set(`draft:${id}`, null);
