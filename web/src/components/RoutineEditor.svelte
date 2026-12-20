@@ -3,6 +3,7 @@
   import { createRoutine, patchRoutine, previewRoutine, deleteRoutine } from "../lib/api.ts";
   import type { Routine } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
+  import Webhooks from "./Webhooks.svelte";
 
   let { onchanged }: { onchanged: () => void } = $props();
   let dialog = $state<HTMLDialogElement>();
@@ -101,6 +102,7 @@
       {#if condition !== "always"}<small>Skipped runs wait until the next scheduled time.</small>{/if}
       {#if report}<p>3 · Send a 24-hour task, token and cost report to this chat. No AI run needed. Enable browser notifications in Settings for background alerts.</p>
       {:else}<label class="dlg-field"><b>3 · Instructions</b><textarea bind:value={instruction} required rows="5" maxlength="100000" placeholder="What should the Bot do?"></textarea></label>{/if}
+      {#if editing && !report}<Webhooks routineId={editing} />{/if}
       {#if error}<p class="send-error" role="alert">{error}</p>{/if}
       <footer>
         {#if editing}<button type="button" class="btn danger-quiet" disabled={busy} onclick={remove}>{confirmDelete ? "Confirm delete" : "Delete"}</button>{/if}
