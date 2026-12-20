@@ -67,7 +67,7 @@ pub async fn search_all(
     let failed = |_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Search failed".into());
     tokio::task::spawn_blocking(move || {
         let (messages, tasks) = app.db.search_all(&query).map_err(failed)?;
-        Ok(Json(json!({ "messages": messages, "tasks": tasks, "memories": memories(&app, &query) })))
+        Ok(Json(json!({ "messages": messages, "tasks": tasks, "memories": memories(&app, &query), "docs": crate::recall::docs(&app.db, &query) })))
     })
     .await
     .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Search failed".into()))?

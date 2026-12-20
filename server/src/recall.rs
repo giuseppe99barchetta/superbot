@@ -1274,6 +1274,153 @@ pub fn allow(who: &str, now: i64) -> bool {
     true
 }
 
+// HTTP (spec 24, 4.3)
+
+use crate::{bad, forbidden, not_found, ApiError, AppState, User};
+use axum::extract::{Query, State};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+
+#[derive(serde::Deserialize)]
+pub struct Params {
+    q: Option<String>,
+    k: Option<String>,
+    kind: Option<String>,
+    since: Option<String>,
+    r#ref: Option<String>,
+    before: Option<String>,
+    after: Option<String>,
+    r#as: Option<String>,
+    format: Option<String>,
+}
+
+/// The user sees everything (or, with `as`, what that Bot sees); anyone else what the Bot it names sees, or the
+/// team's only. The Bots share a token: this is a filter against mistakes, not a barrier (docs/backend.md).
+fn scope(app: &crate::runner::App, user: bool, who: Option<&str>) -> Result<Scope, ApiError> {
+    let bot = who.filter(|w| !w.is_empty()).map(|w| app.db.bot(w).map(|b| b.id));
+    match (user, bot) {
+        (true, None) => Ok(Scope::User),
+        (true, Some(b)) => b.map(Scope::Bot).ok_or_else(|| not_found("Bot")),
+        (false, Some(Some(b))) => Ok(Scope::Bot(b)),
+        (false, _) => Ok(Scope::Team),
+    }
+}
+
+fn limited(user: bool, scope: &Scope) -> Result<(), ApiError> {
+    if user || allow(scope.bot().unwrap_or("team"), crate::db::now()) {
+        Ok(())
+    } else {
+        Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Recall limit reached, read the file instead.".into()))
+    }
+}
+
+fn number(v: &Option<String>, default: i64, range: std::ops::RangeInclusive<i64>, what: &str) -> Result<i64, ApiError> {
+    match v.as_deref() {
+        None | Some("") => Ok(default),
+        Some(s) => s.parse().ok().filter(|n| range.contains(n)).ok_or_else(|| bad(format!("{what} must be a number in {}..={}", range.start(), range.end()))),
+    }
+}
+
+fn rebuilding() -> ApiError {
+    ApiError(StatusCode::SERVICE_UNAVAILABLE, "Search index rebuilding".into())
+}
+
+fn text(body: String) -> Response {
+    ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], body).into_response()
+}
+
+fn ask(p: &Params) -> Result<Ask, ApiError> {
+    let q = p.q.as_deref().unwrap_or_default().replace('\0', " ");
+    if q.trim().is_empty() || q.chars().count() > 200 {
+        return Err(bad("The question needs 1-200 characters"));
+    }
+    let kinds: Vec<String> = p.kind.as_deref().unwrap_or_default().split(',').map(str::trim).filter(|k| !k.is_empty()).map(String::from).collect();
+    if let Some(k) = kinds.iter().find(|k| !KINDS.contains(&k.as_str())) {
+        return Err(bad(format!("Unknown kind {:?}: use {}", k.chars().take(20).collect::<String>(), KINDS.join(", "))));
+    }
+    Ok(Ask { q, k: number(&p.k, 5, 1..=10, "k")? as usize, kinds, since: number(&p.since, 0, 0..=i64::MAX, "since")? })
+}
+
+/// GET /api/recall: the best excerpts with their sources; `format=text` is the fenced text for a Bot.
+pub async fn search(State(app): State<AppState>, Extension(User(user)): Extension<User>, Query(p): Query<Params>) -> Result<Response, ApiError> {
+    let ask = ask(&p)?;
+    let scope = scope(&app, user, p.r#as.as_deref())?;
+    limited(user, &scope)?;
+    let e = engine().ok_or_else(rebuilding)?;
+    let started = std::time::Instant::now();
+    let k = ask.k;
+    let (hits, indexing) = {
+        let (app, scope) = (app.clone(), scope.clone());
+        tokio::task::spawn_blocking(move || e.query(&app.db, &scope, &ask)).await.map_err(|_| rebuilding())?.map_err(|Failed::Rebuilding| rebuilding())?
+    };
+    let took = started.elapsed().as_millis();
+    let body = if p.format.as_deref() == Some("text") {
+        text(fence(&hits, k, took, &crate::random_hex(8)))
+    } else {
+        Json(json!({ "hits": hits.iter().enumerate().map(|(i, h)| h.json(i + 1)).collect::<Vec<_>>(), "took": took as u64, "indexing": indexing })).into_response()
+    };
+    let mut seen = HashSet::new();
+    let src: i64 = hits.iter().filter(|h| seen.insert(&h.src)).map(|h| h.src_bytes).sum();
+    let out: usize = hits.iter().map(|h| h.excerpt.len().min(EXCERPT * 4)).sum();
+    let who = if user { None } else { Some(scope.bot().unwrap_or("team").to_string()) };
+    tokio::task::spawn_blocking(move || e.log_use(who.as_deref(), hits.len(), out, src));
+    Ok(body)
+}
+
+/// GET /api/recall/open: up to 4000 characters around a ref, same visibility as the search.
+pub async fn open(State(app): State<AppState>, Extension(User(user)): Extension<User>, Query(p): Query<Params>) -> Result<Response, ApiError> {
+    let r = p.r#ref.clone().unwrap_or_default();
+    if r.is_empty() || r.len() > 400 || r.chars().any(|c| c.is_whitespace() || c.is_control()) || !KINDS.iter().any(|k| r.starts_with(&format!("{k}:")) || r.starts_with("user#") || r.starts_with("mem:") || r.starts_with("att:")) {
+        return Err(bad("Not a recall ref"));
+    }
+    let scope = scope(&app, user, p.r#as.as_deref())?;
+    limited(user, &scope)?;
+    let before = number(&p.before, 400, 0..=OPEN_MAX as i64, "before")? as usize;
+    let after = number(&p.after, 800, 0..=OPEN_MAX as i64, "after")? as usize;
+    let e = engine().ok_or_else(rebuilding)?;
+    let found = tokio::task::spawn_blocking(move || e.open(&app.db, &scope, &r, before, after)).await.map_err(|_| rebuilding())?.map_err(|Failed::Rebuilding| rebuilding())?;
+    let v = found.ok_or_else(|| not_found("Source"))?;
+    Ok(if p.format.as_deref() == Some("text") { text(fence_open(&v, &crate::random_hex(8))) } else { Json(v).into_response() })
+}
+
+/// GET /api/recall/status: only the user.
+pub async fn status(Extension(User(user)): Extension<User>) -> Result<Json<Value>, ApiError> {
+    if !user {
+        return Err(forbidden());
+    }
+    Ok(Json(match engine() {
+        Some(e) if e.conf.on => tokio::task::spawn_blocking(move || e.status()).await.unwrap_or_default(),
+        _ => json!({ "enabled": false }),
+    }))
+}
+
+/// POST /api/recall/reindex `{root?}`: only the user. Drops and rebuilds the index, or one root's part.
+pub async fn reindex(Extension(User(user)): Extension<User>, body: axum::body::Bytes) -> Result<Response, ApiError> {
+    if !user {
+        return Err(forbidden());
+    }
+    let e = engine().filter(|e| e.conf.on).ok_or_else(|| bad("Recall is off (RECALL=off)"))?;
+    let v: Value = if body.is_empty() { Value::Null } else { serde_json::from_slice(&body).map_err(|_| bad("Expected JSON"))? };
+    let root = match v["root"].as_str() {
+        Some(l) if e.conf.roots.iter().any(|r| r.label == l) => Some(l.to_string()),
+        Some(_) => return Err(not_found("Root")),
+        None => None,
+    };
+    e.reindex(root);
+    Ok((StatusCode::ACCEPTED, Json(json!({ "ok": true }))).into_response())
+}
+
+/// The `docs` of /api/search: the user's 5 best hits from the index (not the chats: they have their own list).
+pub fn docs(db: &Db, q: &str) -> Vec<Value> {
+    let Some(e) = engine() else { return Vec::new() };
+    let ask = Ask { q: q.replace('\0', " "), k: 5, kinds: KINDS[1..].iter().map(|k| k.to_string()).collect(), since: 0 };
+    match e.query(db, &Scope::User, &ask) {
+        Ok((hits, _)) => hits.iter().enumerate().map(|(i, h)| h.json(i + 1)).collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
 /// Reads the configuration from the environment and starts the scan thread (unless RECALL=off).
 pub fn start(app: crate::AppState, restored: bool) {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());

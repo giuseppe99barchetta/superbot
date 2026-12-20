@@ -32,6 +32,10 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
   botctl cancel <id>                               Cancel a task you handed out
   botctl usage [--since 24h]                       Tokens used per Bot and harness (since: 30m, 24h, 7d)
   botctl remember "<one line>"                     Add a dated line to your memory file
+  botctl recall "<question>" [-k 5] [--kind chat,task,file,memory,user,attachment] [--since 7d]
+                                                   Find what the team decided or wrote; read this before opening whole files
+  botctl recall open <ref> [--before 400] [--after 800]
+                                                   Only the excerpt around a source's ref, not the whole file
   botctl handoff "<what you need>"                 Ask the user to take over your screen; waits for "Done"
   botctl screen <command> [args]                   Run a command on your screen (it starts the screen). agent-browser and agent-desktop do it by themselves
   botctl approve "<what you will do>"              Ask the user to approve an action; waits. Exit 0 only if approved
@@ -81,6 +85,31 @@ fn api_as(var: &str, method: &str, path: &str, body: Option<String>) -> Result<S
         // Pull "error" out of {"error":"..."} without a JSON library.
         let msg = body.split("\"error\":\"").nth(1).and_then(|r| r.split('"').next()).unwrap_or(body);
         Err(format!("{msg} (HTTP {code})"))
+    }
+}
+
+/// Percent-encoding for a query string value.
+fn url(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// `recall` arguments: the one free argument, and the allowed options as query fields. `--since 7d` becomes ms.
+fn recall_args(args: &[&str], allowed: &[&str]) -> Result<(String, String), String> {
+    let (mut free, mut q, mut it) = (Vec::new(), String::new(), args.iter());
+    while let Some(a) = it.next() {
+        if allowed.contains(a) {
+            let v = it.next().ok_or(format!("{a} needs a value"))?;
+            let v = if *a == "--since" { (chrono::Utc::now().timestamp_millis() - ago(v).ok_or("--since needs a time like 30m, 24h, or 7d")?).to_string() } else { v.to_string() };
+            q += &format!("&{}={}", a.trim_start_matches('-'), url(&v));
+        } else if a.starts_with('-') && a.len() > 1 && !a.contains(char::is_whitespace) {
+            return Err(format!("Unknown option {a}. See `botctl help`."));
+        } else {
+            free.push(*a);
+        }
+    }
+    match free.as_slice() {
+        [one] => Ok((one.to_string(), q)),
+        _ => Err("Usage: botctl recall \"<question>\" [options], or botctl recall open <ref> [options]".into()),
     }
 }
 
@@ -176,6 +205,14 @@ fn run(args: &[String]) -> Result<String, String> {
         ["usage", "--since", since] => usage(since),
         ["remember", text] => {
             api("POST", &format!("/api/bots/{bot}/memory"), Some(format!("{{\"text\":{}}}", json_str(text)))).map(|_| "Saved.".into())
+        }
+        ["recall", "open", rest @ ..] => {
+            let (r, q) = recall_args(rest, &["--before", "--after"])?;
+            api("GET", &format!("/api/recall/open?ref={}{q}&as={}&format=text", url(&r), url(&bot)), None)
+        }
+        ["recall", rest @ ..] => {
+            let (question, q) = recall_args(rest, &["-k", "--kind", "--since"])?;
+            api("GET", &format!("/api/recall?q={}{q}&as={}&format=text", url(&question), url(&bot)), None)
         }
         ["handoff", text] => {
             let body = format!("{{\"from\":{},\"text\":{}{}}}", json_str(&bot), json_str(text), run_field());
