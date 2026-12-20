@@ -113,10 +113,7 @@ fn save_upload(bot_dir: PathBuf, name: String, data: Bytes) -> std::io::Result<P
     if root != expected {
         return Err(std::io::Error::other("Attachment directory changed"));
     }
-    let id: String = crate::random_bytes(16)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let id = crate::random_hex(16);
     let dir = root.join(id);
     fs::DirBuilder::new().mode(0o700).create(&dir)?;
     let path = dir.join(name);

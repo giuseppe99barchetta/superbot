@@ -8,8 +8,9 @@ export function md(src: string): string {
     .replace(/`([^`]+)`/g, "<code>$1</code>")
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
-    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
+    // One pass for both link forms: a second pass would rescan the first one's href and break out of it.
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|(^|[\s(])(https?:\/\/[^\s<)]+)/g, (_, text, url, pre, bare) =>
+      text === undefined ? `${pre}<a href="${bare}" target="_blank" rel="noopener">${bare}</a>` : `<a href="${url}" target="_blank" rel="noopener">${text}</a>`);
   // GFM table: a header row, a |---| row, then rows. Text before and after goes to the normal rules.
   const cells = (l: string) => l.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
   const isRow = (l: string) => /\|/.test(l), isSep = (l: string) => /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(l) && /\|/.test(l);

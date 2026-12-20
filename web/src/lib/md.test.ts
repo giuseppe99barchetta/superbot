@@ -24,6 +24,14 @@ test("html and javascript links are escaped / not linked", () => {
   assert.doesNotMatch(h, /<img|<script|href="javascript/);
 });
 
+test("a URL inside a link's URL or text never makes a second link", () => {
+  const h = md("[x](https://a/(https://b/onmouseover=location='javascript:alert\\x281\\x29'//)");
+  assert.equal(h.match(/<a /g)?.length, 1);
+  assert.doesNotMatch(h, /href="[^"]*</);
+  assert.equal(md("[see https://x.com](https://a.com)"), '<p><a href="https://a.com" target="_blank" rel="noopener">see https://x.com</a></p>');
+  assert.equal(md("go https://x.com/a now"), '<p>go <a href="https://x.com/a" target="_blank" rel="noopener">https://x.com/a</a> now</p>');
+});
+
 test("userText drops the attachment lines and keeps what was typed", () => {
   const t = "Attachment: k.pub\nFile path: /x/attachments/" + "a".repeat(32) + "/k.pub\n\nfatto";
   assert.equal(userText(t), "fatto");

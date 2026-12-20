@@ -125,10 +125,7 @@ pub async fn save(
         return Err(bad("Project metadata exceeds 64 KB"));
     }
     let updated = crate::db::now();
-    let revision: String = crate::random_bytes(16)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let revision = crate::random_hex(16);
     let c = app.db.c();
     let changed = match edit.revision {
         Some(previous) => c.execute("UPDATE shared_projects SET revision=?1,updated=?2,project=?3 WHERE name=?4 AND revision=?5",

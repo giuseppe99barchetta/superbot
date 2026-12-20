@@ -1756,6 +1756,12 @@ fn every_change_of_a_routine_is_sent() {
     for change in [json!({ "enabled": false }), json!({ "enabled": true }), json!({ "instruction": "y" })] {
         s.json("PATCH", &path, change);
     }
+    // Like creating one: a text sent empty is refused, and nothing changes.
+    for empty in [json!({ "name": " " }), json!({ "instruction": "" }), json!({ "cron": "" }), json!({ "name": 5 })] {
+        assert_eq!(s.http("PATCH", &path, empty.clone()).0, 400, "{empty}");
+    }
+    let r2 = s.json("GET", &format!("/api/bots/{a}/routines"), Value::Null);
+    assert_eq!((r2[0]["name"].as_str(), r2[0]["instruction"].as_str()), (Some("Yearly"), Some("y")));
     s.json("DELETE", &path, Value::Null);
     let sent = || seen.lock().unwrap().iter().filter(|e| e["type"] == "routine").cloned().collect::<Vec<_>>();
     until("the updates", || sent().len() == 5);

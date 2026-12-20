@@ -80,8 +80,13 @@ pub fn random_bytes(n: usize) -> Vec<u8> {
     b
 }
 
+/// `n` random bytes as hex.
+pub fn random_hex(n: usize) -> String {
+    login::hex(&random_bytes(n))
+}
+
 pub fn short_id() -> String {
-    random_bytes(4).iter().map(|x| format!("{x:02x}")).collect()
+    random_hex(4)
 }
 
 fn pick<'a>(a: &[&'a str]) -> &'a str {
@@ -139,9 +144,9 @@ async fn main() {
         // `botctl` ships next to `botd`.
         bin_dir: std::env::current_exe().unwrap().parent().unwrap().to_path_buf(),
         api_url: format!("http://127.0.0.1:{port}"),
-        bot_token: random_bytes(24).iter().map(|x| format!("{x:02x}")).collect(),
+        bot_token: random_hex(24),
         // Like BOT_TOKEN: only in memory and in the primary Bot's environment, new at each start.
-        primary_token: random_bytes(24).iter().map(|x| format!("{x:02x}")).collect(),
+        primary_token: random_hex(24),
         run_timeout: Duration::from_secs(60 * env("RUN_TIMEOUT_MINUTES", "60").parse::<u64>().unwrap_or(60)),
         max_task_timeout: env("MAX_TASK_TIMEOUT_MINUTES", "240").parse().unwrap_or(240),
         quota_pause: Duration::from_secs(60 * env("QUOTA_PAUSE_MINUTES", "30").parse::<u64>().unwrap_or(30)),
@@ -400,20 +405,6 @@ fn bearer(header: &str, token: &str) -> bool {
 /// Constant-time comparison.
 fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
-fn base64_decode(s: &str) -> Option<Vec<u8>> {
-    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let (mut out, mut buf, mut bits) = (Vec::new(), 0u32, 0);
-    for c in s.trim().bytes().filter(|c| *c != b'=') {
-        buf = (buf << 6) | T.iter().position(|x| *x == c)? as u32;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buf >> bits) as u8);
-        }
-    }
-    Some(out)
 }
 
 // Web app: web/dist (built by `npm --prefix web run build`), embedded in the binary. Set WEB_DIR to serve from disk while editing it.
@@ -1160,11 +1151,16 @@ async fn create_routine(State(app): State<AppState>, Path(id): Path<String>, Jso
 
 async fn update_routine(State(app): State<AppState>, Path(id): Path<String>, Json(v): Json<Value>) -> Res {
     let bot_id = app.db.routine(&id).ok_or_else(|| not_found("Routine"))?.bot_id;
-    let cron_expr = v["cron"].as_str();
+    // Same rule as creating one: a text field that is sent must not be empty.
+    let field = |k: &str| match v.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(x) => x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(Some).ok_or_else(|| bad(format!("{k} can't be empty"))),
+    };
+    let (name, cron_expr, instruction) = (field("name")?, field("cron")?, field("instruction")?);
     if let Some(c) = cron_expr {
         cron::parse(c).map_err(bad)?;
     }
-    app.db.update_routine(&id, v["name"].as_str(), cron_expr, v["instruction"].as_str(), v["enabled"].as_bool(), routine_condition(&v)?);
+    app.db.update_routine(&id, name, cron_expr, instruction, v["enabled"].as_bool(), routine_condition(&v)?);
     app.push_routine(&bot_id, &id);
     Ok(Json(json!(app.db.routine(&id))))
 }

@@ -95,43 +95,51 @@ pub fn start(app: Arc<App>) {
         let mut n = 0u64;
         loop {
             tick.tick().await;
-            // Hourly, and at start: logins that are over and addresses whose failures are forgotten.
             n += 1;
-            if n % 240 == 1 {
-                let (age, idle) = crate::login::limits(&app.db);
-                app.db.prune_sessions(crate::db::now(), age, idle);
-                crate::login::LIMITER.lock().unwrap().prune(crate::db::now());
-                app.db.prune_prompt_seen(crate::db::now() - 180 * 86_400_000);
-                app.db.prune_usage_turns(crate::db::now() - crate::settings::get(&app.db, "usage_turn_days") * 86_400_000);
-            }
-            let now = Local::now();
-            let minute = now.timestamp() / 60;
-            for r in app.db.routines(None) {
-                if !r.enabled || r.last_run_at.is_some_and(|t| t / 60_000 == minute) || !matches(&r.cron, &now) {
-                    continue;
-                }
-                app.db.routine_ran(&r.id, now.timestamp_millis());
-                let ready = match r.condition.as_str() {
-                    "always" => true,
-                    "idle" => app.bot_idle(&r.bot_id),
-                    "clear" => app.db.open_cards(&r.bot_id, now.timestamp_millis()).is_empty(),
-                    _ => false,
-                };
-                if !ready { continue; }
-                if r.instruction == "/superbot usage-report" {
-                    let text = report(&app, &r.bot_id, now.timestamp_millis());
-                    let msg = app.db.add_message(&r.bot_id, "routine", &r.name, None, false, Some("done"));
-                    app.push_message(&msg);
-                    app.say(&r.bot_id, msg.id, &text, false);
-                    continue;
-                }
-                let text = format!("{}: {}", r.name, r.instruction);
-                let msg = app.db.add_message(&r.bot_id, "routine", &text, None, false, Some("queued"));
-                app.push_message(&msg);
-                app.enqueue(msg);
+            // One panic (a failed database write, say) must not stop every routine for good.
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_due(&app, n % 240 == 1))).is_err() {
+                eprintln!("cron: a check stopped on an internal error; the next one runs as usual");
             }
         }
     });
+}
+
+/// One check: runs the routines due this minute. `prune`: hourly, and at start, also drops logins that are over
+/// and addresses whose failures are forgotten.
+fn run_due(app: &Arc<App>, prune: bool) {
+    if prune {
+        let (age, idle) = crate::login::limits(&app.db);
+        app.db.prune_sessions(crate::db::now(), age, idle);
+        crate::login::LIMITER.lock().unwrap().prune(crate::db::now());
+        app.db.prune_prompt_seen(crate::db::now() - 180 * 86_400_000);
+        app.db.prune_usage_turns(crate::db::now() - crate::settings::get(&app.db, "usage_turn_days") * 86_400_000);
+    }
+    let now = Local::now();
+    let minute = now.timestamp() / 60;
+    for r in app.db.routines(None) {
+        if !r.enabled || r.last_run_at.is_some_and(|t| t / 60_000 == minute) || !matches(&r.cron, &now) {
+            continue;
+        }
+        app.db.routine_ran(&r.id, now.timestamp_millis());
+        let ready = match r.condition.as_str() {
+            "always" => true,
+            "idle" => app.bot_idle(&r.bot_id),
+            "clear" => app.db.open_cards(&r.bot_id, now.timestamp_millis()).is_empty(),
+            _ => false,
+        };
+        if !ready { continue; }
+        if r.instruction == "/superbot usage-report" {
+            let text = report(app, &r.bot_id, now.timestamp_millis());
+            let msg = app.db.add_message(&r.bot_id, "routine", &r.name, None, false, Some("done"));
+            app.push_message(&msg);
+            app.say(&r.bot_id, msg.id, &text, false);
+            continue;
+        }
+        let text = format!("{}: {}", r.name, r.instruction);
+        let msg = app.db.add_message(&r.bot_id, "routine", &text, None, false, Some("queued"));
+        app.push_message(&msg);
+        app.enqueue(msg);
+    }
 }
 
 #[cfg(test)]
