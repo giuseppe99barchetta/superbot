@@ -589,3 +589,52 @@ fn recall_quality() {
     }
     println!("recall_quality: recall@5 {full}/{} with stopwords+OR+stem+synonyms, {base}/{} with AND only", qs.len(), qs.len());
 }
+
+/// Review 27 R2: forms the first filter let through, and the false positives that must stay.
+#[test]
+fn telegram_tokens_urls_yaml_and_split_secrets_are_dropped() {
+    let none: Vec<String> = vec![];
+    for s in [
+        "bot telegram 123456789:AAHk3jZq8vR2mK9pLx4TfWabcdefghijk",
+        "curl https://api.telegram.org/bot123456789:AAHk3jZq8vR2mK9pLx4TfWabcdefghijk/getMe",
+        "api_key:\n  Zq8vR2mK9pLx4TfW",
+        "password:\r\n    Zq8vR2mK9pLx4TfW",
+        "DATABASE_URL=postgres://app:Zq8vR2mK@db/app",
+        "see https://user:hunter22@example.test/x",
+    ] {
+        assert!(has_secret(s, &none), "{s:?}");
+    }
+    for s in ["Il token del Bot non va mai nei log", "AUTH_PASSWORD=<la tua password>", "https://example.test/a:b", "ore 12:30, task 123456:fatto",
+        "postgres://db/app", "mailto://me@example.test", "il deploy è alle 10:00:00 del 2026-12-20"] {
+        assert!(!has_secret(s, &none), "{s:?}");
+    }
+    // An exact value from the environment (TELEGRAM_ENV_FILE, CHILD_ENV_DENY).
+    assert!(has_secret("got 7777777:XYZ in chat", &["7777777:XYZ".into()]));
+
+    // A key at the end of one chunk, its value at the start of the next (one long line): both go, and open can't join them.
+    let t = T::new("split", |d| vec![root("p", "*", &d.join("p"))]);
+    let line = format!("{}password: Zq8vR2mK9pLx4TfWqwertyuiopas tail", "x ".repeat(590));
+    write(&t.dir.join("p/n.md"), &format!("# A\n\nkiwi {}\n\n{line}\n", "parola ".repeat(40)));
+    let s = t.scan();
+    assert_eq!(s.secret, 2, "{s:?}");
+    assert!(t.refs(&Scope::User, "Zq8vR2mK9pLx4TfWqwertyuiopas").is_empty());
+    let r = t.ask(&Scope::User, "kiwi")[0].r#ref.clone();
+    let v = t.e.open(&t.db, &Scope::User, &r, 4000, 4000).ok().unwrap().unwrap();
+    assert!(!v["text"].as_str().unwrap().contains("Zq8v") && v["next"].is_null());
+}
+
+/// Review 27 R1: removals don't depend on the clock: scans back to back, many times.
+#[test]
+fn removals_follow_the_scan_counter_not_the_clock() {
+    let t = T::new("pass", |d| vec![root("p", "*", &d.join("p"))]);
+    let p = t.dir.join("p");
+    for i in 0..20 {
+        write(&p.join("a.md"), &format!("# A\n\nquince {i}\n"));
+        assert_eq!(t.scan().indexed, 1);
+        fs::remove_file(p.join("a.md")).unwrap();
+        assert_eq!(t.scan().removed, 1, "round {i}");
+        assert!(t.refs(&Scope::User, "quince").is_empty());
+    }
+    let pass: String = t.w.query_row("SELECT v FROM meta WHERE k = 'pass'", [], |r| r.get(0)).unwrap();
+    assert_eq!(pass, "40");
+}

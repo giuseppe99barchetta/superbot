@@ -18,6 +18,7 @@ Date: 2026-12-20. Status: accepted.
 
 ## Limits
 
+- Without `AUTH_PASSWORD`, `as=<bot>` still gives that Bot's view (spec 24 said team only): with no password the whole API is open anyway.
 - Per-Bot visibility is not a security boundary: Bots share a token and a system user (real fix: a token per Bot and botd on its own user).
 - Synonyms not in the table are missed; secret detection drops a chunk on patterns, so unusual secrets can get in and harmless text can be dropped.
 - Prompt injection from indexed text is lowered by the fence, not removed.

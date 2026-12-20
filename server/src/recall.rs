@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
-const SCHEMA: &str = "1";
+const SCHEMA: &str = "2"; // 2: `src.seen` is a scan counter, not a time
 const CHUNK_MAX: usize = 1200;
 const CHUNK_MIN: usize = 200;
 const CHUNKS_PER_FILE: usize = 400;
@@ -273,7 +273,8 @@ impl Engine {
         self.indexing.store(true, Ordering::Relaxed);
         let path = self.path();
         let side = |ext: &str| PathBuf::from(format!("{}{ext}", path.display()));
-        // A WAL left next to the new file would be replayed into it.
+        // A WAL left next to the new file would be replayed into it. A request still reading the old file can, for a
+        // few ms, open the new WAL by path: it gets an error, retries once (query_with), at worst asks another rebuild.
         for ext in ["-wal", "-shm"] {
             let _ = std::fs::remove_file(side(ext));
         }
@@ -356,7 +357,10 @@ impl Engine {
     /// One pass over every source: unchanged ones only get `stat`, changed ones are replaced in one transaction
     /// each, vanished ones are removed.
     pub fn scan(&self, w: &Connection, db: &Db) -> rusqlite::Result<Stats> {
-        let mut s = Scan { e: self, w, at: crate::db::now(), stats: Stats::default(), files: 0, bytes: 0 };
+        // A counter, not the clock: two scans in one millisecond, or a clock set back, must still remove what went.
+        let pass: i64 = w.query_row("SELECT coalesce((SELECT CAST(v AS INTEGER) FROM meta WHERE k = 'pass'), 0) + 1", [], |r| r.get(0))?;
+        w.execute("INSERT INTO meta (k, v) VALUES ('pass', ?1) ON CONFLICT (k) DO UPDATE SET v = excluded.v", [pass.to_string()])?;
+        let mut s = Scan { e: self, w, pass, stats: Stats::default(), files: 0, bytes: 0 };
         self.progress.store(0, Ordering::Relaxed);
         let data = &self.conf.data;
         let bots: Vec<_> = db.bots();
@@ -388,15 +392,15 @@ impl Engine {
                 }
                 // Unreachable for now: its sources stay until it is back.
                 Err(_) => {
-                    w.execute("UPDATE src SET seen = ?1 WHERE substr(key, 1, length(?2)) = ?2", params![s.at, format!("file:{}/", r.label)])?;
+                    w.execute("UPDATE src SET seen = ?1 WHERE substr(key, 1, length(?2)) = ?2", params![s.pass, format!("file:{}/", r.label)])?;
                 }
             }
         }
-        let gone: i64 = w.query_row("SELECT count(*) FROM src WHERE seen < ?", [s.at], |r| r.get(0))?;
+        let gone: i64 = w.query_row("SELECT count(*) FROM src WHERE seen < ?", [s.pass], |r| r.get(0))?;
         if gone > 0 {
             let tx = w.unchecked_transaction()?;
-            tx.execute("DELETE FROM chunk WHERE src IN (SELECT id FROM src WHERE seen < ?)", [s.at])?;
-            tx.execute("DELETE FROM src WHERE seen < ?", [s.at])?;
+            tx.execute("DELETE FROM chunk WHERE src IN (SELECT id FROM src WHERE seen < ?)", [s.pass])?;
+            tx.execute("DELETE FROM src WHERE seen < ?", [s.pass])?;
             tx.commit()?;
             s.stats.removed = gone as u64;
         }
@@ -450,7 +454,8 @@ struct Walk<'a> {
 struct Scan<'a> {
     e: &'a Engine,
     w: &'a Connection,
-    at: i64,
+    /// This scan's number: sources not seen in it are gone.
+    pass: i64,
     stats: Stats,
     files: u64,
     bytes: u64,
@@ -504,7 +509,8 @@ impl Scan<'_> {
         self.pace(st.st_size as u64);
         let load = || -> Option<(String, String)> {
             use std::io::Read;
-            let mut f = at::file(dir, name, libc::O_RDONLY).ok()?;
+            // Non-blocking: a FIFO put there after the stat would hang the scan; is_file() below turns it away.
+            let mut f = at::file(dir, name, libc::O_RDONLY | libc::O_NONBLOCK).ok()?;
             let m = f.metadata().ok()?;
             if !m.is_file() || std::os::unix::fs::MetadataExt::nlink(&m) != 1 {
                 return None;
@@ -529,7 +535,7 @@ impl Scan<'_> {
             w.query_row("SELECT id, ver, acl, label FROM src WHERE key = ?", [key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()?;
         let same_meta = |o: &(i64, String, String, String)| o.2 == acl && o.3 == label;
         if let Some(o) = old.as_ref().filter(|o| same_meta(o) && (o.1 == quick || o.1.starts_with(&format!("{quick}:")))) {
-            w.execute("UPDATE src SET seen = ? WHERE id = ?", params![self.at, o.0])?;
+            w.execute("UPDATE src SET seen = ? WHERE id = ?", params![self.pass, o.0])?;
             return Ok(());
         }
         let Some((text, hash)) = load() else {
@@ -538,7 +544,7 @@ impl Scan<'_> {
         };
         let ver = if hash.is_empty() { quick.to_string() } else { format!("{quick}:{hash}") };
         if let Some(o) = old.as_ref().filter(|o| same_meta(o) && !hash.is_empty() && o.1.ends_with(&format!(":{hash}"))) {
-            w.execute("UPDATE src SET ver = ?, seen = ? WHERE id = ?", params![ver, self.at, o.0])?;
+            w.execute("UPDATE src SET ver = ?, seen = ? WHERE id = ?", params![ver, self.pass, o.0])?;
             return Ok(());
         }
         let title = if matches!(kind, "file" | "attachment") { label.rsplit('/').next().unwrap_or(label) } else { label };
@@ -553,17 +559,20 @@ impl Scan<'_> {
         }
         tx.execute(
             "INSERT INTO src (key, kind, acl, label, ver, bytes, at, seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            params![key, kind, acl, label, ver, text.len() as i64, at, self.at],
+            params![key, kind, acl, label, ver, text.len() as i64, at, self.pass],
         )?;
         let id = tx.last_insert_rowid();
-        let mut n = 0;
-        for c in chunks {
-            if has_secret(&c.text, &self.e.conf.secrets) || has_secret(&c.title, &self.e.conf.secrets) {
-                self.stats.secret += 1;
-                continue;
+        let secrets = &self.e.conf.secrets;
+        let mut drop: Vec<bool> = chunks.iter().map(|c| has_secret(&c.text, secrets) || has_secret(&c.title, secrets)).collect();
+        // A line cut between two chunks: a key in one and its value in the next are seen together.
+        for i in 1..chunks.len() {
+            if chunks[i].l1 == chunks[i - 1].l2 && has_secret(&format!("{} {}", chunks[i - 1].text, chunks[i].text), secrets) {
+                (drop[i - 1], drop[i]) = (true, true);
             }
-            tx.execute("INSERT INTO chunk (src, n, title, l1, l2, text) VALUES (?, ?, ?, ?, ?, ?)", params![id, n, c.title, c.l1 as i64, c.l2 as i64, c.text])?;
-            n += 1;
+        }
+        self.stats.secret += drop.iter().filter(|d| **d).count() as u64;
+        for (n, (c, _)) in chunks.into_iter().zip(drop).filter(|(_, d)| !d).enumerate() {
+            tx.execute("INSERT INTO chunk (src, n, title, l1, l2, text) VALUES (?, ?, ?, ?, ?, ?)", params![id, n as i64, c.title, c.l1 as i64, c.l2 as i64, c.text])?;
         }
         tx.commit()?;
         self.stats.indexed += 1;
@@ -732,10 +741,29 @@ pub fn has_secret(text: &str, exact: &[String]) -> bool {
             }
             let rest = rest.trim_start_matches([' ', '\t', '"', '\'']);
             let Some(v) = rest.strip_prefix([':', '=']) else { continue };
-            let v = v.trim_start_matches([' ', '\t', '"', '\'']);
+            // The value may be on the next line (YAML).
+            let v = v.trim_start_matches([' ', '\t', '"', '\'', '\r', '\n']);
             if v.chars().take_while(|c| !c.is_whitespace() && !matches!(c, '"' | '\'' | ',' | ';')).count() >= 8 {
                 return true;
             }
+        }
+    }
+    // A Telegram bot token, also inside its API URL: 6-12 digits, a colon, 30+ characters.
+    let token_char = |c: &&u8| c.is_ascii_alphanumeric() || **c == b'_' || **c == b'-';
+    let b = text.as_bytes();
+    for (i, _) in text.match_indices(':') {
+        let digits = b[..i].iter().rev().take_while(|c| c.is_ascii_digit()).count();
+        if (6..=12).contains(&digits) && b[i + 1..].iter().take_while(token_char).count() >= 30 {
+            return true;
+        }
+    }
+    // A password in a URL: scheme://user:password@host.
+    for (i, _) in text.match_indices("://") {
+        let auth = text[i + 3..].split(|c: char| c == '/' || c.is_whitespace()).next().unwrap_or_default();
+        if let Some((user, _)) = auth.rsplit_once('@')
+            && user.split_once(':').is_some_and(|(_, pass)| pass.len() >= 6)
+        {
+            return true;
         }
     }
     let words: Vec<&str> = text.split(|c: char| c.is_whitespace() || "\"'`,;()<>[]{}|".contains(c)).filter(|w| !w.is_empty()).collect();
@@ -959,7 +987,9 @@ impl Engine {
         if kinds.is_empty() {
             return Ok(Vec::new());
         }
-        // Kinds come from KINDS only: safe to write into the SQL.
+        // Kinds come from KINDS only: safe to write into the SQL. shortcut: bm25 ranks only the newest 5000 matches
+        // the caller may see (no alias on chunk_fts inside: FTS5 needs its name; the filter inside keeps AC3); raise it if
+        // older best matches get missed (2000 lost 2 of 20 real questions).
         let list = kinds.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(",");
         let mut s = c.prepare(&format!(
             "SELECT s.kind, s.key, s.label, c.l1, c.l2, s.at, snippet(chunk_fts, 1, char(57344), char(57345), '…', 16),
@@ -967,6 +997,9 @@ impl Engine {
              FROM chunk_fts JOIN chunk c ON c.id = chunk_fts.rowid JOIN src s ON s.id = c.src
              WHERE chunk_fts MATCH ?1 AND (?2 OR s.acl = '*' OR instr(s.acl, ',' || ?3 || ',') > 0)
                AND s.kind IN ({list}) AND s.at >= ?4
+               AND chunk_fts.rowid >= coalesce((SELECT chunk_fts.rowid FROM chunk_fts JOIN chunk c2 ON c2.id = chunk_fts.rowid JOIN src s2 ON s2.id = c2.src
+                 WHERE chunk_fts MATCH ?1 AND (?2 OR s2.acl = '*' OR instr(s2.acl, ',' || ?3 || ',') > 0) AND s2.kind IN ({list}) AND s2.at >= ?4
+                 ORDER BY chunk_fts.rowid DESC LIMIT 1 OFFSET 4999), 0)
              ORDER BY bm25(chunk_fts, 3.0, 1.0), c.id LIMIT ?5"
         ))?;
         let user = *scope == Scope::User;
@@ -1041,18 +1074,24 @@ impl Engine {
             Ok(())
         };
         let mut docs = Vec::new();
-        match self.reader() {
-            None => indexing = self.conf.on,
-            Some(Err(_)) => indexing = true,
-            Some(Ok(c)) => {
-                if let Err(e) = collect(&mut docs, Box::new(|q| self.index_hits(&c, q, scope, &ask.kinds, ask.since, k))) {
-                    if corrupt(&e) {
+        for attempt in 0..2 {
+            docs.clear();
+            match self.reader() {
+                None => indexing = self.conf.on,
+                Some(Err(_)) => indexing = true,
+                Some(Ok(c)) => match collect(&mut docs, Box::new(|q| self.index_hits(&c, q, scope, &ask.kinds, ask.since, k))) {
+                    Ok(()) => {}
+                    // A reader that opened the file while a rebuild renamed it may see the new file's WAL: one more try
+                    // on a fresh connection before calling it damaged.
+                    Err(e) if corrupt(&e) && attempt == 0 => continue,
+                    Err(e) if corrupt(&e) => {
                         self.reindex(None);
                         return Err(Failed::Rebuilding);
                     }
-                    indexing = true;
-                }
+                    Err(_) => indexing = true,
+                },
             }
+            break;
         }
         let mut chat = Vec::new();
         if ask.kinds.is_empty() || ask.kinds.iter().any(|x| x == "chat") {
@@ -1133,6 +1172,11 @@ impl Engine {
                 if take.chars().count() < n {
                     break;
                 }
+            }
+            // Chunks pass the filter one by one: what they make together is checked again.
+            if has_secret(&text, &self.conf.secrets) {
+                text = chunks[i].2.chars().take(OPEN_MAX).collect();
+                (first, last) = (i, i);
             }
             let rf = |c: &(i64, i64, String)| format!("{key}#L{}-{}", c.0, c.1);
             let bot = matches!(kind.as_str(), "memory" | "attachment" | "task").then(|| acl.split(',').find(|s| !s.is_empty()).map(String::from)).flatten();
@@ -1421,6 +1465,19 @@ pub fn docs(db: &Db, q: &str) -> Vec<Value> {
     }
 }
 
+/// Exact values no chunk may hold: the Bots' tokens, AUTH_PASSWORD and the names in CHILD_ENV_DENY, and every
+/// value of TELEGRAM_ENV_FILE (the bot token).
+fn secret_values(app: &crate::runner::App) -> Vec<String> {
+    let mut v = vec![app.cfg.bot_token.clone(), app.cfg.primary_token.clone()];
+    v.extend(crate::SECRETS.get().into_iter().flatten().filter_map(|k| std::env::var(k).ok()));
+    if let Some(f) = std::env::var_os("TELEGRAM_ENV_FILE").filter(|f| !f.is_empty()) {
+        let text = std::fs::read_to_string(f).unwrap_or_default();
+        v.extend(text.lines().filter_map(|l| l.split_once('=')).map(|(_, x)| x.trim().trim_matches(['"', '\'']).to_string()));
+    }
+    v.retain(|s| !s.is_empty());
+    v
+}
+
 /// Reads the configuration from the environment and starts the scan thread (unless RECALL=off).
 pub fn start(app: crate::AppState, restored: bool) {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
@@ -1434,7 +1491,7 @@ pub fn start(app: crate::AppState, restored: bool) {
         roots,
         ext,
         synonyms: synonyms(env("RECALL_SYNONYMS").as_deref().map(Path::new)),
-        secrets: [env("AUTH_PASSWORD"), Some(app.cfg.bot_token.clone()), Some(app.cfg.primary_token.clone())].into_iter().flatten().collect(),
+        secrets: secret_values(&app),
         scan_secs: env("RECALL_SCAN_SECS").and_then(|s| s.parse().ok()).unwrap_or(300).max(60),
         on,
     };
