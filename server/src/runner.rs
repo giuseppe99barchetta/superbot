@@ -129,8 +129,8 @@ struct Worker {
 struct State {
     chats: HashMap<String, Chat>,
     workers: HashMap<i64, Worker>,
-    /// Harnesses at their subscription's limit: until when, in ms. Only in memory: after a restart
-    /// the first task finds the limit again.
+    /// Harnesses at their subscription's limit: until when, in ms. Also in the DB (`pause:<harness>`),
+    /// so a restart doesn't make the first task find the limit again.
     paused: HashMap<String, i64>,
 }
 
@@ -822,6 +822,7 @@ impl App {
     /// The harness is at its limit: its tasks wait until `until`, then start again on their own.
     fn pause(self: &Arc<Self>, harness: &str, until: i64) {
         self.state().paused.insert(harness.to_string(), until);
+        self.db.set_kv(&format!("pause:{harness}"), until); // a restart takes it back up, see `recover`
         self.send(json!({ "type": "harness_paused", "harness": harness, "until": until }));
         let app = self.clone();
         let harness = harness.to_string();
@@ -832,6 +833,7 @@ impl App {
                 let ended = st.paused.get(&harness) == Some(&until); // a later pause has its own timer
                 if ended {
                     st.paused.remove(&harness);
+                    app.db.del_kv(&format!("pause:{harness}"));
                 }
                 ended
             };
@@ -1279,6 +1281,17 @@ impl App {
         for e in std::fs::read_dir(self.cfg.data_dir.join("tmp")).into_iter().flatten().flatten() {
             if let Some(id) = e.file_name().to_str().and_then(|n| n.parse().ok()) {
                 tokio::spawn(async move { clean_tmp(&e.path(), id).await });
+            }
+        }
+        // A limit still on: wait for it, as before the restart. Never longer than a week.
+        let (t, week) = (now(), 7 * 24 * 3_600_000);
+        for h in adapters::NAMES {
+            if let Some(until) = self.db.kv(&format!("pause:{h}")) {
+                if until > t {
+                    self.pause(h, until.min(t + week));
+                } else {
+                    self.db.del_kv(&format!("pause:{h}"));
+                }
             }
         }
         // The Bots that waited on these are gone; nothing they asked for runs again.

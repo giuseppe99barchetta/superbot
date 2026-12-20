@@ -1894,6 +1894,25 @@ fn a_task_that_meets_the_limit_waits_for_it() {
 }
 
 #[test]
+fn a_limit_pause_survives_a_restart() {
+    let mut s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    let limit = claude_limit(r#"Claude AI usage limit reached|'$(($(date +%s) + 8))'"#);
+    s.script(&b, &format!(r#"if [ ! -e "$FAKE_DIR/hit" ]; then mark hit; {limit}; fi; say ben"#));
+    let ben = task_id(&s.ok(&a, &["delegate", "Ben", "one"]));
+    until("back in the queue", || s.attempts(ben) == 1);
+    let until_ms = s.paused()["claude"].as_i64().unwrap();
+    s.restart("TERM");
+    assert_eq!(s.paused()["claude"], until_ms, "the same limit, not a new one found by a run");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!((s.runs(&b).len(), s.attempts(ben), s.task(ben).0.as_str()), (1, 1, "queued"), "nothing ran during the pause");
+    assert_eq!(s.delivered_later(&a, ben), "ben");
+    assert_eq!(s.paused(), json!({}));
+    let rows: i64 = s.db().query_row("SELECT COUNT(*) FROM kv WHERE key LIKE 'pause:%'", [], |r| r.get(0)).unwrap();
+    assert_eq!(rows, 0, "the saved pause goes when it ends");
+}
+
+#[test]
 fn a_task_that_did_something_is_never_repeated() {
     let s = Server::with(new_dir(), &[("QUOTA_PAUSE_MINUTES", "0")]);
     let (a, b) = (s.primary(), s.bot("Ben"));
