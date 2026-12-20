@@ -1079,15 +1079,32 @@ async fn approve(State(app): State<AppState>, Json(v): Json<Value>) -> Result<St
 // Version and updates (deploy/update): the user starts one in the app; a Bot only through an approval card.
 
 /// `/healthz?exe`: /proc/<botd>/exe is closed to the deploy script too, so botd tells it which binary runs.
-/// Hashed once, on the first ask: only the deploy script asks.
-async fn healthz(uri: axum::http::Uri) -> Json<Value> {
+/// Only for a loopback Host (a proxy in front could otherwise publish it). Hashed on the first ask that works.
+async fn healthz(uri: axum::http::Uri, headers: axum::http::HeaderMap) -> Response {
     static EXE: OnceLock<String> = OnceLock::new();
     if uri.query() != Some("exe") {
-        return Json(json!({ "ok": true }));
+        return Json(json!({ "ok": true })).into_response();
     }
-    let hash = || std::fs::read("/proc/self/exe").map(|b| login::sha256(&b).iter().map(|x| format!("{x:02x}")).collect()).unwrap_or_default();
-    let exe = tokio::task::spawn_blocking(move || EXE.get_or_init(hash).clone()).await.unwrap_or_default();
-    Json(json!({ "ok": true, "pid": std::process::id(), "exe": exe }))
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+    let name = host.strip_prefix('[').and_then(|h| h.split_once(']')).map_or_else(|| host.split(':').next().unwrap_or(""), |(n, _)| n);
+    if !["127.0.0.1", "localhost", "::1"].contains(&name) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let hash = || std::fs::read("/proc/self/exe").map(|b| login::sha256(&b).iter().map(|x| format!("{x:02x}")).collect::<String>());
+    // A failed read is not kept: the next ask tries again.
+    let exe = tokio::task::spawn_blocking(move || cached(&EXE, hash)).await;
+    match exe {
+        Ok(Ok(exe)) => Json(json!({ "ok": true, "pid": std::process::id(), "exe": exe })).into_response(),
+        _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+/// The value in `cell`, or what `f` gives, kept only when it worked.
+fn cached<E>(cell: &OnceLock<String>, f: impl FnOnce() -> Result<String, E>) -> Result<String, E> {
+    match cell.get() {
+        Some(v) => Ok(v.clone()),
+        None => f().map(|v| cell.get_or_init(|| v).clone()),
+    }
 }
 
 fn updater() -> Result<&'static update::Updater, ApiError> {
@@ -1255,6 +1272,14 @@ async fn delete_prompt(State(app): State<AppState>, Path(id): Path<i64>, Extensi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_read_is_not_kept() {
+        let cell = OnceLock::new();
+        assert!(cached(&cell, || Err::<String, _>("no")).is_err());
+        assert_eq!(cached(&cell, || Ok::<_, ()>("h1".into())), Ok("h1".into()));
+        assert_eq!(cached(&cell, || Ok::<_, ()>("h2".into())), Ok("h1".into()), "kept once it worked");
+    }
 
     #[test]
     fn budgets_are_cents_in_range() {

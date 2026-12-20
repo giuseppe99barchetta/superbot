@@ -2671,6 +2671,11 @@ cat /proc/$p/cmdline > "$FAKE_DIR/cmdline"; say ok"#);
     let err = std::fs::read(format!("/proc/{}/environ", s.child.id())).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
     // What the deploy script reads instead of /proc/<botd>/exe.
+    // Not for a public Host name, even one botd answers to; the plain /healthz stays open.
+    for host in ["bots.example.test", "127.0.0.1.example.test", "localhost.evil.test:3000"] {
+        assert_eq!(s.status_with_host("/healthz?exe", host, ""), 404, "{host}");
+    }
+    assert_eq!(s.status_with_host("/healthz", "bots.example.test", ""), 200);
     let health = s.json("GET", "/healthz?exe", Value::Null);
     let sum = Command::new("sha256sum").arg(env!("CARGO_BIN_EXE_botd")).output().unwrap().stdout;
     assert_eq!((health["pid"].as_u64(), health["exe"].as_str()), (Some(s.child.id().into()), String::from_utf8_lossy(&sum).split_whitespace().next()));
