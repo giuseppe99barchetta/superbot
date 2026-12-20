@@ -14,6 +14,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use crate::telegram::at;
 
 /// One backup, upload or restore at a time: the scheduler and the routes share it.
 pub static BUSY: AtomicBool = AtomicBool::new(false);
@@ -140,35 +141,55 @@ pub fn schema_of(c: &Connection) -> rusqlite::Result<Schema> {
         .collect()
 }
 
-/// The files a backup takes, as (path in the backup, path on disk): regular files only, never a symlink.
-fn files(data: &Path, bots: &[String], attachments: bool) -> Vec<(String, PathBuf)> {
-    let regular = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
-    let mut out = vec![("USER.md".to_string(), data.join("USER.md"))];
+/// A regular file with a single link: a hard link could bring in a file from elsewhere.
+fn single(st: &libc::stat) -> bool {
+    st.st_mode & libc::S_IFMT == libc::S_IFREG && st.st_nlink == 1
+}
+
+/// The folders of `rel` (a backup path) under `data`, opened one at a time without following a link.
+fn open_parent<'a>(data: &Path, rel: &'a str) -> std::io::Result<(std::os::fd::OwnedFd, &'a str)> {
+    let (dirs, name) = rel.rsplit_once('/').map_or(("", rel), |(d, n)| (d, n));
+    let dirs: Vec<&str> = dirs.split('/').filter(|d| !d.is_empty()).collect();
+    Ok((at::walk(data, &dirs, false)?, name))
+}
+
+/// The files a backup takes, with their sizes: regular, single-link files reached without
+/// following a link at any level (a Bot could put one in place of `attachments`).
+fn files(data: &Path, bots: &[String], attachments: bool) -> Vec<(String, u64)> {
+    let mut rels = vec!["USER.md".to_string()];
     for id in bots.iter().filter(|id| valid_id(id)) {
-        let bot = data.join("bots").join(id);
-        out.push((format!("bots/{id}/MEMORY.md"), bot.join("MEMORY.md")));
+        rels.push(format!("bots/{id}/MEMORY.md"));
         if !attachments {
             continue;
         }
-        let entries = |d: &Path| fs::read_dir(d).into_iter().flatten().flatten().filter_map(|e| Some((e.file_name().into_string().ok()?, e.path())));
-        for (a, pa) in entries(&bot.join("attachments")) {
-            let is_dir = fs::symlink_metadata(&pa).is_ok_and(|m| m.is_dir());
-            if is_dir {
-                out.extend(entries(&pa).map(|(b, pb)| (format!("bots/{id}/attachments/{a}/{b}"), pb)));
-            } else {
-                out.push((format!("bots/{id}/attachments/{a}"), pa));
+        let Ok(att) = at::walk(data, &["bots", id, "attachments"], false) else { continue };
+        for a in at::names(&att) {
+            match at::stat(&att, &a) {
+                Ok(st) if at::is_dir(&st) => {
+                    let Ok(sub) = at::dir(&att, &a, false) else { continue };
+                    rels.extend(at::names(&sub).into_iter().map(|b| format!("bots/{id}/attachments/{a}/{b}")));
+                }
+                _ => rels.push(format!("bots/{id}/attachments/{a}")),
             }
         }
     }
-    out.retain(|(rel, p)| valid_path(rel) && regular(p));
-    out
+    rels.into_iter()
+        .filter(|rel| valid_path(rel))
+        .filter_map(|rel| {
+            let (d, n) = open_parent(data, &rel).ok()?;
+            let st = at::stat(&d, n).ok().filter(single)?;
+            Some((rel, st.st_size as u64))
+        })
+        .collect()
 }
 
-/// A file's bytes, without following a symlink in its last part.
-fn read_file(p: &Path) -> std::io::Result<Vec<u8>> {
-    let mut f = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(p)?;
-    if !f.metadata()?.is_file() {
-        return Err(std::io::Error::other("not a regular file"));
+/// A file of `files`, checked again on the open file. `InvalidData`: no longer a single regular file.
+fn read_file(data: &Path, rel: &str) -> std::io::Result<Vec<u8>> {
+    let (d, n) = open_parent(data, rel)?;
+    let mut f = at::file(&d, n, libc::O_RDONLY)?;
+    let m = f.metadata()?;
+    if !m.is_file() || std::os::unix::fs::MetadataExt::nlink(&m) != 1 {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "not a single regular file"));
     }
     let mut v = vec![];
     f.read_to_end(&mut v)?;
@@ -200,7 +221,7 @@ pub fn create(db: &Path, data: &Path, dir: &Path, kind: &'static str, attachment
     let bots: Vec<String> = live.prepare("SELECT id FROM bots").and_then(|mut s| s.query_map([], |r| r.get(0))?.collect()).map_err(io)?;
     let files = files(data, &bots, attachments);
     let db_size: i64 = live.query_row("SELECT page_count * page_size FROM pragma_page_count, pragma_page_size", [], |r| r.get(0)).map_err(io)?;
-    let need = db_size.max(0) as u64 + files.iter().filter_map(|(_, p)| fs::metadata(p).ok()).map(|m| m.len()).sum::<u64>();
+    let need = db_size.max(0) as u64 + files.iter().map(|f| f.1).sum::<u64>();
     if !room(disk(dir), need, 2) {
         return Err("disk_low");
     }
@@ -220,13 +241,17 @@ pub fn create(db: &Path, data: &Path, dir: &Path, kind: &'static str, attachment
         .map_err(io)?;
         let schema = serde_json::to_string(&schema_of(&c).map_err(io)?).map_err(io)?;
         let t = c.transaction().map_err(io)?;
-        for (rel, p) in &files {
-            let data = match read_file(p) {
+        for (rel, _) in &files {
+            let bytes = match read_file(data, rel) {
                 Ok(d) => d,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue, // removed meanwhile
+                // Removed or swapped for a link or another file meanwhile: left out.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.kind() == std::io::ErrorKind::InvalidData || e.raw_os_error() == Some(libc::ELOOP) || e.raw_os_error() == Some(libc::ENOTDIR) => {
+                    eprintln!("backup: {rel} left out ({e})");
+                    continue;
+                }
                 Err(e) => return Err(io(e)),
             };
-            t.execute("INSERT INTO sbk_files (path, size, sha256, data) VALUES (?, ?, ?, ?)", params![rel, data.len() as i64, hex_sha256(&data), data]).map_err(io)?;
+            t.execute("INSERT INTO sbk_files (path, size, sha256, data) VALUES (?, ?, ?, ?)", params![rel, bytes.len() as i64, hex_sha256(&bytes), bytes]).map_err(io)?;
         }
         let at = crate::db::now().to_string();
         let a = (attachments as u8).to_string();
@@ -248,14 +273,46 @@ pub fn create(db: &Path, data: &Path, dir: &Path, kind: &'static str, attachment
     Ok(Item { created_at: parse_name(&name).map_or(0, |p| p.0), name, kind, size, attachments, encrypted: false })
 }
 
+/// Interrupts the queries of `c` after `secs`, unless dropped first: a hostile file can't hold a thread.
+pub struct Deadline(#[allow(dead_code)] std::sync::mpsc::Sender<()>);
+
+pub fn deadline(c: &Connection, secs: u64) -> Deadline {
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let h = c.get_interrupt_handle();
+    std::thread::spawn(move || {
+        if rx.recv_timeout(std::time::Duration::from_secs(secs)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            h.interrupt();
+        }
+    });
+    Deadline(tx)
+}
+
+/// A backup file, maybe not ours, opened read only with SQLite's defenses: no schema function with
+/// side effects, defensive mode, no view at all (one could run forever where a table is read), and
+/// `sbk_meta` and `sbk_files` plain tables. Triggers never run on reads.
+fn open_backup(p: &Path) -> rusqlite::Result<Connection> {
+    let c = Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    c.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    c.execute_batch("PRAGMA trusted_schema = OFF")?;
+    let sql = "SELECT (SELECT count(*) FROM sqlite_master WHERE type = 'view'),
+                      (SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('sbk_meta', 'sbk_files') AND sql LIKE 'CREATE TABLE %')";
+    match c.query_row(sql, [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
+        (0, 2) => Ok(c),
+        _ => Err(rusqlite::Error::InvalidQuery),
+    }
+}
+
 /// One backup file of `dir`, if `name` is one and is a regular file there.
 pub fn item(dir: &Path, name: &str) -> Option<Item> {
     let (created_at, kind, encrypted) = parse_name(name)?;
     let path = dir.join(name);
     let m = fs::symlink_metadata(&path).ok().filter(|m| m.is_file())?;
     let attachments = !encrypted
-        && Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .and_then(|c| c.query_row("SELECT value FROM sbk_meta WHERE key = 'attachments'", [], |r| r.get::<_, String>(0)))
+        && open_backup(&path)
+            .and_then(|c| {
+                let _d = deadline(&c, 2);
+                c.query_row("SELECT value FROM sbk_meta WHERE key = 'attachments'", [], |r| r.get::<_, String>(0))
+            })
             .is_ok_and(|v| v == "1");
     Some(Item { name: name.into(), kind, size: m.len(), created_at, attachments, encrypted })
 }
@@ -435,6 +492,10 @@ fn verify(c: &Connection, known: &Known) -> Result<(), &'static str> {
         return Err("newer_schema");
     }
     let bots: BTreeSet<String> = c.prepare("SELECT id FROM bots").and_then(|mut s| s.query_map([], |r| r.get(0))?.collect()).map_err(|_| "damaged")?;
+    // A Bot's id becomes a folder name under DATA_DIR/bots.
+    if !bots.iter().all(|id| valid_id(id)) {
+        return Err("damaged");
+    }
     let mut s = c.prepare("SELECT path, size, sha256, data FROM sbk_files").map_err(|_| "damaged")?;
     let mut rows = s.query([]).map_err(|_| "damaged")?;
     while let Some(r) = rows.next().map_err(|_| "damaged")? {
@@ -462,8 +523,12 @@ pub fn check(p: &Path, live: &Path, known: &Known, disk: Option<(u64, u64)>) -> 
         blockers.push("disk_low");
     }
     let disk = serde_json::json!({ "need": size.saturating_mul(3).saturating_add(GIB), "free": disk.map_or(0, |d| d.0) });
-    let c = Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|_| "damaged").and_then(|c| verify(&c, known).map(|_| c));
-    let c = match c {
+    let c = open_backup(p).map_err(|_| "damaged").and_then(|c| {
+        // Checking a 2 GiB file takes well under this.
+        let d = deadline(&c, 600);
+        verify(&c, known).map(|_| (c, d))
+    });
+    let (c, _d) = match c {
         Ok(c) => c,
         Err(b) => {
             blockers.push(b);
@@ -537,7 +602,8 @@ fn save_plan(data: &Path, plan: &Plan) -> std::io::Result<()> {
 
 /// A restore waits for the next start.
 pub fn pending(data: &Path) -> bool {
-    read_plan(data).is_some_and(|p| ["staged", "swapping", "swapped"].contains(&p.phase.as_str()))
+    // rollback_failed too: restore/prev may hold the only copy of some files, a new restore would clear it.
+    read_plan(data).is_some_and(|p| ["staged", "swapping", "swapped", "rollback_failed"].contains(&p.phase.as_str()))
 }
 
 /// Stages the checked copy `p` of backup `source` for the next start: the database without the
@@ -558,7 +624,13 @@ pub fn prepare(p: &Path, data: &Path, source: &str) -> Result<(), &'static str> 
     let db = new.join("app.sqlite");
     std::io::copy(&mut fs::File::open(p).map_err(io)?, &mut new_file(&db).map_err(io)?).map_err(io)?;
     let c = Connection::open(&db).map_err(io)?;
+    c.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true).map_err(io)?;
     c.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA journal_mode = DELETE;").map_err(io)?;
+    // Triggers and views are code: never the backup's. Db::open makes this version's at the next start.
+    let code: Vec<(String, String)> = c.prepare("SELECT type, name FROM sqlite_master WHERE type IN ('trigger', 'view')").and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()).map_err(io)?;
+    for (kind, name) in code {
+        c.execute(&format!("DROP {kind} \"{}\"", name.replace('"', "\"\"")), []).map_err(io)?;
+    }
     let attachments = c.query_row("SELECT value FROM sbk_meta WHERE key = 'attachments'", [], |r| r.get::<_, String>(0)).map_err(io)? == "1";
     let bots: Vec<String> = c.prepare("SELECT id FROM bots").and_then(|mut s| s.query_map([], |r| r.get(0))?.collect()).map_err(io)?;
     let mut paths = vec![];
@@ -1110,7 +1182,8 @@ pub async fn delete_backup(Extension(user): Extension<User>, UrlPath(name): UrlP
     if let Err(e) = user_only(user) {
         return e.into_response();
     }
-    if item(dir(), &name).is_none() {
+    // Never opens the file: a hostile one could stall that, and must still be deletable.
+    if parse_name(&name).is_none() || !fs::symlink_metadata(dir().join(&name)).is_ok_and(|m| m.is_file()) {
         return failed("not_found").into_response();
     }
     match fs::remove_file(dir().join(&name)) {
@@ -1391,6 +1464,10 @@ pub(crate) mod tests {
         bad("a new column", "ALTER TABLE bots ADD COLUMN x TEXT", "newer_schema");
         bad("a new table", "CREATE TABLE future (a)", "newer_schema");
         bad("a new trigger", "CREATE TRIGGER evil AFTER INSERT ON bots BEGIN DELETE FROM messages; END", "newer_schema");
+        // R1: a Bot id is a folder name.
+        for id in ["/tmp/x", "../x", "a/b", "ABC"] {
+            bad(id, &format!("INSERT INTO bots (id, name, color, shape, harness, created_at) VALUES ('{id}', 'Evil', '#fff', 'bean', 'claude', 1)"), "damaged");
+        }
         let p = d.join("bad.sbk");
         fs::write(&p, "not a database at all").unwrap();
         assert_eq!(check(&p, &d.join("app.sqlite"), known, ROOMY(&d))["blockers"], serde_json::json!(["damaged"]), "not SQLite");
@@ -1525,5 +1602,76 @@ pub(crate) mod tests {
         record(&db, &Ok(it));
         assert_eq!((db.kv("backup:last_ok"), db.kv("backup:last_error"), FAILED.load(Ordering::Relaxed)), (Some(1), None, false));
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// R2: a hostile file (`sbk_meta` an endless view) never holds a thread, and can be deleted.
+    #[test]
+    fn a_hostile_file_cant_stall() {
+        let (d, _, sbk) = with_backup("hostile");
+        let dir = sbk.parent().unwrap().to_path_buf();
+        let name = "superbot-20261220-120000-uploaded.sbk";
+        fs::copy(&sbk, dir.join(name)).unwrap();
+        Connection::open(dir.join(name))
+            .unwrap()
+            .execute_batch("DROP TABLE sbk_meta; CREATE VIEW sbk_meta AS WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r) SELECT 'attachments' AS key, x AS value FROM r ORDER BY x DESC;")
+            .unwrap();
+        let known = known(&d.join("tmp")).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (dir2, live) = (dir.clone(), d.join("app.sqlite"));
+        std::thread::spawn(move || {
+            let it = item(&dir2, name).unwrap();
+            let r = check(&dir2.join(name), &live, known, ROOMY(&dir2));
+            tx.send((it.attachments, r["blockers"].clone())).unwrap();
+        });
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(10)).expect("stalled"), (false, serde_json::json!(["damaged"])));
+        // An endless query on a table is cut by the deadline.
+        let c = open_backup(&sbk).unwrap();
+        let _d = deadline(&c, 1);
+        let t = std::time::Instant::now();
+        assert!(c.query_row("WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r) SELECT max(x) FROM r", [], |r| r.get::<_, i64>(0)).is_err());
+        assert!(t.elapsed().as_secs() < 5);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// R3: the backup's triggers never come back: this version's do.
+    #[test]
+    fn restored_triggers_are_this_versions() {
+        let (d, _, sbk) = with_backup("trigger");
+        let sql = |p: &Path| n(p, "SELECT length(sql) FROM sqlite_master WHERE name = 'messages_fts_ai'");
+        let want = sql(&d.join("app.sqlite"));
+        let copy = staged(&sbk);
+        Connection::open(&copy).unwrap().execute_batch("DROP TRIGGER messages_fts_ai; CREATE TRIGGER messages_fts_ai AFTER INSERT ON messages BEGIN DELETE FROM bots; END;").unwrap();
+        let known = known(&d.join("tmp")).unwrap();
+        assert_eq!(check(&copy, &d.join("app.sqlite"), known, ROOMY(&d))["blockers"], serde_json::json!([]), "same name: check can't tell");
+        prepare(&copy, &d, "x.sbk").unwrap();
+        assert!(apply_pending(&d));
+        let db = d.join("app.sqlite");
+        assert_eq!(sql(&db), want);
+        Connection::open(&db).unwrap().execute("INSERT INTO messages (bot_id, role, text, created_at) SELECT id, 'user', 'after', 1 FROM bots", []).unwrap();
+        assert_eq!(n(&db, "SELECT count(*) FROM bots"), 1);
+        assert_eq!(n(&db, "SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'after'"), 1, "search still indexes");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// R4: a link in place of a folder, or a hard link, never brings a file from elsewhere.
+    #[test]
+    fn links_bring_nothing_in() {
+        let (d, bot) = data_dir("links");
+        let outside = tmp("links-outside");
+        fs::write(outside.join("id_rsa"), "MARKER-SECRET-ssh").unwrap();
+        fs::hard_link(outside.join("id_rsa"), d.join(format!("bots/{bot}/attachments/a1/hard.txt"))).unwrap();
+        let db = crate::db::Db::open(&d.join("app.sqlite")).unwrap();
+        let other = db.create_bot("Bo", "#fff", "bean", "claude", None, false).id;
+        drop(db);
+        fs::create_dir_all(d.join(format!("bots/{other}"))).unwrap();
+        std::os::unix::fs::symlink(&outside, d.join(format!("bots/{other}/attachments"))).unwrap();
+        let it = create(&d.join("app.sqlite"), &d, &d.join("backups"), "manual", true, ROOMY).unwrap();
+        let raw = fs::read(d.join("backups").join(&it.name)).unwrap();
+        assert!(!raw.windows(13).any(|w| w == b"MARKER-SECRET"), "a file from elsewhere is in the backup");
+        let c = Connection::open(d.join("backups").join(&it.name)).unwrap();
+        assert_eq!(n(&d.join("backups").join(&it.name), "SELECT count(*) FROM sbk_files WHERE path LIKE '%attachments%'"), 1, "only photo.png");
+        drop(c);
+        fs::remove_dir_all(&d).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
     }
 }

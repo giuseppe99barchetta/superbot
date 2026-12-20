@@ -176,8 +176,13 @@ async fn main() {
 
     // After a restore: the folders and memories of restored Bots that aren't on disk.
     if restored {
+        // The id is a folder name: a restore checked it, this is the last guard.
         for bot in app.db.bots() {
-            app.init_bot_files(&bot);
+            if backup::valid_id(&bot.id) {
+                app.init_bot_files(&bot);
+            } else {
+                eprintln!("backup: Bot with an invalid id left without files");
+            }
         }
     }
     // First start: create the primary Bot.

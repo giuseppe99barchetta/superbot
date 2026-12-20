@@ -3,7 +3,7 @@
 //! The token stays in this process: never in the environment, which harnesses inherit, nor in
 //! arguments. Talks through the system `curl` with long polling: no listening port, no webhook.
 
-mod at;
+pub(crate) mod at;
 mod html;
 
 use crate::db::{now, Message};
