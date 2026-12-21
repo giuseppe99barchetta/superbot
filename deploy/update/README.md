@@ -12,9 +12,10 @@ Copy `update.conf.example` to `~/.config/superbot/update.conf` and fill in the p
 
 ## Commands
 
-- `prepare.sh --expect <sha>`: `<sha>` is the full sha of `origin/main` that was reviewed and approved. It fetches `origin` in `SRC`, and stops before building anything if `origin/main` is not that sha, if the checkout is dirty, or if `origin/main` does not descend from the installed commit. Nothing new: "already up to date", exit 0. Otherwise it builds the web app (`npm ci --ignore-scripts` + `npm run build`: type check, tests, Vite) and then builds and tests in a separate worktree, writes `botd`, `botctl`, `SHA256SUMS` and `COMMIT` into a new folder and publishes it as `NEW_DIR`, then runs `deploy.sh --dry-run`. It never arms. It holds `STATE/deploy.lock` for the whole run and refuses to start while a deploy is armed or pending.
+- `prepare.sh --expect <sha>`: `<sha>` is the full sha of `origin/main` that was reviewed and approved. It fetches `origin` in `SRC`, and stops before building anything if `origin/main` is not that sha, if the checkout is dirty, or if `origin/main` does not descend from the installed commit. Nothing new: "already up to date", exit 0. Otherwise it builds the web app (`npm ci --ignore-scripts` + `npm run build`: type check, tests, Vite) and then builds and tests in a separate worktree, writes `botd`, `botctl`, `SHA256SUMS` and `COMMIT` into a new folder and publishes it as `NEW_DIR`, then runs `deploy.sh --dry-run`. It never arms. It holds `STATE/deploy.lock` for the whole run. If an older deploy is armed and still waiting, it is paused during the build and withdrawn only when the new artifacts are ready: a failed build leaves it armed. Then nothing is armed until you run `deploy.sh`. It refuses to start if that same commit is already armed, or if a deploy is past the wait or a rollback is pending.
 - `deploy.sh [--dry-run]`: arms the swap (one cron line, removed when done). Run it only after the owner approves.
 - `rollback.sh [--dry-run]`: arms the return to the previous version.
+- `test-deploy.py`: tests `deploy.py` on a throwaway install with a fake service, crontab and notify command.
 - `test-prepare.sh`: tests `prepare.sh` on throwaway git repos with stub cargo, crontab and `deploy.sh`.
 
 Order: read the diff `installed..origin/main` → `prepare.sh --expect <that sha>` → approval → `deploy.sh`.
@@ -22,6 +23,12 @@ Order: read the diff `installed..origin/main` → `prepare.sh --expect <that sha
 State (`run.json`, `installed.json`, `deploy.log`, `deploy.lock`, DB backups) lives in `STATE`.
 
 The build runs the new code (npm and build scripts, tests) as the calling user, with its access to the data and credentials: that is why only an approved sha is built.
+
+## Waiting
+
+An armed deploy does not expire: it stays armed until no Bot is working, also across a reboot. After `WAIT_MAX_MIN` it sends one notice. All checks run again right before the swap; the DB backup and the copies are redone if older than 10 minutes. It still stops, with a notice, if the installed files changed during the wait or after 5 errors in a row (for example a full disk). A rollback still gives up after `WAIT_MAX_MIN` and leaves the new version.
+
+If the cron line disappears (crontab replaced), run `deploy.sh` again: it puts the line back. To drop a waiting deploy without a newer one, only while `run.json` says `wait` or `prepared`: `flock STATE/deploy.lock sh -c 'grep -Eq "\"phase\": \"(wait|prepared)\"" STATE/run.json && rm STATE/run.json'`; the cron line removes itself within a minute.
 
 ## From the app (botd)
 

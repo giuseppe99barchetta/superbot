@@ -1,0 +1,208 @@
+#!/usr/bin/python3 -I
+"""Tests of the wait in deploy.py on a throwaway install: fake service (real processes, killed for real), stub systemctl,
+crontab and notify. Steps are run by hand instead of by cron. Never touches the real crontab or a real install.
+Run: deploy/update/test-deploy.py"""
+import hashlib, http.server, json, os, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+PY = os.path.realpath("/usr/bin/python3")
+failed = 0
+
+
+def serve(port, d):
+    """What botd answers. The Bots are in DIR/bots.json."""
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            bots = json.load(open(f"{d}/bots.json"))
+            body = json.dumps({"/api/bots": bots, "/api/state": {"bots": bots}}.get(self.path, {})).encode()
+            self.send_response(200); self.end_headers(); self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+
+
+def sha(p):
+    return hashlib.sha256(open(p, "rb").read()).hexdigest()
+
+
+def write(p, text, mode=0o644):
+    open(p, "w").write(text)
+    os.chmod(p, mode)
+
+
+class I:
+    def __init__(self):
+        self.T = T = tempfile.mkdtemp(prefix="test-deploy-")
+        for d in ("tool", "bin", "data", "state/new", ".config/superbot"):
+            os.makedirs(f"{T}/{d}")
+        for f in ("deploy.py", "deploy.sh", "rollback.sh"):
+            shutil.copy(f"{HERE}/{f}", f"{T}/tool/{f}")
+        # botd: the Python binary plus some bytes, so old and new are real executables with different hashes.
+        for p, v in ((f"{T}/bin", b"old"), (f"{T}/state/new", b"new")):
+            for b in ("botd", "botctl"):
+                open(f"{p}/{b}", "wb").write(open(PY, "rb").read() + v + b.encode())
+                os.chmod(f"{p}/{b}", 0o755)
+        self.old, self.new = sha(f"{T}/bin/botd"), sha(f"{T}/state/new/botd")
+        write(f"{T}/state/new/SHA256SUMS", "".join(f"{sha(f'{T}/state/new/{b}')}  {b}\n" for b in ("botd", "botctl")))
+        write(f"{T}/state/new/COMMIT", "a" * 40 + "\n")
+        self.bots(False)
+        c = sqlite3.connect(f"{T}/data/app.sqlite")
+        c.executescript("CREATE TABLE messages (role, status); CREATE TABLE tasks (id, status)"); c.close()
+        write(f"{T}/env", "")
+        write(f"{T}/cron", "0 4 * * * other\n")
+        write(f"{T}/crontab", f'#!/bin/sh\n[ "$1" = -l ] && exec cat {T}/cron; exec cp "$1" {T}/cron\n', 0o755)
+        write(f"{T}/notify", f'#!/bin/sh\n[ ! -e {T}/offline ] || exit 1\necho "$1" >> {T}/notes\n', 0o755)
+        write(f"{T}/systemctl", f'#!/bin/sh\npid=$(cat {T}/pid)\ncase "$3" in MainPID) echo $pid;; ControlGroup) sed -n "s/^0:://p" /proc/$pid/cgroup;; esac\n', 0o755)
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0)); self.port = s.getsockname()[1]
+        write(f"{T}/.config/superbot/update.conf", f"""SERVICE=test.service
+SYSTEMCTL={T}/systemctl
+CRONTAB={T}/crontab
+BIN_DIR={T}/bin
+ENV_FILE={T}/env
+DB={T}/data/app.sqlite
+URL=http://127.0.0.1:{self.port}
+STATE={T}/state
+NEW_DIR={T}/state/new
+NOTIFY={T}/notify
+BRIDGE={T}/b
+BRIDGE_LOCK={T}/b.lock
+BRIDGE_STATE={T}/b.json
+WAIT_MAX_MIN=120
+VERIFY_SEC=20
+TAG=superbot-update-test
+""")
+        # The service manager: starts botd again when it dies.
+        self.sup = subprocess.Popen(["/bin/sh", "-c", f'while :; do {T}/bin/botd {HERE}/test-deploy.py --serve {self.port} {T} & echo $! > {T}/pid; wait $!; sleep 0.3; done'],
+                                    env={"PYTHONHOME": "/usr", "PATH": "/usr/bin:/bin"}, start_new_session=True, stderr=subprocess.DEVNULL)
+        self.up()
+
+    def up(self, other=None):
+        for _ in range(100):
+            try:
+                if self.pid() != other:
+                    return socket.create_connection(("127.0.0.1", self.port), 1).close()
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.1)
+        raise SystemExit("fake service not up")
+
+    def pid(self):
+        return int(open(f"{self.T}/pid").read())
+
+    def running(self):
+        return sha(f"/proc/{self.pid()}/exe")
+
+    def bots(self, busy, n=2):
+        write(f"{self.T}/bots.json", json.dumps([{"id": f"b{i}", "primary": i == 0, "working": busy and i == 0, "active": False} for i in range(n)]))
+
+    def run(self, script, *a, patch=None):
+        cmd = [f"{self.T}/tool/{script}", *a]
+        if patch:  # deploy.py with one function replaced
+            cmd = ["/usr/bin/python3", "-I", "-c", f"import sys; sys.path.insert(0, '{self.T}/tool'); import deploy, shutil; {patch}; deploy.step()"]
+        r = subprocess.run(cmd, env={"HOME": self.T, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=120)
+        self.out = r.stdout + r.stderr
+        return r.returncode
+
+    def step(self, n=1):
+        for _ in range(n):
+            self.run("deploy.sh", "--cron")
+
+    def state(self, **kw):
+        s = json.load(open(f"{self.T}/state/run.json"))
+        if kw:
+            s.update(kw); write(f"{self.T}/state/run.json", json.dumps(s))
+        return s
+
+    def notes(self):
+        return open(f"{self.T}/notes").read().splitlines() if os.path.exists(f"{self.T}/notes") else []
+
+    def armed(self):
+        return "superbot-update-test" in open(f"{self.T}/cron").read()
+
+    def backups(self):
+        return sorted(f for f in os.listdir(f"{self.T}/state") if f.endswith(".sqlite"))
+
+    def arm_late(self):
+        """Armed three hours ago, with a Bot at work ever since."""
+        self.bots(True)
+        assert self.run("deploy.sh") == 0 and self.armed(), self.out
+        self.state(started=time.time() - 3 * 3600)
+
+
+def scenario(f):
+    global failed
+    print(f.__doc__)
+    i = I()
+
+    def ok(cond, what):
+        global failed
+        failed += not cond
+        print(f"  {'ok  ' if cond else 'FAIL'} {what}" + ("" if cond else f"\n{i.out}\n{i.notes()}"))
+    try:
+        f(i, ok)
+    finally:
+        os.killpg(i.sup.pid, signal.SIGKILL)
+        shutil.rmtree(i.T)
+
+
+def waits(i, ok):
+    """Past WAIT_MAX_MIN: one notice, still armed, installs at the first free window"""
+    i.bots(True); i.run("deploy.sh"); i.step()
+    ok(i.notes() == [] and i.armed(), "within the limit: waits, no notice")
+    i.state(started=time.time() - 3 * 3600)
+    write(f"{i.T}/offline", ""); i.step()
+    ok(i.notes() == [] and i.armed() and i.state()["phase"] == "wait", "notice not delivered: still armed")
+    os.remove(f"{i.T}/offline"); pid = i.pid(); i.step(3)
+    ok(len(i.notes()) == 1 and "Resta armato" in i.notes()[0], "one notice in three steps")
+    ok(i.armed() and i.state()["phase"] == "wait" and i.pid() == pid and sha(f"{i.T}/bin/botd") == i.old and not i.backups(), "Bot at work: no signal, no file changed")
+    write(f"{i.T}/cron", "0 4 * * * other\n"); i.run("deploy.sh")
+    ok(i.armed() and i.state()["started"] < time.time() - 3600, "cron line lost: deploy.sh puts it back on the same deploy")
+    os.kill(pid, signal.SIGKILL); i.up(pid); i.step()  # a reboot: new process, state from disk
+    ok(i.armed() and len(i.notes()) == 1, "service restarted: still waiting, no second notice")
+    i.bots(False, 3); i.step()  # free, and a Bot was created meanwhile
+    ok(i.running() == i.new and "aggiornato a aaaaaaa" in i.notes()[-1] and len(i.notes()) == 2, "free: installed and verified, also with one more Bot")
+    ok(open(f"{i.T}/cron").read() == "0 4 * * * other\n" and len(i.backups()) == 1, "only its cron line removed, one backup")
+    i.bots(True, 3); i.run("rollback.sh"); i.state(rb_since=time.time() - 3 * 3600); i.step()
+    ok(not i.armed() and "Rollback non fatto" in i.notes()[-1] and i.running() == i.new, "a rollback still gives up at the limit")
+
+
+def uncertain(i, ok):
+    """A notice with unknown outcome is not repeated and does not stop the deploy"""
+    i.arm_late(); n = f"{i.T}/calls"
+    write(f"{i.T}/notify", f"#!/bin/sh\necho x >> {n}\nexec sleep 5\n", 0o755)
+    i.run("", patch="r = deploy.subprocess.run; deploy.subprocess.run = lambda c, **k: r(c, **{**k, 'timeout': 1})"); i.step(2)
+    ok(open(n).read() == "x\n" and i.armed() and not i.state().get("errors"), "sent once, still armed, no error counted")
+
+
+def stale(i, ok):
+    """Prepared long ago: backup and copies are redone before the swap"""
+    i.arm_late(); old = "app-20200101-000000-pre-deploy.sqlite"
+    write(f"{i.T}/state/{old}", "old"); write(f"{i.T}/bin/botd.staged", "junk")
+    i.state(phase="prepared", backup=old, prepared_at=time.time() - 3600); i.bots(False); i.step()
+    ok(i.running() == i.new and i.backups() == [i.state()["backup"]] != [old], "installed with a fresh backup, the stale one removed")
+
+
+def changed(i, ok):
+    """Installed files changed during the wait"""
+    i.arm_late(); pid = i.pid(); write(f"{i.T}/bin/botctl", "mine"); i.bots(False); i.step()
+    ok(not i.armed() and i.pid() == pid and open(f"{i.T}/bin/botctl").read() == "mine" and "annullato" in i.notes()[-1], "cancelled with a notice: no signal, files untouched")
+
+
+def full(i, ok):
+    """Disk filled up during the wait"""
+    i.arm_late(); i.bots(False); pid = i.pid()
+    rc = i.run("", patch="deploy.shutil.disk_usage = lambda d: shutil._ntuple_diskusage(1, 1, 0)")
+    ok(rc != 0 and "spazio su disco" in i.out and not i.backups() and i.pid() == pid and i.armed(), "no backup started, no signal, still armed")
+    i.step()
+    ok(i.running() == i.new, "space back: installed")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--serve"]:
+        serve(int(sys.argv[2]), sys.argv[3])
+    for f in (waits, uncertain, stale, changed, full):
+        scenario(f)
+    print("FAILED" if failed else "ALL OK")
+    sys.exit(bool(failed))

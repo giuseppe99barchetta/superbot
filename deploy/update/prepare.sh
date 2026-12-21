@@ -44,10 +44,15 @@ SRC=${V[0]} STATE=${V[1]} NEW=${V[2]} TAG=${V[3]} CRONTAB=${V[4]}
 # Same lock as deploy.py: no arming and no cron step while preparing, and no second prepare.
 exec 9>>"$STATE/deploy.lock"
 flock -n 9 || die "another prepare or deploy step is running"
-PHASE=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["phase"])' "$STATE/run.json" 2>/dev/null || echo none)
-[ "$PHASE" = none ] || [ "$PHASE" = done ] || die "a deploy is pending (phase $PHASE): finish it first"
+read -r PHASE PENDING < <(python3 -I -c 'import json,sys; r = json.load(open(sys.argv[1])); print(r["phase"], r.get("commit", "?"))' "$STATE/run.json" 2>/dev/null || echo none)
+case $PHASE in
+  none|done) PENDING= ;;
+  wait|prepared) # armed, nothing touched yet: it stays armed until the new artifacts are ready (this lock pauses it)
+    [ "$PENDING" != "${EXPECT:0:7}" ] || die "$PENDING is already armed: it installs as soon as no Bot is working" ;;
+  *) die "a deploy is pending (phase $PHASE): finish it first" ;;
+esac
 CRON=$("$CRONTAB" -l 2>&1) || case $CRON in *"no crontab"*) CRON= ;; *) die "crontab not readable" ;; esac
-! grep -q "# $TAG\$" <<<"$CRON" || die "a deploy is armed (cron line # $TAG)"
+[ -n "$PENDING" ] || ! grep -q "# $TAG\$" <<<"$CRON" || die "a deploy is armed (cron line # $TAG)"
 # Children never get fd 9: a leftover process (a test daemon) would keep the lock and block deploy.sh.
 g() { git -C "$SRC" "$@" 9>&-; }
 [ -z "$(g status --porcelain)" ] || die "source checkout is not clean: $SRC"
@@ -77,6 +82,11 @@ cp "$CARGO_TARGET_DIR/release/botd" "$CARGO_TARGET_DIR/release/botctl" "$STG/"
 (cd "$STG" && sha256sum botd botctl > SHA256SUMS)
 echo "$TIP" > "$STG/COMMIT"
 chmod 755 "$STG"
+# Built and tested: only now the older armed deploy is withdrawn, because NEW is what it would install.
+if [ -n "$PENDING" ]; then
+  python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from deploy import withdraw; withdraw()' "$DIR" 9>&-
+  echo "withdrawn: the armed deploy of $PENDING. Nothing is armed until you run deploy.sh."
+fi
 # Only the four files prepare.sh writes are removed; rmdir fails if anything else appeared.
 if [ -d "$NEW" ]; then rm -f -- "$NEW/botd" "$NEW/botctl" "$NEW/COMMIT" "$NEW/SHA256SUMS"; rmdir -- "$NEW"; fi
 mv -T -- "$STG" "$NEW"

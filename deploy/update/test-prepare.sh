@@ -16,7 +16,11 @@ case "$1" in
         [ -z "${FAKE_TEST_FAIL:-}" ];;
 esac
 S
-printf '#!/bin/sh\n[ -e "$HOME/cron" ] && cat "$HOME/cron" || { echo "no crontab for t" >&2; exit 1; }\n' > "$T/bin/crontab"
+cat > "$T/bin/crontab" <<'S'
+#!/bin/sh
+[ "$1" = -l ] || { [ -z "${FAKE_CRON_FAIL:-}" ] && exec cp "$1" "$HOME/cron"; exit 1; }
+[ -e "$HOME/cron" ] && cat "$HOME/cron" || { echo "no crontab for t" >&2; exit 1; }
+S
 # Stub npm: records the calls, "run build" fails with FAKE_UI_FAIL; cargo build refuses to run before the UI is built, like include_bytes! would.
 cat > "$T/bin/npm" <<'S'
 #!/bin/sh
@@ -25,6 +29,7 @@ case "$*" in *"run build"*) [ -z "${FAKE_UI_FAIL:-}" ] || exit 1; touch "$HOME/u
 S
 chmod +x "$T/bin/cargo" "$T/bin/crontab" "$T/bin/npm"
 cp "$HERE/prepare.sh" "$HERE/deploy.py" "$T/tool/"
+sed -i "s|/tmp/superbot-cargo.lock|$T/cargo.lock|" "$T/tool/prepare.sh"  # stub builds: do not wait for a real one
 printf '#!/bin/sh\necho "$@" >> "%s/deploy-calls"\n' "$T" > "$T/tool/deploy.sh"; chmod +x "$T/tool/deploy.sh"
 export PATH="$T/bin:$PATH"
 CRON0=$(command crontab -l 2>/dev/null | md5sum)
@@ -124,14 +129,39 @@ mk g4; git -C "$H/src" tag origin/main HEAD; push_new; run --expect "$(tip)"
 check "a tag named origin/main does not hide the new commit" '[ "$(rc)" = 0 ] && [ "$(cat $H/state/new/COMMIT)" = "$(tip)" ]'
 
 echo "Review 1, point 3: serialized, never over a pending deploy"
-mk h1; push_new; echo '{"phase": "wait"}' > "$H/state/run.json"; ls "$H/state" > "$H/state.before"; run --expect "$(tip)"
-check "pending deploy (run.json not done): exit != 0, no build, nothing created" '[ "$(rc)" != 0 ] && no_build && nothing_armed'
+for ph in swapping signaled bridge finishing rb rb-signaled; do
+  mk "h1$ph"; push_new; echo "{\"phase\": \"$ph\", \"commit\": \"0000000\"}" > "$H/state/run.json"; ls "$H/state" > "$H/state.before"; run --expect "$(tip)"
+  check "pending deploy past the wait ($ph): exit != 0, no build, nothing created" '[ "$(rc)" != 0 ] && no_build && nothing_armed'
+done
 mk h2; push_new; echo "* * * * * x # superbot-update-test" > "$H/cron"; run --expect "$(tip)"
 check "armed cron line with the TAG: exit != 0, no build" '[ "$(rc)" != 0 ] && no_build && nothing_armed'
 mk h3; push_new; touch "$H/state/deploy.lock"; flock "$H/state/deploy.lock" sleep 5 & sleep 0.3; run --expect "$(tip)"; wait
 check "deploy.lock held: exit != 0, no build" '[ "$(rc)" != 0 ] && no_build && nothing_armed'
 mk h4; push_new; echo '{"phase": "done"}' > "$H/state/run.json"; run --expect "$(tip)"
 check "finished deploy (done) does not block" '[ "$(rc)" = 0 ]'
+
+echo "A deploy that waits can be replaced by a newer commit"
+# pend PHASE COMMIT: as deploy.py arms it, with its artifacts and another cron line that is not ours.
+pend() {
+  echo "{\"kind\": \"deploy\", \"phase\": \"$1\", \"commit\": \"$2\"}" > "$H/state/run.json"
+  mkdir "$H/state/new"; for f in botd botctl COMMIT SHA256SUMS; do echo old > "$H/state/new/$f"; done
+  printf '%s\n' "0 4 * * * other" "* * * * * cd / && HOME=$H $T/tool/deploy.sh --cron >> $H/state/deploy.log 2>&1 # superbot-update-test" > "$H/cron"
+  cp "$H/cron" "$H/cron.before"; cp "$H/state/run.json" "$H/run.before"
+}
+intact() { cmp -s "$H/cron" "$H/cron.before" && cmp -s "$H/state/run.json" "$H/run.before" && [ "$(cat "$H/state/new/botd")" = old ] && [ ! -e "$T/deploy-calls" ]; }
+for ph in wait prepared; do
+  mk "l$ph"; push_new; pend $ph 0000000; run --expect "$(tip)"
+  check "$ph: replaced: new artifacts, old one withdrawn, only its cron line removed, not armed" '[ "$(rc)" = 0 ] && [ "$(cat $H/state/new/COMMIT)" = "$(tip)" ] && [ ! -e $H/state/run.json ] && [ "$(cat $H/cron)" = "0 4 * * * other" ] && [ "$(cat $T/deploy-calls)" = "--dry-run" ]'
+done
+mk l3; push_new; pend wait 0000000; FAKE_TEST_FAIL=1 run --expect "$(tip)"
+check "new build fails: the old one stays armed with its artifacts" '[ "$(rc)" != 0 ] && [ -e $H/cargo-calls ] && intact'
+mk l4; push_new; pend wait 0000000; run --expect "$(git -C "$H/src" rev-parse HEAD~1)"
+check "not the approved commit: the old one stays armed" '[ "$(rc)" != 0 ] && no_build && intact'
+mk l5; push_new; pend wait 0000000; FAKE_CRON_FAIL=1 run --expect "$(tip)"
+check "crontab not writable: the old one stays armed with its artifacts" '[ "$(rc)" != 0 ] && [ -e $H/cargo-calls ] && intact'
+mk l6; push_new; pend wait "$(tip | cut -c1-7)"; run --expect "$(tip)"
+check "same commit already armed: exit != 0, not rebuilt" '[ "$(rc)" != 0 ] && grep -q "already armed" $H/out && no_build && intact'
+
 echo "Review 2, point 1: STATE never inside SRC or another STATE"
 botd_keep() { mkdir -p "$1"; echo keep > "$1/botd"; }
 mk j1; push_new; sed -i 's|^STATE=.*|STATE=$HOME/src/state|; s|^NEW_DIR=.*|NEW_DIR=$HOME/src/state/new|' "$H/.config/superbot/update.conf"; echo "state/" >> "$H/src/.git/info/exclude"

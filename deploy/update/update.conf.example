@@ -20,6 +20,7 @@ NOTIFY=$HOME/.local/bin/<notify-command>
 BRIDGE=$HOME/.local/bin/superbot-telegram
 BRIDGE_LOCK=$HOME/.local/state/superbot-telegram.lock
 BRIDGE_STATE=$HOME/.local/state/superbot-telegram/state.json
+# Minutes: a deploy still waiting for the Bots sends one notice and keeps waiting; a rollback gives up.
 WAIT_MAX_MIN=120
 VERIFY_SEC=120
 TAG=superbot-update
