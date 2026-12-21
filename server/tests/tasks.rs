@@ -789,8 +789,8 @@ fn coordinator_stays_free_while_tasks_run() {
     s.await_mark("ben");
     s.await_mark("cat"); // both at work at the same time
     let hello = s.user(&a, "hello");
-    until("the second turn", || s.role(&a, "bot").len() == 2);
-    assert_eq!((s.status(trip), s.status(hello)), ("done".into(), "done".into()));
+    // A turn's bubble is stored while it still runs: wait for the status itself.
+    until("the second turn", || s.role(&a, "bot").len() == 2 && [trip, hello].iter().all(|m| s.status(*m) == "done"));
     assert!(s.role(&a, "reply").is_empty());
 
     let (flights, hotels) = (task_id(&s.read("out1")), task_id(&s.read("out2")));
@@ -1373,7 +1373,8 @@ fn one_run_of_a_bot_has_the_screen() {
     assert_eq!(s.read("browser").lines().filter(|l| l.starts_with(&format!("--session run-{two} close"))).count(), 1);
     assert_eq!((s.read(&format!("env-{one}")).trim(), s.read(&format!("screen-{one}")).trim()), (&*format!("bot-{b}"), ":971"));
     s.mark(&format!("go-{one}"));
-    until("the card", || s.messages(&b).len() == 1);
+    // Ben's chat also shows what the other run said: wait for the card itself.
+    until("the card", || s.messages(&b).iter().any(|m| m["question"]["handoff"] == true && m["replyTo"] == one));
     s.ok(&a, &["cancel", &one.to_string()]);
     s.idle();
     assert_eq!(std::fs::read_dir(s.dir.join("data/tmp")).unwrap().count(), 0);
