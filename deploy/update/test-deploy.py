@@ -143,7 +143,8 @@ def scenario(f):
     try:
         f(i, ok)
     finally:
-        os.killpg(i.sup.pid, signal.SIGKILL)
+        if i.sup.poll() is None:
+            os.killpg(i.sup.pid, signal.SIGKILL)
         shutil.rmtree(i.T)
 
 
@@ -199,10 +200,67 @@ def full(i, ok):
     ok(i.running() == i.new, "space back: installed")
 
 
+def prev(i):
+    return [open(f"{i.T}/bin/{b}.prev", "rb").read()[-20:] for b in ("botd", "botctl")]
+
+
+def leftovers(i):
+    return [f for f in os.listdir(f"{i.T}/bin") if f.endswith((".staged", ".prev.old"))]
+
+
+def interrupted(i, ok):
+    """Stopped in the middle of the swap (D1)"""
+    i.arm_late(); i.bots(False); pid = i.pid()
+    die = "import os; o = deploy.save; deploy.save = lambda s: os._exit(9) if s['phase'] == 'signaled' else o(s)"
+    ok(i.run("", patch=die) == 9 and i.state()["phase"] == "swapping" and sha(f"{i.T}/bin/botd") == i.new and i.running() == i.old, "premise: new files, old process, phase swapping")
+    os.kill(pid, signal.SIGKILL); i.up(pid); n = len(i.notes())
+    for _ in range(6):
+        i.run("", patch="deploy.ident = lambda *a: None")
+    ok(i.state()["phase"] == "swapping" and sha(f"{i.T}/bin/botd") == i.new, "live process not identifiable: files not put back")
+    ok(len(i.notes()) == n + 1 and "a metà" in i.notes()[-1], "one notice in six steps")
+    i.step()
+    ok(i.running() == i.new and "aggiornato" in i.notes()[-1] and not i.armed(), "identifiable again: installed and verified")
+
+
+def dead(i, ok):
+    """Stopped in the middle of the swap and the process is gone (D1)"""
+    i.arm_late(); i.bots(False)
+    i.run("", patch="import os; o = deploy.save; deploy.save = lambda s: os._exit(9) if s['phase'] == 'signaled' else o(s)")
+    os.killpg(i.sup.pid, signal.SIGKILL); i.sup.wait()
+    while os.path.exists(f"/proc/{i.pid()}"):
+        time.sleep(0.05)
+    i.step()
+    ok(i.state()["phase"] == "wait" and sha(f"{i.T}/bin/botd") == i.old, "dead pid: old files put back, not stuck")
+
+
+def other_line(i, ok):
+    """A cron line with the same TAG from another folder (D2)"""
+    i.arm_late(); open(f"{i.T}/cron", "a").write("* * * * * /elsewhere/deploy.sh --cron # superbot-update-test\n")
+    cron, run = open(f"{i.T}/cron").read(), i.state()
+    ok(i.run("", patch="deploy.withdraw()") != 0 and open(f"{i.T}/cron").read() == cron and i.state() == run, "not withdrawn: crontab and run.json as before")
+
+
+def prepared(i, ok):
+    """Withdrawn when already prepared, or after a swap put back: the older rollback is not lost (D3)"""
+    for b in ("botd", "botctl"):
+        write(f"{i.T}/bin/{b}.prev", "v0" + b)
+    v0 = prev(i)
+    for what, patch in (("prepared", "deploy.swap_and_kill = lambda s: False"),
+                        ("put back", "n = iter([True, False]); deploy.ready = lambda *a: next(n)")):
+        i.arm_late(); i.bots(False); pid = i.pid(); i.run("", patch=patch)
+        ok(len(i.backups()) == 1 and i.pid() == pid and i.running() == i.old == sha(f"{i.T}/bin/botd") and prev(i) == v0, f"{what}: .prev still those of the installed deploy")
+        i.run("", patch="deploy.withdraw()")
+        ok(not os.path.exists(f"{i.T}/state/run.json") and not i.armed() and not i.backups() and not leftovers(i) and prev(i) == v0, f"{what}, withdrawn: no backup or staged file left, .prev kept")
+    i.run("deploy.sh"); i.step()
+    ok(i.running() == i.new and sha(f"{i.T}/bin/botd.prev") == i.old and not leftovers(i), "then installed: .prev is the version before")
+    i.run("rollback.sh"); i.step()
+    ok(i.running() == i.old and "Rollback fatto" in i.notes()[-1], "and the rollback works")
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--serve"]:
         serve(int(sys.argv[2]), sys.argv[3])
-    for f in (waits, uncertain, stale, changed, full):
+    for f in (waits, uncertain, stale, changed, full, interrupted, dead, other_line, prepared):
         scenario(f)
     print("FAILED" if failed else "ALL OK")
     sys.exit(bool(failed))

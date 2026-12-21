@@ -86,6 +86,11 @@ fn from_run(run: &Value) -> &'static str {
     }
 }
 
+/// run.json is about `sha`: deploy.py writes the commit as 7 characters.
+fn about(run: &Value, sha: &str) -> bool {
+    run["commit"].as_str().is_some_and(|c| is_sha(c, 7) && sha.starts_with(c))
+}
+
 /// How far prepare.sh is, 0-100, from what update.log shows so far: rough, by step (fetch, web build, cargo build
 /// counted in crates of `crates`, tests counted in test binaries, then the dry run before "ready:").
 fn progress(log: &str, crates: usize) -> u8 {
@@ -112,7 +117,8 @@ fn view(job: &Job, run: &Value) -> Value {
         Job::Preparing(c) => json!({ "phase": "preparing", "commit": c }),
         Job::Failed(c, why) => json!({ "phase": "failed", "commit": c, "error": why }),
         Job::UpToDate(c) => json!({ "phase": "up_to_date", "commit": c }),
-        Job::Armed(c) if run["commit"].as_str() != Some(c) => json!({ "phase": "failed", "commit": c, "error": "deploy.sh did not arm it: see update.log in the update state folder" }),
+        // Another deploy going on (armed from the terminal) is shown as it is.
+        Job::Armed(c) if !about(run, c) && !BUSY_PHASES.contains(&from_run(run)) => json!({ "phase": "failed", "commit": c, "error": "deploy.sh did not arm it: see update.log in the update state folder" }),
         Job::Armed(_) | Job::Idle => json!({ "phase": from_run(run), "commit": run["commit"] }),
     }
 }
@@ -175,7 +181,8 @@ impl Updater {
 
     /// An update is being prepared, armed, installed or rolled back, or deploy.py holds its lock.
     pub fn deploying(&self) -> bool {
-        BUSY_PHASES.contains(&view(&self.job.lock().unwrap(), &self.run_json())["phase"].as_str().unwrap_or_default()) || locked(&self.state.join("deploy.lock"))
+        // run.json on its own too: when replacing an armed deploy fails, the older one is still armed.
+        matches!(*self.job.lock().unwrap(), Job::Preparing(_)) || BUSY_PHASES.contains(&from_run(&self.run_json())) || locked(&self.state.join("deploy.lock"))
     }
 
     fn run_json(&self) -> Value {
@@ -190,8 +197,11 @@ impl Updater {
         {
             let mut job = self.job.lock().unwrap();
             // Never over one in progress: prepare.sh would refuse it and the phase would read "failed".
-            if BUSY_PHASES.contains(&view(&job, &self.run_json())["phase"].as_str().unwrap_or_default()) {
-                return Err("An update is already being prepared, armed or installing: wait until it is done");
+            // An armed one that still waits can be replaced by another commit: prepare.sh withdraws it when the new build is ready.
+            let run = self.run_json();
+            let phase = from_run(&run);
+            if matches!(*job, Job::Preparing(_)) || (BUSY_PHASES.contains(&phase) && (phase != "armed" || about(&run, sha))) {
+                return Err("An update is already being prepared or installing, or this version is already armed: wait until it is done");
             }
             *job = Job::Preparing(sha.into());
         }
@@ -266,6 +276,18 @@ mod tests {
         assert_eq!(p(json!({ "phase": "rb-signaled", "why": "x" })), "rolling_back");
         assert_eq!(p(json!({ "phase": "done" })), "done");
         assert_eq!(p(json!({ "phase": "done", "why": "verifica fallita" })), "rolled_back");
+    }
+
+    #[test]
+    fn armed_by_the_app_with_the_short_commit() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let p = |run: Value| view(&Job::Armed(sha.into()), &run)["phase"].clone();
+        assert_eq!(p(json!({ "phase": "wait", "commit": &sha[..7] })), "armed");
+        assert_eq!(p(json!({ "phase": "done", "commit": &sha[..7] })), "done");
+        assert_eq!(p(json!({ "phase": "wait", "commit": "fffffff" })), "armed", "another one, armed from the terminal");
+        for run in [Value::Null, json!({ "phase": "done", "commit": "fffffff" }), json!({ "phase": "done", "commit": "" })] {
+            assert_eq!(p(run), "failed");
+        }
     }
 
     #[test]

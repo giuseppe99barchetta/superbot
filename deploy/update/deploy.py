@@ -412,11 +412,10 @@ def prepare(s):
         raise
     finally:
         dst.close(); src.close(); os.umask(old)
-    for k in PARTS:
-        if sha(path(k) + ".prev") != s["inv"][k]["prev"]:
-            shutil.copy2(path(k), path(k) + ".prev")
-        if sha(path(k) + ".prev") != s["inv"][k]["prev"]:
-            raise RuntimeError(f"{k}.prev diverso dall'inventario")
+    for k in PARTS:  # .prev si cambia solo nello scambio: fino ad allora serve al rollback del deploy già installato
+        shutil.copy2(path(k), path(k) + ".prev.staged")
+        if sha(path(k) + ".prev.staged") != s["inv"][k]["prev"]:
+            raise RuntimeError(f"copia di {k} diversa dall'inventario")
     for k in BINS:
         shutil.copyfile(os.path.join(C["NEW_DIR"], k), path(k) + ".staged")
         os.chmod(path(k) + ".staged", 0o755)
@@ -425,8 +424,13 @@ def prepare(s):
     stale = s.get("backup")
     s.update(phase="prepared", backup=os.path.basename(out), prepared_at=time.time())
     save(s)
-    if stale and stale != s["backup"] and os.path.exists(os.path.join(C["STATE"], stale)):
-        os.remove(os.path.join(C["STATE"], stale))  # copia più vecchia di questo stesso deploy, mai installato
+    if stale and stale != s["backup"]:
+        drop(os.path.join(C["STATE"], stale))  # copia più vecchia di questo stesso deploy, mai installato
+
+
+def drop(p):
+    if os.path.lexists(p):
+        os.remove(p)
 
 
 def set_bins(s, which):
@@ -438,6 +442,9 @@ def set_bins(s, which):
 
 def revert(s):
     set_bins(s, "prev")
+    for k in PARTS:  # tornano i .prev del deploy già installato
+        if os.path.exists(path(k) + ".prev.old"):
+            os.replace(path(k) + ".prev.old", path(k) + ".prev")
     s["phase"] = "wait"
     save(s)
     log("file vecchi rimessi, si ricomincia dalla preparazione")
@@ -458,8 +465,14 @@ def swap_and_kill(s):
         p = r[0]
         if not ready(pid, p):
             return False
+        for k in PARTS:  # resto di un vecchio deploy fallito: un'interruzione non deve ripescarlo
+            drop(path(k) + ".prev.old")
         s["phase"] = "swapping"
         save(s)
+        for k in PARTS:  # tutti i .prev prima di ogni binario: se un binario è nuovo, il suo .prev c'è
+            if os.path.exists(path(k) + ".prev"):
+                os.replace(path(k) + ".prev", path(k) + ".prev.old")
+            os.replace(path(k) + ".prev.staged", path(k) + ".prev")
         for k in BINS:
             os.replace(path(k) + ".staged", path(k))  # atomico; .staged è già verificato
         # HOOK:after-swap
@@ -661,14 +674,21 @@ def attend(s, why):
 
 
 def withdraw():
-    """Ritira un deploy armato che non ha ancora toccato nulla (lo usa prepare.sh, che tiene già deploy.lock).
+    """Ritira un deploy armato che non ha ancora cambiato la versione installata (lo usa prepare.sh, che tiene già deploy.lock).
     Prima la riga di cron: se il crontab non si scrive, il deploy resta armato com'era."""
     s = load()
     if not s or s["phase"] not in ("wait", "prepared"):
         die("nessun deploy in attesa da ritirare")
+    if any(l.endswith(f"# {C['TAG']}") and l != LINE for l in cron_read().splitlines()):
+        die(f"nel crontab c'è una riga # {C['TAG']} di un'altra cartella: non ritiro il deploy, va controllata a mano")
     cron_del()
     os.remove(RUN)
-    log(f"deploy di {s['commit']} in attesa ritirato: nulla era cambiato")
+    for k in PARTS:
+        drop(path(k) + ".staged")
+        drop(path(k) + ".prev.staged")
+    if s.get("backup"):
+        drop(os.path.join(C["STATE"], s["backup"]))
+    log(f"deploy di {s['commit']} in attesa ritirato: versione installata e copie .prev invariate, file preparati e backup di questo deploy tolti")
 
 
 def deploy_step(s):
@@ -679,6 +699,15 @@ def deploy_step(s):
         if r and r[1] == "new":  # systemd è già ripartito sui file nuovi: si va alla verifica
             s.update(phase="signaled", old_pid=0, old_start=None, killed_at=time.time())
             save(s)
+        elif not r and pid and os.path.exists(f"/proc/{pid}"):  # vivo ma non ancora identificabile: potrebbe essere già il nuovo
+            s["swap_tries"] = s.get("swap_tries", 0) + 1
+            save(s)
+            log(f"deploy interrotto nello scambio: MainPID {pid} non verificabile, riprovo al giro dopo ({s['swap_tries']})")
+            if s["swap_tries"] >= BRIDGE_TRIES and not s.get("swap_told") and notify(
+                    f"SuperBot: deploy in pausa a metà: il processo del servizio non è verificabile. File su disco: {on_disk(s)}. Riprovo ogni minuto; serve un controllo."):
+                s["swap_told"] = True
+                save(s)
+            return
         else:
             revert(s)
     if s["phase"] in ("wait", "prepared"):
@@ -728,6 +757,8 @@ def deploy_step(s):
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, INST)
+        for k in PARTS:
+            drop(path(k) + ".prev.old")
         if REPLACE:  # solo a verifica riuscita; se fallisce il deploy resta valido: botd tiene il lock, il bridge non parte
             err = drop_bridge_cron()
             return finish(s, f"SuperBot aggiornato a {s['commit']}: servizio attivo, {s['bots']} Bot, login ok, Telegram ora in botd. Backup del DB fatto." +

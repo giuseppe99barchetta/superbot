@@ -14,6 +14,8 @@
 
   const BUSY = ["preparing", "armed", "installing", "rolling_back"];
   const busy = $derived(!!st && BUSY.includes(st.phase));
+  // An older commit that is armed and still waits can be replaced by the latest one.
+  const replaces = $derived(st?.phase === "armed" && !!st.commit && !!v?.update?.tip && !v.update.tip.startsWith(st.commit));
   const short = (sha?: string | null) => (sha ?? "").slice(0, 7);
   const PHASE: Record<UpdateState["phase"], string> = {
     idle: "",
@@ -76,7 +78,7 @@
   {/if}
   {#if u?.available || busy}
     <div class="up-act">
-      <button type="button" class="btn up-go" disabled={busy || !u?.available} onclick={() => confirm.showModal()}><Icon name="down" />Update</button>
+      <button type="button" class="btn up-go" disabled={(busy && !replaces) || !u?.available} onclick={() => confirm.showModal()}><Icon name="down" />Update</button>
     </div>
   {/if}
   {#if pct != null && (busy || st?.phase === "done")}
@@ -91,7 +93,7 @@
 
 <dialog class="up-confirm" bind:this={confirm} aria-labelledby="up-title" aria-describedby="up-desc">
   <h2 id="up-title">Update to <code>{short(v?.update?.tip)}</code>?</h2>
-  <p id="up-desc">{v?.update?.count} new commit{v?.update?.count === 1 ? "" : "s"}. The server builds and tests this exact version, then installs it when no Bot is working. If it doesn't pass the checks, it goes back by itself.{#if v?.running} {v.running} task{v.running === 1 ? "" : "s"} running now would be interrupted.{/if}</p>
+  <p id="up-desc">{v?.update?.count} new commit{v?.update?.count === 1 ? "" : "s"}. The server builds and tests this exact version, then installs it when no Bot is working. If it doesn't pass the checks, it goes back by itself.{#if replaces} It replaces <code>{short(st?.commit)}</code>, which is ready and waiting.{/if}{#if v?.running} {v.running} task{v.running === 1 ? "" : "s"} running now would be interrupted.{/if}</p>
   <footer>
     <!-- svelte-ignore a11y_autofocus -->
     <!-- Focus on the safe choice; the browser returns it to Update on close. -->

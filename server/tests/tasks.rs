@@ -3524,7 +3524,7 @@ echo "ready: 2 new commits"
 "#;
 const FAKE_DEPLOY: &str = r#"#!/bin/sh
 echo "deploy $*" >> "$HOME/update-calls"
-sha=$(grep '^prepare' "$HOME/update-calls" | tail -1 | cut -d' ' -f3)
+sha=$(grep '^prepare' "$HOME/update-calls" | tail -1 | cut -d' ' -f3 | cut -c1-7)  # deploy.py writes 7 characters
 printf '{"phase": "wait", "commit": "%s"}' "$sha" > "$HOME/state/run.json"
 "#;
 
@@ -3616,11 +3616,42 @@ fn only_the_user_starts_an_update() {
     s.mark("prepare-go");
     until("armed", || s.json("GET", "/api/update", Value::Null)["phase"] == json!("armed"));
     assert_eq!(s.read("update-calls"), format!("prepare --expect {tip}\ndeploy \n"));
-    assert_eq!(s.json("GET", "/api/update", Value::Null), json!({ "phase": "armed", "commit": tip }));
+    assert_eq!(s.json("GET", "/api/update", Value::Null), json!({ "phase": "armed", "commit": tip[..7] }));
     assert_eq!(s.http("POST", "/api/update", json!({ "expect": tip })).0, 409, "never over an armed deploy");
     assert_eq!(s.json("GET", "/api/update", Value::Null)["phase"], json!("armed"));
-    std::fs::write(s.dir.join("state/run.json"), json!({ "phase": "done", "commit": tip }).to_string()).unwrap();
+    std::fs::write(s.dir.join("state/run.json"), json!({ "phase": "done", "commit": tip[..7] }).to_string()).unwrap();
     assert_eq!(s.json("GET", "/api/update", Value::Null)["phase"], json!("done"));
+}
+
+#[test]
+fn a_newer_commit_replaces_an_armed_deploy() {
+    let (s, tip) = update_server(&[("AUTH_PASSWORD", "pw")]);
+    let run = |phase: &str, commit: &str| std::fs::write(s.dir.join("state/run.json"), json!({ "phase": phase, "commit": commit }).to_string()).unwrap();
+    let start = || s.http("POST", "/api/update", json!({ "expect": tip })).0;
+    let phase = || s.json("GET", "/api/update", Value::Null)["phase"].clone();
+    for p in ["swapping", "signaled", "rb"] {
+        run(p, "0000000");
+        assert_eq!(start(), 409, "past the wait: {p}");
+    }
+    run("wait", &tip[..7]);
+    assert_eq!(start(), 409, "the same commit is already armed");
+    assert_eq!(s.read("update-calls"), "", "nothing ran");
+
+    // The new build fails: the older one is still armed, so no restore over it, and the user can try again.
+    run("wait", "0000000");
+    s.mark("prepare-go");
+    s.mark("prepare-fail");
+    assert_eq!(start(), 202);
+    until("failed", || phase() == json!("failed"));
+    assert_eq!(s.http("POST", "/api/backups/upload", Value::Null).0, 409, "a deploy is still armed");
+    std::fs::remove_file(s.dir.join("prepare-fail")).unwrap();
+    std::fs::remove_file(s.dir.join("prepare-go")).unwrap();
+    assert_eq!(start(), 202);
+    assert_eq!(start(), 409, "one at a time");
+    s.mark("prepare-go");
+    until("armed", || phase() == json!("armed"));
+    assert_eq!(s.json("GET", "/api/update", Value::Null)["commit"], json!(tip[..7]));
+    assert_eq!(start(), 409, "never twice the same commit");
 }
 
 #[test]
