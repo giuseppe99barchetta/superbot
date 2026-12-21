@@ -84,9 +84,9 @@
     }
   }
   const WORKERS: [string, string, string][] = [
-    ["max_workers", "At the same time", "Runs on this computer, all Bots together. Recommended 3."],
-    ["max_workers_per_bot", "Per Bot", "Keeps one Bot from taking every slot. Recommended 2."],
-    ["max_workers_per_harness", "Per harness", "Runs of one harness, e.g. Claude Code. Recommended 3."],
+    ["max_workers", "At the same time", "A cap on tasks, all Bots together. 0 = automatic: as many as memory and CPU allow. Recommended 0."],
+    ["max_workers_per_bot", "Per Bot", "A cap for each Bot. 0 = automatic. Recommended 0."],
+    ["max_workers_per_harness", "Per harness", "A cap for each harness, e.g. Claude Code. 0 = automatic. Recommended 0."],
   ];
   const SESSIONS: [string, string, string][] = [
     ["session_days", "Sign-in lasts", "Days, then every device signs in again. Recommended 30."],
@@ -397,7 +397,7 @@
 
 {#snippet workers()}
   {@render steps(WORKERS)}
-  <p class="fine">Lowering a limit doesn't stop running work; new runs wait for a free slot.</p>
+  <p class="fine">Nothing running is ever stopped: new tasks wait until there is room. One task can always run.</p>
 {/snippet}
 
 {#snippet sessions()}
@@ -410,7 +410,7 @@
     {@const s = setting(key)}
     {#if s}
       <div class="field-step">
-        <label for="w-{key}"><b>{label}</b><span>{help}</span><span class="range">{s.min}–{s.max}{s.source !== "db" ? ` · ${SOURCE[s.source] ?? s.source}` : " · saved here"}</span>{@render note(s)}</label>
+        <label for="w-{key}"><b>{label}</b><span>{help}</span><span class="range">{#if s.value === 0 && key.startsWith("max_workers")}{"Automatic · "}{/if}{s.min}–{s.max}{s.source !== "db" ? ` · ${SOURCE[s.source] ?? s.source}` : " · saved here"}</span>{@render note(s)}</label>
         {#if s.source === "db"}<button type="button" class="btn-ghost sm" onclick={() => save(s, null)} title="Back to {s.default}">Reset</button>{/if}
         <div class="stepper">
           <button type="button" aria-label="Fewer: {label}" disabled={s.value <= s.min} onclick={() => save(s, s.value - 1)}>−</button>

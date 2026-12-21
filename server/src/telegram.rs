@@ -1333,7 +1333,7 @@ mod tests {
         let cfg = crate::runner::Config {
             data_dir: dir.clone(), workspace: dir.join("ws"), user_name: "u".into(), bin_dir: dir.clone(), api_url: String::new(),
             bot_token: String::new(), primary_token: String::new(), run_timeout: Duration::from_secs(1), max_task_timeout: 1, quota_pause: Duration::from_secs(1),
-            ask_timeout: Duration::from_secs(1), default_harness: "pi".into(), limits,
+            ask_timeout: Duration::from_secs(1), default_harness: "pi".into(), limits, load: crate::load::Load::new("/proc".into(), None, String::new()),
         };
         App::new(db, cfg, None)
     }

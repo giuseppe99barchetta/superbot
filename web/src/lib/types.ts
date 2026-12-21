@@ -89,6 +89,7 @@ export interface Task {
   phase: string | null; // what the run is doing
   updatedAt: number;
   waitsFor?: number | null;
+  waitsWhy?: "memory" | "cpu" | "turn" | null; // queued only for room on the machine; an older server leaves it out
   costUsd?: number | null; // API-equivalent, all runs of the task since the cost was verified; an older server leaves it out
   costUnverifiedUsd?: number | null; // older runs, which counted a session's earlier runs again: at most this
   draft?: string | null; // the live answer tail, only while running
@@ -116,7 +117,7 @@ export interface UsageTotals {
 }
 
 /** GET /api/tasks/{id} */
-export interface TaskDetail extends Omit<Task, "phase" | "updatedAt" | "waitsFor"> {
+export interface TaskDetail extends Omit<Task, "phase" | "updatedAt" | "waitsFor" | "waitsWhy"> {
   result: string | null;
   usage: UsageTotals | null;
   chainOver?: { root: number; chainUsd: number; hardUsd: number } | null; // over its hard budget now (user only)
@@ -210,7 +211,7 @@ export interface Health {
   mem: { available: number; total: number } | null;
   backup: { lastAt: number | null } | null; // null: updates are not set up
   telegram: { on: boolean; lastOkAt: number | null };
-  warnings: ("disk_low" | "mem_low" | "backup_old" | "telegram_down")[];
+  warnings: ("disk_low" | "mem_low" | "backup_old" | "telegram_down" | "share_down")[];
 }
 
 /** /api/bots/{id}/prompts */

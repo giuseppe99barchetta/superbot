@@ -252,6 +252,7 @@ fn new_dir() -> PathBuf {
     static N: AtomicU32 = AtomicU32::new(0);
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
     std::fs::create_dir_all(dir.join("bin")).unwrap();
+    room(&dir, 99.0, 0.0, 0.0); // whatever the machine that runs the tests is doing
     for name in ["claude", "codex", "pi"] {
         let bin = dir.join("bin").join(name);
         std::fs::write(&bin, FAKE_HARNESS).unwrap();
@@ -260,13 +261,25 @@ fn new_dir() -> PathBuf {
     dir
 }
 
+/// What botd reads as the machine's free memory (GiB), and its memory and CPU pressure (%).
+fn room(dir: &Path, gib: f64, mem: f64, cpu: f64) {
+    let put = |name: &str, text: String| {
+        std::fs::write(dir.join("new"), text).unwrap();
+        std::fs::rename(dir.join("new"), dir.join(name)).unwrap();
+    };
+    std::fs::create_dir_all(dir.join("pressure")).unwrap();
+    put("meminfo", format!("MemTotal: 999999999 kB\nMemAvailable: {} kB\n", (gib * 1048576.0) as u64));
+    put("pressure/memory", format!("some avg10={mem} avg60=0.00 avg300=0.00 total=0\n"));
+    put("pressure/cpu", format!("some avg10=0.00 avg60={cpu} avg300=0.00 total=0\n"));
+}
+
 fn spawn(dir: &Path, port: u16, envs: &[(&str, &str)]) -> Child {
     let botd = Path::new(env!("CARGO_BIN_EXE_botd"));
     let path = format!("{}:/usr/bin:/bin:{}", dir.join("bin").display(), botd.parent().unwrap().display());
     Command::new(botd)
         .env_clear()
         .envs([("PATH", path.as_str()), ("PORT", &port.to_string()), ("SCREENS", "off"), ("AUTH_PASSWORD", "")])
-        .envs([("HOME", dir), ("FAKE_DIR", dir), ("DATA_DIR", &dir.join("data")), ("WORKSPACE_DIR", &dir.join("workspace"))])
+        .envs([("LOAD_PROC_DIR", dir), ("HOME", dir), ("FAKE_DIR", dir), ("DATA_DIR", &dir.join("data")), ("WORKSPACE_DIR", &dir.join("workspace"))])
         .envs(envs.iter().copied())
         .stdout(Stdio::null())
         // A test that reads the log creates the file first.
@@ -1042,7 +1055,7 @@ fn a_task_can_hand_the_screen_to_the_user() {
 
 #[test]
 fn limits_hold_and_every_task_runs_once() {
-    let s = Server::start();
+    let s = Server::with(new_dir(), &[("MAX_WORKERS", "3"), ("MAX_WORKERS_PER_BOT", "2"), ("MAX_WORKERS_PER_HARNESS", "3")]);
     let (a, b, c, d) = (s.primary(), s.bot("Ben"), s.bot("Cat"), s.bot("Dan"));
     for bot in [&b, &c, &d] {
         s.script(bot, r#"case "$PROMPT" in "(Task"*) mark "at-$BOT_RUN"; await "go-$BOT_RUN";; esac; say ok"#);
@@ -1433,7 +1446,7 @@ fn no_screen_free_is_said_and_a_bot_never_gets_anothers() {
     // Ben finishes: Cat's run, still going, finds the screen free.
     s.mark(&format!("go-{ben}"));
     s.delivered_later(&a, ben);
-    assert_eq!(ask(&c, cat, &kc), 200);
+    until("the screen", || ask(&c, cat, &kc) == 200); // the result goes out just before the run lets it go
     s.mark(&format!("go-{cat}"));
     s.idle();
     let _ = std::fs::remove_file("/tmp/.X11-unix/X991");
@@ -2942,8 +2955,8 @@ fn a_saved_setting_wins_over_the_env_until_removed() {
     assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("context_profiles"), json!("prompt_updates"), json!("push_approval"), json!("push_reply"), json!("push_failed"), json!("push_done"), json!("backup_hours"), json!("backup_keep"), json!("backup_attachments")]);
     assert_eq!(setting(&s, "session_days"), json!({ "key": "session_days", "value": 30, "source": "default", "default": 30, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "session_idle_days"), json!({ "key": "session_idle_days", "value": 7, "source": "default", "default": 7, "min": 1, "max": 365, "type": "int" }));
-    assert_eq!(setting(&s, "max_workers"), json!({ "key": "max_workers", "value": 5, "source": "env", "default": 5, "min": 1, "max": 6, "type": "int" }));
-    assert_eq!(setting(&s, "max_workers_per_bot"), json!({ "key": "max_workers_per_bot", "value": 2, "source": "default", "default": 2, "min": 1, "max": 4, "type": "int" }));
+    assert_eq!(setting(&s, "max_workers"), json!({ "key": "max_workers", "value": 5, "source": "env", "default": 5, "min": 0, "max": 6, "type": "int" }));
+    assert_eq!(setting(&s, "max_workers_per_bot"), json!({ "key": "max_workers_per_bot", "value": 0, "source": "default", "default": 0, "min": 0, "max": 4, "type": "int" }));
     assert_eq!(setting(&s, "telegram_approvals"), json!({ "key": "telegram_approvals", "value": 1, "source": "default", "default": 1, "min": 0, "max": 1, "type": "bool" }));
     assert_eq!(v["telegram"], json!({ "on": false }));
 
@@ -2961,7 +2974,7 @@ fn a_saved_setting_wins_over_the_env_until_removed() {
 fn settings_are_checked_whole_before_saving() {
     let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
     for (body, key) in [
-        (json!({ "max_workers": 0 }), "max_workers"),
+        (json!({ "max_workers": -1 }), "max_workers"),
         (json!({ "max_workers": 7 }), "max_workers"),
         (json!({ "max_workers": 2.5 }), "max_workers"),
         (json!({ "max_workers": "3" }), "max_workers"),
@@ -6877,4 +6890,249 @@ fn the_v2_router_page_gets_quota_prices_shadow_numbers_and_the_budget() {
     assert_eq!((&over["root"], &over["chainUsd"], &over["hardUsd"]), (&json!(t), &json!(16.0), &json!(15.0)), "{over}");
     s.json("POST", &format!("/api/tasks/{t}/budget"), json!({ "extra_usd": 5 }));
     assert!(s.json("GET", &format!("/api/tasks/{t}"), Value::Null)["chainOver"].is_null());
+}
+
+// Room on the machine (load.rs, ADR 0018)
+
+/// Tasks of this server now in `status`.
+fn count(s: &Server, status: &str) -> i64 {
+    s.db().query_row("SELECT count(*) FROM tasks WHERE status = ?", [status], |r| r.get(0)).unwrap()
+}
+
+/// Why each queued task waits, as the pages read it.
+fn whys(s: &Server) -> Vec<Value> {
+    let all = s.json("GET", "/api/tasks?all=1", Value::Null);
+    all.as_array().unwrap().iter().filter(|t| t["status"] == "queued").map(|t| t["waitsWhy"].clone()).collect()
+}
+
+/// As if SHARE_DIR had been there for a while: a new one gives no extra places for 30 seconds.
+fn settled(share: &Path) {
+    let old = std::time::SystemTime::now() - Duration::from_secs(60);
+    std::fs::File::create(share.join("admission.lock")).unwrap().set_modified(old).unwrap();
+}
+
+/// Two servers on one machine with places for 7 tasks, and their shared folder.
+fn pair() -> (Server, Server, PathBuf) {
+    let (one, two) = (new_dir(), new_dir());
+    let share = one.join("share");
+    std::fs::create_dir(&share).unwrap();
+    settled(&share);
+    let env: &'static str = share.display().to_string().leak();
+    let start = |dir: PathBuf| {
+        room(&dir, 7.1, 0.0, 0.0);
+        let s = Server::with(dir, &[("SHARE_DIR", env)]);
+        let ben = s.bot("Ben");
+        s.script(&ben, HOLD);
+        s
+    };
+    (start(one), start(two), share)
+}
+
+/// `n` new tasks for Ben. Each has its own text: the same one again wouldn't be a new task.
+fn give(s: &Server, n: usize) -> Vec<i64> {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let a = s.primary();
+    (0..n).map(|_| s.delegate(&a, &["Ben", &format!("work {}", N.fetch_add(1, Ordering::SeqCst))])).collect()
+}
+
+/// Like WAIT_FOR_GO, which gives up after 20 seconds. Ends with the test too: a run that starts just as
+/// the server is killed isn't in `pids` yet.
+const HOLD: &str = r#"mark "at-$BOT_RUN"; until [ -e "$FAKE_DIR/go-$BOT_RUN" ] || [ ! -d "$FAKE_DIR/data" ]; do sleep 0.05; done; say ok"#;
+
+#[test]
+fn tasks_start_while_the_machine_has_room() {
+    let dir = new_dir();
+    room(&dir, 2.0, 0.0, 0.0);
+    let s = Server::with(dir, &[]);
+    let ben = s.bot("Ben");
+    s.script(&ben, HOLD);
+    let seen = updates(&s);
+    let ids = give(&s, 6);
+    s.await_mark(&format!("at-{}", ids[0]));
+    assert_eq!((count(&s, "running"), whys(&s)), (1, vec![json!("memory"); 5]), "one always runs");
+    let told = |id: i64| seen.lock().unwrap().iter().filter(|e| e["type"] == "task" && e["id"] == id && e["status"] == "queued").count();
+    until("the page to hear why", || told(ids[5]) == 2);
+
+    // Read again every 10 seconds, without anything happening here.
+    room(&s.dir, 99.0, 0.0, 80.0);
+    until("the new reason", || whys(&s) == vec![json!("cpu"); 5]);
+    room(&s.dir, 99.0, 0.0, 0.0);
+    until("all six", || count(&s, "running") == 6);
+    ids.iter().for_each(|id| s.await_mark(&format!("at-{id}")));
+
+    // The memory goes away: whatever runs goes on, and only new tasks wait.
+    room(&s.dir, 0.1, 100.0, 100.0);
+    let more = give(&s, 1)[0];
+    std::thread::sleep(Duration::from_secs(11));
+    assert_eq!((count(&s, "running"), whys(&s)), (6, vec![json!("memory")]));
+    assert!(!s.read("log").contains("end "), "nothing was stopped");
+    ids.iter().chain([&more]).for_each(|id| s.mark(&format!("go-{id}")));
+    s.idle();
+    assert_eq!(count(&s, "done"), 7, "the last one had the place kept for one");
+}
+
+/// ADMISSION_ROUNDS=50 for the full check.
+#[test]
+fn two_servers_share_the_places() {
+    let (one, two, _) = pair();
+    let total: &'static str = one.dir.join("total").display().to_string().leak();
+    for s in [&one, &two] {
+        let ben = s.json("GET", "/api/bots", Value::Null).as_array().unwrap().iter().find(|b| b["name"] == "Ben").unwrap()["id"].as_str().unwrap().to_string();
+        s.script(&ben, &format!(r#"r=$(cat "$FAKE_DIR/round"); echo + >> '{total}'; until [ -e "$FAKE_DIR/round-$r" ] || [ ! -d "$FAKE_DIR/data" ]; do sleep 0.05; done; echo - >> '{total}'; say ok"#));
+    }
+    let rounds: usize = std::env::var("ADMISSION_ROUNDS").map_or(3, |n| n.parse().unwrap());
+    for r in 0..rounds {
+        [&one, &two].iter().for_each(|s| std::fs::write(s.dir.join("round"), r.to_string()).unwrap());
+        let gate = std::sync::Barrier::new(2);
+        std::thread::scope(|t| {
+            for s in [&one, &two] {
+                let gate = &gate;
+                t.spawn(move || {
+                    gate.wait();
+                    give(s, 10)
+                });
+            }
+        });
+        let mut now = (0, 0);
+        until("every place taken", || {
+            now = (count(&one, "running"), count(&two, "running"));
+            now.0 + now.1 == 7
+        });
+        assert!(now.0 >= 1 && now.1 >= 1, "round {r}: {now:?}");
+        [&one, &two].iter().for_each(|s| s.mark(&format!("round-{r}")));
+        let end = Instant::now() + Duration::from_secs(90);
+        while [&one, &two].iter().any(|s| count(s, "queued") + count(s, "running") > 0) {
+            assert!(Instant::now() < end, "round {r} didn't end");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        one.idle();
+        two.idle();
+    }
+    let (mut now, mut most) = (0, 0);
+    for l in std::fs::read_to_string(total).unwrap().lines() {
+        now += if l == "+" { 1 } else { -1 };
+        most = most.max(now);
+    }
+    assert_eq!((now, most), (0, 7));
+}
+
+#[test]
+fn a_place_is_kept_and_freed_places_go_to_who_has_fewer() {
+    let (one, mut two, _) = pair();
+    let mine = give(&one, 10);
+    until("six", || count(&one, "running") == 6);
+    assert_eq!(whys(&one), vec![json!("memory"); 4], "the seventh is kept for the other");
+
+    let t = Instant::now();
+    let other = give(&two, 1)[0];
+    until("the kept place", || count(&two, "running") == 1);
+    assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+    two.await_mark(&format!("at-{other}"));
+    give(&two, 2);
+    assert_eq!(whys(&two), vec![json!("memory"); 2]);
+
+    // Two places free up here, but the other has fewer tasks and waits.
+    mine[..2].iter().for_each(|id| one.mark(&format!("go-{id}")));
+    until("the other's turn", || count(&two, "running") == 3);
+    assert_eq!((count(&one, "running"), count(&one, "queued")), (4, 4));
+
+    // Killed: its tasks don't count any more, and nobody cleans up.
+    let t = Instant::now();
+    kill("KILL", &two.child.id().to_string());
+    two.child.wait().unwrap();
+    until("its places", || count(&one, "running") == 7);
+    assert!(t.elapsed() < Duration::from_secs(12), "{:?}", t.elapsed());
+}
+
+#[test]
+fn a_stopped_server_with_the_lock_holds_up_nobody() {
+    let (one, two, share) = pair();
+    let lock = std::fs::File::open(share.join("admission.lock")).unwrap();
+    lock.lock().unwrap(); // where SIGSTOP may catch the other
+    kill("STOP", &two.child.id().to_string());
+    let t = Instant::now();
+    let ids = give(&one, 3);
+    one.await_mark(&format!("at-{}", ids[0]));
+    let chat = one.user(&one.primary(), "hello");
+    until("the chat", || one.status(chat) == "done");
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    assert_eq!((count(&one, "running"), whys(&one)), (1, vec![json!("memory"); 2]));
+    lock.unlock().unwrap();
+    kill("CONT", &two.child.id().to_string());
+    until("the others", || count(&one, "running") == 3);
+}
+
+#[test]
+fn a_broken_share_dir_is_reported_and_stops_nothing() {
+    let dir = new_dir();
+    let share = dir.join("share");
+    let s = Server::with(dir, &[("AUTH_PASSWORD", "pw"), ("SHARE_DIR", share.display().to_string().leak())]);
+    let warned = |s: &Server| s.json("GET", "/api/health", Value::Null)["warnings"].as_array().unwrap().contains(&json!("share_down"));
+    assert!(warned(&s));
+    bot_auth(&s);
+    let ben = s.bot("Ben");
+    s.script(&ben, HOLD);
+    give(&s, 4);
+    until("all four", || count(&s, "running") == 4);
+    // Made later (tmpfiles.d): joined without a restart.
+    std::fs::create_dir(&share).unwrap();
+    let file = share.join(format!("{}.json", s.port));
+    until("its numbers", || std::fs::read_to_string(&file).is_ok_and(|t| t.contains(r#""tasks":4"#)));
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let mut keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+    keys.sort();
+    assert_eq!(keys, ["at", "committed", "tasks", "v", "waiting"], "numbers only");
+}
+
+#[test]
+fn a_server_back_in_a_new_share_dir_shows_its_running_tasks() {
+    let (one, _two, share) = pair();
+    give(&one, 5);
+    until("five", || count(&one, "running") == 5);
+    std::fs::remove_dir_all(&share).unwrap();
+    std::fs::create_dir(&share).unwrap();
+    // The very first numbers it shows, before it looked at /proc again.
+    let (file, end) = (share.join(format!("{}.json", one.port)), Instant::now() + Duration::from_secs(20));
+    let first = loop {
+        if let Ok(t) = std::fs::read_to_string(&file) {
+            break serde_json::from_str::<Value>(&t).unwrap();
+        }
+        assert!(Instant::now() < end, "not back");
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!(first["tasks"], 5, "{first}");
+}
+
+#[test]
+fn a_share_dir_that_stops_working_is_reported_until_it_works() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = new_dir();
+    let share = dir.join("share");
+    std::fs::create_dir(&share).unwrap();
+    settled(&share);
+    let s = Server::with(dir, &[("AUTH_PASSWORD", "pw"), ("SHARE_DIR", share.display().to_string().leak())]);
+    let mode = |m: u32| std::fs::set_permissions(&share, std::fs::Permissions::from_mode(m)).unwrap();
+    // A round of 10 s, and /api/health is up to 10 s old.
+    let warned = |want: bool| {
+        let end = Instant::now() + Duration::from_secs(30);
+        while s.json("GET", "/api/health", Value::Null)["warnings"].as_array().unwrap().contains(&json!("share_down")) != want {
+            assert!(Instant::now() < end, "share_down should be {want}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let at = || serde_json::from_str::<Value>(&std::fs::read_to_string(share.join(format!("{}.json", s.port))).unwrap()).unwrap()["at"].as_i64().unwrap();
+    warned(false);
+    mode(0o550); // no writing
+    let old = at();
+    warned(true);
+    assert_eq!(at(), old);
+    mode(0o750);
+    warned(false);
+    assert!(at() > old, "written again, without a restart");
+    // The other instance's file can't be read.
+    let other = std::fs::File::create(share.join("1.lock")).unwrap();
+    other.lock().unwrap();
+    warned(true);
+    other.unlock().unwrap();
+    warned(false);
 }

@@ -33,7 +33,11 @@ fn report(data_dir: &Path, at: i64) -> Value {
     let backup_failed = crate::backup::FAILED.load(Ordering::Relaxed);
     let tg_on = crate::telegram::ON.load(Ordering::Relaxed);
     let tg_ok = Some(crate::telegram::LAST_OK.load(Ordering::Relaxed)).filter(|t| *t > 0);
-    let (level, warnings) = verdict(disk, mem, backup, backup_failed, tg_on, tg_ok, STARTED.load(Ordering::Relaxed), at);
+    let (mut level, mut warnings) = verdict(disk, mem, backup, backup_failed, tg_on, tg_ok, STARTED.load(Ordering::Relaxed), at);
+    if crate::load::SHARE_DOWN.load(Ordering::Relaxed) {
+        warnings.push("share_down");
+        level = if level == "ok" { "warn" } else { level };
+    }
     json!({
         "checkedAt": at,
         "level": level,
@@ -59,7 +63,7 @@ pub(crate) fn disk(dir: &Path) -> Option<(u64, u64)> {
 }
 
 /// (available, total) bytes from /proc/meminfo.
-fn meminfo(text: &str) -> Option<(u64, u64)> {
+pub(crate) fn meminfo(text: &str) -> Option<(u64, u64)> {
     let kb = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok());
     Some((kb("MemAvailable:")? * 1024, kb("MemTotal:")? * 1024))
 }
@@ -114,6 +118,7 @@ pub fn words(code: &str) -> &'static str {
         "mem_low" => "memory low",
         "backup_old" => "last backup over a week old",
         "backup_failed" => "last backup failed",
+        "share_down" => "SHARE_DIR doesn't work: places aren't shared with the other instances",
         "telegram_down" => "Telegram not answering",
         _ => "unknown",
     }

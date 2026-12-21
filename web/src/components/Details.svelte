@@ -3,7 +3,7 @@
   // (name, harness, model/effort, hidden, delete). Ported from the old app.js renderDetails/renderTasks.
   import { onMount } from "svelte";
   import { store, groupTasks, activity } from "../lib/store.svelte.ts";
-  import { HARNESS_NAMES, costText, duration, modelName, money, tokens, when } from "../lib/format.ts";
+  import { HARNESS_NAMES, WAITS_WHY, costText, duration, modelName, money, tokens, when } from "../lib/format.ts";
   import { md } from "../lib/md.ts";
   import type { Task } from "../lib/types.ts";
   import Avatar from "./Avatar.svelte";
@@ -33,7 +33,7 @@
   const onkey = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented && !store.settingsOpen && !document.querySelector("dialog[open]")) move("panel", store.closePanel); };
 
   const title = (t: Task) => t.title || t.text || `Task #${t.id}`;
-  const stateText = (t: Task) => (t.status !== "queued" ? STATES[t.status] ?? t.status : t.waitsFor ? `Waiting for task #${t.waitsFor}` : "Waiting for a free slot or folder");
+  const stateText = (t: Task) => (t.status !== "queued" ? STATES[t.status] ?? t.status : t.waitsFor ? `Waiting for task #${t.waitsFor}` : t.waitsWhy ? WAITS_WHY[t.waitsWhy] : "Waiting for a free slot or folder");
   const since = (t: Task) => (t.finishedAt && !t.startedAt ? "" : duration((t.finishedAt ?? now) - (t.startedAt ?? t.createdAt)));
   const meta = (t: Task) => [everyone && (t.botName || "Deleted Bot"), t.project, stateText(t), since(t), costText(t.costUsd, t.costUnverifiedUsd)].filter(Boolean).join(" · ");
   const pause = $derived(Object.entries(store.paused).filter(([h]) => everyone || h === b?.harness));

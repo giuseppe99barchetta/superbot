@@ -3,6 +3,7 @@
 //! prompt (identity, rules, memory), streams harness events to the web app, and saves replies.
 
 use crate::adapters::{self, AbortReason, AgentEvent, RunInput, UsageDetail};
+use crate::load::{self, Load, Work};
 use crate::db::{now, reply_text, Bot, BotPatch, Db, Message, Options, Route, Settle, Task, UsageRun};
 use crate::router::{self, tuning, Any, Apply, Policy, PolicyV2, Prev, Reading};
 use crate::screen::{self, Screens};
@@ -23,7 +24,8 @@ use tokio::sync::{broadcast, oneshot, watch};
 /// What `botctl approve` says when the user didn't answer.
 const NO_ANSWER: &str = "No answer: do not proceed";
 
-/// How many tasks may run at once. The user can change them while the server runs.
+/// How many tasks may run at once, on top of what the machine has room for (load.rs); 0 = no cap.
+/// The user can change them while the server runs.
 pub struct Limits {
     workers: AtomicUsize,
     per_bot: AtomicUsize,
@@ -61,6 +63,7 @@ pub struct Config {
     pub ask_timeout: Duration,
     pub default_harness: String,
     pub limits: Limits,
+    pub load: Load,
 }
 
 struct Run {
@@ -133,6 +136,10 @@ struct State {
     /// Harnesses at their subscription's limit: until when, in ms. Also in the DB (`pause:<harness>`),
     /// so a restart doesn't make the first task find the limit again.
     paused: HashMap<String, i64>,
+    /// Queued tasks that only wait for room on the machine, and why: "memory", "cpu" or "turn".
+    waits: HashMap<i64, &'static str>,
+    /// The memory each run used at the last look, in bytes.
+    used: HashMap<i64, u64>,
 }
 
 /// A model that another harness lists but the Bot's own doesn't (`opus` for a Codex Bot) only fails once the run
@@ -205,11 +212,23 @@ impl State {
         }
         let count = |f: &dyn Fn(&Worker) -> bool| self.workers.values().filter(|w| !w.nested && f(w)).count();
         let chats = self.chats.iter().filter(|(id, c)| *id != primary && c.run.is_some()).count();
-        let max = |m: &AtomicUsize| m.load(Ordering::Relaxed);
+        let max = |m: &AtomicUsize| Some(m.load(Ordering::Relaxed)).filter(|n| *n > 0).unwrap_or(usize::MAX);
         new.nested
             || (count(&|_| true) + chats < max(&limits.workers)
                 && count(&|w| w.bot == new.bot) < max(&limits.per_bot)
                 && count(&|w| w.harness == new.harness) < max(&limits.per_harness))
+    }
+
+    /// Every run at work, conversations too.
+    fn runs(&self) -> Vec<load::Run> {
+        let chats = self.chats.iter().filter_map(|(id, c)| Some((id, c.run.as_ref()?)));
+        chats.chain(self.workers.values().map(|w| (&w.bot, &w.run))).map(|(bot, r)| load::Run { id: r.message, bot: bot.clone(), screen: r.screen }).collect()
+    }
+
+    /// What this server runs, for the rule in load.rs.
+    fn work(&self) -> Work {
+        let left = |r: load::Run| load::WEIGHT.saturating_sub(self.used.get(&r.id).copied().unwrap_or(0));
+        Work { tasks: self.workers.values().filter(|w| !w.nested).count() as u64, committed: self.runs().into_iter().map(left).sum(), waiting: !self.waits.is_empty() }
     }
 
     /// How many things this Bot is doing.
@@ -369,6 +388,7 @@ impl App {
         // The task it still waits for may be another Bot's, so only the server knows how that one is doing.
         let open = |id: &i64| self.db.task(*id).is_some_and(|t| t.finished_at.is_none());
         v["waitsFor"] = json!(t.after_id.filter(|_| t.status == "queued").filter(open));
+        v["waitsWhy"] = json!(st.waits.get(&t.id).filter(|_| t.status == "queued"));
         v
     }
 
@@ -492,6 +512,7 @@ impl App {
                 let run = Run::new(msg.id, screen);
                 let abort = run.abort.clone();
                 s.run = Some(run);
+                self.cfg.load.publish(&st.work());
                 self.send(json!({ "type": "status", "botId": bot_id, "working": true, "status": "Thinking", "active": st.active(&bot_id) }));
                 (msg, abort)
             };
@@ -536,7 +557,10 @@ impl App {
         }
         let primary = self.db.bots().into_iter().find(|b| b.primary).map(|b| b.id).unwrap_or_default();
         let mut policy = None; // read once, and only if a task could fall back
-        for task in self.db.ready() {
+        let ready = self.db.ready();
+        let ids: Vec<_> = ready.iter().map(|t| (t.id, t.bot_id.clone())).collect();
+        let (mut waits, mut full) = (HashMap::new(), None);
+        for task in ready {
             let (Some(bot), Some(msg)) = (self.db.bot(&task.bot_id), self.db.message(task.id)) else { continue };
             let dir = task.dir.clone().map(PathBuf::from).unwrap_or_else(|| self.task_dirs().join(task.id.to_string()));
             let mut harness = task.run_harness.clone().unwrap_or(bot.harness.clone());
@@ -559,8 +583,17 @@ impl App {
                 changed.push(task.id);
                 continue;
             }
+            // Room on the machine. A task that another one waits for always starts. Once full, it's full for this round.
+            if !task.nested {
+                full = full.or_else(|| self.cfg.load.refusal(&st.work()));
+                if let Some(why) = full {
+                    waits.insert(task.id, why);
+                    continue;
+                }
+            }
             // In the map first, so whoever sees it running can stop it.
             st.workers.insert(task.id, worker);
+            st.used.remove(&task.id); // of an earlier attempt: this one has yet to grow
             if !self.db.start_task(task.id, &harness, &dir.to_string_lossy()).unwrap() {
                 st.workers.remove(&task.id);
                 continue;
@@ -577,7 +610,38 @@ impl App {
                 }
             });
         }
+        let before = std::mem::replace(&mut st.waits, waits);
+        self.cfg.load.publish(&st.work());
+        for (id, bot) in ids {
+            if before.get(&id) != st.waits.get(&id) && !st.workers.contains_key(&id) {
+                self.send(json!({ "type": "task", "id": id, "bot": bot, "status": "queued" }));
+            }
+        }
         changed
+    }
+
+    /// Every 10 seconds: how much memory each run uses, and the queue again, since the room may come
+    /// from outside this server.
+    pub fn watch_load(self: Arc<Self>) {
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                let runs = self.state().runs();
+                let screens = self.screens.as_ref().map(Screens::pids).unwrap_or_default();
+                let app = self.clone();
+                // An error in one round must not end the next ones.
+                let _ = tokio::task::spawn_blocking(move || {
+                    {
+                        let st = app.state();
+                        app.cfg.load.join(&st.work());
+                    }
+                    let used = load::used(&app.cfg.api_url, &runs, &screens);
+                    app.state().used = used;
+                    app.schedule();
+                })
+                .await;
+            }
+        });
     }
 
     async fn run_task(self: Arc<Self>, msg: Message, dir: PathBuf, abort: watch::Sender<AbortReason>) {
@@ -2599,6 +2663,10 @@ mod tests {
         assert!(ok(&st, "b", "pi", "/w/4", None, false), "the primary Bot's chat takes no place");
         st.chats.insert("b".into(), chat());
         assert!(!ok(&st, "b", "pi", "/w/4", None, false) && ok(&st, "a", "claude", "/w/4", None, true), "in all");
+        assert!(st.admits(&worker("a", "claude", "/w/4", None, false), "main", &Limits::new(0, 0, 0)), "0 = no cap");
+        // For load.rs: a question isn't a task of its own, but it takes memory like every run.
+        st.used = HashMap::from([(0, load::WEIGHT * 2)]);
+        assert_eq!(st.work(), Work { tasks: 2, committed: 2 * load::WEIGHT, waiting: false }, "the workers of this test share run 0, the chats don't use anything yet");
     }
 
     #[test]
@@ -2639,7 +2707,7 @@ mod settings_race {
         let cfg = Config {
             data_dir: dir.clone(), workspace: dir.join("ws"), user_name: "u".into(), bin_dir: dir.clone(), api_url: String::new(),
             bot_token: String::new(), primary_token: String::new(), run_timeout: Duration::from_secs(1), max_task_timeout: 1, quota_pause: Duration::from_secs(1),
-            ask_timeout: Duration::from_secs(1), default_harness: "pi".into(), limits,
+            ask_timeout: Duration::from_secs(1), default_harness: "pi".into(), limits, load: Load::new("/proc".into(), None, String::new()),
         };
         (App::new(db, cfg, None), dir)
     }
@@ -2650,7 +2718,7 @@ mod settings_race {
     fn limits_change_only_under_the_state_lock() {
         let (app, dir) = app();
         let workers = || app.cfg.limits.workers.load(Ordering::Relaxed);
-        let start = settings::get(&app.db, "max_workers") as usize; // 3, or MAX_WORKERS when the shell sets it
+        let start = settings::get(&app.db, "max_workers") as usize; // 0, or MAX_WORKERS when the shell sets it
         assert_eq!(workers(), start);
         let st = app.state();
         let a = app.clone();

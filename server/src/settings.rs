@@ -25,11 +25,11 @@ const fn flag(key: &'static str, default: i64) -> Setting {
     Setting { key, env: None, default, min: 0, max: 1, bool: true }
 }
 
-/// The caps fit a 4 CPU, 4 GB machine: past 6 runs with their browsers it swaps.
 pub const ALL: [Setting; 16] = [
-    int("max_workers", "MAX_WORKERS", 3, 6),
-    int("max_workers_per_bot", "MAX_WORKERS_PER_BOT", 2, 4),
-    int("max_workers_per_harness", "MAX_WORKERS_PER_HARNESS", 3, 6),
+    // 0 = automatic: only the machine's room counts (load.rs). A number is a cap on top of it.
+    int0("max_workers", "MAX_WORKERS", 0, 6),
+    int0("max_workers_per_bot", "MAX_WORKERS_PER_BOT", 0, 4),
+    int0("max_workers_per_harness", "MAX_WORKERS_PER_HARNESS", 0, 6),
     Setting { key: "telegram_approvals", env: None, default: 1, min: 0, max: 1, bool: true },
     // A login lasts at most this many days, and ends after this many days without use.
     int("session_days", "SESSION_DAYS", 30, 365),
@@ -55,7 +55,7 @@ fn find(key: &str) -> Option<&'static Setting> {
     ALL.iter().find(|s| s.key == key)
 }
 
-/// Without a saved value: the environment, read as before (at least 1, no cap), or the default.
+/// Without a saved value: the environment, read as before (at least the minimum, no cap), or the default.
 fn base(s: &Setting) -> (i64, &'static str) {
     match s.env.and_then(|e| std::env::var(e).ok()?.parse::<i64>().ok()) {
         Some(v) => (v.max(s.min), "env"),
@@ -111,7 +111,7 @@ mod tests {
     fn parse_takes_all_or_nothing() {
         assert_eq!(parse(&json!({ "max_workers": 4, "telegram_approvals": false, "max_workers_per_bot": null })).unwrap().len(), 3);
         for (body, key) in [
-            (json!({ "max_workers": 0 }), "max_workers"),
+            (json!({ "max_workers": -1 }), "max_workers"),
             (json!({ "max_workers": 7 }), "max_workers"),
             (json!({ "max_workers": 2.5 }), "max_workers"),
             (json!({ "max_workers": "3" }), "max_workers"),
@@ -132,8 +132,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir); // a run killed before cleanup leaves its dir behind
         std::fs::create_dir_all(&dir).unwrap();
         let db = Db::open(&dir.join("app.sqlite")).unwrap();
-        let fallback = base(find("max_workers").unwrap()).0; // 3, or MAX_WORKERS when the shell sets it
-        for (v, want) in [(0, fallback), (-1, fallback), (7, fallback), (6, 6)] {
+        let fallback = base(find("max_workers").unwrap()).0; // 0, or MAX_WORKERS when the shell sets it
+        for (v, want) in [(0, 0), (-1, fallback), (7, fallback), (6, 6)] {
             db.set_kv("set:max_workers", v);
             assert_eq!(get(&db, "max_workers"), want, "{v}");
         }

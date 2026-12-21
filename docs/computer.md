@@ -15,7 +15,7 @@ All tools are plain CLIs, so this works the same on every harness. The Bot's sys
 
 One run of a Bot uses its screen at a time. If the Bot is doing several things, or every screen is taken, the others get an invisible browser of their own (session `run-<id>`), without sign-ins and deleted at the end. They can't use `botctl handoff`.
 
-At most `MAX_SCREENS` run at once. When all are in use, the least recently used screen of a Bot that isn't working is stopped. If every one belongs to a working Bot, the command fails with "No screen is free" and the Bot tries again later. A task that never uses a browser or desktop never starts a screen.
+At most `MAX_SCREENS` run at once (0, the default: 9, one per address). When all are in use, the least recently used screen of a Bot that isn't working is stopped. If every one belongs to a working Bot, the command fails with "No screen is free" and the Bot tries again later. A task that never uses a browser or desktop never starts a screen.
 
 How: `agent-browser` and `agent-desktop` in a Bot's PATH are links to `botctl` (in `DATA_DIR/shims`). They call `POST /api/screen` with the run's own key (`BOT_SCREEN_KEY`), get `DISPLAY` and the D-Bus address back, and run the real tool. Only the run that holds its Bot's screen can ask, and only for that Bot's.
 

@@ -5,6 +5,7 @@ mod adapters;
 mod backup;
 mod cron;
 mod db;
+mod load;
 mod login;
 mod health;
 mod frontend;
@@ -159,6 +160,9 @@ async fn main() {
 
     let screens = screen::Screens::from_env(data_dir.join("screens"));
     let limits = Limits::read(&db);
+    let share = std::env::var("SHARE_DIR").ok().filter(|d| !d.is_empty()).map(abs);
+    let load = load::Load::new(env("LOAD_PROC_DIR", "/proc").into(), share, port.to_string());
+    load.join(&load::Work::default());
     let app = App::new(db, Config {
         data_dir,
         workspace,
@@ -175,6 +179,7 @@ async fn main() {
         ask_timeout: Duration::from_secs(env("ASK_TIMEOUT_SECONDS", "540").parse().unwrap_or(540)),
         default_harness,
         limits,
+        load,
     }, screens);
 
     // After a restore: the folders and memories of restored Bots that aren't on disk.
@@ -285,6 +290,7 @@ async fn main() {
         .with_state(app.clone());
 
     app.recover();
+    app.clone().watch_load();
     cron::start(app.clone());
     telegram::start(app.clone());
     push::start(app.clone());

@@ -6,7 +6,7 @@
   // its own list each time the board changes.
   import { store } from "../lib/store.svelte.ts";
   import * as api from "../lib/api.ts";
-  import { HARNESS_NAMES, costText, duration, modelName, money, sumCost, tokens } from "../lib/format.ts";
+  import { HARNESS_NAMES, WAITS_WHY, costText, duration, modelName, money, sumCost, tokens } from "../lib/format.ts";
   import { md } from "../lib/md.ts";
   const rich = (t: string) => md(t);
   import type { Task, TaskDetail, UsageRow } from "../lib/types.ts";
@@ -184,7 +184,7 @@
                 <span>{#if bot}<Avatar {bot} size={22} />{/if}{bot?.name ?? t.botName ?? "Deleted Bot"}</span>
                 <small>#{t.id} · {duration(end(t) - start(t))}{t.phase ? ` · ${t.phase}` : ""}</small>
                 {#if routeBadge(t)}<small data-route>{routeBadge(t)}</small>{/if}
-                {#if t.waitsFor}<small>Waiting for #{t.waitsFor}</small>{/if}
+                {#if t.waitsFor}<small>Waiting for #{t.waitsFor}</small>{:else if t.waitsWhy}<small>{WAITS_WHY[t.waitsWhy]}</small>{/if}
               </button>
             {:else}<p>No tasks</p>{/each}
           </section>
@@ -229,6 +229,7 @@
       </ol>
       <dl class="facts">
         <dt>Task</dt><dd>#{task.id}{task.attempts > 1 ? ` · attempt ${task.attempts}` : ""}</dd>
+        {#if task.waitsWhy}<dt>Waiting</dt><dd>{WAITS_WHY[task.waitsWhy]}</dd>{/if}
         <dt>Model</dt><dd>{task.route?.switchedFrom && task.route.source === "fallback_switch" ? task.route.model : modelName(task.model || b?.model || "Default model")}{#if routeBadge(task)} <span class="tag" data-route>{task.route?.source === "fallback_switch" ? "switched" : routeBadge(task)}</span>{/if}</dd>{#if task.route}<dt></dt><dd><RouteDetail task={task} /></dd>{/if}
         {#if detail?.usage}
           <dt>Tokens</dt><dd class="num">{tokens(detail.usage.input)} in · {tokens(detail.usage.output)} out</dd>

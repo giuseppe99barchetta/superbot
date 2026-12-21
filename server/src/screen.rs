@@ -57,7 +57,11 @@ impl Screens {
         }
         std::fs::create_dir_all(&run_dir).ok()?;
         Some(Screens {
-            max: num("MAX_SCREENS", 3).clamp(1, 50) as u16,
+            // 0 = automatic: slots 1 to 9, so a second server with SCREEN_BASE 10 higher never shares one.
+            max: match num("MAX_SCREENS", 0) {
+                0 => 9,
+                n => n.min(50) as u16,
+            },
             idle: Duration::from_secs(60 * num("SCREEN_IDLE_MINUTES", 10)),
             base: num("SCREEN_BASE", 100).clamp(1, 1000) as u16,
             size: crate::env("SCREEN_SIZE", "1280x800"),
@@ -143,6 +147,12 @@ impl Screens {
             )?);
         }
         Ok(s)
+    }
+
+    /// Each screen's own processes, with its Bot. None while a screen starts or stops: they're seen at the next look.
+    pub fn pids(&self) -> Vec<(u32, String)> {
+        let Ok(live) = self.live.try_lock() else { return Vec::new() };
+        live.iter().flat_map(|(id, s)| s.procs.iter().filter_map(|c| Some((c.id()?, id.clone())))).collect()
     }
 
     /// Stops screens that nobody used for a while.

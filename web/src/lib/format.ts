@@ -43,3 +43,10 @@ export const gb = (b: number) => `${(b / 1e9).toFixed(1)} GB`;
 
 /** A saved model as shown: an alias is always the latest version of its family; anything else is that exact name. */
 export const modelName = (m: string) => (["opus", "sonnet", "haiku", "fable"].includes(m) ? `${m[0].toUpperCase()}${m.slice(1)} (latest)` : m);
+
+/** Why a queued task waits for room on the machine. */
+export const WAITS_WHY = {
+  memory: "Waiting for free memory",
+  cpu: "Waiting for the CPU to be less busy",
+  turn: "Waiting for its turn: another SuperBot here has fewer tasks running",
+} as const;

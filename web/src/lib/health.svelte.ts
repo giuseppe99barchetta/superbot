@@ -21,6 +21,7 @@ export const WARNING_TEXT: Record<Health["warnings"][number], string> = {
   mem_low: "Memory is low.",
   backup_old: "The last backup is older than 7 days.",
   telegram_down: "Telegram isn't answering.",
+  share_down: "SHARE_DIR doesn't work: places aren't shared with the other SuperBot instances here.",
 };
 /** What a screen reader hears on the dot. */
 export const healthLabel = (h: Health | null) => (!h ? "System: unknown" : h.warnings.length ? `System: ${h.warnings.length} ${h.warnings.length === 1 ? "warning" : "warnings"}` : "System: ok");
