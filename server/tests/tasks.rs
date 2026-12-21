@@ -5222,7 +5222,11 @@ fn backups_run_on_schedule_and_only_for_the_user() {
     use std::os::unix::fs::PermissionsExt;
     let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
     let dir = s.dir.join("data/backups");
-    until("a scheduled backup at start", || dir.exists() && files_ending(&dir, "-auto.sbk").len() == 1);
+    // The file shows up before `backup:last_at` is written: wait for both.
+    until("a scheduled backup at start", || {
+        dir.exists() && files_ending(&dir, "-auto.sbk").len() == 1
+            && s.db().query_row("SELECT 1 FROM kv WHERE key = 'backup:last_at'", [], |_| Ok(())).is_ok()
+    });
     let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!((mode(&dir), mode(&files_ending(&dir, "-auto.sbk")[0])), (0o700, 0o600));
     let last = |s: &Server| s.db().query_row("SELECT value FROM kv WHERE key = 'backup:last_at'", [], |r| r.get::<_, i64>(0)).unwrap();
