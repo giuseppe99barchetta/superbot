@@ -23,6 +23,8 @@ Date: 2026-12-21. Status: accepted. Extends [0015](0015-model-router.md): a poli
 ## Limits
 
 - Costs are API-equivalent estimates from built-in prices (checked 2026-12-20), not money billed on a subscription; a price change recomputes the past. Codex reports no cache writes. The shadow report prices the same tokens at both models.
+- A model without a price counts in budgets at the dearest known rates, so an unknown model can stop a chain early but never pass unseen. The user sets its real price in `[prices]`.
+- A task in a subfolder of a repository has no `no_progress` signal and no git part in its handoff: only a folder that is the top of its work tree is read.
 - After a fallback the Bot runs without its own harness's skills.
 - A downgrade to a version before v2 finds a policy it can't read and turns the router off (`router.error` in health).
 - `botctl signal` and `escalate` trust the `from` of the body, as every Bot endpoint (same system user).

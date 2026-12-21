@@ -26,6 +26,12 @@ pub fn asker_signal(code: &str) -> bool {
 /// Kinds that only read: they never report `no_progress`.
 pub const READ_ONLY: [&str; 5] = ["review", "research", "analysis", "report", "planning"];
 
+/// Is a reading unusable: older than `max_age` minutes, or more than 5 minutes in the future (a wrong clock, or a
+/// session file somebody wrote)? Its real age is unknown then.
+pub fn stale(now: i64, seen_at: i64, max_age: i64) -> bool {
+    (now - seen_at) / 60_000 > max_age || seen_at > now + 5 * 60_000
+}
+
 /// A usage window as last read. `used` is 0..1.
 #[derive(Clone, Debug)]
 pub struct Window {
@@ -34,8 +40,8 @@ pub struct Window {
     pub rejected: bool,
 }
 
-/// The caps when the task starts: the windows of the Bot's own harness (None = no reading, or already reset),
-/// its daily budget and its groups.
+/// The caps when the task starts: the windows of the harness it will run on (None = no reading, or already reset),
+/// the Bot's daily budget and its groups.
 #[derive(Clone, Debug, Default)]
 pub struct ReadingV2 {
     pub now: i64,
@@ -62,6 +68,8 @@ pub struct InputV2<'a> {
     /// An explicit `--model`.
     pub manual: bool,
     pub prev: Option<PrevV2>,
+    /// Steps the chain already went up, whatever its last task ran on: a --model or a fallback doesn't start them again.
+    pub steps: i64,
     /// Signal codes of the chain since its last escalation (all of them before the first).
     pub signals: Vec<String>,
     /// The context of the chain's last run, in tokens.
@@ -134,6 +142,8 @@ pub struct DecisionV2 {
     pub signals: Vec<String>,
     pub triggers: Vec<String>,
     pub step: i64,
+    /// This decision itself went a level up. `source` can't say it: a continue keeps its chain's.
+    pub escalated: bool,
     pub reason: String,
     /// resume | native | handoff for a continue; None for the first task of a chain.
     pub ctx_mode: Option<&'static str>,
@@ -187,8 +197,8 @@ fn base(p: &PolicyV2, bot: &Bot, i: &InputV2) -> (usize, String, Option<i64>, St
     }
 }
 
-/// The highest level the caps allow, why, and whether they also stop escalation.
-fn caps(p: &PolicyV2, bot: &Bot, r: &ReadingV2) -> (usize, Vec<Cap>, Vec<String>, Option<String>, Option<String>) {
+/// The highest level the caps allow on harness `h`, why, and whether they also stop escalation.
+fn caps(p: &PolicyV2, bot: &Bot, h: &str, r: &ReadingV2) -> (usize, Vec<Cap>, Vec<String>, Option<String>, Option<String>) {
     let unknown = level_v2(&p.caps.unknown_usage_max_level).unwrap_or(MID);
     let (mut top, mut caps, mut why, mut no_up, mut lowest) = (CRITICAL, Vec::new(), Vec::new(), None, None);
     let mut lower = |to: usize, cap: String, age_min: Option<i64>, stops: bool, text: String| {
@@ -209,17 +219,26 @@ fn caps(p: &PolicyV2, bot: &Bot, r: &ReadingV2) -> (usize, Vec<Cap>, Vec<String>
         lower(MID, format!("group {g}"), None, true, format!("group {g} over its daily cost"));
     }
     let c = &p.caps;
-    let wins = match bot.harness.as_str() {
+    let wins = match h {
         "claude" => [("5h", &r.five_hour, c.claude_5h_high, c.claude_5h_all, c.max_age_5h_minutes), ("week", &r.week, c.claude_week_high, c.claude_week_all, c.max_age_week_minutes)],
         "codex" => [("5h", &r.five_hour, c.codex_5h_high, c.codex_5h_all, c.max_age_5h_minutes), ("week", &r.week, c.codex_week_high, c.codex_week_all, c.max_age_week_minutes)],
-        _ => return (top, caps, why, no_up, lowest), // no usage windows: nothing to read, nothing to cap
+        // No usage windows to read (pi): how much is left is unknown, like a missing reading.
+        _ => {
+            lower(unknown, format!("unknown {h} usage"), None, false, format!("{h}: no usage windows"));
+            return (top, caps, why, no_up, lowest);
+        }
     };
-    let h = &bot.harness;
     for (name, w, high, all, max_age) in wins {
-        let age = w.as_ref().map(|w| (r.now - w.seen_at).max(0) / 60_000);
+        let age = w.as_ref().map(|w| (r.now - w.seen_at) / 60_000);
         match w {
             None => lower(unknown, format!("unknown {h} {name}"), None, false, format!("{h} {name}: no reading")),
-            Some(_) if age.unwrap_or(0) > max_age => lower(unknown, format!("unknown {h} {name}"), age, false, format!("{h} {name}: reading {} min old", age.unwrap_or(0))),
+            Some(w) if stale(r.now, w.seen_at, max_age) => {
+                let (age, what) = match age {
+                    Some(a) if a >= 0 => (age, format!("reading {a} min old")),
+                    _ => (None, "reading dated in the future".into()),
+                };
+                lower(unknown, format!("unknown {h} {name}"), age, false, format!("{h} {name}: {what}"))
+            }
             Some(w) if w.rejected || w.used >= 1.0 || w.used > all => {
                 lower(MID, format!("{h} {name} {:.2}", w.used), age, true, format!("{h} {name} {:.2} > {all:.2}", w.used))
             }
@@ -275,6 +294,15 @@ pub fn decide_v2(p: &PolicyV2, bot: &Bot, i: &InputV2) -> DecisionV2 {
     let budget = budget(p, i.chain_usd, i.allowed_usd);
     let (_, min, max) = p.range(bot);
     let mut why = Vec::new();
+    let mut apply = match () {
+        _ if i.manual => Apply::Manual,
+        _ if !p.routes(bot) => Apply::Off,
+        _ if p.shadow_mode => Apply::Shadow,
+        _ => Apply::Route,
+    };
+    // Known first: a switch keeps the level, takes no step, and reads the caps of the harness it goes to.
+    let alt = fallback(p, bot, i).filter(|_| matches!(apply, Apply::Route | Apply::Shadow));
+    let harness = alt.unwrap_or(&bot.harness).clone();
     let (mut level, mut source, rule, mut step) = match &i.prev {
         None => {
             let (l, s, r, w) = base(p, bot, i);
@@ -286,14 +314,16 @@ pub fn decide_v2(p: &PolicyV2, bot: &Bot, i: &InputV2) -> DecisionV2 {
             (prev.level.min(CRITICAL), prev.source.clone(), prev.rule, prev.step)
         }
     };
-    let (top, mut caps, cap_why, no_up, lowest) = caps(p, bot, &i.caps);
+    step = step.max(i.steps);
+    let (top, mut caps, cap_why, no_up, lowest) = caps(p, bot, &harness, &i.caps);
     let mut cap = None;
     let triggers = triggers(p, &i.signals);
     let mut escalated = false;
     if let (Some(_), Some(t)) = (&i.prev, triggers.first()) {
         let auto = p.bot_policy(bot).and_then(|b| b.auto_escalate).unwrap_or(p.escalation.auto_escalate);
         let not = match () {
-            _ if !p.escalation.enabled => Some("escalation off".to_string()),
+            _ if alt.is_some() => Some("harness switch".to_string()), // the signal stays for the next continue
+            _ if !p.escalation.enabled => Some("escalation off".into()),
             _ if !auto => Some("auto_escalate off".into()),
             _ if step >= p.escalation.max_steps => Some("max steps".into()),
             _ if matches!(budget.state, "soft" | "hard") => Some("task soft".into()),
@@ -307,7 +337,7 @@ pub fn decide_v2(p: &PolicyV2, bot: &Bot, i: &InputV2) -> DecisionV2 {
                 if n == "task soft" {
                     caps.push(Cap { cap: n.clone(), age_min: None });
                 }
-                cap = Some(n.clone());
+                cap = alt.is_none().then(|| n.clone());
                 why.push(format!("{t}: no escalation ({n})"));
             }
             None => {
@@ -321,6 +351,7 @@ pub fn decide_v2(p: &PolicyV2, bot: &Bot, i: &InputV2) -> DecisionV2 {
         why.push(format!("{} range {}..{} → {}", bot.name, LEVELS_V2[min], LEVELS_V2[max], LEVELS_V2[clamped]));
         level = clamped;
     }
+    let not_up = cap.clone();
     if level > top {
         level = top;
         cap = lowest;
@@ -330,8 +361,9 @@ pub fn decide_v2(p: &PolicyV2, bot: &Bot, i: &InputV2) -> DecisionV2 {
         }
     }
     let ctx_mode = i.prev.as_ref().map(|_| match i.ctx_last {
+        _ if alt.is_some() => "handoff",
         Some(ctx) if escalated && p.context.compact_before_escalation && ctx > p.context.soft_limit_tokens => {
-            if p.context.compact == "native" && bot.harness == "claude" && ctx <= p.context.hard_limit_tokens { "native" } else { "handoff" }
+            if p.context.compact == "native" && harness == "claude" && ctx <= p.context.hard_limit_tokens { "native" } else { "handoff" }
         }
         _ => "resume",
     });
@@ -340,45 +372,34 @@ pub fn decide_v2(p: &PolicyV2, bot: &Bot, i: &InputV2) -> DecisionV2 {
         && level < prev.level
     {
         level = prev.level.min(CRITICAL);
+        cap = not_up; // nothing was lowered in the end
         why.push(format!("same session → stays {}", LEVELS_V2[level]));
     }
     let map = |h: &str, l: usize| p.levels.get(h).and_then(|m| m.get(LEVELS_V2[l])).cloned();
-    let mut target = map(&bot.harness, level);
+    let mut target = map(&harness, level);
     // Fable has a weekly window of its own that isn't read: unknown.
     let unknown = level_v2(&p.caps.unknown_usage_max_level).unwrap_or(MID);
     if target.as_ref().is_some_and(|t| t.model.contains("fable")) && level > unknown {
         level = unknown;
-        target = map(&bot.harness, level);
+        target = map(&harness, level);
         caps.push(Cap { cap: "unknown fable week".into(), age_min: None });
         cap = Some("unknown fable week".into());
         why.push(format!("Fable week unknown → {}", LEVELS_V2[level]));
     }
-    let mut apply = match () {
-        _ if i.manual => Apply::Manual,
-        _ if !p.routes(bot) => Apply::Off,
-        _ if p.shadow_mode => Apply::Shadow,
-        _ => Apply::Route,
-    };
-    let (mut harness, mut ctx_mode, mut switched_from) = (bot.harness.clone(), ctx_mode, None);
-    if i.wait_min.is_some() || i.down {
-        match fallback(p, bot, i).filter(|_| matches!(apply, Apply::Route | Apply::Shadow)) {
-            Some(alt) => {
-                why.push(format!("{} waits → {alt}", bot.harness));
-                (switched_from, harness, ctx_mode, source) = (Some(bot.harness.clone()), alt.clone(), Some("handoff"), "fallback_switch".into());
-                target = map(alt, level);
-                if apply == Apply::Shadow {
-                    // only logged: the task waits like any other
-                    apply = Apply::Wait;
-                }
-            }
-            None => apply = Apply::Wait,
-        }
+    let (mut ctx_mode, mut switched_from) = (ctx_mode, None);
+    if let Some(alt) = alt {
+        why.push(format!("{} waits → {alt}", bot.harness));
+        (switched_from, ctx_mode, source) = (Some(bot.harness.clone()), Some("handoff"), "fallback_switch".into());
+    }
+    // In shadow mode a switch is only logged: the task waits like any other.
+    if (i.wait_min.is_some() || i.down) && (alt.is_none() || apply == Apply::Shadow) {
+        apply = Apply::Wait;
     }
     if p.enabled && !p.shadow_mode && budget.state == "hard" && apply != Apply::Wait {
         apply = Apply::Block;
         why.insert(0, format!("chain ${:.2} ≥ hard ${:.2}", budget.chain_usd, budget.hard));
     }
-    DecisionV2 { apply, harness, level, target, source, rule, caps, cap, signals: i.signals.clone(), triggers, step, reason: why.join("; "), ctx_mode, switched_from, budget }
+    DecisionV2 { apply, harness, level, target, source, rule, caps, cap, signals: i.signals.clone(), triggers, step, escalated, reason: why.join("; "), ctx_mode, switched_from, budget }
 }
 
 #[cfg(test)]
@@ -585,6 +606,42 @@ codex = ["claude"]
         assert_eq!((d.level_name(), caps_of(&d)), ("mid", vec!["group dev"]));
     }
 
+    /// Review 38 R6 and B2: a reading dated in the future, and a harness without windows, are unknown, never fresh or free.
+    #[test]
+    fn a_future_reading_and_a_harness_without_windows_are_unknown() {
+        let p = policy(&[("[[rule]]\nkind = [\"mechanical\"]", "[levels.pi]\nmid = { model = \"m\" }\nhigh = { model = \"h\" }\n[[rule]]\nkind = [\"mechanical\"]"), ("\"Ops\"]", "\"Ops\", \"Pia\"]")]);
+        let sec = |b: &Bot, caps| decide_v2(&p, b, &InputV2 { caps, ..input(Some("security"), "") });
+        let d = sec(&bot("Dev", "claude"), ReadingV2 { five_hour: win(0.1, -6), ..calm() });
+        assert_eq!((d.level_name(), caps_of(&d), d.caps[0].age_min), ("mid", vec!["unknown claude 5h"], None));
+        assert_eq!(sec(&bot("Dev", "claude"), ReadingV2 { five_hour: win(0.1, -4), ..calm() }).level_name(), "high", "clocks a little apart");
+        let d = sec(&bot("Pia", "pi"), ReadingV2 { now: NOW, ..Default::default() });
+        assert_eq!((d.level_name(), caps_of(&d)), ("mid", vec!["unknown pi usage"]));
+    }
+
+    /// Review 38 R3 and 39.2: a switch keeps level and steps and takes none, in shadow too; the signal stays for later.
+    #[test]
+    fn a_harness_switch_neither_takes_nor_loses_an_escalation() {
+        let dev = bot("Dev", "claude");
+        for (shadow, apply) in [(false, Apply::Route), (true, Apply::Wait)] {
+            let p = policy(if shadow { &[("shadow_mode = false", "shadow_mode = true")] } else { &[] });
+            let go = |prev| decide_v2(&p, &dev, &InputV2 { wait_min: Some(300), prev, signals: sig(&["explicit_request"]), ..input(None, "") });
+            let d = go(prev(1, 0));
+            assert_eq!((d.apply, d.harness.as_str(), d.level_name(), d.step, d.escalated), (apply, "codex", "mid", 0, false));
+            assert_eq!((d.source.as_str(), d.ctx_mode, d.cap), ("fallback_switch", Some("handoff"), None));
+            let d = go(prev(2, 1));
+            assert_eq!((d.level_name(), d.step), ("high", 1));
+        }
+    }
+
+    /// Review 38 B3: a --model or a fallback in between doesn't start `max_steps` again.
+    #[test]
+    fn steps_are_the_chains() {
+        let (p, dev) = (policy(&[]), bot("Dev", "claude"));
+        let d = decide_v2(&p, &dev, &InputV2 { prev: prev(1, 0), steps: 2, signals: sig(&["explicit_request"]), ..input(None, "") });
+        assert_eq!((d.level_name(), d.step, d.escalated, d.cap.as_deref()), ("mid", 2, false, Some("max steps")));
+        assert_eq!(decide_v2(&p, &dev, &InputV2 { steps: 2, ..input(None, "") }).step, 2);
+    }
+
     #[test]
     fn caps_below_min_level_win_and_say_so() {
         let p = policy(&[("[caps.groups]", "[caps]\nunknown_usage_max_level = \"low\"\n[caps.groups]")]);
@@ -644,7 +701,7 @@ codex = ["claude"]
         let hot = ReadingV2 { five_hour: win(0.85, 1), ..calm() };
         // Resume: stays high despite the cap.
         let d = decide_v2(&p, &dev, &InputV2 { prev: prev(2, 0), caps: hot.clone(), ..input(None, "") });
-        assert_eq!((d.level_name(), d.ctx_mode), ("high", Some("resume")));
+        assert_eq!((d.level_name(), d.ctx_mode, d.cap), ("high", Some("resume"), None), "a cap that lowered nothing isn't one");
         // Escalation over the soft context: a handoff (or /compact on Claude when asked for).
         let up = |p: &PolicyV2, ctx| decide_v2(p, &dev, &InputV2 { prev: prev(1, 0), signals: sig(&["explicit_request"]), ctx_last: Some(ctx), ..input(None, "") }).ctx_mode;
         assert_eq!(up(&p, 90_000), Some("resume"));

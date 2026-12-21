@@ -6382,6 +6382,66 @@ fn the_same_git_state_twice_is_no_progress() {
     assert!(s.signals(r2).is_empty());
 }
 
+/// Review 38 R1: a task folder inside somebody else's checkout, which ignores it, has no git state of its own.
+#[test]
+fn a_repository_around_the_task_folder_says_nothing_about_progress() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    std::fs::write(s.dir.join(".gitignore"), "*\n").unwrap();
+    let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&s.dir).args(args).status().unwrap().success());
+    git(&["init", "-q", "-b", "around"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "start"]);
+    s.router(&routing_v2(r#""Ben""#));
+    s.calm();
+    s.script(&b, r#"echo x > "file-$BOT_RUN"; say ok"#);
+    let one = s.delegate(&a, &["Ben", "Write the changelog"]);
+    s.delivered(&a, one);
+    let two = s.delegate(&a, &["--continue", &one.to_string(), "Ben", "again"]);
+    s.delivered(&a, two);
+    assert!(s.signals(two).is_empty(), "{:?}", s.signals(two));
+    s.exec("UPDATE usage SET ctx_last = 250000 WHERE task_id = ?", [two]);
+    let three = s.delegate(&a, &["--continue", &two.to_string(), "--escalate", "Ben", "again"]);
+    s.delivered(&a, three);
+    let prompt = s.runs(&b).pop().unwrap();
+    assert!(prompt.contains("## failed_attempts") && !prompt.contains("Branch: around"), "{prompt}");
+}
+
+/// Review 38 R2: only the asker rejects a review, and a Bot that repeats a signal counts once.
+#[test]
+fn a_bot_cannot_send_itself_up_by_repeating_a_signal() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.router(&routing_v2(r#""Ben""#));
+    s.calm();
+    s.script(&b, r#"for i in 1 2; do botctl signal review_rejected x >> "$FAKE_DIR/rej" 2>&1; botctl signal tests_failed x >> "$FAKE_DIR/sig" 2>&1; done; say ok"#);
+    let one = s.delegate(&a, &["Ben", "Write the changelog"]);
+    s.delivered(&a, one);
+    assert!(s.read("rej").contains("code must be one of: tests_failed,"), "{}", s.read("rej"));
+    assert_eq!(s.signals(one).len(), 2, "both test failures are on record");
+    s.script(&b, "say ok");
+    let two = s.delegate(&a, &["--continue", &one.to_string(), "Ben", "again"]);
+    s.delivered(&a, two);
+    assert_eq!(s.route(two).unwrap().0, "mid");
+    let three = s.delegate(&a, &["--continue", &two.to_string(), "--signal", "tests_failed", "Ben", "again"]);
+    s.delivered(&a, three);
+    assert_eq!(s.route(three).unwrap().2, "escalate:repeated_test_failure", "the Bot's one plus the asker's");
+}
+
+/// Review 38 R4: runs of a model nobody has a price for count at the dearest one, so the hard budget still stops a chain.
+#[test]
+fn a_model_without_a_price_still_fills_the_budget() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.router(&routing_v2(r#""Ben""#));
+    s.calm();
+    let root = s.delegate(&a, &["Ben", "Write the changelog"]);
+    s.delivered_later(&a, root);
+    s.idle();
+    s.exec("INSERT INTO usage (bot_id, task_id, harness, model, input, output, cached, ms, created_at, cost_run) VALUES (?, ?, 'codex', 'gpt-6.1-terra', 1000000, 200000, 0, 0, 1, NULL)", rusqlite::params![b, root]);
+    let err = refused(&s, &a, &["delegate", "--continue", &root.to_string(), "Ben", "more"]);
+    assert!(err.contains("is over its hard budget ($16.00 of $15.00)"), "{err}");
+}
+
 /// AC9: an escalation under the soft context resumes the session; over the hard one it starts a new session with the
 /// handoff block; with compact = "native" in between, /compact runs once on the chain's last model, then the session resumes.
 #[test]
@@ -6519,6 +6579,15 @@ fn v2_tuning_proposes_tries_in_shadow_and_applies_only_when_the_user_says() {
     assert_eq!(v["history"][0]["source"], json!("restore"));
     assert_eq!(s.http("POST", "/api/router/history/999/restore", Value::Null).0, 404);
 
+    // Locked after it was proposed: approving sets it aside, and the policy stays (review 38 R5).
+    let locked = policy.replace("locked = [", "locked = [\"rule.1\", ");
+    s.json("PUT", "/api/router", json!({ "text": locked }));
+    s.exec("INSERT INTO router_proposal (created_at, state, target, from_value, to_value, reason, stats) VALUES (?, 'ready', 'kind.docs', 'mid', 'high', 'r', '{}')", [db_now()]);
+    let late: i64 = s.db().query_row("SELECT max(id) FROM router_proposal", [], |r| r.get(0)).unwrap();
+    let (code, body) = s.http("POST", &format!("/api/router/proposals/{late}"), json!({ "action": "approve" }));
+    assert!(code == 409 && body.contains("kind.docs is locked"), "{code} {body}");
+    assert_eq!(s.json("GET", "/api/router", Value::Null)["text"], json!(locked));
+
     // Reject a proposal on trial; then it's closed.
     s.exec("INSERT INTO router_proposal (created_at, state, target, from_value, to_value, reason, stats) VALUES (0, 'trial', 'kind.test', 'mid', 'high', 'r', '{}')", []);
     let other: i64 = s.db().query_row("SELECT max(id) FROM router_proposal", [], |r| r.get(0)).unwrap();
@@ -6565,6 +6634,58 @@ fn v2_tuning_in_auto_applies_after_the_trial_and_reverts_what_got_worse() {
     assert!(v["text"].as_str().unwrap().contains("kind = [\"docs\"]\nlevel = \"mid\""), "{}", v["text"]);
     let n: i64 = s.db().query_row("SELECT count(*) FROM router_proposal", [], |r| r.get(0)).unwrap();
     assert_eq!(n, 1, "docs changed lately: no new proposal for it");
+    // Locked while it was on trial: `auto` doesn't apply it either (review 38 R5).
+    bot_auth(&s);
+    let locked = v["text"].as_str().unwrap().replace("locked = [", "locked = [\"bot_policy.Ben.start\", ") + "\n[bot_policy.Ben]\nstart = \"mid\"\n";
+    s.json("PUT", "/api/router", json!({ "text": locked }));
+    s.exec("INSERT INTO router_proposal (created_at, state, target, from_value, to_value, reason, stats) VALUES (?, 'trial', 'bot_policy.Ben.start', 'mid', 'high', 'r', '{}')", [db_now() - 8 * 86_400_000]);
+    s.exec("UPDATE kv SET value = 1 WHERE key = 'tuning:last_at'", []);
+    s.restart("TERM");
+    let last = |s: &Server| s.db().query_row("SELECT state, stats FROM router_proposal ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap();
+    until("set aside", || last(&s).0 == "rejected");
+    assert!(last(&s).1.contains("is locked"), "{}", last(&s).1);
+    assert_eq!(text(&s)["text"], json!(locked));
+}
+
+/// A server folder whose fake Codex lists a model, so tasks can fall back to it.
+fn dir_with_codex() -> PathBuf {
+    let dir = new_dir();
+    let codex = dir.join("bin/codex");
+    let list = r#"{"models":[{"slug":"gpt-6.3-astra","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"}]}]}"#;
+    let fake = std::fs::read_to_string(&codex).unwrap().replacen("#!/bin/sh\n", &format!("#!/bin/sh\n[ \"$1\" = debug ] && {{ echo '{list}'; exit 0; }}\n"), 1);
+    std::fs::write(&codex, fake).unwrap();
+    dir
+}
+
+/// Review 38 R3: a continue that went up and then moves to Codex keeps its level and its step, and what it went up for
+/// isn't counted again.
+#[test]
+fn v2_a_fallback_keeps_the_escalation() {
+    let s = Server::with(dir_with_codex(), &[]);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.router(&routing_v2(r#""Ben""#).replacen("[fallback]\nenabled = false", "[fallback]\nenabled = true\n[fallback.harnesses]\nclaude = [\"codex\"]", 1));
+    s.calm();
+    for win in ["five_hour", "seven_day"] {
+        s.exec("INSERT INTO rate_limit VALUES (?, 'codex', ?, 0.1, ?, 'allowed')", rusqlite::params![db_now(), win, db_now() / 1000 + 86_400]);
+    }
+    let long = claude_limit(r#"Claude AI usage limit reached|'$(($(date +%s) + 18000))'"#);
+    let codex = r#"echo '{"type":"thread.started","thread_id":"cx-1"}'; echo '{"type":"item.completed","item":{"type":"agent_message","text":"codex"}}'; echo '{"type":"turn.completed"}'"#;
+    s.script(&b, &format!(r#"case "$0" in *codex) {codex};; *) if [ -e "$FAKE_DIR/long" ]; then rm "$FAKE_DIR/long"; {long}; fi; say ben;; esac"#));
+    let row = |t: i64| -> (String, String, i64, String, Option<i64>) {
+        s.db().query_row("SELECT harness, level, step, source, escalated FROM route_log WHERE task_id = ?", [t], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap()
+    };
+    let one = s.delegate(&a, &["Ben", "Write the changelog"]);
+    s.delivered_later(&a, one);
+    s.idle();
+    s.mark("long");
+    let two = s.delegate(&a, &["--continue", &one.to_string(), "--escalate", "Ben", "Try again"]);
+    assert_eq!(s.delivered_later(&a, two), "codex");
+    assert_eq!(row(two), ("codex".into(), "high".into(), 1, "fallback_switch".into(), Some(1)));
+    s.idle();
+    let three = s.delegate(&a, &["--continue", &two.to_string(), "Ben", "And the README"]);
+    assert_eq!(s.delivered_later(&a, three), "codex");
+    let r = row(three);
+    assert_eq!((r.0.as_str(), r.1.as_str(), r.2, r.4), ("codex", "high", 1, None));
 }
 
 /// Router v2 fallback (spec 31 §4.8, AC16): a long pause moves a queued task to the other harness at the same level, once,
@@ -6572,12 +6693,7 @@ fn v2_tuning_in_auto_applies_after_the_trial_and_reverts_what_got_worse() {
 /// Never for --model, an excluded Bot or kind review.
 #[test]
 fn v2_falls_back_to_the_other_harness_only_on_a_long_pause() {
-    let dir = new_dir();
-    let codex = dir.join("bin/codex");
-    let list = r#"{"models":[{"slug":"gpt-6.3-astra","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"}]}]}"#;
-    let fake = std::fs::read_to_string(&codex).unwrap().replacen("#!/bin/sh\n", &format!("#!/bin/sh\n[ \"$1\" = debug ] && {{ echo '{list}'; exit 0; }}\n"), 1);
-    std::fs::write(&codex, fake).unwrap();
-    let mut s = Server::with(dir, &[]);
+    let mut s = Server::with(dir_with_codex(), &[]);
     let (a, b, d, r) = (s.primary(), s.bot("Ben"), s.bot("Dan"), s.bot("Rev"));
     let policy = routing_v2(r#""Ben", "Dan", "Rev""#).replacen(
         "[fallback]\nenabled = false",

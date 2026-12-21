@@ -1117,7 +1117,7 @@ impl App {
         // A task's own folder stays its own: the new task gets a new one.
         let dir = t.dir.clone().filter(|d| t.repo.is_none() && Path::new(d) != self.task_dirs().join(t.id.to_string()));
         // A routed task goes again at the level it had: a failure may be a limit or a timeout, not difficulty.
-        let route = self.db.route(t.id).filter(|r| r.source != "manual").map(|r| Route { root: None, step: 0, ..r });
+        let route = self.db.route(t.id).filter(|r| r.source != "manual").map(|r| Route { root: None, step: 0, escalated: false, ..r });
         let o = Options { title: t.title.clone(), project: t.project.clone(), dir, repo: t.repo.clone(), model: t.model.clone(), timeout: t.timeout_min, kind: t.kind.clone(), route, ..Default::default() };
         let caller = Caller { run: None, worker: false };
         self.chain_blocked(t.id)?;
@@ -1230,14 +1230,17 @@ impl App {
         let root = self.db.chain_root(t.id);
         // Only a chain on the same harness goes on from its level: a session never moves between harnesses.
         let prev_id = t.continues.filter(|id| self.db.task(*id).is_some_and(|c| c.harness.as_deref() == Some(&bot.harness)));
-        let prev = prev_id.and_then(|id| self.db.route(id)).and_then(|r| prev_v2(&r));
+        // Moving a task that was already decided keeps its level and steps, and what it went up for.
+        let own = fb.as_ref().and_then(|_| self.db.route(t.id));
+        let prev = own.as_ref().and_then(prev_v2).or_else(|| prev_v2(&self.db.route(prev_id?)?));
         let ctx = prev_id.and_then(|id| self.db.last_run(id)?.2);
         let text = format!("{}\n{text}", t.title.as_deref().unwrap_or(""));
         let (d, cand) = self.decide_v2(p, bot, t.kind.as_deref(), &text, t.model.is_some(), prev, root, ctx, fb);
         if d.apply == Apply::Block {
             return Err(self.blocked(root, &d.budget));
         }
-        Ok(Some(Route { cand_level: cand, ..self.to_route_v2(bot, &d, t.model.as_deref(), root) }))
+        let r = self.to_route_v2(bot, &d, t.model.as_deref(), root);
+        Ok(Some(Route { cand_level: cand, escalated: r.escalated || own.is_some_and(|o| o.escalated), ..r }))
     }
 
     /// Why this Bot's harness can't take a task now, if it can't: paused (minutes left) or down, and where it could go.
@@ -1246,7 +1249,7 @@ impl App {
         let held = |h: &str| paused.get(h).is_some_and(|until| *until > at);
         let wait_min = paused.get(&bot.harness).filter(|until| **until > at).map(|until| (until - at) / 60_000);
         let down = wait_min.is_none() && p.fallback.on_harness_unavailable && harness_down(&bot.harness);
-        let free = alts.iter().filter(|h| !held(h) && !harness_down(h)).cloned().collect();
+        let free = alts.iter().filter(|h| **h != bot.harness && p.levels.contains_key(*h) && !held(h) && !harness_down(h)).cloned().collect();
         (wait_min.is_some() || down).then_some(Waits { wait_min, down, free })
     }
 
@@ -1320,9 +1323,10 @@ impl App {
         let (chain_usd, allowed_usd) = self.chain_budget(p, root);
         let switched = fb.is_some() && self.db.chain_switched(root);
         let Waits { wait_min, down, free } = fb.unwrap_or_default();
+        let harness = free.first().unwrap_or(&bot.harness); // the caps are of where it would run
         let input = router::InputV2 {
-            kind, text, manual, prev, signals: self.db.chain_signals(root),
-            ctx_last, caps: self.reading_v2(p, bot), chain_usd, allowed_usd, wait_min, down, free, switched,
+            kind, text, manual, prev, steps: self.db.chain_steps(root), signals: self.db.chain_signals(root),
+            ctx_last, caps: self.reading_v2(p, bot, harness), chain_usd, allowed_usd, wait_min, down, free, switched,
         };
         let cand = self.candidate().filter(|c| c.routes(bot)).map(|c| router::decide_v2(&c, bot, &input).level_name().to_string());
         (router::decide_v2(p, bot, &input), cand)
@@ -1332,7 +1336,7 @@ impl App {
     fn to_route_v2(&self, bot: &Bot, d: &router::DecisionV2, manual: Option<&str>, root: i64) -> Route {
         let listed = d.target.as_ref().is_some_and(|t| router::find(&listing(|| adapters::models(&d.harness)), &t.model).is_some());
         let base = Route {
-            harness: bot.harness.clone(), baseline: bot.model.clone(), root: Some(root), step: d.step, policy_ver: self.db.policy_ver(),
+            harness: bot.harness.clone(), baseline: bot.model.clone(), root: Some(root), step: d.step, escalated: d.escalated, policy_ver: self.db.policy_ver(),
             reason: Some(d.reason.clone()), caps: Some(json!(d.caps).to_string()), signals: Some(json!({ "codes": d.signals, "triggers": d.triggers }).to_string()),
             ctx_mode: d.ctx_mode.map(Into::into), switched_from: d.switched_from.clone(), budget: Some(json!(d.budget).to_string()), ..Default::default()
         };
@@ -1341,21 +1345,22 @@ impl App {
             shadow_effort: d.target.as_ref().and_then(|t| t.effort.clone()), shadow_source: Some(d.source.clone()), shadow_reason: Some(d.reason.clone()), ..base.clone()
         };
         match (d.apply, d.target.clone().filter(|_| listed)) {
-            (Apply::Manual, _) => shadow("manual", manual.unwrap_or_default().into(), None),
+            // The Bot's or the asker's model runs: the chain didn't go up, whatever the router would have done.
+            (Apply::Manual, _) => Route { step: d.step - i64::from(d.escalated), escalated: false, ..shadow("manual", manual.unwrap_or_default().into(), None) },
             (Apply::Route, Some(t)) => Route {
                 harness: d.harness.clone(), level: Some(d.level_name().into()), model: t.model, effort: t.effort, source: d.source.clone(), rule: d.rule, cap: d.cap.clone(), ..base
             },
-            (Apply::Route, None) => Route { model: bot.model.clone().unwrap_or_default(), source: "fallback".into(), ..base },
+            (Apply::Route, None) => Route { model: bot.model.clone().unwrap_or_default(), source: "fallback".into(), step: d.step - i64::from(d.escalated), escalated: false, ..base },
             _ => shadow("shadow", bot.model.clone().unwrap_or_default(), bot.effort.clone()),
         }
     }
 
-    /// The caps v2 reads: the windows of the Bot's own harness with their age, its daily budget, its groups (Codex estimated).
-    fn reading_v2(&self, p: &PolicyV2, bot: &Bot) -> router::ReadingV2 {
-        if bot.harness == "codex" {
+    /// The caps v2 reads: the windows of `harness` with their age, the Bot's daily budget, its groups (Codex estimated).
+    fn reading_v2(&self, p: &PolicyV2, bot: &Bot, harness: &str) -> router::ReadingV2 {
+        if harness == "codex" {
             self.read_codex_windows();
         }
-        let win = |w: &str| self.db.window(&bot.harness, w).map(|(used, seen_at, status)| router::Window { used, seen_at, rejected: status == "rejected" });
+        let win = |w: &str| self.db.window(harness, w).map(|(used, seen_at, status)| router::Window { used, seen_at, rejected: status == "rejected" });
         let (midnight, _) = today();
         let spent = |ids: &[String]| self.cost(p, &self.db.costs_since(ids, midnight));
         let over_budget = self.db.kv(&format!("budget:{}", bot.id)).is_some_and(|cents| spent(std::slice::from_ref(&bot.id)) >= cents as f64 / 100.0);
@@ -1371,6 +1376,9 @@ impl App {
     fn read_codex_windows(&self) {
         let Some(v) = listing(|| adapters::limits("codex")) else { return };
         let seen = v["seen_at"].as_i64().unwrap_or_else(now);
+        if router::stale(now(), seen, i64::MAX) {
+            return; // dated in the future: kept, it would hide the next good readings
+        }
         for (key, win) in [("five_hour", "five_hour"), ("week", "seven_day")] {
             if let (Some(used), Some(resets)) = (v[key]["used_percent"].as_f64(), v[key]["resets_at"].as_i64()) {
                 self.db.add_rate_limit("codex", win, used / 100.0, resets, if used >= 100.0 { "rejected" } else { "allowed" }, seen);
@@ -1378,14 +1386,15 @@ impl App {
         }
     }
 
-    /// API-equivalent cost of these runs: the harness's own figure, else an estimate from the tokens (Codex reports none).
+    /// API-equivalent cost of these runs: the harness's own figure, else an estimate from the tokens (Codex reports none),
+    /// at the dearest known price for a model without one, so a budget can't be passed unseen.
     /// Read each time, so a price change also changes the past.
     fn cost(&self, p: &PolicyV2, rows: &[crate::db::CostRow]) -> f64 {
         let price = |r: &crate::db::CostRow| {
             let m = r.model.as_deref()?;
             p.price(m).or_else(|| p.price(&router::find(&listing(|| adapters::models(&r.harness)), m)?.id))
         };
-        rows.iter().filter_map(|r| r.cost_run.filter(|c| *c > 0.0).or_else(|| price(r).map(|pr| router::estimate(&pr, r)))).sum()
+        rows.iter().map(|r| r.cost_run.filter(|c| *c > 0.0).unwrap_or_else(|| router::estimate(&price(r).unwrap_or_else(|| p.dearest()), r))).sum()
     }
 
     // Router v2 weekly tuning (spec 31 §4.13): deterministic, from the router's log; the pure part is router::tuning.
@@ -1410,11 +1419,16 @@ impl App {
         PolicyV2::parse(&text).ok()
     }
 
-    /// The policy with a proposal applied, if the target still has the value it was proposed from; checked like a save.
+    /// The policy with a proposal applied, if the target still has the value it was proposed from and isn't locked by now
+    /// (a revert too: a lock means tuning doesn't touch it); checked like a save. A revert may lower a protected kind: it
+    /// only gives back the value the user had.
     fn with_proposal(&self, text: &str, target: &str, from: Option<&str>, to: Option<&str>) -> Result<String, String> {
         let now = PolicyV2::parse(text).map_err(|e| e.to_string())?;
         if tuning::current(&now, target).as_deref() != from {
             return Err(format!("{target} is no longer {}", from.unwrap_or("set")));
+        }
+        if tuning::is_locked(&now, target) {
+            return Err(format!("{target} is locked"));
         }
         let t = tuning::edit(text, target, to.ok_or("nothing to set")?)?;
         let bots = self.db.bots();
@@ -1579,7 +1593,7 @@ impl App {
         }
         let ready = self.db.proposals(now).iter().filter(|x| x.state == "ready").count();
         if ready > 0 {
-            crate::telegram::notice(&self.db, &format!("Router: {ready} proposal{} ready (Settings → Router).", if ready == 1 { "" } else { "s" }));
+            crate::telegram::notice(&self.db, &format!("Router: {ready} proposal{} ready (Settings → Model router).", if ready == 1 { "" } else { "s" }));
         }
     }
 
@@ -1640,7 +1654,7 @@ impl App {
     pub fn router_quota(&self, p: &PolicyV2) -> Value {
         self.read_codex_windows();
         let one = |h: &str, w: &str, max_age: i64| {
-            self.db.window(h, w).map(|(u, seen, status)| json!({ "used": u, "seenAt": seen, "stale": (now() - seen) / 60_000 > max_age, "rejected": status == "rejected" }))
+            self.db.window(h, w).map(|(u, seen, status)| json!({ "used": u, "seenAt": seen, "stale": router::stale(now(), seen, max_age), "rejected": status == "rejected" }))
         };
         let both = |h: &str| json!({ "five_hour": one(h, "five_hour", p.caps.max_age_5h_minutes), "seven_day": one(h, "seven_day", p.caps.max_age_week_minutes) });
         json!({ "claude": both("claude"), "codex": both("codex") })
@@ -1733,7 +1747,7 @@ impl App {
         let cents = (b.hard * 100.0).round() as i64;
         if self.db.kv(&key) != Some(cents) {
             self.db.set_kv(&key, cents);
-            crate::telegram::notice(&self.db, &format!("Router: {why} (Settings → Router)."));
+            crate::telegram::notice(&self.db, &format!("Router: {why} (Settings → Model router)."));
         }
         why
     }
@@ -1813,11 +1827,11 @@ impl App {
                     let prev = prev_v2(&r).ok_or("this task isn't routed")?;
                     let root = self.db.chain_root(id);
                     let ctx = self.db.last_run(id).and_then(|r| r.2);
-                    let (d, cand) = self.decide_v2(p, &to, t.kind.as_deref(), "", false, Some(prev.clone()), root, ctx, None);
+                    let (d, cand) = self.decide_v2(p, &to, t.kind.as_deref(), "", false, Some(prev), root, ctx, None);
                     if d.apply == Apply::Block {
                         return Err(self.blocked(root, &d.budget));
                     }
-                    if d.apply != Apply::Route || d.step <= prev.step {
+                    if d.apply != Apply::Route || !d.escalated {
                         return Err(router::cap_text(d.cap.as_deref().unwrap_or("top")));
                     }
                     Route { cand_level: cand, ..self.to_route_v2(&to, &d, None, root) }
@@ -2427,17 +2441,25 @@ fn prev_v2(r: &Route) -> Option<router::PrevV2> {
     Some(router::PrevV2 { level, step: r.step, source, rule: r.rule })
 }
 
-/// HEAD and `git status --porcelain` of a folder as one number; None outside a git work tree or on any error.
-/// No shell, no optional locks, no secrets, 10 s at most.
-/// A git command in `dir`, without a shell, with a time limit; its stdout.
+/// A git command in `dir`: no shell, no optional locks, no secrets, 10 s at most; its stdout.
 fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let mut c = std::process::Command::new("git");
     c.arg("-C").arg(dir).arg("--no-optional-locks").args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).no_secrets();
     adapters::run_limited(c, Duration::from_secs(10))
 }
 
-/// What a handoff says about a task's folder; None outside a git worktree.
+/// Is `dir` itself the top of a git work tree? Git also answers for a repository around it (a task folder inside a
+/// checkout), whose state says nothing about the task.
+fn own_repo(dir: &Path) -> bool {
+    let top = git(dir, &["rev-parse", "--show-toplevel"]).and_then(|o| Path::new(String::from_utf8_lossy(&o).trim_end()).canonicalize().ok());
+    top.is_some() && top == dir.canonicalize().ok()
+}
+
+/// What a handoff says about a task's folder; None unless it's a git work tree of its own.
 fn git_info(dir: &Path) -> Option<router::handoff::GitState> {
+    if !own_repo(dir) {
+        return None;
+    }
     let s = |args: &[&str]| git(dir, args).map(|o| String::from_utf8_lossy(&o).into_owned()).unwrap_or_default();
     let head = s(&["rev-parse", "--short", "HEAD"]).trim().to_string();
     if head.is_empty() {
@@ -2449,7 +2471,11 @@ fn git_info(dir: &Path) -> Option<router::handoff::GitState> {
     })
 }
 
+/// HEAD and `git status --porcelain` of a folder as one number; None unless it's a git work tree of its own, or on any error.
 fn git_state(dir: &Path) -> Option<i64> {
+    if !own_repo(dir) {
+        return None;
+    }
     let head = git(dir, &["rev-parse", "--verify", "HEAD"]).filter(|h| h.len() >= 40)?;
     let status = git(dir, &["status", "--porcelain"])?;
     let hash = crate::login::sha256(&[head, status].concat());

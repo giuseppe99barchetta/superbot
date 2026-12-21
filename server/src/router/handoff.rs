@@ -37,7 +37,8 @@ pub struct HandoffInput<'a> {
 }
 
 /// The handoff block, with only the sections in `preserve`, in their fixed order. Its text is data from the DB and from
-/// the Bots: it goes in fenced, without control characters, and never in a harness argument or a shell.
+/// the Bots: it goes in fenced, without control characters. It's part of the prompt, which a harness gets as one process
+/// argument (visible to the same system user), never through a shell.
 pub fn build(h: &HandoffInput, preserve: &[String], nonce: &str) -> String {
     let on = |s: &str| preserve.iter().any(|p| p == s);
     let mut b = String::new();

@@ -597,6 +597,13 @@ impl PolicyV2 {
         self.prices.get(model).cloned().or_else(|| prices_default().into_iter().find(|(m, _)| *m == model).map(|(_, p)| p))
     }
 
+    /// What budgets count a model without a price at: the dearest known rate for each kind of token. Never 0, which would
+    /// switch the budgets off; the user can set its real price, 0 included, in `[prices]`.
+    pub fn dearest(&self) -> Price {
+        let known = prices_default().into_iter().map(|(_, p)| p).chain(self.prices.values().cloned());
+        known.reduce(|a, b| Price { input: a.input.max(b.input), output: a.output.max(b.output), cache_read: a.cache_read.max(b.cache_read), cache_write: a.cache_write.max(b.cache_write), verified: false, source: None }).unwrap()
+    }
+
     /// Checks against the Bots and the models each harness lists now. `strict` (saving) refuses a Bot that doesn't exist.
     pub fn validate(&self, text: &str, bots: &[Bot], models: &dyn Fn(&str) -> Vec<ModelOption>, strict: bool) -> Result<Vec<String>, Error> {
         let err = |needle: &str, message: String| Err(Error { line: line_of(text, needle), message });
@@ -627,6 +634,13 @@ impl PolicyV2 {
             if map.values().any(|t| find(&list, &t.model).is_some_and(|m| m.id.contains("fable"))) {
                 warnings.push(format!("levels.{h} uses Fable: its own weekly window isn't read, so it counts as unknown (at most {})", self.caps.unknown_usage_max_level));
             }
+        }
+        let used: std::collections::BTreeSet<String> = self.levels.iter().flat_map(|(h, map)| {
+            let list = models(h);
+            map.values().map(|t| find(&list, &t.model).map_or_else(|| t.model.clone(), |o| o.id.clone())).collect::<Vec<_>>()
+        }).collect();
+        for m in used.iter().filter(|m| self.price(m).is_none()) {
+            warnings.push(format!("{m} has no price: budgets count it at the dearest one. Set [prices.\"{m}\"]"));
         }
         for (m, pr) in &self.prices {
             if !pr.verified {
@@ -970,6 +984,17 @@ source = "manual"
         let sonnet = p.price("claude-sonnet-5-5").unwrap();
         assert_eq!((sonnet.input, sonnet.output, sonnet.cache_read, sonnet.cache_write, sonnet.verified), (2.0, 10.0, 0.10, 4.0, true));
         assert_eq!(p.price("some-model"), None, "no price is no estimate, never 0");
+    }
+
+    /// Review 38 R4: a model without a price counts at the dearest rates, and the user is told.
+    #[test]
+    fn a_model_without_a_price_is_never_free() {
+        let p = PolicyV2::parse("version = 2\n[levels.claude]\nlow = { model = \"new-model\" }\nmid = { model = \"claude-opus-5-5\" }\nhigh = { model = \"claude-opus-5-5\" }").unwrap();
+        let d = p.dearest();
+        assert!(p.price("new-model").is_none() && prices_default().iter().all(|(_, x)| x.input <= d.input && x.output <= d.output && x.cache_read <= d.cache_read && x.cache_write <= d.cache_write));
+        let list = |_: &str| ["new-model", "claude-opus-5-5"].iter().map(|m| ModelOption { id: m.to_string(), label: String::new(), efforts: vec![], aliases: vec![] }).collect();
+        let w = p.validate("", &[], &list, true).unwrap();
+        assert_eq!(w.iter().filter(|w| w.contains("has no price")).count(), 1, "{w:?}");
     }
 
     #[test]

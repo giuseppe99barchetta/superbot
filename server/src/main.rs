@@ -1259,8 +1259,9 @@ fn running_task(app: &AppState, id: i64, v: &Value, field: &str) -> Result<(db::
 async fn signal_task(State(app): State<AppState>, Path(id): Path<i64>, Json(v): Json<Value>) -> Result<String, ApiError> {
     let (_, detail) = running_task(&app, id, &v, "detail")?;
     let code = v["code"].as_str().unwrap_or("");
-    if !["tests_failed", "review_rejected"].contains(&code) && !router::IGNORED.contains(&code) {
-        return Err(bad(format!("code must be one of: tests_failed, review_rejected, {}", router::IGNORED.join(", "))));
+    // `review_rejected` is the asker's: a Bot doesn't judge its own work.
+    if code != "tests_failed" && !router::IGNORED.contains(&code) {
+        return Err(bad(format!("code must be one of: tests_failed, {}", router::IGNORED.join(", "))));
     }
     app.db.add_signal(id, code, Some(&detail), "bot").map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok("Noted.".into())

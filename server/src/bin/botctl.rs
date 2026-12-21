@@ -37,7 +37,7 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
   botctl usage [--since 24h]                       Tokens used per Bot and harness (since: 30m, 24h, 7d)
   botctl escalate [--signal complexity_limit] "<why>"
                                                    Inside a routed task: ask for a stronger model, then finish your turn
-  botctl signal <tests_failed|review_rejected|...> "<detail>"
+  botctl signal <tests_failed|...> "<detail>"
                                                    Inside a task: report a failure; it counts for the next --continue
   botctl remember "<one line>"                     Add a dated line to your memory file
   botctl recall "<question>" [-k 5] [--kind chat,task,file,memory,user,attachment] [--since 7d]

@@ -178,6 +178,8 @@ pub struct Route {
     pub ctx_mode: Option<String>,
     pub switched_from: Option<String>,
     pub budget: Option<String>,
+    /// v2 went a level up with this very decision. Its own column: `source` is also the chain's, or `fallback_switch`.
+    pub escalated: bool,
     /// The level the policy with tuning's proposals on trial would pick (spec 31 §4.13); never applied.
     pub cand_level: Option<String>,
 }
@@ -277,9 +279,9 @@ fn save_policy(tx: &Connection, text: Option<&str>, source: &str, note: Option<&
     Ok(ver)
 }
 
-/// The first task of a task's `--continue` chain. At most 50 back.
-const CHAIN_ROOT: &str = "WITH RECURSIVE up(id, n) AS (SELECT ?1, 0 UNION ALL SELECT t.continues, up.n + 1 FROM tasks t JOIN up ON t.id = up.id
-    WHERE t.continues IS NOT NULL AND up.n < 50) SELECT id FROM up ORDER BY n DESC LIMIT 1";
+/// The first task of a task's `--continue` chain, however long: a continue always has a higher id than what it continues.
+const CHAIN_ROOT: &str = "WITH RECURSIVE up(id) AS (SELECT ?1 UNION SELECT t.continues FROM tasks t JOIN up ON t.id = up.id
+    WHERE t.continues IS NOT NULL) SELECT min(id) FROM up";
 
 /// How a task runs, as `botctl delegate` says it.
 #[derive(Clone, Default, Deserialize)]
@@ -563,11 +565,11 @@ fn add_reply(c: &Connection, id: i64, text: &str) -> rusqlite::Result<Option<Mes
 fn insert_route(c: &Connection, task: i64, bot: &str, r: &Route) -> rusqlite::Result<()> {
     c.execute(
         "INSERT OR IGNORE INTO route_log (task_id, bot_id, harness, level, model, effort, baseline, source, rule, cap, root, step, ask_up, created_at,
-           policy_ver, reason, caps, signals, shadow_level, shadow_model, shadow_effort, shadow_source, shadow_reason, ctx_mode, switched_from, budget, cand_level)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+           policy_ver, reason, caps, signals, shadow_level, shadow_model, shadow_effort, shadow_source, shadow_reason, ctx_mode, switched_from, budget, cand_level, escalated)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         params![
             task, bot, r.harness, r.level, r.model, r.effort, r.baseline, r.source, r.rule, r.cap, r.root.unwrap_or(task), r.step, now(),
-            r.policy_ver, r.reason, r.caps, r.signals, r.shadow_level, r.shadow_model, r.shadow_effort, r.shadow_source, r.shadow_reason, r.ctx_mode, r.switched_from, r.budget, r.cand_level
+            r.policy_ver, r.reason, r.caps, r.signals, r.shadow_level, r.shadow_model, r.shadow_effort, r.shadow_source, r.shadow_reason, r.ctx_mode, r.switched_from, r.budget, r.cand_level, r.escalated.then_some(1)
         ],
     )
     .map(|_| ())
@@ -912,7 +914,7 @@ impl Db {
         // Router v2 (spec 31 §6): added columns, NULL on older rows (read as v1), and new tables. A version before them ignores them.
         for col in [
             "policy_ver INTEGER", "reason TEXT", "caps TEXT", "signals TEXT", "shadow_level TEXT", "shadow_model TEXT", "shadow_effort TEXT",
-            "shadow_source TEXT", "shadow_reason TEXT", "cand_level TEXT", "ctx_mode TEXT", "switched_from TEXT", "budget TEXT",
+            "shadow_source TEXT", "shadow_reason TEXT", "cand_level TEXT", "ctx_mode TEXT", "switched_from TEXT", "budget TEXT", "escalated INTEGER",
         ] {
             if let Err(e) = c.execute(&format!("ALTER TABLE route_log ADD COLUMN {col}"), [])
                 && !e.to_string().contains("duplicate column")
@@ -935,7 +937,7 @@ impl Db {
             CREATE TABLE IF NOT EXISTS router_proposal (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL, state TEXT NOT NULL,
               target TEXT NOT NULL, from_value TEXT, to_value TEXT, reason TEXT NOT NULL, stats TEXT NOT NULL, base_ver INTEGER, applied_ver INTEGER, decided_at INTEGER);",
         )?;
-        c.prepare("SELECT policy_ver, reason, caps, signals, shadow_level, shadow_model, shadow_effort, shadow_source, shadow_reason, cand_level, ctx_mode, switched_from, budget FROM route_log LIMIT 0")?;
+        c.prepare("SELECT policy_ver, reason, caps, signals, shadow_level, shadow_model, shadow_effort, shadow_source, shadow_reason, cand_level, ctx_mode, switched_from, budget, escalated FROM route_log LIMIT 0")?;
         c.prepare("SELECT signal FROM tasks LIMIT 0")?;
         if fresh {
             c.execute("INSERT OR IGNORE INTO kv (key, value) VALUES ('router:fresh', 1)", [])?;
@@ -1535,7 +1537,7 @@ impl Db {
                    SELECT r.task_id, r.created_at, r.bot_id, coalesce(b.name, r.bot_id), r.harness, t.kind, r.model, r.effort,
                      CASE WHEN r.source IN ('shadow', 'manual', 'fallback') THEN coalesce(r.shadow_source, r.source) ELSE r.source END,
                      (SELECT s.status FROM tasks s JOIN chain c ON c.id = s.id WHERE c.root = r.task_id ORDER BY s.id DESC LIMIT 1),
-                     EXISTS (SELECT 1 FROM route_log e WHERE e.root = r.task_id AND (e.source LIKE 'escalate:%' OR e.shadow_source LIKE 'escalate:%')),
+                     EXISTS (SELECT 1 FROM route_log e WHERE e.root = r.task_id AND e.escalated = 1),
                      (SELECT group_concat(code) FROM route_signal WHERE root = r.task_id)
                    FROM roots r JOIN tasks t ON t.id = r.task_id LEFT JOIN bots b ON b.id = r.bot_id ORDER BY r.task_id";
         let row = |r: &rusqlite::Row| {
@@ -1581,13 +1583,13 @@ impl Db {
     }
 
     pub fn route(&self, task: i64) -> Option<Route> {
-        let sql = "SELECT harness, level, model, effort, baseline, source, rule, cap, root, step, ask_up, shadow_level, shadow_source, ctx_mode FROM route_log WHERE task_id = ?";
+        let sql = "SELECT harness, level, model, effort, baseline, source, rule, cap, root, step, ask_up, shadow_level, shadow_source, ctx_mode, coalesce(escalated, 0) FROM route_log WHERE task_id = ?";
         self.c()
             .query_row(sql, [task], |r| {
                 Ok(Route {
                     harness: r.get(0)?, level: r.get(1)?, model: r.get(2)?, effort: r.get(3)?, baseline: r.get(4)?, source: r.get(5)?,
                     rule: r.get(6)?, cap: r.get(7)?, root: r.get(8)?, step: r.get(9)?, ask_up: r.get(10)?, shadow_level: r.get(11)?,
-                    shadow_source: r.get(12)?, ctx_mode: r.get(13)?, ..Default::default()
+                    shadow_source: r.get(12)?, ctx_mode: r.get(13)?, escalated: r.get(14)?, ..Default::default()
                 })
             })
             .optional()
@@ -1661,11 +1663,20 @@ impl Db {
 
     /// The signal codes of a chain since its last escalation (applied or shadow), oldest first. The escalated task's own
     /// asker signal went into it; what its Bot or the server reported during its run counts for the next one.
+    /// A Bot counts once per task, and never for a rejected review: it must not send itself up by repeating a signal.
+    /// A request for a stronger model comes before a test failure, which alone may not be enough.
     pub fn chain_signals(&self, root: i64) -> Vec<String> {
         let sql = "SELECT code FROM route_signal s WHERE root = ?1 AND NOT EXISTS (SELECT 1 FROM route_log r WHERE r.root = ?1
-                     AND (r.source LIKE 'escalate:%' OR r.shadow_source LIKE 'escalate:%') AND (s.task_id < r.task_id OR (s.task_id = r.task_id AND s.by = 'asker')))
+                     AND r.escalated = 1 AND (s.task_id < r.task_id OR (s.task_id = r.task_id AND s.by = 'asker')))
+                     AND (s.by != 'bot' OR s.id = (SELECT b.id FROM route_signal b WHERE b.task_id = s.task_id AND b.by = 'bot'
+                       AND b.code IN ('explicit_request', 'complexity_limit', 'tests_failed') ORDER BY b.code = 'tests_failed', b.id LIMIT 1))
                    ORDER BY id";
         self.c().prepare(sql).unwrap().query_map([root], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// How many levels a chain went up so far.
+    pub fn chain_steps(&self, root: i64) -> i64 {
+        self.c().query_row("SELECT coalesce(max(step), 0) FROM route_log WHERE root = ?", [root], |r| r.get(0)).unwrap()
     }
 
     /// The model, effort and last context size of a task's latest run.
@@ -2590,10 +2601,27 @@ mod tests {
         assert_eq!((db.chain_root(next), db.chain_root(root)), (root, root));
         db.add_signal(root, "tests_failed", Some("x"), "bot").unwrap();
         assert_eq!(db.chain_signals(root), ["review_rejected", "tests_failed"]);
-        db.add_route(next, &b, &Route { harness: "claude".into(), model: "opus".into(), source: "escalate:repeated_review_rejection".into(), root: Some(root), step: 1, ..Default::default() }).unwrap();
+        db.add_route(next, &b, &Route { harness: "claude".into(), model: "opus".into(), source: "escalate:repeated_review_rejection".into(), root: Some(root), step: 1, escalated: true, ..Default::default() }).unwrap();
         assert!(db.chain_signals(root).is_empty(), "used by the escalation");
         db.add_signal(next, "no_progress", None, "server").unwrap();
         assert_eq!(db.chain_signals(root), ["no_progress"], "reported during the escalated run");
+        // A continue that only keeps its chain's source isn't an escalation: what came before it still counts (review 39.1).
+        db.c().execute("UPDATE tasks SET status = 'done' WHERE id = ?", [next]).unwrap();
+        let third = db.add_task(&b, &a, "three", None, &dirs, &Options { continues: Some(next), ..Default::default() }).unwrap().0.id;
+        db.add_route(third, &b, &Route { harness: "claude".into(), model: "opus".into(), source: "escalate:repeated_review_rejection".into(), root: Some(root), step: 1, ..Default::default() }).unwrap();
+        assert_eq!((db.chain_signals(root), db.chain_steps(root)), (vec!["no_progress".to_string()], 1));
+        // A Bot counts once per task, whatever it repeats, and never for a review (review 38 R2).
+        for code in ["review_rejected", "review_rejected", "tests_failed", "tests_failed", "explicit_request", "complexity_limit"] {
+            db.add_signal(third, code, None, "bot").unwrap();
+        }
+        assert_eq!(db.chain_signals(root), ["no_progress", "explicit_request"]);
+        // However long the chain, its root is the first task (review 38 B1).
+        let mut last = third;
+        for i in 0..60 {
+            db.c().execute("UPDATE tasks SET status = 'done' WHERE id = ?", [last]).unwrap();
+            last = db.add_task(&b, &a, &format!("go on {i}"), None, &dirs, &Options { continues: Some(last), ..Default::default() }).unwrap().0.id;
+        }
+        assert_eq!(db.chain_root(last), root);
         // Shadow decisions are never routed, and a Bot can't ask up on them.
         db.add_route(root, &b, &Route { harness: "claude".into(), model: "sonnet".into(), source: "shadow".into(), ..Default::default() }).unwrap();
         assert!(!db.route(root).unwrap().routed() && !db.ask_up(root, "x") && !db.ask_up_signal(root, "explicit_request", "x"));

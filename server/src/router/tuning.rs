@@ -84,6 +84,15 @@ fn locked(p: &PolicyV2, what: &str) -> bool {
     p.tuning.locked.iter().any(|l| l.eq_ignore_ascii_case(what))
 }
 
+/// Did the user lock this target? A kind is locked by the rule it's in. Asked again when a proposal is applied: the
+/// lock may be newer than the proposal.
+pub fn is_locked(p: &PolicyV2, target: &str) -> bool {
+    match target.strip_prefix("kind.") {
+        Some(k) => p.rules.iter().position(|r| r.kind.iter().any(|x| x == k)).is_some_and(|n| locked(p, &format!("rule.{n}"))),
+        None => locked(p, target),
+    }
+}
+
 /// Nearest-rank percentile of sorted values.
 fn pct(sorted: &[f64], q: f64) -> f64 {
     sorted[((q * sorted.len() as f64).ceil() as usize).clamp(1, sorted.len()) - 1]
@@ -460,6 +469,13 @@ locked = []
         // Locked rule, locked start, a target changed lately: skipped.
         let p = policy(&[NB, ("max_changes_per_week = 2", "max_changes_per_week = 5"), ("locked = []", r#"locked = ["rule.0", "bot_policy.dev.start"]"#)]);
         assert_eq!(targets(&propose(&p, &c, &none, &["KIND.changelog".into()])), []);
+    }
+
+    #[test]
+    fn a_kind_is_locked_by_its_rule() {
+        let p = PolicyV2::parse("version = 2\n[[rule]]\nkind = [\"docs\"]\nlevel = \"mid\"\n[[rule]]\nkind = [\"test\"]\nlevel = \"mid\"\n[tuning]\nlocked = [\"rule.1\", \"task_budget.soft_limit_usd\"]").unwrap();
+        let is = |t: &str| is_locked(&p, t);
+        assert!(!is("kind.docs") && is("kind.test") && is("task_budget.soft_limit_usd") && !is("task_budget.hard_limit_usd"));
     }
 
     #[test]
