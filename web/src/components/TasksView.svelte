@@ -6,7 +6,7 @@
   // its own list each time the board changes.
   import { store } from "../lib/store.svelte.ts";
   import * as api from "../lib/api.ts";
-  import { HARNESS_NAMES, costText, duration, money, sumCost, tokens } from "../lib/format.ts";
+  import { HARNESS_NAMES, costText, duration, modelName, money, sumCost, tokens } from "../lib/format.ts";
   import { md } from "../lib/md.ts";
   const rich = (t: string) => md(t);
   import type { Task, TaskDetail, UsageRow } from "../lib/types.ts";
@@ -229,7 +229,7 @@
       </ol>
       <dl class="facts">
         <dt>Task</dt><dd>#{task.id}{task.attempts > 1 ? ` · attempt ${task.attempts}` : ""}</dd>
-        <dt>Model</dt><dd>{task.route?.switchedFrom && task.route.source === "fallback_switch" ? task.route.model : task.model || b?.model || "Default model"}{#if routeBadge(task)} <span class="tag" data-route>{task.route?.source === "fallback_switch" ? "switched" : routeBadge(task)}</span>{/if}</dd>{#if task.route}<dt></dt><dd><RouteDetail task={task} /></dd>{/if}
+        <dt>Model</dt><dd>{task.route?.switchedFrom && task.route.source === "fallback_switch" ? task.route.model : modelName(task.model || b?.model || "Default model")}{#if routeBadge(task)} <span class="tag" data-route>{task.route?.source === "fallback_switch" ? "switched" : routeBadge(task)}</span>{/if}</dd>{#if task.route}<dt></dt><dd><RouteDetail task={task} /></dd>{/if}
         {#if detail?.usage}
           <dt>Tokens</dt><dd class="num">{tokens(detail.usage.input)} in · {tokens(detail.usage.output)} out</dd>
           {#if costText(detail.usage.costUsd, detail.usage.costUnverifiedUsd)}<dt>Cost</dt><dd>{costText(detail.usage.costUsd, detail.usage.costUnverifiedUsd)} API-equivalent</dd>{/if}

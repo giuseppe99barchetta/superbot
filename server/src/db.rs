@@ -958,6 +958,21 @@ impl Db {
             INSERT OR IGNORE INTO kv (key, value) VALUES ('migrated:claude-5.6', 1);
             COMMIT;",
         ).inspect_err(|_| { let _ = c.execute_batch("ROLLBACK"); })?;
+        // Once: exact ids of the current Claude models become the alias, which follows the latest version after a
+        // Claude Code update. A version pinned by hand later stays.
+        c.execute_batch(
+            "BEGIN IMMEDIATE;
+            UPDATE bots SET model = CASE model WHEN 'claude-opus-5-6' THEN 'opus' WHEN 'claude-sonnet-5-6' THEN 'sonnet'
+                WHEN 'claude-haiku-5-5' THEN 'haiku' ELSE 'fable' END
+              WHERE model IN ('claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'claude-fable-5-2')
+              AND NOT EXISTS (SELECT 1 FROM kv WHERE key = 'migrated:claude-alias');
+            UPDATE tasks SET model = CASE model WHEN 'claude-opus-5-6' THEN 'opus' WHEN 'claude-sonnet-5-6' THEN 'sonnet'
+                WHEN 'claude-haiku-5-5' THEN 'haiku' ELSE 'fable' END
+              WHERE model IN ('claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'claude-fable-5-2')
+              AND NOT EXISTS (SELECT 1 FROM kv WHERE key = 'migrated:claude-alias');
+            INSERT OR IGNORE INTO kv (key, value) VALUES ('migrated:claude-alias', 1);
+            COMMIT;",
+        ).inspect_err(|_| { let _ = c.execute_batch("ROLLBACK"); })?;
         // Work that a version without tasks left open, or closed on its own after a rollback.
         c.execute_batch(
             "INSERT INTO tasks (id, bot_id, asker_id, status, created_at)
@@ -2658,6 +2673,31 @@ mod tests {
         let picked = db.create_bot("by hand", "c", "s", "claude", Some("claude-opus-5-5"), false).id;
         drop(db);
         assert_eq!(Db::open(&path).unwrap().bot(&picked).unwrap().model.as_deref(), Some("claude-opus-5-5"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn moves_current_claude_ids_to_aliases_once() {
+        let dir = std::env::temp_dir().join(format!("superbot-alias-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.sqlite");
+        let db = Db::open(&path).unwrap();
+        let bot = |m| db.create_bot(m, "c", "s", "claude", Some(m), false).id;
+        // 5.5 goes through both moves; an older or unknown id stays.
+        let old = ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-fable-5-2", "claude-opus-5-5", "claude-opus-5-7", "gpt-6.3-astra"];
+        let ids = old.map(bot);
+        db.c().execute("INSERT INTO tasks (bot_id, asker_id, status, created_at, model) VALUES (?1, ?1, 'queued', 0, 'claude-sonnet-5-6')", [&ids[0]]).unwrap();
+        db.del_kv("migrated:claude-5.6"); // as a database of two versions before
+        db.del_kv("migrated:claude-alias");
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        let models = ids.map(|id| db.bot(&id).unwrap().model.unwrap());
+        assert_eq!(models, ["opus", "sonnet", "haiku", "fable", "opus", "claude-opus-5-7", "gpt-6.3-astra"]);
+        let task: String = db.c().query_row("SELECT model FROM tasks WHERE model IS NOT NULL", [], |r| r.get(0)).unwrap();
+        assert_eq!(task, "sonnet");
+        let pinned = db.create_bot("pinned", "c", "s", "claude", Some("claude-opus-5-6"), false).id;
+        drop(db);
+        assert_eq!(Db::open(&path).unwrap().bot(&pinned).unwrap().model.as_deref(), Some("claude-opus-5-6"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

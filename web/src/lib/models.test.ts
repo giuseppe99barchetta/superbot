@@ -6,8 +6,11 @@ import type { Bot, Model } from "./types.ts";
 const list: Model[] = [{ id: "opus-x", label: "Opus X", efforts: ["low", "high"], aliases: ["opus"] }, { id: "haiku-x", label: "Haiku X", efforts: [] }];
 const bot = (model: string | null, effort: string | null) => ({ model, effort }) as Bot;
 
-test("choices: alias shows as its model, unknown model is kept", () => {
-  assert.equal(choices(list, bot("opus", null)).current.id, "opus-x");
+test("choices: an alias is its own option, exact versions stay pinnable, unknown model is kept", () => {
+  const alias = choices(list, bot("opus", null));
+  assert.deepEqual([alias.current.id, alias.current.label, alias.current.latest], ["opus", "Opus (latest)", true]);
+  assert.equal(choices(list, bot("opus-x", null)).current.label, "Opus X");
+  assert.deepEqual(modelPatch(list, bot("opus-x", "high"), "opus"), { model: "opus", effort: "high" });
   assert.equal(choices(list, bot(null, null)).current.label, "Default model");
   const odd = choices(list, bot("custom-1", null));
   assert.equal(odd.current.id, "custom-1");

@@ -40,3 +40,6 @@ export function ago(ts: number, now = Date.now()) {
 }
 /** Bytes as GB with one decimal: "70.0 GB". */
 export const gb = (b: number) => `${(b / 1e9).toFixed(1)} GB`;
+
+/** A saved model as shown: an alias is always the latest version of its family; anything else is that exact name. */
+export const modelName = (m: string) => (["opus", "sonnet", "haiku", "fable"].includes(m) ? `${m[0].toUpperCase()}${m.slice(1)} (latest)` : m);

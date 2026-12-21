@@ -987,6 +987,10 @@ source = "manual"
         let sonnet = p.price("claude-sonnet-5-5").unwrap();
         assert_eq!((sonnet.input, sonnet.output, sonnet.cache_read, sonnet.cache_write, sonnet.verified), (2.0, 10.0, 0.10, 4.0, true));
         assert!(crate::adapters::models("claude").iter().all(|m| p.price(&m.id).is_some()), "every listed Claude model has a price");
+        let list = crate::adapters::models("claude");
+        for alias in ["opus", "sonnet", "haiku", "fable"] {
+            assert!(p.price(&crate::router::find(&list, alias).expect(alias).id).is_some(), "{alias} is priced");
+        }
         assert_eq!(p.price("some-model"), None, "no price is no estimate, never 0");
     }
 

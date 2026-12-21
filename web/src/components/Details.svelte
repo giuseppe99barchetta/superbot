@@ -3,7 +3,7 @@
   // (name, harness, model/effort, hidden, delete). Ported from the old app.js renderDetails/renderTasks.
   import { onMount } from "svelte";
   import { store, groupTasks, activity } from "../lib/store.svelte.ts";
-  import { HARNESS_NAMES, costText, duration, money, tokens, when } from "../lib/format.ts";
+  import { HARNESS_NAMES, costText, duration, modelName, money, tokens, when } from "../lib/format.ts";
   import { md } from "../lib/md.ts";
   import type { Task } from "../lib/types.ts";
   import Avatar from "./Avatar.svelte";
@@ -44,7 +44,7 @@
     return Object.entries({
       Task: `#${t.id}`,
       From: store.bot(t.asker)?.name || "a deleted Bot",
-      Model: t.model || store.bot(t.bot)?.model || "Default model",
+      Model: modelName(t.model || store.bot(t.bot)?.model || "Default model"),
       Phase: t.phase,
       Updated: t.finishedAt ? when(t.updatedAt) : `${duration(now - t.updatedAt)} ago`,
       Tokens: r?.usage && `${tokens(r.usage.input)} in · ${tokens(r.usage.output)} out · ${duration(r.usage.ms)}`,
@@ -92,7 +92,7 @@
     <div class="hero">
       <Avatar bot={b} size={88} />
       <h2>{b.name}{#if b.primary}<span class="lead" title="Lead Bot"><Icon name="star" /><span class="sr-only">, lead Bot</span></span>{/if}</h2>
-      <p>{[HARNESS_NAMES[b.harness] ?? b.harness, b.model, b.effort].filter(Boolean).join(" · ")}</p>
+      <p>{[HARNESS_NAMES[b.harness] ?? b.harness, b.model && modelName(b.model), b.effort].filter(Boolean).join(" · ")}</p>
       <div class="row-btns">
         <button type="button" class="btn" onclick={() => store.openScreen()}><Icon name="monitor" /><span>Watch screen</span></button>
         <button type="button" class="btn" onclick={() => routineEditor?.open(b.id)}><Icon name="routine" /><span>New routine</span></button>

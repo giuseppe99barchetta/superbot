@@ -9,7 +9,7 @@
   import { isRef, linkRefs } from "../lib/recall.ts";
   import { progressLine, retryTarget } from "../lib/msg.ts";
   import { away as awayState, awayLines } from "../lib/away.svelte.ts";
-  import { HARNESS_NAMES } from "../lib/format.ts";
+  import { HARNESS_NAMES, modelName } from "../lib/format.ts";
   import { ICONS } from "../lib/icons.ts";
   import type { Message } from "../lib/types.ts";
   import Avatar from "./Avatar.svelte";
@@ -299,7 +299,7 @@
           <button class="btn-icon chat-pin" aria-label={favorite ? "Unpin chat" : "Pin chat"} title={favorite ? "Remove from favorites" : "Pin chat to favorites"} aria-pressed={favorite} onclick={() => store.toggleFavorite(b!.id)}><Icon name="star" /></button>
         {/if}
         <button type="button" class="btn-icon" aria-label="Search this chat" title="Search this chat" onclick={() => move("view", () => store.openSearch(b!.id))}><Icon name="search" /></button>
-        <span class="chip-quiet hide-narrow">{HARNESS_NAMES[b.harness] ?? b.harness}{b.model ? ` · ${b.model}` : ""}{b.effort ? ` · ${b.effort}` : ""}</span>
+        <span class="chip-quiet hide-narrow">{HARNESS_NAMES[b.harness] ?? b.harness}{b.model ? ` · ${modelName(b.model)}` : ""}{b.effort ? ` · ${b.effort}` : ""}</span>
         <button type="button" class="btn-ghost hide-narrow" aria-pressed={store.panel === "screen"} onclick={() => move("panel", () => store.toggleScreen())}><Icon name="monitor" /><span>Screen</span></button>
         <button type="button" class="btn-icon" aria-label="Details" title="Details" aria-pressed={store.panel === "details"} onclick={() => move("panel", () => store.toggleDetails())}><Icon name="panel" /></button>
       </span>

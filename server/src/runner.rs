@@ -1685,7 +1685,8 @@ impl App {
             let runs = self.db.task_costs(r.task);
             // What really ran: the run's own report, else what was asked for.
             let ran = id(runs.iter().find_map(|x| x.model.as_deref()).unwrap_or(&r.model));
-            let would = id(&r.shadow_model);
+            // The same name asked twice is the same model, also when an alias ran a version the list doesn't have yet.
+            let would = if r.shadow_model == r.model { ran.clone() } else { id(&r.shadow_model) };
             let differs = ran != would || r.effort.is_some() && r.shadow_effort.is_some() && r.effort != r.shadow_effort;
             let (mut up, mut down) = (0, 0);
             match (p.price(&ran), p.price(&would)) {

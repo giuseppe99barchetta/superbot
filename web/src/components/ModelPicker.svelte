@@ -28,6 +28,12 @@
     Object.assign(pop.style, { left: `${Math.max(8, Math.min(r.left, innerWidth - w - 8))}px`, ...(up ? { bottom: `${innerHeight - r.top + 6}px`, top: "auto" } : { top: `${r.bottom + 6}px` }) });
     pop.style.maxHeight = `${(up ? r.top : innerHeight - r.bottom) - 16}px`;
   }
+  // Claude has both kinds: say which is which. A harness without aliases keeps one plain list.
+  const groups = $derived.by(() => {
+    const opts = c?.opts ?? [], latest = opts.filter((m) => m.latest);
+    if (!latest.length) return [{ head: "Model", opts }];
+    return [{ head: "Always the latest version", opts: [opts[0], ...latest] }, { head: "Exact version", opts: opts.slice(1).filter((m) => !m.latest) }];
+  });
   const save = (body: { model?: string | null; effort?: string | null }) => store.patchBot(body, bot.id);
 </script>
 
@@ -37,12 +43,14 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions: only keeps the field's focus; the buttons inside are the controls -->
 <div id="{idp}-pop" class="mp-pop" popover="auto" bind:this={pop} ontoggle={(e) => { if ((e as ToggleEvent).newState === "open") place(); }} role="group" aria-label="{bot.name}'s model and effort" onmousedown={keepFocus}>
   {#if c}
-    <p class="mp-h">Model</p>
-    <div class="mp-list">
-      {#each c.opts as m (m.id)}
-        <button type="button" aria-pressed={m === c.current} onclick={() => save(modelPatch(list!, bot, m.id))}><span>{m.label}</span>{#if m === c.current}<Icon name="check" />{/if}</button>
-      {/each}
-    </div>
+    {#each groups as g (g.head)}
+      <p class="mp-h">{g.head}</p>
+      <div class="mp-list" role="group" aria-label={g.head}>
+        {#each g.opts as m (m.id)}
+          <button type="button" aria-pressed={m === c.current} onclick={() => save(modelPatch(list!, bot, m.id))}><span>{m.label}</span>{#if m === c.current}<Icon name="check" />{/if}</button>
+        {/each}
+      </div>
+    {/each}
     {#if efforts.length}
       <p class="mp-h">Effort</p>
       <div class="seg mp-seg" role="group" aria-label="Effort">

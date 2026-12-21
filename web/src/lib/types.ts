@@ -168,6 +168,7 @@ export interface Model {
   label: string;
   efforts: string[];
   aliases?: string[];
+  latest?: boolean; // an alias option made by the UI: follows the newest version
 }
 
 export interface Routine {
