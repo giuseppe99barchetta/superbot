@@ -48,9 +48,11 @@ One Rust binary, `botd`. It serves the web app, stores everything in SQLite, and
 
 Each adapter is one file in `server/src/adapters/`. It builds the command line and maps the CLI's JSON lines to events: session, text delta, text, tool, error, and usage.
 
-- **Claude Code**: `claude -p --output-format stream-json --resume <id>`. System prompt via `--append-system-prompt`; the session keeps the first one until it is compacted.
-- **Codex**: `codex exec --json`, then `codex exec resume <id>`. Instructions via `-c developer_instructions=...`. Codex only reads them when a session starts, so later memory edits reach it through the memory file.
-- **Pi**: `pi --mode json --session-dir <bot dir> --session-id <id>`. System prompt via `--append-system-prompt`.
+- **Claude Code**: `claude -p --output-format stream-json --resume <id>`. The message goes on stdin. System prompt via `--append-system-prompt-file`: a `0600` file in `DATA_DIR/bots/<id>/instructions/` (`0700`), deleted when the run ends, or at the next start if botd was killed. The session keeps the first one until it is compacted.
+- **Codex**: `codex exec --json`, then `codex exec resume <id>`. The message goes on stdin (`-`). A new session gets its instructions at the start of its first message, also with `PROMPT_UPDATES=0`.
+- **Pi**: `pi --mode json --session-dir <bot dir> --session-id <id>`. System prompt via `--append-system-prompt`. Not for a machine with other users: the message and the system prompt are still arguments.
+
+Every user of the machine can read a process's arguments with `ps`, so an adapter's `launch` returns the message and the instructions apart from them (`stdin`, `file`). What a Bot writes in its own commands, e.g. `botctl ask "..."`, still shows while the command runs.
 
 All three run with permission prompts off (`--dangerously-skip-permissions` and equivalents). The server is the computer, so treat it that way. Approvals are only asked for by the Bot (`botctl approve`); the harness does not enforce them.
 

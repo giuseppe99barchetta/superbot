@@ -11,9 +11,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 const FAKE_HARNESS: &str = r#"#!/bin/sh
-for PROMPT; do case "$LAST" in --session-id|--resume|resume) SESSION=$PROMPT;; esac; LAST=$PROMPT; done
+for A; do case "$LAST" in --session-id|--resume|resume) SESSION=$A;; --append-system-prompt-file) SYS=$(cat "$A");; esac; LAST=$A; done
+case "$0" in */pi) PROMPT=$LAST;; *) PROMPT=$(cat);; esac
 echo "$BOT_ID $(printf %s "$PROMPT" | tr '\n' ' ')" >> "$FAKE_DIR/runs"
-echo "$BOT_ID $(printf %s "$*" | tr '\n' ' ')" >> "$FAKE_DIR/args"
+echo "$BOT_ID $(printf %s "${SYS:+$SYS }$*" | tr '\n' ' ')" >> "$FAKE_DIR/args"
 echo "start $BOT_RUN $BOT_ID $SESSION $PWD" >> "$FAKE_DIR/log"
 trap 'echo "end $BOT_RUN" >> "$FAKE_DIR/log"' EXIT
 say() { printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$1"; }
@@ -1849,11 +1850,11 @@ fn hidden_bots_stay_out_of_prompts() {
     let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
     let (a, b) = (s.primary(), s.bot("Ben"));
     s.bot("Cat");
-    // The prompt of the Bot is the argument after --append-system-prompt.
+    // The prompt of the Bot is in the file after --append-system-prompt-file.
     let fake = s.dir.join("bin/claude");
     let sh = std::fs::read_to_string(&fake).unwrap();
-    std::fs::write(&fake, sh.replacen('\n', "\nprintf '%s ' \"$@\" > \"$FAKE_DIR/args-$BOT_ID\"\n", 1)).unwrap();
-    let listed = |name: &str| s.read(&format!("args-{a}")).contains(&format!("- {name} (id "));
+    std::fs::write(&fake, sh + "\nprintf %s \"$SYS\" > \"$FAKE_DIR/system-$BOT_ID\"\n").unwrap();
+    let listed = |name: &str| s.read(&format!("system-{a}")).contains(&format!("- {name} (id "));
     s.user(&a, "hi");
     s.idle();
     assert!(listed("Ben") && listed("Cat"));
@@ -4457,6 +4458,56 @@ fn codex_gets_its_instructions_in_the_first_message_so_updates_can_replace_them(
     let runs = s.raw_runs(&b);
     assert!(runs[0].starts_with("[SuperBot instructions.") && runs[0].contains("You are Ben") && runs[0].ends_with("one"), "{}", runs[0]);
     assert!(runs[1].starts_with("[SuperBot update.") && runs[1].contains("Likes tea.") && runs[1].ends_with("two"), "{}", runs[1]);
+}
+
+#[test]
+fn message_instructions_and_memory_reach_the_harness_but_not_its_arguments() {
+    // Also with the updates off: the first message still holds Codex's instructions.
+    for updates in ["1", "0"] {
+        let dir = new_dir();
+        for name in ["claude", "codex"] {
+            let fake = dir.join("bin").join(name);
+            let sh = std::fs::read_to_string(&fake).unwrap();
+            std::fs::write(&fake, sh + "\ntr '\\0' ' ' < /proc/$$/cmdline >> \"$FAKE_DIR/cmdline-$BOT_ID\"\n").unwrap();
+        }
+        let s = Server::with(dir, &[("PROMPT_UPDATES", updates)]);
+        for harness in ["claude", "codex"] {
+            let b = s.bot_on("SECRETBot", harness);
+            let memory = |text: &str| std::fs::write(s.dir.join(format!("data/bots/{b}/MEMORY.md")), text).unwrap();
+            if harness == "codex" {
+                s.script(&b, r#"echo '{"type":"thread.started","thread_id":"th1"}'; echo '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'"#);
+            }
+            memory("SECRET-memory-1");
+            s.user(&b, "SECRET-one");
+            s.idle();
+            memory("SECRET-memory-2");
+            s.user(&b, "SECRET-two");
+            s.idle();
+            let (cmdline, runs) = (s.read(&format!("cmdline-{b}")), s.raw_runs(&b));
+            assert!(!cmdline.is_empty() && !cmdline.contains("SECRET"), "{harness}: {cmdline}");
+            assert!(cmdline.contains(if harness == "claude" { "--resume" } else { "exec resume" }), "{harness}: {cmdline}");
+            assert!(runs.len() == 2 && runs[0].ends_with("SECRET-one") && runs[1].ends_with("SECRET-two"), "{runs:?}");
+            assert_eq!(runs[1].contains("SECRET-memory-2"), updates == "1", "{runs:?}");
+            let args = s.read("args");
+            let given = if harness == "claude" { args.lines().find(|l| l.starts_with(&b)).unwrap() } else { &runs[0] };
+            assert!(given.contains("You are SECRETBot") && given.contains("SECRET-memory-1"), "{harness}: {given}");
+        }
+    }
+}
+
+#[test]
+fn instructions_a_killed_server_left_behind_go_at_the_next_start() {
+    let mut s = Server::start();
+    let b = s.bot("Ben");
+    s.script(&b, "mark started; await never");
+    s.user(&b, "one");
+    s.await_mark("started");
+    let dir = s.dir.join(format!("data/bots/{b}/instructions"));
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    s.stop("KILL");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    s.start_again();
+    until("no instructions left", || !dir.exists());
 }
 
 #[test]

@@ -1,7 +1,8 @@
 //! Pi coding agent CLI: `pi --mode json`. Sessions are files in the Bot's own
 //! session dir, addressed by a fixed --session-id, so resuming is the same call.
+//! shortcut: the message and the system prompt are arguments, so `ps` shows them. Move them before Pi is used on a machine with other users.
 
-use super::{describe, new_uuid, output, str_of, Adapter, AgentEvent, ModelOption, RunInput};
+use super::{describe, new_uuid, output, str_of, Adapter, AgentEvent, Launch, ModelOption, RunInput};
 use serde_json::Value;
 
 pub struct Pi;
@@ -11,7 +12,7 @@ impl Adapter for Pi {
         "pi"
     }
 
-    fn args(&mut self, input: &RunInput, out: &mut Vec<AgentEvent>) -> Vec<String> {
+    fn launch(&mut self, input: &RunInput, out: &mut Vec<AgentEvent>) -> Launch {
         let id = input.session_id.clone().unwrap_or_else(|| format!("s-{}", new_uuid()));
         out.push(AgentEvent::Session(id.clone()));
         let mut a: Vec<String> = vec![
@@ -29,7 +30,7 @@ impl Adapter for Pi {
         // A leading "@" would make pi read a file, so pad it.
         let p = &input.prompt;
         a.extend(["--".into(), if p.starts_with('@') { format!(" {p}") } else { p.clone() }]);
-        a
+        Launch { args: a, ..Default::default() }
     }
 
     fn on_event(&mut self, e: &Value, out: &mut Vec<AgentEvent>) {

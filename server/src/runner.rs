@@ -789,16 +789,15 @@ impl App {
             let (resumes_with_system, in_message) = adapters::get(&bot.harness).map_or((true, false), |a| (a.applies_system_on_resume(), a.instructions_in_message()));
             let mut system = sys.full.clone();
             let mut prompt_now = prompt.clone();
+            let new_in_message = in_message && session.is_none();
+            if new_in_message {
+                prompt_now = format!("{}{prompt}", sys.as_message());
+                system.clear();
+            }
             if settings::get(&self.db, "prompt_updates") == 1 {
                 let at = now();
                 match &session {
-                    None => {
-                        to_record = Some(sys.seen(at));
-                        if in_message {
-                            prompt_now = format!("{}{prompt}", sys.as_message());
-                            system.clear();
-                        }
-                    }
+                    None => to_record = Some(sys.seen(at)),
                     Some(sid) if !resumes_with_system => {
                         let today = Local::now().date_naive();
                         let same_day = |ms: i64| DateTime::from_timestamp_millis(ms).map(|d| d.with_timezone(&Local).date_naive()) == Some(today);
@@ -812,7 +811,6 @@ impl App {
                     Some(_) => {}
                 }
             }
-            let new_in_message = in_message && session.is_none();
             let (system_chars, update_chars) = (
                 if session.is_some() && !resumes_with_system { 0 } else { sys.full.chars().count() },
                 if new_in_message { 0 } else { prompt_now.chars().count() - prompt.chars().count() },
@@ -2227,6 +2225,10 @@ impl App {
     /// After a restart: queued work runs. Interrupted ones are reported, not
     /// re-run, because re-running could repeat actions like sending an email.
     pub fn recover(self: &Arc<Self>) {
+        // Instructions a killed server left behind: no run needs them now.
+        for e in std::fs::read_dir(self.cfg.data_dir.join("bots")).into_iter().flatten().flatten() {
+            let _ = std::fs::remove_dir_all(e.path().join(adapters::INSTRUCTIONS_DIR));
+        }
         for e in std::fs::read_dir(self.cfg.data_dir.join("tmp")).into_iter().flatten().flatten() {
             if let Some(id) = e.file_name().to_str().and_then(|n| n.parse().ok()) {
                 tokio::spawn(async move { clean_tmp(&e.path(), id).await });

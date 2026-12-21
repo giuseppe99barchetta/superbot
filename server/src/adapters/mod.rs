@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use crate::NoSecrets;
 use std::process::Stdio;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::watch;
 
@@ -89,10 +89,47 @@ pub struct RunInput {
     pub state_dir: PathBuf,
 }
 
+/// How to start a harness. Everyone on the machine can read `args` (`ps`): the message and the instructions go in the other two.
+#[derive(Default)]
+pub struct Launch {
+    pub args: Vec<String>,
+    /// Written to stdin, which is then closed. None = no stdin.
+    pub stdin: Option<String>,
+    /// A private file that `args` names: where, and its text. Gone when the run ends.
+    pub file: Option<(PathBuf, String)>,
+}
+
+/// Where a Bot's instructions are while a run needs them, in its `state_dir`.
+pub const INSTRUCTIONS_DIR: &str = "instructions";
+
+/// A file only this user can read, in a folder only this user can open; deleted on drop.
+struct PrivateFile(PathBuf);
+
+impl PrivateFile {
+    fn new(path: PathBuf, text: &str) -> std::io::Result<PrivateFile> {
+        use std::io::Write;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+        if let Some(dir) = path.parent() {
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
+        let file = PrivateFile(path); // from here a failed write deletes it too
+        f.write_all(text.as_bytes())?;
+        Ok(file)
+    }
+}
+
+impl Drop for PrivateFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 pub trait Adapter: Send {
     fn bin(&self) -> &'static str;
-    /// Command-line arguments. May emit events up front (e.g. a session id it chose).
-    fn args(&mut self, input: &RunInput, out: &mut Vec<AgentEvent>) -> Vec<String>;
+    /// The command line and what goes with it. May emit events up front (e.g. a session id it chose).
+    fn launch(&mut self, input: &RunInput, out: &mut Vec<AgentEvent>) -> Launch;
     /// Map one JSON line from the harness to zero or more events.
     fn on_event(&mut self, e: &Value, out: &mut Vec<AgentEvent>);
     /// Does a system prompt given on resume reach the session? Claude Code and Codex fix it when the session starts, so what
@@ -102,7 +139,7 @@ pub trait Adapter: Send {
     }
     /// Must the instructions of a new session go in its first message, not the system prompt? Checked on Codex: instructions in the
     /// system prompt beat any later update in a message, even one that says it is newer. In the first message they are equals,
-    /// and an update replaces them (checked: memory and a full replacement both followed).
+    /// and an update replaces them (checked: memory and a full replacement both followed). Such an adapter ignores `RunInput::system`.
     fn instructions_in_message(&self) -> bool {
         false
     }
@@ -352,15 +389,19 @@ pub async fn run(
         return; // stopped before it began
     }
     let mut out = Vec::new();
-    let args = adapter.args(&input, &mut out);
+    let Launch { args, stdin, file } = adapter.launch(&input, &mut out);
     out.drain(..).for_each(&mut emit);
+    let _file = match file.map(|(path, text)| PrivateFile::new(path, &text)).transpose() {
+        Ok(f) => f,
+        Err(e) => return emit(AgentEvent::Error(format!("Couldn't write the instructions for {}: {e}", adapter.bin()))),
+    };
 
     let mut child = match Command::new(adapter.bin())
         .no_secrets()
         .args(&args)
         .current_dir(&input.cwd)
         .envs(&input.env)
-        .stdin(Stdio::null())
+        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0) // own group, so stop kills the whole tree
@@ -371,6 +412,10 @@ pub async fn run(
         Err(e) => return emit(AgentEvent::Error(format!("Couldn't start {}: {e}", adapter.bin()))),
     };
     let pid = child.id();
+    // Apart from the reading below: a message larger than the pipe never holds it up. A harness that ends without reading it tells its own error.
+    let stdin_task = child.stdin.take().zip(stdin).map(|(mut pipe, text)| tokio::spawn(async move {
+        let _ = pipe.write_all(text.as_bytes()).await;
+    }));
 
     let mut stderr = child.stderr.take().unwrap();
     // Only the end is shown, so only the end is kept: a chatty run can't fill memory.
@@ -387,9 +432,11 @@ pub async fn run(
     let mut lines = BufReader::new(child.stdout.take().unwrap()).split(b'\n');
     let mut saw_error = false;
     let mut aborted = false;
-    loop {
+    let mut reading = true;
+    // Until the harness exits, not just until stdout ends: it may close stdout and live on, and a stop must still reach it.
+    let status = loop {
         tokio::select! {
-            line = lines.next_segment() => match line {
+            line = lines.next_segment(), if reading => match line {
                 Ok(Some(bytes)) => {
                     let Ok(v) = serde_json::from_slice::<Value>(&bytes) else { continue };
                     adapter.on_event(&v, &mut out);
@@ -402,8 +449,9 @@ pub async fn run(
                         emit(e);
                     }
                 }
-                _ => break,
+                _ => reading = false,
             },
+            status = child.wait(), if !reading => break status,
             _ = abort.wait_for(|r| r.is_some()), if !aborted => {
                 aborted = true;
                 if let Some(pid) = pid {
@@ -415,10 +463,13 @@ pub async fn run(
                 }
             }
         }
-    }
+    };
     adapter.finish(&mut out);
     out.drain(..).for_each(&mut emit);
-    let status = child.wait().await;
+    // A process the harness left behind may hold stdin open without reading it.
+    if let Some(t) = stdin_task {
+        t.abort();
+    }
     // A process the harness left behind may still hold stderr open: don't wait on it past a few seconds.
     let stderr = tokio::time::timeout(std::time::Duration::from_secs(5), &mut stderr_task).await.ok().and_then(Result::ok).unwrap_or_default();
     stderr_task.abort();
@@ -594,14 +645,14 @@ mod tests {
             state_dir: home.clone(),
         };
         let mut codex = get("codex").unwrap();
-        codex.args(&input(Some("01a283a4-53ad-7391-ae66-8081678542a8")), &mut Vec::new());
+        codex.launch(&input(Some("01a283a4-53ad-7391-ae66-8081678542a8")), &mut Vec::new());
         // The next run's real totals, then a second turn in the same run.
         let turn = |i: u64, c: u64, o: u64| format!(r#"{{"type":"turn.completed","usage":{{"input_tokens":{i},"cached_input_tokens":{c},"output_tokens":{o}}}}}"#);
         assert_eq!(usage(&mut codex, &turn(41049, 35295, 131)), [(41049 - 25829, 131 - 123, 35295 - 22309, None)]);
         assert_eq!(usage(&mut codex, &turn(56431, 40000, 140)), [(56431 - 41049, 9, 40000 - 35295, None)]);
         // A thread with no session file here: its totals so far are unknown, so its first turn counts nothing.
         let mut codex = get("codex").unwrap();
-        codex.args(&input(Some("no-such-thread")), &mut Vec::new());
+        codex.launch(&input(Some("no-such-thread")), &mut Vec::new());
         assert!(usage(&mut codex, &turn(100, 50, 5)).is_empty());
         assert_eq!(usage(&mut codex, &turn(130, 60, 9)), [(30, 4, 10, None)]);
     }
@@ -631,7 +682,7 @@ mod tests {
             state_dir: home.clone(),
         };
         let mut codex = get("codex").unwrap();
-        codex.args(&input, &mut Vec::new());
+        codex.launch(&input, &mut Vec::new());
         let got = usage(&mut codex, &format!(r#"{{"type":"turn.completed","usage":{{"input_tokens":{i},"cached_input_tokens":{c},"output_tokens":{o}}}}}"#));
         std::fs::remove_dir_all(&home).unwrap();
         got
@@ -764,5 +815,144 @@ mod bounded_reads {
         assert!(started.elapsed() < std::time::Duration::from_millis(200), "{:?}", started.elapsed());
         assert_eq!(slow.join().unwrap(), Some(json!(1)));
         assert_eq!(cached_limits("slow-test", || Some(json!(3))), Some(json!(1)), "then the cache");
+    }
+}
+
+/// What a harness is given, and where: other users of the machine read arguments with `ps`.
+#[cfg(test)]
+mod launching {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    /// Saves its arguments, stdin and instructions file (with the modes of the file and its folder).
+    const SAVE: &str = r#"tr '\0' '\n' < /proc/$$/cmdline > args; cat > stdin
+for a; do [ "$last" = --append-system-prompt-file ] && { cat "$a" > system; stat -c %a "$a" "${a%/*}" > modes; }; last=$a; done"#;
+
+    /// A folder with a fake `claude` and `codex` that run `script` in it.
+    fn fake(case: &str, script: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("superbot-launch-{}-{case}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["claude", "codex"] {
+            std::fs::write(dir.join(name), format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        dir
+    }
+
+    fn input(dir: &Path, prompt: &str, session: Option<&str>) -> RunInput {
+        let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+        RunInput {
+            prompt: prompt.into(), system: "SECRET-system\nline two".into(), session_id: session.map(String::from), cwd: dir.into(),
+            model: Some("m1".into()), effort: Some("high".into()), profile: None,
+            env: HashMap::from([("PATH".into(), path), ("CODEX_HOME".into(), dir.display().to_string())]), state_dir: dir.join("bot"),
+        }
+    }
+
+    /// Runs to the end, never longer than 10 s; the errors it told.
+    async fn go(harness: &str, input: RunInput, abort: watch::Receiver<AbortReason>) -> Vec<String> {
+        let mut errors = Vec::new();
+        let run = run(get(harness).unwrap(), input, abort, |e| if let AgentEvent::Error(e) = e { errors.push(e) });
+        tokio::time::timeout(Duration::from_secs(10), run).await.expect("the run is stuck");
+        errors
+    }
+
+    /// Instructions files there now.
+    fn left(dir: &Path) -> usize {
+        std::fs::read_dir(dir.join("bot").join(INSTRUCTIONS_DIR)).map_or(0, Iterator::count)
+    }
+
+    #[tokio::test]
+    async fn the_message_and_the_instructions_never_are_arguments() {
+        let dir = fake("args", SAVE);
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+        let big = "SECRET è ".repeat(100_000); // over 1 MB, more than one argument may be
+        for harness in ["claude", "codex"] {
+            for session in [None, Some("s-1")] {
+                for prompt in ["SECRET hi\n", "-SECRET", "--SECRET", "-", "@SECRET", big.as_str()] {
+                    let (_stop, abort) = watch::channel(None);
+                    assert!(go(harness, input(&dir, prompt, session), abort).await.is_empty());
+                    assert!(read("stdin") == prompt, "{harness}: the message arrives whole");
+                    let args = read("args");
+                    assert!(!args.contains("SECRET"), "{harness}: {args}");
+                    assert_eq!(session.is_some(), args.contains("\ns-1\n"), "{harness}: {args}");
+                    if harness == "claude" {
+                        assert_eq!((read("system").as_str(), read("modes").as_str()), ("SECRET-system\nline two", "600\n700\n"));
+                    } else {
+                        assert!(args.ends_with("\n-\n"), "{args}");
+                    }
+                    assert_eq!(left(&dir), 0);
+                }
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn stdin_never_holds_up_a_run() {
+        let big = "x".repeat(1 << 20);
+        for (case, script, errors) in [
+            ("unread", "echo 'no credit' >&2; exit 3", vec!["no credit"]),
+            ("held", "sleep 20 <&0 >/dev/null 2>&1 &", vec![]),
+            // Fills stdout before it reads: both sides must move at once.
+            ("both", "head -c 1000000 /dev/zero | tr '\\0' 'y'; echo; cat > stdin", vec![]),
+        ] {
+            let dir = fake(case, script);
+            for harness in ["claude", "codex"] {
+                let (_stop, abort) = watch::channel(None);
+                let started = Instant::now();
+                assert_eq!(go(harness, input(&dir, &big, None), abort).await, errors, "{harness} {case}");
+                assert!(started.elapsed() < Duration::from_secs(9), "{harness} {case}");
+                assert_eq!(left(&dir), 0);
+            }
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    /// Runs `script`, which says it is `ready` and stays there without reading its 1 MB message, and cuts it short.
+    async fn cut_short(case: &str, script: &str) {
+        let dir = fake(case, script);
+        for harness in ["claude", "codex"] {
+            for why in ["stopped", "timeout"] {
+                let _ = std::fs::remove_file(dir.join("ready"));
+                let (stop, abort) = watch::channel(None);
+                let stopper = async {
+                    while !dir.join("ready").exists() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await; // whatever it closed, `run` has seen it
+                    assert_eq!(left(&dir), usize::from(harness == "claude"));
+                    stop.send_replace(Some(why));
+                    Instant::now()
+                };
+                let (errors, stopped) = tokio::join!(go(harness, input(&dir, &"x".repeat(1 << 20), None), abort), stopper);
+                assert!(errors.is_empty() && stopped.elapsed() < Duration::from_secs(3), "{harness} {why}: {errors:?} {:?}", stopped.elapsed());
+                assert_eq!(left(&dir), 0);
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_instructions_are_gone_after_a_stop() {
+        cut_short("stop", ": > ready; sleep 20").await;
+    }
+
+    /// The end of stdout is not the end of the run: a stop and the time limit still reach it.
+    #[tokio::test]
+    async fn a_harness_that_closed_stdout_can_still_be_stopped() {
+        cut_short("eof", "exec 1>&-; : > ready; sleep 20").await;
+    }
+
+    #[tokio::test]
+    async fn without_its_instructions_a_harness_does_not_start() {
+        let dir = fake("nofile", ": > started");
+        std::fs::write(dir.join("bot"), "not a folder").unwrap();
+        let (_stop, abort) = watch::channel(None);
+        let errors = go("claude", input(&dir, "hi", None), abort).await;
+        assert!(errors.len() == 1 && errors[0].starts_with("Couldn't write the instructions for claude"), "{errors:?}");
+        assert!(!dir.join("started").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

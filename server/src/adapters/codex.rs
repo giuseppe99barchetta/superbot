@@ -1,7 +1,7 @@
-//! Codex CLI: `codex exec --json`. Resumes with `codex exec resume <thread id>`.
-//! Codex fixes its instructions when a session starts, so what changed since travels with the next message (see `prompt.rs`).
+//! Codex CLI: `codex exec --json`. Resumes with `codex exec resume <thread id>`. The message goes on stdin, so it doesn't show in `ps`.
+//! The first message of a session holds the instructions (`instructions_in_message`): what changed since travels with the next message (see `prompt.rs`).
 
-use super::{output, read_capped, short, str_of, tool_list, CONFIG_MAX, MAX_ENTRIES, Adapter, AgentEvent, ModelOption, RunInput};
+use super::{output, read_capped, short, str_of, tool_list, CONFIG_MAX, MAX_ENTRIES, Adapter, AgentEvent, Launch, ModelOption, RunInput};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -30,7 +30,7 @@ impl Adapter for Codex {
         false
     }
 
-    fn args(&mut self, input: &RunInput, _out: &mut Vec<AgentEvent>) -> Vec<String> {
+    fn launch(&mut self, input: &RunInput, _out: &mut Vec<AgentEvent>) -> Launch {
         if let Some(id) = &input.session_id {
             let home = input.env.get("CODEX_HOME").cloned().or(std::env::var("CODEX_HOME").ok()).map(PathBuf::from);
             let home = home.or(std::env::var("HOME").ok().map(|h| Path::new(&h).join(".codex")));
@@ -42,10 +42,6 @@ impl Adapter for Codex {
             a.push("resume".into());
         }
         a.extend(["--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox"].map(String::from));
-        // Empty: a new session got its instructions in the first message, or a resume ignores them anyway.
-        if !input.system.is_empty() {
-            a.extend(["-c".into(), format!("developer_instructions={}", Value::String(input.system.clone()))]);
-        }
         if let Some(m) = &input.model {
             a.extend(["-m".into(), m.clone()]);
         }
@@ -56,8 +52,8 @@ impl Adapter for Codex {
         if let Some(id) = &input.session_id {
             a.push(id.clone());
         }
-        a.push(input.prompt.clone());
-        a
+        a.push("-".into()); // the message is on stdin
+        Launch { args: a, stdin: Some(input.prompt.clone()), file: None }
     }
 
     fn on_event(&mut self, e: &Value, out: &mut Vec<AgentEvent>) {

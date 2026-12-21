@@ -1,7 +1,7 @@
 //! Claude Code CLI: `claude -p --output-format stream-json`.
-//! Resumes with `--resume <session id>`. The system prompt is recorded when the session starts, not applied on resume.
+//! The message goes on stdin and the system prompt in a file, so neither shows in `ps`. Resumes with `--resume <session id>`. The system prompt is recorded when the session starts, not applied on resume.
 
-use super::{describe, new_uuid, num, read_capped, run_limited, str_of, tool_list, CONFIG_MAX, Adapter, AgentEvent, ModelOption, RunInput, Turn, UsageDetail};
+use super::{describe, new_uuid, num, read_capped, run_limited, str_of, tool_list, CONFIG_MAX, INSTRUCTIONS_DIR, Adapter, AgentEvent, Launch, ModelOption, RunInput, Turn, UsageDetail};
 use crate::NoSecrets;
 use serde_json::{json, Value};
 
@@ -61,11 +61,12 @@ impl Adapter for Claude {
         false
     }
 
-    fn args(&mut self, input: &RunInput, _out: &mut Vec<AgentEvent>) -> Vec<String> {
+    fn launch(&mut self, input: &RunInput, _out: &mut Vec<AgentEvent>) -> Launch {
         self.id = input.session_id.clone().unwrap_or_else(new_uuid);
+        let file = input.state_dir.join(INSTRUCTIONS_DIR).join(new_uuid()); // a Bot may have several runs at once
         let mut a: Vec<String> = [
             "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-            "--dangerously-skip-permissions", "--append-system-prompt", &input.system,
+            "--dangerously-skip-permissions", "--append-system-prompt-file", &file.display().to_string(),
         ]
         .map(String::from)
         .into();
@@ -88,8 +89,7 @@ impl Adapter for Claude {
                 a.push("--disable-slash-commands".into());
             }
         }
-        a.extend(["--".into(), input.prompt.clone()]);
-        a
+        Launch { args: a, stdin: Some(input.prompt.clone()), file: Some((file, input.system.clone())) }
     }
 
     fn on_event(&mut self, e: &Value, out: &mut Vec<AgentEvent>) {
@@ -363,15 +363,15 @@ mod tests {
     }
 
     #[test]
-    fn a_profile_limits_tools_mcp_and_skills_before_the_prompt() {
+    fn a_profile_limits_tools_mcp_and_skills() {
         let input = |profile| RunInput {
             prompt: "go".into(), system: String::new(), session_id: None, cwd: ".".into(), model: None, effort: None, profile,
             env: Default::default(), state_dir: ".".into(),
         };
-        let args = |p| Claude::default().args(&input(p), &mut Vec::new()).join(" ");
+        let args = |p| Claude::default().launch(&input(p), &mut Vec::new()).args.join(" ");
         assert!(!args(None).contains("--tools") && !args(None).contains("--strict-mcp-config"));
         let chat = args(crate::profile::get("chat"));
-        assert!(chat.contains("--tools Bash,Read,WebFetch,WebSearch --strict-mcp-config --disable-slash-commands") && chat.ends_with("-- go"), "{chat}");
+        assert!(chat.ends_with("--tools Bash,Read,WebFetch,WebSearch --strict-mcp-config --disable-slash-commands"), "{chat}");
         assert!(!args(crate::profile::get("developer")).contains("--disable-slash-commands"));
     }
 
