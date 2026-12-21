@@ -213,8 +213,8 @@ impl Adapter for Claude {
         let efforts: Vec<String> = ["low", "medium", "high", "xhigh", "max"].map(String::from).into();
         [
             ("claude-fable-5-2", "Fable 5.2", "fable"),
-            ("claude-opus-5-5", "Opus 5.5", "opus"),
-            ("claude-sonnet-5-5", "Sonnet 5.5", "sonnet"),
+            ("claude-opus-5-6", "Opus 5.6", "opus"),
+            ("claude-sonnet-5-6", "Sonnet 5.6", "sonnet"),
             ("claude-haiku-5-5", "Haiku 5.5", "haiku"),
         ]
         .map(|(id, label, alias)| ModelOption { id: id.into(), label: label.into(), efforts: efforts.clone(), aliases: vec![alias.into()] })

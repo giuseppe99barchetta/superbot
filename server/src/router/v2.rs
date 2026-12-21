@@ -390,6 +390,9 @@ pub fn prices_default() -> Vec<(&'static str, Price)> {
     let p = |input, output, cache_read, cache_write, source: &str| Price { input, output, cache_read, cache_write, verified: true, source: Some(source.into()) };
     vec![
         ("claude-fable-5-2", p(8.0, 40.0, 0.20, 16.0, PRICE_SOURCE_CLAUDE)),
+        ("claude-opus-5-6", p(4.0, 20.0, 0.20, 8.0, PRICE_SOURCE_CLAUDE)),
+        ("claude-sonnet-5-6", p(2.0, 10.0, 0.10, 4.0, PRICE_SOURCE_CLAUDE)),
+        // 5.5: no longer listed, still priced for the runs already recorded.
         ("claude-opus-5-5", p(4.0, 20.0, 0.20, 8.0, PRICE_SOURCE_CLAUDE)),
         ("claude-sonnet-5-5", p(2.0, 10.0, 0.10, 4.0, PRICE_SOURCE_CLAUDE)),
         ("claude-haiku-5-5", p(0.10, 0.50, 0.01, 0.20, PRICE_SOURCE_CLAUDE)),
@@ -983,6 +986,7 @@ source = "manual"
         assert_eq!((opus.input, opus.verified, opus.source), (5.0, false, None));
         let sonnet = p.price("claude-sonnet-5-5").unwrap();
         assert_eq!((sonnet.input, sonnet.output, sonnet.cache_read, sonnet.cache_write, sonnet.verified), (2.0, 10.0, 0.10, 4.0, true));
+        assert!(crate::adapters::models("claude").iter().all(|m| p.price(&m.id).is_some()), "every listed Claude model has a price");
         assert_eq!(p.price("some-model"), None, "no price is no estimate, never 0");
     }
 

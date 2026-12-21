@@ -948,6 +948,16 @@ impl Db {
               AND id != (SELECT id FROM bots WHERE primary_bot = 1 ORDER BY created_at, rowid LIMIT 1);
             CREATE UNIQUE INDEX IF NOT EXISTS one_primary_bot ON bots(primary_bot) WHERE primary_bot = 1;",
         )?;
+        // Once: what was saved with Opus or Sonnet 5.5 moves to 5.6. A 5.5 picked by hand later stays.
+        c.execute_batch(
+            "BEGIN IMMEDIATE;
+            UPDATE bots SET model = replace(model, '-5-5', '-5-6') WHERE model IN ('claude-opus-5-5', 'claude-sonnet-5-5')
+              AND NOT EXISTS (SELECT 1 FROM kv WHERE key = 'migrated:claude-5.6');
+            UPDATE tasks SET model = replace(model, '-5-5', '-5-6') WHERE model IN ('claude-opus-5-5', 'claude-sonnet-5-5')
+              AND NOT EXISTS (SELECT 1 FROM kv WHERE key = 'migrated:claude-5.6');
+            INSERT OR IGNORE INTO kv (key, value) VALUES ('migrated:claude-5.6', 1);
+            COMMIT;",
+        ).inspect_err(|_| { let _ = c.execute_batch("ROLLBACK"); })?;
         // Work that a version without tasks left open, or closed on its own after a rollback.
         c.execute_batch(
             "INSERT INTO tasks (id, bot_id, asker_id, status, created_at)
@@ -2630,6 +2640,25 @@ mod tests {
         db.set_router_text(Some("enabled = false"), "user", None).unwrap();
         db.set_router_text(None, "user", None).unwrap();
         assert_eq!((db.policy_ver(), db.router_text()), (Some(2), None));
+    }
+
+    #[test]
+    fn moves_claude_5_5_to_5_6_once() {
+        let dir = std::env::temp_dir().join(format!("superbot-56-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.sqlite");
+        let db = Db::open(&path).unwrap();
+        let bot = |m| db.create_bot(m, "c", "s", "claude", Some(m), false).id;
+        let ids = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "opus"].map(bot);
+        db.del_kv("migrated:claude-5.6"); // as a database of the version before
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        let models = ids.map(|id| db.bot(&id).unwrap().model.unwrap());
+        assert_eq!(models, ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "opus"]);
+        let picked = db.create_bot("by hand", "c", "s", "claude", Some("claude-opus-5-5"), false).id;
+        drop(db);
+        assert_eq!(Db::open(&path).unwrap().bot(&picked).unwrap().model.as_deref(), Some("claude-opus-5-5"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
