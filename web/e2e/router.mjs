@@ -26,7 +26,7 @@ const stats = { from: T - 7 * 864e5, to: T, total: sums, before: sums, groups: {
   contextBuckets: [], callsPast: { total: 0, over100k: 0, over150k: 0, over200k: 0, over250k: 0 }, topSessions: [], tools: [], toolResultBytes: 0, ends: [{ end: "done", runs: 3 }], odd: { zeroTokenRuns: 0, partialRuns: 0, retriedRuns: 0, unknownCostRuns: 0, noUsageRuns: 0 }, rateLimits: [], suggestions: [],
   router: { tasks: 3, byLevel: [grp("mid", 1), grp("high", 1, 100)], bySource: [], tokensByModel: [], chains: 2, chainsUp: 1, chainsUpPct: 50, estSavedUsd: 2.5, estWastedUsd: 0.4, estNetUsd: 2.1, unpricedTasks: 1 } };
 // Router v2: what the server sends with a v2 policy.
-let v2 = false, version = 2, decided = false, allowed = false;
+let v2 = false, version = 2, decided = false, allowed = false, stuck = false;
 const win = (used, min, stale = false) => ({ used, seenAt: Date.now() - min * 60_000, stale, rejected: false });
 const price = (model, o = {}) => ({ model, input: 4, output: 20, cacheRead: 0.2, cacheWrite: 8, verified: true, source: "https://platform.claude.com/docs/en/about-claude/pricing (2026-12-20)", override: false, ...o });
 const view2 = () => {
@@ -40,10 +40,14 @@ const view2 = () => {
     history: [{ id: 3, source: "tuning", note: "proposal #4", createdAt: T - 36e5 }, { id: 2, source: "user", note: null, createdAt: T - 864e5 }] };
 };
 const tasks2 = [
-  { ...tasks[0], kind: "docs", route: route({ source: "shadow", level: null, model: "opus", harness: "claude", reason: null, caps: null, signals: null,
+  { ...tasks[2], model: "haiku", route: route({ source: "manual", level: null, model: "haiku", harness: "claude", cap: null, reason: "kind docs → mid", caps: [], signals: { codes: [], triggers: [] },
+    shadow: { level: "mid", model: "sonnet", effort: "medium", source: "kind", reason: "kind docs → mid" } }) },
+  { ...tasks[1], id: 15, title: "Third attempt", text: "Third attempt", createdAt: T - 5e5, route: route({ model: "opus", effort: "medium", level: "high", step: 2, source: "escalate:repeated_test_failure", harness: "claude", cap: "max steps", reason: "chain at high; repeated_test_failure: no escalation (max steps)",
+    caps: [{ cap: "unknown claude week", ageMin: 500 }], signals: { codes: ["tests_failed", "tests_failed"], triggers: ["repeated_test_failure"] } }) },
+  { ...tasks[0], kind: "docs", model: null, route: route({ source: "shadow", level: null, model: "", harness: "claude", reason: null, caps: null, signals: null,
     shadow: { level: "mid", model: "sonnet", effort: "medium", source: "kind", reason: "kind docs → mid" } }) },
   { ...tasks[1], route: route({ model: "gpt-6.3-astra", effort: "high", level: "high", step: 1, source: "fallback_switch", harness: "codex", switchedFrom: "claude", ctxMode: "handoff",
-    cap: "claude 5h 0.83", reason: "kind security → high; claude waits → codex", caps: [{ cap: "claude 5h 0.83", ageMin: 4 }], signals: ["review_rejected"], budget: { chainUsd: 3.2, soft: 5, hard: 15, state: "ok" } }) },
+    cap: "claude 5h 0.83", reason: "kind security → high; claude waits → codex", caps: [{ cap: "claude 5h 0.83", ageMin: 4 }], signals: { codes: ["review_rejected"], triggers: [] }, budget: { chainUsd: 3.2, soft: 5, hard: 15, state: "ok" } }) },
 ];
 const stats2 = { ...stats, router: { ...stats.router, pricesVerified: false, byKind: [{ key: "security", chains: 4, successPct: 75, escalated: 1, rejected: 1, avgCostUsd: 2.4 }],
   shadow: { tasks: 8, changed: 3, agreePct: 62.5, estNowUsd: 9.4, estShadowUsd: 6.1, unpricedTasks: 0, byKind: [{ key: "docs", tasks: 5, changed: 3, dearer: 0, cheaper: 3 }] } } };
@@ -57,11 +61,12 @@ const srv = http.createServer(async (q, r) => {
   if (u === "/api/state") return json(r, { me: { name: "G" }, harnesses: ["claude"], defaultHarness: "claude", bots: [bot], paused: {} });
   if (u === "/api/settings") return json(r, { settings: [S("max_workers", 3, 1, 10)], telegram: { on: false } });
   if (v2 && u === "/api/router/convert") { puts.push("convert"); return json(r, { text: "version = 2\nshadow_mode = true\n", warnings: ["escalate_after_rounds is gone"] }); }
-  if (v2 && u.startsWith("/api/router/history/")) { puts.push(u); return json(r, view2()); }
-  if (v2 && u.startsWith("/api/router/proposals/")) { const b = await body(q); puts.push(`${u} ${b.action}`); decided = true; return json(r, { message: `Proposal #5 ${b.action === "approve" ? "applied" : "rejected"}.` }); }
+  if (v2 && u.startsWith("/api/router/history/")) { puts.push(u); return stuck ? json(r, { error: "Version #2 can't be used now" }, 409) : json(r, view2()); }
+  if (v2 && u.startsWith("/api/router/proposals/")) { const b = await body(q); puts.push(`${u} ${b.action}`); if (stuck) return json(r, { error: "Can't apply it to the policy as it is now (kind.docs is locked): it was set aside." }, 409); decided = true; return json(r, { message: `Proposal #5 ${b.action === "approve" ? "applied" : "rejected"}.` }); }
   if (v2 && u === "/api/tasks/13/budget") { const b = await body(q); puts.push(`budget ${b.extra_usd}`); allowed = true; return json(r, {}); }
-  if (v2 && u === "/api/tasks/13") return json(r, { ...tasks2[1], result: "done", usage: null, chainOver: allowed ? null : { root: 13, chainUsd: 16.4, hardUsd: 15 } });
-  if (v2 && u === "/api/tasks/12") return json(r, { ...tasks2[0], result: "done", usage: null, chainOver: null });
+  if (v2 && u === "/api/tasks/13") return json(r, { ...tasks2.find((t) => t.id === 13), result: "done", usage: null, chainOver: allowed ? null : { root: 13, chainUsd: 16.4, hardUsd: 15 } });
+  const plain = v2 && tasks2.find((t) => t.id !== 13 && u === `/api/tasks/${t.id}`);
+  if (plain) return json(r, { ...plain, result: "done", usage: null, chainOver: null });
   if (v2 && u === "/api/tasks") return json(r, tasks2);
   if (v2 && u === "/api/stats") return json(r, stats2);
   if (u === "/api/router" && m === "GET") return json(r, v2 ? view2() : view());
@@ -140,7 +145,7 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
     // Decisions and the estimate
     await p.locator(".rt-recent li").first().waitFor();
     const rec = await p.locator(".rt-recent").innerText();
-    ok(/sonnet · bugfix/.test(rec) && /opus · escalated/.test(rec) && /manual/.test(rec) && /capped: week 0.86/.test(rec), `${tag}: latest decisions with badges`);
+    ok(/sonnet · bugfix/.test(rec) && /opus · escalated/.test(rec) && /manual/.test(rec) && /Limited by: Claude week at 86%/.test(rec), `${tag}: latest decisions with badges`);
     ok(/\$2\.10/.test(await p.locator("#set-router .fine", { hasText: "Estimated saving" }).innerText()) && /estimate/.test(await p.locator("#set-router .fine", { hasText: "Estimated saving" }).innerHTML()), `${tag}: saving labelled as estimate`);
     await p.locator("#set-router .rt-recent").scrollIntoViewIfNeeded(); await shot("3-decisioni");
     // Restore default asks first
@@ -183,7 +188,7 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
       await p.locator("#set-go-router").click(); await p.locator("#set-router textarea").waitFor();
     };
     await openRouter();
-    ok(/v2 · Shadow/.test(await p.locator(".rt-status").first().innerText()), `${tag}: version and mode`);
+    ok(/Shadow, nothing changes yet · policy v2/.test(await p.locator(".rt-status").first().innerText()), `${tag}: version and mode`);
     const q = await p.locator(".rt-quota").innerText();
     ok(/Claude 5h 51% · 3 minutes ago/.test(q) && /Claude week 83%.*too old/.test(q) && /Codex week: no data/.test(q), `${tag}: quotas with their age; no data isn't zero`);
     await see("#set-router .rt-status", "1-stato");
@@ -193,21 +198,38 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
     await see("#set-router h5:has-text('Shadow report')", "2-shadow");
     const regions = p.locator("#set-router [role=region]");
     ok(await regions.count() === 3 && (await regions.evaluateAll((a) => a.every((e) => e.tabIndex === 0 && e.getAttribute("aria-label") && e.querySelector("caption")))), `${tag}: tables in labelled focusable regions`);
-    ok(/not reported/.test(await regions.last().innerText()) && /sonnet-5-5\s*not verified/i.test(await regions.last().innerText()), `${tag}: prices, Codex cache writes, unverified badge`);
+    ok(/not reported/.test(await regions.last().innerText()) && /sonnet-5-5\s*not verified/i.test(await regions.last().innerText()) && /checked 2026-12-20/.test(await regions.last().innerText()), `${tag}: prices, Codex cache writes, unverified badge`);
     await see("#set-router h5:has-text('Prices')", "4-prezzi");
     await see("#set-router h5:has-text('Weekly proposals')", "3-proposte");
-    ok(await p.getByRole("button", { name: "Approve proposal 6" }).count() === 0, `${tag}: a proposal on trial can't be approved`);
+    ok(/Every task still runs on its Bot's model/.test(await p.locator("#set-router .field-switch").innerText()), `${tag}: shadow says that nothing changes`);
+    const order = await p.locator("#set-router h5").evaluateAll((a) => a.map((e) => e.textContent.trim().split(" ").slice(0, 2).join(" ")));
+    ok(order.indexOf("Weekly proposals") === 0 && order.indexOf("Policy") > order.indexOf("Latest decisions"), `${tag}: open proposals first, the editor after the results (${order.join(", ")})`);
+    const prop = await p.locator("#set-router .rt-list").first().innerText();
+    ok(/Docs tasks: mid → low/.test(prop) && /Group dev, daily limit: \$120 → \$140/.test(prop) && /on trial since \d/.test(prop), `${tag}: proposals in words, with the trial's start`);
+    ok(await p.locator("#set-router .rt-unv", { hasText: "estimate, unverified prices" }).count() === 3, `${tag}: every estimate says its prices aren't verified`);
+    const tiny = await p.locator("#set-router *").evaluateAll((a) => a.filter((e) => e.offsetParent && !e.closest(".sr-only") && [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()) && parseFloat(getComputedStyle(e).fontSize) < 12).map((e) => e.textContent.trim().slice(0, 20)));
+    ok(tiny.length === 0, `${tag}: no text under 12px (${tiny.slice(0, 3).join("|")})`);
+    if (!phone) ok(await p.locator("#set-router [aria-label='Model prices']").evaluate((e) => e.scrollWidth <= e.clientWidth + 1), `${tag}: the price table fits`);
+    // The answer to an action is on screen, has the focus, and never marks the editor as wrong.
+    const answered = async (re) => { const m = p.locator("#set-router .rt-done, #set-router .field-err").filter({ hasText: re }); await m.waitFor();
+      return await m.evaluate((e) => { const r = e.getBoundingClientRect(), s = e.closest(".set-body").getBoundingClientRect(); return document.activeElement === e && r.top >= Math.max(0, s.top) - 1 && r.bottom <= Math.min(innerHeight, s.bottom) + 1; }) && (await p.locator("#set-router textarea").getAttribute("aria-invalid")) === null; };
+    stuck = true;
+    await p.getByRole("button", { name: "Approve: Docs tasks: mid → low" }).click();
+    ok(await answered(/kind\.docs is locked/), `${tag}: a refused approval is answered in place`);
+    await shot("3b-rifiutata");
+    await p.getByRole("button", { name: "Restore version 2" }).click(); await p.locator("dialog.dlg-confirm button[value=ok]").click();
+    ok(await answered(/can't be used now/), `${tag}: a refused restore is answered in place`);
+    stuck = false; puts = [];
+    ok(await p.getByRole("button", { name: /^Approve: Group dev/ }).count() === 0, `${tag}: a proposal on trial can't be approved`);
     await p.getByRole("button", { name: "Restore version 2" }).click();
     ok(/Restore version #2\?/.test(await p.locator("dialog.dlg-confirm").innerText()) && !puts.length, `${tag}: restore asks first`);
     await p.locator("dialog.dlg-confirm button[value=ok]").click();
-    await p.locator(".bk-note", { hasText: "Version #2 restored" }).waitFor();
-    ok(puts.includes("/api/router/history/2/restore"), `${tag}: restore posted`);
-    await p.getByRole("button", { name: "Turn off shadow" }).click(); await p.locator("dialog.dlg-confirm button[value=ok]").click();
-    await p.locator(".rt-status", { hasText: "v2 · Active" }).waitFor();
+    ok(await answered(/Version #2 restored/) && puts.includes("/api/router/history/2/restore"), `${tag}: restore posted`);
+    await p.getByRole("button", { name: "Start routing" }).click(); await p.locator("dialog.dlg-confirm button[value=ok]").click();
+    await p.locator(".rt-status", { hasText: "Active · policy v2" }).waitFor();
     ok(/^shadow_mode = false$/m.test(puts.at(-1).text), `${tag}: shadow off saved in the text`);
-    await p.getByRole("button", { name: "Approve proposal 5" }).click();
-    await p.locator(".bk-note", { hasText: "applied" }).waitFor();
-    ok(puts.includes("/api/router/proposals/5 approve"), `${tag}: approve posted, message shown`);
+    await p.getByRole("button", { name: "Approve: Docs tasks: mid → low" }).click();
+    ok(await answered(/Applied: Docs tasks: mid → low\. Undo it from Policy history/) && puts.includes("/api/router/proposals/5 approve"), `${tag}: approve posted, message shown`);
     ok(!(await p.evaluate(() => [...document.querySelectorAll("dialog[open] .set-body")].some((e) => e.scrollWidth > e.clientWidth + 1))), `${tag}: no horizontal page scroll`);
     if (phone) {
       const small = await p.locator("#set-router button").evaluateAll((a) => a.filter((e) => e.offsetParent && !e.classList.contains("rt-link") && e.getBoundingClientRect().height < 43.5).length);
@@ -227,10 +249,17 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
       await p.locator(".rd summary").click();
     };
     await openTask("Fix the login bug");
-    ok(/Applied: opus \(Bot\) · Would have picked: sonnet\/medium mid/.test(await p.locator(".rd-line").innerText()) && /kind docs → mid/.test(await p.locator(".rd dl").innerText()), `${tag}: shadow decision on the task`);
+    ok(/Ran on: default model \(the Bot's model\) · Router would pick: sonnet, medium effort \(level mid\)/.test(await p.locator(".rd-line").innerText()) && /Its reason\s*kind docs → mid/.test(await p.locator(".rd dl").innerText()), `${tag}: shadow decision on the task`);
+    await openTask("Rename a file");
+    const man = await p.locator(".rd dl").innerText();
+    ok(/Ran on\s*haiku/.test(man) && /named this model/.test(man) && /Router would pick\s*sonnet, medium effort \(level mid\)/.test(man), `${tag}: a model named by hand has its own reason`);
+    await openTask("Third attempt");
+    const third = await p.locator(".facts").innerText();
+    ok(/Limited by: no more steps up/.test(third) && !/Lowered/.test(third) && /Claude week: no recent reading/.test(third) && /Signals\s*tests failed, tests failed/.test(third), `${tag}: a step refused isn't "lowered"; signals as the server sends them`);
+    ok(await p.locator(".rd summary").evaluate((e) => getComputedStyle(e).display === "list-item" && e.getBoundingClientRect().height >= (innerWidth < 720 ? 40 : 20)), `${tag}: "Why this model" keeps its marker`);
     await openTask("Audit the auth code");
     const why = await p.locator(".rd dl").innerText();
-    ok(/gpt-6\.3-astra\/high · level high/.test(why) && /claude 5h 0\.83 \(read 4 min before\)/.test(why) && /review_rejected/.test(why) && /own skills/.test(why) && /handoff/.test(why) && /soft \$5\.00, hard \$15\.00/.test(why), `${tag}: model, effort, reason, limits, signals, switch, context, budget`);
+    ok(/gpt-6\.3-astra, high effort · level high/.test(why) && /Claude 5h at 83% \(read 4 min before\)\s*applied/.test(why) && /review rejected/.test(why) && /own skills/.test(why) && /Moved from Claude Code to Codex/.test(await p.locator(".rd-line").innerText()) && /handoff/.test(why) && /soft \$5\.00, hard \$15\.00/.test(why), `${tag}: model, effort, reason, limits, signals, switch, context, budget`);
     await see(".rd", "5-dettaglio");
     ok(!/(^|\n)opus/.test(await p.locator(".facts").innerText()), `${tag}: the model shown is the one it switched to`);
     ok(/over its budget: \$16\.40 of \$15\.00/.test(await p.locator(".facts").innerText()), `${tag}: chain over budget on the task`);
@@ -254,7 +283,7 @@ v2 = false; saved = null;
   ok(cards.some((c) => /sonnet · bugfix/.test(c)) && cards.some((c) => /opus · escalated/.test(c)) && cards.some((c) => /manual/.test(c)), "tasks board: badge on each card");
   await p.locator(".kanban-card", { hasText: "Audit" }).click();
   await p.locator("dd [data-route]").waitFor();
-  ok(/opus · escalated/.test(await p.locator("dd [data-route]").innerText()) && /Lowered by a limit: week 0.86/.test(await p.locator(".facts").innerText()), "task detail: badge and cap");
+  ok(/opus · escalated/.test(await p.locator("dd [data-route]").innerText()) && /Limited by: Claude week at 86%/.test(await p.locator(".facts").innerText()), "task detail: badge and cap");
   if (shots) await p.screenshot({ path: path.join(shots, "desktop-task.png") });
   await ctx.close();
 }

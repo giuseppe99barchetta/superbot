@@ -145,7 +145,7 @@ input[role="switch"]:disabled { opacity: .45; cursor: not-allowed; }
 .set-sub { margin: 0 0 6px; font-size: var(--t-sm); color: var(--fg-dim); }
 .field-step label .range { font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
 .set-sec > .seg { margin: 10px 0 2px; }
-.set-body h5 { display: flex; gap: 6px; margin: 18px 0 8px; font-size: var(--t-sm); font-weight: var(--w-semi); color: var(--fg-dim); }
+.set-body h5 { display: flex; align-items: baseline; gap: 6px; margin: 18px 0 8px; font-size: var(--t-sm); font-weight: var(--w-semi); color: var(--fg-dim); }
 .set-body .fine { margin: 10px 0 0; }
 .set-body .d-empty { margin-top: 12px; }
 .field-step .btn-ghost { box-shadow: inset 0 0 0 1px var(--line); }

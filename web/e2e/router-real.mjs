@@ -31,7 +31,7 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
   const first = await ta.inputValue();
   ok(/^version = 2/m.test(first) && /^shadow_mode = true/m.test(first), `${name}: a new install gets the v2 policy in shadow from the real server`);
   const st = await status.innerText();
-  ok(/v2 · Shadow/.test(st) && /built-in/.test(st), `${name}: status (${st.replace(/\s+/g, " ")})`);
+  ok(/Shadow, nothing changes yet · policy v2/.test(st) && /built-in/.test(st), `${name}: status (${st.replace(/\s+/g, " ")})`);
   ok(/Claude 5h: no data/.test(await p.locator(".rt-quota").innerText()), `${name}: no quota reading is shown as no data`);
   ok(/claude-opus-5-5/.test(await p.locator("#set-router [aria-label='Model prices']").innerText()), `${name}: built-in prices`);
   ok(/No shadow decision/.test(await p.locator("#set-router").innerText()) && /No open proposal/.test(await p.locator("#set-router").innerText()), `${name}: empty report and proposals`);
@@ -44,12 +44,12 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
   const claude = first.replace(/\[levels\.codex\][^[]*\n(?=\[\[rule)/, "");
   await save(claude);
   ok((await api()).saved && (await api()).version === 2, `${name}: a Claude-only v2 policy saves`);
-  await p.getByRole("button", { name: "Turn off shadow" }).click(); await p.locator("dialog.dlg-confirm button[value=ok]").click();
-  await status.filter({ hasText: "v2 · Active" }).waitFor();
+  await p.getByRole("button", { name: "Start routing" }).click(); await p.locator("dialog.dlg-confirm button[value=ok]").click();
+  await status.filter({ hasText: "Active · policy v2" }).waitFor();
   ok((await api()).shadow === false, `${name}: shadow off, saved by the real server`);
   const v1 = 'enabled = true\nbots = []\nstart = "mid"\n\n[levels.claude]\nlow = { model = "haiku" }\nmid = { model = "sonnet" }\nhigh = { model = "opus" }\n';
   await save(v1);
-  ok(/v1 · On/.test(await status.innerText()), `${name}: a v1 policy is still v1`);
+  ok(/On · policy v1/.test(await status.innerText()), `${name}: a v1 policy is still v1`);
   await p.getByRole("button", { name: "Convert to v2" }).click();
   await note.filter({ hasText: "Converted to v2" }).waitFor();
   ok((await api()).version === 1, `${name}: converting saves nothing`);
@@ -57,7 +57,7 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
   ok((await api()).version === 2 && (await api()).shadow === true, `${name}: the converted text saves as v2 in shadow`);
   const before = (await api()).history[1];
   await p.getByRole("button", { name: `Restore version ${before.id}` }).click(); await p.locator("dialog.dlg-confirm button[value=ok]").click();
-  await note.filter({ hasText: `Version #${before.id} restored` }).waitFor();
+  await p.locator(".rt-done", { hasText: `Version #${before.id} restored` }).waitFor();
   ok((await api()).version === 1 && (await api()).history[0].source === "restore", `${name}: restore from the history brings v1 back`);
   if (shots) await p.screenshot({ path: path.join(shots, `reale-${name}-storico.png`) });
   // Stats: no routed task yet, so no card, and no error

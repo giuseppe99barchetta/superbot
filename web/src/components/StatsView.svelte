@@ -153,7 +153,7 @@
         <tbody>{#each r.byLevel as g (g.key)}<tr><th scope="row">{g.key}</th><td>{g.tasks}</td><td>{usd(g.costUsd)}</td><td>{Math.round(g.upPct)}%</td></tr>{/each}</tbody></table></div>
       <ul class="stat-list">
         <li><b>Chains that went up a level</b><span>{r.chainsUp} of {r.chains} ({Math.round(r.chainsUpPct)}%)</span></li>
-        <li><b>Estimated saving, net</b><span>{usd(r.estNetUsd)} <small>est.</small></span></li>
+        <li><b>Estimated saving, net</b><span>{usd(r.estNetUsd)} {#if r.pricesVerified === false}<span class="tag rt-unv">est., unverified prices</span>{:else}<small>est.</small>{/if}</span></li>
       </ul>
       <p class="fine">Estimate: the tasks' cost at the Bot's own model, minus the cost at the model picked, minus the attempts that had to be redone. It uses the prices in the policy, not what each model would really have used.{r.unpricedTasks ? ` ${r.unpricedTasks} task${r.unpricedTasks > 1 ? "s" : ""} without a price are left out.` : ""} Tasks with a model you named are not counted.</p>
     {/if}
@@ -200,4 +200,5 @@
   td, th { font-variant-numeric: tabular-nums; }
   .bar { position: absolute; inset: 0 auto 0 0; background: var(--bg-active); z-index: 0; pointer-events: none; }
   @media (max-width: 40rem) { .stat-line { grid-template-columns: 1fr 3rem; } .stat-line svg { display: none; } }
+  .rt-unv { background: var(--attn-soft); color: var(--fg); }
 </style>

@@ -98,7 +98,7 @@ export interface Task {
 /** The fields after `step` come from router v2; null on a v1 decision, absent on an older server. */
 export interface TaskRoute {
   level: string | null; model: string; effort: string | null; source: string; cap: string | null; step: number;
-  harness?: string; reason?: string | null; caps?: { cap: string; ageMin: number | null }[] | null; signals?: string[] | null;
+  harness?: string; reason?: string | null; caps?: { cap: string; ageMin: number | null }[] | null; signals?: { codes: string[]; triggers: string[] } | null;
   ctxMode?: string | null; switchedFrom?: string | null; budget?: { chainUsd: number; soft: number; hard: number; state: string } | null;
   shadow?: { level: string | null; model: string | null; effort: string | null; source: string; reason: string | null } | null;
 }

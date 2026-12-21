@@ -229,14 +229,14 @@
       </ol>
       <dl class="facts">
         <dt>Task</dt><dd>#{task.id}{task.attempts > 1 ? ` · attempt ${task.attempts}` : ""}</dd>
-        <dt>Model</dt><dd>{task.route?.switchedFrom && task.route.source === "fallback_switch" ? task.route.model : task.model || b?.model || "Default model"}{#if routeBadge(task)} <span class="tag" data-route>{routeBadge(task)}</span>{/if}</dd>{#if task.route}<dt></dt><dd><RouteDetail task={task} bot={b?.model} /></dd>{/if}
+        <dt>Model</dt><dd>{task.route?.switchedFrom && task.route.source === "fallback_switch" ? task.route.model : task.model || b?.model || "Default model"}{#if routeBadge(task)} <span class="tag" data-route>{task.route?.source === "fallback_switch" ? "switched" : routeBadge(task)}</span>{/if}</dd>{#if task.route}<dt></dt><dd><RouteDetail task={task} /></dd>{/if}
         {#if detail?.usage}
           <dt>Tokens</dt><dd class="num">{tokens(detail.usage.input)} in · {tokens(detail.usage.output)} out</dd>
           {#if costText(detail.usage.costUsd, detail.usage.costUnverifiedUsd)}<dt>Cost</dt><dd>{costText(detail.usage.costUsd, detail.usage.costUnverifiedUsd)} API-equivalent</dd>{/if}
           {#if detail.usage.costUnknownRuns}<dt></dt><dd class="fine">{detail.usage.costUnknownRuns} run{detail.usage.costUnknownRuns > 1 ? "s" : ""} without a cost: it can't be told.</dd>{/if}
           {#if detail.usage.partialRuns}<dt></dt><dd class="fine">{detail.usage.partialRuns} run{detail.usage.partialRuns > 1 ? "s were" : " was"} cut short: tokens are what it showed.</dd>{/if}
         {:else if full === "loading"}<dt>Tokens</dt><dd>Loading…</dd>{/if}
-        {#if detail?.chainOver}{@const over = detail.chainOver}<dt>Budget</dt><dd role="status">Chain #{over.root} is over its budget: {money(over.chainUsd)} of {money(over.hardUsd)}. It gets no new run.{#if store.password} <button type="button" class="btn sm" onclick={() => allow(task.id, over.root)}>Allow $5 more</button>{/if}</dd>{/if}
+        {#if detail?.chainOver}{@const over = detail.chainOver}<dt>Budget</dt><dd role="status">Chain #{over.root} is over its budget: {money(over.chainUsd)} of {money(over.hardUsd)}. It gets no new run.{#if store.password}<br><button type="button" class="btn sm" style="margin-top: 6px" onclick={() => allow(task.id, over.root)}>Allow $5 more</button>{/if}</dd>{/if}
         {#if detail?.error || task.error}<dt>Error</dt><dd class="t-err">{detail?.error || task.error}</dd>{/if}
       </dl>
       <section class="said" aria-label="Messages of this task">
