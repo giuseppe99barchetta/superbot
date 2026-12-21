@@ -298,8 +298,13 @@ fn stdout(o: &Output) -> String {
 }
 
 #[track_caller]
-fn until(what: &str, mut ready: impl FnMut() -> bool) {
-    let end = Instant::now() + Duration::from_secs(20);
+fn until(what: &str, ready: impl FnMut() -> bool) {
+    until_for(20, what, ready);
+}
+
+#[track_caller]
+fn until_for(secs: u64, what: &str, mut ready: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(secs);
     while !ready() {
         assert!(Instant::now() < end, "timed out waiting for: {what}");
         std::thread::sleep(Duration::from_millis(20));
@@ -7186,4 +7191,97 @@ fn a_share_dir_that_stops_working_is_reported_until_it_works() {
     warned(true);
     other.unlock().unwrap();
     warned(false);
+}
+
+/// AC17 and AC18: the admin's page has the other person's Bots and numbers, nothing they wrote; the others have no page.
+#[test]
+fn the_system_page_is_the_admins_and_holds_no_text() {
+    let (one, two) = (new_dir(), new_dir());
+    let share = one.join("share");
+    std::fs::create_dir(&share).unwrap();
+    settled(&share);
+    let env: &'static str = share.display().to_string().leak();
+    for d in [&one, &two] {
+        room(d, 7.1, 0.0, 0.0);
+    }
+    let admin = Server::with(one, &[("AUTH_PASSWORD", "pw"), ("SHARE_DIR", env), ("SHARE_ADMIN", "1"), ("USER_NAME", "Boss")]);
+    let anna = Server::with(two, &[("AUTH_PASSWORD", "pw"), ("SHARE_DIR", env), ("USER_NAME", "Anna")]);
+    let zoe = anna.bot("Zoe");
+    anna.script(&zoe, HOLD);
+    let seen = updates(&anna);
+    let primary = anna.primary();
+    let auth = bot_auth(&anna);
+    let dir = anna.dir.join("SENTINEL-folder");
+    std::fs::create_dir(&dir).unwrap();
+    let id = anna.delegate(&primary, &["Zoe", "SENTINEL-text", "--title", "SENTINEL-title", "--dir", dir.to_str().unwrap()]);
+    anna.await_mark(&format!("at-{id}"));
+
+    let load = || admin.json("GET", "/api/load?hours=1", Value::Null);
+    let person = |v: &Value| v["people"].as_array().unwrap().iter().find(|p| p["name"] == "Anna").cloned();
+    until_for(40, "her numbers", || person(&load()).is_some_and(|p| p["bots"][0]["mem"]["now"].as_u64() > Some(0)));
+    let v = load();
+    let p = person(&v).unwrap();
+    assert_eq!((&p["bots"][0]["name"], &p["bots"][0]["busy"], &p["tasks"], &p["live"]), (&json!("Zoe"), &json!(true), &json!(1), &json!(true)), "{p}");
+    let n = |v: &Value| v["mem"]["now"].as_u64().unwrap();
+    let bots: u64 = v["people"].as_array().unwrap().iter().flat_map(|p| p["bots"].as_array().unwrap()).map(n).sum();
+    assert_eq!(bots + n(&v["other"]) + n(&v["unmatched"]), n(&v["used"]), "AC15: {v}");
+    assert_eq!((&v["room"]["places"], &v["room"]["why"], &v["sum"]["kept"]), (&json!(6), &Value::Null, &json!(0)), "7 places, one taken: {v}");
+
+    let mut texts = vec![v.to_string(), admin.json("GET", "/api/load/explain", Value::Null).to_string()];
+    texts.extend(std::fs::read_dir(&share).unwrap().map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap()));
+    assert!(texts.len() > 5 && texts.iter().any(|t| t.contains("Zoe")) && !share.join(format!("{}.use", admin.port)).exists());
+    assert!(texts.iter().all(|t| !t.contains("SENTINEL")), "{texts:?}");
+    assert!(!seen.lock().unwrap().iter().any(|e| e.to_string().contains(".use") || e["type"] == "load"), "no events of its own");
+
+    for path in ["/api/load", "/api/load/explain"] {
+        assert_eq!(anna.http("GET", path, Value::Null).0, 404);
+        assert_eq!(anna.http_as("GET", path, &auth, Value::Null).0, 403, "a Bot");
+        assert_eq!(anna.http_as("GET", path, "", Value::Null).0, 401);
+    }
+    assert_eq!(admin.http("GET", "/api/load?hours=2", Value::Null).0, 400);
+    let system = |s: &Server| s.json("GET", "/api/health", Value::Null)["system"].clone();
+    assert_eq!((system(&admin), system(&anna)), (json!(true), json!(false)));
+
+    // A cap lower than the room is what the page says.
+    admin.json("PUT", "/api/settings", json!({ "max_workers": 1 }));
+    let room = load()["room"].clone();
+    assert_eq!((&room["places"], &room["why"]), (&json!(1), &Value::Null), "{room}");
+    // Gone: no numbers of now.
+    let port = anna.port.to_string();
+    drop(anna);
+    let v = load();
+    assert!(v["people"].as_array().unwrap().iter().all(|p| p["id"] != json!(port)), "without a history she isn't there: {v}");
+}
+
+/// Alone on the machine and with a password: the page is there. Without a password nobody is the user.
+#[test]
+fn alone_the_system_page_is_the_users() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let v = s.json("GET", "/api/load", Value::Null);
+    assert_eq!((&v["people"][0]["me"], &v["people"][0]["bots"], &v["used"]["mem"]["now"], &v["explains"]), (&json!(true), &json!([]), &Value::Null, &Value::Null), "before the first look");
+    let open = Server::start();
+    assert_eq!(open.http("GET", "/api/load", Value::Null).0, 403);
+}
+
+/// Reading a busy history takes up to 2 s: not on the one thread that answers everybody.
+#[test]
+fn explaining_with_a_busy_history_does_not_stop_the_server() {
+    let dir = new_dir();
+    let model = dir.join("ollama.env");
+    std::fs::write(&model, "OLLAMA_URL=http://127.0.0.1:1\n").unwrap();
+    let s = Server::with(dir, &[("AUTH_PASSWORD", "pw"), ("TOKIO_WORKER_THREADS", "1"), ("OLLAMA_ENV_FILE", model.display().to_string().leak())]);
+    let history = rusqlite::Connection::open(s.dir.join("data/load.sqlite")).unwrap();
+    history.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    std::thread::scope(|t| {
+        let took = |path: &str| {
+            let at = Instant::now();
+            assert_eq!(s.http("GET", path, Value::Null).0, 200);
+            at.elapsed()
+        };
+        let asked = t.spawn(move || took("/api/load/explain"));
+        std::thread::sleep(Duration::from_millis(300));
+        let other = took("/healthz");
+        assert!(asked.join().unwrap() > Duration::from_secs(1), "it did wait for the history");
+        assert!(other < Duration::from_secs(1), "{other:?}");
+    });
 }

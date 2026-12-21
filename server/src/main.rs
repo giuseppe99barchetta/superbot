@@ -14,6 +14,7 @@ mod prompt;
 mod push;
 mod recall;
 mod stats;
+mod system;
 mod runner;
 mod screen;
 mod router;
@@ -161,7 +162,8 @@ async fn main() {
     let screens = screen::Screens::from_env(data_dir.join("screens"));
     let limits = Limits::read(&db);
     let share = std::env::var("SHARE_DIR").ok().filter(|d| !d.is_empty()).map(abs);
-    let load = load::Load::new(env("LOAD_PROC_DIR", "/proc").into(), share, port.to_string());
+    let mut load = load::Load::new(env("LOAD_PROC_DIR", "/proc").into(), share, port.to_string());
+    load.admin |= env("SHARE_ADMIN", "") == "1";
     load.join(&load::Work::default());
     let app = App::new(db, Config {
         data_dir,
@@ -248,6 +250,8 @@ async fn main() {
         .route("/stats", get(show_stats))
         .route("/tools", get(tools))
         .route("/health", get(health))
+        .route("/load", get(show_load))
+        .route("/load/explain", get(explain_load))
         .route("/settings", get(get_settings).put(put_settings))
         .route("/router", get(get_router).put(put_router))
         .route("/router/convert", post(convert_router))
@@ -1012,7 +1016,35 @@ async fn health(State(app): State<AppState>, Extension(user): Extension<User>) -
     let dir = app.cfg.data_dir.clone();
     let mut v = tokio::task::spawn_blocking(move || health::check(&dir)).await.unwrap_or_default();
     v["router"] = json!({ "error": router::load(&app.db).err().map(|e| e.to_string()) });
+    v["system"] = json!(app.cfg.load.admin); // whether the System page is there
     Ok(Json(v))
+}
+
+/// The System page: for the user, never a Bot, and only of the instance that may see the whole machine.
+fn system_page(app: &App, user: User) -> Result<(), ApiError> {
+    user_only(user)?;
+    if app.cfg.load.admin { Ok(()) } else { Err(not_found("Page")) }
+}
+
+/// Who uses the machine, `?hours=1|6|24` for averages and peaks (system.rs).
+async fn show_load(State(app): State<AppState>, Extension(user): Extension<User>, Query(q): Query<HashMap<String, String>>) -> Res {
+    system_page(&app, user)?;
+    let hours = match q.get("hours").map_or("24", String::as_str) {
+        "1" => 1,
+        "6" => 6,
+        "24" => 24,
+        _ => return Err(bad("hours must be 1, 6 or 24")),
+    };
+    let v = tokio::task::spawn_blocking(move || app.meter.view(hours, &app.cfg.load, &app.mine(), &health::check(&app.cfg.data_dir)));
+    Ok(Json(v.await.map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't read what the machine is doing".into()))?))
+}
+
+/// `{text}`: the suggestions explained by a local model, or null.
+async fn explain_load(State(app): State<AppState>, Extension(user): Extension<User>) -> Res {
+    system_page(&app, user)?;
+    let a = app.clone();
+    let facts = tokio::task::spawn_blocking(move || a.meter.facts(a.cfg.load.mem().map_or(0, |m| m.1))).await.ok().flatten();
+    Ok(Json(json!({ "text": match facts { Some(f) => app.meter.explain(f).await, None => None } })))
 }
 
 // The model router's policy: only the user reads or changes it. A Bot must not send itself to a stronger model.

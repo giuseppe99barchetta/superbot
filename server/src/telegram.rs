@@ -450,7 +450,7 @@ async fn handle(app: &Arc<App>, tg: &Tg, update: i64, u: &Value, bridge_mid: i64
 }
 
 /// Text for a curl config line, between double quotes.
-fn quoted(s: &str) -> String {
+pub fn quoted(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r")
 }
 

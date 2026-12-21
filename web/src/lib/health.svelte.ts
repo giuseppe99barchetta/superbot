@@ -20,6 +20,7 @@ export const WARNING_TEXT: Record<Health["warnings"][number], string> = {
   disk_low: "Disk space is low.",
   mem_low: "Memory is low.",
   backup_old: "The last backup is older than 7 days.",
+  backup_failed: "The last backup failed.",
   telegram_down: "Telegram isn't answering.",
   share_down: "SHARE_DIR doesn't work: places aren't shared with the other SuperBot instances here.",
 };

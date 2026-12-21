@@ -25,6 +25,8 @@
   import RecallStatus from "./RecallStatus.svelte";
   import { debug } from "../lib/debug.svelte.ts";
   import StatsView from "./StatsView.svelte";
+  import SystemView from "./SystemView.svelte";
+  import { health } from "../lib/health.svelte.ts";
 
   let dialog: HTMLDialogElement;
   $effect(() => {
@@ -40,6 +42,7 @@
     ["bots", "Bots & models", "star", "Model, effort, context", "Bots"],
     ["limits", "Limits", "users", "Parallel work, daily budget", "Bots"],
     ["router", "Model router", "bolt", "Pick the model for each task", "Bots"],
+    ["system", "System", "monitor", "Memory, CPU and who uses them", "Advanced & info"],
     ["recall", "Memory and files", "search", "What search can find, rebuild the index", "Advanced & info"],
     ["stats", "Statistics", "chart", "Usage and where it goes", "Advanced & info"],
     ["tools", "Skills & tools", "bolt", "What the harnesses offer", "Advanced & info"],
@@ -47,7 +50,8 @@
     ["updates", "Updates", "down", "This server's version", "Advanced & info"],
     ["diagnostics", "Diagnostics", "sliders", "Layout numbers and navigation log for a bug report", "Advanced & info"],
   ];
-  const SECTIONS = $derived(ALL_SECTIONS.filter(([k]) => (k !== "account" && k !== "stats" && k !== "backup" && k !== "router") || store.password)); // no password, no login to end
+  const SECTIONS = $derived(ALL_SECTIONS.filter(([k]) => (k !== "account" && k !== "stats" && k !== "backup" && k !== "router") || store.password) // no password, no login to end
+    .filter(([k]) => k !== "system" || health.data?.system || store.settingsSection === "system")); // open already: a failed read of the health doesn't close it
   const GROUPS = $derived([...new Set(SECTIONS.map((x) => x[4]))].map((g) => [g, SECTIONS.filter((x) => x[4] === g)] as const));
   const shown = (s: string) => store.settingsSection === s;
   const here = $derived(SECTIONS.find(([k]) => k === store.settingsSection) ?? SECTIONS[0]);
@@ -299,6 +303,10 @@
     <section id="set-stats" class="set-sec" hidden={!shown("stats") || !store.password} aria-label="Statistics">
       {@render head("Statistics", "Usage, where it goes, and what could be better")}
       <StatsView active={store.settingsOpen && shown("stats") && !!store.password} />
+    </section>
+
+    <section id="set-system" class="set-sec" hidden={!shown("system")} aria-label="System">
+      <SystemView active={store.settingsOpen && shown("system")} />
     </section>
 
     <section id="set-tools" class="set-sec" hidden={!shown("tools")} aria-label="Skills and tools">

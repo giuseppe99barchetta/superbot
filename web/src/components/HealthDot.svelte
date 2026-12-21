@@ -4,6 +4,7 @@
   import { onMount } from "svelte";
   import { ago, gb } from "../lib/format.ts";
   import { health, healthLabel, refreshHealth, startHealth, WARNING_TEXT } from "../lib/health.svelte.ts";
+  import { store } from "../lib/store.svelte.ts";
   import Icon from "./Icon.svelte";
 
   const h = $derived(health.data);
@@ -30,6 +31,7 @@
     </dl>
     {#if h.warnings.length}<ul class="hp-warn">{#each h.warnings as w (w)}<li><Icon name="info" />{WARNING_TEXT[w]}</li>{/each}</ul>{/if}
     <p class="hp-note">Checked {ago(h.checkedAt)}.</p>
+    {#if h.system}<button type="button" class="link hp-more" popovertarget="{id}-pop" popovertargetaction="hide" onclick={() => store.openSettings("system")}>Open System</button>{/if}
   {/if}
 </div>
 
@@ -52,5 +54,6 @@
   .hp-warn { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 6px; font-size: var(--t-sm); }
   .hp-warn li { display: flex; gap: 8px; align-items: flex-start; } .hp-warn :global(.ic) { width: 16px; height: 16px; flex-shrink: 0; margin-top: 2px; color: var(--attn); }
   .hp-note { margin: 10px 0 0; font-size: var(--t-xs); color: var(--fg-dim); }
-  @media (max-width: 720px) { .hp-btn { width: 44px; height: 44px; } }
+  .hp-more { min-height: 32px; margin-top: 6px; font-size: var(--t-sm); }
+  @media (max-width: 720px) { .hp-btn { width: 44px; height: 44px; } .hp-more { min-height: 44px; } }
 </style>

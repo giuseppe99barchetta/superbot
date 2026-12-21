@@ -4,6 +4,7 @@
 
 use crate::adapters::{self, AbortReason, AgentEvent, RunInput, UsageDetail};
 use crate::load::{self, Load, Work};
+use crate::system::Meter;
 use crate::db::{now, reply_text, Bot, BotPatch, Db, Message, Options, Route, Settle, Task, UsageRun};
 use crate::router::{self, tuning, Any, Apply, Policy, PolicyV2, Prev, Reading};
 use crate::screen::{self, Screens};
@@ -14,7 +15,7 @@ use crate::settings;
 use chrono::format::{self, Parsed, StrftimeItems};
 use chrono::{DateTime, Local, NaiveDate};
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -211,12 +212,16 @@ impl State {
             return false;
         }
         let count = |f: &dyn Fn(&Worker) -> bool| self.workers.values().filter(|w| !w.nested && f(w)).count();
-        let chats = self.chats.iter().filter(|(id, c)| *id != primary && c.run.is_some()).count();
         let max = |m: &AtomicUsize| Some(m.load(Ordering::Relaxed)).filter(|n| *n > 0).unwrap_or(usize::MAX);
         new.nested
-            || (count(&|_| true) + chats < max(&limits.workers)
+            || (self.taken(primary) < max(&limits.workers)
                 && count(&|w| w.bot == new.bot) < max(&limits.per_bot)
                 && count(&|w| w.harness == new.harness) < max(&limits.per_harness))
+    }
+
+    /// How many places of `max_workers` are taken: conversations take one too.
+    fn taken(&self, primary: &str) -> usize {
+        self.workers.values().filter(|w| !w.nested).count() + self.chats.iter().filter(|(id, c)| *id != primary && c.run.is_some()).count()
     }
 
     /// Every run at work, conversations too.
@@ -235,6 +240,21 @@ impl State {
     fn active(&self, bot_id: &str) -> usize {
         self.chats.get(bot_id).is_some_and(|c| c.run.is_some()) as usize + self.workers.values().filter(|w| w.bot == bot_id).count()
     }
+}
+
+/// What this server does now, for the System page.
+pub struct Mine {
+    pub work: Work,
+    /// Every running task, those another one waits for too.
+    pub tasks: u64,
+    pub chats: u64,
+    /// The Bots with work running.
+    pub busy: HashSet<String>,
+    /// Queued tasks that wait for room, by why.
+    pub waits: BTreeMap<&'static str, u64>,
+    /// Places of `max_workers` taken, and the caps: in all, per Bot, per harness; 0 = none.
+    pub taken: u64,
+    pub caps: [u64; 3],
 }
 
 /// Who runs a command: the message a Bot is working on, and whether that is a task.
@@ -260,6 +280,8 @@ pub struct App {
     /// One worktree is made at a time.
     git: tokio::sync::Mutex<()>,
     closing: AtomicBool,
+    /// Who uses the machine, and the history of it.
+    pub meter: Meter,
 }
 
 /// The server's local midnight (ms) and today's date as YYYYMMDD.
@@ -271,7 +293,8 @@ pub fn today() -> (i64, i64) {
 
 impl App {
     pub fn new(db: Db, cfg: Config, screens: Option<Screens>) -> Arc<App> {
-        Arc::new(App { db, cfg, tx: broadcast::channel(1024).0, screens, state: Mutex::default(), waiters: Mutex::default(), git: Default::default(), closing: AtomicBool::new(false) })
+        let meter = Meter::new(&cfg.data_dir);
+        Arc::new(App { db, cfg, tx: broadcast::channel(1024).0, screens, state: Mutex::default(), waiters: Mutex::default(), git: Default::default(), closing: AtomicBool::new(false), meter })
     }
 
     /// Is something this Bot does using its screen?
@@ -620,6 +643,25 @@ impl App {
         changed
     }
 
+    pub fn mine(&self) -> Mine {
+        let primary = self.db.bots().into_iter().find(|b| b.primary).map(|b| b.id).unwrap_or_default();
+        let st = self.state();
+        let mut waits = BTreeMap::new();
+        for why in st.waits.values() {
+            *waits.entry(*why).or_default() += 1;
+        }
+        let l = &self.cfg.limits;
+        Mine {
+            work: st.work(),
+            tasks: st.workers.len() as u64,
+            chats: st.chats.values().filter(|c| c.run.is_some()).count() as u64,
+            busy: st.runs().into_iter().map(|r| r.bot).collect(),
+            waits,
+            taken: st.taken(&primary) as u64,
+            caps: [&l.workers, &l.per_bot, &l.per_harness].map(|n| n.load(Ordering::Relaxed) as u64),
+        }
+    }
+
     /// Every 10 seconds: how much memory each run uses, and the queue again, since the room may come
     /// from outside this server.
     pub fn watch_load(self: Arc<Self>) {
@@ -635,9 +677,10 @@ impl App {
                         let st = app.state();
                         app.cfg.load.join(&st.work());
                     }
-                    let used = load::used(&app.cfg.api_url, &runs, &screens);
-                    app.state().used = used;
+                    let took = app.meter.look(&app.cfg.api_url, &runs, &screens);
+                    app.state().used = took.runs.clone();
                     app.schedule();
+                    app.meter.record(&app.cfg.load, took, &app.mine(), &app.db.bots());
                 })
                 .await;
             }

@@ -211,7 +211,56 @@ export interface Health {
   mem: { available: number; total: number } | null;
   backup: { lastAt: number | null } | null; // null: updates are not set up
   telegram: { on: boolean; lastOkAt: number | null };
-  warnings: ("disk_low" | "mem_low" | "backup_old" | "telegram_down" | "share_down")[];
+  warnings: ("disk_low" | "mem_low" | "backup_old" | "backup_failed" | "telegram_down" | "share_down")[];
+  system?: boolean; // the System page is there
+}
+
+/** GET /api/load: bytes, and parts (0 to 1) of the machine's CPU. null: not known. */
+export interface Took { now: number | null; avg: number | null; peak: number | null }
+export interface Uses { mem: Took; cpu: Took }
+export interface LoadBot extends Uses { id: string; name: string; busy: boolean; browser?: Uses | null }
+export interface LoadPerson extends Uses {
+  id: string; // a port, "" for this server
+  name: string | null;
+  me: boolean;
+  live: boolean;
+  tasks: number | null;
+  chats: number | null;
+  waiting: boolean;
+  bots: LoadBot[] | null; // null: it didn't say
+  line: [number, number][] | null;
+  high: [number, number] | null; // bytes, when
+}
+export type LoadTip =
+  | { rule: "ram"; days: number; from: number; to: number }
+  | { rule: "memory"; times: number; low: number; lowAt: number }
+  | { rule: "cpu"; percent: number; at: number }
+  | { rule: "waits"; minutes: number }
+  | { rule: "leftover"; bot: string; mem: number; minutes: number }
+  | { rule: "heavy"; bot: string; percent: number };
+export interface LoadView {
+  at: number;
+  hours: number;
+  since: number | null;
+  mem: { available: number; total: number } | null;
+  cpu: number | null;
+  disk: { free: number; total: number } | null;
+  warnings: Health["warnings"];
+  pressure: { memory: number | null; cpu: number | null };
+  limits: { margin: number; weight: number; low: number; memory: number; cpu: number; cpuBusy: number; waitMinutes: number };
+  room: { places: number; why: "memory" | "cpu" | "turn" | "cap" | "first" | null; turn: string | null };
+  sum: { free: number; committed: number; margin: number; kept: number; keptFor: string[]; left: number } | null;
+  waits: Partial<Record<"memory" | "cpu" | "turn", number>>;
+  caps: { all: number; bot: number; harness: number };
+  people: LoadPerson[];
+  other: Uses;
+  unmatched: Uses;
+  used: Uses;
+  step: number;
+  free: [number, number][];
+  low: [number, number] | null;
+  suggestions: LoadTip[];
+  explains: string | null; // what a local model would be told; null: no model
 }
 
 /** /api/bots/{id}/prompts */

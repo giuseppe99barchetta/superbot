@@ -1,5 +1,5 @@
 // The server's HTTP API, typed. Errors throw with the server's message and `status`; none when no answer came.
-import type { RouterView, Away, BackupItem, BackupList, BackupReport, Bot, Health, Limits, Message, Model, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Tools, UpdateState, UsageRow, VersionView, Stats } from "./types.ts";
+import type { RouterView, Away, BackupItem, BackupList, BackupReport, Bot, Health, Limits, LoadView, Message, Model, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Tools, UpdateState, UsageRow, VersionView, Stats } from "./types.ts";
 import type { RecallOpen, RecallResult, RecallStatus } from "./recall.ts";
 
 // The login cookie counts on writes only with this header (botd's CSRF check): another site can't send it.
@@ -110,6 +110,10 @@ export const retryTask = (id: number, text?: string) => api<{ id: number }>("POS
 export const getAway = (bot: string) => api<Away | null>("GET", `/api/bots/${q(bot)}/away`, undefined, AbortSignal.timeout(5000));
 export const putBudget = (bot: string, usd: number | null) => api<Bot>("PUT", `/api/bots/${q(bot)}/budget`, { usd });
 export const getHealth = () => api<Health>("GET", "/api/health", undefined, AbortSignal.timeout(10000));
+/** Who uses the machine, for the System page; 404: not for this user. */
+export const getLoad = (hours: number) => api<LoadView>("GET", `/api/load?hours=${hours}`, undefined, AbortSignal.timeout(15000));
+/** The suggestions in a local model's words; it may take 20 s. */
+export const explainLoad = () => api<{ text: string | null }>("GET", "/api/load/explain", undefined, AbortSignal.timeout(45000));
 export const getPrompts = (bot: string) => get<Prompt[]>(`/api/bots/${q(bot)}/prompts`);
 export const createPrompt = (bot: string, name: string, text: string) => api<Prompt>("POST", `/api/bots/${q(bot)}/prompts`, { name, text });
 export const patchPrompt = (id: number, body: { name?: string; text?: string }) => api<Prompt>("PATCH", `/api/prompts/${id}`, body);
