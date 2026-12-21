@@ -36,6 +36,7 @@ You message Bots like teammates. They finish work end to end and only ask you wh
 - **Bot to Bot**: Bots ask each other for help and pass work along.
 - **Any agent**: Claude Code, Codex, or Pi, through one small adapter each.
 - **Computer use**: each Bot has its own screen to drive a browser and GUI apps. You can watch it live, take over, and hand a login or CAPTCHA back to the Bot.
+- **Model router**: optional. Picks a model and effort for each delegated task from rules you write, with quota and cost caps, and escalates only on failures. No model call to decide; a new install only logs what it would pick. See [ADR 0017](docs/adr/0017-model-router-v2.md).
 - **Approvals**: a Bot can ask you before a risky action (`botctl approve`). You answer in the app or on Telegram. They are voluntary: the harness does not enforce them yet.
 
 Also planned: shared skills and Slack.

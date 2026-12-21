@@ -1,10 +1,19 @@
 # Model router v2, the default of a new install: it only logs what it would pick (shadow mode).
 # Models change only when you set shadow_mode = false. An explicit --model always wins.
+# Caps and budgets only lower what the router picks; a key that code fixes is refused with the reason.
 version = 2
 enabled = true
 shadow_mode = true            # log only: every run keeps its Bot's model
 bots = ["*"]                  # every Bot whose harness has levels below
 start = "mid"                 # level when no rule matches
+
+# A policy per Bot (each must be in bots). Left out: start as above, low..high; only max_level = "critical"
+# lets escalation reach critical.
+# [bot_policy.Developer]
+# start = "mid"
+# min_level = "low"
+# max_level = "critical"
+# auto_escalate = true
 
 [levels.claude]
 low      = { model = "haiku",  effort = "low" }
@@ -56,18 +65,41 @@ codex_5h_all     = 0.95
 max_age_5h_minutes   = 30     # older readings count as unknown
 max_age_week_minutes = 360
 unknown_usage_max_level = "mid"
-bot_day_budget = true
+bot_day_budget = true         # a Bot over its daily budget gets no automatic high
+# [caps.groups]               # API-equivalent USD per day, shared by these Bots
+# dev = { bots = ["Developer", "Architect", "Reviewer"], day_usd = 120 }
 
 [task_budget]                 # per chain, API-equivalent USD
 enabled = true
 soft_limit_usd = 5            # over: no automatic escalation
 hard_limit_usd = 15           # over: no new run of the chain until you allow it
 
+# Fallback: another harness when this one would wait long or can't run; once per chain.
 [fallback]
 enabled = false
+# on_quota_exhausted = true
+# on_harness_unavailable = true
+# min_wait_minutes = 120
+# exclude_bots = ["Reviewer"] # an independent review stays on its own harness
+# [fallback.harnesses]
+# claude = ["codex"]
+# codex = ["claude"]
 
 [telemetry]
 retention_days = 90
 
 [tuning]
 mode = "off"                  # "off" | "propose" | "auto"
+# min_sample = 10             # chains per item in the last 4 weeks
+# max_changes_per_week = 2
+# trial_days = 7              # in shadow before it can be applied
+# locked = []                 # e.g. ["rule.2", "bot_policy.Architect.start"]
+
+# Prices are built in (USD per million tokens). Override only to correct one:
+# [prices."claude-opus-5-5"]
+# input = 4.0
+# output = 20.0
+# cache_read = 0.20
+# cache_write = 8.0
+# verified = true
+# source = "manual"
