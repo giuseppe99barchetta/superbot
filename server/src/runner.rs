@@ -5,7 +5,7 @@
 use crate::adapters::{self, AbortReason, AgentEvent, RunInput, UsageDetail};
 use crate::load::{self, Load, Work};
 use crate::system::Meter;
-use crate::db::{now, reply_text, Bot, BotPatch, Db, Message, Options, Route, Settle, Task, UsageRun};
+use crate::db::{now, reply_text, Bot, BotPatch, Db, Message, Note, Options, Route, Settle, Task, UsageRun};
 use crate::router::{self, tuning, Any, Apply, Policy, PolicyV2, Prev, Reading};
 use crate::screen::{self, Screens};
 use crate::profile::{self, Profile};
@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{broadcast, oneshot, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 /// What `botctl approve` says when the user didn't answer.
 const NO_ANSWER: &str = "No answer: do not proceed";
@@ -85,17 +85,51 @@ struct Run {
     screen: bool,
     /// Proves to the server that a screen request comes from this run: given to its commands only.
     key: String,
+    /// Its harness reads notes while it works. None = it doesn't, or `live_notes` was off when it began.
+    inbox: Option<Inbox>,
+    /// The harness has a session that knows what this run is about.
+    told: bool,
+    /// It takes no more notes of any kind.
+    ended: bool,
+}
+
+/// The user's notes on their way to a harness at work.
+#[derive(Default)]
+struct Inbox {
+    /// To its stdin, which stays open as long as this is here. None while it starts, or once closed.
+    tx: Option<mpsc::UnboundedSender<String>>,
+    /// It gave its answer with nothing left to read: a note would come too late.
+    closed: bool,
+    /// Sent, and not read yet: the harness's id, the note, the line.
+    unread: Vec<(String, i64, String)>,
 }
 
 impl Run {
-    fn new(message: i64, screen: bool) -> Run {
+    fn new(message: i64, screen: bool, steers: bool) -> Run {
         let key = crate::random_hex(16);
-        Run { message, screen, key, abort: watch::channel(None).0, status: "Thinking".into(), since: now(), active_at: now(), draft: String::new(), draft_sent_at: 0, draft_shown: false }
+        Run { message, screen, key, abort: watch::channel(None).0, status: "Thinking".into(), since: now(), active_at: now(), draft: String::new(), draft_sent_at: 0, draft_shown: false, inbox: steers.then(Inbox::default), told: false, ended: false }
     }
 
-    /// The first reason stays.
+    /// For a harness that starts: the notes that came before it, then those to come.
+    fn open_inbox(&mut self) -> Option<mpsc::UnboundedReceiver<String>> {
+        let inbox = self.inbox.as_mut()?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        for (_, _, line) in &inbox.unread {
+            let _ = tx.send(line.clone());
+        }
+        (inbox.tx, inbox.closed) = (Some(tx), false);
+        Some(rx)
+    }
+
+    /// The first reason stays, but a stop also calls off a restart with a note.
     fn stop(&self, reason: &'static str) {
-        self.abort.send_if_modified(|r| r.get_or_insert(reason) == &reason);
+        self.abort.send_if_modified(|r| {
+            let set = matches!(r, None | Some(NOTE));
+            if set {
+                *r = Some(reason);
+            }
+            set
+        });
     }
 }
 
@@ -103,6 +137,10 @@ impl Run {
 type End = (&'static str, Option<String>);
 
 const DELETED: &str = "The Bot was deleted.";
+/// Why a run stops for a note with mode "restart".
+const NOTE: &str = "note";
+/// Notes to one run that may wait to be read.
+const MAX_NOTES: usize = 5;
 /// How many times a task may find its harness at the limit before it fails.
 const MAX_ATTEMPTS: i64 = 3;
 const CHANGED: &str = "Its folder was moved or replaced while it waited, so it didn't run.";
@@ -361,8 +399,10 @@ impl App {
             v["attention"] = json!("err");
         }
         v["pending"] = json!(pending);
+        v["steers"] = json!(self.steers(&b.harness));
         if let Some(run) = st.chats.get(&b.id).and_then(|c| c.run.as_ref()) {
             v["working"] = json!(true);
+            v["run"] = json!(run.message);
             v["status"] = json!(run.status);
             v["draft"] = json!(run.draft);
             v["thread"] = json!(self.db.message(run.message).map(|m| m.thread));
@@ -416,6 +456,7 @@ impl App {
         v["error"] = json!(cut(&t.error, 300));
         let run = st.workers.get(&t.id).map(|w| &w.run).filter(|_| t.status == "running");
         v["phase"] = json!(run.map(|r| &r.status));
+        v["steers"] = json!(run.is_some_and(|r| r.inbox.as_ref().is_some_and(|i| !i.closed)));
         v["draft"] = json!(run.map(|r| tail(&r.draft, DRAFT_TAIL)).filter(|d| !d.is_empty()));
         v["updatedAt"] = json!(run.map(|r| r.active_at).or(t.finished_at).or(t.started_at).unwrap_or(t.created_at));
         // The task it still waits for may be another Bot's, so only the server knows how that one is doing.
@@ -542,17 +583,19 @@ impl App {
                     self.push_bot(&bot_id);
                     return self.schedule(); // it made room
                 };
-                let run = Run::new(msg.id, screen);
+                let steers = self.db.bot(&bot_id).is_some_and(|b| self.steers(&b.harness));
+                let run = Run::new(msg.id, screen, steers);
                 let abort = run.abort.clone();
                 s.run = Some(run);
                 self.cfg.load.publish(&st.work());
-                self.send(json!({ "type": "status", "botId": bot_id, "working": true, "status": "Thinking", "thread": msg.thread, "active": st.active(&bot_id) }));
+                self.send(json!({ "type": "status", "botId": bot_id, "working": true, "status": "Thinking", "thread": msg.thread, "run": msg.id, "active": st.active(&bot_id) }));
                 (msg, abort)
             };
             self.db.set_status(msg.id, "running");
-            self.work(&bot_id, &msg, None, abort).await;
+            let end = self.work(&bot_id, &msg, None, abort).await;
             if !self.closing.load(Ordering::SeqCst) {
                 self.db.set_status(msg.id, "done");
+                self.restart_chat(&msg, end.0);
             } // else left "running": the next start reports it
         }
     }
@@ -606,7 +649,7 @@ impl App {
                     harness = alt;
                 }
             }
-            let run = Run::new(task.id, !st.uses_screen(&task.bot_id));
+            let run = Run::new(task.id, !st.uses_screen(&task.bot_id), self.steers(&harness));
             let abort = run.abort.clone();
             let worker = Worker { bot: bot.id.clone(), harness: harness.clone(), dir: dir.clone(), lock: task.lock, nested: task.nested, run, answers: HashMap::new() };
             if !st.admits(&worker, &primary, &self.cfg.limits) {
@@ -713,9 +756,11 @@ impl App {
         }
         let closing = self.closing.load(Ordering::SeqCst); // then it's left "running": the next start reports it
         if end.0 == "queued" {
+            self.close_notes(msg.id, end.0);
             self.push_task(msg.id);
         } else if !closing {
             self.progress(msg.id).await;
+            self.go_on_with_notes(msg.id, &msg.bot_id, end.0);
             if end.0 == "done" {
                 self.escalate_done(msg.id, &msg.bot_id);
             }
@@ -881,12 +926,14 @@ impl App {
                 profile,
                 env,
                 state_dir: self.bot_dir(&bot.id),
+                notes: None,
             };
             if attempt == 0 && native && session.is_some() {
                 let seen = (settings::get(&self.db, "prompt_updates") == 1).then(|| sys.seen(now()));
                 self.compact(&bot, msg, &input, prev_task, seen, abort.clone()).await;
             }
 
+            let input = RunInput { notes: self.with_run(msg.id, Run::open_inbox), ..input };
             let mut errors: Vec<String> = Vec::new();
             let (mut replies, mut acted) = (0, 0);
             let (started, mut heard, mut used, mut cost) = (std::time::Instant::now(), false, [0u64; 3], None::<f64>);
@@ -900,7 +947,15 @@ impl App {
                         session = Some(s);
                     }
                     got_session = true;
+                    self.with_run(msg.id, |r| r.told = true);
                 }
+                AgentEvent::NoteRead(uuid) => self.note_read(msg.id, &uuid),
+                AgentEvent::Answered { stuck } => self.with_run(msg.id, |r| {
+                    // Decided under the state lock, like a note's arrival: one that got in is waited for, the next is refused.
+                    if let Some(i) = r.inbox.as_mut().filter(|i| stuck || i.unread.is_empty()) {
+                        (i.tx, i.closed) = (None, true);
+                    }
+                }),
                 // Claude Code records the prompt of the compacting run as the session's new first instructions.
                 AgentEvent::Compacted => {
                     if let (Some(sid), true) = (&session, settings::get(&self.db, "prompt_updates") == 1) {
@@ -1014,10 +1069,13 @@ impl App {
                 continue;
             }
 
-            return match *abort.borrow() {
+            // Copied out: held, it would block a stop, which holds the state that `fail` needs.
+            let why = *abort.borrow();
+            return match why {
                 Some("shutdown") => ("interrupted", None),
                 Some("deleted") => ("failed", Some(DELETED.into())),
                 Some("stopped") => self.fail(&id, msg.id, "cancelled", "Stopped.".into()),
+                Some(NOTE) => ("cancelled", Some("Stopped to go on with a note from the user.".into())),
                 Some("timeout") => {
                     let mins = timeout.as_secs() / 60;
                     self.fail(&id, msg.id, "failed", format!("I hit the {mins} minute limit for one task and stopped."))
@@ -1057,7 +1115,7 @@ impl App {
         let (model, effort, _) = prev.and_then(|id| self.db.last_run(id)).unwrap_or_default();
         let run = RunInput {
             prompt: "/compact".into(), system: input.system.clone(), session_id: input.session_id.clone(), cwd: input.cwd.clone(),
-            model: model.or(input.model.clone()), effort: effort.or(input.effort.clone()), profile: None, env: input.env.clone(), state_dir: input.state_dir.clone(),
+            model: model.or(input.model.clone()), effort: effort.or(input.effort.clone()), profile: None, env: input.env.clone(), state_dir: input.state_dir.clone(), notes: None,
         };
         let (model, effort) = (run.model.clone(), run.effort.clone());
         let (started, mut used, mut cost, mut detail, mut failed, mut compacted, mut heard) = (std::time::Instant::now(), [0u64; 3], None::<f64>, None::<Box<UsageDetail>>, false, false, false);
@@ -1972,6 +2030,172 @@ impl App {
         self.say(bot_id, id, &line, false);
     }
 
+    /// Does this harness read notes while it works, as things are set now?
+    fn steers(&self, harness: &str) -> bool {
+        adapters::get(harness).is_some_and(|a| a.steers()) && settings::get(&self.db, "live_notes") == 1
+    }
+
+    /// Every open page gets it, so it only says which note and its state.
+    fn push_note(&self, n: &Note, state: &str) {
+        self.send(json!({ "type": "note", "id": n.id, "run": n.run, "task": self.db.task(n.run).is_some(), "botId": n.bot_id, "state": state }));
+    }
+
+    /// The user writes to a run while it works (ADR 0021). Whether it still takes the note is decided here, under the
+    /// state lock. An error is a status and why: 409 when the note comes too late.
+    pub fn note(self: &Arc<Self>, id: i64, text: &str, mode: &str, client_id: Option<&str>) -> Result<Note, (u16, String)> {
+        let late = || (409, "This run has already ended".to_string());
+        let oops = |e: rusqlite::Error| (500, format!("Couldn't save: {e}"));
+        let mut st = self.state();
+        if let Some(n) = client_id.and_then(|c| self.db.note_sent(id, c)) {
+            return if n.text == text { Ok(n) } else { Err((422, "This clientId was already used for another note".into())) };
+        }
+        let msg = self.db.message(id).ok_or_else(late)?;
+        let task = st.workers.contains_key(&id);
+        let run = st.run(id).filter(|r| !r.ended && r.abort.borrow().is_none_or(|why| why == NOTE)).ok_or_else(late)?;
+        if self.db.open_notes(id).len() >= MAX_NOTES {
+            return Err((429, format!("{MAX_NOTES} notes are already waiting for this run")));
+        }
+        // Already stopping for a note: this one goes with it.
+        let mode = if run.abort.borrow().is_some() { "restart" } else { mode };
+        if mode == "live" {
+            let inbox = run.inbox.as_mut().ok_or((400, "This run can't read a note while it works: send it for when it ends, or stop and restart".to_string()))?;
+            if inbox.closed {
+                return Err((409, "It has already given its answer, so it can't read a note any more".into()));
+            }
+            let harness = self.db.task(id).and_then(|t| t.harness).or_else(|| Some(self.db.bot(&msg.bot_id)?.harness)).unwrap_or_default();
+            let uuid = adapters::new_uuid();
+            let line = adapters::get(&harness).map(|a| a.note_line(&uuid, text)).unwrap_or_default();
+            let mut n = self.db.add_note(id, &msg.bot_id, text, mode, client_id).map_err(oops)?;
+            if inbox.tx.as_ref().is_some_and(|tx| tx.send(line.clone()).is_err()) {
+                self.db.set_note(n.id, "missed"); // the harness is gone, its run about to end
+                n.state = "missed".into();
+            } else {
+                inbox.unread.push((uuid, n.id, line));
+            }
+            self.push_note(&n, &n.state);
+            return Ok(n);
+        }
+        if task && self.db.task(id).is_some_and(|t| t.nested) {
+            return Err((400, "Another task is waiting for this one's answer, so it can't go on after it. Write to that one instead".into()));
+        }
+        // Saved before the stop: if the server dies in between, the next start says it was missed.
+        let mut n = self.db.add_note(id, &msg.bot_id, text, mode, client_id).map_err(oops)?;
+        if mode == "restart" {
+            run.stop(NOTE);
+        } else if !task {
+            // After a chat's run comes the chat's next message.
+            let m = self.db.notes_message(&msg.bot_id, text, msg.thread, &[n.id]).map_err(oops)?;
+            n.next = Some(m.id);
+            drop(st);
+            self.push_message(&m);
+            self.enqueue(m);
+        }
+        self.push_note(&n, &n.state);
+        Ok(n)
+    }
+
+    fn note_read(&self, run: i64, uuid: &str) {
+        let mut st = self.state();
+        let Some(inbox) = st.run(run).and_then(|r| r.inbox.as_mut()) else { return };
+        let Some(at) = inbox.unread.iter().position(|(u, ..)| u == uuid) else { return }; // the run's own message
+        let (_, id, _) = inbox.unread.remove(at);
+        self.db.set_note(id, "read");
+        if let Some(n) = self.db.note(id) {
+            self.push_note(&n, "read");
+        }
+    }
+
+    /// The run is over with this status and takes no more notes. The ones it didn't read are missed. Returns those for
+    /// after it, unless it was stopped or failed: then only the note it was stopped for goes on.
+    fn close_notes(&self, id: i64, status: &str) -> Vec<Note> {
+        let mut st = self.state();
+        let Some(r) = st.run(id) else { return vec![] };
+        r.ended = true;
+        r.inbox = None;
+        let why = *r.abort.borrow();
+        if why == Some("shutdown") {
+            return vec![]; // the next start tells
+        }
+        let again = status == "queued"; // at its limit before it did anything: it starts over, without what it read
+        let list = if again { self.db.unread_notes(id) } else { self.db.open_notes(id) };
+        let goes = |n: &Note| !again && n.mode != "live" && match why {
+            None => status == "done" || n.mode == "restart",
+            why => why == Some(NOTE),
+        };
+        let (next, missed): (Vec<_>, Vec<_>) = list.into_iter().partition(goes);
+        for n in &missed {
+            self.db.set_note(n.id, "missed");
+            self.push_note(n, "missed");
+        }
+        next
+    }
+
+    /// The request goes along if the harness never got to it: then the session knows nothing of it.
+    fn notes_text(&self, notes: &[Note], id: i64) -> String {
+        let text = notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>().join("\n\n");
+        match self.with_run(id, |r| r.told) {
+            true => text,
+            false => format!("{}\n\n{text}", self.db.message(id).map(|m| m.text).unwrap_or_default()),
+        }
+    }
+
+    /// A chat that was stopped for a note goes on with it, before anything else that waits.
+    fn restart_chat(&self, msg: &Message, status: &str) {
+        let notes = self.close_notes(msg.id, status);
+        if notes.is_empty() {
+            return;
+        }
+        let ids: Vec<i64> = notes.iter().map(|n| n.id).collect();
+        let made = self.db.notes_message(&msg.bot_id, &self.notes_text(&notes, msg.id), msg.thread, &ids);
+        for n in &notes {
+            if made.is_err() {
+                self.db.set_note(n.id, "missed");
+            }
+            self.push_note(n, if made.is_ok() { "sent" } else { "missed" });
+        }
+        if let Ok(m) = made {
+            self.push_message(&m);
+            if let Some(s) = self.state().chats.get_mut(&msg.bot_id) {
+                s.queue.push_front(m);
+            }
+        }
+    }
+
+    /// A task goes on with the notes left for its end, or that it was stopped for: a new task in its session and folder.
+    /// What waited for it waits for the new one. Its last line says so, for its asker.
+    fn go_on_with_notes(self: &Arc<Self>, id: i64, bot_id: &str, status: &str) {
+        let notes = self.close_notes(id, status);
+        if notes.is_empty() {
+            return;
+        }
+        let go = || -> Result<i64, String> {
+            let (t, to) = self.db.task(id).zip(self.db.bot(bot_id)).ok_or("the task or its Bot is gone")?;
+            let from = self.db.bot(&t.asker_id).ok_or("the Bot that asked for it was deleted")?;
+            self.chain_blocked(id)?;
+            let model = t.model.clone().filter(|_| t.harness.as_ref() == Some(&to.harness));
+            let o = Options {
+                title: t.title.clone(), project: t.project.clone(), dir: t.dir.clone(), lock: t.lock.clone(), model, after: (status == "done").then_some(id), continues: Some(id),
+                timeout: t.timeout_min, kind: t.kind.clone(), thread: t.thread, notes: notes.iter().map(|n| n.id).collect(), ..Default::default()
+            };
+            let why = if status == "done" { "While you worked on this, the user left you a note for when you finished" } else { "The user stopped you to give you a note" };
+            let text = format!("{why}. Go on with the same work, following it. It isn't an approval of anything you asked.\n\n{}", self.notes_text(&notes, id));
+            let (new, _) = self.add_task(&from, Caller { run: t.origin_id, worker: false }, &to, &text, &o, None)?;
+            Ok(new)
+        };
+        let made = go();
+        for n in &notes {
+            if made.is_err() {
+                self.db.set_note(n.id, "missed");
+            }
+            self.push_note(n, if made.is_ok() { "sent" } else { "missed" });
+        }
+        let line = match made {
+            Ok(new) => format!("The user left a note: this goes on as task #{new}."),
+            Err(why) => format!("The user left a note, but this can't go on with it: {why}."),
+        };
+        self.say(bot_id, id, &line, false);
+    }
+
     fn prev(&self, r: &Route) -> Prev {
         let level = r.level.as_deref().and_then(|l| router::LEVELS.iter().position(|x| *x == l)).unwrap_or(1);
         Prev { level, step: r.step, source: r.source.clone(), rule: r.rule, asked: r.root.is_some_and(|root| self.db.chain_asked(root)) }
@@ -2301,6 +2525,7 @@ impl App {
                 }
             }
         }
+        self.db.miss_notes(); // before anything runs, and never sent again on their own
         // The Bots that waited on these are gone; nothing they asked for runs again.
         self.db.expire_open_approvals();
         for id in self.db.open_nested() {
@@ -2703,7 +2928,7 @@ mod tests {
     #[test]
     fn admission() {
         let worker = |bot: &str, harness: &str, dir: &str, lock: Option<&str>, nested| Worker {
-            bot: bot.into(), harness: harness.into(), dir: dir.into(), lock: lock.map(String::from), nested, run: Run::new(0, false), answers: HashMap::new(),
+            bot: bot.into(), harness: harness.into(), dir: dir.into(), lock: lock.map(String::from), nested, run: Run::new(0, false, false), answers: HashMap::new(),
         };
         let max = Limits::new(3, 2, 2);
         let mut st = State::default();
@@ -2719,7 +2944,7 @@ mod tests {
         assert!(ok(&st, "b", "pi", "/w/3", None, false));
         st.workers.insert(3, worker("c", "pi", "/w/3", None, true));
         assert!(ok(&st, "b", "pi", "/w/4", None, false), "a question uses the place of who asks");
-        let chat = || Chat { run: Some(Run::new(9, false)), ..Default::default() };
+        let chat = || Chat { run: Some(Run::new(9, false, false)), ..Default::default() };
         st.chats.insert("main".into(), chat());
         assert!(ok(&st, "b", "pi", "/w/4", None, false), "the primary Bot's chat takes no place");
         st.chats.insert("b".into(), chat());

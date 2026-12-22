@@ -318,6 +318,9 @@ pub struct Options {
     /// A retry stays in its task's thread: set by the server only.
     #[serde(skip)]
     pub thread: Option<i64>,
+    /// With `continue`: the user's notes to that task, which this one carries. Set by the server only.
+    #[serde(skip)]
+    pub notes: Vec<i64>,
 }
 
 /// A task's outcome: what to tell the asker, the "reply" message if one was queued, those of
@@ -740,6 +743,14 @@ fn finish_task(c: &Connection, id: i64, status: &str, error: Option<&str>, reply
     Ok(Some((text, reply, others, waited)))
 }
 
+/// Message `next` brings these notes to the Bot.
+fn carry_notes(c: &Connection, notes: &[i64], next: i64) -> rusqlite::Result<()> {
+    for id in notes {
+        c.execute("UPDATE notes SET next_id = ? WHERE id = ?", [next, *id])?;
+    }
+    Ok(())
+}
+
 fn request(c: &Connection, origin: Option<i64>) -> Option<Message> {
     get_message(c, root(c, origin)?).ok().filter(|m| m.role != "reply")
 }
@@ -778,6 +789,33 @@ pub fn reply_text(id: i64, status: &str, result: &str, error: Option<&str>) -> S
     }
 }
 
+/// A note of the user to a run, while it works (ADR 0021).
+#[derive(Clone, Debug, Serialize)]
+pub struct Note {
+    pub id: i64,
+    /// The message the run works on; for a task, its id.
+    pub run: i64,
+    #[serde(rename = "botId")]
+    pub bot_id: String,
+    pub text: String,
+    /// "live": into the run; "after": when it ends; "restart": stop it now and go on with the note.
+    pub mode: String,
+    /// "sent", "read" (the harness said so), or "missed" (it never reached the Bot).
+    pub state: String,
+    /// The message or task that carries it, for "after" and "restart".
+    pub next: Option<i64>,
+    pub at: i64,
+    #[serde(rename = "readAt")]
+    pub read_at: Option<i64>,
+}
+
+fn note_row(r: &Row) -> rusqlite::Result<Note> {
+    Ok(Note {
+        id: r.get("id")?, run: r.get("run_id")?, bot_id: r.get("bot_id")?, text: r.get("text")?, mode: r.get("mode")?, state: r.get("state")?,
+        next: r.get("next_id")?, at: r.get("created_at")?, read_at: r.get("read_at")?,
+    })
+}
+
 /// A harness run, to save: what it used, how it ended, and what its harness told about it.
 #[derive(Default)]
 pub struct UsageRun<'a> {
@@ -794,7 +832,7 @@ pub struct UsageRun<'a> {
     pub ms: u64,
     /// 0 for the first try of the message, 1 after a lost session.
     pub attempt: i64,
-    /// "done", "error", "limit", or why it was stopped: "timeout", "stopped", "shutdown", "deleted".
+    /// "done", "error", "limit", or why it was stopped: "timeout", "stopped", "shutdown", "deleted", "note".
     pub end: &'a str,
     /// "complete", "partial" (cut short: what the stream showed), or "none" (the harness told nothing).
     pub status: &'a str,
@@ -968,6 +1006,13 @@ impl Db {
               session_key TEXT REFERENCES sessions(key) ON DELETE CASCADE,
               origin TEXT NOT NULL, created_at INTEGER NOT NULL, last_ok INTEGER, fails INTEGER NOT NULL DEFAULT 0);",
         )?;
+        // Notes to a run while it works. Its own table: a rollback ignores it.
+        c.execute_batch(
+            "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL, bot_id TEXT NOT NULL, text TEXT NOT NULL,
+              mode TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'sent', next_id INTEGER, client_id TEXT, created_at INTEGER NOT NULL, read_at INTEGER);
+            CREATE UNIQUE INDEX IF NOT EXISTS notes_client ON notes(run_id, client_id) WHERE client_id IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS notes_bot ON notes(bot_id, id);",
+        )?;
         // Saved prompts, per Bot. Its own table: a rollback ignores it.
         c.execute_batch(
             "CREATE TABLE IF NOT EXISTS prompts (id INTEGER PRIMARY KEY, bot_id TEXT NOT NULL, name TEXT NOT NULL, text TEXT NOT NULL,
@@ -1137,6 +1182,7 @@ impl Db {
         let c = self.c();
         c.execute("DELETE FROM bots WHERE id = ?", [id]).unwrap();
         c.execute("DELETE FROM prompts WHERE bot_id = ?", [id]).unwrap();
+        c.execute("DELETE FROM notes WHERE bot_id = ?", [id]).unwrap();
         c.execute("DELETE FROM kv WHERE key IN ('seen:' || ?1, 'budget:' || ?1, 'budget_sent:' || ?1)", [id]).unwrap();
     }
 
@@ -1405,6 +1451,65 @@ impl Db {
         add_bubble(&self.c(), bot_id, reply_to, text, question, error).ok()
     }
 
+    // Notes to a run (ADR 0021)
+
+    /// The note this browser already sent with this id.
+    pub fn note_sent(&self, run: i64, client_id: &str) -> Option<Note> {
+        self.c().query_row("SELECT * FROM notes WHERE run_id = ? AND client_id = ?", params![run, client_id], note_row).optional().unwrap()
+    }
+
+    pub fn add_note(&self, run: i64, bot_id: &str, text: &str, mode: &str, client_id: Option<&str>) -> rusqlite::Result<Note> {
+        let c = self.c();
+        c.execute("INSERT INTO notes (run_id, bot_id, text, mode, client_id, created_at) VALUES (?, ?, ?, ?, ?, ?)", params![run, bot_id, text, mode, client_id, now()])?;
+        c.query_row("SELECT * FROM notes WHERE id = ?", [c.last_insert_rowid()], note_row)
+    }
+
+    /// A chat's notes become the user's next message, in the thread of the run they were for.
+    pub fn notes_message(&self, bot_id: &str, text: &str, thread: i64, notes: &[i64]) -> rusqlite::Result<Message> {
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        let m = insert_message(&tx, &New { bot: bot_id, role: "user", text, status: Some("queued"), thread: Some(thread), ..Default::default() })?;
+        carry_notes(&tx, notes, m.id)?;
+        tx.commit()?;
+        Ok(m)
+    }
+
+    /// The notes that still have to reach the Bot.
+    pub fn open_notes(&self, run: i64) -> Vec<Note> {
+        self.notes_where("run_id = ? AND state = 'sent' AND next_id IS NULL ORDER BY id", [run])
+    }
+
+    pub fn note(&self, id: i64) -> Option<Note> {
+        self.notes_where("id = ?", [id]).pop()
+    }
+
+    /// The last notes to a Bot's runs, oldest first.
+    pub fn notes(&self, bot_id: &str) -> Vec<Note> {
+        let mut list = self.notes_where("bot_id = ? ORDER BY id DESC LIMIT 100", [bot_id]);
+        list.reverse();
+        list
+    }
+
+    fn notes_where(&self, filter: &str, p: impl rusqlite::Params) -> Vec<Note> {
+        self.c().prepare_cached(&format!("SELECT * FROM notes WHERE {filter}")).unwrap().query_map(p, note_row).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// "read" or "missed".
+    pub fn set_note(&self, id: i64, state: &str) {
+        self.c().execute("UPDATE notes SET state = ?1, read_at = CASE ?1 WHEN 'read' THEN ?2 END WHERE id = ?3", params![state, now(), id]).unwrap();
+    }
+
+    /// The task runs again from its start: what this run read is lost with it. The notes that lose their place.
+    pub fn unread_notes(&self, run: i64) -> Vec<Note> {
+        self.notes_where("run_id = ? AND mode = 'live' AND state IN ('sent', 'read')", [run])
+    }
+
+    /// At a start: the notes to runs that a restart cut off never arrived. The ones to a task that waits in the queue still can.
+    pub fn miss_notes(&self) {
+        let sql = "UPDATE notes SET state = 'missed' WHERE state = 'sent' AND next_id IS NULL AND run_id NOT IN (SELECT id FROM tasks WHERE status = 'queued')";
+        self.c().execute(sql, []).unwrap();
+    }
+
     // Tasks
 
     /// Queues a task for Bot `to`, by default in its own folder under `dirs`. If the same one is still
@@ -1470,6 +1575,11 @@ impl Db {
                 tx.execute("UPDATE tasks SET signal = ? WHERE id = ?", params![code, m.id])?;
                 add_signal(&tx, m.id, code, Some(&text.chars().take(300).collect::<String>()), "asker")?;
             }
+        }
+        // It carries the user's notes on the task it continues: what waits for that work waits for this one now.
+        if let (Some(old), false) = (o.continues, o.notes.is_empty()) {
+            tx.execute("UPDATE tasks SET after_id = ?1 WHERE after_id = ?2 AND status = 'queued' AND id != ?1", [m.id, old])?;
+            carry_notes(&tx, &o.notes, m.id)?;
         }
         tx.commit()?;
         Ok((m, true))

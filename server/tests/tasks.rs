@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 const FAKE_HARNESS: &str = r#"#!/bin/sh
 for A; do case "$LAST" in --session-id|--resume|resume) SESSION=$A;; --append-system-prompt-file) SYS=$(cat "$A");; esac; LAST=$A; done
-case "$0" in */pi) PROMPT=$LAST;; *) PROMPT=$(cat);; esac
+case "$0 $*" in */pi\ *) PROMPT=$LAST;; *--input-format*) IFS= read -r LINE; PROMPT=$(printf %s "$LINE" | jq -j .message.content);; *) PROMPT=$(cat);; esac
 echo "$BOT_ID $(printf %s "$PROMPT" | tr '\n' ' ')" >> "$FAKE_DIR/runs"
 echo "$BOT_ID $(printf %s "${SYS:+$SYS }$*" | tr '\n' ' ')" >> "$FAKE_DIR/args"
 echo "start $BOT_RUN $BOT_ID $SESSION $PWD" >> "$FAKE_DIR/log"
@@ -3058,7 +3058,7 @@ fn settings_are_for_the_logged_in_user_only() {
 fn a_saved_setting_wins_over_the_env_until_removed() {
     let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("MAX_WORKERS", "5")]);
     let v = s.json("GET", "/api/settings", Value::Null);
-    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("context_profiles"), json!("prompt_updates"), json!("push_approval"), json!("push_reply"), json!("push_failed"), json!("push_done"), json!("backup_hours"), json!("backup_keep"), json!("backup_attachments")]);
+    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("context_profiles"), json!("prompt_updates"), json!("live_notes"), json!("push_approval"), json!("push_reply"), json!("push_failed"), json!("push_done"), json!("backup_hours"), json!("backup_keep"), json!("backup_attachments")]);
     assert_eq!(setting(&s, "session_days"), json!({ "key": "session_days", "value": 30, "source": "default", "default": 30, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "session_idle_days"), json!({ "key": "session_idle_days", "value": 7, "source": "default", "default": 7, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "max_workers"), json!({ "key": "max_workers", "value": 5, "source": "env", "default": 5, "min": 0, "max": 6, "type": "int" }));
@@ -4941,7 +4941,7 @@ fn a_context_profile_limits_what_claude_loads_and_tells_the_bot() {
     assert!(chat.contains("--tools Bash,Read,WebFetch,WebSearch --strict-mcp-config --disable-slash-commands"), "{chat}");
     // The Bot's session already has its first instructions: the limit reaches it as an update, like any rule.
     assert!(s.raw_runs(&b)[1].contains("Your tools are limited to: Bash, Read, WebFetch, WebSearch"), "{}", s.raw_runs(&b)[1]);
-    assert_eq!(s.json("PUT", "/api/settings", json!({ "context_profiles": false }))["settings"].as_array().unwrap().len(), 16);
+    assert_eq!(s.json("PUT", "/api/settings", json!({ "context_profiles": false }))["settings"].as_array().unwrap().len(), 17);
     assert!(!run("three").contains("--tools"));
     assert_eq!(s.json("PATCH", &format!("/api/bots/{b}"), json!({ "profile": "full" }))["profile"], Value::Null);
 }
@@ -7650,4 +7650,280 @@ fn threads_survive_a_restart_and_a_retry() {
     let ids = thread_ids(&s);
     let result = s.role(&a, "reply").into_iter().find(|m| m["replyTo"] == again).unwrap()["id"].as_i64().unwrap();
     assert_eq!((ids[&again], ids[&result], state(&s)), (one, one, ("closed".into(), 0)));
+}
+
+// Notes to a run while it works (ADR 0021)
+
+/// For scripts: `next` waits for a note and says it read it, as Claude Code does; `answer <cost>` ends a turn.
+const NOTES: &str = r#"next() { IFS= read -r N && printf %s "$N" | jq -c '. + {isReplay: true}'; }
+heard() { printf %s "$N" | jq -r .message.content; }
+answer() { printf '{"type":"result","is_error":false,"total_cost_usd":%s,"usage":{"input_tokens":100,"output_tokens":10}}\n' "$1"; }
+begin() { echo '{"type":"command_lifecycle","state":"started"}'; printf '{"type":"user","uuid":"own","isReplay":true,"message":{"content":"x"}}\n'; }
+"#;
+
+impl Server {
+    fn note(&self, run: i64, mode: &str, text: &str) -> (u16, Value) {
+        let (code, body) = self.http("POST", &format!("/api/runs/{run}/notes"), json!({ "text": text, "mode": mode }));
+        (code, serde_json::from_str(&body).unwrap())
+    }
+
+    /// The notes to a Bot: (mode, state, has it a message or task that carries it).
+    fn notes(&self, bot: &str) -> Vec<(String, String, bool)> {
+        let list = self.json("GET", &format!("/api/bots/{bot}/notes"), Value::Null);
+        list.as_array().unwrap().iter().map(|n| (n["mode"].as_str().unwrap().into(), n["state"].as_str().unwrap().into(), n["next"].is_i64())).collect()
+    }
+}
+
+fn sent(mode: &str, state: &str, next: bool) -> (String, String, bool) {
+    (mode.into(), state.into(), next)
+}
+
+#[test]
+fn a_note_reaches_a_run_at_work() {
+    let s = Server::start();
+    let a = s.primary();
+    s.script(&a, &format!(r#"{NOTES} begin; mark up; next; say "$(heard)"; answer 0.5; read -r N || mark closed; say bye"#));
+    let seen = updates(&s);
+    let run = s.user(&a, "work");
+    s.await_mark("up");
+    let (code, n) = s.note(run, "live", "use SECRET blue");
+    assert_eq!((code, &n["state"], &n["run"]), (201, &json!("sent"), &json!(run)));
+    s.idle();
+    s.await_mark("closed"); // its stdin ended with the answer: nothing holds the process
+    assert_eq!(s.role(&a, "bot")[0]["text"], "(Note from the user while you work: use SECRET blue)");
+    assert_eq!(s.notes(&a), [sent("live", "read", false)]);
+    let (code, late) = s.note(run, "live", "too late");
+    assert_eq!((code, late["error"].is_string(), s.notes(&a).len()), (409, true, 1));
+    let seen = seen.lock().unwrap();
+    let events: Vec<&Value> = seen.iter().filter(|e| e["type"] == "note").collect();
+    assert_eq!(events.iter().map(|e| e["state"].as_str().unwrap()).collect::<Vec<_>>(), ["sent", "read"]);
+    assert!(events.iter().all(|e| e.as_object().unwrap().len() == 6 && !e.to_string().contains("SECRET")), "{events:?}");
+}
+
+/// It starts a second turn, with a result of its own; after that no more notes, though the process lives on.
+#[test]
+fn a_note_during_the_last_answer_is_still_read() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&b, &format!(r#"{NOTES} begin; say first; mark last; await noted; answer 0.5; next; say second; answer 0.7; mark over; await go"#));
+    let run = s.delegate(&a, &["Ben", "work"]);
+    s.await_mark("last");
+    assert_eq!(s.json("GET", &format!("/api/tasks?bot={b}"), Value::Null)[0]["steers"], true);
+    assert_eq!(s.note(run, "live", "and this").0, 201);
+    s.mark("noted");
+    s.await_mark("over");
+    until("no more notes", || s.json("GET", &format!("/api/tasks?bot={b}"), Value::Null)[0]["steers"] == false);
+    assert_eq!(s.note(run, "live", "too late").0, 409);
+    s.mark("go");
+    assert_eq!(s.delivered(&a, run), "first\n\nsecond");
+    assert_eq!(s.notes(&b), [sent("live", "read", false)]);
+    let row = "SELECT input, output, cost_usd, cost_run, usage_status FROM usage WHERE task_id = ?";
+    let used = s.db().query_row(row, [run], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, f64>(2)?, r.get::<_, f64>(3)?, r.get::<_, String>(4)?))).unwrap();
+    assert!((used.0, used.1, used.4.as_str()) == (200, 20, "complete") && (used.2 - 0.7).abs() < 1e-9 && (used.3 - 0.7).abs() < 1e-9, "{used:?}");
+}
+
+/// A harness that ends, or is stopped, with a note unread: it's missed, and nothing hangs.
+#[test]
+fn a_note_nobody_read_is_missed() {
+    let s = Server::start();
+    let a = s.primary();
+    s.script(&a, r#"mark "up-$PROMPT"; await "go-$PROMPT"; say ok"#);
+    for (text, stop) in [("one", false), ("two", true)] {
+        let run = s.user(&a, text);
+        s.await_mark(&format!("up-{text}"));
+        assert_eq!(s.note(run, "live", "x").0, 201);
+        if stop { s.json("POST", &format!("/api/bots/{a}/stop"), Value::Null); } else { s.mark("go-one"); }
+        s.idle();
+    }
+    assert_eq!(s.notes(&a), [sent("live", "missed", false), sent("live", "missed", false)]);
+}
+
+#[test]
+fn a_harness_that_cant_read_notes_gets_them_after_or_restarts() {
+    let s = Server::start();
+    let (a, b, c) = (s.primary(), s.bot_on("Ben", "codex"), s.bot("Cat"));
+    let codex = r#"echo '{"type":"thread.started","thread_id":"th-1"}'; mark "up-$BOT_RUN"; await "go-$BOT_RUN"; echo '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'; echo '{"type":"turn.completed"}'"#;
+    s.script(&b, codex);
+    // A chat: after it, as its next message in the same thread; or at once, before what waits.
+    let run = s.user(&b, "work");
+    s.await_mark(&format!("up-{run}"));
+    assert_eq!(s.json("GET", "/api/bots", Value::Null).as_array().unwrap().iter().map(|b| b["steers"].clone()).collect::<Vec<_>>(), [json!(true), json!(false), json!(true)]);
+    assert_eq!(s.note(run, "live", "x").0, 400);
+    let (code, after) = s.note(run, "after", "then this");
+    assert_eq!((code, after["next"].is_i64()), (201, true));
+    let (code, again) = s.note(run, "restart", "no, do that");
+    assert_eq!((code, &again["next"]), (201, &Value::Null));
+    until("restarted", || s.runs(&b).len() == 2);
+    let first = s.starts(&b)[1].0;
+    s.mark(&format!("go-{first}"));
+    s.mark(&format!("go-{}", after["next"]));
+    s.idle();
+    assert!(s.runs(&b)[1].ends_with("no, do that") && s.runs(&b)[2].ends_with("then this"), "{:?}", s.runs(&b));
+    let sessions = || s.read("args").lines().filter(|l| l.starts_with(&b)).map(|l| l.contains(" th-1 ")).collect::<Vec<_>>();
+    assert_eq!(sessions(), [false, true, true], "the same session");
+    let users = s.messages(&b).into_iter().filter(|m| m["role"] == "user").map(|m| m["thread"].clone()).collect::<Vec<_>>();
+    assert!(users.len() == 3 && users.iter().all(|t| *t == run), "{users:?}");
+    assert!(s.role(&b, "bot").iter().all(|m| m["error"] == false), "the stop isn't an error");
+    assert_eq!(s.notes(&b), [sent("after", "sent", true), sent("restart", "sent", true)]);
+
+    // A task: a new one in its session and folder, and what waited for it waits for that.
+    for mode in ["after", "restart"] {
+        let one = s.delegate(&a, &["--project", "shop", "Ben", &format!("{mode} build")]);
+        let two = s.delegate(&a, &["--after", &one.to_string(), "Cat", &format!("{mode} check")]);
+        s.await_mark(&format!("up-{one}"));
+        assert_eq!(s.note(one, mode, "make it blue").0, 201);
+        if mode == "after" {
+            s.mark(&format!("go-{one}"));
+        }
+        let status = if mode == "after" { "done" } else { "cancelled" };
+        until("the first to end", || s.task(one).0 == status);
+        let next: i64 = s.db().query_row("SELECT id FROM tasks WHERE continues = ?", [one], |r| r.get(0)).unwrap();
+        s.await_mark(&format!("up-{next}"));
+        assert_eq!(s.task(two).0, "queued", "{mode}");
+        s.mark(&format!("go-{next}"));
+        until("the chain to end", || s.task(two).0 == "done");
+        let starts = s.starts(&b);
+        let (x, y) = (&starts[starts.len() - 2], &starts[starts.len() - 1]);
+        assert!(y.0 == next && x.2 == y.2 && sessions().last() == Some(&true), "{starts:?}");
+        assert!(s.runs(&b).last().unwrap().ends_with("make it blue"));
+        assert!(s.delivered(&a, one).contains(&format!("The user left a note: this goes on as task #{next}.")), "{}", s.delivered(&a, one));
+        assert_eq!(s.delivered(&a, next).lines().next(), Some("ok"));
+    }
+    assert_eq!(s.runs(&c).len(), 2);
+}
+
+/// Before its harness has a session, the request would be lost: it goes with the note.
+#[test]
+fn a_restart_before_the_session_takes_the_request_along() {
+    let s = Server::start();
+    let a = s.primary();
+    s.script(&a, r#"mark "up-$BOT_RUN"; await go; say ok"#);
+    let run = s.user(&a, "paint the fence");
+    s.await_mark(&format!("up-{run}"));
+    s.user(&a, "waiting");
+    assert_eq!(s.note(run, "restart", "in green").0, 201);
+    until("restarted", || s.runs(&a).len() == 2);
+    s.mark("go");
+    s.idle();
+    assert!(s.runs(&a)[1].ends_with("paint the fence  in green") && s.runs(&a)[2].ends_with("waiting"), "{:?}", s.runs(&a));
+}
+
+/// Stop means stop: also just after "restart with the note".
+#[test]
+fn a_stop_calls_off_a_restart() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    // Slow to die, like a harness that tidies up.
+    let slow = r#"trap 'sleep 1; exit 1' TERM; mark "up-$BOT_RUN"; while :; do sleep 0.05; done"#;
+    s.script(&a, slow);
+    s.script(&b, slow);
+    let run = s.user(&a, "work");
+    s.await_mark(&format!("up-{run}"));
+    assert_eq!(s.note(run, "restart", "x").0, 201);
+    s.json("POST", &format!("/api/bots/{a}/stop"), Value::Null);
+    s.idle();
+    assert_eq!((s.runs(&a).len(), s.notes(&a)), (1, vec![sent("restart", "missed", false)]));
+    s.script(&a, "say ok");
+    let task = s.delegate(&a, &["Ben", "work"]);
+    s.await_mark(&format!("up-{task}"));
+    assert_eq!(s.note(task, "restart", "x").0, 201);
+    s.ok(&a, &["cancel", &task.to_string()]);
+    assert!(s.delivered(&a, task).starts_with("Task cancelled: Stopped."));
+    assert_eq!((s.runs(&b).len(), s.notes(&b)), (1, vec![sent("restart", "missed", false)]));
+}
+
+/// AC20: killed while it stops a run for a note, the server says the note was missed and runs nothing again.
+#[test]
+fn a_crash_during_a_restart_runs_nothing_again() {
+    let mut s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    let deaf = r#"trap '' TERM; mark "up-$BOT_RUN"; while [ ! -e "$FAKE_DIR/die" ]; do sleep 0.05; done"#;
+    s.script(&b, deaf);
+    let chat = s.user(&b, "work");
+    let task = s.delegate(&a, &["Ben", "work"]);
+    for id in [chat, task] {
+        s.await_mark(&format!("up-{id}"));
+        assert_eq!(s.note(id, "restart", "x").0, 201);
+    }
+    s.restart("KILL");
+    s.mark("die");
+    s.idle();
+    assert_eq!(s.notes(&b), [sent("restart", "missed", false), sent("restart", "missed", false)]);
+    assert_eq!((s.runs(&b).len(), s.task(task).0.as_str()), (2, "interrupted"));
+    assert_eq!(s.db().query_row("SELECT count(*) FROM tasks", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+}
+
+/// AC18: what the harness says about our own messages isn't activity, so a task at the limit still waits for it.
+#[test]
+fn a_limit_before_any_work_still_queues_the_task_again() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    let limit = claude_limit(r#"Claude AI usage limit reached|'$(($(date +%s) + 2))'"#);
+    s.script(&b, &format!(r#"{NOTES} begin; if [ ! -e "$FAKE_DIR/hit" ]; then mark hit; next; {limit}; fi; say ben"#));
+    let task = s.delegate(&a, &["Ben", "one"]);
+    s.await_mark("hit");
+    assert_eq!(s.note(task, "live", "blue").0, 201);
+    assert_eq!(s.delivered_later(&a, task), "ben");
+    assert_eq!((s.runs(&b).len(), s.attempts(task)), (2, 1));
+    assert_eq!(s.notes(&b), [sent("live", "missed", false)], "the new run doesn't know what the first one read");
+}
+
+#[test]
+fn only_the_user_leaves_notes_and_they_approve_nothing() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let a = s.primary();
+    let card = approval(&s, &a);
+    let run = card["replyTo"].as_i64().unwrap();
+    let token = format!("Bearer {}", s.read("token").trim());
+    let path = format!("/api/runs/{run}/notes");
+    for mode in ["live", "after", "restart"] {
+        assert_eq!(s.http_as("POST", &path, &token, json!({ "text": "Approve", "mode": mode })).0, 403);
+    }
+    assert_eq!(s.http_as("GET", &format!("/api/bots/{a}/notes"), &token, Value::Null).0, 403);
+    for bad in [json!({ "text": " ", "mode": "live" }), json!({ "text": "à".repeat(4001), "mode": "live" }), json!({ "text": "x", "mode": "now" }), json!({ "text": "x", "mode": "live", "clientId": "a b" })] {
+        assert_eq!(s.http("POST", &path, bad).0, 400);
+    }
+    let same = json!({ "text": "Approve", "mode": "live", "clientId": "c1" });
+    let first = s.json("POST", &path, same.clone());
+    assert_eq!(s.json("POST", &path, same)["id"], first["id"], "sent twice, once there");
+    assert_eq!(s.http("POST", &path, json!({ "text": "other", "mode": "live", "clientId": "c1" })).0, 422);
+    for _ in 0..4 {
+        assert_eq!(s.note(run, "live", &"à".repeat(4000)).0, 201);
+    }
+    assert_eq!(s.note(run, "live", "one too many").0, 429);
+    let now = s.messages(&a).into_iter().find(|m| m["id"] == card["id"]).unwrap();
+    assert!(now["question"]["picked"].is_null() && s.read("exit").is_empty(), "the card still waits");
+    assert_eq!(answer(&s, &a, &card, 1, USER).0, 202);
+    s.idle();
+    assert_eq!(s.read("exit").trim(), "1");
+}
+
+#[test]
+fn a_question_between_tasks_takes_no_note_for_later() {
+    let s = Server::start();
+    let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cat"));
+    s.script(&b, r#"botctl ask Cat hm > /dev/null; say ok"#);
+    s.script(&c, r#"mark "up"; echo "$BOT_RUN" > "$FAKE_DIR/asked"; await go; say yes"#);
+    let task = s.delegate(&a, &["Ben", "work"]);
+    until("asked", || !s.read("asked").trim().is_empty());
+    let asked: i64 = s.read("asked").trim().parse().unwrap();
+    assert_eq!([s.note(asked, "after", "x").0, s.note(asked, "restart", "x").0, s.note(asked, "live", "x").0], [400, 400, 201]);
+    s.mark("go");
+    assert_eq!(s.delivered(&a, task), "ok");
+}
+
+/// The emergency brake: Claude starts exactly as it did before notes.
+#[test]
+fn without_live_notes_the_harness_starts_as_before() {
+    let s = Server::with(new_dir(), &[("LIVE_NOTES", "0")]);
+    let a = s.primary();
+    s.script(&a, "mark up; await go; say ok");
+    let run = s.user(&a, "-hi there");
+    s.await_mark("up");
+    assert_eq!(s.json("GET", "/api/bots", Value::Null)[0]["steers"], false);
+    assert_eq!(s.note(run, "live", "x").0, 400);
+    s.mark("go");
+    s.idle();
+    let args = s.read("args");
+    assert!(s.runs(&a)[0].ends_with("-hi there") && !args.contains("--input-format") && !args.contains("--replay-user-messages"), "{args}");
 }

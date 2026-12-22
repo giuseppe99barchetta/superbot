@@ -13,10 +13,13 @@ use crate::NoSecrets;
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
+use tokio::time::{Duration, Instant};
 
 /// Bytes of a harness's stderr kept for its error message.
 const STDERR_TAIL: usize = 4096;
+/// With a note still unread after an answer, how long the harness may say nothing before its stdin closes anyway.
+const NOTE_WAIT: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(60) };
 
 pub enum AgentEvent {
     /// Harness session to resume next time.
@@ -39,8 +42,13 @@ pub enum AgentEvent {
     /// Tokens this run used: `input` counts every input token, `cached` the part of it read from cache.
     /// `cost_usd` is what the API would charge, not what a subscription pays. Not activity: nothing ran.
     Usage { input: u64, output: u64, cached: u64, cost_usd: Option<f64> },
-    /// More about the run's usage, for harnesses that tell it. Sent with `Usage`.
+    /// More about the run's usage so far, for harnesses that tell it. Sent with `Usage`; the last one counts.
     Detail(Box<UsageDetail>),
+    /// The harness read the note with this id (see `Adapter::note_line`). Not activity: it only read.
+    NoteRead(String),
+    /// It gave its answer, and goes on only for a note it hasn't read yet. `stuck`: there was one, and it stays silent.
+    /// Whoever holds the other end of `RunInput::notes` drops it when no more come: the harness then ends.
+    Answered { stuck: bool },
 }
 
 /// What only some harnesses tell about a run's usage. None or empty means unknown, never a guess.
@@ -87,13 +95,15 @@ pub struct RunInput {
     pub env: HashMap<String, String>,
     /// A private folder for this Bot's harness files.
     pub state_dir: PathBuf,
+    /// Lines for a harness that reads notes while it works (`Adapter::steers`): its stdin stays open until the sender is gone.
+    pub notes: Option<mpsc::UnboundedReceiver<String>>,
 }
 
 /// How to start a harness. Everyone on the machine can read `args` (`ps`): the message and the instructions go in the other two.
 #[derive(Default)]
 pub struct Launch {
     pub args: Vec<String>,
-    /// Written to stdin, which is then closed. None = no stdin.
+    /// Written to stdin, which is then closed, unless `RunInput::notes` follow. None = no stdin.
     pub stdin: Option<String>,
     /// A private file that `args` names: where, and its text. Gone when the run ends.
     pub file: Option<(PathBuf, String)>,
@@ -142,6 +152,14 @@ pub trait Adapter: Send {
     /// and an update replaces them (checked: memory and a full replacement both followed). Such an adapter ignores `RunInput::system`.
     fn instructions_in_message(&self) -> bool {
         false
+    }
+    /// Can it read a note from the user while it works?
+    fn steers(&self) -> bool {
+        false
+    }
+    /// A note as its stdin wants it, for one that `steers`. `id` comes back in `NoteRead`.
+    fn note_line(&self, _id: &str, _text: &str) -> String {
+        String::new()
     }
     /// The stream ended: what is still owed, e.g. the usage of a run that was cut short.
     fn finish(&mut self, _out: &mut Vec<AgentEvent>) {}
@@ -381,7 +399,7 @@ pub type AbortReason = Option<&'static str>;
 /// Runs the harness, calling `emit` for every event, until it exits or `abort` fires.
 pub async fn run(
     mut adapter: Box<dyn Adapter>,
-    input: RunInput,
+    mut input: RunInput,
     mut abort: watch::Receiver<AbortReason>,
     mut emit: impl FnMut(AgentEvent),
 ) {
@@ -412,9 +430,16 @@ pub async fn run(
         Err(e) => return emit(AgentEvent::Error(format!("Couldn't start {}: {e}", adapter.bin()))),
     };
     let pid = child.id();
+    let notes = input.notes.take();
+    let steered = notes.is_some();
     // Apart from the reading below: a message larger than the pipe never holds it up. A harness that ends without reading it tells its own error.
     let stdin_task = child.stdin.take().zip(stdin).map(|(mut pipe, text)| tokio::spawn(async move {
-        let _ = pipe.write_all(text.as_bytes()).await;
+        let mut ok = pipe.write_all(text.as_bytes()).await.is_ok();
+        if let Some(mut notes) = notes {
+            while let (true, Some(line)) = (ok, notes.recv().await) {
+                ok = pipe.write_all(line.as_bytes()).await.is_ok();
+            }
+        }
     }));
 
     let mut stderr = child.stderr.take().unwrap();
@@ -433,6 +458,7 @@ pub async fn run(
     let mut saw_error = false;
     let mut aborted = false;
     let mut reading = true;
+    let mut silent = None::<Instant>; // since an answer, until it reads a note: when to give up on it
     // Until the harness exits, not just until stdout ends: it may close stdout and live on, and a stop must still reach it.
     let status = loop {
         tokio::select! {
@@ -440,8 +466,11 @@ pub async fn run(
                 Ok(Some(bytes)) => {
                     let Ok(v) = serde_json::from_slice::<Value>(&bytes) else { continue };
                     adapter.on_event(&v, &mut out);
+                    silent = silent.map(|_| Instant::now() + NOTE_WAIT);
                     for e in out.drain(..) {
                         match e {
+                            AgentEvent::Answered { .. } if steered => silent = Some(Instant::now() + NOTE_WAIT),
+                            AgentEvent::NoteRead(_) => silent = None,
                             AgentEvent::Error(_) => saw_error = true,
                             AgentEvent::Recovered => saw_error = false,
                             _ => {}
@@ -452,12 +481,16 @@ pub async fn run(
                 _ => reading = false,
             },
             status = child.wait(), if !reading => break status,
+            _ = tokio::time::sleep_until(silent.unwrap_or_else(Instant::now)), if silent.is_some() => {
+                silent = None;
+                emit(AgentEvent::Answered { stuck: true });
+            }
             _ = abort.wait_for(|r| r.is_some()), if !aborted => {
                 aborted = true;
                 if let Some(pid) = pid {
                     kill_group(pid, "TERM");
                     tokio::spawn(async move {
-                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                        tokio::time::sleep(Duration::from_secs(5)).await;
                         kill_group(pid, "KILL");
                     });
                 }
@@ -471,7 +504,7 @@ pub async fn run(
         t.abort();
     }
     // A process the harness left behind may still hold stderr open: don't wait on it past a few seconds.
-    let stderr = tokio::time::timeout(std::time::Duration::from_secs(5), &mut stderr_task).await.ok().and_then(Result::ok).unwrap_or_default();
+    let stderr = tokio::time::timeout(Duration::from_secs(5), &mut stderr_task).await.ok().and_then(Result::ok).unwrap_or_default();
     stderr_task.abort();
     let ok = status.as_ref().is_ok_and(|s| s.success());
     if !ok && !saw_error && !aborted {
@@ -643,6 +676,7 @@ mod tests {
             profile: None,
             env: HashMap::from([("CODEX_HOME".to_string(), home.display().to_string())]),
             state_dir: home.clone(),
+            notes: None,
         };
         let mut codex = get("codex").unwrap();
         codex.launch(&input(Some("01a283a4-53ad-7391-ae66-8081678542a8")), &mut Vec::new());
@@ -680,6 +714,7 @@ mod tests {
             profile: None,
             env: HashMap::from([("CODEX_HOME".to_string(), home.display().to_string())]),
             state_dir: home.clone(),
+            notes: None,
         };
         let mut codex = get("codex").unwrap();
         codex.launch(&input, &mut Vec::new());
@@ -823,7 +858,6 @@ mod bounded_reads {
 mod launching {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-    use std::time::{Duration, Instant};
 
     /// Saves its arguments, stdin and instructions file (with the modes of the file and its folder).
     const SAVE: &str = r#"tr '\0' '\n' < /proc/$$/cmdline > args; cat > stdin
@@ -846,7 +880,7 @@ for a; do [ "$last" = --append-system-prompt-file ] && { cat "$a" > system; stat
         RunInput {
             prompt: prompt.into(), system: "SECRET-system\nline two".into(), session_id: session.map(String::from), cwd: dir.into(),
             model: Some("m1".into()), effort: Some("high".into()), profile: None,
-            env: HashMap::from([("PATH".into(), path), ("CODEX_HOME".into(), dir.display().to_string())]), state_dir: dir.join("bot"),
+            env: HashMap::from([("PATH".into(), path), ("CODEX_HOME".into(), dir.display().to_string())]), state_dir: dir.join("bot"), notes: None,
         }
     }
 
@@ -943,6 +977,31 @@ for a; do [ "$last" = --append-system-prompt-file ] && { cat "$a" > system; stat
     #[tokio::test]
     async fn a_harness_that_closed_stdout_can_still_be_stopped() {
         cut_short("eof", "exec 1>&-; : > ready; sleep 20").await;
+    }
+
+    /// With notes to come its stdin stays open until the sender is gone; a note it never reads is given up on.
+    #[tokio::test]
+    async fn stdin_stays_open_for_notes_and_then_ends() {
+        let read = r#"IFS= read -r a; echo "$a" >> got; echo '{"type":"system","subtype":"init"}'; IFS= read -r b; echo "$b" >> got; echo '{"type":"result"}'; read -r c || echo end >> got"#;
+        for (case, script, stuck) in [("read", read, false), ("deaf", r#"echo '{"type":"result"}'; cat > /dev/null; echo end >> got"#, true)] {
+            let dir = fake(case, script);
+            let (_stop, abort) = watch::channel(None);
+            let (tx, rx) = mpsc::unbounded_channel();
+            tx.send(get("claude").unwrap().note_line("n1", "blue")).unwrap();
+            let mut tx = Some(tx);
+            let mut answers = Vec::new();
+            let run = run(get("claude").unwrap(), RunInput { notes: Some(rx), ..input(&dir, "hi", None) }, abort, |e| if let AgentEvent::Answered { stuck: s } = e {
+                answers.push(s);
+                if s == stuck {
+                    tx = None;
+                }
+            });
+            tokio::time::timeout(Duration::from_secs(10), run).await.expect("the run is stuck");
+            assert_eq!(answers, if stuck { vec![false, true] } else { vec![false] }, "{case}");
+            let got = std::fs::read_to_string(dir.join("got")).unwrap();
+            assert!(got.ends_with("end\n") && (stuck || got.contains(r#""content":"hi""#) && got.contains("work: blue)")), "{case}: {got}");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[tokio::test]

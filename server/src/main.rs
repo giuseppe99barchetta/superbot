@@ -238,6 +238,8 @@ async fn main() {
         .route("/bots/{id}/screen/preview", get(frontend::preview))
         .route("/ask", post(ask))
         .route("/threads", get(list_threads))
+        .route("/runs/{id}/notes", post(add_note))
+        .route("/bots/{id}/notes", get(list_notes))
         .route("/day", get(show_day))
         .route("/tasks", get(list_tasks))
         .route("/tasks/{id}", get(show_task))
@@ -939,11 +941,7 @@ async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Exten
         let text = v["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("Text is required"))?;
         text.chars().take(100_000).collect()
     };
-    // The browser's own id for this message: posting it again, after an answer that never came, makes no second one.
-    let client_id = match v.get("clientId").filter(|_| mid.is_none()) {
-        None | Some(Value::Null) => None,
-        Some(k) => Some(k.as_str().filter(|k| (1..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).ok_or_else(|| bad("clientId must be 1-64 letters, digits, - or _"))?),
-    };
+    let client_id = if mid.is_none() { client_id(&v)? } else { None };
     // A card's answer goes in the card's thread; else the one chosen, or a new one.
     let thread = match (mid, &v["thread"]) {
         (Some(mid), _) => app.db.message(mid).map(|m| m.thread),
@@ -960,6 +958,34 @@ async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Exten
     app.push_message(&msg);
     app.enqueue(msg.clone());
     Ok((StatusCode::ACCEPTED, Json(json!(msg))))
+}
+
+/// A note to a run while it works (ADR 0021): `{text, mode: live|after|restart, clientId?}`. It speaks for the user, so never a Bot.
+async fn add_note(State(app): State<AppState>, Path(id): Path<i64>, Extension(User(user)): Extension<User>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
+    if !user_view(user, &headers) {
+        return Err(forbidden());
+    }
+    let text = v["text"].as_str().map(str::trim).filter(|t| (1..=4000).contains(&t.chars().count())).ok_or_else(|| bad("text must be 1 to 4000 characters"))?;
+    let mode = v["mode"].as_str().filter(|m| ["live", "after", "restart"].contains(m)).ok_or_else(|| bad("mode must be live, after or restart"))?;
+    let n = app.note(id, text, mode, client_id(&v)?).map_err(|(code, why)| ApiError(StatusCode::from_u16(code).unwrap(), why))?;
+    Ok((StatusCode::CREATED, Json(json!(n))))
+}
+
+/// The last 100 notes to a Bot's runs. The user's words: never for a Bot.
+async fn list_notes(State(app): State<AppState>, Path(id): Path<String>, Extension(User(user)): Extension<User>, headers: header::HeaderMap) -> Res {
+    if !user_view(user, &headers) {
+        return Err(forbidden());
+    }
+    need_bot(&app, &id)?;
+    Ok(Json(json!(app.db.notes(&id))))
+}
+
+/// The browser's own id for what it sends: posting it again, after an answer that never came, makes no second one.
+fn client_id(v: &Value) -> Res<Option<&str>> {
+    match v.get("clientId") {
+        None | Some(Value::Null) => Ok(None),
+        Some(k) => Ok(Some(k.as_str().filter(|k| (1..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).ok_or_else(|| bad("clientId must be 1-64 letters, digits, - or _"))?)),
+    }
 }
 
 /// Options of `botctl delegate`, see `db::Options`.

@@ -25,7 +25,7 @@ const fn flag(key: &'static str, default: i64) -> Setting {
     Setting { key, env: None, default, min: 0, max: 1, bool: true }
 }
 
-pub const ALL: [Setting; 16] = [
+pub const ALL: [Setting; 17] = [
     // 0 = automatic: only the machine's room counts (load.rs). A number is a cap on top of it.
     int0("max_workers", "MAX_WORKERS", 0, 6),
     int0("max_workers_per_bot", "MAX_WORKERS_PER_BOT", 0, 4),
@@ -40,6 +40,8 @@ pub const ALL: [Setting; 16] = [
     Setting { key: "context_profiles", env: Some("CONTEXT_PROFILES"), default: 1, min: 0, max: 1, bool: true },
     // Tell a resumed session what changed in its instructions (memory, Bots, screen, clock). Off: it keeps the first ones, as before.
     Setting { key: "prompt_updates", env: Some("PROMPT_UPDATES"), default: 1, min: 0, max: 1, bool: true },
+    // Notes reach a harness that can read them while it works (ADR 0021). Off: it starts as before, and a note waits or restarts the run.
+    Setting { key: "live_notes", env: Some("LIVE_NOTES"), default: 1, min: 0, max: 1, bool: true },
     // Which events send a Web Push to the subscribed devices (push.rs).
     flag("push_approval", 1),
     flag("push_reply", 1),

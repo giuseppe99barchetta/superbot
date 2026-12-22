@@ -1,5 +1,5 @@
 //! Claude Code CLI: `claude -p --output-format stream-json`.
-//! The message goes on stdin and the system prompt in a file, so neither shows in `ps`. Resumes with `--resume <session id>`. The system prompt is recorded when the session starts, not applied on resume.
+//! The message goes on stdin and the system prompt in a file, so neither shows in `ps`. With notes (ADR 0021) stdin takes JSON lines and stays open. Resumes with `--resume <session id>`. The system prompt is recorded when the session starts, not applied on resume.
 
 use super::{describe, new_uuid, num, read_capped, run_limited, str_of, tool_list, CONFIG_MAX, INSTRUCTIONS_DIR, Adapter, AgentEvent, Launch, ModelOption, RunInput, Turn, UsageDetail};
 use crate::NoSecrets;
@@ -14,14 +14,14 @@ pub struct Claude {
     saw_turn: bool,
     /// What the stream showed so far, kept apart from `result`: a run that is killed never sends one.
     seen: UsageDetail,
+    /// How many of `seen.turns` a `result` has counted. One process may send several: a note, or a command it left in the background, starts another turn.
+    counted: usize,
     /// Model call (message id) -> its place in `seen.turns`. Claude writes one `assistant` event per content block, all with the same usage.
     calls: std::collections::HashMap<String, usize>,
     /// The call being streamed, for `message_delta`.
     current: Option<usize>,
     /// Tool call id -> tool name, to say whose result it is.
     tool_names: std::collections::HashMap<String, String>,
-    /// `result` came: the totals are final and sent.
-    reported: bool,
 }
 
 impl Claude {
@@ -77,6 +77,9 @@ impl Adapter for Claude {
         if let Some(e) = &input.effort {
             a.extend(["--effort".into(), e.clone()]);
         }
+        if input.notes.is_some() {
+            a.extend(["--input-format", "stream-json", "--replay-user-messages"].map(String::from));
+        }
         // A context profile: what is not loaded is not re-read on every call. Limited tools always come with no MCP (see profile.rs).
         if let Some(p) = &input.profile {
             if let Some(t) = &p.tools {
@@ -89,7 +92,17 @@ impl Adapter for Claude {
                 a.push("--disable-slash-commands".into());
             }
         }
-        Launch { args: a, stdin: Some(input.prompt.clone()), file: Some((file, input.system.clone())) }
+        let stdin = if input.notes.is_some() { line(&input.prompt, None) } else { input.prompt.clone() };
+        Launch { args: a, stdin: Some(stdin), file: Some((file, input.system.clone())) }
+    }
+
+    fn steers(&self) -> bool {
+        true
+    }
+
+    /// Checked on 2.1.354: read when the tool in use ends, in the same turn; one that comes during the last answer starts another turn.
+    fn note_line(&self, id: &str, text: &str) -> String {
+        line(&format!("(Note from the user while you work: {text})"), Some(id))
     }
 
     fn on_event(&mut self, e: &Value, out: &mut Vec<AgentEvent>) {
@@ -143,8 +156,10 @@ impl Adapter for Claude {
             }
             "result" => {
                 if e["is_error"].as_bool() == Some(true) {
-                    let msg = e["result"].as_str().unwrap_or("Claude Code failed");
-                    out.push(AgentEvent::Error(msg.into()));
+                    // A lost session, e.g., has no `result`, only `errors`.
+                    let errors: Vec<&str> = e["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                    let msg = e["result"].as_str().map(String::from).or((!errors.is_empty()).then(|| errors.join("\n")));
+                    out.push(AgentEvent::Error(msg.unwrap_or("Claude Code failed".into())));
                 }
                 // The run's totals, final. Claude counts cache writes and reads apart from the rest of the input.
                 let u = &e["usage"];
@@ -153,22 +168,22 @@ impl Adapter for Claude {
                     let create = num(u, "cache_creation_input_tokens");
                     let input = num(u, "input_tokens") + create + cached;
                     // `total_cost_usd` and `modelUsage` count the whole session, not this run: the server takes the difference.
-                    let cost_usd = e["total_cost_usd"].as_f64();
+                    // Here only what this result adds to the one before, so that their sum is still the session's.
+                    let cum = e["total_cost_usd"].as_f64();
+                    let cost_usd = cum.map(|c| (c - self.seen.cost_cum.unwrap_or(0.0)).max(0.0));
                     out.push(AgentEvent::Usage { input, output: num(u, "output_tokens"), cached, cost_usd });
-                    if self.reported {
-                        return; // a second result in one process: its tokens count, the call details are the first one's
-                    }
-                    let mut d = std::mem::take(&mut self.seen);
-                    (self.calls, self.current) = Default::default();
+                    self.current = None;
+                    self.counted = self.seen.turns.len();
+                    let d = &mut self.seen;
                     if d.models.is_empty() {
                         d.models = e["modelUsage"].as_object().into_iter().flat_map(|m| m.keys().cloned()).collect();
                     }
                     d.complete = true;
-                    d.cache_create = Some(create);
-                    d.cost_cum = cost_usd;
-                    out.push(AgentEvent::Detail(Box::new(d)));
-                    self.reported = true;
+                    d.cache_create = Some(d.cache_create.unwrap_or(0) + create);
+                    d.cost_cum = cum.or(d.cost_cum);
+                    out.push(AgentEvent::Detail(Box::new(d.clone())));
                 }
+                out.push(AgentEvent::Answered { stuck: false });
             }
             "rate_limit_event" => {
                 // Native: every run says how much of the 5 hour and 7 day windows is used. Costs nothing, so it is kept as history.
@@ -184,6 +199,10 @@ impl Adapter for Claude {
                 out.push(AgentEvent::Activity);
                 out.push(AgentEvent::Compacted);
             }
+            // The harness took in a message of ours, the first one or a note: it only read it.
+            "user" if e["isReplay"].as_bool() == Some(true) => out.push(AgentEvent::NoteRead(str_of(e, "uuid").into())),
+            // Where our messages are in its queue.
+            "command_lifecycle" => {}
             "user" => {
                 if counted {
                     self.tool_results(&e["message"]["content"]);
@@ -195,16 +214,18 @@ impl Adapter for Claude {
         }
     }
 
-    /// A run cut short sends no `result`: what the stream showed is a lower bound, and it says so.
+    /// A turn cut short sends no `result`: what the stream showed is a lower bound, and it says so.
     fn finish(&mut self, out: &mut Vec<AgentEvent>) {
-        if self.reported || self.seen.turns.is_empty() {
+        let rest = &self.seen.turns[self.counted..];
+        if rest.is_empty() {
             return;
         }
-        let d = std::mem::take(&mut self.seen);
-        let sum = |f: fn(&Turn) -> u64| d.turns.iter().map(f).sum::<u64>();
+        let sum = |f: fn(&Turn) -> u64| rest.iter().map(f).sum::<u64>();
         out.push(AgentEvent::Usage { input: sum(|t| t.ctx), output: sum(|t| t.output), cached: sum(|t| t.read), cost_usd: None });
-        out.push(AgentEvent::Detail(Box::new(UsageDetail { complete: false, cache_create: Some(sum(|t| t.create)), ..d })));
-        self.reported = true;
+        self.seen.cache_create = Some(self.seen.cache_create.unwrap_or(0) + sum(|t| t.create));
+        self.seen.complete = false;
+        self.counted = self.seen.turns.len();
+        out.push(AgentEvent::Detail(Box::new(self.seen.clone())));
     }
 
     /// Claude Code has no command to list models, so this is the current lineup.
@@ -282,6 +303,15 @@ impl Claude {
     }
 }
 
+/// A message as `--input-format stream-json` takes it. Some JSON line readers also split on U+2028 and U+2029.
+fn line(text: &str, uuid: Option<&str>) -> String {
+    let mut v = json!({ "type": "user", "message": { "role": "user", "content": text }, "parent_tool_use_id": null });
+    if let Some(id) = uuid {
+        v["uuid"] = json!(id);
+    }
+    v.to_string().replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029") + "\n"
+}
+
 fn is_text(kind: &str) -> bool {
     matches!(kind, "text" | "thinking" | "redacted_thinking")
 }
@@ -357,16 +387,64 @@ mod tests {
         let mut out = feed(&mut c, &[START1, side, synthetic, TOOL1, FINAL, late, START2, TEXT2, FINAL]);
         c.finish(&mut out);
         let (u, d) = usage_of(&out);
-        assert_eq!(d.len(), 1, "one detail, the first result's");
         assert_eq!(d[0].turns.len(), 1, "no sub-agent call, no synthetic one");
-        assert_eq!(u.len(), 2, "a second result still counts its tokens");
+        assert_eq!(d[0].turns[0].output, 8, "nothing late");
+        assert_eq!((u.len(), d.len()), (2, 2), "a second result counts its tokens, and `finish` adds nothing");
+    }
+
+    /// A note that comes with the last answer starts a second turn: its tokens are its own, its cost counts from the start.
+    #[test]
+    fn a_second_result_adds_its_tokens_and_only_its_own_cost() {
+        let second = FINAL.replace(r#""total_cost_usd":0.5"#, r#""total_cost_usd":0.7"#).replace(r#""output_tokens":249"#, r#""output_tokens":10"#);
+        let mut c = Claude::default();
+        let mut out = feed(&mut c, &[START1, TOOL1, RESULT1, FINAL, START2, TEXT2, &second]);
+        c.finish(&mut out);
+        let (u, d) = usage_of(&out);
+        assert_eq!((u.len(), u[0].1, u[1].1, u[0].3), (2, 249, 10, Some(0.5)));
+        assert!((u[1].3.unwrap() - 0.2).abs() < 1e-9, "{u:?}");
+        let d = d.last().unwrap();
+        assert!(d.complete && d.turns.len() == 2 && d.cost_cum == Some(0.7) && d.cache_create == Some(2 * 59555));
+        assert_eq!(out.iter().filter(|e| matches!(e, AgentEvent::Answered { stuck: false })).count(), 2);
+
+        // Cut short in its second turn: the first one's totals, and what the stream showed of the second.
+        let mut c = Claude::default();
+        let mut out = feed(&mut c, &[START1, TOOL1, RESULT1, FINAL, START2, TEXT2]);
+        c.finish(&mut out);
+        let (u, d) = usage_of(&out);
+        assert_eq!(u[1], (59557, 3, 59226, None));
+        let d = d.last().unwrap();
+        assert!(!d.complete && d.turns.len() == 2 && d.cost_cum == Some(0.5));
+    }
+
+    #[test]
+    fn a_message_read_back_is_no_activity_and_a_lost_session_says_so() {
+        let mut c = Claude::default();
+        let out = feed(&mut c, &[
+            r#"{"type":"command_lifecycle","command_uuid":"n1","state":"queued"}"#,
+            r#"{"type":"user","message":{"role":"user","content":"hi"},"uuid":"n1","isReplay":true}"#,
+        ]);
+        assert!(matches!(&out[..], [AgentEvent::NoteRead(id)] if id == "n1"));
+        let lost = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["No conversation found with session ID: x"]}"#;
+        let out = feed(&mut c, &[lost]);
+        assert!(matches!(&out[..], [AgentEvent::Error(e), AgentEvent::Answered { .. }] if e.starts_with("No conversation found")));
+    }
+
+    #[test]
+    fn a_line_is_one_line_whatever_the_text() {
+        let l = c_line("a\nb \u{2028}\"c\u{2029}");
+        assert!(l.ends_with("}\n") && l.matches(['\n', '\u{2028}', '\u{2029}']).count() == 1);
+        assert_eq!(serde_json::from_str::<Value>(&l).unwrap()["message"]["content"], "(Note from the user while you work: a\nb \u{2028}\"c\u{2029})");
+    }
+
+    fn c_line(text: &str) -> String {
+        Claude::default().note_line("n1", text)
     }
 
     #[test]
     fn a_profile_limits_tools_mcp_and_skills() {
         let input = |profile| RunInput {
             prompt: "go".into(), system: String::new(), session_id: None, cwd: ".".into(), model: None, effort: None, profile,
-            env: Default::default(), state_dir: ".".into(),
+            env: Default::default(), state_dir: ".".into(), notes: None,
         };
         let args = |p| Claude::default().launch(&input(p), &mut Vec::new()).args.join(" ");
         assert!(!args(None).contains("--tools") && !args(None).contains("--strict-mcp-config"));
