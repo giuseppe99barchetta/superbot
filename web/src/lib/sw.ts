@@ -20,6 +20,12 @@ export async function clearCaches() {
   } catch { /* no caches here */ }
 }
 
+const NEW = "New version ready";
+/** Update only reloads: pages come from the network, so the new one opens; its worker takes over once the app is closed. */
+export function offerOn(store: Store, reload: () => void) {
+  if (!store.toasts.some((t) => t.text === NEW)) store.toast(NEW, { label: "Update", run: reload });
+}
+
 export function register(store: Store) {
   addEventListener(OPEN_CHAT, (e) => store.openChat(String((e as CustomEvent).detail)));
   const q = new URLSearchParams(location.search);
@@ -33,15 +39,15 @@ export function register(store: Store) {
   if (!canRegister(globalThis, import.meta.env.PROD)) return;
   const sw = navigator.serviceWorker;
   sw.addEventListener("message", (e) => { if (e.data?.type === "open") open(store, e.data); });
-  let had = !!sw.controller, reloading = false;
-  sw.addEventListener("controllerchange", () => { if (had && !reloading) { reloading = true; location.reload(); } had = true; });
-  const offer = (w: ServiceWorker) => store.toast("Nuova versione disponibile — Aggiorna", { label: "Aggiorna", run: () => w.postMessage({ type: "skip-waiting" }) });
+  sw.addEventListener("message", (e) => { if (e.data?.type === "update") offerOn(store, () => location.reload()); });
+  const build = document.querySelector<HTMLMetaElement>('meta[name="build"]')?.content;
+  // Tells a new worker which version this page is: if another, it answers "update". Never one that was waiting before this
+  // page opened: the page comes from the network, so it is not older than that one.
+  const greet = (w: ServiceWorker) => { if (w.state === "installed") w.postMessage({ type: "page", build }); };
+  const follow = (w: ServiceWorker | null) => { if (w) { greet(w); w.addEventListener("statechange", () => greet(w)); } };
   sw.register("/sw.js", { scope: "/", updateViaCache: "none" }).then((reg) => {
-    if (reg.waiting && sw.controller) offer(reg.waiting);
-    reg.addEventListener("updatefound", () => {
-      const w = reg.installing;
-      w?.addEventListener("statechange", () => { if (w.state === "installed" && sw.controller) offer(w); });
-    });
+    follow(reg.installing); // the browser's own check can start before this line
+    reg.addEventListener("updatefound", () => follow(reg.installing ?? reg.waiting));
     addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") reg.update().catch(() => {}); });
   }).catch(() => { /* the app works without it */ });
 }

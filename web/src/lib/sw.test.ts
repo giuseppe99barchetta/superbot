@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { canRegister, open } from "./sw.ts";
+import { canRegister, offerOn, open } from "./sw.ts";
 
 // Runs the real public/sw.js against a fake worker scope.
 const ORIGIN = "https://bots.example";
@@ -100,7 +100,12 @@ test("activate drops older versions; the page decides when to take over; 'clear'
   w.on.activate({ waitUntil: (p: Promise<unknown>) => (done = p) });
   await done;
   assert.deepEqual([...w.store.keys()], ["shell-v1"]);
-  w.on.message({ data: { type: "skip-waiting" }, waitUntil() {} });
+  const said: unknown[] = [], source = { postMessage: (m: unknown) => said.push(m) };
+  w.on.message({ data: { type: "page", build: "v0" }, source });
+  assert.equal(JSON.stringify(said), JSON.stringify([{ type: "update" }]), "the page is older: it offers the update");
+  w.on.message({ data: { type: "page", build: "v1" }, source });
+  assert.deepEqual([w.self.skipped, said.length], [undefined, 1], "the page is this version already: silence, and never a takeover under a page");
+  w.on.message({ data: { type: "skip-waiting" } }); // pages from before this version
   assert.equal(w.self.skipped, true);
   w.on.message({ data: { type: "clear" }, waitUntil: (p: Promise<unknown>) => (done = p) });
   await done;
@@ -127,6 +132,15 @@ test("registration only where it is safe", () => {
   assert.equal(canRegister({ isSecureContext: false, navigator: sw }, true), false); // plain http on a LAN name
   assert.equal(canRegister({ isSecureContext: true, navigator: sw }, false), false); // vite dev
   assert.equal(canRegister({ isSecureContext: true, navigator: {} }, true), false);
+});
+
+test("the update is offered once, in English, and Update only reloads: the page comes from the network", () => {
+  const store: any = { toasts: [], toast: (text: string, action: object) => store.toasts.push({ text, action }) };
+  let reloads = 0;
+  offerOn(store, () => reloads++); offerOn(store, () => reloads++);
+  assert.deepEqual(store.toasts.map((t: any) => [t.text, t.action.label]), [["New version ready", "Update"]]);
+  store.toasts[0].action.run();
+  assert.equal(reloads, 1);
 });
 
 test("?task= opens only a positive integer", () => {

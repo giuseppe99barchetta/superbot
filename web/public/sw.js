@@ -1,7 +1,7 @@
 // Minimal service worker: no data of its own. It keeps the static shell for network drops, shows a waiting page when
 // the server can't be reached, and shows notifications (local, and Web Push with a generic text). /api/* and anything not in SHELL is never touched or cached.
 // Kill switch: serve docs/sw-kill-switch.js as /sw.js (never remove the route: on a 404 browsers keep the old worker).
-const BUILD = "__BUILD__"; // replaced by the build (vite.config.ts) with a hash of the files below: a deploy = a new worker
+const BUILD = "__BUILD__"; // replaced by the build (vite.config.ts) with a hash of the files below, the same as in the page: a deploy = a new worker
 const CACHE = `shell-${BUILD}`;
 const SHELL = ["/app.js", "/styles.css", "/font.woff2", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/icon-maskable-512.png", "/apple-touch-icon.png"];
 // It asks again every 5 s and reloads as soon as something other than a proxy error answers.
@@ -33,7 +33,7 @@ async function ask(req) {
 const keep = (res) => res.ok && !res.redirected && res.type === "basic";
 
 self.addEventListener("install", (e) => {
-  // No skipWaiting here: the page asks for it (message below) when the user taps "Aggiorna".
+  // No skipWaiting: taking over while a page loads can leave Chrome's next page loads hanging. It starts when the app is closed; pages are new before that anyway (network first).
   e.waitUntil(caches.open(CACHE).then((c) => Promise.all(SHELL.map(async (p) => {
     const res = await fetch(new Request(p, { cache: "reload", credentials: "omit" }));
     if (!keep(res)) throw new Error(`${p}: ${res.status}`); // a bad shell fails the install: the old worker stays
@@ -62,7 +62,8 @@ self.addEventListener("fetch", (e) => {
 });
 
 self.addEventListener("message", (e) => {
-  if (e.data?.type === "skip-waiting") self.skipWaiting();
+  if (e.data?.type === "page" && e.data.build !== BUILD) e.source.postMessage({ type: "update" }); // an older page: it offers the update
+  if (e.data?.type === "skip-waiting") self.skipWaiting(); // pages from before "page"
   if (e.data?.type === "clear") e.waitUntil(caches.keys().then((ks) => Promise.all(ks.map((k) => caches.delete(k)))));
 });
 

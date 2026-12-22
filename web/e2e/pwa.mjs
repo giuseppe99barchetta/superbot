@@ -12,15 +12,17 @@ const port = await free(), fronts = []; for (let i = 0; i < 12; i++) fronts.push
 const direct = `http://127.0.0.1:${port}`;
 const botd = spawn(process.env.BOTD, [], { cwd: root, stdio: "ignore", env: { PATH: `${root}/bin:/usr/bin:/bin`, HOME: root, DATA_DIR: `${root}/data`, WORKSPACE_DIR: `${root}/ws`, WEB_DIR: web, LOAD_PROC_DIR: root,
   PORT: `${port}`, ALLOWED_HOSTS: ["127.0.0.1", ...fronts.map((f) => `127.0.0.1:${f}`)].join(), AUTH_PASSWORD: PASS, SCREENS: "off", RECALL: "off", BACKUP_HOURS: "0" } });
-const proxies = [];
-/** A network of its own: change `mode`, read `log`. */
+const BUILD = /const BUILD = "(\w+)"/.exec(fs.readFileSync(`${web}/sw.js`, "utf8"))[1], proxies = [];
+/** A network of its own: change `mode`, read `log`, set `build` for a deploy (another version of the page and its worker). */
 async function line() {
-  const at = fronts.pop(), n = { mode: "ok", log: [], base: `http://127.0.0.1:${at}` };
+  const at = fronts.pop(), n = { mode: "ok", log: [], build: "", base: `http://127.0.0.1:${at}` };
   const proxy = http.createServer((q, r) => {
     n.log.push(`${q.method} ${q.url}`);
     if (n.mode === "down") return q.socket.destroy();
     if (n.mode === "502") return r.writeHead(502).end();
     if (n.mode === "hang") return;
+    const file = n.build && { "/": "index.html", "/sw.js": "sw.js" }[q.url.split("?")[0]];
+    if (file) return r.writeHead(200, { "content-type": file === "sw.js" ? "text/javascript" : "text/html", "cache-control": "no-cache" }).end(fs.readFileSync(`${web}/${file}`, "utf8").replace(BUILD, n.build));
     const up = http.request({ host: "127.0.0.1", port, path: q.url, method: q.method, headers: q.headers }, (a) => {
       r.writeHead(a.statusCode, a.headers); r.flushHeaders();
       a.on("data", (d) => { if (n.mode !== "hang") r.write(d); }); a.on("end", () => { if (n.mode !== "hang") r.end(); });
@@ -85,6 +87,20 @@ const sections = {
     n.log.length = 0; await p.evaluate(() => document.dispatchEvent(new Event("visibilitychange"))); await sleep(1500);
     ok(n.log.filter((x) => x === "GET /api/state").length === 1, "back in the foreground: one load");
     await p.context().close();
+  },
+  /** A deploy: silent when the app opens on the new version already, one notice when it is open. */
+  async update() {
+    const n = await line(), p = await open(n), c = p.context(), notices = (x) => x.locator(".toast").count(), look = (x) => x.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    const version = (x) => x.locator('meta[name="build"]').getAttribute("content"), waiting = (x) => x.evaluate(async () => !!(await navigator.serviceWorker.getRegistration()).waiting);
+    await chat(p, "Mara"); await p.locator(".composer textarea").fill("draft to keep");
+    for (n.build of ["v2", "v3"]) { await look(p); await sleep(1500); }
+    ok(await notices(p) === 1 && /New version ready/.test(await p.locator(".toast").innerText()), "two deploys with the app open: one notice");
+    await shot(p, "3-update"); await p.getByRole("button", { name: "Update", exact: true }).tap(); await sleep(2500);
+    ok(await version(p) === "v3" && await notices(p) === 0 && await p.locator(".composer textarea").inputValue() === "draft to keep", "Update: the new version, no notice, the draft is there");
+    await p.close(); n.build = "v4";
+    const q = await c.newPage(); let loads = 0; q.on("load", () => loads++); await q.goto(n.base); await sleep(3000);
+    ok(await version(q) === "v4" && await notices(q) === 0 && loads === 1, "opened after a deploy: the new version, no notice, no second load");
+    await c.close();
   },
 };
 await Promise.all(Object.entries(sections).filter(([k]) => !process.env.ONLY || process.env.ONLY === k).map(([k, f]) => f().catch((e) => ok(false, `${k}: ${e}`))));
