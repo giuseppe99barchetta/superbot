@@ -289,3 +289,4 @@
   .bridge .view-head:has(.br-proj) > .hd { display: contents; } .view-head:has(.br-proj) h1 { flex: 1; } .view-head:has(.br-proj) :is(.nums, .view-sub) { order: 5; width: 100%; margin-inline: 0; }
   .br-proj { max-width: 55%; }
 }
+.strip.others { min-height: var(--tap); color: var(--attn-ink); } .seg .dec-more { color: var(--attn-ink); }

@@ -73,18 +73,18 @@
   const pick = (k: (typeof nums)[number][0]) => (k === "wait" ? showDecisions() : store.bridge("tasks", { st: on(k) ? "" : k }));
 
   // Usage since midnight, every run. Read again 5 s after a run ends, at midnight, and on coming back to the page.
-  // With one project on show, at once when it changes, or what is in it. `of`: what the rows are about.
-  const usageOf = $derived({ show, threads: show ? store.threadProjects : null });
-  let usage = $state.raw<{ rows: UsageRow[]; of: typeof usageOf } | null>(null), usageFailed = $state(false), day0 = $state(midnight()), seq = 0;
+  // With one project on show, at once when it changes, or what is in it. `of`: what the rows are about, as text, so the same again reads nothing.
+  const usageOf = $derived(show && JSON.stringify([show, store.openProjects.map((p) => p.id), store.threadProjects]));
+  let usage = $state.raw<{ rows: UsageRow[]; of: string } | null>(null), usageFailed = $state(false), day0 = $state(midnight()), seq = 0;
   async function loadUsage() {
-    const n = ++seq, of = usageOf;
-    try { const rows = await api.getUsage(day0, undefined, of.show || undefined); if (n === seq) { usage = { rows, of }; usageFailed = false; } }
+    const n = ++seq, of = usageOf, project = show || undefined;
+    try { const rows = await api.getUsage(day0, undefined, project); if (n === seq) { usage = { rows, of }; usageFailed = false; } }
     catch { if (n === seq) usageFailed = true; }
   }
   const lastEnd = $derived(Math.max(0, ...everyJob.map((j) => j.end ?? 0)));
   $effect(() => { void [lastEnd, day0]; const of = usageOf; if (!loaded) return; const timer = setTimeout(loadUsage, untrack(() => usage?.of) === of ? 5000 : 0); return () => clearTimeout(timer); });
   $effect(() => { const timer = setTimeout(() => { usage = null; day0 = midnight(); store.loadBoard(); store.loadDay(); }, nextMidnight(day0) - Date.now()); return () => clearTimeout(timer); });
-  const usageRows = $derived(usage?.of.show === show ? usage.rows : null); // never another project's
+  const usageRows = $derived(usage?.of === usageOf ? usage.rows : null); // never another project's, nor from before a request moved
   const cost = $derived(live ? usageRows && sumCost(usageRows.map((u) => u.costUsd)) : now.spent);
 
   // ---- The log: what came back, or all that happened ----
@@ -168,7 +168,7 @@
     {#if store.openProjects.length}<select class="br-proj" data-on={!!show} aria-label="Project" value={show} onchange={(e) => choose(e.currentTarget.value)}>
       <option value="">All projects</option>{#each store.openProjects as p (p.id)}<option value={p.id}>{p.name}</option>{/each}<option value="none">No project</option></select>{/if}
     <div class="seg" role="group" aria-label="Show">
-      {#each PARTS as [v, label] (v)}<button type="button" class:only-narrow={v === "decide" || v === "day"} aria-pressed={tab === v || (roomy && v === "map" && tab !== "tasks")} onclick={() => store.bridge(v)}>{label}{#if v === "decide" && now.open.length}{" "}<span class="num">{now.open.length}</span>{/if}</button>{/each}
+      {#each PARTS as [v, label] (v)}<button type="button" class:only-narrow={v === "decide" || v === "day"} aria-pressed={tab === v || (roomy && v === "map" && tab !== "tasks")} onclick={() => store.bridge(v)}>{label}{#if v === "decide" && now.open.length}{" "}<span class="num">{now.open.length}</span>{/if}{#if v === "decide" && live && other}{" "}<span class="num dec-more" aria-hidden="true">+{other}</span><span class="sr-only">, {other} in other projects</span>{/if}</button>{/each}
     </div>
   </header>
   <p class="sr-only" role="status">{said}</p>
@@ -197,6 +197,7 @@
       {@const b = store.bot(top.botId)!}
       <button type="button" class="strip only-narrow" onclick={() => showDecisions()}><Avatar bot={b} size={26} state="wait" label={false} /><span class="t-main"><b>{top.title}</b><span>{b.name}{waiting.length > 1 ? ` and ${waiting.length - 1} more` : ""}</span></span><Icon name="right" /></button>
     {/if}
+    {#if other && live}<button type="button" class="strip others only-narrow" onclick={() => showDecisions()}><Icon name="bell" /><span class="t-main"><b>{plural(other, "decision")} in other projects</b></span><Icon name="right" /></button>{/if}
     <section class="br-time" aria-label="Time">
       <div class="tm-ctl">
         <button type="button" class="btn-icon" aria-label={timer ? "Pause replay" : "Replay the day"} title={timer ? "Pause replay" : "Replay the day"} onclick={play}><Icon name={timer ? "pause" : "play"} /></button>
