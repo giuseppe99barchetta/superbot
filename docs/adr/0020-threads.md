@@ -8,7 +8,7 @@ A chat mixes answers to different requests. What links a result to its request w
 
 ## Decision
 
-- `messages.thread_id` is the id of the message that opened the thread. A user's message opens one unless they chose another; a routine's always does. The rest inherits: a bubble from what it answers, a task from where it was asked, a result from its task, an answer to a card from the card. A retry stays in its task's thread. No model groups anything.
+- `messages.thread_id` is the id of the message that opened the thread. A user's message opens one unless they chose another; a routine's always does. The rest inherits: a bubble from what it answers, a task from where it was asked, a result from its task, an answer to a card from the card. A retry stays in its task's thread. No model groups anything (changed by ADR 0024: the Bot may place a new request).
 - One function inserts messages, so none is left without a thread. At every start `Db::open` fills the missing ones: old rows, and those an older version wrote after a rollback. A missing or wrong parent gives the message its own thread, never an error.
 - Threads are only for reading. A Bot keeps one session per chat, and `root()` still decides where results go and which sessions may go on.
 - A question or handoff card closes when the user writes in its thread, not anywhere in the chat. From Telegram, where no thread can be chosen, any message still closes it. Cards up to `kv threads_since` keep the old rule, so an upgrade reopens nothing. The user can dismiss a card. A closed card takes no answer, and a handoff never closes this way while its run goes on.

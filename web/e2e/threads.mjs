@@ -28,7 +28,7 @@ function world({ big = false, one = false } = {}) {
   if (one) msgs = msgs.filter((x) => x.thread === 40);
   if (big) for (let i = 100; i < 300; i++) msgs.push(m(i, 100 + Math.floor((i % 40) / 4), i % 4 ? (i % 4 === 3 ? "bot" : "reply") : "user", `Row ${i} with **some** text and \`code\`.`, { replyTo: i % 4 ? i - 1 : null, fromBot: "b2", at: at(100 + (i - 100) / 4) }));
   const old = m(9, 10, "bot", "The very first note, before what the chat loaded.", { at: at(9) }); // only in ?thread=10
-  const w = { sse: null, posts: [], bots: [bot("b1", "SuperBot", one ? {} : { working: true, active: 1, status: "Thinking", thread: 70, pending: [{ id: 21, thread: 20, ...ask }], attention: "wait" }), bot("b2", "Developer", one ? {} : { pending: [{ id: 95, thread: 10, ...q }], attention: "wait" }), bot("b3", "Reviewer")] };
+  const w = { sse: null, posts: [], moves: [], bots: [bot("b1", "SuperBot", one ? {} : { working: true, active: 1, status: "Thinking", thread: 70, pending: [{ id: 21, thread: 20, ...ask }], attention: "wait" }), bot("b2", "Developer", one ? {} : { pending: [{ id: 95, thread: 10, ...q }], attention: "wait" }), bot("b3", "Reviewer")] };
   const T = (id, title, state, o = {}) => ({ id, botId: "b1", title, at: at(id), lastAt: at(id), state, tasks: 0, openTasks: 0, cards: 0, bots: ["b1"], costUsd: null, ...o });
   w.threads = one ? [T(40, "Is the disk filling up again?", "closed")] : [T(80, "CSV export, for people who want their data in a spreadsheet", "running"), T(70, "The router drops the connection every evening. Why?", "running"),
     T(60, "Compare three backup tools", "closed"), T(50, "Pricing options for spring", "closed"), T(40, "Is the disk filling up again?", "closed"),
@@ -42,6 +42,15 @@ function world({ big = false, one = false } = {}) {
     if (u === "/api/session") return json(r, { password: false, ok: true });
     if (u === "/api/state") return json(r, { me: { name: "Ann" }, harnesses: ["claude"], defaultHarness: "claude", bots: w.bots, paused: {} });
     if (u === "/api/threads") return json(r, url.searchParams.get("bot") === "b1" ? w.threads : []);
+    if (/^\/api\/messages\/\d+\/thread$/.test(u)) {
+      let b = ""; r0.on("data", (d) => (b += d)).on("end", () => {
+        b = JSON.parse(b); const id = Number(u.split("/")[3]), x = msgs.find((y) => y.id === id), from = x.thread, to = b.thread ?? id; w.moves.push({ id, ...b });
+        if (w.refuse) return json(r, { error: "No such thread in this chat" }, 400);
+        const moved = Object.fromEntries(msgs.filter((y) => y.thread === from && (b.all || y.id === id || y.replyTo === id)).map((y) => [y.id, (y.thread = to)]));
+        if (from === id) w.threads = w.threads.filter((y) => y.id !== id); else if (to === id) w.threads = [T(id, x.text, "closed"), ...w.threads];
+        json(r, { thread: to, closed: w.closes ?? 0, ...(b.all ? {} : { undo: { thread: from === id ? null : from } }) }); w.send({ type: "threads", moved });
+      }); return;
+    }
     if (u.endsWith("/messages") && r0.method === "POST") {
       let b = ""; r0.on("data", (d) => (b += d)).on("end", () => {
         b = JSON.parse(b); w.posts.push(b);
@@ -88,7 +97,7 @@ async function look(vp, scheme) {
   const chips = await p.locator(".ths-row .th-chip .th-t").allTextContents();
   ok(chips.length === 6 && chips[0].startsWith("Bulk") && chips[1].startsWith("Get release") && chips[2].startsWith("CSV") && chips[4].startsWith("Compare"), `${tag}: strip = needs you, open, last two closed`, chips);
   ok(/Needs you/.test(await chip(p, "Bulk").textContent()) && /Working/.test(await chip(p, "router").textContent()) && /Up next/.test(await chip(p, "CSV").textContent()), `${tag}: Needs you / Working / Up next in words`);
-  ok((await p.locator(".sg[aria-label^='Thread: Bulk']").count()) === 2 && (await p.locator(".th-label", { hasText: "Bulk" }).count()) === 1, `${tag}: the thread starts once and resumes once`);
+  ok((await p.locator(".sg[aria-label^='Thread: Bulk']").count()) === 2 && (await p.locator(".th-label", { hasText: "Bulk" }).count()) === 2, `${tag}: the thread starts once and resumes once, each with its title`);
   const steps = p.locator(".th-steps:not(.routine)");
   ok((await steps.count()) === 2 && !(await steps.first().evaluate((e) => e.open)), `${tag}: the steps and the result alone, closed`, await steps.count());
   const alone = (await steps.nth(1).locator("summary").innerText()).replace(/\s+/g, " ");
@@ -103,14 +112,14 @@ async function look(vp, scheme) {
   await shot("all");
   await p.locator(".messages").evaluate((e) => (e.scrollTop = 150)); await p.waitForTimeout(100); await shot("top");
   if (phone) {
-    const small = await p.locator(".th-chip, .to, .th-label, .th-steps summary, .to-row .btn-icon").evaluateAll((es) => es.filter((e) => e.offsetHeight && e.offsetHeight < 44).map((e) => e.className));
+    const small = await p.locator(".th-chip, .to, .th-label, .th-move, .th-steps summary, .to-row .btn-icon").evaluateAll((es) => es.filter((e) => e.offsetHeight && e.offsetHeight < 44).map((e) => e.className));
     ok(!small.length, `${tag}: new controls are 44px`, small);
     const [msg, wide] = await p.evaluate(() => [document.querySelector(".sg .msg.bot").getBoundingClientRect(), document.querySelector(".messages").clientWidth].map((x) => x.width ?? x));
     ok(msg === wide - 32, `${tag}: messages lose no width to the line`, [msg, wide]);
   }
   // One thread alone, from its label; back to the very same point.
   await box(p).fill("unsent words"); const was = await top(p);
-  await p.locator(".th-label", { hasText: "Bulk" }).click(); await p.locator(".th-head").waitFor(); await p.waitForTimeout(250);
+  await p.locator(".th-label", { hasText: "Bulk" }).last().click(); await p.locator(".th-head").waitFor(); await p.waitForTimeout(250);
   ok(/Needs you · started .* · 3 jobs · \$1\.25/.test(await p.locator(".th-head").textContent()), `${tag}: title, state, start, jobs, cost`, await p.locator(".th-head").textContent());
   ok(await p.getByText("The very first note").count() === 1 && !(await p.getByText("61% used").count()), `${tag}: the whole thread and nothing else`);
   ok(await p.locator(".ask", { hasText: "Which date format" }).getByText("Developer").count() > 0, `${tag}: another Bot's card is here with its name`);
@@ -212,6 +221,35 @@ async function keyboard() {
   ok(!p.errors.length, "keyboard: no page errors", p.errors); await p.context().close(); w.srv.close();
 }
 
+/** Move: a turn to another thread and back, one of its own, and a whole thread into another. */
+async function moving(vp, scheme) {
+  const tag = `move ${vp.width}`, w = world(), p = await open(w, vp, scheme), menu = p.locator("#th-menu-move");
+  const row = (id) => p.locator(`.th-in:has([data-k="m-${id}"])`), shot = (n) => p.screenshot({ path: path.join(shots, `threads-move-${n}-${vp.width}.png`) });
+  ok(/^In: Pricing options for spring\s*·\s*Move$/.test((await row(50).innerText()).replace(/\s+/g, " ").trim()), `${tag}: over the message, its thread and Move`, await row(50).innerText());
+  await row(50).getByRole("button", { name: "Move to another thread" }).click(); await menu.locator("li").first().waitFor(); await p.waitForTimeout(150); await shot("menu");
+  const r = await menu.boundingBox(), names = await menu.locator("li .th-t").allTextContents();
+  ok(r.x >= 0 && r.y >= 0 && r.x + r.width <= vp.width && r.y + r.height <= vp.height, `${tag}: the menu is inside the window`, r);
+  ok(!names.includes("New thread") && !names.some((n) => n.startsWith("Pricing")) && names.some((n) => n.startsWith("Is the disk")), `${tag}: not where it is already`, names);
+  w.closes = 1; await menu.locator("button", { hasText: "Is the disk" }).click(); await p.locator(".toast", { hasText: "A question there closed" }).waitFor(); await p.waitForTimeout(400); w.closes = 0;
+  ok(JSON.stringify(w.moves.at(-1)) === '{"id":50,"thread":40,"all":false}' && /In: Is the disk/.test(await row(50).innerText()) && !(await chip(p, "Pricing").count()), `${tag}: it is there, with its answer`, await row(50).innerText()); await shot("done");
+  await p.getByRole("button", { name: "Undo" }).click(); await p.waitForTimeout(400);
+  ok(w.moves.at(-1).thread === null && /In: Pricing/.test(await row(50).innerText()), `${tag}: Undo takes it back`, w.moves.at(-1));
+  // Refused: it says so, and nothing moves.
+  w.refuse = true; await row(60).getByRole("button", { name: "Move" }).click(); await menu.locator("button", { hasText: "Pricing" }).click(); await p.locator(".toast", { hasText: "Couldn't move it" }).waitFor(); w.refuse = false;
+  ok(/In: Compare/.test(await row(60).innerText()), `${tag}: a refused move changes nothing`);
+  for (const x of await p.locator('.toast').getByRole('button', { name: 'Close message' }).all()) await x.click().catch(() => {}); await p.waitForTimeout(250); // they cover the strip
+  // A whole thread, from its own view, with the draft that was going there: both follow.
+  await chip(p, "Compare").click(); await p.locator(".th-head").waitFor(); await box(p).fill("a draft for it"); await shot("head");
+  if (process.env.AXE) { await p.addScriptTag({ path: process.env.AXE }); const v = await p.evaluate(async () => (await axe.run(document.querySelector("#main"), { rules: { "aria-allowed-role": { enabled: false } } })).violations.map((x) => `${x.id}: ${x.nodes[0].html.slice(0, 160)}`)); ok(!v.length, `${tag}: axe`, v); }
+  const merge = p.getByRole("button", { name: "Merge into…" }); await merge.focus(); await p.keyboard.press("Enter"); await menu.locator("li").first().waitFor(); await p.waitForTimeout(100);
+  ok(await p.evaluate(() => !!document.activeElement?.closest("#th-menu-move")), `${tag}: the keyboard goes into the menu`);
+  await p.keyboard.press("Escape"); await p.waitForTimeout(100); ok(await merge.evaluate((e) => e === document.activeElement), `${tag}: Esc closes it, the focus is back`);
+  await merge.click(); await menu.locator("button", { hasText: "Pricing" }).click(); await p.waitForTimeout(500);
+  ok(w.moves.at(-1).all === true && w.moves.at(-1).thread === 50 && (await p.locator(".th-head h2").textContent()).startsWith("Pricing") && await p.getByText("Take the second one.").isVisible(), `${tag}: the view follows the merged thread`, w.moves.at(-1));
+  ok((await p.locator(".to:not(.pp) .th-t").first().textContent()).startsWith("Pricing") && await box(p).inputValue() === "a draft for it", `${tag}: and so does the draft`);
+  ok(await noScroll(p) && !p.errors.length, `${tag}: no sideways scroll, no page errors`, p.errors); await p.context().close(); w.srv.close();
+}
+
 async function plain() { // one thread: the chat as it always was, but for the destination
   const w = world({ one: true }), p = await open(w, { width: 1280, height: 800 }, "dark");
   ok(!(await p.locator(".ths, .rail, .th-label, .th-steps").count()) && await p.getByText("Looking.").isVisible() && await p.locator(".to:not(.pp) .th-t").textContent() === "New thread", "one thread: nothing new but the destination");
@@ -225,6 +263,6 @@ async function speed() { // 200 more messages
   const med = ms.sort((a, b) => a - b)[2]; ok(med < 600, `200 messages: filter and back in ${Math.round(med)} ms`); await p.context().close(); w.srv.close();
 }
 
-await Promise.all([look(PHONE, "light"), look(PHONE, "dark"), look({ width: 1280, height: 800 }, "light"), look({ width: 1440, height: 900 }, "dark"), keyboard(), closed(), plain()].map((x) => x.catch((e) => { fails++; console.log("FAIL", String(e).split("\n").slice(0, 6).join(" | ")); })));
+await Promise.all([look(PHONE, "light"), look(PHONE, "dark"), look({ width: 1280, height: 800 }, "light"), look({ width: 1440, height: 900 }, "dark"), keyboard(), closed(), plain(), moving(PHONE, "dark"), moving({ width: 1280, height: 800 }, "light")].map((x) => x.catch((e) => { fails++; console.log("FAIL", String(e).split("\n").slice(0, 6).join(" | ")); })));
 await speed();
 await br.close(); console.log(fails ? `${fails} FAILED` : "all ok"); process.exit(fails ? 1 : 0);

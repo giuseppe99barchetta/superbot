@@ -62,7 +62,7 @@ test("segments: cut at each thread and day, steps together, one alone in full un
     m(7, 3, "reply"), m(8, 3, "bot", { replyTo: 7 }), m(9, 3, "bot", { at: noon + DAY }),
   ];
   const s = segments(list, folded(list));
-  assert.deepEqual(s.map((x) => [x.key, x.thread, x.starts, x.day != null]), [["1", 1, true, true], ["3", 3, true, false], ["4", 1, false, false], ["7", 3, false, false], ["9", 3, false, true]]);
+  assert.deepEqual(s.map((x) => [x.key, x.thread, x.day != null]), [["1", 1, true], ["3", 3, false], ["4", 1, false], ["7", 3, false], ["9", 3, true]]);
   assert.deepEqual(s[2].blocks.map((b) => [b.key, b.steps, b.rows.length]), [[4, true, 2], [6, false, 1]]);
   assert.deepEqual(s[3].blocks.map((b) => b.steps), [true, false], "a result alone is one line");
   const asked = [m(1, 1, "user"), m(2, 1, "peer"), m(3, 1, "bot", { replyTo: 1 })];

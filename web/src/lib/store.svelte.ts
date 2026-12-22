@@ -523,6 +523,7 @@ export class Store {
       case "budget": this.toast(`Budget alert: ${this.bot(e.botId)?.name ?? "A Bot"} used ${money(e.spentUsd)} of API-equivalent cost today, over its ${money(e.budgetUsd)} daily budget. A subscription is not billed this way.`); break;
       case "settings": this.settingsRev++; break;
       case "projects": this.refresh(this.fetchProjects); break;
+      case "threads": this.#regroup(e.moved); break;
       case "session": this.checkSession(); break; // someone logged out: maybe this browser
 
     }
@@ -820,6 +821,28 @@ export class Store {
       this.setTo(id, v);
       this.read(this.fetchOnly).catch(() => this.toast("Couldn't load the older messages of this thread."));
     } else if (!this.draftOf(id).trim()) this.setTo(id, null); // a draft keeps the thread it was written for
+  }
+
+  /** The server moved these messages (id -> thread): what this page holds follows. */
+  #regroup(moved: Record<string, number>) {
+    for (const m of [...Object.values(this.messages).flat(), ...(this.onlyList ?? [])]) m.thread = moved[m.id] ?? m.thread;
+    for (const b of this.bots) { const to = moved[this.toOf(b.id) ?? ""]; if (to) this.setTo(b.id, to); } // its first message joined another
+    if (typeof this.only === "number") {
+      if (moved[this.only]) this.showThread(moved[this.only]);
+      else this.refresh(this.fetchOnly);
+    }
+    this.refresh(this.fetchThreads);
+    if (this.view === "bridge") { this.refresh(this.fetchDay); this.refresh(this.fetchBoard); }
+  }
+  /** Moves the turn of a message of the open chat, or its whole thread, to another thread (null: a new one). */
+  async moveTurn(id: number, thread: number | null, all = false) {
+    const from = this.messages[this.activeId ?? ""]?.find((m) => m.id === id)?.thread;
+    let r: Awaited<ReturnType<typeof api.moveTurn>>;
+    try { r = await api.moveTurn(id, thread, all); } catch (err) { return void this.toast(`Couldn't move it: ${message(err)}`); }
+    if (r.thread === from) return void this.toast("It is there already.");
+    const closed = r.closed ? ` ${r.closed === 1 ? "A question" : `${r.closed} questions`} there closed: you wrote after it.` : "";
+    const back = r.undo;
+    this.toast((thread === null ? "Now a thread of its own." : `Moved to “${this.threadTitle(r.thread)}”.`) + closed, back && { label: "Undo", run: () => void this.moveTurn(id, back.thread) });
   }
 
   toOf = (id: string | null) => { const v = id ? this.to[id] : null; return v === undefined ? Number(ls.get(`to:${id}`)) || null : v; };

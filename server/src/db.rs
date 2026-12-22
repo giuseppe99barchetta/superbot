@@ -50,6 +50,9 @@ pub struct Message {
     pub reply_to: Option<i64>,
     /// The request it belongs to: the id of the message that opened it, maybe its own (ADR 0020).
     pub thread: i64,
+    /// The name a local model gave the thread it opened (ADR 0024).
+    #[serde(skip)]
+    pub thread_title: Option<String>,
     /// A task's progress bubble (`reply_to` is the task): shown in the chat as work in progress.
     /// Only set by the queries that ask for it.
     pub progress: bool,
@@ -388,7 +391,7 @@ fn bot_row(r: &Row) -> rusqlite::Result<Bot> {
     })
 }
 
-fn message_row(r: &Row) -> rusqlite::Result<Message> {
+pub(crate) fn message_row(r: &Row) -> rusqlite::Result<Message> {
     let q: Option<String> = r.get("question")?;
     Ok(Message {
         id: r.get("id")?,
@@ -402,6 +405,7 @@ fn message_row(r: &Row) -> rusqlite::Result<Message> {
         reply_to: r.get("reply_to")?,
         // NULL only on a row another program wrote since the start: `fill_threads` repairs it at the next one.
         thread: r.get::<_, Option<i64>>("thread_id")?.unwrap_or(r.get("id")?),
+        thread_title: r.get("thread_title")?,
         progress: r.get("progress").unwrap_or(false),
         created_at: r.get("created_at")?,
     })
@@ -488,7 +492,7 @@ pub struct NewRun<'a> {
 
 #[derive(Debug)]
 pub enum Accept {
-    Queued(i64, Message),
+    Queued(i64, Box<Message>),
     Duplicate(i64),
     /// Seconds until the webhook may run again.
     Hourly(i64),
@@ -514,7 +518,7 @@ fn webhook_json(r: &Row) -> rusqlite::Result<Value> {
     }))
 }
 
-fn get_message(c: &Connection, id: i64) -> rusqlite::Result<Message> {
+pub(crate) fn get_message(c: &Connection, id: i64) -> rusqlite::Result<Message> {
     c.query_row("SELECT * FROM messages WHERE id = ?", [id], message_row)
 }
 
@@ -625,13 +629,22 @@ fn fill_threads(c: &Connection) -> rusqlite::Result<()> {
     tx.commit()
 }
 
-/// A thread's title: the first line of its opening message, without the Telegram mark, quotes, and attachments.
-fn thread_title(m: &Message) -> String {
-    let text = m.text.strip_prefix(crate::telegram::PREFIX.trim_end()).unwrap_or(&m.text);
-    let extra = |l: &str| [">", "Attachment: ", "File path: "].iter().any(|p| l.starts_with(p));
-    let lines = || text.lines().map(str::trim).filter(|l| !l.is_empty());
-    // Nothing but those: the first of them says more than no title.
-    let line = lines().find(|l| !extra(l)).or_else(|| lines().next());
+/// The lines the user wrote: without the Telegram mark, quotes, and attachments.
+pub(crate) fn own_lines(m: &Message) -> impl Iterator<Item = &str> {
+    lines(m).filter(|l| ![">", "Attachment: ", "File path: "].iter().any(|p| l.starts_with(p)))
+}
+
+fn lines(m: &Message) -> impl Iterator<Item = &str> {
+    m.text.strip_prefix(crate::telegram::PREFIX.trim_end()).unwrap_or(&m.text).lines().map(str::trim).filter(|l| !l.is_empty())
+}
+
+/// A thread's title: the one a local model gave it, or the first line of its opening message.
+pub(crate) fn thread_title(m: &Message) -> String {
+    if let Some(t) = &m.thread_title {
+        return t.clone();
+    }
+    // Nothing but quotes and attachments: the first of them says more than no title.
+    let line = own_lines(m).next().or_else(|| lines(m).next());
     title(line.or(m.question.as_ref().and_then(|q| q["title"].as_str())).unwrap_or(""))
 }
 
@@ -640,7 +653,7 @@ fn thread_title(m: &Message) -> String {
 /// chosen. A card from before threads: written after at all. A handoff whose run still goes on stays open whatever they
 /// wrote: its Bot may be waiting on it. The same rule lists the cards and decides whether one can still be answered.
 /// CROSS JOIN: few rows come from Telegram, many messages follow an old card. Use it before `IN_CHAT`, which reads every row.
-const OPEN_CARD: &str = "m.role = 'bot' AND m.question IS NOT NULL AND json_extract(m.question, '$.picked') IS NULL
+pub(crate) const OPEN_CARD: &str = "m.role = 'bot' AND m.question IS NOT NULL AND json_extract(m.question, '$.picked') IS NULL
     AND CASE WHEN coalesce(json_extract(m.question, '$.approval'), 0) THEN coalesce(json_extract(m.question, '$.expiresAt'), 0) > ?1
       WHEN json_extract(m.question, '$.handoff') AND EXISTS (SELECT 1 FROM messages r WHERE r.id = m.reply_to AND r.status = 'running') THEN 1
       WHEN m.id <= coalesce((SELECT value FROM kv WHERE key = 'threads_since'), 0)
@@ -1139,11 +1152,13 @@ impl Db {
             UPDATE tasks SET status = 'interrupted', error = 'Finished by a version that does not track tasks.', finished_at = 1000 * strftime('%s', 'now')
               WHERE status IN ('queued', 'running') AND id IN (SELECT id FROM messages WHERE status = 'done');",
         )?;
-        // Threads (ADR 0020): a column a version before them ignores. Last: it needs the tasks added just above.
-        if let Err(e) = c.execute("ALTER TABLE messages ADD COLUMN thread_id INTEGER", [])
-            && !e.to_string().contains("duplicate column")
-        {
-            return Err(e);
+        // Threads (ADR 0020, 0024): columns a version before them ignores. Last: they need the tasks added just above.
+        for column in ["thread_id INTEGER", "thread_title TEXT"] {
+            if let Err(e) = c.execute(&format!("ALTER TABLE messages ADD COLUMN {column}"), [])
+                && !e.to_string().contains("duplicate column")
+            {
+                return Err(e);
+            }
         }
         c.execute_batch(
             "CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread_id, id);
@@ -1228,9 +1243,10 @@ impl Db {
         s.query_map(params![bot_id, thread, limit], message_row).unwrap().filter_map(Result::ok).collect()
     }
 
-    /// Does the Bot's chat show anything of this thread? Only then can the user go on with it there.
+    /// Does the Bot's chat show anything of this thread? Only then can the user go on with it there. Of one that
+    /// joined another (its first message moved), a page not updated yet still gives the id: it means that other one.
     pub fn has_thread(&self, bot_id: &str, thread: i64) -> bool {
-        let q = format!("SELECT 1 FROM messages WHERE thread_id = ? AND bot_id = ? AND ({IN_CHAT} OR {PROGRESS}) LIMIT 1");
+        let q = format!("SELECT 1 FROM messages WHERE thread_id = coalesce((SELECT o.thread_id FROM messages o WHERE o.id = ?1), ?1) AND bot_id = ?2 AND ({IN_CHAT} OR {PROGRESS}) LIMIT 1");
         self.c().query_row(&q, params![thread, bot_id], |_| Ok(())).is_ok()
     }
 
@@ -1464,6 +1480,7 @@ impl Db {
         if let Some(id) = tx.query_row(first, params![bot_id, client_id], |r| r.get(0)).optional()? {
             return Ok((get_message(&tx, id)?, false));
         }
+        let thread = thread_of(&tx, thread)?.or(thread); // as `has_thread`, and it may have moved since
         let m = insert_message(&tx, &New { bot: bot_id, role: "user", text, status: Some("queued"), thread, ..Default::default() })?;
         if let Some(p) = project {
             if !crate::projects::active(&tx, p)? {
@@ -1497,10 +1514,11 @@ impl Db {
     }
 
     /// A chat's notes become the user's next message, in the thread of the run they were for.
-    pub fn notes_message(&self, bot_id: &str, text: &str, thread: i64, notes: &[i64]) -> rusqlite::Result<Message> {
+    pub fn notes_message(&self, bot_id: &str, text: &str, run: i64, notes: &[i64]) -> rusqlite::Result<Message> {
         let mut c = self.c();
         let tx = c.transaction()?;
-        let m = insert_message(&tx, &New { bot: bot_id, role: "user", text, status: Some("queued"), thread: Some(thread), ..Default::default() })?;
+        let thread = thread_of(&tx, Some(run))?;
+        let m = insert_message(&tx, &New { bot: bot_id, role: "user", text, status: Some("queued"), thread, ..Default::default() })?;
         carry_notes(&tx, notes, m.id)?;
         tx.commit()?;
         Ok(m)
@@ -2724,7 +2742,7 @@ impl Db {
             params![routine, webhook, PAYLOADS_KEPT],
         )?;
         t.commit()?;
-        Ok(Accept::Queued(run, msg))
+        Ok(Accept::Queued(run, Box::new(msg)))
     }
 
     /// The webhook or test run behind a routine's message: what the Bot's prompt needs.

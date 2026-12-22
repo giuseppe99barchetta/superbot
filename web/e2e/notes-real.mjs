@@ -6,10 +6,11 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), "notes-")), PASS = "pw-real-t
 let fails = 0; const ok = (c, m, x = "") => { if (!c) fails++; console.log(c ? "ok  " : "FAIL", m, c ? "" : x); };
 const until = async (what, f) => { for (let i = 0; i < 160; i++) { const v = await f(); if (v) return v; await new Promise((r) => setTimeout(r, 50)); } throw new Error("timed out: " + what); };
 fs.mkdirSync(`${root}/bin`);
-const lib = `await() { n=0; while [ ! -e "$FAKE_DIR/$1" ] && [ $n -lt 2000 ]; do sleep 0.02; n=$((n+1)); done; }`;
+const lib = `await() { n=0; while [ ! -e "$FAKE_DIR/$1" ] && [ $n -lt 2000 ]; do sleep 0.02; n=$((n+1)); done; }
+own() { sed '/^\\[New request\\. Only/d'; } # without the line about the recent threads`;
 fs.writeFileSync(`${root}/bin/claude`, `#!/bin/bash
 ${lib}
-IFS= read -r L; P=$(printf %s "$L" | jq -r .message.content)
+IFS= read -r L; P=$(printf %s "$L" | jq -r .message.content | own)
 say() { jq -nc --arg t "$1" '{type:"assistant",message:{content:[{type:"text",text:$t}]}}'; }
 tool() { jq -nc --arg t "$1" '{type:"assistant",message:{content:[{type:"tool_use",name:"Bash",input:{command:$t}}]}}'; }
 tool "run the long tests"
@@ -24,7 +25,7 @@ exit 0
 fs.writeFileSync(`${root}/bin/codex`, `#!/bin/bash
 ${lib}
 [ "$1" = exec ] || exit 0
-P=$(cat); echo '{"type":"thread.started","thread_id":"th-1"}'; echo '{"type":"item.started","item":{"type":"command_execution","command":"make"}}'
+P=$(cat | own); echo '{"type":"thread.started","thread_id":"th-1"}'; echo '{"type":"item.started","item":{"type":"command_execution","command":"make"}}'
 await "end-$BOT_RUN"; jq -nc --arg t "Finished: $P" '{type:"item.completed",item:{type:"agent_message",text:$t}}'; echo '{"type":"turn.completed"}'
 `, { mode: 0o755 });
 const port = await new Promise((r) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });

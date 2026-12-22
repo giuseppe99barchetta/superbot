@@ -1467,7 +1467,7 @@ pub fn docs(db: &Db, q: &str) -> Vec<Value> {
 
 /// Exact values no chunk may hold: the Bots' tokens, AUTH_PASSWORD and the names in CHILD_ENV_DENY, and every
 /// value of TELEGRAM_ENV_FILE (the bot token).
-fn secret_values(app: &crate::runner::App) -> Vec<String> {
+pub(crate) fn secret_values(app: &crate::runner::App) -> Vec<String> {
     let mut v = vec![app.cfg.bot_token.clone(), app.cfg.primary_token.clone()];
     v.extend(crate::SECRETS.get().into_iter().flatten().filter_map(|k| std::env::var(k).ok()));
     if let Some(f) = std::env::var_os("TELEGRAM_ENV_FILE").filter(|f| !f.is_empty()) {

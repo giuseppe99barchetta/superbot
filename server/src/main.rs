@@ -22,6 +22,7 @@ mod screen;
 mod router;
 mod settings;
 mod telegram;
+mod threads;
 mod update;
 mod webhook;
 
@@ -245,6 +246,7 @@ async fn main() {
         .route("/bots/{id}/screen/preview", get(frontend::preview))
         .route("/ask", post(ask))
         .route("/threads", get(list_threads))
+        .route("/messages/{id}/thread", axum::routing::put(threads::move_turn))
         .route("/runs/{id}/notes", post(add_note))
         .route("/bots/{id}/notes", get(list_notes))
         .route("/day", get(show_day))
@@ -973,7 +975,8 @@ async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Exten
         e => ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't save: {e}")),
     })?;
     if !new {
-        if msg.text != text || msg.thread != thread.unwrap_or(msg.id) {
+        // Its Bot may have put it in another thread meanwhile, and the one it was sent to may have joined another.
+        if msg.text != text || thread.is_some_and(|t| app.db.message(t).map_or(t, |m| m.thread) != msg.thread) {
             return Err(ApiError(StatusCode::CONFLICT, "This clientId was already used for another message".into()));
         }
         return Ok((StatusCode::ACCEPTED, Json(json!(msg))));

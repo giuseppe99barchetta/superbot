@@ -14,6 +14,7 @@ const FAKE_HARNESS: &str = r#"#!/bin/sh
 for A; do case "$LAST" in --session-id|--resume|resume) SESSION=$A;; --append-system-prompt-file) SYS=$(cat "$A");; esac; LAST=$A; done
 case "$0 $*" in */pi\ *) PROMPT=$LAST;; *--input-format*) IFS= read -r LINE; PROMPT=$(printf %s "$LINE" | jq -j .message.content);; *) PROMPT=$(cat);; esac
 echo "$BOT_ID $(printf %s "$PROMPT" | tr '\n' ' ')" >> "$FAKE_DIR/runs"
+case "$PROMPT" in *"[New request. Only"*) PROMPT=$(printf %s "$PROMPT" | sed '/^\[New request\. Only/d');; esac # the tests' scripts look at the text
 echo "$BOT_ID $(printf %s "${SYS:+$SYS }$*" | tr '\n' ' ')" >> "$FAKE_DIR/args"
 echo "start $BOT_RUN $BOT_ID $SESSION $PWD" >> "$FAKE_DIR/log"
 trap 'echo "end $BOT_RUN" >> "$FAKE_DIR/log"' EXIT
@@ -204,13 +205,20 @@ impl Server {
     }
 
     /// Every harness start of this Bot: its prompts, in order.
-    /// A resumed run may start with a SuperBot update: `runs` leaves it out, `raw_runs` keeps it.
+    /// A resumed run may start with a SuperBot update: `runs` leaves it out, `raw_runs` keeps it. Neither has the threads a new request may join: `prompts` does.
     fn runs(&self, bot: &str) -> Vec<String> {
         const END: &str = "[End of the update.]";
         self.raw_runs(bot).into_iter().map(|p| if p.starts_with("[SuperBot update") { p.split_once(END).map_or(p.clone(), |(_, rest)| rest.trim_start().into()) } else { p }).collect()
     }
 
     fn raw_runs(&self, bot: &str) -> Vec<String> {
+        self.prompts(bot).into_iter().map(|p| match (p.split_once("[New request. Only"), p.split_once("Don't mention this.] ")) {
+            (Some((before, _)), Some((_, after))) => format!("{before}{after}"),
+            _ => p,
+        }).collect()
+    }
+
+    fn prompts(&self, bot: &str) -> Vec<String> {
         self.read("runs").lines().filter_map(|l| l.strip_prefix(&format!("{bot} "))).map(String::from).collect()
     }
 
@@ -7756,20 +7764,20 @@ fn a_message_goes_on_with_the_thread_the_user_chose() {
     s.idle();
     assert_eq!(list(two)["state"], "closed");
 
-    // Not a thread, another chat's, or not a number: refused, and nothing is stored.
+    // Not a message, another chat's, or not a number: refused, and nothing is stored.
     let theirs = s.user(&b, "hello");
     s.idle();
     let before = s.role(&a, "user").len();
-    for bad in [json!(999_999), json!(theirs), json!(next), json!("1"), json!(1.5)] {
+    for bad in [json!(999_999), json!(theirs), json!("1"), json!(1.5)] {
         assert_eq!(s.http("POST", &path, json!({ "text": "x", "thread": bad })).0, 400, "{bad}");
     }
     assert_eq!(s.role(&a, "user").len(), before);
 
-    // The same clientId again: one message, in its thread; into another one it's a conflict.
+    // The same clientId again: one message, in its thread; into another one it's a conflict. Without a thread it isn't: its Bot may have moved it.
     let body = |thread: Value| json!({ "text": "again", "clientId": "k", "thread": thread });
     let first = s.json("POST", &path, body(json!(one)));
     assert_eq!(s.json("POST", &path, body(json!(one)))["id"], first["id"]);
-    assert_eq!((s.http("POST", &path, body(json!(two))).0, s.http("POST", &path, body(Value::Null)).0), (409, 409));
+    assert_eq!((s.http("POST", &path, body(json!(two))).0, s.http("POST", &path, body(Value::Null)).0), (409, 202));
     s.idle();
 
     assert_eq!(s.http_as("GET", "/api/threads", &bearer, Value::Null).0, 403);
@@ -8265,4 +8273,119 @@ fn a_restart_of_pi_before_it_speaks_takes_the_request_along() {
     s.mark("go");
     s.idle();
     assert!(s.runs(&b)[1].contains("paint the fence") && s.runs(&b)[1].ends_with("in green"), "{:?}", s.runs(&b));
+}
+
+/// A new request joins an earlier thread before its Bot hands out work: the message, the task, and what follows are there.
+#[test]
+fn a_bot_puts_a_new_request_in_the_thread_it_goes_on_with() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    let first = s.user(&a, "Backup is slow");
+    s.idle();
+    assert!(!s.prompts(&a)[0].contains("botctl thread"), "nothing to join yet");
+    s.script(&a, r#"if [ ! -e "$FAKE_DIR/asked" ]; then mark asked; botctl delegate Ben "measure it" > /dev/null; botctl thread 999 2> "$FAKE_DIR/no"; botctl thread "$(cat "$FAKE_DIR/to")" > "$FAKE_DIR/yes"; await go; fi; say done"#);
+    std::fs::write(s.dir.join("to"), first.to_string()).unwrap();
+    let body = json!({ "text": "and how much does it copy?", "clientId": "c1" });
+    let new = s.json("POST", &format!("/api/bots/{a}/messages"), body.clone())["id"].as_i64().unwrap();
+    until("it joined", || s.read("yes").contains("Joined."));
+    assert!(s.read("no").contains("HTTP 400"), "{}", s.read("no"));
+    let view = s.json("GET", "/api/bots", Value::Null);
+    assert_eq!(view.as_array().unwrap().iter().find(|v| v["id"] == json!(a)).unwrap()["thread"], json!(first), "it works in that one now");
+    // The page's second try, after an answer that never came: the same message, wherever it is.
+    let again = s.http("POST", &format!("/api/bots/{a}/messages"), body);
+    assert!(again.0 == 202 && again.1.contains(&format!("\"id\":{new},")), "{again:?}");
+    // Not another run's message, nor from another Bot.
+    let auth = "Bearer -";
+    for (from, id) in [(&b, new), (&a, first), (&a, 999)] {
+        assert_eq!(s.http_as("PUT", &format!("/api/messages/{id}/thread"), auth, json!({ "from": from, "thread": first })).0, 400, "{from} {id}");
+    }
+    s.mark("go");
+    s.idle();
+    until("the result was read", || s.runs(&a).len() == 3);
+    s.idle();
+    let prompt = &s.prompts(&a)[1];
+    assert!(prompt.contains(&format!("run `botctl thread <id>` before anything else: {first} \"Backup is slow\".")) && prompt.ends_with("and how much does it copy?"), "{prompt}");
+    let out: i64 = s.db().query_row("SELECT count(*) FROM messages WHERE thread_id != ?", [first], |r| r.get(0)).unwrap();
+    assert_eq!(out, 0, "the task, its result and the answers came along");
+    assert_eq!(s.json("GET", &format!("/api/threads?bot={a}"), Value::Null).as_array().unwrap().len(), 1);
+    // Later the user takes it back out.
+    let r = s.json("PUT", &format!("/api/messages/{new}/thread"), json!({ "thread": null }));
+    assert_eq!(r, json!({ "thread": new, "closed": 0, "undo": { "thread": first } }));
+    assert_eq!(s.json("GET", &format!("/api/threads?bot={b}"), Value::Null)[0]["id"], json!(new), "with its task");
+}
+
+/// From Telegram the thread can't be chosen, so there it matters most.
+#[test]
+fn a_telegram_message_hears_of_the_recent_threads() {
+    let s = telegram();
+    let a = s.primary();
+    let first = s.user(&a, "Backup is slow");
+    s.idle();
+    s.script(&a, &format!("botctl thread {first} > /dev/null; say ok"));
+    s.updates(json!([text_update(7, CHAT, "is it done?")]));
+    until("it ran", || s.runs(&a).len() == 2);
+    s.idle();
+    assert!(s.prompts(&a)[1].contains(&format!("{first} \"Backup is slow\"")), "{:?}", s.prompts(&a));
+    assert!(s.messages(&a).iter().filter(|m| m["role"] == "user").all(|m| m["thread"] == json!(first)));
+}
+
+#[test]
+fn a_waiting_message_answers_where_the_user_moved_it() {
+    let s = Server::start();
+    let a = s.primary();
+    let first = s.user(&a, "one");
+    s.idle();
+    s.script(&a, "await go; say ok");
+    s.user(&a, "two");
+    let queued = s.user(&a, "three");
+    assert_eq!(s.json("PUT", &format!("/api/messages/{queued}/thread"), json!({ "thread": first }))["thread"], json!(first));
+    s.mark("go");
+    s.idle();
+    let runs = s.runs(&a);
+    assert!(runs[2].starts_with("(About this earlier request: \"one\")"), "{runs:?}");
+    assert!(s.messages(&a).iter().filter(|m| m["replyTo"] == json!(queued)).all(|m| m["thread"] == json!(first)));
+}
+
+#[test]
+fn moving_needs_the_user_or_the_run_itself() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let bearer = bot_auth(&s);
+    let a = s.primary();
+    let id = s.json("POST", &format!("/api/bots/{a}/messages"), json!({ "text": "again" }))["id"].as_i64().unwrap();
+    s.idle();
+    let path = format!("/api/messages/{id}/thread");
+    let first = s.role(&a, "user")[0]["id"].clone();
+    assert_eq!(s.http_as("PUT", &path, "", json!({ "thread": first })).0, 401);
+    for body in [json!({ "thread": first }), json!({ "thread": null }), json!({ "thread": first, "from": a }), json!({ "thread": first, "from": a, "all": true })] {
+        assert!(matches!(s.http_as("PUT", &path, &bearer, body.clone()).0, 400 | 404), "{body}");
+    }
+    for body in [json!({}), json!({ "thread": "1" }), json!({ "thread": 1.5 }), json!({ "thread": 9999 }), json!({ "thread": null, "all": true })] {
+        assert_eq!(s.http_as("PUT", &path, USER, body.clone()).0, 400, "{body}");
+    }
+    assert_eq!(s.http_as("PUT", "/api/messages/9999/thread", USER, json!({ "thread": first })).0, 404);
+    assert_eq!(s.http_as("PUT", &path, USER, json!({ "thread": first })).0, 200);
+}
+
+/// The local model's title comes later and by itself; without an answer the first words stay.
+#[test]
+fn a_local_command_names_the_threads() {
+    let dir = new_dir();
+    let cmd = dir.join("titler");
+    std::fs::write(&cmd, "#!/bin/sh\nT=$(cat)\nprintf '%s|' \"$T\" >> \"$(dirname \"$0\")/asked\"\ncase \"$T\" in *fail*) exit 5;; esac\necho '\"Slow backup on the server today\"'\n").unwrap();
+    std::fs::set_permissions(&cmd, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let env: &'static str = Box::leak(cmd.display().to_string().into_boxed_str());
+    let s = Server::with(dir, &[("THREAD_TITLE_CMD", env)]);
+    let a = s.primary();
+    let titles = || s.json("GET", &format!("/api/threads?bot={a}"), Value::Null).as_array().unwrap().iter().map(|t| t["title"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    s.user(&a, "please look at why the backup takes all night\n> an old quote");
+    until("the title", || titles() == ["Slow backup on the server"]);
+    s.user(&a, "this one will fail, so it keeps its words");
+    s.user(&a, "short one");
+    s.user(&a, "the new password: hunter2secret99 please save it somewhere safe");
+    until("the second was asked", || s.read("asked").contains("fail"));
+    s.idle();
+    assert_eq!(titles()[1..], ["short one", "this one will fail, so it keeps its words", "Slow backup on the server"]);
+    assert_eq!(s.read("asked"), "please look at why the backup takes all night|this one will fail, so it keeps its words|", "neither few words nor a secret");
+    let shown = s.messages(&a);
+    assert!(shown.iter().all(|m| m.get("threadTitle").is_none() && m.get("thread_title").is_none()));
 }

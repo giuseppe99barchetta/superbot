@@ -30,6 +30,7 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
       --model M, --title T, --project P, --urgent
   botctl ask [--wait] "<Bot name or id>" "<message>"
                                                    Ask another Bot; prints its reply. The primary Bot needs --wait for that
+  botctl thread <id>                               Put the new request you're answering in one of the threads listed with it
   botctl tasks                                     List the tasks you handed out
   botctl tasks --all                               List every Bot's open tasks and the last 50 finished, one line each
   botctl task <id>                                 Show one task with its full result
@@ -201,6 +202,13 @@ fn run(args: &[String]) -> Result<String, String> {
             let wait = if a.len() == 4 { ",\"wait\":true" } else { "" }; // without: the server decides
             let body = format!("{{\"from\":{},\"to\":{},\"text\":{}{wait}{}}}", json_str(&bot), json_str(to), json_str(message), run_field());
             api("POST", "/api/ask", Some(body))
+        }
+        ["thread", id] => {
+            let run = std::env::var("BOT_RUN").ok().and_then(|r| r.parse::<i64>().ok()).ok_or("Only while you answer a message")?;
+            let to = id.parse::<i64>().map_err(|_| "Usage: botctl thread <id>")?;
+            let out = api("PUT", &format!("/api/messages/{run}/thread"), Some(format!("{{\"from\":{},\"thread\":{to}}}", json_str(&bot))))?;
+            let out: serde_json::Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
+            Ok(out["text"].as_str().unwrap_or_default().into())
         }
         ["tasks", "--all"] => api("GET", "/api/tasks?all=1", None).map(|list| paused() + &task_lines(&list, chrono::Utc::now().timestamp_millis())),
         ["tasks"] => api("GET", &format!("/api/tasks?from={bot}"), None).map(|list| paused() + &list),

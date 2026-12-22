@@ -105,7 +105,7 @@ pub fn start(app: &AppState, routine: &str, webhook: Option<&str>, run: &NewRun)
     match app.db.accept_run(routine, webhook, run) {
         Ok(Accept::Queued(id, msg)) => {
             app.push_message(&msg);
-            app.enqueue(msg);
+            app.enqueue(*msg);
             (StatusCode::ACCEPTED, "202 queued".into(), Some((StatusCode::ACCEPTED, Json(json!({ "status": "queued", "run": id }))).into_response()))
         }
         Ok(Accept::Duplicate(id)) => (StatusCode::OK, "200 duplicate".into(), Some(Json(json!({ "status": "duplicate", "run": id })).into_response())),

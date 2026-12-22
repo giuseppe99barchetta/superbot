@@ -326,6 +326,8 @@ export type ServerEvent =
   | { type: "budget"; botId: string; spentUsd: number; budgetUsd: number }
   | { type: "routine"; botId: string; id: string; enabled: boolean | null }
   | { type: "note"; id: number; run: number; task: boolean; botId: string; state: Note["state"] }
+  /** Messages that changed thread, id -> its new one; empty: only a title came. */
+  | { type: "threads"; moved: Record<string, number> }
   | { type: "settings" }
   | { type: "session" }
   | { type: "projects" }

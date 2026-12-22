@@ -1232,3 +1232,13 @@ test("notes: a draft of a page that is gone is saved when nothing changed; anoth
   b.write("draft 2"); w.revision += 3; await b.save(); // its Bots, say
   assert.deepEqual([w.notes, b.st, b.theirs], ["draft 2", "saved", null]);
 });
+
+test("messages that changed thread: the chat, the thread shown alone and the draft follow", async () => {
+  const s = await chat();
+  s.messages.p = [msg(1, "p"), msg(2, "p"), msg(3, "p", { thread: 2 })];
+  s.showThread(2); s.input = "a draft"; await flush();
+  s.apply({ type: "threads", moved: { 2: 1, 3: 1 } }); await flush();
+  assert.deepEqual([s.messages.p.map((m) => m.thread), s.only, s.toOf("p"), s.input], [[1, 1, 1], 1, 1, "a draft"]);
+  s.apply({ type: "threads", moved: { 3: 3 } }); await flush();
+  assert.deepEqual([s.messages.p.map((m) => m.thread), s.only], [[1, 1, 3], 1]);
+});

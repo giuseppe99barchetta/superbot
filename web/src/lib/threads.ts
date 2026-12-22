@@ -57,7 +57,7 @@ export function folded(list: Message[]): Set<number> {
 }
 
 export interface Block { key: number; steps: boolean; rows: Message[] }
-export interface Segment { key: string; thread: number; /** The request is written here. */ starts: boolean; routine: boolean; day: number | null; blocks: Block[]; live: boolean }
+export interface Segment { key: string; thread: number; routine: boolean; day: number | null; blocks: Block[]; live: boolean }
 
 /** The chat in time order, cut where the thread or the day changes; in each piece the folded rows next to each other are
  *  one block. One step alone stays written in full, unless it is a result: those are long. `live`: the thread the Bot is writing in now (undefined: it isn't);
@@ -65,8 +65,8 @@ export interface Segment { key: string; thread: number; /** The request is writt
 export function segments(list: Message[], fold: Set<number>, { live, cut, split = true }: { live?: number; cut?: number; split?: boolean } = {}): Segment[] {
   const out: Segment[] = [], day = (ts: number) => new Date(ts).toDateString();
   const routines = new Set(list.filter((m) => m.role === "routine").map((m) => m.thread));
-  const open = (thread: number, key: string, starts: boolean, at: number | null): Segment => {
-    const s = { key, thread, starts, routine: routines.has(thread), day: at, blocks: [], live: false };
+  const open = (thread: number, key: string, at: number | null): Segment => {
+    const s = { key, thread, routine: routines.has(thread), day: at, blocks: [], live: false };
     out.push(s);
     return s;
   };
@@ -74,13 +74,13 @@ export function segments(list: Message[], fold: Set<number>, { live, cut, split 
   for (const m of list) {
     const newDay = !prev || day(prev.at) !== day(m.at);
     let s = out.at(-1);
-    if (!s || newDay || m.id === cut || (split && s.thread !== m.thread)) s = open(m.thread, `${m.id}`, m.id === m.thread, newDay ? m.at : null);
+    if (!s || newDay || m.id === cut || (split && s.thread !== m.thread)) s = open(m.thread, `${m.id}`, newDay ? m.at : null);
     const steps = fold.has(m.id), b = s.blocks.at(-1);
     if (b && b.steps === steps) b.rows.push(m);
     else s.blocks.push({ key: m.id, steps, rows: [m] });
     prev = m;
   }
   for (const s of out) if (!s.routine) for (const b of s.blocks) if (b.rows.length === 1 && b.rows[0].role !== "reply") b.steps = false;
-  if (live !== undefined) (out.at(-1)?.thread === live ? out.at(-1)! : open(live, "live", false, null)).live = true;
+  if (live !== undefined) (out.at(-1)?.thread === live ? out.at(-1)! : open(live, "live", null)).live = true;
   return out;
 }

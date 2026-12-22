@@ -19,6 +19,7 @@
   import { ask } from "../lib/confirm.svelte.ts";
   import QuestionCard from "./QuestionCard.svelte";
   import Steps from "./Steps.svelte";
+  import ThreadMenu from "./ThreadMenu.svelte";
   import ThreadStrip from "./ThreadStrip.svelte";
   import { WORD, folded, segments } from "../lib/threads.ts";
   import { money } from "../lib/format.ts";
@@ -64,6 +65,9 @@
     await tick();
     if (next !== null && toHead) head?.focus({ preventScroll: true });
   }
+  // Which message is moving, set by its button right before the menu opens.
+  let moving = $state.raw<{ id: number; all: boolean; at: { btn: HTMLElement; thread: number; split: boolean } }>();
+  const toMove = (e: MouseEvent, m: { id: number; thread: number }, all = false) => (moving = { id: m.id, all, at: { btn: e.currentTarget as HTMLElement, thread: m.thread, split: !all && m.id !== m.thread } });
   const write = async () => { await tick(); document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus(); };
   let was: typeof only = null;
   $effect(() => {
@@ -352,8 +356,21 @@
   {#if b!.run !== m.id && (store.noteDrafts[m.id]?.text || store.notes[b!.id]?.some((n) => n.run === m.id && n.next === null))}<div class="noted"><Notes run={m.id} bot={b!} chat running={false} steers={false} thread={m.thread} /></div>{/if}
 {/snippet}
 
+<!-- "In: title · Move": over what the user wrote, and where a thread goes on. -->
+{#snippet belongs(thread: number, key: string, m?: Message)}
+  {@const th = threadOf.get(thread)}
+  {@const mine = m?.role === "user"}
+  {#if th && (grouped || (m && m.id !== thread))}
+    <div class="th-in" class:mine style:--th="var(--th-{th.color})">
+      {#if only === null}<button type="button" class="th-label" data-k={key} title="Show only this thread" onclick={() => pick(thread, true)}><i class="knot" class:hollow={m?.id !== thread} aria-hidden="true"></i><span class="th-t"><span class="th-s">In:</span> {th.t.title || "Untitled"}</span>{#if !mine}<span class="th-s" data-st={th.st}>{WORD[th.st]}</span>{/if}</button>{/if}
+      {#if m && th.t.botId === b!.id}{#if only === null}<span class="th-s" aria-hidden="true">·</span>{/if}<button type="button" class="th-move" popovertarget="th-menu-move" aria-haspopup="dialog" aria-label="Move to another thread" onclick={(e) => toMove(e, m)}>Move</button>{/if}
+    </div>
+  {/if}
+{/snippet}
+
 {#snippet message(m: Message, prev: Message | undefined)}
   {#if m.role === "user"}
+    {@render belongs(m.thread, `m-${m.id}`, m)}
     {@const u = parseAttachments(m.text, m.botId)}
     <div class="msg you" class:fresh={fresh(m)} data-mid={m.id}>{#if u.items.length}<Attachments items={u.items} />{/if}{#if u.text || !u.items.length}<div class="bubble prose">{#each u.text.split("\n") as line, j (j)}{#if j}<br />{/if}{line}{/each}</div>{/if}<time datetime={new Date(m.at).toISOString()}>{hhmm(m.at)}</time>{@render actions(m, false)}</div>
     {@render noted(m)}
@@ -477,6 +494,7 @@
               {#if only === "routines"}<p class="dim">They run by themselves, so they are not threads.</p>
               {:else if current}<p class="dim num"><span class="th-s" data-st={current.st}>{WORD[current.st]}</span> · started {since(current.t.at)}{current.t.tasks ? ` · ${current.t.tasks} ${current.t.tasks === 1 ? "job" : "jobs"}` : ""}{current.t.costUsd != null ? ` · ${money(current.t.costUsd)}` : ""}</p>{/if}
             </div>
+            {#if current?.t.botId === b.id}<button type="button" class="btn-ghost merge" popovertarget="th-menu-move" aria-haspopup="dialog" aria-label="Merge into…" title="Merge into another thread" onclick={(e) => toMove(e, { id: current!.t.id, thread: current!.t.id }, true)}><Icon name="branch" /><span>Merge into…</span></button>{/if}
             <button type="button" class="btn-ghost" onclick={() => pick(null)}><Icon name="close" /><span>Show all</span></button>
           </div>
           {#if !shown?.length && only === "routines"}<p class="placeholder">No routine ran in the messages loaded here.</p>{/if}
@@ -499,8 +517,9 @@
             <div class="sg" class:plain={!grouped} role={grouped ? "group" : undefined} aria-label={!grouped ? undefined : `${s.routine ? "Routine" : "Thread"}: ${store.threadTitle(s.thread)}`} style:--th={th && `var(--th-${th.color})`}>
               {#if grouped && only === null && th}
                 <!-- The line is a second way to do what the label does: out of the keyboard's and the reader's way. -->
-                <button type="button" class="rail" tabindex="-1" aria-hidden="true" title="Show only: {th.t.title}" data-start={s.starts} onclick={() => pick(s.thread, true)}></button>
-                {#if !s.starts}<button type="button" class="th-label" data-k="l-{s.key}" onclick={() => pick(s.thread, true)}><i class="knot hollow" aria-hidden="true"></i><span class="th-t">{th.t.title || "Untitled"}</span><span class="th-s" data-st={th.st}>{WORD[th.st]}</span></button>{/if}
+                <button type="button" class="rail" tabindex="-1" aria-hidden="true" title="Show only: {th.t.title}" onclick={() => pick(s.thread, true)}></button>
+                {@const first = s.blocks[0]?.rows[0]}
+                {#if first?.role !== "user"}{@render belongs(s.thread, `l-${s.key}`, first)}{/if}
               {/if}
               {#each s.blocks as k (k.key)}
                 {#if k.steps}
@@ -532,6 +551,7 @@
     </section>
     {#if away}<button type="button" class="jump" aria-label="Scroll to the newest message" onclick={down}><Icon name="down" /></button>{/if}
     {#if elsewhere !== null}<button type="button" class="elsewhere" onclick={() => pick(elsewhere, true)}><i class="live-dot" aria-hidden="true"></i><span>{b.name} is writing in <b>{store.threadTitle(elsewhere)}</b></span><Icon name="right" /></button>{/if}
+    <ThreadMenu mode="move" at={moving?.at} pick={(v) => { if (moving && v !== "routines") void store.moveTurn(moving.id, v, moving.all); }} />
     <Composer />
   {:else}
     <p class="placeholder">{store.loadError ? `Can't reach the server: ${store.loadError}` : "Loading…"}</p>

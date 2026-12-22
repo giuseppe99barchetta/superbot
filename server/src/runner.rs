@@ -552,6 +552,7 @@ impl App {
 
     /// Queues a message for the Bot's conversation.
     pub fn enqueue(self: &Arc<Self>, msg: Message) {
+        self.name_thread(msg.id);
         self.enqueue_in(&mut self.state(), msg);
     }
 
@@ -592,6 +593,7 @@ impl App {
                     self.push_bot(&bot_id);
                     return self.schedule(); // it made room
                 };
+                let msg = self.db.message(msg.id).unwrap_or(msg); // it may have moved to another thread while it waited
                 let steers = self.db.bot(&bot_id).is_some_and(|b| self.steers(&b.harness));
                 let run = Run::new(msg.id, screen, steers);
                 let abort = run.abort.clone();
@@ -809,7 +811,7 @@ impl App {
 
     /// What a run hears of its request's project. The stored message stays the user's.
     // shortcut: every turn repeats the notes, about 2000 tokens when full; send only what changed if that weighs.
-    fn project_note(&self, bot: &Bot, thread: i64) -> String {
+    pub(crate) fn project_note(&self, bot: &Bot, thread: i64) -> String {
         let p = match self.db.thread_project(thread) {
             Ok(Some(p)) => p,
             Ok(None) => return String::new(),
@@ -878,7 +880,7 @@ impl App {
             "reply" => format!("{}\n\n{}", self.result_header(msg, &from()), msg.text),
             _ => match self.db.earlier_request(msg) {
                 Some(title) => format!("(About this earlier request: \"{title}\")\n{}", msg.text),
-                None => msg.text.clone(),
+                None => self.db.threads_to_join(msg).unwrap_or_default() + &msg.text,
             },
         };
 
@@ -2135,7 +2137,7 @@ impl App {
             run.stop(NOTE);
         } else if !task {
             // After a chat's run comes the chat's next message, in the queue before a stop can empty it.
-            let m = self.db.notes_message(&msg.bot_id, text, msg.thread, &[n.id]).map_err(oops)?;
+            let m = self.db.notes_message(&msg.bot_id, text, id, &[n.id]).map_err(oops)?;
             n.next = Some(m.id);
             self.enqueue_in(&mut st, m.clone());
             drop(st);
@@ -2205,7 +2207,7 @@ impl App {
             return;
         }
         let ids: Vec<i64> = notes.iter().map(|n| n.id).collect();
-        let made = self.db.notes_message(&msg.bot_id, &self.notes_text(&notes, msg.id, st.run(msg.id).is_some_and(|r| r.told)), msg.thread, &ids);
+        let made = self.db.notes_message(&msg.bot_id, &self.notes_text(&notes, msg.id, st.run(msg.id).is_some_and(|r| r.told)), msg.id, &ids);
         if let (Ok(m), Some(s)) = (&made, st.chats.get_mut(&msg.bot_id)) {
             s.queue.push_front(m.clone());
         }
@@ -3033,7 +3035,7 @@ mod tests {
     fn queue_order() {
         let msg = |id, role: &str| Message {
             id, bot_id: "a".into(), role: role.into(), text: String::new(), question: None, error: false,
-            status: None, from_bot: None, reply_to: None, thread: id, progress: false, created_at: 0,
+            status: None, from_bot: None, reply_to: None, thread: id, thread_title: None, progress: false, created_at: 0,
         };
         let mut q = VecDeque::new();
         for (id, role) in [(1, "routine"), (2, "reply"), (3, "user"), (4, "peer"), (5, "routine"), (6, "user"), (7, "reply")] {
