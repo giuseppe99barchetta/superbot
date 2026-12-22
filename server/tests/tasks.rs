@@ -647,6 +647,14 @@ fn deleting_a_working_bot_tells_the_asker() {
     s.idle();
 }
 
+/// A comment (the keep-alive) is invisible to the page: a real event tells it the stream is alive.
+#[test]
+fn the_live_stream_says_it_is_alive() {
+    let s = Server::start();
+    let seen = updates(&s);
+    until("a ping", || seen.lock().unwrap().iter().any(|e| *e == json!({ "type": "ping" })));
+}
+
 #[test]
 fn idle_never_overtakes_the_next_start() {
     let s = Server::start();
@@ -3530,6 +3538,48 @@ fn web_files_are_the_built_app_with_an_etag_that_answers_304() {
         assert!(again.contains(" 304 ") && body.is_empty(), "{path} with its ETag: {again}");
         assert!(raw(path, "If-None-Match: \"other\"\r\n").0.contains(" 200 "), "{path} with another ETag");
     }
+}
+
+#[test]
+fn text_goes_out_gzipped_when_asked_but_never_a_stream() {
+    use std::io::{BufRead, BufReader};
+    let s = Server::start();
+    let a = s.bot("Ann");
+    s.user(&a, &"a long message ".repeat(200));
+    s.idle();
+    let get = |path: &str, extra: &str| {
+        let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+        write!(c, "GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nAuthorization: {USER}\r\n{extra}\r\n", s.port).unwrap();
+        let mut res = Vec::new();
+        c.read_to_end(&mut res).unwrap();
+        let at = res.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        (String::from_utf8_lossy(&res[..at]).to_ascii_lowercase(), res[at + 4..].to_vec())
+    };
+    const GZIP: &str = "Accept-Encoding: br, gzip;q=0.8\r\n";
+    let messages = format!("/api/bots/{a}/messages");
+    for path in ["/", "/app.js", "/styles.css", messages.as_str()] {
+        let (head, plain) = get(path, "");
+        assert!(!head.contains("content-encoding") && head.contains("vary: accept-encoding"), "{path}: {head}");
+        assert_eq!(get(path, "Accept-Encoding: gzip;q=0, br\r\n").1, plain, "{path}: gzip refused");
+        let (head, small) = get(path, GZIP);
+        assert!(head.contains("content-encoding: gzip") && head.contains(&format!("content-length: {}", small.len())), "{path}: {head}");
+        assert!(small.len() * 2 < plain.len(), "{path}: {} of {}", small.len(), plain.len());
+        let mut back = Vec::new();
+        flate2::read::GzDecoder::new(&small[..]).read_to_end(&mut back).unwrap();
+        assert!(back == plain, "{path} comes back the same");
+    }
+    // Already compressed, or too small to gain anything.
+    for path in ["/icon-512.png", "/font.woff2", "/api/session"] {
+        assert!(!get(path, GZIP).0.contains("content-encoding"), "{path}");
+    }
+    // The live stream: as it is, and each event at once.
+    let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    write!(c, "GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: {USER}\r\n{GZIP}\r\n", s.port).unwrap();
+    let mut lines = BufReader::new(c).lines().map(Result::unwrap);
+    let head: Vec<_> = lines.by_ref().take_while(|l| !l.is_empty()).map(|l| l.to_ascii_lowercase()).collect();
+    assert!(head.iter().any(|l| l.contains("text/event-stream")) && !head.iter().any(|l| l.contains("content-encoding")), "{head:?}");
+    assert!(lines.any(|l| l == r#"data: {"type":"ping"}"#));
 }
 
 /// Two pages answer the same card at once: one wins, the other gets 409, and only one answer goes to the Bot.

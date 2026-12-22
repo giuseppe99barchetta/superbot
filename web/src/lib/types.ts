@@ -329,6 +329,7 @@ export type ServerEvent =
   | { type: "settings" }
   | { type: "session" }
   | { type: "projects" }
+  | { type: "ping" } // every 30 s: the stream is alive
   | { type: "resync" };
 
 /** GET /api/update, and `state` of /api/version: deploy/update's phase. */

@@ -22,7 +22,7 @@
   $effect(() => { store.wantNotes(bot.id); });
 
   function show(open: boolean) {
-    store.noteDrafts[run] = { ...(d ?? { text: "" }), bot: bot.id, open };
+    store.openNote(run, bot.id, open);
     requestAnimationFrame(() => (open ? area : opener)?.focus());
   }
   async function send() {
@@ -72,7 +72,7 @@
         {/if}
         {#if d.error}<p class="t-error" role="alert">{d.error}</p>{/if}
         <div class="row-btns">
-          {#if late}<button type="button" class="btn" onclick={() => store.noteToMessage(bot.id, d.text, thread, run)}>Write it as a message</button>
+          {#if late}<button type="button" class="btn" disabled={d.busy} onclick={() => store.noteToMessage(bot.id, d.text, thread, run)}>Write it as a message</button>
           {:else}<button type="submit" class="btn n-send" disabled={!d.text.trim() || d.busy || offline}>{d.busy ? "Sending…" : live ? "Send note" : later === "after" ? "Leave note" : "Stop and restart…"}</button>{/if}
           <button type="button" class="btn-ghost" onclick={() => show(false)}>Close</button>
         </div>

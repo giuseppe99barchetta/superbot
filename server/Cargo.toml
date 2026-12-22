@@ -28,5 +28,6 @@ p256 = { version = "0.13", default-features = false, features = ["ecdh", "ecdsa"
 hkdf = "0.12"
 hmac = "0.12"
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+flate2 = "1.1"
 base64ct = { version = "1", features = ["alloc"] }
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }

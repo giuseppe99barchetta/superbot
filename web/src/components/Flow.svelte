@@ -1,8 +1,7 @@
 <script lang="ts">
   import {untrack} from "svelte";
-  import {store,newClientId} from "../lib/store.svelte.ts";
+  import {store} from "../lib/store.svelte.ts";
   import {ask} from "../lib/confirm.svelte.ts";
-  import {api} from "../lib/api.ts";
   import type {Project,Step} from "../lib/workspace.ts";
   import Icon from "./Icon.svelte";
   let {project}: {project:Project}=$props();
@@ -10,13 +9,15 @@
   const empty=(after:number):Step=>({instruction:"",bot:"",after});
   const shown=(plan:Step[]|null)=>JSON.stringify(plan?.length?plan:[empty(-1)]);
   let base=$state(shown(untrack(()=>project.plan))); // the server's plan these steps come from
-  let steps=$state<Step[]>(JSON.parse(untrack(()=>base))), busy=$state(false), error=$state("");
+  const flow=$derived(store.flows[project.id]); // sent to run and not settled yet, also from before this page was closed
+  let steps=$state<Step[]>(JSON.parse(untrack(()=>flow && !flow.edited ? flow.plan : base))), saving=$state(false), error=$state("");
+  const busy=$derived(saving || !!flow?.busy);
+  $effect(()=>{ if(flow) flow.edited=JSON.stringify(steps)!==flow.plan; });
   // Changed on another device while nothing is changed here: follow it.
   $effect(()=>{ const now=shown(project.plan); untrack(()=>{ if(!busy && now!==base && JSON.stringify(steps)===base){ steps=JSON.parse(now); base=now; } }); });
   let lastRun=$state<number[]>([]), submitted=$state("");
   const samePlan=$derived(submitted===JSON.stringify(steps));
   const arcs=$derived(steps.some((s,i)=>s.after>=0 && s.after<i-1));
-  let attempt="", fingerprint="";
   async function save(){
     const {id,name}=project, plan=$state.snapshot(steps), mine=JSON.stringify(plan);
     let other=""; // what someone else saved since these steps were read
@@ -25,7 +26,7 @@
       if(now!==base && now!==other && now!==mine){ other=now; return null; }
       return {plan};
     });
-    busy=true; error="";
+    saving=true; error="";
     try {
       let done=await put();
       while(!done){
@@ -33,7 +34,7 @@
         done=await put();
       }
       base=mine; store.toast("Workflow saved.");
-    } catch(e) { error=e instanceof Error?e.message:String(e); } finally { busy=false; }
+    } catch(e) { error=e instanceof Error?e.message:String(e); } finally { saving=false; }
   }
   function remove(i:number){
     steps.splice(i,1);
@@ -41,17 +42,13 @@
   }
   async function run(){
     if (busy) return;
-    busy=true; error="";
+    error="";
     // Bots and notes are the project's: the server reads them.
-    const plan={project:project.id,steps:steps.map(s=>({instruction:s.instruction,bot:s.bot||null,after:s.after<0?null:s.after}))};
-    if(fingerprint!==JSON.stringify(plan)){attempt=newClientId();fingerprint=JSON.stringify(plan);}
-    try {
-      const r=await api<{tasks:number[]}>("POST","/api/workflows/run",{...plan,client:attempt});
-      lastRun=r.tasks; submitted=JSON.stringify(steps);
-      fingerprint="";
-      store.toast("Workflow queued · "+r.tasks.map(n=>"#"+n).join(", "),{label:"Watch",run:()=>store.bridge("tasks")});
-      store.loadBoard();
-    } catch(e) { error=e instanceof Error?e.message:String(e); } finally {busy=false;}
+    const sent=$state.snapshot(steps), tasks=await store.runFlow(project.id,sent);
+    if(!tasks) return;
+    lastRun=tasks; submitted=JSON.stringify(sent);
+    store.toast("Workflow queued · "+tasks.map(n=>"#"+n).join(", "),{label:"Watch",run:()=>store.bridge("tasks")});
+    store.loadBoard();
   }
 </script>
 
@@ -94,7 +91,7 @@
       <button class="btn primary" disabled={busy || steps.some(s=>!s.instruction.trim() || (s.bot && !workers.some(b=>b.id===s.bot)))} onclick={run}>Run {steps.length} {steps.length===1?"step":"steps"}</button>
     </div>
     {#if project.notes}<small>All steps receive the project’s notes.</small>{/if}
-    {#if error}<p role="alert">{error}</p>{/if}
+    {#if error || (flow?.error && !flow.edited)}<p role="alert">{error || flow?.error}</p>{/if}
   {/if}
 </section>
 <style>

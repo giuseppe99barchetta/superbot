@@ -482,14 +482,23 @@ select { min-height: 36px; padding: 0 32px 0 12px; border-radius: var(--r-sm); b
   .messages { padding: 16px 16px 8px; }
   .dock { padding: 6px 10px max(10px, env(safe-area-inset-bottom)); }
   .composer textarea { font-size: 16px; max-height: calc(4 * 1.55em); } /* no zoom on iOS focus; 4 lines, then it scrolls inside */
-  html[data-kb] .dock { padding-top: 4px; }
-  html[data-kb] .composer { padding: 8px 8px 6px 14px; }
-  html[data-kb] .composer-bar { margin-top: 4px; }
   .view-head { padding: 12px 16px 12px 8px; }
   .view-head .seg { margin-left: 0; width: 100%; overflow-x: auto; }
   .view-body { padding: 0 12px 20px; }
   dialog.dialog { inset: 0; width: 100%; height: 100%; border-radius: 0; padding-top: env(safe-area-inset-top); }
   .dialog-scrim { display: none; }
+}
+@media (max-width: 720px), (max-height: 500px) {
+  html[data-kb] .dock { padding-top: 4px; }
+  html[data-kb] .composer { padding: 8px 8px 6px 14px; }
+  html[data-kb] .composer-bar { margin-top: 4px; }
+}
+/* ---------- A phone on its side: the wide layout, but short ---------- */
+@media (min-width: 721px) and (max-height: 500px) {
+  .side { overflow-y: auto; scrollbar-width: thin; } /* all together: fixed, its top and foot leave the Bots no room */
+  .bot-list { flex: none; overflow: visible; }
+  .chat-head { min-height: 48px; padding-block: 2px; }
+  html[data-kb] .chat-head { display: none; } /* the room goes to the messages; the composer names the Bot */
 }
 @container main (max-width: 600px) {
   .msg-body { padding-left: 0; }

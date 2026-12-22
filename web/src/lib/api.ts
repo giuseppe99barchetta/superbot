@@ -1,6 +1,6 @@
 // The server's HTTP API, typed. Errors throw with the server's message and `status`; none when no answer came.
 import type { RouterView, Away, BackupItem, BackupList, BackupReport, Bot, Day, Health, Limits, LoadView, Message, Model, Note, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Thread, Tools, UpdateState, UsageRow, VersionView, Stats } from "./types.ts";
-import type { Imported, Project } from "./workspace.ts";
+import type { Imported, Project, Step } from "./workspace.ts";
 import type { RecallOpen, RecallResult, RecallStatus } from "./recall.ts";
 
 // The login cookie counts on writes only with this header (botd's CSRF check): another site can't send it.
@@ -56,9 +56,9 @@ export async function uploadAttachment(bot: string, file: File): Promise<{ path:
   return data;
 }
 /** `answer` picks an option of a card, or drops it. `clientId` names the message: posted again, it makes no second one.
- *  `thread`: the request it goes on with; without, it opens a new one, in `project` if given. */
+ *  `thread`: the request it goes on with; without, it opens a new one, in `project` if given. No answer in 20 s: it may have arrived. */
 export const sendMessage = (bot: string, text: string, answer?: { messageId: number } & ({ option: number } | { dismiss: true }), clientId?: string, thread?: number, project?: string) =>
-  api<unknown>("POST", `/api/bots/${q(bot)}/messages`, { text, answer, clientId, thread, project });
+  api<unknown>("POST", `/api/bots/${q(bot)}/messages`, { text, answer, clientId, thread, project }, AbortSignal.timeout(20_000));
 // Projects (ADR 0023), the same on every device. `threads`: which project each decided request is in.
 export const getProjects = () => get<{ projects: Project[]; threads: Record<string, string> }>("/api/projects");
 export const createProject = (name: string) => api<Project>("POST", "/api/projects", { name }, AbortSignal.timeout(15000));
@@ -67,6 +67,9 @@ export type ProjectPatch = Partial<Pick<Project, "name" | "folder" | "notes" | "
 export const patchProject = (id: string, body: ProjectPatch & { revision: number }) => api<Project & { earlier?: number }>("PATCH", `/api/projects/${q(id)}`, body, AbortSignal.timeout(15000));
 export const adoptThreads = (id: string, revision: number) => api<{ threads: number[] }>("POST", `/api/projects/${q(id)}/adopt`, { revision }, AbortSignal.timeout(15000));
 export const importProject = (old: Record<string, unknown>) => api<Imported>("POST", "/api/projects/import", old, AbortSignal.timeout(15000));
+/** The same `client` again starts nothing new. No answer in 20 s: it may have started. */
+export const runWorkflow = (project: string, steps: Step[], client: string) => api<{ tasks: number[] }>("POST", "/api/workflows/run",
+  { client, project, steps: steps.map((s) => ({ instruction: s.instruction, bot: s.bot || null, after: s.after < 0 ? null : s.after })) }, AbortSignal.timeout(20_000));
 export const getProjectThreads = (id: string) => get<Thread[]>(`/api/threads?project=${q(id)}`);
 /** A thread's project, or that nobody decided it. The answer is what it was: sent back, it undoes this. */
 export type Belongs = { project: string | null } | { auto: true };
@@ -102,7 +105,7 @@ export const getTaskMessages = (id: number) => get<Message[]>(`/api/tasks/${id}/
 export const cancelTask = (id: number) => api("POST", `/api/tasks/${id}/cancel`);
 export const getNotes = (bot: string) => get<Note[]>(`/api/bots/${q(bot)}/notes`);
 /** To a run while it works. The same `clientId` again is the same note. 409: the run ended, or gave its answer. */
-export const addNote = (run: number, text: string, mode: Note["mode"], clientId: string) => api<Note>("POST", `/api/runs/${run}/notes`, { text, mode, clientId });
+export const addNote = (run: number, text: string, mode: Note["mode"], clientId: string) => api<Note>("POST", `/api/runs/${run}/notes`, { text, mode, clientId }, AbortSignal.timeout(20_000));
 export const getUsage = (since: number, bot?: string) => get<UsageRow[]>(`/api/usage?since=${since}${bot ? `&bot=${q(bot)}` : ""}`);
 export const getLimits = () => get<Limits>("/api/limits");
 export const getStats = (days: number, f: Partial<Record<"bot" | "harness" | "model" | "effort" | "project", string>> = {}) =>

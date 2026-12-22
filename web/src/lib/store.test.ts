@@ -23,6 +23,10 @@ const saved = new Map<string, string>();
 (globalThis as any).localStorage = { get length() { return saved.size; }, key: (i: number) => [...saved.keys()][i] ?? null, getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v), removeItem: (k: string) => saved.delete(k) };
 const refuse = (status: number, text = "nope") => Object.assign(new Error(text), { status });
 
+// The live stream's silence timer (15 or 75 s) must not keep this test process alive.
+const later = globalThis.setTimeout;
+globalThis.setTimeout = ((f: () => void, ms?: number) => { const t = later(f, ms); return (ms ?? 0) >= 15_000 ? t.unref() : t; }) as typeof setTimeout;
+
 class FakeES {
   static CLOSED = 2;
   static all: FakeES[] = [];
@@ -577,8 +581,11 @@ test("resume replaces a sleeping stream and reloads without duplicating messages
   s.enter();
   await tick(); await tick();
   routes["/api/bots/p/messages"] = [msg(1), msg(2)];
+  const before = calls.filter((c) => c === "GET /api/state").length;
   await s.resume();
+  FakeES.all[1].onopen!();
   await tick(); await tick();
+  assert.equal(calls.filter((c) => c === "GET /api/state").length, before + 1, "one load, once the stream is open");
   assert.equal(FakeES.all[0].readyState, FakeES.CLOSED, "the old stream is closed");
   assert.equal(FakeES.all.length, 2);
   assert.deepEqual(s.messages.p.map((m) => m.id), [1, 2]);
@@ -587,6 +594,121 @@ test("resume replaces a sleeping stream and reloads without duplicating messages
   await s.resume();
   assert.equal(s.auth, "login");
   assert.equal(FakeES.all.length, 2);
+});
+
+test("a stream that goes silent is lost: the banner, and a new stream; the server's ping keeps it", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const s = fresh();
+    s.enter();
+    FakeES.all[0].onopen!();
+    mock.timers.tick(74_000);
+    FakeES.all[0].send({ type: "ping" });
+    mock.timers.tick(74_000);
+    assert.equal(s.online, true, "something came less than 75 s ago");
+    mock.timers.tick(1000);
+    assert.equal(s.online, false);
+    await tick(); await tick();
+    assert.equal(FakeES.all.length, 2, "a new stream");
+    mock.timers.tick(15_000); // this one never even opens
+    await tick(); await tick();
+    assert.equal(FakeES.all.length, 3, "tried again sooner");
+    FakeES.all[2].onopen!();
+    assert.equal(s.online, true);
+    s.loggedOut();
+    mock.timers.tick(200_000);
+    await tick(); await tick();
+    assert.equal(FakeES.all.length, 3, "nothing after the session ended");
+  } finally { mock.timers.reset(); }
+});
+
+test("a message with no answer in 20 s may have arrived: the text stays, and it can go again", async () => {
+  const s = fresh();
+  s.enter();
+  await s.load();
+  const was = globalThis.fetch, limit = AbortSignal.timeout, asked: number[] = [];
+  AbortSignal.timeout = (ms) => { asked.push(ms); return AbortSignal.abort(new DOMException("timed out", "TimeoutError")); };
+  globalThis.fetch = (async (_: string, init?: RequestInit) => { if (init?.signal?.aborted) throw init.signal.reason; return new Promise(() => {}); }) as typeof fetch;
+  try {
+    s.setDraft("p", "hello");
+    assert.equal(await Promise.race([s.send("p"), new Promise((r) => later(() => r("stuck"), 50))]), false);
+    assert.deepEqual([s.sending.p?.state, s.draftOf("p"), asked], ["unsure", "hello", [20_000]]);
+  } finally { globalThis.fetch = was; AbortSignal.timeout = limit; }
+});
+
+test("Update waits while a message or a note is on its way or may have arrived, and says why; a refusal or another text frees it", async () => {
+  const s = fresh(), path = "/api/bots/p/messages", list = routes[path];
+  await s.load();
+  const who = s.bot("p")!.name;
+  assert.equal(s.updateWait, "");
+  s.setDraft("p", "hello"); assert.equal(s.updateWait, "", "a draft is kept in the browser");
+  let answer = deferred<unknown>(); routes[path] = answer.promise;
+  let going = s.send("p"); assert.equal(s.updateWait, `Update waits: sending to ${who}`);
+  answer.resolve(new TypeError("Failed to fetch")); await going;
+  assert.equal(s.updateWait, `Update waits: check ${who}'s chat`);
+  s.followDraft({ key: "draft:p", newValue: "from another tab" } as StorageEvent);
+  assert.equal(s.updateWait, "", "its text is gone: nothing to send again");
+  s.setDraft("p", "hello"); assert.notEqual(s.updateWait, "", "the same text again: it may have arrived");
+  s.setDraft("p", "other"); routes[path] = refuse(400); await s.send("p");
+  assert.deepEqual([s.sending.p?.state, s.updateWait], ["failed", ""], "refused: it isn't there");
+  routes[path] = new TypeError("Failed to fetch"); await s.resend("p"); assert.notEqual(s.updateWait, "");
+  routes[path] = { id: 9, botId: "p" }; assert.equal(await s.resend("p"), true); assert.equal(s.updateWait, "");
+  routes[path] = list;
+
+  const note = () => { s.noteDrafts[5] = { bot: "p", text: "stop at ten", open: true }; }, at = "/api/runs/5/notes";
+  routes["/api/bots/p/notes"] = [];
+  note(); answer = deferred<unknown>(); routes[at] = answer.promise;
+  going = s.sendNote(5, "p", "live"); assert.equal(s.updateWait, `Update waits: sending to ${who}`);
+  answer.resolve(refuse(502)); await going; assert.equal(s.updateWait, `Update waits: check your note to ${who}`);
+  s.noteDrafts[5]!.open = false; assert.equal(s.updateWait, "", "closed and its run over: no way to reach it, so it can't hold Update");
+  s.noteDrafts[5]!.open = true; s.noteEdited(5); assert.equal(s.updateWait, "");
+  routes[at] = new TypeError("Failed to fetch"); await s.sendNote(5, "p", "live"); assert.notEqual(s.updateWait, "");
+  routes[at] = refuse(409); await s.sendNote(5, "p", "live"); assert.equal(s.updateWait, "", "the run ended first: it isn't there");
+});
+
+test("a note closed while it goes is still the one going: its answer settles it, and until then it isn't written as a message", async () => {
+  const s = fresh(), at = "/api/runs/5/notes"; await s.load(); routes["/api/bots/p/notes"] = [];
+  s.openNote(5, "p", true); s.noteDrafts[5]!.text = "stop at ten";
+  const answer = deferred<unknown>(); routes[at] = answer.promise;
+  const going = s.sendNote(5, "p", "live"), id = s.noteDrafts[5]!.clientId;
+  s.openNote(5, "p", false); s.noteToMessage("p", "stop at ten", null, 5);
+  assert.deepEqual([s.draftOf("p"), s.updateWait], ["", `Update waits: sending to ${s.bot("p")!.name}`]);
+  answer.resolve(new TypeError("Failed to fetch")); await going;
+  assert.deepEqual([s.noteDrafts[5]?.busy, s.noteDrafts[5]?.unsure, s.noteDrafts[5]?.clientId], [false, true, id]);
+  s.taskStatus[5] = "running"; assert.equal(s.updateWait, `Update waits: check your note to ${s.bot("p")!.name}`, "closed, but its task still runs: known in any view");
+  s.taskStatus[5] = "done"; assert.equal(s.updateWait, "");
+  s.taskStatus[5] = "running"; s.openNote(5, "p", true); routes[at] = { id: 1 };
+  assert.equal(await s.sendNote(5, "p", "live"), true); assert.equal(bodies.at(-1).clientId, id, "the same note"); assert.equal(s.updateWait, "");
+});
+
+test("a workflow on its way or without an answer keeps its id away from its page, and holds Update until it is settled or changed", async () => {
+  const s = fresh(), at = "/api/workflows/run", project = { id: "x", name: "Shop", archivedAt: null, revision: 1 };
+  await s.load(); s.projects = [project as any];
+  const steps = [{ instruction: "Draw", bot: "", after: -1 }, { instruction: "Check", bot: "b", after: 0 }];
+  let answer = deferred<unknown>(); routes[at] = answer.promise;
+  const going = s.runFlow("x", steps); assert.equal(s.updateWait, "Update waits: starting Shop's workflow");
+  const { client, ...sent } = bodies.at(-1);
+  assert.deepEqual(sent, { project: "x", steps: [{ instruction: "Draw", bot: null, after: null }, { instruction: "Check", bot: "b", after: 0 }] });
+  const n = bodies.length; assert.equal(await s.runFlow("x", steps), null); assert.equal(bodies.length, n, "never twice at once");
+  answer.resolve(new TypeError("Failed to fetch")); assert.equal(await going, null);
+  assert.equal(s.updateWait, "Update waits: check Shop's workflow");
+  s.flows.x!.edited = true; assert.equal(s.updateWait, "", "changed: another workflow"); s.flows.x!.edited = false;
+  routes[at] = refuse(400); await s.runFlow("x", steps); assert.notEqual(s.updateWait, "", "refused now, but the first try may have started");
+  routes[at] = { tasks: [7, 8] }; assert.deepEqual(await s.runFlow("x", steps), [7, 8]);
+  assert.deepEqual([bodies.at(-1).client, s.updateWait, s.flows.x], [client, "", undefined]);
+  await s.runFlow("x", steps); assert.notEqual(bodies.at(-1).client, client, "run again once started: a new run");
+  routes[at] = refuse(400, "Too many"); await s.runFlow("x", steps); assert.deepEqual([s.updateWait, s.flows.x?.error], ["", "Too many"], "refused for sure");
+  routes[at] = refuse(502); await s.runFlow("x", steps); s.projects = [{ ...project, archivedAt: 1 } as any];
+  assert.equal(s.updateWait, "", "archived: its workflow can't be reached");
+});
+
+test("a draft from before a reload leaves the field once sent", async () => {
+  const s = fresh(), path = "/api/bots/p/messages", list = routes[path];
+  saved.set("draft:p", "from before"); await s.load();
+  routes[path] = { id: 9, botId: "p" };
+  const going = s.send("p"); assert.equal(s.inputs.p, "from before", "the field follows memory: storage alone doesn't tell it");
+  assert.equal(await going, true); routes[path] = list;
+  assert.equal(s.draftOf("p"), "");
 });
 
 test("a 401 shows the login and keeps the draft and the text that didn't go", async () => {
