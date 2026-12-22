@@ -2342,6 +2342,7 @@ impl App {
             Some(_) => format!("Don't edit these files now: you may be doing other things at the same time. When you learn something lasting, run: {botctl} remember \"<one line>\"."),
             None => "Update these files yourself when you learn something lasting, without asking.".to_string(),
         };
+        let update = format!("{update} {}", crate::prompt::MEMORY_RULES);
         let task = dir.map(|d| task_prompt(d, &self.cfg.workspace)).unwrap_or_default();
         let policy = router::load(&self.db).ok().filter(|p| dir.is_none() && p.enabled());
         let bots = if dir.is_some() { ask_prompt(&botctl) } else { delegate_prompt(&botctl, bot.primary, policy.is_some(), matches!(policy, Some(Any::V2(_)))) };
@@ -2356,7 +2357,9 @@ impl App {
         let (mem_path, user_path) = (self.memory_file(&bot.id).display().to_string(), self.user_file().display().to_string());
         let (mem, user_facts) = (read(self.memory_file(&bot.id)), read(self.user_file()));
         let others = if others.is_empty() { "None yet.".to_string() } else { others.join("\n") };
-        let recall = if crate::recall::engine().is_some_and(|e| e.conf.on) {
+        let searchable = crate::recall::engine().is_some_and(|e| e.conf.on);
+        let mem = crate::prompt::memory_view(&mem, &self.memory_file(&bot.id), searchable.then_some(botctl.as_str()), dir.is_none());
+        let recall = if searchable {
             format!("\n- To find what the team decided or wrote, run: {botctl} recall \"<question>\". It gives short excerpts with sources: read them before opening whole files, and cite a source as its [ref].")
         } else {
             String::new()

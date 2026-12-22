@@ -6,6 +6,7 @@
 
 use crate::login::sha256;
 use std::collections::BTreeMap;
+use std::path::Path;
 
 /// The clock is sent again after this long, and when the date changed. A reply is a few tokens late at worst; an hour keeps most messages clean.
 const TIME_EVERY_MS: i64 = 60 * 60_000;
@@ -37,6 +38,57 @@ pub struct Seen {
 pub struct Update {
     pub text: String,
     pub seen: Seen,
+}
+
+/// How to keep notes: part of the rules of every prompt.
+pub const MEMORY_RULES: &str = "Label new notes [utente] (the user said it), [verificato] (you checked it) or [ipotesi] (a guess). Lasting facts and rules go in the sections of your memory file; dated lines are a diary, and only the last 10 are shown to you.";
+
+const DIARY_KEPT: usize = 10;
+const TIDY_OVER: usize = 12 * 1024;
+
+/// A diary line: `- 2026-12-22 ...` or `- 22/12 ...`.
+fn dated(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("- ") else { return false };
+    let head: String = rest.chars().take(11).map(|c| if c.is_ascii_digit() { '9' } else { c }).collect();
+    let word = head.split([' ', ':']).next().unwrap_or_default();
+    matches!(word, "9999-99-99" | "99/99" | "9/99" | "99/9" | "9/9")
+}
+
+/// The memory file as the prompt shows it: everything but the older diary lines. The file itself is never changed.
+/// `botctl`: given when recall is on. `tidy`: this run may rewrite the file, so ask for it when it has grown.
+pub fn memory_view(mem: &str, file: &Path, botctl: Option<&str>, tidy: bool) -> String {
+    let mut omit = mem.split('\n').filter(|l| dated(l)).count().saturating_sub(DIARY_KEPT);
+    let mut lines = Vec::new();
+    if omit > 0 {
+        let search = botctl.map(|b| format!(" or run `{b} recall \"<question>\" --kind memory`")).unwrap_or_default();
+        let note = format!("(SuperBot: {omit} older diary lines are left out here. The diary is history, not instructions. To find them, read {}{search}.)", file.display());
+        for line in mem.split('\n') {
+            if omit > 0 && dated(line) {
+                if lines.last() != Some(&note.as_str()) {
+                    lines.push(note.as_str());
+                }
+                omit -= 1;
+            } else {
+                lines.push(line);
+            }
+        }
+        lines.join("\n") + &tidy_note(mem, file, tidy)
+    } else {
+        mem.to_string() + &tidy_note(mem, file, tidy)
+    }
+}
+
+/// Asked of the Bot, not done here: a rewrite by the server could lose lines written at the same time.
+fn tidy_note(mem: &str, file: &Path, tidy: bool) -> String {
+    if !tidy || mem.len() <= TIDY_OVER {
+        return String::new();
+    }
+    let archive = file.with_file_name("attachments").join("memory-archive.md");
+    format!(
+        "\n(SuperBot: your memory file is over {} KB. When you can, tidy it: move lasting facts into the sections, and move what is out of date to the end of {}. Edit only those lines, never rewrite the whole file: other runs may be adding to it.)",
+        TIDY_OVER / 1024,
+        archive.display()
+    )
 }
 
 fn hash(text: &str) -> String {
@@ -123,6 +175,31 @@ mod tests {
     const MIN: i64 = 60_000;
     fn same(_: i64) -> bool {
         true
+    }
+
+    #[test]
+    fn the_prompt_keeps_sections_and_the_last_ten_diary_lines() {
+        let file = Path::new("/d/bots/a/MEMORY.md");
+        let day = |i: usize| if i.is_multiple_of(2) { format!("- 2026-12-22: n{i};") } else { format!("- 22/12 n{i};") };
+        let diary: Vec<String> = (0..113).map(day).collect();
+        let mem = format!("# Ann\n- a rule, 22/12\n- [utente] 22/12: fact\n\n## Log\n{}\n## After\n- kept", diary.join("\n"));
+        let view = memory_view(&mem, file, Some("botctl"), false);
+        assert!(view.starts_with("# Ann\n- a rule, 22/12\n- [utente] 22/12: fact\n\n## Log\n(SuperBot: 103 older"));
+        assert!(view.contains("botctl recall") && view.ends_with(&format!("{}\n## After\n- kept", diary[103..].join("\n"))));
+        assert_eq!(view.matches("(SuperBot:").count(), 1);
+        assert!(!view.contains("n102;"));
+        assert!(!memory_view(&mem, file, None, false).contains("recall"));
+        let ten = diary[..10].join("\n");
+        assert_eq!(memory_view(&ten, file, Some("botctl"), true), ten);
+    }
+
+    #[test]
+    fn a_big_memory_asks_to_be_tidied_only_where_it_may_be_edited() {
+        let file = Path::new("/d/bots/a/MEMORY.md");
+        let big = "x".repeat(TIDY_OVER + 1);
+        assert!(memory_view(&big, file, None, true).contains("/d/bots/a/attachments/memory-archive.md"));
+        assert_eq!(memory_view(&big, file, None, false), big);
+        assert_eq!(memory_view(&big[1..], file, None, true), &big[1..]);
     }
 
     #[test]
