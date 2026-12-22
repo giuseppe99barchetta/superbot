@@ -1,0 +1,74 @@
+// The installed app against a REAL botd in an isolated HOME/DATA (never production), behind a proxy that can fail like a real network:
+// "ok", "502" (botd restarting), "down" (no connection), "hang" (accepted, then silence; open streams go silent too).
+// BOTD = path of the botd binary; PW = path of playwright; SHOTS = screenshot folder (optional); ONLY = one section. The sections run together, each behind its own proxy: under a minute.
+import fs from "node:fs"; import http from "node:http"; import net from "node:net"; import os from "node:os"; import path from "node:path"; import { spawn } from "node:child_process"; import { DatabaseSync } from "node:sqlite";
+const { chromium } = await import(process.env.PW ?? "playwright");
+const PASS = "pw-real-test", root = fs.mkdtempSync(path.join(os.tmpdir(), "pwareal-")), web = `${root}/web`, shots = process.env.SHOTS;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const free = () => new Promise((r) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });
+fs.cpSync(new URL("../dist", import.meta.url).pathname, web, { recursive: true });
+fs.mkdirSync(`${root}/bin`); fs.writeFileSync(`${root}/bin/claude`, `#!/bin/sh\ncat >/dev/null\nprintf '{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}\\n'\n`, { mode: 0o755 });
+const port = await free(), fronts = []; for (let i = 0; i < 12; i++) fronts.push(await free());
+const direct = `http://127.0.0.1:${port}`;
+const botd = spawn(process.env.BOTD, [], { cwd: root, stdio: "ignore", env: { PATH: `${root}/bin:/usr/bin:/bin`, HOME: root, DATA_DIR: `${root}/data`, WORKSPACE_DIR: `${root}/ws`, WEB_DIR: web, LOAD_PROC_DIR: root,
+  PORT: `${port}`, ALLOWED_HOSTS: ["127.0.0.1", ...fronts.map((f) => `127.0.0.1:${f}`)].join(), AUTH_PASSWORD: PASS, SCREENS: "off", RECALL: "off", BACKUP_HOURS: "0" } });
+const proxies = [];
+/** A network of its own: change `mode`, read `log`. */
+async function line() {
+  const at = fronts.pop(), n = { mode: "ok", log: [], base: `http://127.0.0.1:${at}` };
+  const proxy = http.createServer((q, r) => {
+    n.log.push(`${q.method} ${q.url}`);
+    if (n.mode === "down") return q.socket.destroy();
+    if (n.mode === "502") return r.writeHead(502).end();
+    if (n.mode === "hang") return;
+    const up = http.request({ host: "127.0.0.1", port, path: q.url, method: q.method, headers: q.headers }, (a) => {
+      r.writeHead(a.statusCode, a.headers); r.flushHeaders();
+      a.on("data", (d) => { if (n.mode !== "hang") r.write(d); }); a.on("end", () => { if (n.mode !== "hang") r.end(); });
+    });
+    up.on("error", () => r.destroy()); q.pipe(up); r.on("close", () => up.destroy());
+  });
+  proxies.push(proxy); await new Promise((r) => proxy.listen(at, "127.0.0.1", r));
+  return n;
+}
+const auth = { authorization: "Basic " + Buffer.from(`:${PASS}`).toString("base64"), "content-type": "application/json" };
+const get = async (p) => (await fetch(direct + p, { headers: auth })).json(), post = (p, b) => fetch(direct + p, { method: "POST", headers: auth, body: JSON.stringify(b) });
+for (let i = 0; i < 200 && !(await get("/api/bots").then((b) => b.length, () => 0)); i++) await sleep(50);
+const main = (await get("/api/bots"))[0].id;
+const db = new DatabaseSync(`${root}/data/app.sqlite`); db.exec("PRAGMA busy_timeout=5000");
+["Mara", "Developer", "Reviewer", "Architect", "Sysadmin", "Designer", "Business", "Personal", "Home"].forEach((n, i) => {
+  const id = `t000000${i}`; db.prepare("INSERT INTO bots (id,name,color,shape,harness,created_at) VALUES (?,?,'#4aa3ff','bean','claude',?)").run(id, n, Date.now());
+  fs.mkdirSync(`${root}/data/bots/${id}`, { recursive: true }); fs.writeFileSync(`${root}/data/bots/${id}/MEMORY.md`, `# ${n}\n`);
+});
+db.close();
+for (let i = 0; i < 6; i++) await post(`/api/bots/${main}/messages`, { text: `Request number ${i}, please check the import of the orders` });
+
+let fails = 0; const ok = (c, m) => { console.log(c ? "ok  " : "FAIL", m); if (!c) fails++; };
+const within = async (ms, f) => { const t = Date.now(); while (Date.now() - t < ms) { if (await f().catch(() => false)) return Date.now() - t; await sleep(100); } return null; };
+const shot = (p, n) => shots && p.screenshot({ path: path.join(shots, `${n}.png`) });
+const br = await chromium.launch({ channel: "chromium" }); // the full one: the headless shell has no push
+async function open(n, w = 390, h = 844) {
+  const c = await br.newContext({ viewport: { width: w, height: h }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+  await c.grantPermissions(["notifications"], { origin: n.base });
+  const p = await c.newPage(); p.setDefaultTimeout(8000);
+  await p.goto(n.base); await p.locator("input[type=password]").fill(PASS); await p.locator(".go").click(); await p.locator(".nav-item").first().waitFor();
+  await p.evaluate(() => navigator.serviceWorker.ready); await p.reload(); await p.locator(".bot-row").first().waitFor(); // now the worker controls it
+  return p;
+}
+const chat = (p, name) => p.locator(".bot-row", { hasText: name }).first().tap();
+
+const sections = {
+  /** Opening the app while the server can't be reached: a waiting page that ends by itself. */
+  start: () => Promise.all(["502", "down", "hang"].map(async (m) => {
+    const n = await line(), c = (await open(n)).context(), p = await c.newPage();
+    n.mode = m; p.goto(n.base).catch(() => {});
+    ok(await within(12_000, () => p.getByText("Can't reach SuperBot").isVisible()) !== null, `${m}: the waiting page shows`);
+    ok(await p.getByRole("button", { name: "Retry" }).isVisible(), `${m}: with Retry`);
+    await shot(p, `1-start-${m}`); await sleep(3000); n.mode = "ok";
+    const ms = await within(12_000, () => p.locator(".bot-row").first().isVisible());
+    ok(ms !== null && ms <= 6000, `${m}: the app opens by itself (${ms} ms after the server is back)`);
+    await c.close();
+  })),
+};
+await Promise.all(Object.entries(sections).filter(([k]) => !process.env.ONLY || process.env.ONLY === k).map(([k, f]) => f().catch((e) => ok(false, `${k}: ${e}`))));
+await br.close(); botd.kill(); proxies.forEach((x) => { x.closeAllConnections(); x.close(); }); fs.rmSync(root, { recursive: true, force: true });
+process.exit(fails ? 1 : 0);

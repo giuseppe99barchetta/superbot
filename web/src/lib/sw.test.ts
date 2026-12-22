@@ -6,7 +6,7 @@ import { canRegister, open } from "./sw.ts";
 
 // Runs the real public/sw.js against a fake worker scope.
 const ORIGIN = "https://bots.example";
-function boot(net: (u: string) => Promise<Response>) {
+function boot(net: (u: string, signal?: AbortSignal) => Promise<Response>, wait: (f: () => void, ms: number) => unknown = () => 0) {
   const on: Record<string, (e: any) => void> = {};
   const store = new Map<string, Map<string, Response>>();
   const posted: unknown[] = [], opened: string[] = [], shown: [string, any][] = [];
@@ -14,7 +14,7 @@ function boot(net: (u: string) => Promise<Response>) {
     open: async (n: string) => { const m = store.get(n) ?? store.set(n, new Map()).get(n)!; return { put: async (k: string, r: Response) => void m.set(k, r) }; },
     keys: async () => [...store.keys()],
     delete: async (n: string) => store.delete(n),
-    match: async (k: string, o: { cacheName: string }) => store.get(o.cacheName)?.get(k),
+    match: async (k: string, o: { cacheName: string }) => store.get(o.cacheName)?.get(k)?.clone(),
   };
   const win = { url: ORIGIN + "/", focus: async () => {}, postMessage: (m: unknown) => posted.push(m) };
   const self: any = {
@@ -22,7 +22,7 @@ function boot(net: (u: string) => Promise<Response>) {
     clients: { claim: async () => {}, matchAll: async () => (self.noWindow ? [] : [win]), openWindow: async (u: string) => void opened.push(u) },
   };
   const code = readFileSync(new URL("../../public/sw.js", import.meta.url), "utf8").replace("__BUILD__", "v1");
-  vm.runInNewContext(code, { self, caches, fetch: (r: Request | string) => net(typeof r === "string" ? r : r.url), Request: Req, Response, URL, URLSearchParams, Promise });
+  vm.runInNewContext(code, { self, caches, fetch: (r: Request | string, o?: RequestInit) => net(typeof r === "string" ? r : r.url, o?.signal ?? undefined), Request: Req, Response, URL, URLSearchParams, Promise, Error, AbortController, clearTimeout() {}, setTimeout: wait });
   return { on, store, self, posted, opened, shown };
 }
 const req = (path: string, o: { mode?: string; method?: string } = {}) => ({ url: ORIGIN + path, method: o.method ?? "GET", mode: o.mode ?? "no-cors" });
@@ -65,8 +65,25 @@ test("navigation: network first, the offline page when it fails; shell files fal
   down = true;
   assert.equal(await (await fetchEvent(w, req("/app.js")))!.text(), "fresh");
   const off = (await fetchEvent(w, req("/", { mode: "navigate" })))!;
-  assert.match(await off.text(), /Sei offline, riprovo/);
+  assert.match(await off.text(), /Can't reach SuperBot/);
   assert.equal(off.status, 503);
+});
+
+test("a proxy error (server restarting) or no answer in 10 s: the waiting page, and shell files from the cache", async () => {
+  let status = 200;
+  const w = boot(() => Promise.resolve(basic(new Response(status === 200 ? "fresh" : "", { status }))));
+  await fetchEvent(w, req("/app.js"));
+  for (status of [502, 503, 504]) {
+    const page = (await fetchEvent(w, req("/", { mode: "navigate" })))!;
+    assert.match(await page.text(), /Can't reach SuperBot[^]*Retry/, `${status}`);
+    assert.equal(await (await fetchEvent(w, req("/app.js")))!.text(), "fresh", `app.js on ${status}`);
+  }
+  status = 500; // the server is there: its own error shows
+  assert.equal((await fetchEvent(w, req("/", { mode: "navigate" })))!.status, 500);
+  const waits: number[] = [];
+  const mute = boot((_, s) => new Promise((_, no) => { if (s!.aborted) no(s!.reason); }), (f, ms) => { waits.push(ms); f(); });
+  assert.match(await (await fetchEvent(mute, req("/", { mode: "navigate" })))!.text(), /Can't reach SuperBot/);
+  assert.deepEqual(waits, [10_000]);
 });
 
 test("error responses are not kept", async () => {

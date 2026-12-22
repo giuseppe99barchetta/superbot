@@ -1,18 +1,33 @@
-// Minimal service worker: no data of its own. It keeps the static shell for network drops, shows an offline page when
-// opening the app fails, and shows notifications (local, and Web Push with a generic text). /api/* and anything not in SHELL is never touched or cached.
+// Minimal service worker: no data of its own. It keeps the static shell for network drops, shows a waiting page when
+// the server can't be reached, and shows notifications (local, and Web Push with a generic text). /api/* and anything not in SHELL is never touched or cached.
 // Kill switch: serve docs/sw-kill-switch.js as /sw.js (never remove the route: on a 404 browsers keep the old worker).
 const BUILD = "__BUILD__"; // replaced by the build (vite.config.ts) with a hash of the files below: a deploy = a new worker
 const CACHE = `shell-${BUILD}`;
 const SHELL = ["/app.js", "/styles.css", "/font.woff2", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/icon-maskable-512.png", "/apple-touch-icon.png"];
-const OFFLINE = `<!doctype html><html lang="it"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>SuperBot</title><body style="font:16px system-ui;display:grid;place-items:center;min-height:100vh;margin:0"><p role="status">Sei offline, riprovo…</p><script>addEventListener("online",()=>location.reload());setInterval(()=>location.reload(),5000)</script>`;
+// It asks again every 5 s and reloads as soon as something other than a proxy error answers.
+const OFFLINE = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>SuperBot</title>
+<body style="font:16px system-ui;display:grid;place-content:center;justify-items:center;gap:16px;min-height:100vh;margin:0;padding:16px;box-sizing:border-box;text-align:center">
+<p role="status" style="margin:0">Can't reach SuperBot. Trying again…</p><button type="button" onclick="location.reload()" style="font:inherit;min-height:44px;padding:0 20px">Retry</button>
+<script>const ask=()=>fetch("/",{cache:"no-store",signal:AbortSignal.timeout(4500)}).then((r)=>{if(![502,503,504].includes(r.status))location.reload()},()=>{});addEventListener("online",ask);setInterval(ask,5000)</script>`;
+const NO_ANSWER = 10_000;
 
-/** What to do with a request: "nav" (network first, offline page), "shell" (network first, cache as a fallback) or null (hands off). */
+/** What to do with a request: "nav" (network first, waiting page), "shell" (network first, cache as a fallback) or null (hands off). */
 function route(req, origin) {
   if (req.method !== "GET") return null;
   const url = new URL(req.url);
   if (url.origin !== origin || url.pathname.startsWith("/api/")) return null;
   if (req.mode === "navigate") return "nav";
   return SHELL.includes(url.pathname) && !url.search ? "shell" : null;
+}
+
+/** The network's answer. Throws when the server isn't there: no connection, a proxy error, or silence. */
+async function ask(req) {
+  const c = new AbortController(), t = setTimeout(() => c.abort(), NO_ANSWER); // aborted, not left behind: the next try for the same page would queue after it
+  try {
+    const res = await fetch(req, { signal: c.signal });
+    if ([502, 503, 504].includes(res.status)) throw new Error(`HTTP ${res.status}`);
+    return res;
+  } finally { clearTimeout(t); }
 }
 
 const keep = (res) => res.ok && !res.redirected && res.type === "basic";
@@ -35,7 +50,7 @@ self.addEventListener("fetch", (e) => {
   if (!kind) return;
   e.respondWith((async () => {
     try {
-      const res = await fetch(e.request);
+      const res = await ask(e.request);
       if (kind === "shell" && keep(res)) { const c = await caches.open(CACHE); await c.put(new URL(e.request.url).pathname, res.clone()); }
       return res;
     } catch {
