@@ -45,9 +45,10 @@ export const MAX_TEXT = 100_000;
 export type Sending = { text: string; state: "busy" | "failed" | "unsure" | "toolong"; error: string; clientId?: string; thread?: number; project?: string; path?: string; name?: string };
 /** `wait`: why it can't run yet; shown in place of the label. */
 export type ToastAction = { label: string; run: () => void; wait?: () => string };
-/** A project's workflow sent to run, until the server took it: kept here because its page may close meanwhile. `plan`: its steps.
+/** A project's workflow sent to run, until the server took it: kept here because its page may close meanwhile. `plan`: its steps;
+ *  `base`: the server's plan they were written from, or the page that shows them again would save them over a newer one.
  *  `unsure`: no answer came, it may have started. `edited`: the page now shows other steps, so it won't be sent again. */
-export type FlowRun = { plan: string; client: string; busy: boolean; unsure: boolean; edited?: boolean; error?: string };
+export type FlowRun = { plan: string; base: string; client: string; busy: boolean; unsure: boolean; edited?: boolean; error?: string };
 const MAX_FILE = 10 * 1024 * 1024; // the server's upload limit
 const pad = (n: number) => String(n).padStart(2, "0");
 /** A message's own id, so the server takes it once. getRandomValues, unlike randomUUID, works on plain http too. */
@@ -161,10 +162,10 @@ export class Store {
   };
   flows = $state<Record<string, FlowRun>>({}); // project id -> its workflow on its way, or why it didn't start
   /** Starts a project's workflow: the tasks, or null when it didn't start for sure. The same steps after that keep their id: botd starts them once. */
-  async runFlow(project: string, steps: Step[]) {
+  async runFlow(project: string, steps: Step[], base: string) {
     const was = this.flows[project], plan = JSON.stringify(steps), same = was?.plan === plan;
     if (was?.busy) return null;
-    this.flows[project] = { plan, client: same ? was.client : newClientId(), busy: true, unsure: same && was.unsure };
+    this.flows[project] = { plan, base, client: same ? was.client : newClientId(), busy: true, unsure: same && was.unsure };
     const f = this.flows[project]!;
     try {
       const { tasks } = await api.runWorkflow(project, steps, f.client);

@@ -8,9 +8,10 @@
   const workers=$derived(store.bots.filter(b=>!b.primary && !b.hidden && project.bots.includes(b.id)));
   const empty=(after:number):Step=>({instruction:"",bot:"",after});
   const shown=(plan:Step[]|null)=>JSON.stringify(plan?.length?plan:[empty(-1)]);
-  let base=$state(shown(untrack(()=>project.plan))); // the server's plan these steps come from
   const flow=$derived(store.flows[project.id]); // sent to run and not settled yet, also from before this page was closed
-  let steps=$state<Step[]>(JSON.parse(untrack(()=>flow && !flow.edited ? flow.plan : base))), saving=$state(false), error=$state("");
+  const left=untrack(()=>flow && !flow.edited ? flow : null); // its steps come back with their base, never with the server's newer plan
+  let base=$state(left ? left.base : shown(untrack(()=>project.plan))); // the server's plan these steps come from
+  let steps=$state<Step[]>(JSON.parse(left ? left.plan : untrack(()=>base))), saving=$state(false), error=$state("");
   const busy=$derived(saving || !!flow?.busy);
   $effect(()=>{ if(flow) flow.edited=JSON.stringify(steps)!==flow.plan; });
   // Changed on another device while nothing is changed here: follow it.
@@ -33,7 +34,8 @@
         if(!await ask({title:`Replace the workflow of ${name}?`,text:"It was changed on another device since you opened it here.",ok:"Replace with mine",cancel:"Keep editing"})) return;
         done=await put();
       }
-      base=mine; store.toast("Workflow saved.");
+      base=mine; if(store.flows[id]) store.flows[id].base=mine; // also when this page closed meanwhile
+      store.toast("Workflow saved.");
     } catch(e) { error=e instanceof Error?e.message:String(e); } finally { saving=false; }
   }
   function remove(i:number){
@@ -44,7 +46,7 @@
     if (busy) return;
     error="";
     // Bots and notes are the project's: the server reads them.
-    const sent=$state.snapshot(steps), tasks=await store.runFlow(project.id,sent);
+    const sent=$state.snapshot(steps), tasks=await store.runFlow(project.id,sent,base);
     if(!tasks) return;
     lastRun=tasks; submitted=JSON.stringify(sent);
     store.toast("Workflow queued · "+tasks.map(n=>"#"+n).join(", "),{label:"Watch",run:()=>store.bridge("tasks")});

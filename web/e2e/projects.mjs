@@ -237,7 +237,29 @@ async function sizes() {
   }
 }
 
-const groups = { imports, work, drafts, sizes }, wanted = process.env.ONLY ? process.env.ONLY.split(",") : Object.keys(groups);
+// A workflow sent without an answer comes back with its page: saved, it never replaces what another device wrote meanwhile without asking
+async function flows() {
+  const s = await server(2);
+  try {
+    const a = await device(s), { id } = await a.call("POST", "/api/projects", { name: "Shop" }), get = async () => (await a.projects()).find((p) => p.id === id);
+    const saved = async () => (await get()).plan.map((x) => x.instruction).join(), remote = async (text) => { const r = await a.call("PATCH", `/api/projects/${id}`, { revision: (await get()).revision, plan: [{ instruction: text, bot: "", after: -1 }], bots: [nth(1)] }); if (r.status !== 200) throw new Error(JSON.stringify(r)); };
+    const tab = (name) => a.locator(".workspace nav button", { hasText: name }).click(), step = a.getByLabel("Step 1 instructions"), save = a.getByRole("button", { name: "Save", exact: true }), asked = a.getByText("Replace the workflow of Shop?");
+    const back = async () => { await tab("Workflows"); await step.waitFor(); return step.inputValue(); }, asks = async () => { await save.click(); return asked.waitFor({ timeout: 2000 }).then(() => true, () => false); };
+    await remote("first"); await workspace(a); await openProject(a, "Shop"); await tab("Workflows"); await until("the server's", async () => (await step.inputValue()) === "first");
+    let runs = 0; await a.route("**/api/workflows/run", async (r) => { await r.fetch(); runs++; await r.abort(); });
+    await step.fill("mine"); for (const n of [1, 2]) { await a.getByRole("button", { name: "Run 1 step" }).click(); await until("no answer", async () => runs === n && await a.getByText("Not sure it started").isVisible()); await tab("Projects"); if (n === 1) ok(await back() === "mine", "no answer: the steps are there again"); }
+    await remote("remote edit"); ok(await back() === "mine" && await asks() && await saved() === "remote edit", "tried twice, changed elsewhere, then Save: it asks first", await saved());
+    await a.getByRole("button", { name: "Keep editing" }).click(); ok(await saved() === "remote edit" && await step.inputValue() === "mine", "Keep editing: the other device's stays, and so do these steps");
+    await tab("Projects"); await back(); await asks(); await a.getByRole("button", { name: "Replace with mine" }).click(); await until("replaced", async () => (await saved()) === "mine"); ok(true, "Replace: only then");
+    await tab("Projects"); await remote("first"); await tab("Workflows"); await until("follows the old one", async () => (await step.inputValue()) === "first"); ok(await saved() === "first", "saved, then put back elsewhere to what it was: the page follows, nothing old is left to save");
+    await step.fill("again"); await remote("remote edit"); ok(await asks() && await saved() === "remote edit", "never left the page: it asks too"); await a.getByRole("button", { name: "Keep editing" }).click();
+    await a.reload(); await workspace(a); await openProject(a, "Shop"); ok(await back() === "remote edit", "after a reload: the server's");
+    // Run as it was saved: nothing of one's own to keep, so it follows
+    await a.getByRole("button", { name: "Run 1 step" }).click(); await until("no answer", async () => runs === 3 && await a.getByText("Not sure it started").isVisible()); await tab("Projects"); await remote("newer"); await tab("Workflows"); await until("follows", async () => (await step.inputValue()) === "newer"); ok(await saved() === "newer", "sent as it was saved, then changed elsewhere: the page follows");
+  } finally { await s.down(); fs.rmSync(s.root, { recursive: true, force: true }); }
+}
+
+const groups = { imports, work, drafts, flows, sizes }, wanted = process.env.ONLY ? process.env.ONLY.split(",") : Object.keys(groups);
 const done = await Promise.allSettled(wanted.map((g) => groups[g]()));
 for (const [i, r] of done.entries()) if (r.status === "rejected") { fails++; console.log("FAIL", wanted[i], String(r.reason?.stack ?? r.reason).split("\n").slice(0, 12).join("\n")); }
 ok(!errors.length, "no page errors", errors.join("; "));

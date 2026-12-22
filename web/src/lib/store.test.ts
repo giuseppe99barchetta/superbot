@@ -686,19 +686,19 @@ test("a workflow on its way or without an answer keeps its id away from its page
   await s.load(); s.projects = [project as any];
   const steps = [{ instruction: "Draw", bot: "", after: -1 }, { instruction: "Check", bot: "b", after: 0 }];
   let answer = deferred<unknown>(); routes[at] = answer.promise;
-  const going = s.runFlow("x", steps); assert.equal(s.updateWait, "Update waits: starting Shop's workflow");
+  const going = s.runFlow("x", steps, "[]"); assert.equal(s.updateWait, "Update waits: starting Shop's workflow");
   const { client, ...sent } = bodies.at(-1);
   assert.deepEqual(sent, { project: "x", steps: [{ instruction: "Draw", bot: null, after: null }, { instruction: "Check", bot: "b", after: 0 }] });
-  const n = bodies.length; assert.equal(await s.runFlow("x", steps), null); assert.equal(bodies.length, n, "never twice at once");
+  const n = bodies.length; assert.equal(await s.runFlow("x", steps, "[]"), null); assert.equal(bodies.length, n, "never twice at once");
   answer.resolve(new TypeError("Failed to fetch")); assert.equal(await going, null);
-  assert.equal(s.updateWait, "Update waits: check Shop's workflow");
+  assert.equal(s.updateWait, "Update waits: check Shop's workflow"); assert.equal(s.flows.x!.base, "[]", "with the server's plan its steps were written from");
   s.flows.x!.edited = true; assert.equal(s.updateWait, "", "changed: another workflow"); s.flows.x!.edited = false;
-  routes[at] = refuse(400); await s.runFlow("x", steps); assert.notEqual(s.updateWait, "", "refused now, but the first try may have started");
-  routes[at] = { tasks: [7, 8] }; assert.deepEqual(await s.runFlow("x", steps), [7, 8]);
+  routes[at] = refuse(400); await s.runFlow("x", steps, "[]"); assert.notEqual(s.updateWait, "", "refused now, but the first try may have started");
+  routes[at] = { tasks: [7, 8] }; assert.deepEqual(await s.runFlow("x", steps, "[]"), [7, 8]);
   assert.deepEqual([bodies.at(-1).client, s.updateWait, s.flows.x], [client, "", undefined]);
-  await s.runFlow("x", steps); assert.notEqual(bodies.at(-1).client, client, "run again once started: a new run");
-  routes[at] = refuse(400, "Too many"); await s.runFlow("x", steps); assert.deepEqual([s.updateWait, s.flows.x?.error], ["", "Too many"], "refused for sure");
-  routes[at] = refuse(502); await s.runFlow("x", steps); s.projects = [{ ...project, archivedAt: 1 } as any];
+  await s.runFlow("x", steps, "[]"); assert.notEqual(bodies.at(-1).client, client, "run again once started: a new run");
+  routes[at] = refuse(400, "Too many"); await s.runFlow("x", steps, "[]"); assert.deepEqual([s.updateWait, s.flows.x?.error], ["", "Too many"], "refused for sure");
+  routes[at] = refuse(502); await s.runFlow("x", steps, "[]"); s.projects = [{ ...project, archivedAt: 1 } as any];
   assert.equal(s.updateWait, "", "archived: its workflow can't be reached");
 });
 
