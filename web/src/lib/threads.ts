@@ -53,7 +53,7 @@ export interface Block { key: number; steps: boolean; rows: Message[] }
 export interface Segment { key: string; thread: number; /** The request is written here. */ starts: boolean; routine: boolean; day: number | null; blocks: Block[]; live: boolean }
 
 /** The chat in time order, cut where the thread or the day changes; in each piece the folded rows next to each other are
- *  one block. One step alone stays written in full. `live`: the thread the Bot is writing in now (undefined: it isn't);
+ *  one block. One step alone stays written in full, unless it is a result: those are long. `live`: the thread the Bot is writing in now (undefined: it isn't);
  *  `cut`: a message that starts a new piece anyway; `split` false: threads don't cut. */
 export function segments(list: Message[], fold: Set<number>, { live, cut, split = true }: { live?: number; cut?: number; split?: boolean } = {}): Segment[] {
   const out: Segment[] = [], day = (ts: number) => new Date(ts).toDateString();
@@ -73,7 +73,7 @@ export function segments(list: Message[], fold: Set<number>, { live, cut, split 
     else s.blocks.push({ key: m.id, steps, rows: [m] });
     prev = m;
   }
-  for (const s of out) if (!s.routine) for (const b of s.blocks) if (b.rows.length === 1) b.steps = false;
+  for (const s of out) if (!s.routine) for (const b of s.blocks) if (b.rows.length === 1 && b.rows[0].role !== "reply") b.steps = false;
   if (live !== undefined) (out.at(-1)?.thread === live ? out.at(-1)! : open(live, "live", false, null)).live = true;
   return out;
 }

@@ -34,24 +34,28 @@
 
   // True from the tap to the answer (also while the confirm dialog is open): no second tap, no second request.
   let busy = $state(false);
-  async function pick(k: number) {
+  let card = $state<HTMLElement>();
+  /** Runs `f` once at a time; a focus that was in the card stays there: the buttons go away with the answer. */
+  async function once(f: () => unknown) {
     if (phase !== "wait" || busy) return;
+    const inside = card?.contains(document.activeElement);
     busy = true;
-    try {
-      // Only Approve (option 0) on a risky title asks first; Deny never does.
-      if (q.approval && k === 0 && risky(q.title) && !(await ask({ title: "Approve this?", text: q.title, ok: "Approve", danger: true }))) return;
-      if (phase !== "wait") return; // expired or answered elsewhere while the dialog was open
-      send(k);
-    } finally { busy = false; }
+    try { await f(); } finally {
+      busy = false;
+      await tick();
+      if (inside && (!document.activeElement || document.activeElement === document.body)) card?.focus({ preventScroll: true });
+    }
   }
-  async function dismiss() {
-    if (phase !== "wait" || busy) return;
-    busy = true;
-    try { await store.dismissCard(botId, id); } finally { busy = false; }
-  }
-  function send(k: number) {
+  const pick = (k: number) => once(async () => {
+    // Only Approve (option 0) on a risky title asks first; Deny never does.
+    if (q.approval && k === 0 && risky(q.title) && !(await ask({ title: "Approve this?", text: q.title, ok: "Approve", danger: true }))) return;
+    if (phase !== "wait") return; // expired or answered elsewhere while the dialog was open
+    await send(k);
+  });
+  const dismiss = () => once(() => store.dismissCard(botId, id));
+  async function send(k: number) {
     // The card settles in place with a view transition where movement is allowed; elsewhere it just changes.
-    if (!calm()) document.startViewTransition(async () => { store.answer(botId, id, k); await tick(); });
+    if (!calm()) await document.startViewTransition(async () => { store.answer(botId, id, k); await tick(); }).updateCallbackDone;
     else store.answer(botId, id, k);
   }
   // A to F pick an option while the focus is inside the card (never a bare key elsewhere).
@@ -63,7 +67,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
-<article class="ask" class:fresh data-state={phase} aria-labelledby="ask-{id}" tabindex={from ? 0 : undefined} style:view-transition-name="ask-{id}" onkeydown={keydown}>
+<article class="ask" class:fresh data-state={phase} aria-labelledby="ask-{id}" tabindex={from ? 0 : -1} bind:this={card} style:view-transition-name="ask-{id}" onkeydown={keydown}>
   <header class="ask-head">
     {#if from}<Avatar bot={from.bot} size={28} state={phase === "wait" ? "wait" : ""} /><span class="ask-from"><button type="button" class="link" onclick={() => move("view", () => store.openChat(botId))}><b>{from.bot.name}</b></button><span>{from.where}</span></span>{/if}
     <span class="ask-kind" data-kind={kind}>{kind}</span>

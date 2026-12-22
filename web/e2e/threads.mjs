@@ -90,8 +90,11 @@ async function look(vp, scheme) {
   ok(/Needs you/.test(await chip(p, "Bulk").textContent()) && /Working/.test(await chip(p, "router").textContent()) && /Up next/.test(await chip(p, "CSV").textContent()), `${tag}: Needs you / Working / Up next in words`);
   ok((await p.locator(".sg[aria-label^='Thread: Bulk']").count()) === 2 && (await p.locator(".th-label", { hasText: "Bulk" }).count()) === 1, `${tag}: the thread starts once and resumes once`);
   const steps = p.locator(".th-steps:not(.routine)");
-  ok((await steps.count()) === 1 && !(await steps.first().evaluate((e) => e.open)), `${tag}: one line of steps, closed`, await steps.count());
-  ok(/2 steps/.test(await steps.first().textContent()) && /Reviewer, SuperBot/.test(await steps.locator("summary").textContent()), `${tag}: it says how many and who`, await steps.locator("summary").textContent());
+  ok((await steps.count()) === 2 && !(await steps.first().evaluate((e) => e.open)), `${tag}: the steps and the result alone, closed`, await steps.count());
+  const alone = (await steps.nth(1).locator("summary").innerText()).replace(/\s+/g, " ");
+  ok(/^Reply from Developer \d\d:\d\d/.test(alone.trim()) && !(await p.getByText("First version ready.").isVisible()), `${tag}: a result alone says who and when`, alone);
+  ok(await p.locator(".msg.peer.is-error .msg-flag", { hasText: "Failed" }).isVisible(), `${tag}: a failed job says Failed`);
+  ok(/2 steps/.test(await steps.first().textContent()) && /Reviewer, SuperBot/.test(await steps.first().locator("summary").textContent()), `${tag}: it says how many and who`, await steps.first().locator("summary").textContent());
   ok(await p.getByText("The build failed: missing dependency").isVisible() && await p.locator("#main .ask-q", { hasText: "Which release name" }).isVisible(), `${tag}: errors and cards are never folded`);
   ok(await p.getByText("Looking.").isVisible(), `${tag}: a single step stays written in full`);
   ok(!(await p.getByText("Nothing broke overnight.").isVisible()) && await p.locator(".th-steps.routine summary", { hasText: "Morning summary" }).count() === 1, `${tag}: a routine is one row`);
@@ -145,7 +148,9 @@ async function look(vp, scheme) {
   await p.getByRole("button", { name: "Show all" }).click(); await p.locator(".th-head").waitFor({ state: "detached" });
   // The open question, one tap; and dismissing it.
   await p.locator(".to.answer").click(); ok(await p.locator(".to .th-t").first().textContent() === "Get release 2.4 out today", `${tag}: Answer: … chooses the question's thread`);
-  await p.locator(".ask", { hasText: "Which release name" }).getByRole("button", { name: "Dismiss" }).click(); await p.getByText("Dismissed", { exact: true }).waitFor();
+  await p.locator(".ask", { hasText: "Which release name" }).getByRole("button", { name: "Dismiss" }).click(); await p.getByText("Dismissed", { exact: true }).waitFor(); await p.waitForTimeout(400);
+  const over = p.locator("#main .ask[data-state=expired]"), size = await over.boundingBox();
+  ok(size.height <= 44, `${tag}: a card that is over is one line`, size); ok(await over.evaluate((e) => e === document.activeElement), `${tag}: the focus stays on the card`);
   ok(w.posts.at(-1).answer.dismiss === true && w.posts.at(-1).answer.messageId === 21 && !(await p.locator(".to.answer").count()), `${tag}: Dismiss closes the card`);
   // Closed thread, from the strip: read from its start; its chip again shows everything.
   await chip(p, "Compare").click(); await p.waitForTimeout(200); ok(await top(p) === 0 && await chip(p, "Compare").getAttribute("aria-pressed") === "true", `${tag}: a closed thread opens at its start`);

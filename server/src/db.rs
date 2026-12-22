@@ -645,15 +645,18 @@ const OPEN_CARD: &str = "m.role = 'bot' AND m.question IS NOT NULL AND json_extr
       ELSE NOT EXISTS (SELECT 1 FROM messages u WHERE u.thread_id = m.thread_id AND u.id > m.id AND u.role = 'user' AND u.bot_id = m.bot_id)
         AND NOT EXISTS (SELECT 1 FROM telegram_in t CROSS JOIN messages u ON u.id = t.message_id WHERE t.message_id > m.id AND u.bot_id = m.bot_id) END";
 
-/// A queued message from another Bot: "peer" or "reply".
-fn add_queued(c: &Connection, bot_id: &str, role: &str, text: &str, from_bot: &str, reply_to: Option<i64>, thread: Option<i64>) -> rusqlite::Result<Message> {
-    insert_message(c, &New { bot: bot_id, role, text, status: Some("queued"), from_bot: Some(from_bot), reply_to, thread, ..Default::default() })
+/// The message that carries a task to the Bot that does it.
+fn add_peer(c: &Connection, bot_id: &str, text: &str, from_bot: &str, thread: Option<i64>) -> rusqlite::Result<Message> {
+    insert_message(c, &New { bot: bot_id, role: "peer", text, status: Some("queued"), from_bot: Some(from_bot), thread, ..Default::default() })
 }
 
+/// The outcome of task `id`, for its asker: an error if the task failed (not if it was cancelled).
 fn add_reply(c: &Connection, id: i64, text: &str) -> rusqlite::Result<Option<Message>> {
-    let of = "SELECT t.asker_id, t.bot_id FROM tasks t JOIN bots b ON b.id = t.asker_id WHERE t.id = ?";
-    let ids: Option<(String, String)> = c.query_row(of, [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-    ids.map(|(asker, bot)| add_queued(c, &asker, "reply", text, &bot, Some(id), thread_of(c, Some(id))?)).transpose()
+    let of = "SELECT t.asker_id, t.bot_id, t.status IN ('failed', 'interrupted') FROM tasks t JOIN bots b ON b.id = t.asker_id WHERE t.id = ?";
+    let of: Option<(String, String, bool)> = c.query_row(of, [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+    let Some((asker, bot, error)) = of else { return Ok(None) };
+    let thread = thread_of(c, Some(id))?;
+    insert_message(c, &New { bot: &asker, role: "reply", text, error, status: Some("queued"), from_bot: Some(&bot), reply_to: Some(id), thread, ..Default::default() }).map(Some)
 }
 
 fn insert_route(c: &Connection, task: i64, bot: &str, r: &Route) -> rusqlite::Result<()> {
@@ -1442,7 +1445,7 @@ impl Db {
                 return Err(format!("Task #{after} is {status}, so nothing can start after it").into());
             }
         }
-        let m = add_queued(&tx, to, "peer", text, from, None, o.thread.or(thread_of(&tx, origin)?))?;
+        let m = add_peer(&tx, to, text, from, o.thread.or(thread_of(&tx, origin)?))?;
         let dir = o.dir.clone().unwrap_or_else(|| dirs.join(m.id.to_string()).to_string_lossy().into());
         // What a routine asks for can wait.
         let routine = request(&tx, origin).is_some_and(|m| m.role == "routine");
@@ -1487,7 +1490,7 @@ impl Db {
                 Some(i) => Some(*ids.get(*i).ok_or(rusqlite::Error::InvalidQuery)?),
                 None => None,
             };
-            let m = add_queued(&tx, bot, "peer", instruction, lead, None, None)?;
+            let m = add_peer(&tx, bot, instruction, lead, None)?;
             let dir = dirs.join(m.id.to_string()).to_string_lossy().into_owned();
             tx.execute("INSERT INTO tasks (id,bot_id,asker_id,status,title,project,dir,after_id,created_at)
                 VALUES (?,?,?,'queued',?,?,?,?,?)", params![m.id,bot,lead,title(instruction),project,dir,after,m.created_at])?;
@@ -3180,6 +3183,17 @@ mod tests {
         assert!(db.finish_task(task.id, "failed", Some("late"), true, false).unwrap().is_none());
         assert_eq!((db.task(task.id).unwrap().status, db.messages(&ann, 9).len()), ("done".into(), 1));
         assert!(db.add_task(&ben, &ann, "tidy", None, Path::new("/t"), &Options::default()).unwrap().1, "a finished task can be asked again");
+    }
+
+    #[test]
+    fn only_the_result_of_a_failed_task_is_an_error() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        let (ann, ben) = two_bots(&db);
+        for (status, error) in [("done", false), ("failed", true), ("interrupted", true), ("cancelled", false)] {
+            let id = db.add_task(&ben, &ann, status, None, Path::new("/t"), &Options::default()).unwrap().0.id;
+            let reply = db.finish_task(id, status, Some("why"), true, false).unwrap().unwrap().1.unwrap();
+            assert_eq!((reply.role.as_str(), reply.error), ("reply", error), "{status}");
+        }
     }
 
     #[test]

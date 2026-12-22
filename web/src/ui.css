@@ -280,6 +280,10 @@ html[data-kb] .dock { padding-bottom: 4px; } /* the keyboard covers the home bar
 .ask-result .ic { width: 16px; height: 16px; }
 .ask[data-state="done"] .ask-result .ic { color: var(--live-ink); }
 .ask[data-state="done"] .ask-result b { color: var(--fg); font-weight: var(--w-semi); }
+/* In the chat a card that is over is one line: the answer is in the bubble under it. */
+.sg .ask:not([data-state="wait"]) { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; padding: 0; border: 0; box-shadow: none; }
+.sg .ask:not([data-state="wait"]) .ask-head { display: none; }
+.sg .ask:not([data-state="wait"]) .ask-q { font-size: var(--t-sm); color: var(--fg-dim); }
 
 /* ---------- Empty state ---------- */
 .empty-wrap { position: relative; display: grid; place-items: center; }
