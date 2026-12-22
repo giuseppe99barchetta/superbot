@@ -42,33 +42,22 @@ struct Part {
 /// The messages of a thread, oldest first, each with the turn it is in: the user's message it comes from. What says no
 /// better (its parent was deleted, a retry) goes with the turn before it. Only inside the thread, so a part already moved stays put.
 fn turns(c: &Connection, thread: i64) -> rusqlite::Result<Vec<Part>> {
-    type Row = (i64, String, String, String, Option<String>, Option<i64>);
-    let rows: Vec<Row> = c
+    let rows: Vec<(i64, String, String, Option<i64>)> = c
         .prepare(
-            "SELECT m.id, m.bot_id, m.role, m.text, m.question, CAST(CASE WHEN m.role = 'peer' THEN t.origin_id WHEN m.role IN ('bot', 'reply') THEN m.reply_to
-                WHEN m.role = 'user' THEN (SELECT run_id FROM notes WHERE next_id = m.id LIMIT 1) END AS INTEGER)
+            "SELECT m.id, m.bot_id, m.role, CAST(CASE WHEN m.role = 'peer' THEN t.origin_id WHEN m.role IN ('bot', 'reply') THEN m.reply_to
+                WHEN m.role = 'user' THEN coalesce(m.reply_to, (SELECT run_id FROM notes WHERE next_id = m.id LIMIT 1)) END AS INTEGER)
               FROM messages m LEFT JOIN tasks t ON t.id = m.id WHERE m.thread_id = ? ORDER BY m.id",
         )?
-        .query_map([thread], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
+        .query_map([thread], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    let (mut roots, mut last, mut answers) = (HashMap::new(), None, Vec::<(String, String, i64)>::new());
+    let (mut roots, mut last) = (HashMap::new(), None);
     let mut out = Vec::new();
-    for (id, bot, role, text, question, parent) in rows {
+    for (id, bot, role, parent) in rows {
         let above = parent.and_then(|p| roots.get(&p).copied());
-        let root = if role == "user" {
-            // The answer to a card has no link to it: the first message with the words picked.
-            let card = answers.iter().position(|(b, t, _)| *b == bot && *t == text);
-            above.or_else(|| card.map(|i| answers.remove(i).2)).unwrap_or(id)
-        } else {
-            above.or(last).unwrap_or(id)
-        };
+        // An answer to a card from before it was linked is a turn of its own: its words alone could be another message's.
+        let root = if role == "user" { above.unwrap_or(id) } else { above.or(last).unwrap_or(id) };
         if role == "user" && root == id {
             last = Some(root);
-        }
-        if let Some(q) = question.and_then(|q| serde_json::from_str::<Value>(&q).ok()).filter(|q| q["expired"] != true)
-            && let Some(text) = q["picked"].as_u64().and_then(|i| q["options"][i as usize].as_str())
-        {
-            answers.push((bot.clone(), text.into(), root));
         }
         roots.insert(id, root);
         out.push(Part { id, bot, root });
@@ -91,6 +80,14 @@ fn recent(c: &Connection, m: &Message, only: Option<i64>) -> rusqlite::Result<Ve
     .collect()
 }
 
+/// May this text hold a secret? Then no other request's prompt, nor the command for titles, gets any of it. Stricter than
+/// `has_secret`: a title can do without, and a short or unmarked password follows words like these.
+pub fn sensitive(text: &str, exact: &[String]) -> bool {
+    let lower = text.to_lowercase();
+    let words = ["password", "passwd", "passphrase", "passcode", "pwd", "psw", "credenzial", "credential", "segreto", "api key", "api_key", "api-key", "apikey", "private key", "secret=", "secret:", "token=", "token:"];
+    words.iter().any(|w| lower.contains(w)) || recall::has_secret(text, exact)
+}
+
 /// A request nobody chose a thread for: its own.
 fn is_new(m: &Message) -> bool {
     m.role == "user" && m.thread == m.id
@@ -98,7 +95,7 @@ fn is_new(m: &Message) -> bool {
 
 impl Db {
     /// Moves the turn message `id` is in (the user's message, the answers, tasks, results and cards it led to) to the thread
-    /// `to` of the same chat, or to one of its own. `all`: everything in its thread. `by_bot`: only a new request, to a recent thread.
+    /// `to` of the same chat, or to one of its own. `all`: everything in its thread. `by_bot`: only a new request, to an earlier thread it may see.
     /// Nothing else is written: cards close and open by the usual rule, which reads the threads.
     pub fn move_turn(&self, id: i64, to: Option<i64>, all: bool, by_bot: bool) -> Result<Moved, Fail> {
         let c = self.c();
@@ -108,6 +105,10 @@ impl Db {
         let from = m.thread;
         if by_bot && (!is_new(&m) || to.is_none() || recent(&tx, &m, to)?.is_empty()) {
             return Err(Fail::Bad("Only a new request can join a thread, one of those listed with it"));
+        }
+        // A page not updated yet: what it calls a thread is now part of a larger one.
+        if all && id != from {
+            return Err(Fail::Bad("That thread has joined another one since: look again"));
         }
         let turns = turns(&tx, from)?;
         let root = if all { from } else { turns.iter().find(|p| p.id == id).map_or(id, |p| p.root) };
@@ -129,9 +130,8 @@ impl Db {
         }
         let at = db::now();
         let cards = || {
-            let q = format!("SELECT count(*) FROM messages m WHERE m.thread_id IN (?2, ?3, ?4) AND {OPEN_CARD}");
-            // Only told to the user: a card that can't be read stops no move.
-            tx.query_row(&q, params![at, from, dest, left], |r| r.get::<_, i64>(0)).unwrap_or(0)
+            let q = format!("SELECT m.id FROM messages m WHERE m.thread_id IN (?2, ?3, ?4) AND {OPEN_CARD}");
+            tx.prepare(&q)?.query_map(params![at, from, dest, left], |r| r.get(0))?.collect::<rusqlite::Result<BTreeSet<i64>>>()
         };
         let before = cards();
         for (list, thread) in [(&part, Some(dest)), (&rest, left)] {
@@ -143,7 +143,10 @@ impl Db {
                 }
             }
         }
-        out.closed = (before - cards()).max(0);
+        // Only told to the user: a card that can't be read stops no move.
+        if let (Ok(before), Ok(after)) = (before, cards()) {
+            out.closed = before.difference(&after).count() as i64;
+        }
         // A thread keeps what was decided about its project. A new one starts from where it was, one that takes in
         // all of another takes its project too. The row of a thread that is gone stays, for when it is taken back.
         let gone = dest != from && (all || root == from && left.is_none());
@@ -163,16 +166,18 @@ impl Db {
         Ok(out)
     }
 
-    /// What a new request's Bot reads before it: the recent threads, and how to join one. None: nothing to join.
-    pub fn threads_to_join(&self, m: &Message) -> Option<String> {
+    /// What a new request's Bot reads before it: the recent threads, and how to join one; and their ids. None: nothing to join.
+    pub fn threads_to_join(&self, m: &Message, secrets: &[String]) -> Option<(String, Vec<i64>)> {
         // A text that starts with / is a command of the harness only as the first thing.
         if !is_new(m) || m.text.starts_with('/') {
             return None;
         }
-        let list = recent(&self.c(), m, None).inspect_err(|e| eprintln!("threads: {e}")).ok()?;
+        let mut list = recent(&self.c(), m, None).inspect_err(|e| eprintln!("threads: {e}")).ok()?;
+        list.retain(|o| !sensitive(&o.text, secrets)); // the whole text: a cut could hide what gives it away
+        let ids = list.iter().map(|o| o.id).collect();
         let line = |o: &Message| format!("{} \"{}\"", o.id, db::thread_title(o).chars().filter(|c| *c != '"').take(50).collect::<String>());
         let list: Vec<_> = list.iter().map(line).collect();
-        (!list.is_empty()).then(|| format!("[New request. Only if it clearly goes on with one of these, run `botctl thread <id>` before anything else: {}. Don't mention this.]\n", list.join("; ")))
+        (!list.is_empty()).then(|| (format!("[New request. Only if it clearly goes on with one of these, run `botctl thread <id>` before anything else: {}. Don't mention this.]\n", list.join("; ")), ids))
     }
 
     /// Names a thread, once.
@@ -190,10 +195,13 @@ pub async fn move_turn(State(app): State<AppState>, Path(id): Path<i64>, Extensi
     };
     let by_user = crate::user_view(user, &headers);
     let bot = if by_user { None } else { Some(crate::need_bot(&app, v["from"].as_str().unwrap_or_default())?) };
-    if let Some(bot) = &bot
-        && app.caller(&bot.id, Some(id)).map_err(crate::bad)?.worker
-    {
-        return Err(crate::bad("A task stays with the request it came from"));
+    if let Some(bot) = &bot {
+        if app.caller(&bot.id, Some(id)).map_err(crate::bad)?.worker {
+            return Err(crate::bad("A task stays with the request it came from"));
+        }
+        if !to.is_some_and(|to| app.was_offered(id, to)) {
+            return Err(crate::bad("Only one of the threads listed with the message"));
+        }
     }
     let m = app.db.move_turn(id, to, by_user && v["all"] == true, !by_user).map_err(|e| match e {
         Fail::Missing => crate::not_found("Message"),
@@ -236,7 +244,7 @@ impl App {
         let Some(m) = self.db.message(id).filter(|m| is_new(m) && m.thread_title.is_none()) else { return };
         let text: String = db::own_lines(&m).collect::<Vec<_>>().join("\n").chars().take(2000).collect();
         // Few words are a title already. A secret never leaves, whatever the command filters.
-        if text.split_whitespace().count() <= WORDS || recall::has_secret(&text, &recall::secret_values(self)) {
+        if text.split_whitespace().count() <= WORDS || sensitive(&m.text, &recall::secret_values(self)) {
             return;
         }
         let app = self.clone();
@@ -287,7 +295,7 @@ fn clean(answer: &str) -> Option<String> {
     let line: String = line.chars().filter(|c| !c.is_control()).collect();
     let title: String = line.split_whitespace().take(WORDS).collect::<Vec<_>>().join(" ").chars().take(60).collect();
     let title = title.trim_matches(odd);
-    (title.chars().any(char::is_alphanumeric) && !title.contains(['[', ']', '<', '>', '{', '}']) && !recall::has_secret(title, &[])).then(|| title.to_string())
+    (title.chars().any(char::is_alphanumeric) && !title.contains(['[', ']', '<', '>', '{', '}']) && !sensitive(title, &[])).then(|| title.to_string())
 }
 
 #[cfg(test)]
@@ -337,10 +345,10 @@ mod tests {
         let two = say(&db, &a, "two", None);
         let mut part = vec![two, db.add_bubble(&a, Some(two), "on it", None, false).unwrap().id];
         part.extend(work(&db, &a, &b, two, two));
-        // A question asked over the result, and its answer, which has no link to it.
+        // A question asked over the result, and its answer.
         let card = db.add_bubble(&a, part.last().copied(), "", Some(&q), false).unwrap().id;
         assert!(matches!(db.pick_question(&a, card, 1), db::Settle::Done(_)));
-        let answer = say(&db, &a, "B", Some(two));
+        let answer = db.add_answer(&a, "B", card, "queued").id;
         part.extend([card, answer, db.add_bubble(&a, Some(answer), "B it is", None, false).unwrap().id]);
         // A second turn of the same thread, that happens to say the same word.
         let later = say(&db, &a, "B", Some(two));
@@ -431,12 +439,12 @@ mod tests {
     fn a_bot_only_places_a_new_request_in_a_thread_it_was_shown() {
         let (db, a, b, path) = open("bot");
         let first = say(&db, &a, "say \"hi\" to all\nand more", None);
-        assert_eq!(db.threads_to_join(&db.message(first).unwrap()), None, "nothing to join");
+        assert_eq!(db.threads_to_join(&db.message(first).unwrap(), &[]), None, "nothing to join");
         say(&db, &b, "another chat", None);
         let second = say(&db, &a, "second", None);
         let new = say(&db, &a, "go on", None);
         let later = say(&db, &a, "written while the other waited", None);
-        let hint = |id| db.threads_to_join(&db.message(id).unwrap());
+        let hint = |id| db.threads_to_join(&db.message(id).unwrap(), &[]).map(|h| h.0);
         let h = hint(new).unwrap();
         assert!(h.contains(&format!("{second} \"second\"; {first} \"say hi to all\".")) && h.lines().count() == 1, "{h}");
         assert_eq!(hint(say(&db, &a, "/compact", None)), None);
@@ -492,6 +500,74 @@ mod tests {
               (95, '{a}', 'peer', 'a retry', NULL, NULL, 1, {two}), (96, '{a}', 'odd', 'role', NULL, NULL, 1, {two})"
         )).unwrap();
         assert_eq!(ids(&db.move_turn(two, Some(one), false, false).unwrap()), [two, 90, 91, 92, 93, 94, 95, 96]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Review 1: a second page still shows as a thread what has joined another one.
+    #[test]
+    fn an_old_page_merges_no_more_than_it_shows() {
+        let (db, a, _, path) = open("stale");
+        let (x, y, z) = (say(&db, &a, "x", None), say(&db, &a, "y", None), say(&db, &a, "z", None));
+        db.move_turn(z, Some(y), true, false).unwrap();
+        let before = all_threads(&db);
+        assert!(matches!(db.move_turn(z, Some(x), true, false), Err(Fail::Bad(_))));
+        assert_eq!(all_threads(&db), before);
+        assert_eq!(ids(&db.move_turn(y, Some(x), true, false).unwrap()), [y, z], "seen as it is, it goes");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Review 1: the same words written freely before the choice are another message.
+    #[test]
+    fn an_answer_goes_with_its_card_and_no_look_alike_does() {
+        let (db, a, _, path) = open("answer");
+        let (one, two) = (say(&db, &a, "one", None), say(&db, &a, "two", None));
+        let risky = json!({ "title": "Go?", "options": ["Approve", "Deny"], "approval": true, "expiresAt": i64::MAX });
+        let gate = db.add_bubble(&a, Some(two), "", Some(&risky), false).unwrap().id;
+        let free = say(&db, &a, "Approve", Some(two));
+        assert!(matches!(db.settle_approval(gate, Some(0), 1), db::Settle::Done(_)));
+        // The turn moves between the decision and the message that says it: it is where the card is.
+        db.move_turn(two, Some(one), false, false).unwrap();
+        let answer = db.add_answer(&a, "Approve", gate, "done");
+        assert_eq!((answer.thread, answer.reply_to), (one, Some(gate)));
+        assert_eq!(ids(&db.move_turn(gate, None, false, false).unwrap()), [two, gate, answer.id]);
+        assert_eq!(db.message(free).unwrap().thread, free);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Review 1: one question opens again while another closes, and the user hears of the second.
+    #[test]
+    fn a_closed_question_is_told_even_if_another_opens() {
+        let (db, a, _, path) = open("swap");
+        let q = json!({ "title": "Which?", "options": ["A", "B"] });
+        let (one, two) = (say(&db, &a, "one", None), say(&db, &a, "two", None));
+        let ask = |to| db.add_bubble(&a, Some(to), "", Some(&q), false).unwrap().id;
+        let (first, second) = (ask(one), ask(two));
+        let wrote = say(&db, &a, "neither", Some(one));
+        let open = || db.open_cards(&a, 0).iter().map(|c| c["id"].as_i64().unwrap()).collect::<Vec<_>>();
+        assert_eq!(open(), [second]);
+        assert_eq!(db.move_turn(wrote, Some(two), false, false).unwrap().closed, 1);
+        assert_eq!(open(), [first]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Review 1: a first line that may hold a secret goes in no other request's prompt, whole or cut.
+    #[test]
+    fn a_secret_in_a_title_reaches_no_prompt() {
+        let (db, a, _, path) = open("secret");
+        let own = ["exact-value-of-ours".to_string()];
+        let long = format!("{} password=marker", "x".repeat(70)); // the title would end before the value
+        for text in ["password=marker", "la password è marker", "TOKEN: marker-marker", "use exact-value-of-ours marker", "ghp_markermarkermarkermarker", &long, "marker\nand the PIN\npsw marker"] {
+            say(&db, &a, text, None);
+        }
+        let fine = say(&db, &a, "less tokens per run", None);
+        let new = db.message(say(&db, &a, "new", None)).unwrap();
+        let (line, ids) = db.threads_to_join(&new, &own).unwrap();
+        assert!(ids == [fine] && !line.contains("marker") && !line.contains("xxx"), "{line}");
+        let secret = all_threads(&db)[0].0;
+        let next = say(&db, &a, "go on", Some(secret));
+        say(&db, &a, "between", None);
+        let title = db.earlier_request(&db.message(next).unwrap(), &own).unwrap();
+        assert!(!title.contains("marker"), "{title}");
         let _ = std::fs::remove_file(&path);
     }
 

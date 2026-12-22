@@ -45,7 +45,7 @@ pub struct Message {
     /// For "peer" and "reply" messages: the other Bot's id.
     #[serde(rename = "fromBot")]
     pub from_bot: Option<String>,
-    /// For "bot": the message it answers. For "reply": the "peer" message that asked.
+    /// For "bot": the message it answers. For "reply": the "peer" message that asked. For "user": the card it answers.
     #[serde(rename = "replyTo")]
     pub reply_to: Option<i64>,
     /// The request it belongs to: the id of the message that opened it, maybe its own (ADR 0020).
@@ -1283,7 +1283,7 @@ impl Db {
 
     /// The title of the user's request, when `m` goes on with one that isn't the last the Bot's chat was about: the Bot
     /// has one session for all of them, and can't tell what a short answer is about.
-    pub fn earlier_request(&self, m: &Message) -> Option<String> {
+    pub fn earlier_request(&self, m: &Message, secrets: &[String]) -> Option<String> {
         if m.thread == m.id {
             return None;
         }
@@ -1296,7 +1296,7 @@ impl Db {
         if last == [Some(m.thread)] {
             return None;
         }
-        get_message(&c, m.thread).ok().map(|o| thread_title(&o)).filter(|t| !t.is_empty())
+        get_message(&c, m.thread).ok().map(|o| if crate::threads::sensitive(&o.text, secrets) { "not shown: it may hold a secret".into() } else { thread_title(&o) }).filter(|t| !t.is_empty())
     }
 
     pub fn message_context(&self, bot_id: &str, mid: i64) -> Vec<Message> {
@@ -1461,11 +1461,12 @@ impl Db {
         insert_message(&self.c(), &New { bot: bot_id, role, text, question, error, status, ..Default::default() }).unwrap()
     }
 
-    /// The user's answer to a card whose Bot is still waiting for it: nothing to run, in the card's thread.
-    pub fn add_answer(&self, bot_id: &str, text: &str, card: i64) -> Message {
+    /// The user's answer to a card, in the thread the card is in now. `status`: "done" if its Bot is still waiting for it
+    /// (nothing to run), else "queued".
+    pub fn add_answer(&self, bot_id: &str, text: &str, card: i64, status: &str) -> Message {
         let c = self.c();
         let thread = thread_of(&c, Some(card)).unwrap();
-        insert_message(&c, &New { bot: bot_id, role: "user", text, status: Some("done"), thread, ..Default::default() }).unwrap()
+        insert_message(&c, &New { bot: bot_id, role: "user", text, status: Some(status), reply_to: Some(card), thread, ..Default::default() }).unwrap()
     }
 
     /// A message of the user, queued. With `client_id`, once per Bot: the same id again gives the first

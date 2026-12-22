@@ -89,6 +89,8 @@ struct Run {
     inbox: Option<Inbox>,
     /// The model answered or acted: its session knows what this run is about. A session id alone proves nothing (Pi's is ours).
     told: bool,
+    /// The threads its prompt listed: the only ones it may join.
+    offered: Vec<i64>,
     /// It takes no more notes of any kind.
     ended: bool,
 }
@@ -107,7 +109,7 @@ struct Inbox {
 impl Run {
     fn new(message: i64, screen: bool, steers: bool) -> Run {
         let key = crate::random_hex(16);
-        Run { message, screen, key, abort: watch::channel(None).0, status: "Thinking".into(), since: now(), active_at: now(), draft: String::new(), draft_sent_at: 0, draft_shown: false, inbox: steers.then(Inbox::default), told: false, ended: false }
+        Run { message, screen, key, abort: watch::channel(None).0, status: "Thinking".into(), since: now(), active_at: now(), draft: String::new(), draft_sent_at: 0, draft_shown: false, inbox: steers.then(Inbox::default), told: false, offered: Vec::new(), ended: false }
     }
 
     /// For a harness that starts: the notes that came before it, then those to come.
@@ -878,9 +880,13 @@ impl App {
             },
             "peer" => format!("(Task #{} from {}, another Bot. Your reply goes back to them, not the user.{up})\n\n{}{handoff_text}{}", msg.id, from(), before.unwrap_or_default(), msg.text),
             "reply" => format!("{}\n\n{}", self.result_header(msg, &from()), msg.text),
-            _ => match self.db.earlier_request(msg) {
+            _ => match self.db.earlier_request(msg, &crate::recall::secret_values(self)) {
                 Some(title) => format!("(About this earlier request: \"{title}\")\n{}", msg.text),
-                None => self.db.threads_to_join(msg).unwrap_or_default() + &msg.text,
+                None => {
+                    let (line, ids) = self.db.threads_to_join(msg, &crate::recall::secret_values(self)).unwrap_or_default();
+                    self.with_run(msg.id, |r| r.offered = ids);
+                    line + &msg.text
+                }
             },
         };
 
@@ -1262,6 +1268,11 @@ impl App {
             capped.unwrap_or_default(),
             request.unwrap_or_default()
         )
+    }
+
+    /// Did the prompt of this run list the thread?
+    pub fn was_offered(&self, run: i64, thread: i64) -> bool {
+        self.with_run(run, |r| r.offered.contains(&thread))
     }
 
     fn with_run<T: Default>(&self, message: i64, f: impl FnOnce(&mut Run) -> T) -> T {
@@ -2431,7 +2442,7 @@ impl App {
             return Err("This approval has expired".into());
         }
         let answer = q["options"][option as usize].as_str().unwrap_or_default();
-        let msg = self.db.add_answer(bot_id, answer, id);
+        let msg = self.db.add_answer(bot_id, answer, id, "done");
         self.push_message(&msg);
         // Only wakes the Bot: it reads the decision from the card.
         if let Some(tx) = self.waiters().remove(&id) {
@@ -2613,7 +2624,7 @@ impl App {
         for m in self.db.pending().iter().filter(|m| m.status.as_deref() == Some("running")) {
             let notice = match (m.role.as_str(), m.reply_to) {
                 ("peer", _) => "A server restart interrupted this task.".into(),
-                (_, Some(task)) => format!("A server restart interrupted me while I was handling the result of task #{task}. The result is saved: `botctl task {task}`."),
+                ("reply", Some(task)) => format!("A server restart interrupted me while I was handling the result of task #{task}. The result is saved: `botctl task {task}`."),
                 _ => "A server restart interrupted me before I finished. Send it again if you still need it.".to_string(),
             };
             self.db.interrupt(m, &notice).unwrap();

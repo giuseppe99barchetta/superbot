@@ -7760,7 +7760,7 @@ fn a_message_goes_on_with_the_thread_the_user_chose() {
     let list = |id: i64| threads(&s, "").into_iter().find(|t| t["id"] == id).unwrap();
     assert_eq!((&list(two)["state"], &list(two)["cards"], &list(one)["state"]), (&json!("waits"), &json!(1), &json!("closed")));
     let answer = s.json("POST", &path, json!({ "answer": { "messageId": pending[0]["id"], "option": 1 }, "thread": one }));
-    assert_eq!((&answer["thread"], &answer["text"]), (&json!(two), &json!("B")));
+    assert_eq!((&answer["thread"], &answer["text"], &answer["replyTo"]), (&json!(two), &json!("B"), &pending[0]["id"]));
     s.idle();
     assert_eq!(list(two)["state"], "closed");
 
@@ -8312,6 +8312,44 @@ fn a_bot_puts_a_new_request_in_the_thread_it_goes_on_with() {
     let r = s.json("PUT", &format!("/api/messages/{new}/thread"), json!({ "thread": null }));
     assert_eq!(r, json!({ "thread": new, "closed": 0, "undo": { "thread": first } }));
     assert_eq!(s.json("GET", &format!("/api/threads?bot={b}"), Value::Null)[0]["id"], json!(new), "with its task");
+}
+
+/// Only the threads its prompt listed: not an older one whose number it knows, nor a listed one that joined another meanwhile.
+#[test]
+fn a_bot_joins_only_a_thread_it_was_shown() {
+    let s = Server::start();
+    let a = s.primary();
+    let ids: Vec<i64> = ["zero", "one", "two", "three", "four", "five"].iter().map(|t| { let id = s.user(&a, t); s.idle(); id }).collect();
+    s.script(&a, r#"mark up; await go; for t in $(cat "$FAKE_DIR/to"); do botctl thread $t >> "$FAKE_DIR/out" 2>&1; done; say ok"#);
+    let new = s.user(&a, "and that one?");
+    s.await_mark("up");
+    let prompt = s.prompts(&a).pop().unwrap();
+    assert!(!prompt.contains("\"zero\"") && prompt.contains("\"one\""), "{prompt}");
+    s.json("PUT", &format!("/api/messages/{}/thread", ids[5]), json!({ "thread": ids[4], "all": true }));
+    std::fs::write(s.dir.join("to"), format!("{} {} {}", ids[0], ids[5], ids[1])).unwrap();
+    s.mark("go");
+    s.idle();
+    let out = s.read("out");
+    assert!(out.matches("HTTP 400").count() == 2 && out.trim_end().ends_with("Joined."), "{out}");
+    assert_eq!(thread_ids(&s)[&new], ids[1]);
+}
+
+/// A card's answer is linked to the card, which is no task: cut off by a restart, it says what any message does.
+#[test]
+fn a_restart_while_reading_an_answer_names_no_task() {
+    let mut s = Server::start();
+    let a = s.bot("Ann");
+    s.script(&a, r#"case "$PROMPT" in pick) say 'Pick\n```question\n{\"title\":\"Which?\",\"options\":[\"A\",\"B\"]}\n```';; *) mark reading; await never;; esac"#);
+    s.user(&a, "pick");
+    s.idle();
+    let card = s.messages(&a).into_iter().find(|m| !m["question"].is_null()).unwrap();
+    s.json("POST", &format!("/api/bots/{a}/messages"), json!({ "answer": { "messageId": card["id"], "option": 0 } }));
+    s.await_mark("reading");
+    s.restart("KILL");
+    s.idle();
+    let last = s.messages(&a).pop().unwrap();
+    let text = last["text"].as_str().unwrap();
+    assert!(last["error"] == true && text.contains("before I finished") && !text.contains("botctl task"), "{last}");
 }
 
 /// From Telegram the thread can't be chosen, so there it matters most.

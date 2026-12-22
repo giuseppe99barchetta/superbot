@@ -942,7 +942,7 @@ async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Exten
         return Ok((StatusCode::ACCEPTED, Json(json!(msg))));
     }
     // Answering a choice or handoff card: decided once, and the answer is the option's own text.
-    let text = if let Some(mid) = mid {
+    if let Some(mid) = mid {
         let option = v["answer"]["option"].as_u64().ok_or_else(|| bad("option is required"))?;
         let q = match app.db.pick_question(&id, mid, option) {
             Settle::Missing => return Err(bad("No such card or option")),
@@ -953,22 +953,22 @@ async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Exten
         let text = q["options"][option as usize].as_str().unwrap_or_default().to_string();
         // The Bot is still waiting on this handoff: hand the answer to it directly.
         if let Some(tx) = app.take_handoff(mid) {
-            let msg = app.db.add_answer(&id, &text, mid);
+            let msg = app.db.add_answer(&id, &text, mid, "done");
             app.push_message(&msg);
             let _ = tx.send(text);
             return Ok((StatusCode::ACCEPTED, Json(json!(msg))));
         }
-        text
-    } else {
-        let text = v["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("Text is required"))?;
-        text.chars().take(100_000).collect()
-    };
-    let client_id = if mid.is_none() { client_id(&v)? } else { None };
-    // A card's answer goes in the card's thread; else the one chosen, or a new one.
-    let thread = match (mid, &v["thread"]) {
-        (Some(mid), _) => app.db.message(mid).map(|m| m.thread),
-        (_, Value::Null) => None,
-        (_, t) => Some(t.as_i64().filter(|t| app.db.has_thread(&id, *t)).ok_or_else(|| bad("No such thread in this chat"))?),
+        let msg = app.db.add_answer(&id, &text, mid, "queued");
+        app.push_message(&msg);
+        app.enqueue(msg.clone());
+        return Ok((StatusCode::ACCEPTED, Json(json!(msg))));
+    }
+    let text = v["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("Text is required"))?;
+    let text: String = text.chars().take(100_000).collect();
+    let client_id = client_id(&v)?;
+    let thread = match &v["thread"] {
+        Value::Null => None,
+        t => Some(t.as_i64().filter(|t| app.db.has_thread(&id, *t)).ok_or_else(|| bad("No such thread in this chat"))?),
     };
     let (msg, new) = app.db.add_user_message(&id, &text, client_id, thread, project).map_err(|e| match e {
         rusqlite::Error::QueryReturnedNoRows if project.is_some() => bad("That project is archived or no longer there"),
