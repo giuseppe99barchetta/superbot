@@ -8,7 +8,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const free = () => new Promise((r) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });
 fs.cpSync(new URL("../dist", import.meta.url).pathname, web, { recursive: true });
 fs.mkdirSync(`${root}/bin`); fs.writeFileSync(`${root}/bin/claude`, `#!/bin/sh\ncat >/dev/null\nprintf '{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}\\n'\n`, { mode: 0o755 });
-const port = await free(), fronts = []; for (let i = 0; i < 12; i++) fronts.push(await free());
+const port = await free(), fronts = []; for (let i = 0; i < 20; i++) fronts.push(await free());
 const direct = `http://127.0.0.1:${port}`;
 const botd = spawn(process.env.BOTD, [], { cwd: root, stdio: "ignore", env: { PATH: `${root}/bin:/usr/bin:/bin`, HOME: root, DATA_DIR: `${root}/data`, WORKSPACE_DIR: `${root}/ws`, WEB_DIR: web, LOAD_PROC_DIR: root,
   PORT: `${port}`, ALLOWED_HOSTS: ["127.0.0.1", ...fronts.map((f) => `127.0.0.1:${f}`)].join(), AUTH_PASSWORD: PASS, SCREENS: "off", RECALL: "off", BACKUP_HOURS: "0" } });
@@ -21,6 +21,7 @@ async function line() {
     if (n.mode === "down") return q.socket.destroy();
     if (n.mode === "502") return r.writeHead(502).end();
     if (n.mode === "hang") return;
+    if (n.installed && q.url === "/styles.css") return r.writeHead(200, { "content-type": "text/css" }).end(fs.readFileSync(`${web}/styles.css`, "utf8").replaceAll("(display-mode:standalone)", "all"));
     const file = n.build && { "/": "index.html", "/sw.js": "sw.js" }[q.url.split("?")[0]];
     if (file) return r.writeHead(200, { "content-type": file === "sw.js" ? "text/javascript" : "text/html", "cache-control": "no-cache" }).end(fs.readFileSync(`${web}/${file}`, "utf8").replace(BUILD, n.build));
     const up = http.request({ host: "127.0.0.1", port, path: q.url, method: q.method, headers: q.headers }, (a) => {
@@ -44,6 +45,7 @@ const db = new DatabaseSync(`${root}/data/app.sqlite`); db.exec("PRAGMA busy_tim
 db.close();
 for (let i = 0; i < 6; i++) await post(`/api/bots/${main}/messages`, { text: `Request number ${i}, please check the import of the orders` });
 
+process.on("exit", () => botd.kill());
 let fails = 0; const ok = (c, m) => { console.log(c ? "ok  " : "FAIL", m); if (!c) fails++; };
 const within = async (ms, f) => { const t = Date.now(); while (Date.now() - t < ms) { if (await f().catch(() => false)) return Date.now() - t; await sleep(100); } return null; };
 const shot = (p, n) => shots && p.screenshot({ path: path.join(shots, `${n}.png`) });
@@ -98,7 +100,7 @@ const sections = {
     const ms = await within(18_000, () => p.getByText("sent from another device").first().isVisible()); clearInterval(tick);
     ok(ms !== null && !(await p.getByText("Connection lost").isVisible()), `network back: the message arrives with no touch (${ms} ms)`);
     ok((await get("/api/bots/t0000002/messages")).filter((m) => m.text === "half written").length === 0, "the unsure text did not go by itself");
-    n.log.length = 0; await p.evaluate(() => document.dispatchEvent(new Event("visibilitychange"))); await sleep(1500);
+    n.log.length = 0; await p.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))); await sleep(1500);
     ok(n.log.filter((x) => x === "GET /api/state").length === 1, "back in the foreground: one load");
     await p.context().close();
   },
@@ -109,38 +111,76 @@ const sections = {
     await s.send("ServiceWorker.enable"); await sleep(400);
     const push = (d) => s.send("ServiceWorker.deliverPushMessage", { origin: n.base, registrationId: id, data: JSON.stringify(d) });
     const tags = () => p.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((x) => x.tag).sort().join());
+    // The other sections write to the same Bots: the number to expect is the server's.
+    const right = async () => { const b = await get("/api/bots"), k = b.filter((x) => x.unread).length; return (await p.evaluate(() => window.badges.at(-1))) === k && b; };
     await p.evaluate(() => { window.badges = []; navigator.setAppBadge = async (x) => void window.badges.push(x); });
     for (const b of ["t0000004", "t0000005"]) await post(`/api/bots/${b}/messages`, { text: "hello" });
-    ok(await within(5000, () => p.evaluate(() => window.badges.at(-1) === 3)) !== null, "three Bots answered: 3 on the icon");
+    ok(await within(5000, async () => { const b = await right(); return b && ["t0000004", "t0000005"].every((id) => b.find((x) => x.id === id).unread); }) !== null, "two Bots answered: the icon has the unread chats");
     await push({ k: "reply", chat: "t0000004" }); await push({ k: "approval", chat: "t0000004" }); await push({ k: "reply", chat: "t0000005" }); await push({ k: "failed", task: 7 });
-    ok(await within(3000, async () => (await tags()) === "approval-t0000004,failed-7,reply-t0000004,reply-t0000005") !== null, "four notifications");
+    await sleep(2500); // no polling: Chrome forgets a notification that is being shown while the list is read
+    ok((await tags()) === "approval-t0000004,failed-7,reply-t0000004,reply-t0000005", "four notifications");
     await chat(p, "Sysadmin");
-    ok(await within(3000, async () => (await tags()) === "failed-7,reply-t0000005" && (await p.evaluate(() => window.badges.at(-1))) === 2) !== null, "chat read: only its notifications go, 2 on the icon");
+    ok(await within(3000, async () => (await tags()) === "failed-7,reply-t0000005" && (await right())) !== null, "chat read: only its notifications go, and the icon follows");
     await p.goBack(); await sleep(500);
     await p.getByRole("button", { name: "Settings" }).first().tap(); await p.locator("dialog[open]").waitFor();
     const w = p.context().serviceWorkers()[0];
     await w.evaluate(async () => { const x = (await self.registration.getNotifications()).find((y) => y.data.chat); self.dispatchEvent(new NotificationEvent("notificationclick", { notification: x })); });
     ok(await within(3000, async () => (await p.locator("dialog[open]").count()) === 0 && /Designer/.test(await p.locator(".chat-head").innerText()) && (await p.locator(".app").getAttribute("data-view")) === "main") !== null, "tapped with Settings open: Settings closes, the chat shows");
-    ok(await within(3000, async () => (await tags()) === "failed-7" && (await p.evaluate(() => window.badges.at(-1))) === 1) !== null, "and it counts as read");
+    ok(await within(3000, async () => (await tags()) === "failed-7" && (await right())) !== null, "and it counts as read");
     await shot(p, "5-notification"); await p.goBack(); await sleep(600);
     ok(await p.locator(".app").getAttribute("data-view") === "list" && (await p.locator("dialog[open]").count()) === 0, "Back goes to the list");
     await p.context().close();
   },
+  /** A phone on its side, over the 720 px of the one-pane layout: everything in the sidebar can be reached, and a chat can be read and written.
+   *  `installed`: display-mode can't be emulated, so in that proxy's copy of the CSS its rules always apply. */
+  landscape: () => Promise.all([[844, 390], [932, 430], [740, 360]].flatMap((size) => [false, true].map((installed) => [...size, installed])).map(async ([w, h, installed]) => {
+    const n = await line(); n.installed = installed;
+    const p = await open(n, w, h), name = `${w}x${h}${installed ? " installed" : ""}`, s = await p.context().newCDPSession(p);
+    await s.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 0, left: 47, right: 47, bottom: 21 } }); await sleep(300);
+    const box = (q) => p.locator(q).last().evaluate((e) => { const b = e.getBoundingClientRect(); return [b.top, b.bottom].map(Math.round); });
+    const moved = () => p.evaluate(() => [document.scrollingElement.scrollTop, document.body.scrollTop, document.querySelector(".app").scrollTop].join());
+    await shot(p, `6-${w}x${h}${installed ? "-installed" : ""}`);
+    const last = p.locator(".bot-row").last(); await last.scrollIntoViewIfNeeded(); const [t, b] = await box(".bot-row");
+    ok(t >= 0 && b <= h && b - t >= 40, `${name}: the last Bot scrolls into view (${t}-${b} of ${h})`);
+    await last.tap(); await sleep(300); ok((await last.getAttribute("aria-current")) === "page", `${name}: and opens`);
+    const gear = p.locator(".side-foot").getByRole("button", { name: "Settings" }); await gear.scrollIntoViewIfNeeded();
+    ok(await gear.tap({ timeout: 2000 }).then(() => p.locator("dialog[open]").waitFor({ timeout: 2000 })).then(() => true, () => false), `${name}: Settings opens`);
+    await shot(p, `6-${w}x${h}${installed ? "-installed" : ""}-settings`); await p.keyboard.press("Escape");
+    ok(await moved() === "0,0,0", `${name}: the page itself never moves (${await moved()})`);
+    await p.setViewportSize({ width: w, height: h - 170 }); await p.locator(".composer textarea").focus(); await sleep(500); // the keyboard
+    const room = () => p.locator(".messages").evaluate((e) => e.clientHeight); await within(2000, async () => (await room()) >= 70);
+    const [, dock] = await box(".composer"), seen = await room();
+    ok(dock <= h - 170 && seen >= 70, `${name}: with the keyboard the composer shows, and ${seen} px of messages`);
+    await shot(p, `6-${w}x${h}${installed ? "-installed" : ""}-keyboard`); await p.context().close();
+  })),
   /** A deploy: silent when the app opens on the new version already, one notice when it is open. */
   async update() {
-    const n = await line(), p = await open(n), c = p.context(), notices = (x) => x.locator(".toast").count(), look = (x) => x.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    const n = await line(), p = await open(n), c = p.context(), notices = (x) => x.locator(".toast").count(), look = (x) => x.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
     const version = (x) => x.locator('meta[name="build"]').getAttribute("content"), waiting = (x) => x.evaluate(async () => !!(await navigator.serviceWorker.getRegistration()).waiting);
     await chat(p, "Mara"); await p.locator(".composer textarea").fill("draft to keep");
     for (n.build of ["v2", "v3"]) { await look(p); await sleep(1500); }
+    await within(5000, async () => (await notices(p)) > 0); await sleep(300);
     ok(await notices(p) === 1 && /New version ready/.test(await p.locator(".toast").innerText()), "two deploys with the app open: one notice");
-    await shot(p, "3-update"); await p.getByRole("button", { name: "Update", exact: true }).tap(); await sleep(2500);
-    ok(await version(p) === "v3" && await notices(p) === 0 && await p.locator(".composer textarea").inputValue() === "draft to keep", "Update: the new version, no notice, the draft is there");
-    await p.close(); n.build = "v4";
+    await shot(p, "3-update"); await p.getByRole("button", { name: "Update", exact: true }).tap();
+    ok(await within(8000, async () => await version(p) === "v3" && await notices(p) === 0 && await p.locator(".composer textarea").inputValue() === "draft to keep") !== null, "Update: the new version, no notice, the draft is there");
+    const shut = async (x) => { await x.close(); await sleep(600); }; // reopened within 0.1 s of closing, Chrome can hang on the worker change (old workers too)
+    await shut(p); n.build = "v4";
     const q = await c.newPage(); let loads = 0; q.on("load", () => loads++); await q.goto(n.base); await sleep(3000);
     ok(await version(q) === "v4" && await notices(q) === 0 && loads === 1, "opened after a deploy: the new version, no notice, no second load");
+    n.build = "v5"; await look(q); await within(5000, async () => (await notices(q)) === 1); await shut(q); n.build = "v6"; // v5 is left waiting
+    const r = await c.newPage(); await r.goto(n.base); await sleep(4000);
+    ok(await version(r) === "v6" && await notices(r) === 0, "opened two deploys later, one still waiting: no notice");
+    await shut(r); let slow = 0, last;
+    for (let i = 7; i < 17; i++) { // deploys close to each other, a reload while the worker installs, a new window: every page opens
+      n.build = `v${i}`; const x = await c.newPage(); let t = Date.now(); await x.goto(n.base); slow = Math.max(slow, Date.now() - t);
+      await look(x); await sleep(60 * (i % 7)); t = Date.now(); await x.reload(); slow = Math.max(slow, Date.now() - t); await shut(x);
+    }
+    const y = await c.newPage(); await y.goto(n.base); await within(5000, async () => (last = await y.evaluate(() => caches.keys())).includes("shell-v16") && !(await waiting(y)));
+    ok(slow < 5000, `twenty page loads across ten deploys: the slowest took ${slow} ms`); ok(last.join() === "shell-v16", `with the app closed in between, the last worker is in charge (${last})`);
     await c.close();
   },
 };
-await Promise.all(Object.entries(sections).filter(([k]) => !process.env.ONLY || process.env.ONLY === k).map(([k, f]) => f().catch((e) => ok(false, `${k}: ${e}`))));
+const run = (names) => Promise.all(names.filter((k) => !process.env.ONLY || process.env.ONLY === k).map((k) => sections[k]().catch((e) => ok(false, `${k}: ${e}`))));
+await run(Object.keys(sections).filter((k) => k !== "landscape")); await run(["landscape"]); // six pages: on its own, or everything slows down
 await br.close(); botd.kill(); proxies.forEach((x) => { x.closeAllConnections(); x.close(); }); fs.rmSync(root, { recursive: true, force: true });
 process.exit(fails ? 1 : 0);
