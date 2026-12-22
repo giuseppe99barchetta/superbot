@@ -316,6 +316,8 @@
     copy(btn, btn.parentElement?.querySelector("code")?.textContent ?? "");
   }
   const from = (m: Message) => store.bot(m.fromBot);
+  /** A question the server no longer counts as open: the user wrote instead of choosing. Its list has the oldest 20. */
+  const isClosed = (m: Message) => !m.question!.approval && !b!.pending.some((c) => c.id === m.id) && (b!.pending.length < 20 || m.id < b!.pending.at(-1)!.id);
 </script>
 
 {#snippet actions(m: Message, md: boolean)}
@@ -373,7 +375,7 @@
         {@render actions(m, true)}
       </div>
     {/if}
-    {#if m.question}<QuestionCard botId={b!.id} id={m.id} q={m.question} at={m.at} fresh={fresh(m)} />{/if}
+    {#if m.question}<QuestionCard botId={b!.id} id={m.id} q={m.question} at={m.at} fresh={fresh(m)} closed={isClosed(m)} />{/if}
   {/if}
 {/snippet}
 

@@ -3466,6 +3466,52 @@ fn a_question_is_answered_once() {
     assert_eq!(s.http("POST", &path, body(won)).0, 409, "answered already");
 }
 
+/// Writing in a question's thread closes it: a late choice or Dismiss, e.g. from a page not updated yet, is refused.
+/// A handoff its Bot is still waiting on stays open, or the Bot would wait for nothing.
+#[test]
+fn a_question_closed_by_writing_takes_no_second_answer() {
+    let s = Server::start();
+    let a = s.bot("Ann");
+    s.script(&a, r#"case "$PROMPT" in
+        pick) say 'Pick one\n```question\n{\"title\":\"Which?\",\"options\":[\"A\",\"B\"]}\n```';;
+        login) botctl handoff "Log in" > "$FAKE_DIR/handoff"; say after;;
+        *) say ok;; esac"#);
+    let path = format!("/api/bots/{a}/messages");
+    let post = |card: &Value, more: Value| {
+        let mut answer = json!({ "messageId": card["id"] });
+        answer.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        s.http("POST", &path, json!({ "answer": answer })).0
+    };
+    let ask = || { s.user(&a, "pick"); s.idle(); attention(&s, &a).0.pop().unwrap() };
+    let card = ask();
+    let thread = card["thread"].as_i64().unwrap();
+    s.reply(&a, "neither", thread);
+    s.idle();
+    let runs = s.runs(&a).len();
+    assert_eq!((post(&card, json!({ "option": 0 })), post(&card, json!({ "dismiss": true })), post(&card, json!({ "option": 9 }))), (409, 409, 409));
+    s.idle();
+    assert_eq!(s.runs(&a).len(), runs, "nothing more was sent");
+    assert!(s.messages(&a).iter().find(|m| m["id"] == card["id"]).unwrap()["question"]["picked"].is_null());
+
+    let card = ask();
+    s.user(&a, "something else");
+    s.idle();
+    assert_eq!(post(&card, json!({ "option": 1 })), 202, "written elsewhere: still open");
+    s.idle();
+
+    for more in [json!({ "option": 0 }), json!({ "dismiss": true })] {
+        let one = s.user(&a, "login");
+        until("the handoff", || !attention(&s, &a).0.is_empty());
+        s.reply(&a, "wait a moment", one);
+        let pending = attention(&s, &a).0;
+        assert_eq!(pending.len(), 1, "its Bot still waits");
+        assert_eq!(post(&pending[0], more.clone()), 202);
+        s.idle();
+        assert_eq!(s.read("handoff").trim(), if more["option"] == 0 { "The user answered: Done" } else { "The user answered: Dismissed" });
+        assert!(attention(&s, &a).0.is_empty());
+    }
+}
+
 /// The same clientId twice, even at once or after a restart, is one message, run once; none is the old behavior.
 #[test]
 fn a_client_id_posts_once() {
@@ -7369,6 +7415,24 @@ fn everything_a_request_leads_to_is_in_its_thread() {
     // So does the start of a run in the chat: the page shows the live answer in its thread.
     let live = |t: i64| seen.iter().any(|e| e["type"] == "status" && e["botId"] == a.as_str() && e["thread"] == t);
     assert!(live(one) && live(two) && live(third));
+}
+
+/// A task that said nothing yet shows nowhere in its Bot's chat: there its thread isn't listed, since nobody could go on with it.
+#[test]
+fn a_bot_lists_only_the_threads_its_chat_shows() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&a, r#"case "$PROMPT" in go*) botctl delegate Ben "the work" > /dev/null; say started;; *) say noted;; esac"#);
+    s.script(&b, r#"mark ben; await go; say did"#);
+    let one = s.user(&a, "go on");
+    until("Ben at work", || s.dir.join("ben").exists());
+    let of = |bot: &str| threads(&s, &format!("?bot={bot}")).iter().map(|t| t["id"].as_i64().unwrap()).collect::<Vec<_>>();
+    let path = format!("/api/bots/{b}/messages");
+    assert_eq!((of(&a), of(&b), s.http("POST", &path, json!({ "text": "x", "thread": one })).0), (vec![one], vec![], 400));
+    s.mark("go");
+    s.idle();
+    assert_eq!((of(&b), s.http("POST", &path, json!({ "text": "x", "thread": one })).0), (vec![one], 202));
+    s.idle();
 }
 
 #[test]

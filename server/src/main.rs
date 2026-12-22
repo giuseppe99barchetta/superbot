@@ -858,6 +858,10 @@ async fn list_threads(State(app): State<AppState>, Extension(User(user)): Extens
     Ok(Json(json!(list.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't read: {e}")))?)))
 }
 
+fn card_closed(q: &Value) -> ApiError {
+    ApiError(StatusCode::CONFLICT, if q["picked"].is_null() { "This question is closed: you wrote in the chat instead" } else { "This card was already answered" }.into())
+}
+
 async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Extension(User(user)): Extension<User>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
     need_bot(&app, &id)?;
     // Approval cards: only the user answers them, never a Bot with its token.
@@ -870,7 +874,7 @@ async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Exten
         let mid = mid.ok_or_else(|| bad("messageId is required"))?;
         match app.db.dismiss_question(&id, mid, db::now()) {
             Settle::Missing => return Err(bad("No such question or handoff card")),
-            Settle::Already(_) => return Err(ApiError(StatusCode::CONFLICT, "This card was already answered".into())),
+            Settle::Already(q) => return Err(card_closed(&q)),
             Settle::Done(_) => {}
         }
         app.push_card(mid);
@@ -892,7 +896,7 @@ async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Exten
         let option = v["answer"]["option"].as_u64().ok_or_else(|| bad("option is required"))?;
         let q = match app.db.pick_question(&id, mid, option) {
             Settle::Missing => return Err(bad("No such card or option")),
-            Settle::Already(_) => return Err(ApiError(StatusCode::CONFLICT, "This card was already answered".into())),
+            Settle::Already(q) => return Err(card_closed(&q)),
             Settle::Done(q) => q,
         };
         app.push_card(mid);

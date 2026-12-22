@@ -10,11 +10,11 @@
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
 
-  let { botId, id, q, at, from, fresh = false }: { botId: string; id: number; q: Question; at?: number; from?: { bot: Bot; where: string }; fresh?: boolean } = $props();
+  let { botId, id, q, at, from, fresh = false, closed = false }: { botId: string; id: number; q: Question; at?: number; from?: { bot: Bot; where: string }; fresh?: boolean; closed?: boolean } = $props();
 
   const sent = $derived(store.answering[id]);
   const picked = $derived(q.picked ?? sent ?? null);
-  const phase = $derived(q.expired ? "expired" : picked != null ? "done" : "wait");
+  const phase = $derived(q.expired ? "expired" : picked != null ? "done" : closed ? "closed" : "wait");
   const dropped = $derived(!!q.expired && !q.approval && q.options[0] === "Dismissed");
   const kind = $derived(q.approval ? "Approval" : q.handoff ? "Handoff" : "Question");
   const KEYS = "ABCDEF";
@@ -82,6 +82,8 @@
     </div>
   {:else if phase === "done"}
     <p class="ask-result"><Icon name="check" /><span>{sent != null && q.picked == null ? "Sending" : "You picked"} <b>{q.options[picked!] ?? ""}</b>{sent != null && q.picked == null ? "…" : ""}</span></p>
+  {:else if phase === "closed"}
+    <p class="ask-result"><Icon name="close" /><span>Closed: you wrote in the chat instead</span></p>
   {:else if dropped}
     <p class="ask-result"><Icon name="close" /><span>Dismissed</span></p>
   {:else}

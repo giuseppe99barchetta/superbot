@@ -602,6 +602,7 @@ fn thread_of(c: &Connection, id: Option<i64>) -> rusqlite::Result<Option<i64>> {
 fn fill_threads(c: &Connection) -> rusqlite::Result<()> {
     let tx = rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Immediate)?;
     // Cards up to here close as they did before threads (see `OPEN_CARD`): the messages after them had no thread to choose.
+    // shortcut: after a rollback that also covers the cards this version made before it; ADR 0020 says why that's fine.
     tx.execute(
         "INSERT INTO kv (key, value) VALUES ('threads_since', coalesce((SELECT max(id) FROM messages WHERE thread_id IS NULL), 0))
           ON CONFLICT (key) DO UPDATE SET value = max(value, excluded.value)",
@@ -633,10 +634,12 @@ fn thread_title(m: &Message) -> String {
 
 /// `messages m`, with the time as ?1: a card still waiting for the user. An approval before its deadline; a question or
 /// handoff the user hasn't answered, dismissed, or written after in its thread, or from Telegram, where no thread can be
-/// chosen. A card from before threads: written after at all.
+/// chosen. A card from before threads: written after at all. A handoff whose run still goes on stays open whatever they
+/// wrote: its Bot may be waiting on it. The same rule lists the cards and decides whether one can still be answered.
 /// CROSS JOIN: few rows come from Telegram, many messages follow an old card. Use it before `IN_CHAT`, which reads every row.
 const OPEN_CARD: &str = "m.role = 'bot' AND m.question IS NOT NULL AND json_extract(m.question, '$.picked') IS NULL
     AND CASE WHEN coalesce(json_extract(m.question, '$.approval'), 0) THEN coalesce(json_extract(m.question, '$.expiresAt'), 0) > ?1
+      WHEN json_extract(m.question, '$.handoff') AND EXISTS (SELECT 1 FROM messages r WHERE r.id = m.reply_to AND r.status = 'running') THEN 1
       WHEN m.id <= coalesce((SELECT value FROM kv WHERE key = 'threads_since'), 0)
         THEN NOT EXISTS (SELECT 1 FROM messages u WHERE u.bot_id = m.bot_id AND u.role = 'user' AND u.id > m.id)
       ELSE NOT EXISTS (SELECT 1 FROM messages u WHERE u.thread_id = m.thread_id AND u.id > m.id AND u.role = 'user' AND u.bot_id = m.bot_id)
@@ -1159,15 +1162,15 @@ impl Db {
         self.c().query_row(&q, params![thread, bot_id], |_| Ok(())).is_ok()
     }
 
-    /// The threads the user opened, the last active first, at most 100: with `bot` those with a message in its chat or
-    /// a task of its, with `since` (ms) those active since then.
+    /// The threads the user opened, the last active first, at most 100: with `bot` those its chat shows
+    /// something of (see `has_thread`), with `since` (ms) those active since then.
     pub fn threads(&self, bot: Option<&str>, since: i64, at: i64) -> rusqlite::Result<Vec<Value>> {
         let c = self.c();
         let mut s = c.prepare(&format!(
             "WITH last AS (SELECT thread_id AS id, max(id) AS last FROM messages GROUP BY thread_id),
              top AS MATERIALIZED (SELECT o.*, l.id AS last_id, l.created_at AS last_at FROM last JOIN messages o ON o.id = last.id JOIN messages l ON l.id = last.last
                WHERE o.role = 'user' AND o.thread_id = o.id AND l.created_at >= ?2
-                 AND (?3 IS NULL OR o.id IN (SELECT thread_id FROM messages WHERE bot_id = ?3)) ORDER BY l.id DESC LIMIT 100)
+                 AND (?3 IS NULL OR o.id IN (SELECT thread_id FROM messages WHERE bot_id = ?3 AND ({IN_CHAT} OR {PROGRESS}))) ORDER BY l.id DESC LIMIT 100)
              SELECT top.*,
                (SELECT count(*) FROM messages x JOIN tasks t ON t.id = x.id WHERE x.thread_id = top.id AND t.status IN ('queued', 'running')) AS open_tasks,
                (SELECT count(*) FROM messages x JOIN tasks t ON t.id = x.id WHERE x.thread_id = top.id) AS tasks,
@@ -1992,14 +1995,24 @@ impl Db {
         Settle::Done(q)
     }
 
+    /// The question of a Bot's choice or handoff card, never an approval. The error: no such card, or one already
+    /// answered, dismissed, or closed by what the user wrote.
+    fn open_question(c: &Connection, bot_id: &str, id: i64) -> Result<Value, Settle> {
+        let q = get_message(c, id).ok().filter(|m| m.bot_id == bot_id).and_then(|m| m.question).filter(|q| q["approval"] != true).ok_or(Settle::Missing)?;
+        match c.query_row(&format!("SELECT 1 FROM messages m WHERE m.id = ?2 AND {OPEN_CARD}"), params![now(), id], |_| Ok(())) {
+            Ok(()) => Ok(q),
+            Err(_) => Err(Settle::Already(q)),
+        }
+    }
+
     /// Picks an option of a Bot's choice or handoff card, once, atomically (approvals: `settle_approval`).
     /// Missing: no such card for this Bot, or no such option.
     pub fn pick_question(&self, bot_id: &str, id: i64, option: u64) -> Settle {
         let c = self.c();
-        let Some(mut q) = get_message(&c, id).ok().filter(|m| m.bot_id == bot_id).and_then(|m| m.question).filter(|q| q["approval"] != true) else { return Settle::Missing };
-        if !q["picked"].is_null() {
-            return Settle::Already(q);
-        }
+        let mut q = match Self::open_question(&c, bot_id, id) {
+            Ok(q) => q,
+            Err(e) => return e,
+        };
         if q["options"].get(option as usize).and_then(Value::as_str).is_none() {
             return Settle::Missing;
         }
@@ -2011,10 +2024,10 @@ impl Db {
     /// The user drops a choice or handoff card: it ends unanswered, as an expired approval does. Never an approval.
     pub fn dismiss_question(&self, bot_id: &str, id: i64, at: i64) -> Settle {
         let c = self.c();
-        let Some(mut q) = get_message(&c, id).ok().filter(|m| m.bot_id == bot_id).and_then(|m| m.question).filter(|q| q["approval"] != true) else { return Settle::Missing };
-        if !q["picked"].is_null() {
-            return Settle::Already(q);
-        }
+        let mut q = match Self::open_question(&c, bot_id, id) {
+            Ok(q) => q,
+            Err(e) => return e,
+        };
         q["options"] = json!(["Dismissed"]);
         q["picked"] = 0.into();
         q["expired"] = true.into();

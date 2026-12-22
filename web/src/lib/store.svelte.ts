@@ -537,7 +537,8 @@ export class Store {
   setDraft(id: string, v: string) {
     this.inputs[id] = v;
     ls.set(`draft:${id}`, v || null);
-    if (this.sending[id]?.state !== "busy") delete this.sending[id]; // the text changed: the old error is about another one
+    const old = this.sending[id];
+    if (old?.state !== "busy" && !(old?.state === "unsure" && old.text === v.trim())) delete this.sending[id]; // the text changed: the old error is about another one
   }
   // ---- Threads: which one shows alone, and where what you write goes ----
   fetchThreads = async (id = this.activeId) => {
@@ -586,7 +587,8 @@ export class Store {
     if (this.toOf(id) === thread) return;
     this.to[id] = thread;
     ls.set(`to:${id}`, thread === null ? null : `${thread}`);
-    if (this.sending[id]?.state !== "busy") delete this.sending[id]; // the old error is about another message
+    // The old error is about another message; but one that may have arrived still goes again only by Send again, where it went.
+    if (this.sending[id]?.state !== "busy" && this.sending[id]?.state !== "unsure") delete this.sending[id];
   }
   /** The user chose where the open chat's draft goes. Another thread than the one shown alone: everything shows again. */
   aim(thread: number | null) {
@@ -662,8 +664,11 @@ export class Store {
       const m = (await api.sendMessage(id, body, undefined, clientId, thread)) as Partial<Message> | null; // "//x" sends "/x" as written
       if (typeof m?.id !== "number" || m.botId !== id) throw new Error("no confirmation");
     } catch (err) {
-      const s = status(err);
-      this.sending[id] = s && s < 500
+      const s = status(err), refused = !!s && s < 500;
+      // Refused now, but the first try may have arrived: still unsure.
+      this.sending[id] = refused && prev?.state === "unsure"
+        ? { text, state: "unsure", error: `Couldn't send it again: ${message(err)}. The first try may have arrived: check the chat. Your message is still here.`, clientId, thread, path, name }
+        : refused
         ? { text, state: "failed", error: `Couldn't send: ${message(err)}. Your message is still here.`, clientId, thread, path, name }
         : { text, state: "unsure", error: "Not sure it was sent: check the chat first. Your message is still here.", clientId, thread, path, name };
       return false;
@@ -675,7 +680,7 @@ export class Store {
     if (ls.get(`draft:${id}`)?.trim() === text) ls.set(`draft:${id}`, null);
     // With everything shown the next message opens a new thread again; a thread shown alone keeps its own.
     const alone = id === this.activeId && this.only !== null;
-    if (!alone && this.toOf(id) === (thread ?? null)) this.setTo(id, null);
+    if (!alone && (again || this.toOf(id) === (thread ?? null))) this.setTo(id, null);
     if (alone && this.only === "routines" && thread === undefined) this.showThread(null); // or your own message would be out of sight
     return true;
   }

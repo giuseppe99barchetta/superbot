@@ -248,7 +248,7 @@ html[data-kb] .dock { padding-bottom: 4px; } /* the keyboard covers the home bar
 .send:hover { transform: translateY(-1px); background: var(--signal-hover); } .send:active { transform: scale(.94); }
 .send-error { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; padding: 8px 8px 8px 12px; border-radius: var(--r-md);
   background: var(--fail-soft); font-size: var(--t-sm); }
-.send-error > .ic { color: var(--fail-ink); width: 18px; height: 18px; } .send-error .btn-ghost { margin-left: auto; color: var(--fg); }
+.send-error > .ic { color: var(--fail-ink); width: 18px; height: 18px; } .send-error .btn-ghost { flex: none; margin-left: auto; color: var(--fg); }
 
 /* ---------- Ask card: approval / question / handoff ---------- */
 .ask { --row-bg: var(--bg-raised); position: relative; display: grid; gap: 12px; max-width: 620px; margin-left: 32px; padding: 16px 18px;

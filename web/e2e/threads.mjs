@@ -50,7 +50,9 @@ function world({ big = false, one = false } = {}) {
           const x = { ...(msgs.find((y) => y.id === b.answer.messageId) ?? m(95, 10, "bot", "", { botId: id })), question: { ...q, options: ["Dismissed"], picked: 0, expired: true } };
           json(r, x, 202); w.send({ type: "message", message: x, bot: card }); return;
         }
-        const id = ++w.next, x = m(id, b.thread ?? id, "user", b.text, { at: Date.now() }); msgs.push(x); json(r, x, 202); w.send({ type: "message", message: x });
+        if (w.down) return r.writeHead(502).end(); // a proxy: it may have arrived
+        const id = ++w.next, x = m(id, b.thread ?? id, "user", b.text, { at: Date.now() }), of = w.bots[0]; msgs.push(x); json(r, x, 202);
+        of.pending = of.pending.filter((c) => c.thread !== x.thread); w.send({ type: "message", message: x, bot: of }); // written in its thread: closed, as botd does
       }); return;
     }
     if (u === "/api/bots/b1/messages") { const t = Number(url.searchParams.get("thread")); return json(r, t ? (t === 10 ? [old] : []).concat(msgs.filter((x) => x.thread === t)) : msgs); }
@@ -130,6 +132,17 @@ async function look(vp, scheme) {
   ok(await p.locator(".to .th-t").first().textContent() === "New thread" && await p.getByText("unsent words").isVisible(), `${tag}: then a new thread again`);
   await box(p).fill("brand new"); await p.locator(".send").click(); await p.waitForTimeout(200);
   ok(!("thread" in w.posts.at(-1)), `${tag}: without a choice it opens a new one`);
+  // It may have arrived: other threads in between, Enter never sends it again; Send again does, to the first thread, with its id.
+  await chip(p, "Pricing").click(); await p.locator(".th-head").waitFor(); await box(p).fill("only once"); w.down = true; const n = w.posts.length;
+  await p.locator(".send").click(); await p.locator(".send-error").waitFor(); const first = w.posts.at(-1);
+  await p.getByRole("button", { name: "Show all" }).click(); await p.locator(".th-head").waitFor({ state: "detached" }); await chip(p, "Compare").click(); await p.locator(".th-head").waitFor();
+  await box(p).focus(); await p.keyboard.press("Enter"); await p.waitForTimeout(150);
+  ok(w.posts.length === n + 1 && await p.locator(".send").isDisabled() && await box(p).inputValue() === "only once", `${tag}: an unsure message isn't sent twice from another thread`, w.posts.slice(n));
+  ok(/Pricing/.test(await p.locator(".send-error").textContent()), `${tag}: the error says where Send again goes`); await shot("unsure");
+  await chip(p, "Pricing").click(); await box(p).focus(); await p.keyboard.press("Enter"); await p.waitForTimeout(150); ok(w.posts.length === n + 1, `${tag}: nor back in its own`);
+  await chip(p, "Compare").click(); w.down = false; await p.getByRole("button", { name: "Send again" }).click(); await p.locator(".send-error").waitFor({ state: "detached" });
+  ok(w.posts.length === n + 2 && w.posts.at(-1).thread === 50 && w.posts.at(-1).clientId === first.clientId, `${tag}: Send again: same thread, same id`, w.posts.slice(n));
+  await p.getByRole("button", { name: "Show all" }).click(); await p.locator(".th-head").waitFor({ state: "detached" });
   // The open question, one tap; and dismissing it.
   await p.locator(".to.answer").click(); ok(await p.locator(".to .th-t").first().textContent() === "Get release 2.4 out today", `${tag}: Answer: … chooses the question's thread`);
   await p.locator(".ask", { hasText: "Which release name" }).getByRole("button", { name: "Dismiss" }).click(); await p.getByText("Dismissed", { exact: true }).waitFor();
@@ -144,6 +157,17 @@ async function look(vp, scheme) {
   if (process.env.AXE) { await p.waitForTimeout(300); const v = await p.evaluate(async () => (await axe.run(document.querySelector("#main"), { rules: { "aria-allowed-role": { enabled: false } } })).violations.map((x) => `${x.id}: ${x.nodes[0].html.slice(0, 160)}`)); ok(!v.length, `${tag}: axe, everything shown`, v); }
   ok(await p.evaluate(() => document.body.scrollHeight <= innerHeight && !document.body.scrollTop), `${tag}: the page itself never scrolls`, await p.evaluate(() => [document.body.scrollHeight, innerHeight]));
   ok(!p.errors.length, `${tag}: no page errors`, p.errors); await p.context().close(); w.srv.close();
+}
+
+/** Writing in a question's thread closes its card, at once and after a reload. */
+async function closed() {
+  const w = world(), p = await open(w, { width: 1280, height: 800 }, "dark");
+  const card = p.locator("#main .ask", { hasText: "Which release name" });
+  ok(await card.locator(".opt").count() > 0, "question: open");
+  await p.locator(".to.answer").click(); await box(p).fill("neither of them"); await p.keyboard.press("Enter");
+  await card.getByText("Closed: you wrote in the chat instead").waitFor(); ok(!(await card.locator("button").count()), "question: closed by writing, nothing left to press");
+  await p.reload(); await card.getByText("Closed: you wrote in the chat instead").waitFor(); ok(!(await card.locator("button").count()), "question: closed after a reload too");
+  ok(!p.errors.length, "question: no page errors", p.errors); await p.context().close(); w.srv.close();
 }
 
 async function keyboard() {
@@ -196,6 +220,6 @@ async function speed() { // 200 more messages
   const med = ms.sort((a, b) => a - b)[2]; ok(med < 600, `200 messages: filter and back in ${Math.round(med)} ms`); await p.context().close(); w.srv.close();
 }
 
-await Promise.all([look(PHONE, "light"), look(PHONE, "dark"), look({ width: 1280, height: 800 }, "light"), look({ width: 1440, height: 900 }, "dark"), keyboard(), plain()].map((x) => x.catch((e) => { fails++; console.log("FAIL", String(e).split("\n").slice(0, 6).join(" | ")); })));
+await Promise.all([look(PHONE, "light"), look(PHONE, "dark"), look({ width: 1280, height: 800 }, "light"), look({ width: 1440, height: 900 }, "dark"), keyboard(), closed(), plain()].map((x) => x.catch((e) => { fails++; console.log("FAIL", String(e).split("\n").slice(0, 6).join(" | ")); })));
 await speed();
 await br.close(); console.log(fails ? `${fails} FAILED` : "all ok"); process.exit(fails ? 1 : 0);

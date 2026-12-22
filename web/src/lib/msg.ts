@@ -9,15 +9,15 @@ export function quote(text: string): string {
 }
 
 /** Where Retry shows and what it sends again: the last user message nobody answered, or the last answer that failed
- *  (then the user message before it). Never while the Bot works. */
+ *  (then the user's message it answered; none if that was a result, a routine, or isn't loaded: never another request).
+ *  Never while the Bot works. */
 export function retryTarget(list: Message[] | undefined, working: boolean): { id: number; text: string; thread: number } | null {
   if (!list || working) return null;
   const chat = list.filter((m) => m.role === "user" || m.role === "bot");
   const last = chat.at(-1);
   if (last?.role === "user") return { id: last.id, text: last.text, thread: last.thread };
   if (last?.role === "bot" && last.error) {
-    const users = chat.filter((m) => m.role === "user"); // what it answered: with several threads, not always the last one
-    const asked = users.find((m) => m.id === last.replyTo) ?? users.at(-1);
+    const asked = chat.find((m) => m.role === "user" && m.id === last.replyTo);
     return asked ? { id: last.id, text: asked.text, thread: asked.thread } : null;
   }
   return null;

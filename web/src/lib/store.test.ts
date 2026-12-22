@@ -728,18 +728,43 @@ test("destination: per Bot, kept with the draft in this browser; sending with ev
   assert.ok(!("thread" in bodies.at(-1)));
 });
 
-test("a message that didn't go is sent again to the same thread, with the same id; another destination is another message", async () => {
+test("a message that may have arrived goes again only by Send again, to its own thread and with its id, wherever you went meanwhile", async () => {
+  const s = await chat();
+  const posts = () => calls.filter((c) => c === "POST /api/bots/p/messages").length;
+  s.showThread(1); await flush();
+  s.input = "hi";
+  routes["/api/bots/p/messages"] = refuse(502);
+  const before = posts();
+  await s.send();
+  const first = s.sending.p!.clientId;
+  // A, B, A; everything; another tab's choice; the composer's own menu; Retry on the same words.
+  for (const go of [() => { s.showThread(2); s.showThread(1); }, () => s.showThread(2), () => s.showThread(null), () => s.followDraft({ key: "to:p", newValue: "2" } as StorageEvent), () => s.aim(null)]) {
+    go(); await flush();
+    assert.deepEqual([s.input, s.sending.p?.state, s.sending.p?.thread, s.sending.p?.clientId], ["hi", "unsure", 1, first]);
+    assert.equal(await s.send(), false);
+  }
+  assert.equal(await s.retryText("p", "hi", 2), false);
+  assert.equal(posts() - before, 1, "one POST");
+  routes["/api/bots/p/messages"] = refuse(403, "Log in first");
+  await s.resend("p");
+  assert.equal(s.sending.p?.state, "unsure", "a refusal now says nothing of the first try");
+  assert.match(s.sending.p!.error, /Log in first/);
+  routes["/api/bots/p/messages"] = { id: 9, botId: "p" };
+  assert.equal(await s.resend("p"), true);
+  assert.deepEqual(bodies.slice(-3).map((x) => [x.thread, x.clientId]), [[1, first], [1, first], [1, first]]);
+  assert.deepEqual([s.input, s.sending.p, s.toOf("p")], ["", undefined, null]);
+});
+
+test("a refused message can go to another thread: it's another message", async () => {
   const s = await chat();
   s.input = "hi"; s.aim(1);
-  routes["/api/bots/p/messages"] = refuse(502);
+  routes["/api/bots/p/messages"] = refuse(400);
   await s.send();
-  assert.equal(s.sending.p.state, "unsure");
-  await s.resend("p");
-  assert.deepEqual([bodies[0].clientId === bodies[1].clientId, bodies[1].thread], [true, 1]);
+  const first = s.sending.p!.clientId;
   s.aim(2);
   assert.equal(s.sending.p, undefined, "the old error is about another message");
   await s.send();
-  assert.deepEqual([bodies[2].thread, bodies[2].clientId === bodies[0].clientId], [2, false], "botd refuses one id for two threads");
+  assert.deepEqual([bodies.at(-1).thread, bodies.at(-1).clientId === first], [2, false], "botd refuses one id for two threads");
 });
 
 test("one thread alone: its messages and destination; leaving it keeps the thread of a draft, and only then", async () => {
