@@ -698,8 +698,9 @@ fn add_bubble(c: &Connection, bot_id: &str, reply_to: Option<i64>, text: &str, q
 }
 
 /// Ends a task, once: None if it had already ended. With `reply`, queues the outcome for the asker,
-/// unless the asker is itself a task: that one only gets it while it runs.
-fn finish_task(c: &Connection, id: i64, status: &str, error: Option<&str>, reply: bool) -> rusqlite::Result<Option<Outcome>> {
+/// unless the asker is itself a task: that one only gets it while it runs. `go_on`: it was stopped for the user's note,
+/// and the task that carries the note no longer waits for this one.
+fn finish_task(c: &Connection, id: i64, status: &str, error: Option<&str>, reply: bool, go_on: bool) -> rusqlite::Result<Option<Outcome>> {
     let open = format!("{GET_TASK} WHERE t.id = ? AND t.status IN ('queued', 'running')");
     let Some(task) = c.query_row(&open, [id], task_row).optional()? else { return Ok(None) };
     let result = {
@@ -711,6 +712,11 @@ fn finish_task(c: &Connection, id: i64, status: &str, error: Option<&str>, reply
     crate::recall::kick();
     c.execute("UPDATE messages SET status = 'done' WHERE id = ?", [id])?;
     let mut text = reply_text(id, status, &result, error);
+    if go_on {
+        c.execute("UPDATE tasks SET after_id = NULL WHERE after_id = ?1 AND continues = ?1 AND id IN (SELECT next_id FROM notes WHERE run_id = ?1)", [id])?;
+    } else if task.started_at.is_none() {
+        miss_carried(c, id)?;
+    }
     // The tasks that wait for this one start, or go down with it.
     let done = status == "done";
     let next = "WITH RECURSIVE next(id) AS (SELECT id FROM tasks WHERE after_id = ?1 AND status = 'queued'
@@ -730,6 +736,7 @@ fn finish_task(c: &Connection, id: i64, status: &str, error: Option<&str>, reply
             let why = format!("Task #{id}, which it was waiting for, is {status}.");
             c.execute("UPDATE tasks SET status = 'cancelled', error = ?, finished_at = ? WHERE id = ?", params![why, now(), n])?;
             c.execute("UPDATE messages SET status = 'done' WHERE id = ?", [n])?;
+            miss_carried(c, n)?;
             if !same {
                 others.extend(add_reply(c, n, &reply_text(n, "cancelled", "", Some(&why)))?); // this reply isn't theirs
             }
@@ -749,6 +756,11 @@ fn carry_notes(c: &Connection, notes: &[i64], next: i64) -> rusqlite::Result<()>
         c.execute("UPDATE notes SET next_id = ? WHERE id = ?", [next, *id])?;
     }
     Ok(())
+}
+
+/// `next` won't run, so its notes don't reach the Bot.
+fn miss_carried(c: &Connection, next: i64) -> rusqlite::Result<()> {
+    c.execute("UPDATE notes SET state = 'missed' WHERE next_id = ? AND state = 'sent'", [next]).map(|_| ())
 }
 
 fn request(c: &Connection, origin: Option<i64>) -> Option<Message> {
@@ -1479,6 +1491,19 @@ impl Db {
         self.notes_where("run_id = ? AND state = 'sent' AND next_id IS NULL ORDER BY id", [run])
     }
 
+    /// How many notes to this run are on their way: also those already in a message that waits in the chat's queue.
+    pub fn waiting_notes(&self, run: i64) -> usize {
+        self.notes_where("run_id = ? AND state = 'sent' AND (next_id IS NULL OR next_id IN (SELECT id FROM messages WHERE status = 'queued'))", [run]).len()
+    }
+
+    pub fn miss_carried(&self, next: i64) {
+        miss_carried(&self.c(), next).unwrap();
+    }
+
+    pub fn missed_with(&self, next: i64) -> Vec<Note> {
+        self.notes_where("next_id = ? AND state = 'missed'", [next])
+    }
+
     pub fn note(&self, id: i64) -> Option<Note> {
         self.notes_where("id = ?", [id]).pop()
     }
@@ -1656,6 +1681,11 @@ impl Db {
         self.c().query_row("SELECT COUNT(*) FROM tasks WHERE status = 'running'", [], |r| r.get(0)).unwrap()
     }
 
+    /// The open task that goes on with this one.
+    pub fn open_continue(&self, id: i64) -> Option<i64> {
+        self.ids("SELECT id FROM tasks WHERE status IN ('queued', 'running') AND continues = ?", params![id]).pop()
+    }
+
     /// Open tasks that another task asked for.
     pub fn open_nested(&self) -> Vec<i64> {
         self.ids("SELECT id FROM tasks WHERE status IN ('queued', 'running') AND origin_id IN (SELECT id FROM tasks)", [])
@@ -1710,13 +1740,13 @@ impl Db {
 
     /// Ends a task, once: None if it had already ended. With `reply`, the outcome is queued for
     /// the asker in the same transaction, so it can't get lost. With `queued`, only if it hasn't started.
-    pub fn finish_task(&self, id: i64, status: &str, error: Option<&str>, reply: bool, queued: bool) -> rusqlite::Result<Option<Outcome>> {
+    pub fn finish_task(&self, id: i64, status: &str, error: Option<&str>, reply: bool, queued: bool, go_on: bool) -> rusqlite::Result<Option<Outcome>> {
         let mut c = self.c();
         let tx = c.transaction()?;
         if queued && !tx.query_row("SELECT status = 'queued' FROM tasks WHERE id = ?", [id], |r| r.get::<_, bool>(0))? {
             return Ok(None);
         }
-        let outcome = finish_task(&tx, id, status, error, reply)?;
+        let outcome = finish_task(&tx, id, status, error, reply, go_on)?;
         tx.commit()?;
         Ok(outcome)
     }
@@ -1727,7 +1757,7 @@ impl Db {
         let mut c = self.c();
         let tx = c.transaction()?;
         add_bubble(&tx, &m.bot_id, Some(m.id), notice, None, true)?;
-        finish_task(&tx, m.id, "interrupted", Some(notice), true)?;
+        finish_task(&tx, m.id, "interrupted", Some(notice), true, false)?;
         tx.execute("UPDATE messages SET status = 'done' WHERE id = ?", [m.id])?;
         tx.commit()
     }
@@ -3331,10 +3361,10 @@ mod tests {
         db.add_bubble(&ben, Some(task.id), "", Some(&serde_json::json!({})), false);
         db.add_bubble(&ben, Some(task.id), "two", None, false);
         db.add_bubble(&ben, Some(task.id), "oops", None, true);
-        let (text, reply, ..) = db.finish_task(task.id, "done", None, true, false).unwrap().unwrap();
+        let (text, reply, ..) = db.finish_task(task.id, "done", None, true, false, false).unwrap().unwrap();
         let reply = reply.unwrap();
         assert_eq!((text.as_str(), reply.bot_id, reply.reply_to), ("one\n\ntwo", ann.clone(), Some(task.id)));
-        assert!(db.finish_task(task.id, "failed", Some("late"), true, false).unwrap().is_none());
+        assert!(db.finish_task(task.id, "failed", Some("late"), true, false, false).unwrap().is_none());
         assert_eq!((db.task(task.id).unwrap().status, db.messages(&ann, 9).len()), ("done".into(), 1));
         assert!(db.add_task(&ben, &ann, "tidy", None, Path::new("/t"), &Options::default()).unwrap().1, "a finished task can be asked again");
     }
@@ -3345,7 +3375,7 @@ mod tests {
         let (ann, ben) = two_bots(&db);
         for (status, error) in [("done", false), ("failed", true), ("interrupted", true), ("cancelled", false)] {
             let id = db.add_task(&ben, &ann, status, None, Path::new("/t"), &Options::default()).unwrap().0.id;
-            let reply = db.finish_task(id, status, Some("why"), true, false).unwrap().unwrap().1.unwrap();
+            let reply = db.finish_task(id, status, Some("why"), true, false, false).unwrap().unwrap().1.unwrap();
             assert_eq!((reply.role.as_str(), reply.error), ("reply", error), "{status}");
         }
     }
@@ -3398,7 +3428,7 @@ mod tests {
         let (ann, ben) = two_bots(&db);
         let ids: Vec<i64> = (0..25).map(|i| db.add_task(&ben, &ann, &i.to_string(), None, Path::new("/t"), &Options::default()).unwrap().0.id).collect();
         for id in &ids[1..24] {
-            db.finish_task(*id, "done", None, false, false).unwrap();
+            db.finish_task(*id, "done", None, false, false, false).unwrap();
         }
         let listed: Vec<i64> = db.tasks(&ann, false).iter().map(|t| t.id).collect();
         assert_eq!(listed, [&ids[..1], &ids[4..]].concat());
@@ -3413,7 +3443,7 @@ mod tests {
         let add = |to: &str, i: usize| db.add_task(to, &ann, &i.to_string(), None, Path::new("/t"), &Options::default()).unwrap().0.id;
         let ids: Vec<i64> = (0..60).map(|i| add(if i % 2 == 0 { &ben } else { &cat }, i)).collect();
         for id in &ids[..55] {
-            db.finish_task(*id, "done", None, false, false).unwrap();
+            db.finish_task(*id, "done", None, false, false, false).unwrap();
         }
         let all = db.all_tasks(None);
         let listed: Vec<i64> = all.iter().map(|t| t.id).collect();
@@ -3431,7 +3461,7 @@ mod tests {
         assert_eq!(db.all_tasks(Some(0)).len(), 60, "more than 50 when asked by time");
         let more: Vec<i64> = (100..1100).map(|i| add(&ben, i)).collect(); // texts unlike the open ones, or they would be joined
         for id in &more {
-            db.finish_task(*id, "done", None, false, false).unwrap();
+            db.finish_task(*id, "done", None, false, false, false).unwrap();
         }
         let all = db.all_tasks(Some(0));
         assert_eq!((all.len(), all[5].id), (5 + 1000, *more.last().unwrap()), "at most 1000 finished, the newest");
@@ -3445,8 +3475,8 @@ mod tests {
         let two = db.add_task(&ann, &ben, "two", None, Path::new("/t"), &Options::default()).unwrap().0.id;
         db.delete_bot(&ben);
         assert_eq!(db.lost_tasks(), [one]);
-        assert!(db.finish_task(one, "failed", Some("gone"), true, false).unwrap().unwrap().1.is_some());
-        assert!(db.finish_task(two, "done", None, true, false).unwrap().unwrap().1.is_none(), "nobody left to tell");
+        assert!(db.finish_task(one, "failed", Some("gone"), true, false, false).unwrap().unwrap().1.is_some());
+        assert!(db.finish_task(two, "done", None, true, false, false).unwrap().unwrap().1.is_none(), "nobody left to tell");
         assert!(db.task(one).unwrap().text.is_none());
     }
 
@@ -3458,12 +3488,12 @@ mod tests {
         let mut origin = user;
         for i in 0..3 {
             let task = db.add_task(&ben, &ann, &i.to_string(), Some(origin), Path::new("/t"), &Options::default()).unwrap().0.id;
-            origin = db.finish_task(task, "done", None, true, false).unwrap().unwrap().1.unwrap().id;
+            origin = db.finish_task(task, "done", None, true, false, false).unwrap().unwrap().1.unwrap().id;
         }
         assert_eq!(db.request(Some(origin)).unwrap().id, user);
         assert!(db.request(None).is_none());
         let task = db.add_task(&ben, &ann, "from nowhere", None, Path::new("/t"), &Options::default()).unwrap().0.id;
-        let reply = db.finish_task(task, "done", None, true, false).unwrap().unwrap().1.unwrap().id;
+        let reply = db.finish_task(task, "done", None, true, false, false).unwrap().unwrap().1.unwrap().id;
         assert!(db.request(Some(reply)).is_none());
     }
 
@@ -3475,13 +3505,13 @@ mod tests {
         assert!(db.away(&ben, since).is_none(), "nothing yet");
         // Before `since`: left out. Ann's: left out.
         let old = db.add_task(&ben, &ann, "old", None, Path::new("/t"), &Options::default()).unwrap().0.id;
-        db.finish_task(old, "done", None, false, false).unwrap();
+        db.finish_task(old, "done", None, false, false, false).unwrap();
         db.c().execute("UPDATE tasks SET finished_at = 999 WHERE id = ?", [old]).unwrap();
         db.add_bubble(&ann, None, "hers", None, true);
         assert!(db.away(&ben, since).is_none());
         for (text, status) in [("a", "done"), ("b", "done"), ("c", "failed"), ("d", "interrupted"), ("e", "cancelled"), ("f", "done")] {
             let id = db.add_task(&ben, &ann, text, None, Path::new("/t"), &Options::default()).unwrap().0.id;
-            db.finish_task(id, status, None, false, false).unwrap();
+            db.finish_task(id, status, None, false, false, false).unwrap();
         }
         db.add_task(&ben, &ann, "open", None, Path::new("/t"), &Options::default()).unwrap();
         db.add_bubble(&ben, None, "oops", None, true);

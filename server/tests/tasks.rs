@@ -7927,3 +7927,141 @@ fn without_live_notes_the_harness_starts_as_before() {
     let args = s.read("args");
     assert!(s.runs(&a)[0].ends_with("-hi there") && !args.contains("--input-format") && !args.contains("--replay-user-messages"), "{args}");
 }
+
+/// Makes one kind of write slow, to act in the middle of it.
+fn slow(s: &Server, on: &str) {
+    s.exec(&format!("CREATE TRIGGER slow {on} BEGIN SELECT count(*) FROM (WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 4000000) SELECT x FROM c); END"), []);
+}
+
+fn continues(s: &Server, id: i64) -> Vec<i64> {
+    s.db().prepare("SELECT id FROM tasks WHERE continues = ?").unwrap().query_map([id], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+}
+
+/// AC20, the other window: the next task is stored, but the first one hasn't ended yet.
+#[test]
+fn a_crash_after_the_next_task_is_stored_runs_nothing_again() {
+    for (mode, end) in [("restart", "cancelled"), ("after", "done")] {
+        let mut s = Server::start();
+        let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cat"));
+        s.script(&b, r#"mark "up-$BOT_RUN"; await go; say ok"#);
+        let one = s.delegate(&a, &["Ben", "work"]);
+        let two = s.delegate(&a, &["--after", &one.to_string(), "Cat", "check"]);
+        s.await_mark(&format!("up-{one}"));
+        slow(&s, &format!("BEFORE UPDATE OF status ON tasks WHEN NEW.status = '{end}'"));
+        assert_eq!(s.note(one, mode, "x").0, 201);
+        s.mark("go");
+        until("the next task", || !continues(&s, one).is_empty());
+        assert_eq!(s.task(one).0, "running");
+        s.stop("KILL");
+        s.exec("DROP TRIGGER slow", []);
+        s.start_again();
+        s.idle();
+        let next = continues(&s, one)[0];
+        assert_eq!([one, next, two].map(|t| s.task(t).0), ["interrupted", "cancelled", "cancelled"], "{mode}");
+        assert_eq!((s.runs(&b).len(), s.runs(&c).len(), s.notes(&b)), (1, 0, vec![sent(mode, "missed", true)]), "{mode}");
+    }
+}
+
+/// While the next task is being decided, a cancel either works on both or is refused and says where the work goes on.
+#[test]
+fn a_late_cancel_works_or_says_where_the_work_went() {
+    for mode in ["restart", "after"] {
+        let s = Server::start();
+        let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cat"));
+        s.script(&b, r#"mark "up-$BOT_RUN"; await "go-$BOT_RUN"; say ok"#);
+        let one = s.delegate(&a, &["Ben", "work"]);
+        let two = s.delegate(&a, &["--after", &one.to_string(), "Cat", "check"]);
+        s.await_mark(&format!("up-{one}"));
+        slow(&s, "BEFORE INSERT ON messages WHEN NEW.text LIKE 'The user left a note%'");
+        assert_eq!(s.note(one, mode, "x").0, 201);
+        s.mark(&format!("go-{one}"));
+        until("the next task", || !continues(&s, one).is_empty());
+        let next = continues(&s, one)[0];
+        let (code, why) = s.http("POST", &format!("/api/tasks/{one}/cancel"), json!({}));
+        if code >= 300 {
+            assert!(why.contains(&format!("it goes on as task #{next}")), "{why}");
+            s.await_mark(&format!("up-{next}"));
+            s.ok(&a, &["cancel", &next.to_string()]);
+        }
+        s.idle();
+        if code < 300 {
+            assert_eq!((s.runs(&b).len(), s.notes(&b)), (1, vec![sent(mode, "missed", true)]), "{mode}");
+        }
+        assert_eq!([next, two].map(|t| s.task(t).0), ["cancelled", "cancelled"], "{mode} {code}");
+        assert_eq!(s.runs(&c).len(), 0);
+        println!("{mode}: cancel {code}");
+    }
+}
+
+#[test]
+fn a_stop_while_a_chat_takes_up_a_note_drops_it() {
+    for mode in ["restart", "after"] {
+        let s = Server::start();
+        let a = s.primary();
+        s.script(&a, r#"mark "up-$BOT_RUN"; await go; say ok"#);
+        let run = s.user(&a, "work");
+        s.await_mark(&format!("up-{run}"));
+        slow(&s, "BEFORE INSERT ON messages WHEN NEW.role = 'user'");
+        std::thread::scope(|t| {
+            t.spawn(|| assert_eq!(s.note(run, mode, "x").0, 201));
+            std::thread::sleep(Duration::from_millis(400));
+            s.json("POST", &format!("/api/bots/{a}/stop"), Value::Null);
+        });
+        s.mark("go");
+        s.idle();
+        // Either it was still in the queue, or it had just begun and was stopped: nothing goes on.
+        let said: Vec<_> = s.role(&a, "bot").into_iter().map(|m| m["text"].clone()).collect();
+        assert!(said.iter().all(|t| t == "Stopped.") && (s.notes(&a) == [sent(mode, "missed", true)] || said.len() == 2 || mode == "restart" && said.len() == 1), "{mode}: {said:?} {:?}", s.notes(&a));
+    }
+}
+
+/// The Bot asked for a stronger model and the user left a note: one task goes on, with both.
+#[test]
+fn a_note_goes_up_with_an_escalation() {
+    let s = Server::start();
+    let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cat"));
+    s.router(&routing(r#""Ben""#));
+    s.script(&b, r#"case "$PROMPT" in *"previous attempt"*) say finished;; *) mark up; await go; botctl escalate "too hard" > /dev/null; say half;; esac"#);
+    let one = s.delegate(&a, &["Ben", "Write the changelog"]);
+    let two = s.delegate(&a, &["--after", &one.to_string(), "Cat", "check"]);
+    s.await_mark("up");
+    assert_eq!(s.note(one, "after", "in blue").0, 201);
+    s.mark("go");
+    until("the chain to end", || s.task(two).0 == "done");
+    s.idle();
+    let next = continues(&s, one);
+    assert_eq!((next.len(), s.runs(&b).len(), s.runs(&c).len()), (1, 2, 1), "{next:?}");
+    assert_eq!(s.route(next[0]).unwrap().2, "ask");
+    let prompt = s.runs(&b).pop().unwrap();
+    assert!(prompt.contains("stopped: too hard.") && prompt.ends_with("in blue") && !prompt.contains("Write the changelog"), "{prompt}");
+    assert_eq!(s.notes(&b), [sent("after", "sent", true)]);
+}
+
+#[test]
+fn notes_that_wait_in_the_chats_queue_count_too() {
+    let s = Server::start();
+    let b = s.bot_on("Ben", "codex");
+    s.script(&b, r#"mark "up-$BOT_RUN"; await go; echo '{"type":"turn.completed"}'"#);
+    let run = s.user(&b, "work");
+    s.await_mark(&format!("up-{run}"));
+    let post = |n: usize| s.http("POST", &format!("/api/runs/{run}/notes"), json!({ "text": format!("n{n}"), "mode": "after", "clientId": format!("c{n}") })).0;
+    assert_eq!((0..6).map(post).collect::<Vec<_>>(), [201, 201, 201, 201, 201, 429]);
+    assert_eq!((post(0), s.notes(&b).len()), (201, 5), "the same one again isn't a new one");
+    s.mark("go");
+    s.idle();
+}
+
+/// Pi's session id is ours, from before it starts: it says nothing about what Pi has read.
+#[test]
+fn a_restart_of_pi_before_it_speaks_takes_the_request_along() {
+    let s = Server::start();
+    let b = s.bot_on("Ben", "pi");
+    s.script(&b, r#"mark "up-$BOT_RUN"; await go"#);
+    let run = s.user(&b, "paint the fence");
+    s.await_mark(&format!("up-{run}"));
+    assert_eq!(s.note(run, "restart", "in green").0, 201);
+    until("restarted", || s.runs(&b).len() == 2);
+    s.mark("go");
+    s.idle();
+    assert!(s.runs(&b)[1].contains("paint the fence") && s.runs(&b)[1].ends_with("in green"), "{:?}", s.runs(&b));
+}

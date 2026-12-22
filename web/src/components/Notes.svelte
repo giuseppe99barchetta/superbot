@@ -47,7 +47,7 @@
       {#each list as n (n.id)}
         <li data-st={n.state}>
           <p class="n-text">{n.text}</p>
-          <p class="n-st"><Icon name={n.state === "read" ? "check" : n.state === "missed" ? "off" : "clock"} /><span>{noteState(n, running)}{#if n.next !== null}{" "}<button type="button" class="link" onclick={() => move("view", () => store.openTask(n.next!))}>#{n.next}</button>{/if}</span>
+          <p class="n-st"><Icon name={n.state === "read" ? "check" : n.state === "missed" ? "off" : "clock"} /><span>{noteState(n, running)}{#if n.next !== null && n.state !== "missed"}{" "}<button type="button" class="link" onclick={() => move("view", () => store.openTask(n.next!))}>#{n.next}</button>{/if}</span>
             {#if n.state === "missed"}<button type="button" class="link" onclick={() => store.noteToMessage(bot.id, n.text, thread)}>Write it as a message</button>{/if}</p>
         </li>
       {/each}

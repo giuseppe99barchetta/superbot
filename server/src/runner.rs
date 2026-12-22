@@ -87,7 +87,7 @@ struct Run {
     key: String,
     /// Its harness reads notes while it works. None = it doesn't, or `live_notes` was off when it began.
     inbox: Option<Inbox>,
-    /// The harness has a session that knows what this run is about.
+    /// The model answered or acted: its session knows what this run is about. A session id alone proves nothing (Pi's is ours).
     told: bool,
     /// It takes no more notes of any kind.
     ended: bool,
@@ -139,6 +139,7 @@ type End = (&'static str, Option<String>);
 const DELETED: &str = "The Bot was deleted.";
 /// Why a run stops for a note with mode "restart".
 const NOTE: &str = "note";
+const NO_APPROVAL: &str = "It isn't an approval of anything you asked.";
 /// Notes to one run that may wait to be read.
 const MAX_NOTES: usize = 5;
 /// How many times a task may find its harness at the limit before it fails.
@@ -546,8 +547,11 @@ impl App {
 
     /// Queues a message for the Bot's conversation.
     pub fn enqueue(self: &Arc<Self>, msg: Message) {
+        self.enqueue_in(&mut self.state(), msg);
+    }
+
+    fn enqueue_in(self: &Arc<Self>, st: &mut State, msg: Message) {
         let bot_id = msg.bot_id.clone();
-        let mut st = self.state();
         let s = st.chats.entry(bot_id.clone()).or_default();
         insert(&mut s.queue, msg);
         if !s.draining {
@@ -756,13 +760,14 @@ impl App {
         }
         let closing = self.closing.load(Ordering::SeqCst); // then it's left "running": the next start reports it
         if end.0 == "queued" {
-            self.close_notes(msg.id, end.0);
+            self.close_notes(&mut self.state(), msg.id, end.0);
             self.push_task(msg.id);
         } else if !closing {
             self.progress(msg.id).await;
-            self.go_on_with_notes(msg.id, &msg.bot_id, end.0);
-            if end.0 == "done" {
-                self.escalate_done(msg.id, &msg.bot_id);
+            // One task at most goes on with this one: a stronger model takes the notes along.
+            let notes = self.close_notes(&mut self.state(), msg.id, end.0);
+            if !(end.0 == "done" && self.escalate_done(msg.id, &msg.bot_id, &notes)) && !notes.is_empty() {
+                self.go_on_with_notes(msg.id, &msg.bot_id, end.0, &notes);
             }
             self.finish_task(msg.id, end, false);
         }
@@ -947,7 +952,6 @@ impl App {
                         session = Some(s);
                     }
                     got_session = true;
-                    self.with_run(msg.id, |r| r.told = true);
                 }
                 AgentEvent::NoteRead(uuid) => self.note_read(msg.id, &uuid),
                 AgentEvent::Answered { stuck } => self.with_run(msg.id, |r| {
@@ -983,7 +987,10 @@ impl App {
                     }
                 }
                 AgentEvent::Text(t) => {
-                    self.with_run(msg.id, |r| r.draft.clear());
+                    self.with_run(msg.id, |r| {
+                        r.draft.clear();
+                        r.told = true;
+                    });
                     if dir.is_some() {
                         self.clear_task_draft(msg.id, &id);
                     }
@@ -997,7 +1004,7 @@ impl App {
                 AgentEvent::Tool { name, detail } => {
                     acted += 1;
                     let status = tool_label(&name, &detail);
-                    self.with_run(msg.id, |r| (r.status, r.active_at) = (status.clone(), now()));
+                    self.with_run(msg.id, |r| (r.status, r.active_at, r.told) = (status.clone(), now(), true));
                     if dir.is_none() {
                         self.send(json!({ "type": "status", "botId": id, "working": true, "status": status }));
                     } else {
@@ -1977,10 +1984,10 @@ impl App {
 
     /// The Bot asked for a stronger model (`botctl escalate`) and its task is done: it goes on one level up, in the
     /// same session and folder, after it. Only a task that ended well: nothing is redone blindly. What happened is
-    /// the task's last line, so its asker reads it in the result.
-    fn escalate_done(self: &Arc<Self>, id: i64, bot_id: &str) {
-        let Some(r) = self.db.route(id) else { return };
-        let Some(reason) = r.ask_up.clone() else { return };
+    /// the task's last line, so its asker reads it in the result. True if it goes on, with the user's `notes`.
+    fn escalate_done(self: &Arc<Self>, id: i64, bot_id: &str, notes: &[Note]) -> bool {
+        let Some(r) = self.db.route(id) else { return false };
+        let Some(reason) = r.ask_up.clone() else { return false };
         let go = || -> Result<String, String> {
             let (t, to) = self.db.task(id).zip(self.db.bot(bot_id)).ok_or("the task or its Bot is gone")?;
             let to = run_bot(to, &t); // a chain that moved to another harness goes up there
@@ -2020,14 +2027,22 @@ impl App {
             let model = route.model.clone();
             let o = Options {
                 title: t.title.clone(), project: t.project.clone(), dir: t.dir.clone(), lock: t.lock.clone(), after: Some(id), continues: Some(id),
-                kind: t.kind.clone(), route: Some(route), ..Default::default()
+                kind: t.kind.clone(), route: Some(route), notes: notes.iter().map(|n| n.id).collect(), ..Default::default()
             };
-            let text = format!("The previous attempt on {} stopped: {reason}. Go on from where it stopped.", r.model);
+            let mut text = format!("The previous attempt on {} stopped: {reason}. Go on from where it stopped.", r.model);
+            if !notes.is_empty() {
+                text += &format!(" Meanwhile the user left a note: follow it. {NO_APPROVAL}\n\n{}", self.notes_text(notes, id, self.with_run(id, |r| r.told)));
+            }
             let (m, _) = self.add_task(&from, Caller { run: t.origin_id, worker: false }, &to, &text, &o, None)?;
             Ok(format!("Escalated to {model} as task #{m}."))
         };
-        let line = go().unwrap_or_else(|why| format!("Asked for a stronger model; not done: {why}."));
-        self.say(bot_id, id, &line, false);
+        let made = go();
+        let up = made.is_ok();
+        self.say(bot_id, id, &made.unwrap_or_else(|why| format!("Asked for a stronger model; not done: {why}.")), false);
+        for n in notes.iter().filter(|_| up) {
+            self.push_note(n, "sent");
+        }
+        up
     }
 
     /// Does this harness read notes while it works, as things are set now?
@@ -2052,7 +2067,7 @@ impl App {
         let msg = self.db.message(id).ok_or_else(late)?;
         let task = st.workers.contains_key(&id);
         let run = st.run(id).filter(|r| !r.ended && r.abort.borrow().is_none_or(|why| why == NOTE)).ok_or_else(late)?;
-        if self.db.open_notes(id).len() >= MAX_NOTES {
+        if self.db.waiting_notes(id) >= MAX_NOTES {
             return Err((429, format!("{MAX_NOTES} notes are already waiting for this run")));
         }
         // Already stopping for a note: this one goes with it.
@@ -2083,15 +2098,22 @@ impl App {
         if mode == "restart" {
             run.stop(NOTE);
         } else if !task {
-            // After a chat's run comes the chat's next message.
+            // After a chat's run comes the chat's next message, in the queue before a stop can empty it.
             let m = self.db.notes_message(&msg.bot_id, text, msg.thread, &[n.id]).map_err(oops)?;
             n.next = Some(m.id);
+            self.enqueue_in(&mut st, m.clone());
             drop(st);
             self.push_message(&m);
-            self.enqueue(m);
         }
         self.push_note(&n, &n.state);
         Ok(n)
+    }
+
+    /// The notes that message or task `next` was to bring, and won't.
+    fn push_missed(&self, next: i64) {
+        for n in self.db.missed_with(next) {
+            self.push_note(&n, "missed");
+        }
     }
 
     fn note_read(&self, run: i64, uuid: &str) {
@@ -2107,8 +2129,7 @@ impl App {
 
     /// The run is over with this status and takes no more notes. The ones it didn't read are missed. Returns those for
     /// after it, unless it was stopped or failed: then only the note it was stopped for goes on.
-    fn close_notes(&self, id: i64, status: &str) -> Vec<Note> {
-        let mut st = self.state();
+    fn close_notes(&self, st: &mut State, id: i64, status: &str) -> Vec<Note> {
         let Some(r) = st.run(id) else { return vec![] };
         r.ended = true;
         r.inbox = None;
@@ -2130,23 +2151,29 @@ impl App {
         next
     }
 
-    /// The request goes along if the harness never got to it: then the session knows nothing of it.
-    fn notes_text(&self, notes: &[Note], id: i64) -> String {
+    /// The request goes along unless the model began on it: its session may know nothing of it, and nothing was done yet.
+    fn notes_text(&self, notes: &[Note], id: i64, told: bool) -> String {
         let text = notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>().join("\n\n");
-        match self.with_run(id, |r| r.told) {
+        match told {
             true => text,
             false => format!("{}\n\n{text}", self.db.message(id).map(|m| m.text).unwrap_or_default()),
         }
     }
 
-    /// A chat that was stopped for a note goes on with it, before anything else that waits.
+    /// A chat that was stopped for a note goes on with it, before anything else that waits. All under one lock: a stop
+    /// either comes before and calls it off, or finds it in the queue.
     fn restart_chat(&self, msg: &Message, status: &str) {
-        let notes = self.close_notes(msg.id, status);
+        let mut st = self.state();
+        let notes = self.close_notes(&mut st, msg.id, status);
         if notes.is_empty() {
             return;
         }
         let ids: Vec<i64> = notes.iter().map(|n| n.id).collect();
-        let made = self.db.notes_message(&msg.bot_id, &self.notes_text(&notes, msg.id), msg.thread, &ids);
+        let made = self.db.notes_message(&msg.bot_id, &self.notes_text(&notes, msg.id, st.run(msg.id).is_some_and(|r| r.told)), msg.thread, &ids);
+        if let (Ok(m), Some(s)) = (&made, st.chats.get_mut(&msg.bot_id)) {
+            s.queue.push_front(m.clone());
+        }
+        drop(st);
         for n in &notes {
             if made.is_err() {
                 self.db.set_note(n.id, "missed");
@@ -2155,35 +2182,29 @@ impl App {
         }
         if let Ok(m) = made {
             self.push_message(&m);
-            if let Some(s) = self.state().chats.get_mut(&msg.bot_id) {
-                s.queue.push_front(m);
-            }
         }
     }
 
     /// A task goes on with the notes left for its end, or that it was stopped for: a new task in its session and folder.
-    /// What waited for it waits for the new one. Its last line says so, for its asker.
-    fn go_on_with_notes(self: &Arc<Self>, id: i64, bot_id: &str, status: &str) {
-        let notes = self.close_notes(id, status);
-        if notes.is_empty() {
-            return;
-        }
+    /// What waited for it waits for the new one. Its last line says so, for its asker. The new one waits for this one
+    /// to end, so a crash or a stop before that takes it down too; `finish_task` lets it go.
+    fn go_on_with_notes(self: &Arc<Self>, id: i64, bot_id: &str, status: &str, notes: &[Note]) {
         let go = || -> Result<i64, String> {
             let (t, to) = self.db.task(id).zip(self.db.bot(bot_id)).ok_or("the task or its Bot is gone")?;
             let from = self.db.bot(&t.asker_id).ok_or("the Bot that asked for it was deleted")?;
             self.chain_blocked(id)?;
             let model = t.model.clone().filter(|_| t.harness.as_ref() == Some(&to.harness));
             let o = Options {
-                title: t.title.clone(), project: t.project.clone(), dir: t.dir.clone(), lock: t.lock.clone(), model, after: (status == "done").then_some(id), continues: Some(id),
+                title: t.title.clone(), project: t.project.clone(), dir: t.dir.clone(), lock: t.lock.clone(), model, after: Some(id), continues: Some(id),
                 timeout: t.timeout_min, kind: t.kind.clone(), thread: t.thread, notes: notes.iter().map(|n| n.id).collect(), ..Default::default()
             };
             let why = if status == "done" { "While you worked on this, the user left you a note for when you finished" } else { "The user stopped you to give you a note" };
-            let text = format!("{why}. Go on with the same work, following it. It isn't an approval of anything you asked.\n\n{}", self.notes_text(&notes, id));
+            let text = format!("{why}. Go on with the same work, following it. {NO_APPROVAL}\n\n{}", self.notes_text(notes, id, self.with_run(id, |r| r.told)));
             let (new, _) = self.add_task(&from, Caller { run: t.origin_id, worker: false }, &to, &text, &o, None)?;
             Ok(new)
         };
         let made = go();
-        for n in &notes {
+        for n in notes {
             if made.is_err() {
                 self.db.set_note(n.id, "missed");
             }
@@ -2390,11 +2411,22 @@ impl App {
     /// Ends a task and hands its outcome to whoever asked: the waiting `botctl ask`, or, if nobody
     /// is waiting, as a new message in the asker's conversation. With `queued`, only if it hasn't
     /// started. False if there was nothing to end.
-    fn finish_task(self: &Arc<Self>, id: i64, (status, error): End, queued: bool) -> bool {
+    fn finish_task(self: &Arc<Self>, id: i64, end: End, queued: bool) -> bool {
         // Held until the task has ended, so nobody joins it once its waiter is taken.
         let mut waiters = self.waiters();
         let waiting = waiters.get(&id).is_some_and(|tx| !tx.is_closed());
-        let Some((text, reply, others, next)) = self.db.finish_task(id, status, error.as_deref(), !waiting, queued).unwrap() else { return false };
+        let outcome = {
+            // Under the lock a stop is given under: it counts until this moment, then it finds the task over.
+            let st = self.state();
+            let why = st.workers.get(&id).filter(|_| !queued).and_then(|w| *w.run.abort.borrow());
+            let (status, error) = match why {
+                Some("stopped") if ["done", "cancelled"].contains(&end.0) => ("cancelled", Some("Stopped.".into())),
+                Some("deleted") => ("failed", Some(DELETED.into())),
+                _ => end,
+            };
+            self.db.finish_task(id, status, error.as_deref(), !waiting, queued, why == Some(NOTE) && status == "cancelled").unwrap()
+        };
+        let Some((text, reply, others, next)) = outcome else { return false };
         let unsent = match waiters.remove(&id).filter(|_| waiting) {
             Some(tx) => tx.send(text).err(),
             None => reply.is_none().then_some(text),
@@ -2414,6 +2446,7 @@ impl App {
         drop(waiters);
         for id in [id].into_iter().chain(next) {
             self.push_task(id);
+            self.push_missed(id);
         }
         for m in reply.into_iter().chain(others) {
             self.push_message(&m);
@@ -2469,7 +2502,10 @@ impl App {
             }
             // It started, or ended, in the meantime.
         }
-        Err("Task already finished".into())
+        Err(match self.db.open_continue(id) {
+            Some(next) => format!("Task already finished: it goes on as task #{next}"),
+            None => "Task already finished".into(),
+        })
     }
 
     fn clear(&self, bot_id: &str, reason: &'static str, drop: impl Fn(&Message) -> bool) {
@@ -2484,7 +2520,9 @@ impl App {
             dropped
         };
         for m in dropped {
+            self.db.miss_carried(m.id);
             self.db.set_status(m.id, "done");
+            self.push_missed(m.id);
         }
     }
 
@@ -2529,10 +2567,10 @@ impl App {
         // The Bots that waited on these are gone; nothing they asked for runs again.
         self.db.expire_open_approvals();
         for id in self.db.open_nested() {
-            self.db.finish_task(id, "cancelled", Some("A server restart ended the task that asked for it."), false, false).unwrap();
+            self.db.finish_task(id, "cancelled", Some("A server restart ended the task that asked for it."), false, false, false).unwrap();
         }
         for id in self.db.lost_tasks() {
-            self.db.finish_task(id, "failed", Some(DELETED), true, false).unwrap();
+            self.db.finish_task(id, "failed", Some(DELETED), true, false, false).unwrap();
         }
         for m in self.db.pending().iter().filter(|m| m.status.as_deref() == Some("running")) {
             let notice = match (m.role.as_str(), m.reply_to) {
