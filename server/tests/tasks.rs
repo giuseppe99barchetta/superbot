@@ -4799,7 +4799,7 @@ fn projects_are_the_users_with_or_without_a_password_and_never_a_bots() {
         assert_eq!(page(&s, "PATCH", &one, json!({ "revision": 1, "notes": "n", "folder": folder })).0, 200);
 
         let all = [("GET", "/api/projects".to_string(), Value::Null), ("POST", "/api/projects".into(), json!({ "name": "Mine" })), ("PATCH", one.clone(), json!({ "revision": 2, "notes": "x" })),
-            ("POST", "/api/projects/import".into(), json!({ "name": "Mine" })), ("POST", format!("{one}/adopt"), Value::Null), ("PUT", format!("/api/threads/{thread}/project"), json!({ "project": null })),
+            ("POST", "/api/projects/import".into(), json!({ "name": "Mine" })), ("POST", format!("{one}/adopt"), json!({ "revision": 3 })), ("PUT", format!("/api/threads/{thread}/project"), json!({ "project": null })),
             ("GET", format!("/api/threads?project={}", p["id"].as_str().unwrap()), Value::Null), ("GET", "/api/folders".into(), Value::Null),
             ("POST", format!("/api/bots/{a}/messages"), json!({ "text": "sneaky", "project": p["id"] }))];
         let before = page(&s, "GET", "/api/projects", Value::Null).1;
@@ -4815,6 +4815,30 @@ fn projects_are_the_users_with_or_without_a_password_and_never_a_bots() {
             assert_eq!(page(&s, method, &path, body).0, 200, "the user: {method} {path}");
         }
     }
+}
+
+/// Two pages, two folders with as many past requests: what is confirmed is what that page was told.
+#[test]
+fn a_confirmation_never_adds_the_requests_of_another_folder() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    bot_auth(&s);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&a, r#"case "$PROMPT" in *"go /"*) botctl delegate --dir "${PROMPT##*go }" Ben work;; esac; say ok"#);
+    let (first, second) = (s.folder("first"), s.folder("second"));
+    let threads = [&first, &second].map(|f| s.user(&a, &format!("go {f}")));
+    until("both tasks", || s.runs(&b).len() == 2);
+    s.idle();
+    let p = page(&s, "POST", "/api/projects", json!({ "name": "Shop" })).1;
+    let one = format!("/api/projects/{}", p["id"].as_str().unwrap());
+    let mine = page(&s, "PATCH", &one, json!({ "revision": 1, "folder": first })).1;
+    let theirs = page(&s, "PATCH", &one, json!({ "revision": 2, "folder": second })).1;
+    assert_eq!((&mine["earlier"], &theirs["earlier"]), (&json!(1), &json!(1)));
+
+    let adopt = |revision: &Value| page(&s, "POST", &format!("{one}/adopt"), json!({ "revision": revision }));
+    let (code, v) = adopt(&mine["revision"]);
+    assert_eq!((code, &v["project"]["folder"]), (409, &json!(second)), "{v}");
+    assert_eq!(page(&s, "GET", "/api/projects", Value::Null).1["threads"], json!({}));
+    assert_eq!(adopt(&theirs["revision"]), (200, json!({ "threads": [threads[1]] })));
 }
 
 #[test]

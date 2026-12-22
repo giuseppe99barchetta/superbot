@@ -26,6 +26,9 @@ pub const TABLES: &str = "
     CREATE INDEX IF NOT EXISTS thread_project_project ON thread_project(project_id);
     CREATE TABLE IF NOT EXISTS project_imports (hash TEXT PRIMARY KEY, project_id TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL);";
 
+/// Row `u` of `usage` is a run of message `m`, as SQL. The oldest rows have only the task's id. Same rule as `OF_USAGE`, from the other side.
+pub const USAGE_OF_M: &str = "(u.msg_id = m.id OR (u.msg_id IS NULL AND u.task_id = m.id))";
+
 /// The project of the run in row `u` of `usage`, as SQL: that of its message's thread.
 pub const OF_USAGE: &str = "(SELECT tp.project_id FROM messages pm JOIN thread_project tp ON tp.thread_id = pm.thread_id WHERE pm.id = coalesce(u.msg_id, u.task_id))";
 
@@ -127,12 +130,12 @@ pub fn active(c: &Connection, id: &str) -> rusqlite::Result<bool> {
 /// Projects as the page reads them, all or the one with this id. `requests`: the threads whose first message is still
 /// there, what `Db::threads` lists.
 fn views(c: &Connection, id: Option<&str>) -> rusqlite::Result<Vec<Value>> {
-    let sql = "SELECT p.*,
+    let sql = format!("SELECT p.*,
         (SELECT count(*) FROM thread_project tp JOIN messages o ON o.id = tp.thread_id AND o.thread_id = o.id WHERE tp.project_id = p.id) AS requests,
         (SELECT max(m.created_at) FROM thread_project tp JOIN messages m ON m.thread_id = tp.thread_id WHERE tp.project_id = p.id) AS last_at,
-        (SELECT sum(u.cost_run) FROM thread_project tp JOIN messages m ON m.thread_id = tp.thread_id JOIN usage u ON u.msg_id = m.id WHERE tp.project_id = p.id) AS cost
-        FROM projects p WHERE ?1 IS NULL OR p.id = ?1 ORDER BY coalesce(last_at, p.updated_at) DESC, p.id";
-    let mut s = c.prepare(sql)?;
+        (SELECT sum(u.cost_run) FROM thread_project tp JOIN messages m ON m.thread_id = tp.thread_id JOIN usage u ON {USAGE_OF_M} WHERE tp.project_id = p.id) AS cost
+        FROM projects p WHERE ?1 IS NULL OR p.id = ?1 ORDER BY coalesce(last_at, p.updated_at) DESC, p.id");
+    let mut s = c.prepare(&sql)?;
     s.query_map([id], |r| {
         let mut v = json!(project_row(r)?);
         v["requests"] = json!(r.get::<_, i64>("requests")?);
@@ -362,8 +365,13 @@ struct Skipped {
     steps: usize,
 }
 
+/// No plan, or the one empty step the page starts from. Bots and an order without words yet are a plan.
 fn blank(plan: &Option<Vec<Step>>) -> bool {
-    plan.iter().flatten().all(|s| s.instruction.trim().is_empty())
+    match plan.as_deref() {
+        None | Some([]) => true,
+        Some([s]) => s.instruction.trim().is_empty() && s.bot.is_empty(),
+        _ => false,
+    }
 }
 
 fn read_old(v: &Value) -> Old {
@@ -573,11 +581,15 @@ impl Db {
         Ok(v)
     }
 
-    /// Adds the past threads of its folder to a project; the ids of those added.
-    pub fn adopt(&self, id: &str, dirs: &Path) -> Result<Vec<i64>, Fail> {
+    /// Adds the past threads of its folder to a project; the ids of those added. `revision`: the one the user confirmed,
+    /// whose folder they saw.
+    pub fn adopt(&self, id: &str, revision: i64, dirs: &Path) -> Result<Vec<i64>, Fail> {
         let c = self.c();
         let tx = Transaction::new_unchecked(&c, Immediate)?;
         let p = get(&tx, id)?.ok_or(Fail::Missing)?;
+        if p.revision != revision {
+            return Err(Fail::Stale(view(&tx, id)?));
+        }
         if p.archived_at.is_some() || p.folder.is_none() {
             return Err(Fail::Bad("Only an active project with a folder can take past requests"));
         }
@@ -837,8 +849,8 @@ mod tests {
         let e = l.edit(&p, json!({ "folder": one })).unwrap();
         assert_eq!((&e["earlier"], &e["requests"]), (&json!(2), &json!(0)), "counted, not added");
         assert_eq!(l.edit(&e, json!({ "notes": "n" })).unwrap().get("earlier"), None);
-        assert_eq!(l.db.adopt(&id(&p), &l.dirs()).unwrap(), [threads[0], threads[2]]);
-        assert_eq!(l.db.adopt(&id(&p), &l.dirs()).unwrap(), [0i64; 0]);
+        assert_eq!(l.db.adopt(&id(&p), 3, &l.dirs()).unwrap(), [threads[0], threads[2]]);
+        assert_eq!(l.db.adopt(&id(&p), 3, &l.dirs()).unwrap(), [0i64; 0]);
         assert_eq!((l.row(threads[1]), l.row(threads[3]), l.row(threads[4])), (None, Some(None), None));
         // Another folder moves nothing that was assigned.
         l.edit(&l.get(&id(&p)), json!({ "folder": l.folder("three") })).unwrap();
@@ -961,6 +973,61 @@ mod tests {
         l.import(old(&long, "1"));
         let name = l.import(old(&long, "2")).1["name"].as_str().unwrap().to_string();
         assert!(name.chars().count() == 60 && name.ends_with("è (2)"), "{name}");
+    }
+
+    #[test]
+    fn a_plan_without_words_yet_is_never_overwritten_nor_mistaken_for_another() {
+        let l = Lab::new("draft");
+        let step = |t: &str, bot: &str, after: i64| json!({ "instruction": t, "bot": bot, "after": after });
+        let with = |name: &str, plan: Value| {
+            let mut v = old(name, "");
+            v["plan"] = plan;
+            v
+        };
+        // Saved here: two steps, their Bots and their order, no instructions.
+        let draft = json!([step("", "a", -1), step("", "b", 0)]);
+        let p = l.edit(&l.db.create_project("Shop").unwrap(), json!({ "plan": draft })).unwrap();
+        let (outcome, two) = l.import(with("Shop", json!([step("NEW", "", -1)])));
+        assert_eq!((outcome.as_str(), &two["name"], &two["plan"][0]["instruction"]), ("separate", &json!("Shop (2)"), &json!("NEW")));
+        assert_eq!(l.get(&id(&p)), p);
+
+        // From two browsers: the Bots differ, or one step has one.
+        let one = with("Blog", draft.clone());
+        let (outcome, p) = l.import(one.clone());
+        assert_eq!((outcome.as_str(), &p["plan"]), ("created", &draft));
+        let (outcome, q) = l.import(with("Blog", json!([step("", "b", -1), step("", "a", 0)])));
+        assert_eq!((outcome.as_str(), &q["plan"][0]["bot"]), ("separate", &json!("b")));
+        assert_eq!(l.import(with("Blog", json!([step("", "b", -1)]))).0, "separate");
+        assert_eq!(l.import(one), ("already".into(), p));
+
+        // What the page shows before anything is written is no plan, there and here.
+        let none = json!([step(" ", "", -1)]);
+        assert_eq!(l.import(with("Empty", none.clone())).1["plan"], Value::Null);
+        assert_eq!(l.import(old("Empty", "")).0, "already");
+        l.edit(&l.db.create_project("Drawn").unwrap(), json!({ "plan": none })).unwrap();
+        let (outcome, p) = l.import(with("Drawn", draft.clone()));
+        assert_eq!((outcome.as_str(), &p["plan"]), ("merged", &draft));
+    }
+
+    #[test]
+    fn a_cost_is_the_same_wherever_it_is_read() {
+        let l = Lab::new("costs");
+        let thread = l.say("work");
+        let task = l.task(thread, None, None);
+        let (p, q) = (l.project("p", None), l.project("q", None));
+        // A row from before `msg_id`, one with both ids, one of the chat, one of nothing.
+        l.db.c().execute_batch(&format!(
+            "INSERT INTO usage (bot_id, task_id, msg_id, harness, input, output, cached, cost_run, ms, created_at) VALUES
+              ('b', {task}, NULL, 'claude', 1, 1, 0, 1.5, 1, 1), ('b', {task}, {task}, 'claude', 1, 1, 0, 2.0, 1, 1), ('a', NULL, {thread}, 'claude', 1, 1, 0, 4.0, 1, 1), ('a', NULL, NULL, 'claude', 1, 1, 0, 8.0, 1, 1);"
+        )).unwrap();
+        for (to, other) in [(&p, &q), (&q, &p)] {
+            l.db.set_thread_project(thread, Some(Some(to))).unwrap();
+            for (id, cost) in [(to, Some(7.5)), (other, None)] {
+                let usage: f64 = l.db.usage(0, None, Some(id)).iter().filter_map(|u| u["costUsd"].as_f64()).sum();
+                let threads = l.db.threads(None, Some(id), 0, 0).unwrap();
+                assert_eq!((l.get(id)["costUsd"].as_f64(), threads.first().and_then(|t| t["costUsd"].as_f64()), usage), (cost, cost, cost.unwrap_or(0.0)));
+            }
+        }
     }
 
     #[test]

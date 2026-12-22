@@ -1229,6 +1229,7 @@ impl Db {
     /// The threads the user opened, the last active first, at most 100: with `bot` those its chat shows
     /// something of (see `has_thread`), with `since` (ms) those active since then, with `project` those in it, whoever opened them.
     pub fn threads(&self, bot: Option<&str>, project: Option<&str>, since: i64, at: i64) -> rusqlite::Result<Vec<Value>> {
+        use crate::projects::USAGE_OF_M;
         let c = self.c();
         let mut s = c.prepare(&format!(
             "WITH last AS (SELECT thread_id AS id, max(id) AS last FROM messages GROUP BY thread_id),
@@ -1242,7 +1243,7 @@ impl Db {
                (SELECT count(*) FROM messages m WHERE m.thread_id = top.id AND {OPEN_CARD} AND {IN_CHAT}) AS cards,
                EXISTS (SELECT 1 FROM messages x WHERE x.thread_id = top.id AND x.status IN ('queued', 'running')) AS busy,
                (SELECT json_group_array(b) FROM (SELECT x.bot_id AS b FROM messages x WHERE x.thread_id = top.id GROUP BY x.bot_id ORDER BY min(x.id))) AS bots,
-               (SELECT sum(u.cost_run) FROM usage u WHERE u.msg_id IN (SELECT x.id FROM messages x WHERE x.thread_id = top.id)) AS cost
+               (SELECT sum(u.cost_run) FROM messages m JOIN usage u ON {USAGE_OF_M} WHERE m.thread_id = top.id) AS cost
              FROM top ORDER BY last_id DESC"
         ))?;
         s.query_map(params![at, since, bot, project], |r| {

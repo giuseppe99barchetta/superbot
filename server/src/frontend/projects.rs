@@ -64,9 +64,15 @@ pub async fn import(State(app): State<AppState>, Extension(user): Extension<User
     answer(p)
 }
 
-pub async fn adopt(State(app): State<AppState>, Path(id): Path<String>, Extension(user): Extension<User>, headers: HeaderMap) -> Res<Response> {
+/// The revision of the project the user confirmed for.
+#[derive(Deserialize)]
+pub struct Seen {
+    revision: i64,
+}
+
+pub async fn adopt(State(app): State<AppState>, Path(id): Path<String>, Extension(user): Extension<User>, headers: HeaderMap, Json(v): Json<Seen>) -> Res<Response> {
     allowed(user, &headers, Method::POST)?;
-    let threads = app.db.adopt(&id, &app.task_dirs());
+    let threads = app.db.adopt(&id, v.revision, &app.task_dirs());
     changed(&app, threads.as_ref().is_ok_and(|t| !t.is_empty()));
     answer(threads.map(|t| json!({ "threads": t })))
 }
