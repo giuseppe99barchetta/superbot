@@ -13,6 +13,7 @@
 /* ---------- Bridge: layout ---------- */
 .br-body { --who: 116px; flex: 1; min-height: 0; display: grid; position: relative; }
 .br-body section { min-width: 0; min-height: 0; }
+.br-log, .in-body, .tl { position: relative; } /* holds their absolute bits: an .sr-only far down must not make the Bridge scroll */
 .br-map { position: relative; display: flex; flex-direction: column; }
 .map-tools { position: absolute; z-index: 3; left: 12px; top: 4px; right: 12px; display: flex; justify-content: space-between; pointer-events: none; }
 .map-tools > * { pointer-events: auto; }
@@ -159,8 +160,8 @@
 .pile .ask { z-index: 2; margin: 0; max-width: none; gap: 10px; touch-action: pan-y; }
 .pile .ask:focus-visible { outline-offset: 3px; border-radius: var(--r-lg); }
 .pile .ask-kind { margin-left: auto; } .pile .ask-from { white-space: nowrap; }
-.pile .ask-opts .opt { flex: 1 1 auto; justify-content: center; } .later { min-height: 40px; } .later kbd { margin-left: 2px; }
-.pile .facts button { font-size: inherit; }
+.pile .ask-opts .opt { flex: 1 1 100%; justify-content: flex-start; } .later { min-height: 40px; } .later kbd { margin-left: 2px; }
+.pile .facts button { display: inline-flex; align-items: center; font-size: inherit; text-align: start; } /* inline-flex: "For" lines up with its first line */
 .pile .leaving { position: absolute; inset: 0 0 auto; margin: 0; pointer-events: none; }
 .bridge .left { font-size: var(--t-sm); }
 .under { position: absolute; inset: 0 0 calc(var(--n, 0) * 8px); z-index: 1; display: flex; align-items: center; justify-content: space-between; padding: 0 18px; border-radius: var(--r-lg); background: var(--bg-sunken); color: var(--fg-dim); font-weight: var(--w-semi); font-size: var(--t-sm); visibility: hidden; }
@@ -178,13 +179,13 @@
 /* ---------- One Bot ---------- */
 .in-head { display: flex; align-items: center; gap: 6px; padding: 10px 12px; }
 .in-head > div { flex: 1; display: flex; align-items: center; gap: 12px; min-width: 0; padding-left: 4px; } .in-head b { font-size: var(--t-lg); }
-.in-body { flex: 1; min-height: 0; overflow: auto; display: grid; align-content: start; gap: 12px; padding: 6px 20px max(20px, env(safe-area-inset-bottom)); }
+.in-body { flex: 1; min-height: 0; overflow: auto; display: grid; align-content: start; grid-template-columns: minmax(0, 1fr); overflow-wrap: break-word; gap: 12px; padding: 6px 20px max(20px, env(safe-area-inset-bottom)); }
 .in-body > * { margin: 0; } .in-body .notice .btn { margin-left: auto; }
 .scr-wrap { position: relative; } .scr { display: block; width: 100%; aspect-ratio: 16 / 10; border-radius: var(--r-md); box-shadow: 0 0 0 1px var(--line); }
 .scr-wrap .btn { position: absolute; right: 10px; bottom: 10px; }
  .scr.off { display: none; }
 .scr-off { display: flex; align-items: center; gap: 8px; margin: 0; height: 60px; padding-left: 14px; border-radius: var(--r-md); background: var(--bg-sunken); color: var(--fg-dim); font-size: var(--t-sm); }
-.job { display: grid; gap: 10px; } .job > * { margin: 0; } .job + .job { padding-top: 14px; border-top: 1px solid var(--line); }
+.job { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; } .job > * { margin: 0; } .job + .job { padding-top: 14px; border-top: 1px solid var(--line); }
 .bridge .facts dd { min-width: 0; overflow-wrap: anywhere; } .th-link { display: flex; align-items: baseline; gap: 6px; }
 @media (pointer: coarse) { .bridge :is(.btn, .in-head .btn-ghost) { min-height: var(--tap); } .bridge .facts .link { min-height: var(--tap); } }
 @media (forced-colors: active) { .g1 { stop-color: Highlight; } .ln-fill, .ln-wait, .ln-chat { border: 1px solid CanvasText; } .pk { background: Highlight; } }

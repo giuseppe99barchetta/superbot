@@ -25,11 +25,18 @@ export function colors(prev: Record<number, number>, ids: number[]): Record<numb
   return all;
 }
 
+/** As botd's titles: a long line ends at a word, with "…". */
+function short(line: string): string {
+  if (line.length <= 80) return line;
+  const head = line.slice(0, 80), words = head.replace(/\s+\S{0,39}$/, "");
+  return `${words === head ? line.slice(0, 79) : words}…`;
+}
+
 /** A name for a thread the list doesn't have (a routine's, or an old one): the first line of its first message. */
 export function titleOf(m: Message | undefined): string {
   if (!m) return "Earlier thread";
   const line = userText(m.text).split("\n").find((l) => l.trim() && !l.startsWith(">"))?.trim() ?? "";
-  return (m.role === "routine" ? line.split(": ")[0] : line).slice(0, 80) || "Earlier thread";
+  return short(m.role === "routine" ? line.split(": ")[0] : line) || "Earlier thread";
 }
 
 /** The messages that fold: what happened between a request and its answer. Never the user's words, a card or an error,

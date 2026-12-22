@@ -33,6 +33,7 @@ test("title: the first line of the user's own words; a routine's name", () => {
   assert.equal(titleOf(m(1, 1, "user", { text: "> quoted\n\nDo it\nnow" })), "Do it");
   assert.equal(titleOf(m(1, 1, "routine", { text: "Morning summary: tell me: all" })), "Morning summary");
   assert.equal(titleOf(m(1, 1, "user", { text: "x".repeat(200) })).length, 80);
+  assert.equal(titleOf(m(1, 1, "user", { text: "word ".repeat(20) })), "word ".repeat(15) + "word…");
   assert.equal(titleOf(undefined), "Earlier thread");
 });
 

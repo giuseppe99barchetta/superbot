@@ -780,9 +780,17 @@ fn root(c: &Connection, origin: Option<i64>) -> Option<i64> {
     Some(id)
 }
 
-/// The first line, shortened.
+/// The first line; a long one ends at a word, with "…".
 fn title(text: &str) -> String {
-    text.trim().lines().next().unwrap_or("").chars().take(80).collect()
+    let line = text.trim().lines().next().unwrap_or("");
+    if line.chars().nth(80).is_none() {
+        return line.into();
+    }
+    let cut = line.char_indices().nth(79).map_or(0, |c| c.0);
+    // A word that would take half the title with it (a long address) is cut through.
+    let space = |c: char| c.is_whitespace();
+    let end = if line[cut..].starts_with(space) { cut } else { line[..cut].rfind(space).filter(|&i| i > cut / 2).unwrap_or(cut) };
+    format!("{}…", line[..end].trim_end())
 }
 
 /// What the asker reads: the result, or how the task ended and what it had produced.
@@ -3201,6 +3209,9 @@ mod tests {
             assert_eq!(thread_title(&db.add_message(&a, "user", text, None, false, None)), want, "{text:?}");
         }
         assert_eq!(thread_title(&db.add_message(&a, "user", &"é".repeat(200), None, false, None)).chars().count(), 80);
+        for (text, want) in [("x".repeat(80), "x".repeat(80)), ("word ".repeat(20), format!("{}word…", "word ".repeat(15))), (format!("a {}", "b".repeat(100)), format!("a {}…", "b".repeat(77)))] {
+            assert_eq!(title(&text), want.trim_end(), "{text:?}");
+        }
     }
 
     #[test]

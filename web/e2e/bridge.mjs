@@ -1,5 +1,5 @@
 // The Bridge: mock API + SSE over the built app, an invented day at a fixed clock. Needs `npm run build`; Playwright via env PW, axe-core via env AXE (optional).
-// Screenshots to $SHOTS. Run: node e2e/bridge.mjs [dark|light|times|pile|swipe|keys|approve|states|tasks|task|usage|project|phone|races|many ...]   (no group = all, side by side)
+// Screenshots to $SHOTS. Run: node e2e/bridge.mjs [dark|light|times|pile|swipe|keys|approve|states|tasks|task|usage|project|phone|races|many|fit ...]   (no group = all, side by side)
 import http from "node:http"; import fs from "node:fs"; import path from "node:path";
 const { chromium } = await import(process.env.PW ?? "playwright");
 const dist = new URL("../dist/", import.meta.url).pathname, shots = process.env.SHOTS ?? "shots"; fs.mkdirSync(shots, { recursive: true });
@@ -473,6 +473,25 @@ GROUPS.many = async () => {
     if (vp === WIDE) await p.locator(".view-head .seg button", { hasText: "Map" }).click(); else await seg(p, "Day");
     const mid = await p.evaluate(async () => { const e = document.querySelector(".tm"); const steps = []; for (let i = 0; i < 25; i++) { const t = performance.now(); e.value = +e.min + ((e.max - e.min) * i) / 25; e.dispatchEvent(new Event("input", { bubbles: true })); await Promise.resolve(); document.body.offsetHeight; steps.push(performance.now() - t); await new Promise((r) => requestAnimationFrame(r)); } return steps.sort((a, b) => a - b)[12]; });
     ok(mid < 150, `${tag}: dragging the time, a step takes ${Math.round(mid)} ms`); ok(!(await overflow(p)), `${tag}: no sideways scroll`); await shot(p, `many-${vp.width}`); }));
+};
+
+// From the design check: nothing scrolls into emptiness, nothing is cut, Later isn't an answer.
+GROUPS.fit = async () => {
+  const long = "Running: cd /home/ann/workspace/a-very-long-folder-name/another-one/and-one-more; sed -n 1,200p src/components/BridgeComponentWithALongName.svelte";
+  await Promise.all([["1280", SMALL], ["390", PHONE]].map(async ([n, vp]) => {
+    const w = world({ many: 60 }); Object.assign(w.tasks.find((t) => t.id === 411), { phase: long }); w.threads.forEach((t) => (t.title = `${t.title}, and everything else that was asked together with it`));
+    const { p } = await open(w, vp, { scheme: "light" }), phone = vp === PHONE;
+    const tall = () => p.evaluate(() => [document.documentElement, ...document.querySelectorAll(".br-body")].filter((e) => e.scrollHeight > e.clientHeight + 1).map((e) => `${e.className} ${e.scrollHeight}/${e.clientHeight}`).join("; "));
+    ok(!(await tall()), `${n}: the Bridge doesn't scroll into emptiness`, await tall()); await shot(p, `fit-map-${n}`);
+    await p.locator('.node:visible[aria-label^="Developer"]').click(); await p.locator(".job .n-open").click(); await p.waitForTimeout(300);
+    ok(!(await tall()), `${n}: nor with a Bot's panel open`, await tall()); ok(!(await overflow(p)) && await p.locator(".job textarea").evaluate((e) => e.getBoundingClientRect().right <= innerWidth && e.getBoundingClientRect().right <= e.closest(".in-body").getBoundingClientRect().right), `${n}: a long command doesn't cut the note field`); await shot(p, `fit-panel-${n}`);
+    ok(await p.locator(".in-body .notice .btn").evaluate((e) => e.offsetHeight < 50 && e.scrollWidth <= e.clientWidth), `${n}: Answer stays one word`);
+    await p.keyboard.press("Escape"); await p.keyboard.press("Escape"); await p.locator(".br-bot").waitFor({ state: "detached" }); if (phone) await seg(p, "Decide");
+    await p.locator(".behind button", { hasText: "Business" }).click(); await p.waitForTimeout(500);
+    const at = await p.locator(".pile .ask:not(.leaving)").evaluate((c) => { const box = (e) => e.getBoundingClientRect(), o = [...c.querySelectorAll(".opt")].map(box), dt = box(c.querySelector(".facts dt")), r = document.createRange(); r.selectNodeContents(c.querySelector(".facts .link")); const l = r.getClientRects();
+      return { full: o.every((b) => Math.abs(b.width - box(c.querySelector(".ask-opts")).width) < 1), below: box(c.querySelector(".later")).top >= o.at(-1).bottom, lines: l.length, off: Math.round(l[0].bottom - dt.bottom) }; });
+    ok(at.full && at.below, `${n}: answers take the whole row, Later comes after them`, JSON.stringify(at)); ok(at.lines > 1 && Math.abs(at.off) <= 3, `${n}: For is level with the title's first line`, JSON.stringify(at)); await shot(p, `fit-pile-${n}`);
+  }));
 };
 
 const pick = process.argv.slice(2);
