@@ -59,6 +59,20 @@ async function open(n, w = 390, h = 844) {
 const chat = (p, name) => p.locator(".bot-row", { hasText: name }).first().tap();
 
 const sections = {
+  /** What the browser really receives, and that updates still come at once. */
+  async gzip() {
+    const n = await line(), p = await open(n), got = {}, s = await p.context().newCDPSession(p), url = {};
+    await s.send("Network.enable"); await s.send("Network.setCacheDisabled", { cacheDisabled: true }); await s.send("Network.setBypassServiceWorker", { bypass: true });
+    s.on("Network.responseReceived", (e) => { url[e.requestId] = [new URL(e.response.url).pathname, e.response.headers["content-encoding"] ?? e.response.headers["Content-Encoding"] ?? ""]; });
+    s.on("Network.loadingFinished", (e) => { if (url[e.requestId]) got[url[e.requestId][0]] = { enc: url[e.requestId][1], bytes: e.encodedDataLength }; });
+    await p.reload(); await p.locator(".bot-row").first().waitFor(); await sleep(800);
+    const size = (f) => fs.statSync(`${web}/${f}`).size;
+    for (const f of ["app.js", "styles.css"]) ok(got[`/${f}`]?.enc === "gzip" && got[`/${f}`].bytes * 2 < size(f), `${f}: ${got[`/${f}`]?.bytes} bytes on the wire for ${size(f)}`);
+    ok(Object.values(url).some(([u, enc]) => u === "/api/events" && !enc), "the live stream is not compressed");
+    await chat(p, "Home"); await sleep(500); await post("/api/bots/t0000008/messages", { text: "live now" });
+    const ms = await within(3000, () => p.getByText("live now").first().isVisible()); ok(ms !== null && ms < 1000, `an update shows at once (${ms} ms)`);
+    await p.context().close();
+  },
   /** Opening the app while the server can't be reached: a waiting page that ends by itself. */
   start: () => Promise.all(["502", "down", "hang"].map(async (m) => {
     const n = await line(), c = (await open(n)).context(), p = await c.newPage();

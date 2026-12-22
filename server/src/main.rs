@@ -8,6 +8,7 @@ mod db;
 mod load;
 mod login;
 mod health;
+mod gzip;
 mod frontend;
 mod profile;
 mod prompt;
@@ -295,6 +296,7 @@ async fn main() {
         .route("/icon-512.png", get(web))
         .route("/icon-maskable-512.png", get(web))
         .route("/apple-touch-icon.png", get(web))
+        .layer(middleware::from_fn(gzip::gzip))
         .with_state(app.clone());
 
     app.recover();
@@ -515,10 +517,10 @@ async fn web(uri: axum::http::Uri, headers: axum::http::HeaderMap) -> Response {
         Some(dir) => std::fs::read(dir.join(file)).unwrap_or_default(),
         None => body.to_vec(),
     };
-    // Fixed names (no hash in them): the browser asks again every time and gets a 304 while the file is the same.
+    // Fixed names (no hash in them): the browser asks again every time and gets a 304 while the file is the same (weak: gzipped or not).
     let tag = format!("\"{:016x}\"", body.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3))); // FNV-1a
-    let same = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(',').any(|t| t.trim() == tag));
-    let head = [(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-cache"), (header::ETAG, &tag)];
+    let same = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(',').any(|t| t.trim().ends_with(&tag)));
+    let head = [(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-cache"), (header::ETAG, &format!("W/{tag}"))];
     // The worker controls the whole origin (its path is the root already; said out loud so a proxy prefix can't narrow it silently).
     let scope = (file == "sw.js").then_some(("service-worker-allowed", "/"));
     if same {

@@ -80,7 +80,7 @@ Settings are in [.env.example](../.env.example). Keep `botctl` next to `botd`: t
 - Run it under systemd with `Restart=always`. It shuts down cleanly on SIGTERM.
 - Put HTTPS in front (e.g. Caddy) and set `AUTH_PASSWORD` and `HOST=0.0.0.0`, or keep `HOST=127.0.0.1` behind the proxy. The app shows its own login page for that password (see Login below); the proxy must not add its own Basic auth, or the browser's popup comes back.
 - Set `ALLOWED_HOSTS` to the Host the proxy forwards (Caddy forwards the public name): botd answers 403 to other Host headers, so a web page can't reach it through DNS rebinding. `botctl` calls `127.0.0.1:PORT`, always allowed.
-- Proxies must not buffer `/api/events` (it's an SSE stream).
+- Proxies must not buffer `/api/events` (it's an SSE stream), nor compress it. botd itself gzips the app's files and the API's JSON from 1 KB (`server/src/gzip.rs`), never a stream: the proxy needs no compression.
 - Set `TZ` to the user's time zone. Routines use it.
 - Backups: botd makes its own (see Backups below), on the same disk. Copy them off the machine too (download from the app, or the host's own backup). `DATA_DIR/project/`, `knowledge/` and the Bots' browser profiles are not in them: they belong to the host's backup. `WORKSPACE_DIR` is the Bots' scratch and files.
 - `GET /healthz` returns `{"ok":true}` without auth.
