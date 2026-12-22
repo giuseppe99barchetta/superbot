@@ -363,6 +363,7 @@ impl App {
             v["working"] = json!(true);
             v["status"] = json!(run.status);
             v["draft"] = json!(run.draft);
+            v["thread"] = json!(self.db.message(run.message).map(|m| m.thread));
         }
         v
     }
@@ -536,7 +537,7 @@ impl App {
                 let abort = run.abort.clone();
                 s.run = Some(run);
                 self.cfg.load.publish(&st.work());
-                self.send(json!({ "type": "status", "botId": bot_id, "working": true, "status": "Thinking", "active": st.active(&bot_id) }));
+                self.send(json!({ "type": "status", "botId": bot_id, "working": true, "status": "Thinking", "thread": msg.thread, "active": st.active(&bot_id) }));
                 (msg, abort)
             };
             self.db.set_status(msg.id, "running");

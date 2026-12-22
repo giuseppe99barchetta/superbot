@@ -4,7 +4,7 @@ import { progressLine, quote, retryTarget } from "./msg.ts";
 import type { Message } from "./types.ts";
 
 const m = (id: number, role: Message["role"], text = "t", error = false): Message =>
-  ({ id, botId: "b", role, text, question: null, error, fromBot: null, replyTo: null, at: id });
+  ({ id, botId: "b", role, text, question: null, error, fromBot: null, replyTo: null, thread: id, at: id });
 
 test("quote: every line, blank lines kept, cut after 20", () => {
   assert.equal(quote("a\n\nb"), "> a\n>\n> b");
@@ -16,9 +16,11 @@ test("quote: every line, blank lines kept, cut after 20", () => {
 });
 
 test("retry: last unanswered user message, or the failed answer; never while working", () => {
-  assert.deepEqual(retryTarget([m(1, "user", "hi")], false), { id: 1, text: "hi" });
-  assert.deepEqual(retryTarget([m(1, "user", "hi"), m(2, "bot", "oops", true)], false), { id: 2, text: "hi" });
+  assert.deepEqual(retryTarget([m(1, "user", "hi")], false), { id: 1, text: "hi", thread: 1 });
+  assert.deepEqual(retryTarget([m(1, "user", "hi"), m(2, "bot", "oops", true)], false), { id: 2, text: "hi", thread: 1 });
   assert.equal(retryTarget([m(1, "user", "hi"), m(2, "bot", "ok")], false), null);
+  const failed = { ...m(3, "bot", "oops", true), replyTo: 1 };
+  assert.deepEqual(retryTarget([m(1, "user", "first"), m(2, "user", "second"), failed], false), { id: 3, text: "first", thread: 1 }, "the one it answered");
   assert.equal(retryTarget([m(1, "user", "hi")], true), null);
   assert.equal(retryTarget(undefined, false), null);
 });

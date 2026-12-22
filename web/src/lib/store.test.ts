@@ -70,7 +70,7 @@ const bot = (id: string, more: Partial<Bot> = {}): Bot => ({
   unread: false, preview: "", working: false, active: 0, pending: [], ...more,
 });
 const msg = (id: number, botId = "p", more: Partial<Message> = {}): Message => ({
-  id, botId, role: "bot", text: `m${id}`, question: null, error: false, fromBot: null, replyTo: null, at: id, ...more,
+  id, botId, role: "bot", text: `m${id}`, question: null, error: false, fromBot: null, replyTo: null, thread: id, at: id, ...more,
 });
 const state = (bots: Bot[]) => ({ me: { name: "Ann" }, harnesses: ["claude"], defaultHarness: "claude", bots, paused: {} });
 const tick = () => new Promise((r) => setImmediate(r));
@@ -701,4 +701,83 @@ test("awayLines: only what is above 0, plural right", () => {
   assert.deepEqual(awayLines(AWAY), ["4 tasks: 3 done, 1 failed", "1 approval expired", "5 new messages", "≈ $0.42 API-equivalent"]);
   assert.deepEqual(awayLines({ ...AWAY, tasks: { done: 0, failed: 1, cancelled: 0, items: [] }, approvalsExpired: 0, newMessages: 1, errors: 2, costUsd: null }), ["1 task: 1 failed", "2 errors", "1 new message"]);
   assert.deepEqual(awayLines({ since: 1, tasks: { done: 0, failed: 0, cancelled: 0, items: [] }, approvalsExpired: 0, errors: 0, newMessages: 0, costUsd: null }), []);
+});
+
+// ---- Threads ----
+const flush = async () => { for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r)); };
+const thread = (id: number, more = {}) => ({ id, botId: "p", title: `T${id}`, at: id, lastAt: id, state: "closed", tasks: 0, openTasks: 0, cards: 0, bots: ["p"], costUsd: null, ...more });
+async function chat() {
+  saved.clear(); bodies.length = 0;
+  routes = { "/api/state": state([bot("p", { primary: true }), bot("q")]), "/api/bots/p/messages": [msg(1, "p", { role: "user" }), msg(2, "p", { role: "user" }), msg(3, "p", { thread: 1 })],
+    "/api/bots/q/messages": [], "/api/threads?bot=p": [thread(2), thread(1)], "/api/threads?bot=q": [], "/api/bots/p/messages?thread=1": [msg(1, "p", { role: "user" }), msg(3, "p", { thread: 1 })] };
+  const s = new Store();
+  await s.load(); await flush();
+  return s;
+}
+
+test("destination: per Bot, kept with the draft in this browser; sending with everything shown goes back to a new thread", async () => {
+  const s = await chat();
+  assert.deepEqual(s.threadList.map((x) => [x.t.id, x.color]), [[2, 2], [1, 1]]);
+  s.input = "go on"; s.aim(1);
+  assert.equal(new Store().toOf("p"), 1, "a reload finds it");
+  assert.equal(s.toOf("q"), null);
+  routes["/api/bots/p/messages"] = { id: 9, botId: "p" };
+  assert.equal(await s.send(), true);
+  assert.deepEqual([bodies.at(-1).text, bodies.at(-1).thread, s.toOf("p"), saved.has("to:p")], ["go on", 1, null, false]);
+  s.input = "new one"; await s.send();
+  assert.ok(!("thread" in bodies.at(-1)));
+});
+
+test("a message that didn't go is sent again to the same thread, with the same id; another destination is another message", async () => {
+  const s = await chat();
+  s.input = "hi"; s.aim(1);
+  routes["/api/bots/p/messages"] = refuse(502);
+  await s.send();
+  assert.equal(s.sending.p.state, "unsure");
+  await s.resend("p");
+  assert.deepEqual([bodies[0].clientId === bodies[1].clientId, bodies[1].thread], [true, 1]);
+  s.aim(2);
+  assert.equal(s.sending.p, undefined, "the old error is about another message");
+  await s.send();
+  assert.deepEqual([bodies[2].thread, bodies[2].clientId === bodies[0].clientId], [2, false], "botd refuses one id for two threads");
+});
+
+test("one thread alone: its messages and destination; leaving it keeps the thread of a draft, and only then", async () => {
+  const s = await chat();
+  s.showThread(1); await flush();
+  assert.deepEqual([s.onlyList?.map((m) => m.id), s.toOf("p"), s.shows(msg(4, "p", { thread: 1 })), s.shows(msg(5))], [[1, 3], 1, true, false]);
+  s.apply({ type: "message", message: msg(6, "p", { thread: 2 }) }); s.apply({ type: "message", message: msg(7, "p", { thread: 1 }) });
+  assert.deepEqual({ ...s.news }, { 2: 1 });
+  routes["/api/bots/p/messages"] = { id: 9, botId: "p" };
+  s.input = "more"; await s.send();
+  assert.deepEqual([bodies.at(-1).thread, s.toOf("p")], [1, 1], "still in it, so the next one goes there too");
+  s.input = "half a"; s.showThread(null);
+  assert.deepEqual([s.only, s.toOf("p"), s.input, { ...s.news }], [null, 1, "half a", {}]);
+  s.showThread(1); s.input = ""; s.showThread(null);
+  assert.equal(s.toOf("p"), null);
+  s.showThread(1); s.openChat("q");
+  assert.equal(s.only, null, "another chat shows everything");
+});
+
+test("quote, retry and dismiss go to the thread of what they are about", async () => {
+  const s = await chat();
+  routes["/api/bots/p/messages"] = { id: 9, botId: "p" };
+  s.addQuote("words", 2);
+  assert.equal(s.toOf("p"), 2);
+  s.input = "";
+  await s.retryText("p", "again", 1);
+  assert.deepEqual([bodies.at(-1).text, bodies.at(-1).thread], ["again", 1]);
+  await s.dismissCard("p", 3);
+  assert.deepEqual(bodies.at(-1), { text: "", answer: { messageId: 3, dismiss: true } });
+  routes["/api/bots/p/messages"] = refuse(400, "no");
+  await s.dismissCard("p", 3);
+  assert.match(s.toasts.at(-1)!.text, /Couldn't dismiss: no/);
+});
+
+test("the chat without the threads list works as before", async () => {
+  const s = await chat();
+  routes["/api/threads?bot=p"] = {}; // an odd answer; and a failed read
+  s.threads = {}; await s.fetchThreads();
+  delete routes["/api/threads?bot=p"]; await s.fetchThreads();
+  assert.deepEqual([s.threadList, s.stale], [[], false]);
 });

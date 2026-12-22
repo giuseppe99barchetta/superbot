@@ -18,3 +18,7 @@ A chat mixes answers to different requests. What links a result to its request w
 
 - Threads worked out at every read: recursive queries, a slow filter.
 - An SQLite trigger: complicates restoring and checking backups.
+
+## In the browser
+- The chat stays in time order: a coloured line in the margin and a title say which thread each piece belongs to. Results and in-between bubbles fold into one line; the user's words, cards, errors and the last bubble of each turn never do.
+- With fewer than two threads none of this shows. The composer always says where the message goes, and a new thread is the default.

@@ -3,6 +3,7 @@
 /** A card waiting for the user, as bot_view lists it (newest 20). */
 export interface PendingCard {
   id: number; // the message that carries it
+  thread?: number; // the request it belongs to
   title: string;
   options: string[];
   approval?: boolean;
@@ -30,6 +31,7 @@ export interface Bot {
   pending: PendingCard[];
   status?: string; // while working
   draft?: string; // while working
+  thread?: number | null; // while working: the thread its chat answers in
   budgetUsd?: number | null; // daily budget; an older server leaves it out
 }
 
@@ -54,7 +56,24 @@ export interface Message {
   replyTo: number | null;
   /** A task's progress bubble: `replyTo` is the task. */
   progress?: boolean;
+  /** The message that opened the request this one belongs to (ADR 0020). */
+  thread: number;
   at: number;
+}
+
+/** GET /api/threads: one request of the user and all it led to, in every chat. */
+export interface Thread {
+  id: number;
+  botId: string; // the chat it was opened in
+  title: string;
+  at: number;
+  lastAt: number;
+  state: "waits" | "running" | "closed";
+  tasks: number;
+  openTasks: number;
+  cards: number;
+  bots: string[];
+  costUsd: number | null;
 }
 
 export type TaskStatus = "queued" | "running" | "done" | "failed" | "cancelled" | "interrupted";
@@ -272,9 +291,9 @@ export type ServerEvent =
   | { type: "bot"; bot: Bot }
   | { type: "botDeleted"; botId: string }
   | { type: "draft"; botId: string; text: string }
-  | { type: "status"; botId: string; working: boolean; status?: string; active?: number }
+  | { type: "status"; botId: string; working: boolean; status?: string; active?: number; thread?: number }
   | { type: "harness_paused"; harness: string; until: number | null }
-  | { type: "task"; id: number; bot: string; status: TaskStatus }
+  | { type: "task"; id: number; bot: string; status: TaskStatus; thread?: number }
   | { type: "taskDraft"; id: number; bot: string; text: string }
   | { type: "budget"; botId: string; spentUsd: number; budgetUsd: number }
   | { type: "routine"; botId: string; id: string; enabled: boolean | null }

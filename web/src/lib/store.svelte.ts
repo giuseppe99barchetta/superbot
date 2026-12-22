@@ -2,9 +2,10 @@
 // Ported from the old web/app.js: same reads, same order rules, same retries.
 import * as api from "./api.ts";
 import type { BotPatch } from "./api.ts";
-import type { Bot, TaskStatus, Limits, Message, PendingCard, Routine, ServerEvent, Task, TaskDetail } from "./types.ts";
+import type { Bot, TaskStatus, Limits, Message, PendingCard, Routine, ServerEvent, Task, TaskDetail, Thread } from "./types.ts";
 import { move, settle } from "./motion.ts";
 import { quote } from "./msg.ts";
+import { colors, ordered, stateOf, titleOf } from "./threads.ts";
 import { money, sumCost } from "./format.ts";
 import { taskDraft } from "./taskdraft.svelte.ts";
 import { away } from "./away.svelte.ts";
@@ -37,7 +38,7 @@ const status = (err: unknown) => (err as { status?: number })?.status;
 export const MAX_TEXT = 100_000;
 /** A message on its way, or why it didn't go: "busy" while the request is out; "failed" refused for sure (4xx),
  *  Retry; "unsure" no answer came, it may have arrived: check the chat first; "toolong" never sent (over 10 MB even as a file). A text over MAX_TEXT goes as a .txt: `path` is its upload, kept for a retry. */
-export type Sending = { text: string; state: "busy" | "failed" | "unsure" | "toolong"; error: string; clientId?: string; path?: string; name?: string };
+export type Sending = { text: string; state: "busy" | "failed" | "unsure" | "toolong"; error: string; clientId?: string; thread?: number; path?: string; name?: string };
 const MAX_FILE = 10 * 1024 * 1024; // the server's upload limit
 const pad = (n: number) => String(n).padStart(2, "0");
 /** A message's own id, so the server takes it once. getRandomValues, unlike randomUUID, works on plain http too. */
@@ -133,7 +134,11 @@ export class Store {
     this.go("workspace");
   }
   async loadConversation(id: string) {
-    if (!this.messages[id]) await this.read(async () => { this.messages[id] ??= await api.getMessages(id); });
+    if (this.messages[id]) return this.refresh(this.fetchThreads);
+    await this.read(async () => {
+      const [list] = await Promise.all([api.getMessages(id), this.fetchThreads()]); // together: the chat shows once, already in threads
+      this.messages[id] ??= list;
+    });
   }
   compact = $state(ls.get("density") === "compact");
   taskAlerts = $state(ls.get("taskAlerts") === "on");
@@ -161,6 +166,15 @@ export class Store {
   uploading = $state<Record<string, boolean>>({});
   answering = $state<Record<number, number>>({}); // card message id -> option sent from here
   toasts = $state<{ id: number; text: string; action?: { label: string; run: () => void } }[]>([]);
+
+  // ---- Threads (ADR 0020) ----
+  threads = $state<Record<string, Thread[]>>({}); // botId -> the user's requests that show in its chat, last active first
+  threadColors = $state<Record<number, number>>({});
+  only = $state<number | "routines" | null>(null); // the open chat shows just this thread
+  onlyList = $state<Message[] | null>(null); // its messages as read from the server, null = not yet
+  to = $state<Record<string, number | null>>({}); // botId -> the thread the draft goes to (null: a new one), also kept in this browser
+  news = $state<Record<number, number>>({}); // thread -> what came there while another one was shown alone
+  threadList = $derived(ordered((this.threads[this.activeId ?? ""] ?? []).map((t) => ({ t, st: stateOf(t, this.bot(t.botId)), color: this.threadColors[t.id] ?? 1 }))));
 
   // ---- Bot panel (details) and screen ----
   details = $state({ bot: null as string | null, tab: "activity", all: false, routines: null as Routine[] | null, usage: null as { tokens: number; runs: number; cost: number | null } | null });
@@ -251,6 +265,8 @@ export class Store {
         if (Array.isArray(own) && !own.some((x) => x.id === m.id)) own.push(m); // the open task's list grows live
         if (m.role === "bot" && !m.progress) delete this.drafts[m.botId];
         if (m.role === "bot" && !m.error && !m.question && !m.progress && i < 0) this.lastSuccess[m.botId] = Date.now();
+        if (list && i < 0 && m.botId === this.activeId && m.role !== "user" && !m.progress && !this.shows(m)) this.news[m.thread] = (this.news[m.thread] ?? 0) + 1;
+        if (!m.progress) this.refresh(this.fetchThreads);
         if (e.bot) this.upsertBot(e.bot);
         if (m.botId === this.activeId) this.markRead();
         break;
@@ -266,7 +282,7 @@ export class Store {
       case "status": {
         this.record(e.botId,e.working ? e.status || "Working" : "Idle");
         const b = this.bot(e.botId);
-        if (b) Object.assign(b, { working: e.working, status: e.status, active: e.active ?? b.active });
+        if (b) Object.assign(b, { working: e.working, status: e.status, active: e.active ?? b.active, thread: e.working ? e.thread ?? b.thread : undefined });
         if (!e.working) delete this.drafts[e.botId];
         if ("active" in e) delete this.stops[`chat-${e.botId}`]; // that run is over: this is the next one, or none
         break;
@@ -281,6 +297,7 @@ export class Store {
         this.record(e.bot,e.status,e.id);
         if (e.status === "done") this.lastSuccess[e.bot] = Date.now();
         if (e.status !== "running" && e.status !== "queued") delete taskDraft[e.id];
+        this.refresh(this.fetchThreads);
         if (e.bot === this.details.bot || this.allTasks()) this.refresh(this.fetchTasks);
         if (this.view === "tasks" || this.view === "team" || this.view === "workspace" || this.view === "inbox") this.refresh(this.fetchBoard);
         break;
@@ -303,7 +320,7 @@ export class Store {
 
   upsertBot(b: Bot) {
     const i = this.bots.findIndex((x) => x.id === b.id);
-    if (i >= 0) this.bots[i] = { ...this.bots[i], ...b, attention: b.attention }; // left out by the server when nothing waits
+    if (i >= 0) this.bots[i] = { ...this.bots[i], ...b, attention: b.attention, thread: b.thread }; // left out by the server when nothing waits, or it is idle
     else this.bots.push(b);
   }
 
@@ -366,7 +383,7 @@ export class Store {
         const ids = state.bots.map((b) => b.id).filter((id) => this.messages[id] || id === this.activeId);
         if (this.panel === "details" && state.bots.some((b) => b.id === this.details.bot)) { await this.fetchTasks(); await this.fetchRoutines(); }
         if (this.view === "tasks" || this.view === "team" || this.view === "workspace") await this.fetchBoard();
-        const lists = await Promise.all(ids.map((id) => api.getMessages(id)));
+        const [lists] = await Promise.all([Promise.all(ids.map((id) => api.getMessages(id))), this.fetchThreads(), this.fetchOnly().catch(() => {})]);
         this.me = state.me;
         this.harnesses = state.harnesses;
         this.defaultHarness = state.defaultHarness;
@@ -411,11 +428,12 @@ export class Store {
 
   /** Phone: shows what the history entry says. True when the pane changed. */
   followHistory() {
-    const { depth: level = 0, panel = null, view, task = null } = history.state ?? {};
+    const { depth: level = 0, panel = null, view, task = null, thread = null } = history.state ?? {};
     const was = this.pane;
     this.pane = level === 0 ? "list" : level === 1 ? "main" : "panel";
     if (view) this.view = view;
     if (view === "tasks") this.tasksSel = task;
+    if (level < 2) this.#setOnly(thread);
     if ((view === "tasks" || view === "team" || view === "workspace" || view === "inbox") && this.board === null) this.loadBoard();
     if (panel !== "details" && this.panel === "details") this.hideDetails();
     if (panel !== "screen" && this.panel === "screen") this.hideScreen();
@@ -474,6 +492,7 @@ export class Store {
     if (!this.bot(id)) id = this.primary?.id ?? null;
     if (!id) return;
     const changed = this.activeId !== id;
+    if (changed) this.#setOnly(null);
     this.activeId = id;
     ls.set("activeBot", id);
     // What happened since the last visit, asked before the visit is recorded (markRead): the card goes away with the next look.
@@ -489,6 +508,7 @@ export class Store {
   openChat(id: string | null | undefined, mid?: number) {
     this.target = id && mid != null ? { bot: id, id: mid } : null;
     this.#toOpen = null;
+    this.#setOnly(null);
     this.view = "chat";
     this.goTo(1);
     this.open(id ?? null);
@@ -519,6 +539,62 @@ export class Store {
     ls.set(`draft:${id}`, v || null);
     if (this.sending[id]?.state !== "busy") delete this.sending[id]; // the text changed: the old error is about another one
   }
+  // ---- Threads: which one shows alone, and where what you write goes ----
+  fetchThreads = async (id = this.activeId) => {
+    const list = id && await api.getThreads(id).catch(() => null); // a hint: without it the chat stays as it was
+    if (!id || !Array.isArray(list)) return;
+    this.threadColors = colors(this.threadColors, list.map((t) => t.id));
+    this.threads[id] = list;
+  };
+  /** The whole thread: what the chat has loaded may not reach its start. */
+  fetchOnly = async () => {
+    const id = this.activeId, v = this.only;
+    if (!id || typeof v !== "number") return;
+    const list = await api.getThreadMessages(id, v);
+    if (this.activeId === id && this.only === v) this.onlyList = list;
+  };
+  isRoutine = (thread: number) => !!this.messages[this.activeId ?? ""]?.some((m) => m.id === thread && m.role === "routine");
+  /** Is this message among those the open chat shows now? */
+  shows = (m: Message) => this.only === null || (this.only === "routines" ? m.role === "routine" || this.isRoutine(m.thread) : m.thread === this.only);
+  threadTitle = (id: number) => this.threads[this.activeId ?? ""]?.find((t) => t.id === id)?.title
+    || titleOf((this.onlyList ?? []).concat(this.messages[this.activeId ?? ""] ?? []).find((m) => m.id === id));
+
+  /** The open chat with one thread alone, the routines, or everything (null). On a phone it is a step in: Back leaves it. */
+  showThread(v: number | "routines" | null) {
+    if (v === this.only) return;
+    this.#setOnly(v);
+    if (!this.phone) return;
+    const inside = history.state?.thread != null;
+    if (v !== null) nav.write(!inside, { depth: 1, panel: null, view: "chat", thread: v });
+    else if (inside) history.back();
+  }
+  #setOnly(v: number | "routines" | null) {
+    const id = this.activeId;
+    if (!id || v === this.only) return;
+    this.only = v;
+    this.onlyList = null;
+    if (v === null) this.news = {};
+    else delete this.news[v as number];
+    if (typeof v === "number") {
+      this.setTo(id, v);
+      this.read(this.fetchOnly).catch(() => this.toast("Couldn't load the older messages of this thread."));
+    } else if (!this.draftOf(id).trim()) this.setTo(id, null); // a draft keeps the thread it was written for
+  }
+
+  toOf = (id: string | null) => { const v = id ? this.to[id] : null; return v === undefined ? Number(ls.get(`to:${id}`)) || null : v; };
+  setTo(id: string, thread: number | null) {
+    if (this.toOf(id) === thread) return;
+    this.to[id] = thread;
+    ls.set(`to:${id}`, thread === null ? null : `${thread}`);
+    if (this.sending[id]?.state !== "busy") delete this.sending[id]; // the old error is about another message
+  }
+  /** The user chose where the open chat's draft goes. Another thread than the one shown alone: everything shows again. */
+  aim(thread: number | null) {
+    if (!this.activeId || this.sending[this.activeId]?.state === "busy") return;
+    if (this.only !== null && this.only !== thread) this.showThread(null);
+    this.setTo(this.activeId, thread);
+  }
+
   /** The open Bot's composer text. */
   get input() { return this.draftOf(this.activeId); }
   set input(v: string) { if (this.activeId) this.setDraft(this.activeId, v); }
@@ -527,6 +603,8 @@ export class Store {
   enterHeld: string | null = null;
   /** Another tab wrote a draft: follow it, unless this tab is sending that Bot's text or its Enter is down. */
   followDraft = (e: StorageEvent) => {
+    const to = e.key?.startsWith("to:") ? e.key.slice(3) : null; // its thread comes with it
+    if (to && this.sending[to]?.state !== "busy" && this.enterHeld !== to) this.setTo(to, Number(e.newValue) || null);
     const id = e.key?.startsWith("draft:") ? e.key.slice(6) : null;
     if (id && this.sending[id]?.state !== "busy" && this.enterHeld !== id) this.inputs[id] = e.newValue ?? "";
   };
@@ -553,16 +631,17 @@ export class Store {
   async send(id = this.activeId, text = this.draftOf(id).trim(), again = false) {
     if (!id || !this.bot(id) || !text || this.draftOf(id).trim() !== text || this.sending[id]?.state === "busy" || this.uploading[id]) return false;
     if (this.sending[id]?.state === "unsure" && this.sending[id]!.text === text && !again) return false; // it may have arrived: only Send again repeats it
-    const prev = this.sending[id];
+    const prev = this.sending[id]?.text === text ? this.sending[id] : undefined;
+    const thread = again && prev ? prev.thread : this.toOf(id) ?? undefined;
     const long = [...text].length > MAX_TEXT;
     if (long && new TextEncoder().encode(text).length > MAX_FILE) {
       this.sending[id] = { text, state: "toolong", error: `Too large to send, even as a file: the limit is 10 MB. Shorten it or send it in parts.` };
       return false;
     }
     // The same text again, after it failed or may have arrived, keeps its id: botd won't post it twice.
-    const clientId = (prev?.text === text && prev.clientId) || newClientId();
-    let { path, name } = prev?.text === text ? prev : ({} as Sending);
-    this.sending[id] = { text, state: "busy", error: "", clientId, path, name };
+    const clientId = (prev?.thread === thread && prev?.clientId) || newClientId();
+    let { path, name } = prev ?? ({} as Sending);
+    this.sending[id] = { text, state: "busy", error: "", clientId, thread, path, name };
     let body = text.startsWith("//") ? text.slice(1) : text; // "//x" sends "/x" as written
     if (long) {
       try {
@@ -572,7 +651,7 @@ export class Store {
           path = (await api.uploadAttachment(id, new File([text], name, { type: "text/plain" }))).path;
         }
       } catch (err) {
-        this.sending[id] = { text, state: "failed", error: `Couldn't upload the text as a file: ${message(err)}. Your message is still here.`, clientId };
+        this.sending[id] = { text, state: "failed", error: `Couldn't upload the text as a file: ${message(err)}. Your message is still here.`, clientId, thread };
         return false;
       }
       this.sending[id] = { ...this.sending[id]!, path, name };
@@ -580,13 +659,13 @@ export class Store {
     }
     try {
       // botd confirms with the queued message (202); anything else, e.g. a proxy's 200 login page, isn't a confirmation.
-      const m = (await api.sendMessage(id, body, undefined, clientId)) as Partial<Message> | null; // "//x" sends "/x" as written
+      const m = (await api.sendMessage(id, body, undefined, clientId, thread)) as Partial<Message> | null; // "//x" sends "/x" as written
       if (typeof m?.id !== "number" || m.botId !== id) throw new Error("no confirmation");
     } catch (err) {
       const s = status(err);
       this.sending[id] = s && s < 500
-        ? { text, state: "failed", error: `Couldn't send: ${message(err)}. Your message is still here.`, clientId, path, name }
-        : { text, state: "unsure", error: "Not sure it was sent: check the chat first. Your message is still here.", clientId, path, name };
+        ? { text, state: "failed", error: `Couldn't send: ${message(err)}. Your message is still here.`, clientId, thread, path, name }
+        : { text, state: "unsure", error: "Not sure it was sent: check the chat first. Your message is still here.", clientId, thread, path, name };
       return false;
     }
     delete this.sending[id];
@@ -594,6 +673,10 @@ export class Store {
     // Memory and storage apart: another tab may have written a new draft for this Bot meanwhile.
     if (this.inputs[id]?.trim() === text) delete this.inputs[id]; // then the field shows what storage holds
     if (ls.get(`draft:${id}`)?.trim() === text) ls.set(`draft:${id}`, null);
+    // With everything shown the next message opens a new thread again; a thread shown alone keeps its own.
+    const alone = id === this.activeId && this.only !== null;
+    if (!alone && this.toOf(id) === (thread ?? null)) this.setTo(id, null);
+    if (alone && this.only === "routines" && thread === undefined) this.showThread(null); // or your own message would be out of sight
     return true;
   }
   /** Retry, or Send again: only the text that didn't go, of that Bot. */
@@ -621,6 +704,15 @@ export class Store {
     }
   }
 
+  /** Drops a question or handoff that is no longer needed: the Bot isn't started for it. */
+  async dismissCard(botId: string, messageId: number) {
+    try { await api.sendMessage(botId, "", { messageId, dismiss: true }); }
+    catch (err) {
+      this.toast(status(err) === 409 ? message(err) : `Couldn't dismiss: ${message(err)}`);
+      if (status(err) === 409) this.load();
+    }
+  }
+
   /** Fills an empty composer, e.g. from a suggestion. Never over a draft or a message on its way: false then. */
   prefill(text: string) {
     const id = this.activeId;
@@ -630,19 +722,21 @@ export class Store {
     return true;
   }
 
-  /** Puts a quote of `text` above what is written; the text stays. False while a message is on its way. */
-  addQuote(text: string) {
+  /** Puts a quote of `text` above what is written; the text stays, and goes to the quoted thread. False while a message is on its way. */
+  addQuote(text: string, thread: number | null = null) {
     const id = this.activeId;
     if (!id || this.sending[id]?.state === "busy") return false;
+    if (thread !== null) this.aim(thread);
     this.input = `${quote(text)}\n\n${this.input}`;
     if (this.phone && this.panel) this.closePanel();
     return true;
   }
-  /** Sends `text` again, from an empty composer only: a draft is never replaced. */
-  async retryText(id: string, text: string) {
+  /** Sends `text` again in its thread, from an empty composer only: a draft is never replaced. */
+  async retryText(id: string, text: string, thread: number | null = null) {
     if (this.sending[id]?.state === "busy") return false;
     if (this.draftOf(id).trim() && this.draftOf(id).trim() !== text) { this.toast("Send or clear what you are writing first."); return false; }
     this.setDraft(id, text);
+    this.setTo(id, thread);
     return this.send(id, text);
   }
 

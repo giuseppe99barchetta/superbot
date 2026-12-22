@@ -53,6 +53,7 @@ const PAIRS = [
   ["line-strong", "bg", 3, "control edge"], ["line-strong", "bg-raised", 3, "control edge on cards"],
   ["signal", "bg", 3, "focus ring"], ["attn", "bg", 3, "amber status dot"], ["fail", "bg", 3, "red status dot"],
   ["bg", "fg", 4.5, "unread badge"],
+  ...[1, 2, 3, 4, 5].flatMap((n) => ["bg", "bg-raised"].map((on) => [`th-${n}`, on, 3, "thread line and knot"])),
 ];
 
 let failed = 0;

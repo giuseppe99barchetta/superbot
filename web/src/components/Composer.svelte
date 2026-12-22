@@ -8,6 +8,7 @@
   import type { Prompt } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
   import ModelPicker from "./ModelPicker.svelte";
+  import ThreadMenu from "./ThreadMenu.svelte";
 
   let form = $state<HTMLFormElement>();
   let area = $state<HTMLTextAreaElement>();
@@ -105,6 +106,11 @@
     return () => ro.disconnect();
   });
 
+  // ---- Which thread it goes to: always in sight before you send ----
+  const to = $derived(b ? store.toOf(b.id) : null);
+  const question = $derived(to === null && store.only === null ? b?.pending.filter((c) => !c.approval && !c.handoff && c.thread != null).at(-1) : undefined);
+  function aim(v: number | "routines" | null) { store.aim(v as number | null); area?.focus(); }
+
   const slash = $derived(store.input.startsWith("/") && !popOpen);
 </script>
 
@@ -124,7 +130,12 @@
   </div>
   <p class="sr-only" role="status">{popOpen ? `${hits.length} saved ${hits.length === 1 ? "prompt" : "prompts"}. Arrow keys to choose, Enter to use.` : ""}</p>
   <form class="composer" bind:this={form} onsubmit={submit}>
-    <textarea bind:this={area} rows="1" role="combobox" aria-haspopup="listbox" aria-autocomplete="list" aria-expanded={popOpen} aria-controls="slash-list" aria-activedescendant={popOpen ? `slash-o-${pa}` : undefined} autocomplete="off" enterkeyhint="send" aria-label="Message {b?.name ?? ''}" placeholder="Message {b?.name ?? ''}…"
+    <div class="to-row">
+      <ThreadMenu mode="to" pick={aim} disabled={busy} />
+      {#if to !== null && store.only === null}<button type="button" class="btn-icon sm" aria-label="Start a new thread instead" title="Start a new thread instead" disabled={busy} onclick={() => aim(null)}><Icon name="close" /></button>{/if}
+      {#if question}<button type="button" class="to answer" title={question.title} disabled={busy} onclick={() => aim(question.thread!)}><Icon name="reply" /><span class="th-t">Answer: {question.title}</span></button>{/if}
+    </div>
+    <textarea bind:this={area} rows="1" role="combobox" aria-haspopup="listbox" aria-autocomplete="list" aria-expanded={popOpen} aria-controls="slash-list" aria-activedescendant={popOpen ? `slash-o-${pa}` : undefined} autocomplete="off" enterkeyhint="send" aria-label={to === null ? `Message ${b?.name ?? ""}` : `Message ${b?.name ?? ""}, reply in the thread ${store.threadTitle(to)}`} placeholder={to === null ? `Message ${b?.name ?? ""}…` : "Reply in this thread…"}
       readonly={busy} bind:value={store.input} onpaste={paste} onkeydown={keydown} onkeyup={release} onblur={release}></textarea>
     <div class="composer-bar">
       <input type="file" multiple hidden bind:this={picker} onchange={attach} />

@@ -15,6 +15,7 @@
   const sent = $derived(store.answering[id]);
   const picked = $derived(q.picked ?? sent ?? null);
   const phase = $derived(q.expired ? "expired" : picked != null ? "done" : "wait");
+  const dropped = $derived(!!q.expired && !q.approval && q.options[0] === "Dismissed");
   const kind = $derived(q.approval ? "Approval" : q.handoff ? "Handoff" : "Question");
   const KEYS = "ABCDEF";
 
@@ -42,6 +43,11 @@
       if (phase !== "wait") return; // expired or answered elsewhere while the dialog was open
       send(k);
     } finally { busy = false; }
+  }
+  async function dismiss() {
+    if (phase !== "wait" || busy) return;
+    busy = true;
+    try { await store.dismissCard(botId, id); } finally { busy = false; }
   }
   function send(k: number) {
     // The card settles in place with a view transition where movement is allowed; elsewhere it just changes.
@@ -72,9 +78,12 @@
       {#each q.options as o, k (k)}
         <button type="button" class="opt" class:primary={q.approval && k === 0} aria-keyshortcuts={KEYS[k]} disabled={busy} onclick={() => pick(k)}><kbd aria-hidden="true">{KEYS[k]}</kbd><span>{o}</span></button>
       {/each}
+      {#if !q.approval}<button type="button" class="btn-ghost" disabled={busy} title="No longer needed: close it without an answer" onclick={dismiss}><Icon name="close" /><span>Dismiss</span></button>{/if}
     </div>
   {:else if phase === "done"}
     <p class="ask-result"><Icon name="check" /><span>{sent != null && q.picked == null ? "Sending" : "You picked"} <b>{q.options[picked!] ?? ""}</b>{sent != null && q.picked == null ? "…" : ""}</span></p>
+  {:else if dropped}
+    <p class="ask-result"><Icon name="close" /><span>Dismissed</span></p>
   {:else}
     <p class="ask-result"><Icon name="clock" /><span>Expired{q.expiresAt ? ` at ${hhmm(q.expiresAt)}` : ""}. {from?.bot.name ?? store.bot(botId)?.name ?? "The Bot"} was told “no answer”.</span></p>
   {/if}

@@ -18,7 +18,7 @@
   }
   const full = () => (document.fullscreenElement ? document.exitFullscreen() : view?.requestFullscreen());
   const name = $derived(store.active?.name ?? "Bot");
-  const onkey = (e: KeyboardEvent) => { if (e.key === "Escape" && !taken && !document.querySelector("dialog[open]")) move("panel", store.closePanel); };
+  const onkey = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented && !taken && !document.querySelector("dialog[open]")) move("panel", store.closePanel); };
 </script>
 
 <svelte:window onkeydown={onkey} />

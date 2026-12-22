@@ -7358,6 +7358,7 @@ fn everything_a_request_leads_to_is_in_its_thread() {
     let first = all.iter().find(|t| t["id"] == one).unwrap();
     assert_eq!((&first["title"], &first["state"], &first["openTasks"], &first["cards"], &first["botId"]), (&json!("first request"), &json!("closed"), &json!(0), &json!(0), &json!(a)));
     assert_eq!(first["bots"], json!([a, b, c]));
+    assert_eq!(first["tasks"], 4, "work, --after, nested, --continue");
     assert_eq!(threads(&s, &format!("?bot={b}")).iter().map(|t| &t["id"]).collect::<Vec<_>>(), [&json!(one)], "those Ben worked for");
     assert_eq!(threads(&s, &format!("?since={}", db_now() + 60_000)), Vec::<Value>::new());
     assert_eq!((s.http("GET", "/api/threads?since=x", Value::Null).0, s.http("GET", "/api/threads?bot=nobody", Value::Null).0), (400, 404));
@@ -7365,6 +7366,9 @@ fn everything_a_request_leads_to_is_in_its_thread() {
     let seen = seen.lock().unwrap();
     assert!(seen.iter().any(|e| e["type"] == "task" && e["id"] == work && e["thread"] == one));
     assert!(seen.iter().filter(|e| e["type"] == "message").all(|e| e["message"]["thread"] == ids[&e["message"]["id"].as_i64().unwrap()]));
+    // So does the start of a run in the chat: the page shows the live answer in its thread.
+    let live = |t: i64| seen.iter().any(|e| e["type"] == "status" && e["botId"] == a.as_str() && e["thread"] == t);
+    assert!(live(one) && live(two) && live(third));
 }
 
 #[test]

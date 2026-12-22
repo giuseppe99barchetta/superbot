@@ -60,7 +60,8 @@ for (const [W, H, mode] of [[390, 844, "__kb"], [430, 932, "__kb"], [440, 956, "
   const box = await p.locator(".composer textarea").boundingBox();
   await drag(box.x + 40, box.y + box.height - 10, box.y + 10);
   ok(await p.evaluate(() => document.activeElement?.matches(".composer textarea")), `${tag2}: dragging the field keeps the keyboard`);
-  await drag(W / 2, 300, 450);
+  const list = await p.locator(".messages").boundingBox();
+  await drag(W / 2, list.y + list.height / 2, list.y + list.height / 2 + 150);
   ok(await p.evaluate(() => !document.activeElement?.matches(".composer textarea")), `${tag2}: dragging the messages closes the keyboard`);
   await ta.focus(); await ta.fill("ciao"); await ta.press("Enter"); await p.waitForTimeout(300);
   ok(posts > 0, `${tag2}: send still works`);

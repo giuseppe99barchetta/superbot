@@ -1,5 +1,5 @@
 // The server's HTTP API, typed. Errors throw with the server's message and `status`; none when no answer came.
-import type { RouterView, Away, BackupItem, BackupList, BackupReport, Bot, Health, Limits, LoadView, Message, Model, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Tools, UpdateState, UsageRow, VersionView, Stats } from "./types.ts";
+import type { RouterView, Away, BackupItem, BackupList, BackupReport, Bot, Health, Limits, LoadView, Message, Model, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Thread, Tools, UpdateState, UsageRow, VersionView, Stats } from "./types.ts";
 import type { RecallOpen, RecallResult, RecallStatus } from "./recall.ts";
 
 // The login cookie counts on writes only with this header (botd's CSRF check): another site can't send it.
@@ -32,6 +32,9 @@ export type BotPatch = Partial<Pick<Bot, "name" | "color" | "shape" | "harness" 
 
 export const getState = () => get<StateResponse>("/api/state");
 export const getMessages = (bot: string) => get<Message[]>(`/api/bots/${q(bot)}/messages`);
+/** One thread as this chat shows it, at most the last 500 messages. */
+export const getThreadMessages = (bot: string, thread: number) => get<Message[]>(`/api/bots/${q(bot)}/messages?thread=${thread}`);
+export const getThreads = (bot: string) => get<Thread[]>(`/api/threads?bot=${q(bot)}`);
 export const messageContext = (bot: string, id: number) => get<Message[]>(`/api/bots/${q(bot)}/messages?around=${id}`);
 export const searchMessages = (text: string, bot?: string, before?: number) => get<Message[]>(`/api/messages/search?q=${q(text)}${bot ? `&bot=${q(bot)}` : ""}${before != null ? `&before=${before}` : ""}`);
 /** The palette's server search (messages by full-text index, tasks, MEMORY.md lines). Snippets mark hits with U+E000/U+E001. */
@@ -48,9 +51,10 @@ export async function uploadAttachment(bot: string, file: File): Promise<{ path:
   if (!res.ok || typeof data.path !== "string") throw new Error(data.error || `Upload failed (HTTP ${res.status})`);
   return data;
 }
-/** `answer` picks an option of a card. `clientId` names the message: posted again, it makes no second one. */
-export const sendMessage = (bot: string, text: string, answer?: { messageId: number; option: number }, clientId?: string) =>
-  api<unknown>("POST", `/api/bots/${q(bot)}/messages`, { text, answer, clientId });
+/** `answer` picks an option of a card, or drops it. `clientId` names the message: posted again, it makes no second one.
+ *  `thread`: the request it goes on with; without, it opens a new one. */
+export const sendMessage = (bot: string, text: string, answer?: { messageId: number } & ({ option: number } | { dismiss: true }), clientId?: string, thread?: number) =>
+  api<unknown>("POST", `/api/bots/${q(bot)}/messages`, { text, answer, clientId, thread });
 export const markRead = (bot: string) => api("POST", `/api/bots/${q(bot)}/read`);
 export const stopBot = (bot: string) => api("POST", `/api/bots/${q(bot)}/stop`);
 export const createBot = (b: { name: string; color: string; shape: string; harness: string; job?: string }) => api<{ id: string }>("POST", "/api/bots", b);

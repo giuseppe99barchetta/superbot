@@ -37,6 +37,7 @@ export const ICONS = {
   shield: '<path d="M12 3.5l7 3v5.5c0 4.2-3 7.2-7 8.5-4-1.3-7-4.3-7-8.5V6.5z"/><path d="M9 12l2.2 2.2L15.5 10"/>',
   chart: '<path d="M4.5 19.5h15M7.5 16v-4M12 16V8M16.5 16v-6"/>',
   info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8h.01"/>',
+  reply: '<path d="M9.5 7 5 11.5 9.5 16"/><path d="M5.5 11.5H14a5 5 0 0 1 5 5V18"/>',
   quote: '<path d="M5 8.5h5v5H7.5L5 17zM14 8.5h5v5h-2.5L14 17z"/>',
   markdown: '<rect x="3.5" y="6.5" width="17" height="11" rx="2"/><path d="M7 14.5v-5l2.5 3 2.5-3v5M16 9.5v5M14 12.5l2 2 2-2"/>',
   command: '<path d="M9 9h6v6H9zM9 9V7a2 2 0 1 0-2 2h2M15 9V7a2 2 0 1 1 2 2h-2M9 15v2a2 2 0 1 1-2-2h2M15 15v2a2 2 0 1 0 2-2h-2"/>',

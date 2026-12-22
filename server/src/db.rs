@@ -1170,6 +1170,7 @@ impl Db {
                  AND (?3 IS NULL OR o.id IN (SELECT thread_id FROM messages WHERE bot_id = ?3)) ORDER BY l.id DESC LIMIT 100)
              SELECT top.*,
                (SELECT count(*) FROM messages x JOIN tasks t ON t.id = x.id WHERE x.thread_id = top.id AND t.status IN ('queued', 'running')) AS open_tasks,
+               (SELECT count(*) FROM messages x JOIN tasks t ON t.id = x.id WHERE x.thread_id = top.id) AS tasks,
                (SELECT count(*) FROM messages m WHERE m.thread_id = top.id AND {OPEN_CARD} AND {IN_CHAT}) AS cards,
                EXISTS (SELECT 1 FROM messages x WHERE x.thread_id = top.id AND x.status IN ('queued', 'running')) AS busy,
                (SELECT json_group_array(b) FROM (SELECT x.bot_id AS b FROM messages x WHERE x.thread_id = top.id GROUP BY x.bot_id ORDER BY min(x.id))) AS bots,
@@ -1182,7 +1183,7 @@ impl Db {
             let state = if cards > 0 { "waits" } else if tasks > 0 || r.get("busy")? { "running" } else { "closed" };
             let bots: Value = serde_json::from_str(&r.get::<_, String>("bots")?).unwrap_or_default();
             Ok(json!({ "id": m.id, "botId": m.bot_id, "title": thread_title(&m), "at": m.created_at, "lastAt": r.get::<_, i64>("last_at")?,
-                "state": state, "openTasks": tasks, "cards": cards, "bots": bots, "costUsd": r.get::<_, Option<f64>>("cost")? }))
+                "state": state, "tasks": r.get::<_, i64>("tasks")?, "openTasks": tasks, "cards": cards, "bots": bots, "costUsd": r.get::<_, Option<f64>>("cost")? }))
         })?
         .collect()
     }

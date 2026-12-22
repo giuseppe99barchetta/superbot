@@ -91,6 +91,12 @@
   --ease-in-out: cubic-bezier(.6, 0, .3, 1); /* things moving */
   --spring: linear(0, .35 12%, .8 28%, 1.03 45%, 1.01 62%, 1);
   --d-1: 120ms; --d-2: 200ms; --d-3: 320ms; --d-live: 1.6s;
+  /* Threads: a line and a knot in the chat's margin, never text, always next to a title. Clear of amber and red, no green. */
+  --th-1: light-dark(oklch(0.56 0.13 245), oklch(0.74 0.12 240));
+  --th-2: light-dark(oklch(0.56 0.18 345), oklch(0.75 0.14 345));
+  --th-3: light-dark(oklch(0.55 0.09 200), oklch(0.79 0.10 200));
+  --th-4: light-dark(oklch(0.52 0.19 300), oklch(0.72 0.15 300));
+  --th-5: light-dark(oklch(0.42 0.12 268), oklch(0.62 0.13 268));
   /* Motion system (DESIGN.md §6): one name per job. Only transform and opacity move. */
   --motion-press: 120ms;   /* hover, press */
   --motion-enter: 180ms;   /* a message, a toast, a banner arriving */
@@ -114,7 +120,8 @@
 html[data-motion-off] { --d-1: 0ms; --d-2: 0ms; --d-3: 0ms; --motion-press: 0ms; --motion-enter: 0ms; --motion-exit: 0ms; --motion-view: 0ms; --motion-panel: 0ms; --motion-grow: 0ms; --motion-shift: 0px; }
 
 @media (forced-colors: active) {
-  :root { --line: CanvasText; --line-strong: CanvasText; --focus: Highlight; --live: Highlight; --attn: Mark; --fail: Mark; }
+  :root { --line: CanvasText; --line-strong: CanvasText; --focus: Highlight; --live: Highlight; --attn: Mark; --fail: Mark;
+    --th-1: CanvasText; --th-2: CanvasText; --th-3: CanvasText; --th-4: CanvasText; --th-5: CanvasText; }
 }
 @media (prefers-contrast: more) {
   :root { --line: var(--line-strong); --fg-dim: var(--fg); }

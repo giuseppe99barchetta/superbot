@@ -1,6 +1,6 @@
 <script lang="ts">
   // Developer A: the chat. Header, messages (Markdown, cards, events), the live answer, empty state, then the composer.
-  import { tick, onDestroy } from "svelte";
+  import { tick, onDestroy, untrack } from "svelte";
   import { attachments, branchContext, codeBlocks, parseAttachments, userText } from "../lib/workspace.ts";
   import Attachments from "./Attachments.svelte";
   import { messageContext } from "../lib/api.ts";
@@ -17,7 +17,11 @@
   import Icon from "./Icon.svelte";
   import { ask } from "../lib/confirm.svelte.ts";
   import QuestionCard from "./QuestionCard.svelte";
-  import { calm, move } from "../lib/motion.ts";
+  import Steps from "./Steps.svelte";
+  import ThreadStrip from "./ThreadStrip.svelte";
+  import { WORD, folded, segments } from "../lib/threads.ts";
+  import { money } from "../lib/format.ts";
+  import { calm, move, play } from "../lib/motion.ts";
   import { downloadText } from "../lib/download.ts";
 
   const b = $derived(store.active);
@@ -26,6 +30,50 @@
   let context = $state<Message[]>([]);
   const older = $derived(context.filter(m => m.botId === b?.id && m.id < (recent?.[0]?.id ?? Infinity)));
   const list = $derived(recent && older.length ? [...older, ...recent] : recent);
+  // ---- Threads (ADR 0020). With fewer than two there is nothing to tell apart, and the chat looks as it always did. ----
+  const only = $derived(store.only);
+  const grouped = $derived(only !== null || store.threadList.length > 1);
+  const shown = $derived.by(() => {
+    if (!list || only === null) return list;
+    const all = new Map((store.onlyList ?? []).concat(list.filter(store.shows)).map((m) => [m.id, m])); // the chat's own copy is the live one
+    return [...all.values()].sort((x, y) => x.id - y.id);
+  });
+  const current = $derived(typeof only === "number" ? store.threadList.find((x) => x.t.id === only) : undefined);
+  const threadOf = $derived(new Map(store.threadList.map((x) => [x.t.id, x])));
+  const elsewhere = $derived(only !== null && b?.working && b.thread != null && b.thread !== only && !(only === "routines" && store.isRoutine(b.thread)) ? b.thread : null);
+  const others = $derived(typeof only === "number" ? store.cards.filter((c) => c.thread === only && c.botId !== b?.id) : []); // cards of the Bots it was handed to
+  // Which rows fold is decided when the chat (or a thread alone) opens: what comes while you read stays open.
+  let foldAll = $state.raw(new Set<number>()), foldOnly = $state.raw(new Set<number>()), foldFor = "";
+  $effect.pre(() => {
+    const key = only === null ? "" : `${only}:${!!store.onlyList}`;
+    if (key !== foldFor) untrack(() => { foldFor = key; if (key) foldOnly = folded(shown ?? []); });
+  });
+  const segs = $derived(segments(shown ?? [], !grouped ? new Set() : only === null ? foldAll : foldOnly,
+    { split: grouped, cut: older.length ? recent?.[0]?.id : undefined, live: grouped && b?.working && elsewhere === null ? b.thread ?? undefined : undefined }));
+  const liveApart = $derived(!!b?.working && elsewhere === null && !segs.at(-1)?.live); // its thread isn't known, or there is only one
+  let openSteps = $state<Record<string, boolean>>({}); // what the user opened or closed, per view
+  let head = $state<HTMLElement>(), main = $state<HTMLElement>(), stream = $state<HTMLElement>();
+  let place: { bot: string; top: number; k?: string } | null = null; // where you were before a thread alone
+  let said = $state("");
+  /** Shows a thread alone; the same one again, or null, shows everything. */
+  async function pick(v: number | "routines" | null, toHead = false) {
+    const next = v === only ? null : v;
+    if (only === null && next !== null && scroller && b) place = { bot: b.id, top: scroller.scrollTop, k: (document.activeElement?.closest("[data-k]") as HTMLElement | null)?.dataset.k };
+    store.showThread(next);
+    await tick();
+    if (next !== null && toHead) head?.focus({ preventScroll: true });
+  }
+  const write = async () => { await tick(); document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus(); };
+  let was: typeof only = null;
+  $effect(() => {
+    if (only === was) return;
+    was = only;
+    said = only === null ? "All messages" : `Only ${only === "routines" ? "routines" : untrack(() => store.threadTitle(only))}`;
+    if (stream) play(stream, [{ opacity: 0 }, { opacity: 1 }], 120);
+  });
+  const lastAnswer = $derived(list?.filter((m) => m.role === "bot" && !m.progress).at(-1));
+  $effect(() => { if (grouped && lastAnswer && fresh(lastAnswer)) said = `New answer in ${untrack(() => store.threadTitle(lastAnswer.thread))}`; });
+
   const pins = $derived(store.pins.filter(p => p.bot === b?.id));
   let loading = $state(false);
   let dragging = $state(false);
@@ -86,17 +134,25 @@
   let known = new Set<Message["id"]>(), knownFor: string | null = null;
   // Progress lines need the task states: one light read of the last 24 h when the chat has some and none were read yet.
   $effect(() => { if (store.board === null && list?.some((m) => m.progress)) store.loadBoard(); });
-  $effect.pre(() => { if (b && list && knownFor !== b.id) { known = new Set(list.map((m) => m.id)); knownFor = b.id; } });
+  $effect.pre(() => { if (b && list && knownFor !== b.id) { known = new Set(list.map((m) => m.id)); knownFor = b.id; foldAll = folded(untrack(() => list)); openSteps = {}; } });
+  $effect(() => { if (store.phone && store.pane === "list") knownFor = null; }); // the phone's list covers the chat: coming back opens it again
   const fresh = (m: Message) => knownFor === b?.id && !known.has(m.id);
   let stick = true;
+  const viewKey = $derived(`${bid}:${only ?? ""}:${!!store.onlyList}`);
   $effect.pre(() => {
-    void [list?.length, draft, b?.working, tasks]; // what grows the thread
-    stick = atBottom() || shownFor !== b?.id;
+    void [shown?.length, draft, b?.working, tasks, grouped]; // what grows the thread
+    stick = atBottom() || shownFor !== viewKey;
   });
   $effect(() => {
-    void [list?.length, draft, b?.working, tasks];
+    void [shown?.length, draft, b?.working, tasks, grouped];
     if (!scroller || !list) return;
-    if (stick) { scroller.scrollTop = scroller.scrollHeight; shownFor = b?.id ?? null; }
+    if (shownFor !== viewKey && only === null && place?.bot === bid) { // everything again: back where you were
+      scroller.scrollTop = place!.top;
+      if (document.activeElement === document.body) (main?.querySelector<HTMLElement>(`[data-k="${place!.k ?? "all"}"]`) ?? main?.querySelector<HTMLElement>('[data-k="all"]'))?.focus({ preventScroll: true });
+      place = null;
+    } else if (shownFor !== viewKey && (only === "routines" || untrack(() => current?.st) === "done")) scroller.scrollTop = 0; // a closed thread is read from its start
+    else if (stick) scroller.scrollTop = scroller.scrollHeight;
+    shownFor = viewKey;
     away = !atBottom();
   });
   // Keyboard opens or closes: if you were at the bottom, stay there (`away` still holds the state from before the resize).
@@ -144,6 +200,8 @@
         if (cancelled) return;
         const row = viewport.querySelector<HTMLElement>(`[data-mid="${id}"]`);
         if (!row) { store.toast("This message is no longer available."); return; }
+        const steps = row.closest("details");
+        if (steps) steps.open = true;
         row.scrollIntoView({ block: row.offsetHeight > viewport.clientHeight ? "start" : "center", behavior: "instant" });
         row.tabIndex = -1;
         row.focus({ preventScroll: true });
@@ -204,8 +262,15 @@
   }
   function closeMenus(e: KeyboardEvent) {
     if (e.key !== "Escape") return;
-    if (menu !== null) document.querySelector<HTMLElement>(`.msg[data-mid="${menu}"] .more`)?.focus();
-    menu = tapped = null;
+    if (menu !== null || tapped !== null) {
+      if (menu !== null) document.querySelector<HTMLElement>(`.msg[data-mid="${menu}"] .more`)?.focus();
+      menu = tapped = null;
+      return;
+    }
+    // Then the thread shown alone, then where the message goes. Never the text.
+    if (e.defaultPrevented || e.isComposing || !b || document.querySelector("dialog[open], :popover-open") || (store.panel && !main?.contains(document.activeElement))) return;
+    if (only !== null) { e.preventDefault(); store.showThread(null); }
+    else if (store.toOf(b.id) !== null) { e.preventDefault(); store.aim(null); said = "New thread"; write(); }
   }
   function toggleActions(e: MouseEvent) {
     const el = e.target;
@@ -224,7 +289,7 @@
     const act = (e.target as Element).closest<HTMLButtonElement>("button.act");
     if (act) {
       if (act.closest(".menu")) menu = null;
-      const msg = act.closest<HTMLElement>("[data-mid]"), m = list?.find((x) => x.id === Number(msg?.dataset.mid));
+      const msg = act.closest<HTMLElement>("[data-mid]"), m = shown?.find((x) => x.id === Number(msg?.dataset.mid));
       if (!msg || !m || !b) return;
       if (act.dataset.act === "copy") copy(act, msg.querySelector<HTMLElement>(".msg-body, .bubble")?.innerText ?? m.text);
       else if (act.dataset.act === "md") copy(act, m.text);
@@ -236,12 +301,14 @@
         store.workspace("Files");
       }
       else if (act.dataset.act === "branch" && await ask({ title: "Branch to a new Bot?", text: "The new Bot gets up to 20 messages as an editable draft. Nothing is sent until you review it.", ok: "Create branch" })) {
-        try { await store.branch(b, branchContext(list ?? [],m.id)); }
+        try { await store.branch(b, branchContext((shown ?? []).filter((x) => !grouped || x.thread === m.thread), m.id)); }
         catch (error) { store.toast(String(error)); }
       }
       else if (act.dataset.act === "download") downloadText(`message-${m.id}.md`, m.text);
-      else if (act.dataset.act === "quote") { if (store.addQuote(m.text)) { await tick(); document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus(); } }
-      else if (act.dataset.act === "retry" && retry?.id === m.id) await store.retryText(b.id, retry.text);
+      else if (act.dataset.act === "quote") { if (store.addQuote(m.text, m.thread)) write(); }
+      else if (act.dataset.act === "reply") { store.aim(m.thread); write(); }
+      else if (act.dataset.act === "only") pick(m.thread, true);
+      else if (act.dataset.act === "retry" && retry?.id === m.id) await store.retryText(b.id, retry.text, retry.thread);
       return;
     }
     const btn = (e.target as Element).closest<HTMLButtonElement>("button.copy");
@@ -258,11 +325,13 @@
   {/each}
   <div class="msg-actions" class:tapped={tapped === m.id || menu === m.id} role="group" aria-label="Message actions">
     <button type="button" class="act" data-act="copy" aria-label="Copy message" title="Copy"><Icon name="copy" /></button>
+    <button type="button" class="act" data-act="reply" aria-label="Reply in this thread" title="Reply in this thread"><Icon name="reply" /></button>
     <button type="button" class="act" data-act="quote" aria-label="Quote" title="Quote"><Icon name="quote" /></button>
     {#if retry?.id === m.id}<button type="button" class="act" data-act="retry" aria-label="Retry" title="Retry" disabled={store.sending[b!.id]?.state === "busy"}><Icon name="retry" /></button>{/if}
     <button type="button" class="more" aria-label="More actions" title="More actions" aria-haspopup="menu" aria-expanded={menu === m.id} onclick={(e) => openMenu(e, m.id)}><Icon name="more" /></button>
     {#if menu === m.id}
       <div class="menu" role="menu" aria-label="More message actions" tabindex="-1" onkeydown={menuKey}>
+        {#if grouped && only !== m.thread && threadOf.has(m.thread)}<button type="button" role="menuitem" class="act" data-act="only" title="Show only this thread"><Icon name="filter" />Show only this thread</button>{/if}
         <button type="button" role="menuitemcheckbox" class="act" data-act="pin" aria-checked={pinned} title={pinned ? "Unpin message" : "Pin message"}><Icon name="pin" />{pinned ? "Unpin" : "Pin"}</button>
         {#if md}<button type="button" role="menuitem" class="act" data-act="md" title="Copy as Markdown"><Icon name="markdown" />Copy Markdown</button>
         <button type="button" role="menuitem" class="act" data-act="download" title="Download Markdown"><Icon name="download" />Download</button>
@@ -274,9 +343,55 @@
   </div>
 {/snippet}
 
+{#snippet message(m: Message, prev: Message | undefined)}
+  {#if m.role === "user"}
+    {@const u = parseAttachments(m.text, m.botId)}
+    <div class="msg you" class:fresh={fresh(m)} data-mid={m.id}>{#if u.items.length}<Attachments items={u.items} />{/if}{#if u.text || !u.items.length}<div class="bubble prose">{#each u.text.split("\n") as line, j (j)}{#if j}<br />{/if}{line}{/each}</div>{/if}<time datetime={new Date(m.at).toISOString()}>{hhmm(m.at)}</time>{@render actions(m, false)}</div>
+  {:else if m.role === "routine"}
+    <div class="event" data-mid={m.id} data-kind="routine" class:fresh={fresh(m)}><Icon name="routine" /><span><b>Routine</b> · {m.text}</span><span class="event-meta">{hhmm(m.at)}</span></div>
+  {:else if m.role === "peer" || m.role === "reply"}
+    {@const who = from(m)}
+    <div class="msg bot peer" class:fresh={fresh(m)} data-mid={m.id}>
+      <div class="msg-meta">{#if who}<Avatar bot={who} size={24} state="" label={false} />{/if}<span class="msg-name">{m.role === "peer" ? "From" : "Reply from"} {who?.name ?? "another Bot"}</span><time>{hhmm(m.at)}</time></div>
+      <div class="msg-body prose">{@html rich(m.text)}</div>
+      {@render actions(m, true)}
+    </div>
+  {:else if m.progress}
+    {#if prev?.progress !== true || prev.replyTo !== m.replyTo}
+      {@const pl = progressLine(m.replyTo == null ? undefined : store.taskStatus[m.replyTo])}
+      <div class="event" data-kind="task">{#if pl.spin}<span class="spin" aria-hidden="true"></span>{:else}<Icon name={pl.icon} />{/if}<span><b>Task #{m.replyTo}</b> · {pl.text}</span><span class="event-meta">{hhmm(m.at)}</span></div>
+    {/if}
+    <div class="msg bot progress" class:is-error={m.error}>
+      <div class="msg-body prose">{@html rich(m.text)}</div>
+    </div>
+  {:else}
+    {#if m.text}
+      <div class="msg bot" class:is-error={m.error} class:fresh={fresh(m)} data-mid={m.id}>
+        <div class="msg-meta"><Avatar bot={b!} size={24} state="" label={false} /><span class="msg-name">{b!.name}</span><time>{hhmm(m.at)}</time>
+          {#if m.error}<span class="msg-flag"><Icon name="off" />Failed</span>{/if}</div>
+        <div class="msg-body prose">{@html rich(m.text)}</div>
+        {@render actions(m, true)}
+      </div>
+    {/if}
+    {#if m.question}<QuestionCard botId={b!.id} id={m.id} q={m.question} at={m.at} fresh={fresh(m)} />{/if}
+  {/if}
+{/snippet}
+
+{#snippet writing()}
+  <div class="msg bot live fresh">
+    <div class="msg-meta"><Avatar bot={b!} size={24} state="" label={false} /><span class="msg-name">{b!.name}</span>
+      <span class="tool"><Icon name="bolt" /><span>{b!.status || "Working"}</span></span></div>
+    <div class="msg-body prose">
+      {#if draft}{@html withCaret(rich(draft))}{:else}<span class="typing" aria-hidden="true"><i></i><i></i><i></i></span>{/if}
+    </div>
+    <button type="button" class="btn-ghost sm stop" disabled={stop === true} onclick={() => store.stopRun(`chat-${b!.id}`)}><Icon name="stop" /><span>{stop === true ? "Stopping…" : "Stop"}</span></button>
+    {#if typeof stop === "string"}<p class="stop-error" role="alert">Couldn't stop: {stop}</p>{/if}
+  </div>
+{/snippet}
+
 <svelte:window onclick={toggleActions} onkeydown={closeMenus} />
 
-<main class="main chat" id="main" ondragover={drag} ondrop={drop}
+<main class="main chat" id="main" bind:this={main} ondragover={drag} ondrop={drop}
   ondragleave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) dragging = false; }}>
   {#if b}
     {#if dragging}<div class="drop-files"><Icon name="attach" /> Drop files to attach to {b.name}</div>{/if}
@@ -311,13 +426,14 @@
         {#each pins as pin (pin.id)}
           {@const message = list?.find(m => m.id === pin.id)}
           <div>
-            <button onclick={(e) => { e.currentTarget.closest("details")!.open = false; store.target = pin; }}>{(message && userText(message.text)) || `Earlier message #${pin.id}`}</button>
+            <button onclick={(e) => { e.currentTarget.closest("details")!.open = false; store.showThread(null); store.target = pin; }}>{(message && userText(message.text)) || `Earlier message #${pin.id}`}</button>
             <button class="btn-icon" aria-label="Unpin message" onclick={() => store.togglePin(pin.bot, pin.id)}><Icon name="close" /></button>
           </div>
         {/each}
       </details>
     {/if}
     {/key}
+    {#if list && (store.threadList.length > 1 || only !== null)}<ThreadStrip {pick} />{/if}
     {#if loading}<p class="day" role="status">Loading earlier messages…</p>{/if}
 
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
@@ -340,8 +456,19 @@
           {/if}
         </div>
       {:else}
-        <div class="thread">
-          {#if gone && goneLines.length}
+        {#if only !== null}
+          <div class="th-head">
+            <div>
+              <h2 tabindex="-1" bind:this={head}>{only === "routines" ? "Routines" : store.threadTitle(only)}</h2>
+              {#if only === "routines"}<p class="dim">They run by themselves, so they are not threads.</p>
+              {:else if current}<p class="dim num"><span class="th-s" data-st={current.st}>{WORD[current.st]}</span> · started {since(current.t.at)}{current.t.tasks ? ` · ${current.t.tasks} ${current.t.tasks === 1 ? "job" : "jobs"}` : ""}{current.t.costUsd != null ? ` · ${money(current.t.costUsd)}` : ""}</p>{/if}
+            </div>
+            <button type="button" class="btn-ghost" onclick={() => pick(null)}><Icon name="close" /><span>Show all</span></button>
+          </div>
+          {#if !shown?.length && only === "routines"}<p class="placeholder">No routine ran in the messages loaded here.</p>{/if}
+        {/if}
+        <div class="thread" class:grouped bind:this={stream}>
+          {#if gone && goneLines.length && only === null}
             <section class="away" role="status" aria-label="While you were away">
               <h2>While you were away <span>· since {since(gone.since)}</span></h2>
               <ul>
@@ -351,63 +478,46 @@
               <button type="button" class="btn-icon sm away-x" aria-label="Dismiss summary" onclick={() => store.dismissAway(b.id)}><Icon name="close" /></button>
             </section>
           {/if}
-          {#each list as m, i (m.id)}
-            {#if older.length && i === older.length}<div class="day">Recent messages</div>{/if}
-            {#if i === 0 || dayOf(m.at) !== dayOf(list[i - 1].at)}<div class="day"><span>{dayLabel(m.at)}</span></div>{/if}
-            {#if m.role === "user"}
-              {@const u = parseAttachments(m.text, m.botId)}
-              <div class="msg you" class:fresh={fresh(m)} data-mid={m.id}>{#if u.items.length}<Attachments items={u.items} />{/if}{#if u.text || !u.items.length}<div class="bubble prose">{#each u.text.split("\n") as line, j (j)}{#if j}<br />{/if}{line}{/each}</div>{/if}<time datetime={new Date(m.at).toISOString()}>{hhmm(m.at)}</time>{@render actions(m, false)}</div>
-            {:else if m.role === "routine"}
-              <div class="event" data-mid={m.id} data-kind="routine" class:fresh={fresh(m)}><Icon name="routine" /><span><b>Routine</b> · {m.text}</span><span class="event-meta">{hhmm(m.at)}</span></div>
-            {:else if m.role === "peer" || m.role === "reply"}
-              {@const who = from(m)}
-              <div class="msg bot peer" class:fresh={fresh(m)} data-mid={m.id}>
-                <div class="msg-meta">{#if who}<Avatar bot={who} size={24} state="" label={false} />{/if}<span class="msg-name">{m.role === "peer" ? "From" : "Reply from"} {who?.name ?? "another Bot"}</span><time>{hhmm(m.at)}</time></div>
-                <div class="msg-body prose">{@html rich(m.text)}</div>
-                {@render actions(m, true)}
-              </div>
-            {:else if m.progress}
-              {#if list[i - 1]?.progress !== true || list[i - 1].replyTo !== m.replyTo}
-                
-                {@const pl = progressLine(m.replyTo == null ? undefined : store.taskStatus[m.replyTo])}
-                <div class="event" data-kind="task">{#if pl.spin}<span class="spin" aria-hidden="true"></span>{:else}<Icon name={pl.icon} />{/if}<span><b>Task #{m.replyTo}</b> · {pl.text}</span><span class="event-meta">{hhmm(m.at)}</span></div>
+          {#each segs as s (s.key)}
+            {@const th = threadOf.get(s.thread)}
+            {#if older.length && s.blocks[0]?.key === recent?.[0]?.id}<div class="day">Recent messages</div>{/if}
+            {#if s.day}<div class="day"><span>{dayLabel(s.day)}</span></div>{/if}
+            <div class="sg" class:plain={!grouped} role={grouped ? "group" : undefined} aria-label={!grouped ? undefined : `${s.routine ? "Routine" : "Thread"}: ${store.threadTitle(s.thread)}`} style:--th={th && `var(--th-${th.color})`}>
+              {#if grouped && only === null && th}
+                <!-- The line is a second way to do what the label does: out of the keyboard's and the reader's way. -->
+                <button type="button" class="rail" tabindex="-1" aria-hidden="true" title="Show only: {th.t.title}" data-start={s.starts} onclick={() => pick(s.thread, true)}></button>
+                {#if !s.starts}<button type="button" class="th-label" data-k="l-{s.key}" onclick={() => pick(s.thread, true)}><i class="knot hollow" aria-hidden="true"></i><span class="th-t">{th.t.title || "Untitled"}</span><span class="th-s" data-st={th.st}>{WORD[th.st]}</span></button>{/if}
               {/if}
-              <div class="msg bot progress" class:is-error={m.error}>
-                <div class="msg-body prose">{@html rich(m.text)}</div>
-              </div>
-            {:else}
-              {#if m.text}
-                <div class="msg bot" class:is-error={m.error} class:fresh={fresh(m)} data-mid={m.id}>
-                  <div class="msg-meta"><Avatar bot={b} size={24} state="" label={false} /><span class="msg-name">{b.name}</span><time>{hhmm(m.at)}</time>
-                    {#if m.error}<span class="msg-flag"><Icon name="off" />Failed</span>{/if}</div>
-                  <div class="msg-body prose">{@html rich(m.text)}</div>
-                  {@render actions(m, true)}
-                </div>
-              {/if}
-              {#if m.question}<QuestionCard botId={b.id} id={m.id} q={m.question} at={m.at} fresh={fresh(m)} />{/if}
-            {/if}
+              {#each s.blocks as k (k.key)}
+                {#if k.steps}
+                  {@const id = `${only ?? ""}-${k.key}`}
+                  <Steps rows={k.rows} bot={b} routine={s.routine ? store.threadTitle(s.thread) : ""} open={openSteps[id] ?? (only === "routines" || current?.st === "work")} ontoggle={(o) => (openSteps[id] = o)}>
+                    {#each k.rows as m, i (m.id)}{@render message(m, k.rows[i - 1])}{/each}
+                  </Steps>
+                {:else}
+                  {#each k.rows as m, i (m.id)}{@render message(m, k.rows[i - 1])}{/each}
+                {/if}
+              {/each}
+              {#if s.live}{@render writing()}{/if}
+            </div>
+          {/each}
+          {#each others as c (c.id)}
+            {@const from = store.bot(c.botId)}
+            {#if from}<QuestionCard botId={c.botId} id={c.id} q={c} from={{ bot: from, where: c.approval ? "asks to go ahead" : c.handoff ? "hands over to you" : "asks you" }} />{/if}
           {/each}
 
-          {#if tasks > 0}
+          {#if tasks > 0 && only === null}
             <div class="event" data-kind="run"><span class="spin" aria-hidden="true"></span><span><b>{tasks} {tasks === 1 ? "task" : "tasks"}</b> running for {b.name}</span>
               <button type="button" class="btn-ghost sm event-meta" onclick={() => move("panel", () => store.openDetails())}>See<Icon name="right" /></button></div>
           {/if}
-          {#if b.working}
-            <div class="msg bot live fresh">
-              <div class="msg-meta"><Avatar bot={b} size={24} state="" label={false} /><span class="msg-name">{b.name}</span>
-                <span class="tool"><Icon name="bolt" /><span>{b.status || "Working"}</span></span></div>
-              <div class="msg-body prose">
-                {#if draft}{@html withCaret(rich(draft))}{:else}<span class="typing" aria-hidden="true"><i></i><i></i><i></i></span>{/if}
-              </div>
-              <button type="button" class="btn-ghost sm stop" disabled={stop === true} onclick={() => store.stopRun(`chat-${b.id}`)}><Icon name="stop" /><span>{stop === true ? "Stopping…" : "Stop"}</span></button>
-              {#if typeof stop === "string"}<p class="stop-error" role="alert">Couldn't stop: {stop}</p>{/if}
-            </div>
-          {/if}
+          {#if liveApart}{@render writing()}{/if}
         </div>
       {/if}
+      <span class="sr-only" role="status">{said}</span>
       <span class="sr-only" aria-live="polite">{b.working ? `${b.name} is working: ${b.status || "working"}` : ""}</span>
     </section>
     {#if away}<button type="button" class="jump" aria-label="Scroll to the newest message" onclick={down}><Icon name="down" /></button>{/if}
+    {#if elsewhere !== null}<button type="button" class="elsewhere" onclick={() => pick(elsewhere, true)}><i class="live-dot" aria-hidden="true"></i><span>{b.name} is writing in <b>{store.threadTitle(elsewhere)}</b></span><Icon name="right" /></button>{/if}
     <Composer />
   {:else}
     <p class="placeholder">{store.loadError ? `Can't reach the server: ${store.loadError}` : "Loading…"}</p>
