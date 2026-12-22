@@ -69,3 +69,13 @@ if (browser) { // every modal dialog gets its entry, without each component know
   const show = HTMLDialogElement.prototype.showModal;
   HTMLDialogElement.prototype.showModal = function () { show.call(this); nav.opened(this); };
 }
+
+/** Before a notification opens something: closes the dialogs that would cover it. One that refuses Esc (busy) stays. */
+export async function closeDialogs() {
+  for (const d of [...document.querySelectorAll<HTMLDialogElement>("dialog[open]")].reverse()) {
+    if (!d.dispatchEvent(new Event("cancel", { cancelable: true }))) continue;
+    const closed = new Promise((r) => d.addEventListener("close", r, { once: true }));
+    d.close();
+    await closed; // its history entry goes first (above), then the view writes its own
+  }
+}

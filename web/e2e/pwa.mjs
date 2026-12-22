@@ -102,6 +102,30 @@ const sections = {
     ok(n.log.filter((x) => x === "GET /api/state").length === 1, "back in the foreground: one load");
     await p.context().close();
   },
+  /** Notifications (delivered through the DevTools protocol) go away when their chat is read, one tapped shows its chat, and the icon has the count. */
+  async push() {
+    const n = await line(), p = await open(n), s = await p.context().newCDPSession(p); let id;
+    s.on("ServiceWorker.workerRegistrationUpdated", (e) => { id = e.registrations.find((r) => r.scopeURL.startsWith(n.base))?.registrationId ?? id; });
+    await s.send("ServiceWorker.enable"); await sleep(400);
+    const push = (d) => s.send("ServiceWorker.deliverPushMessage", { origin: n.base, registrationId: id, data: JSON.stringify(d) });
+    const tags = () => p.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((x) => x.tag).sort().join());
+    await p.evaluate(() => { window.badges = []; navigator.setAppBadge = async (x) => void window.badges.push(x); });
+    for (const b of ["t0000004", "t0000005"]) await post(`/api/bots/${b}/messages`, { text: "hello" });
+    ok(await within(5000, () => p.evaluate(() => window.badges.at(-1) === 3)) !== null, "three Bots answered: 3 on the icon");
+    await push({ k: "reply", chat: "t0000004" }); await push({ k: "approval", chat: "t0000004" }); await push({ k: "reply", chat: "t0000005" }); await push({ k: "failed", task: 7 });
+    ok(await within(3000, async () => (await tags()) === "approval-t0000004,failed-7,reply-t0000004,reply-t0000005") !== null, "four notifications");
+    await chat(p, "Sysadmin");
+    ok(await within(3000, async () => (await tags()) === "failed-7,reply-t0000005" && (await p.evaluate(() => window.badges.at(-1))) === 2) !== null, "chat read: only its notifications go, 2 on the icon");
+    await p.goBack(); await sleep(500);
+    await p.getByRole("button", { name: "Settings" }).first().tap(); await p.locator("dialog[open]").waitFor();
+    const w = p.context().serviceWorkers()[0];
+    await w.evaluate(async () => { const x = (await self.registration.getNotifications()).find((y) => y.data.chat); self.dispatchEvent(new NotificationEvent("notificationclick", { notification: x })); });
+    ok(await within(3000, async () => (await p.locator("dialog[open]").count()) === 0 && /Designer/.test(await p.locator(".chat-head").innerText()) && (await p.locator(".app").getAttribute("data-view")) === "main") !== null, "tapped with Settings open: Settings closes, the chat shows");
+    ok(await within(3000, async () => (await tags()) === "failed-7" && (await p.evaluate(() => window.badges.at(-1))) === 1) !== null, "and it counts as read");
+    await shot(p, "5-notification"); await p.goBack(); await sleep(600);
+    ok(await p.locator(".app").getAttribute("data-view") === "list" && (await p.locator("dialog[open]").count()) === 0, "Back goes to the list");
+    await p.context().close();
+  },
   /** A deploy: silent when the app opens on the new version already, one notice when it is open. */
   async update() {
     const n = await line(), p = await open(n), c = p.context(), notices = (x) => x.locator(".toast").count(), look = (x) => x.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));

@@ -75,13 +75,14 @@ self.addEventListener("notificationclick", (e) => {
     const all = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     const win = all.find((c) => c.url.startsWith(self.location.origin)) ?? null;
     if (!win) return void (await self.clients.openWindow(`/?${new URLSearchParams(d)}`)); // the app reads it at start
-    await win.focus();
-    win.postMessage({ type: "open", ...d });
+    win.postMessage({ type: "open", ...d }); // first: a refused focus must not lose it
+    await win.focus().catch(() => {});
   })());
 });
 
 // Web Push: the payload is only {k, chat|task} (no text). It is always shown: browsers drop subscriptions whose pushes show nothing.
 const TITLES = { approval: "Approval needed", reply: "A Bot replied", failed: "Something failed", done: "Task finished", test: "Test notification" };
+let shown = Promise.resolve();
 self.addEventListener("push", (e) => {
   let d = null;
   try { d = e.data?.json(); } catch { /* unreadable: the generic one below */ }
@@ -89,5 +90,11 @@ self.addEventListener("push", (e) => {
   const id = d.chat ?? d.task;
   const data = d.chat != null ? { chat: String(d.chat) } : d.task != null ? { task: String(d.task) } : {}; // what notificationclick opens
   const tag = d.k && id != null ? `${d.k}-${id}` : d.k;
-  e.waitUntil(self.registration.showNotification(TITLES[d.k] ?? "SuperBot", { body: "Open SuperBot to read it.", icon: "/icon-192.png", data, ...(tag && { tag, renotify: true }) }));
+  // One at a time: Chrome forgets a notification that is being shown while getNotifications() reads the list.
+  e.waitUntil(shown = shown.catch(() => {}).then(async () => {
+    await self.registration.showNotification(TITLES[d.k] ?? "SuperBot", { body: "Open SuperBot to read it.", icon: "/icon-192.png", data, ...(tag && { tag, renotify: true }) });
+    // The icon's number while the app is closed: the chats with a notification. Open, the app sets the exact one.
+    const chats = new Set((await self.registration.getNotifications()).map((n) => n.data?.chat).filter(Boolean));
+    if (chats.size) await self.navigator.setAppBadge?.(chats.size);
+  }));
 });

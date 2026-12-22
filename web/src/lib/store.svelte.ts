@@ -13,6 +13,7 @@ import { away } from "./away.svelte.ts";
 import { readProjects, type Project } from "./workspace.ts";
 import { backoffMs } from "./backoff.ts";
 import { clearCaches } from "./sw.ts";
+import { badge, closeRead } from "./notify.ts";
 import * as push from "./push.ts";
 import { nav, ownBack } from "./nav.ts";
 import { navlog } from "./navlog.ts";
@@ -1149,6 +1150,12 @@ export class Store {
         document.title = n ? `(${n}) SuperBot` : "SuperBot";
         (document.getElementById("favicon") as HTMLLinkElement).href = FAVICON(n);
       });
+      const read = $derived(this.bots.filter((b) => !b.unread).map((b) => b.id).join());
+      // An unread chat counts even if it is the one on screen: the app may be in the background. Again after every load (syncedAt):
+      // the worker sets the number and shows notifications while the page sleeps.
+      const waiting = $derived(this.bots.filter((b) => b.unread || ["wait", "err"].includes(botState(b))).length);
+      $effect(() => { if (this.syncedAt || this.auth === "login") badge(waiting); });
+      $effect(() => { if (this.syncedAt && read) void closeRead(read.split(",")); });
     });
     setInterval(() => this.auth === "in" && this.loadLimits(), 5 * 60_000); // the server caches them; this only picks up the new values
     // Server down: start as before; its reconnects ask again, and a 401 shows the login.

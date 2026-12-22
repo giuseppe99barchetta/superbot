@@ -16,9 +16,9 @@ function boot(net: (u: string, signal?: AbortSignal) => Promise<Response>, wait:
     delete: async (n: string) => store.delete(n),
     match: async (k: string, o: { cacheName: string }) => store.get(o.cacheName)?.get(k)?.clone(),
   };
-  const win = { url: ORIGIN + "/", focus: async () => {}, postMessage: (m: unknown) => posted.push(m) };
+  const win = { url: ORIGIN + "/", focus: async () => { if (self.refuse) throw new Error("not allowed"); }, postMessage: (m: unknown) => posted.push(m) };
   const self: any = {
-    addEventListener: (t: string, f: (e: any) => void) => (on[t] = f), location: { origin: ORIGIN }, registration: { showNotification: async (t: string, o: any) => void shown.push([t, o]) }, skipWaiting: () => (self.skipped = true),
+    addEventListener: (t: string, f: (e: any) => void) => (on[t] = f), location: { origin: ORIGIN }, registration: { showNotification: async (t: string, o: any) => void shown.push([t, o]), getNotifications: async () => shown.map(([, o]) => o) }, navigator: { setAppBadge: async (n: number) => (self.badge = n) }, skipWaiting: () => (self.skipped = true),
     clients: { claim: async () => {}, matchAll: async () => (self.noWindow ? [] : [win]), openWindow: async (u: string) => void opened.push(u) },
   };
   const code = readFileSync(new URL("../../public/sw.js", import.meta.url), "utf8").replace("__BUILD__", "v1");
@@ -124,6 +124,12 @@ test("notification click: focuses the open window and tells it what to open; els
   await done;
   assert.deepEqual(w.opened, ["/?chat=b+1"]);
   assert.equal(closed, 2);
+  // A browser that refuses the focus: the page has its message all the same.
+  w.self.noWindow = false;
+  w.self.refuse = true;
+  click({ chat: "b2" });
+  await done;
+  assert.equal(JSON.stringify(w.posted.at(-1)), JSON.stringify({ type: "open", chat: "b2" }));
 });
 
 test("registration only where it is safe", () => {
@@ -143,11 +149,11 @@ test("the update is offered once, in English, and Update only reloads: the page 
   assert.equal(reloads, 1);
 });
 
-test("?task= opens only a positive integer", () => {
+test("?task= opens only a positive integer", async () => {
+  (globalThis as any).document = { querySelectorAll: () => [] };
   const got: number[] = [];
   const store: any = { openTask: (n: number) => got.push(n) };
-  for (const t of ["abc", "0", "-3", "1.5", ""]) open(store, { task: t });
-  open(store, { task: "7" }); open(store, { task: 9 });
+  for (const task of ["abc", "0", "-3", "1.5", "", "7", 9]) await open(store, { task });
   assert.deepEqual(got, [7, 9]);
 });
 
@@ -160,6 +166,9 @@ test("push: generic title and tag per kind, data for the click, and always a not
   const [t2, o2] = await push({ k: "failed", task: 12 });
   assert.deepEqual([t2, o2.tag, o2.data], ["Something failed", "failed-12", { task: "12" }]);
   assert.deepEqual((await push({ k: "test" }))[0], "Test notification");
+  assert.equal(w.self.badge, 1, "one chat waits: a task or a test is not a chat");
+  await push({ k: "reply", chat: "b1" }); await push({ k: "reply", chat: "b2" });
+  assert.equal(w.self.badge, 2);
   for (const bad of [() => { throw new SyntaxError("x"); }, null, 5, "x", { k: "constructor", chat: "b1" }]) { // unreadable or foreign: still shown, opens nothing
     const [t, o] = await push(bad);
     assert.deepEqual([t, o.data, o.tag], ["SuperBot", {}, undefined], String(bad));

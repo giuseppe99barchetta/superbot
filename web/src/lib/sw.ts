@@ -1,15 +1,18 @@
 // Service worker (public/sw.js) from the page's side: register it, offer the update, wipe its caches, open what a notification points at.
 import { OPEN_CHAT } from "./desktop.ts";
+import { closeDialogs } from "./nav.ts";
 import type { Store } from "./store.svelte.ts";
 
 /** Only where browsers allow it (https, localhost) and only in the built app: `vite dev` would serve the unprocessed worker. */
 export const canRegister = (g: { isSecureContext?: boolean; navigator?: { serviceWorker?: unknown } }, prod: boolean) => prod && !!g.isSecureContext && !!g.navigator?.serviceWorker;
 
 /** A notification click (message from the worker) or a fresh window opened by it (?chat= / ?task=). */
-export function open(store: Store, d: { chat?: string; task?: string | number }) {
+export async function open(store: Store, d: { chat?: string; task?: string | number }) {
   if (d.chat) dispatchEvent(new CustomEvent(OPEN_CHAT, { detail: d.chat }));
   const n = Number(d.task);
-  if (Number.isInteger(n) && n > 0) store.openTask(n); // ?task=abc is ignored
+  if (!Number.isInteger(n) || n <= 0) return; // ?task=abc is ignored
+  await closeDialogs();
+  store.openTask(n);
 }
 
 /** Everything the worker keeps is static files, but a logout leaves nothing behind anyway. */
@@ -27,7 +30,7 @@ export function offerOn(store: Store, reload: () => void) {
 }
 
 export function register(store: Store) {
-  addEventListener(OPEN_CHAT, (e) => store.openChat(String((e as CustomEvent).detail)));
+  addEventListener(OPEN_CHAT, (e) => void closeDialogs().then(() => store.openChat(String((e as CustomEvent).detail))));
   const q = new URLSearchParams(location.search);
   const want = { chat: q.get("chat") ?? undefined, task: q.get("task") ?? undefined };
   if (want.chat || want.task) {
