@@ -13,6 +13,7 @@
   import type { Task, TaskDetail } from "../lib/types.ts";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
+  import Notes from "./Notes.svelte";
   import RouteDetail from "./RouteDetail.svelte";
   import TextDialog from "./TextDialog.svelte";
 
@@ -85,6 +86,7 @@
 
     {#if !past}
       {#if detail?.chainOver}{@const over = detail.chainOver}<p class="notice" role="status"><Icon name="info" /><span>Chain #{over.root} is over its budget: {money(over.chainUsd)} of {money(over.hardUsd)}. It gets no new run.</span>{#if store.password}<button type="button" class="btn" disabled={offline} onclick={() => allow(over.root)}>Allow $5 more</button>{/if}</p>{/if}
+      {#if b}<Notes run={id} bot={b} running={task.status === "running"} steers={task.steers ?? false} nested={task.nested} thread={task.thread} />{/if}
       <div class="row-btns">
         {#if task.finishedAt}
           <button type="button" class="btn" disabled={retrying || offline} onclick={retry}><Icon name="retry" /><span>Retry</span></button>

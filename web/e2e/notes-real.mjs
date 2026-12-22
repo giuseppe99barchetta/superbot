@@ -79,10 +79,10 @@ async function desktop() {
   await p.getByRole("button", { name: "Stop and restart…" }).click(); await p.locator(".dlg-confirm[open]").waitFor(); await shot(p, "bridge-confirm-1280-dark"); await p.locator(".dlg-confirm").getByRole("button", { name: "Cancel" }).click();
   ok((await get(`/api/bots/${ben.id}/notes`)).length === 0 && (await t.inputValue()) === "Accept semicolons too", "Cancel: nothing stopped, the text is still there");
   await p.getByRole("button", { name: "Stop and restart…" }).click(); await p.locator(".dlg-go:visible").click();
-  const next = await until("the task goes on", async () => (await get("/api/tasks?all=1&since=0")).find((x) => x.continues === task)); await until("the first run to end", async () => (await get(`/api/tasks/${task}`)).status === "cancelled"); ok(true, "restart: the first run stops, a second one carries the note");
-  await p.locator(".nav-item", { hasText: "Tasks" }).first().click(); const bar = p.locator(`.tl-bar button[aria-label^="#${task} "]`); await bar.focus(); await p.keyboard.press("Enter"); await p.locator(".task-detail").waitFor();
-  await p.locator(".task-detail .n-st", { hasText: `Goes on in #${next.id}` }).waitFor(); await shot(p, "task-1280-dark"); ok(true, "the old task links the new one");
-  await p.locator(".task-detail .n-st .link").click(); await p.locator(".task-detail .facts", { hasText: `#${next.id}` }).waitFor(); mark(`end-${next.id}`);
+  const next = await until("the task goes on", async () => (await get("/api/tasks?all=1&since=0")).find((x) => x.continues === task)); ok(await until("the first run stopped", async () => (await get(`/api/tasks/${task}`)).status === "cancelled"), "restart: the first run stops, a second one carries the note");
+  await p.keyboard.press("Alt+4"); const row = p.locator('.tl section:has(#tl-stop) .tl-row1', { hasText: "Write the importer" }); await row.focus(); await p.keyboard.press("Enter"); await p.locator(".tk").waitFor();
+  await p.locator(".tk .n-st", { hasText: `Goes on in #${next.id}` }).waitFor(); await shot(p, "task-1280-dark"); ok(true, "the old task links the new one");
+  await p.locator(".tk .n-st .link").click(); await p.locator(".tk-id", { hasText: `#${next.id}` }).waitFor(); mark(`end-${next.id}`);
 }
 async function phone() {
   const p = await page({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, colorScheme: "light", reducedMotion: "reduce" });
