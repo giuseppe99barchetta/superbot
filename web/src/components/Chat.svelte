@@ -15,6 +15,7 @@
   import Avatar from "./Avatar.svelte";
   import Composer from "./Composer.svelte";
   import Icon from "./Icon.svelte";
+  import Notes from "./Notes.svelte";
   import { ask } from "../lib/confirm.svelte.ts";
   import QuestionCard from "./QuestionCard.svelte";
   import Steps from "./Steps.svelte";
@@ -316,6 +317,7 @@
     copy(btn, btn.parentElement?.querySelector("code")?.textContent ?? "");
   }
   const from = (m: Message) => store.bot(m.fromBot);
+  $effect(() => { if (b) store.wantNotes(b.id); });
   /** A question the server no longer counts as open: the user wrote instead of choosing. Its list has the oldest 20. */
   const isClosed = (m: Message) => !m.question!.approval && !b!.pending.some((c) => c.id === m.id) && (b!.pending.length < 20 || m.id < b!.pending.at(-1)!.id);
 </script>
@@ -345,12 +347,19 @@
   </div>
 {/snippet}
 
+<!-- What you noted to the run that worked on this message, once it is over: until then it shows by the live answer. -->
+{#snippet noted(m: Message)}
+  {#if b!.run !== m.id && (store.noteDrafts[m.id]?.text || store.notes[b!.id]?.some((n) => n.run === m.id && n.next === null))}<div class="noted"><Notes run={m.id} bot={b!} chat running={false} steers={false} thread={m.thread} /></div>{/if}
+{/snippet}
+
 {#snippet message(m: Message, prev: Message | undefined)}
   {#if m.role === "user"}
     {@const u = parseAttachments(m.text, m.botId)}
     <div class="msg you" class:fresh={fresh(m)} data-mid={m.id}>{#if u.items.length}<Attachments items={u.items} />{/if}{#if u.text || !u.items.length}<div class="bubble prose">{#each u.text.split("\n") as line, j (j)}{#if j}<br />{/if}{line}{/each}</div>{/if}<time datetime={new Date(m.at).toISOString()}>{hhmm(m.at)}</time>{@render actions(m, false)}</div>
+    {@render noted(m)}
   {:else if m.role === "routine"}
     <div class="event" data-mid={m.id} data-kind="routine" class:fresh={fresh(m)}><Icon name="routine" /><span><b>Routine</b> · {m.text}</span><span class="event-meta">{hhmm(m.at)}</span></div>
+    {@render noted(m)}
   {:else if m.role === "peer" || m.role === "reply"}
     {@const who = from(m)}
     <div class="msg bot peer" class:is-error={m.error} class:fresh={fresh(m)} data-mid={m.id}>
@@ -359,6 +368,7 @@
       <div class="msg-body prose">{@html rich(m.text)}</div>
       {@render actions(m, true)}
     </div>
+    {@render noted(m)}
   {:else if m.progress}
     {#if prev?.progress !== true || prev.replyTo !== m.replyTo}
       {@const pl = progressLine(m.replyTo == null ? undefined : store.taskStatus[m.replyTo])}
@@ -387,6 +397,7 @@
     <div class="msg-body prose">
       {#if draft}{@html withCaret(rich(draft))}{:else}<span class="typing" aria-hidden="true"><i></i><i></i><i></i></span>{/if}
     </div>
+    {#if b!.run}{#key b!.run}<div class="noted"><Notes run={b!.run} bot={b!} chat running steers={b!.steers ?? false} thread={b!.thread} /></div>{/key}{/if}
     <button type="button" class="btn-ghost sm stop" disabled={stop === true} onclick={() => store.stopRun(`chat-${b!.id}`)}><Icon name="stop" /><span>{stop === true ? "Stopping…" : "Stop"}</span></button>
     {#if typeof stop === "string"}<p class="stop-error" role="alert">Couldn't stop: {stop}</p>{/if}
   </div>
@@ -591,6 +602,7 @@
   .peer .msg-body { padding: 10px 14px; margin-left: 32px; border-radius: var(--r-md); box-shadow: inset 0 0 0 1px var(--line); max-width: var(--measure); }
   .event[data-kind="routine"] :global(.ic) { color: var(--fg-dim); }
   .event .btn-ghost { gap: 2px; }
+  .noted { margin-left: 32px; max-width: var(--measure); }
   .stop:disabled { opacity: .6; }
   .stop-error { margin: 0 0 0 32px; font-size: var(--t-sm); color: var(--fail-ink); }
   .typing { display: inline-flex; gap: 4px; vertical-align: middle; margin-right: 4px; }
@@ -606,5 +618,5 @@
   .jump { position: absolute; right: 50%; translate: 50% 0; bottom: calc(var(--dock-h, 120px) + 8px); z-index: 4; width: 36px; height: 36px; display: grid; place-items: center;
     border-radius: 50%; background: var(--bg-raised); color: var(--fg); box-shadow: var(--float); }
   .jump:hover { transform: translateY(-1px); }
-  @container main (max-width: 600px) { .peer .msg-body { margin-left: 0; } .stop-error { margin-left: 0; } }
+  @container main (max-width: 600px) { .peer .msg-body { margin-left: 0; } .stop-error, .noted { margin-left: 0; } }
 </style>

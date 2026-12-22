@@ -32,6 +32,8 @@ export interface Bot {
   status?: string; // while working
   draft?: string; // while working
   thread?: number | null; // while working: the thread its chat answers in
+  run?: number; // while working: the message its chat works on
+  steers?: boolean; // its harness reads notes while it works; an older server leaves it out
   budgetUsd?: number | null; // daily budget; an older server leaves it out
 }
 
@@ -76,6 +78,19 @@ export interface Thread {
   costUsd: number | null;
 }
 
+/** A note of the user to a run while it works (ADR 0021). `run`: the message or task it works on. */
+export interface Note {
+  id: number;
+  run: number;
+  botId: string;
+  text: string;
+  mode: "live" | "after" | "restart";
+  state: "sent" | "read" | "missed";
+  next: number | null; // the message or task that carries it ("after", "restart")
+  at: number;
+  readAt: number | null;
+}
+
 /** GET /api/day: the chat runs and the cards of a stretch of time, for the Bridge (the tasks come from /api/tasks). */
 export interface DayCard {
   id: number; bot: string; kind: "approval" | "question" | "handoff"; title: string; at: number; thread: number | null;
@@ -118,6 +133,7 @@ export interface Task {
   startedAt: number | null;
   finishedAt: number | null;
   phase: string | null; // what the run is doing
+  steers?: boolean; // while running: it still reads notes
   updatedAt: number;
   waitsFor?: number | null;
   waitsWhy?: "memory" | "cpu" | "turn" | null; // queued only for room on the machine; an older server leaves it out
@@ -303,12 +319,13 @@ export type ServerEvent =
   | { type: "bot"; bot: Bot }
   | { type: "botDeleted"; botId: string }
   | { type: "draft"; botId: string; text: string }
-  | { type: "status"; botId: string; working: boolean; status?: string; active?: number; thread?: number }
+  | { type: "status"; botId: string; working: boolean; status?: string; active?: number; thread?: number; run?: number }
   | { type: "harness_paused"; harness: string; until: number | null }
   | { type: "task"; id: number; bot: string; status: TaskStatus; thread?: number }
   | { type: "taskDraft"; id: number; bot: string; text: string }
   | { type: "budget"; botId: string; spentUsd: number; budgetUsd: number }
   | { type: "routine"; botId: string; id: string; enabled: boolean | null }
+  | { type: "note"; id: number; run: number; task: boolean; botId: string; state: Note["state"] }
   | { type: "settings" }
   | { type: "session" }
   | { type: "resync" };

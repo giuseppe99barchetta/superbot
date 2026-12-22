@@ -14,6 +14,7 @@
   import TextDialog from "./TextDialog.svelte";
   import { taskDraft } from "../lib/taskdraft.svelte.ts";
   import Icon from "./Icon.svelte";
+  import Notes from "./Notes.svelte";
   import { calm, move } from "../lib/motion.ts";
   import { Tween } from "svelte/motion";
   import { cubicOut } from "svelte/easing";
@@ -240,6 +241,7 @@
         {#if detail?.chainOver}{@const over = detail.chainOver}<dt>Budget</dt><dd role="status">Chain #{over.root} is over its budget: {money(over.chainUsd)} of {money(over.hardUsd)}. It gets no new run.{#if store.password}<br><button type="button" class="btn sm" style="margin-top: 6px" onclick={() => allow(task.id, over.root)}>Allow $5 more</button>{/if}</dd>{/if}
         {#if detail?.error || task.error}<dt>Error</dt><dd class="t-err">{detail?.error || task.error}</dd>{/if}
       </dl>
+      {#if b}{#key task.id}<Notes run={task.id} bot={b} running={task.status === "running"} steers={task.steers ?? false} nested={task.nested} thread={task.thread} />{/key}{/if}
       <section class="said" aria-label="Messages of this task">
         <h3>Messages</h3>
         {#if said === "failed"}<p class="fine">Couldn't load the messages. <button type="button" class="link" onclick={() => store.loadTaskMessages(task.id)}>Try again</button></p>

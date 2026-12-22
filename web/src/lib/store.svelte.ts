@@ -2,8 +2,9 @@
 // Ported from the old web/app.js: same reads, same order rules, same retries.
 import * as api from "./api.ts";
 import type { BotPatch } from "./api.ts";
-import type { Bot, Day, TaskStatus, Limits, Message, PendingCard, Routine, ServerEvent, Task, TaskDetail, Thread } from "./types.ts";
+import type { Bot, Day, TaskStatus, Limits, Message, Note, PendingCard, Routine, ServerEvent, Task, TaskDetail, Thread } from "./types.ts";
 import { move, settle } from "./motion.ts";
+import type { NoteDraft, NoteMode } from "./notes.ts";
 import { quote } from "./msg.ts";
 import { colors, ordered, stateOf, titleOf } from "./threads.ts";
 import { money, sumCost } from "./format.ts";
@@ -176,6 +177,11 @@ export class Store {
   news = $state<Record<number, number>>({}); // thread -> what came there while another one was shown alone
   threadList = $derived(ordered((this.threads[this.activeId ?? ""] ?? []).map((t) => ({ t, st: stateOf(t, this.bot(t.botId)), color: this.threadColors[t.id] ?? 1 }))));
 
+  // ---- Notes to a run while it works (ADR 0021) ----
+  notes = $state<Record<string, Note[]>>({}); // botId -> the last ones, read when a page shows them
+  noteDrafts = $state<Record<number, NoteDraft>>({}); // run -> what isn't sent yet
+  #noteBots = new Set<string>(); // whose notes to read again
+
   // ---- Bot panel (details) and screen ----
   details = $state({ bot: null as string | null, tab: "activity", all: false, routines: null as Routine[] | null, usage: null as { tokens: number; runs: number; cost: number | null } | null });
   tasks = $state<Record<number, Task> | null>(null); // the panel Bot's (or everyone's), null = not loaded
@@ -292,7 +298,7 @@ export class Store {
       case "status": {
         this.record(e.botId,e.working ? e.status || "Working" : "Idle");
         const b = this.bot(e.botId);
-        if (b) Object.assign(b, { working: e.working, status: e.status, active: e.active ?? b.active, thread: e.working ? e.thread ?? b.thread : undefined });
+        if (b) Object.assign(b, { working: e.working, status: e.status, active: e.active ?? b.active, thread: e.working ? e.thread ?? b.thread : undefined, run: e.working ? e.run ?? b.run : undefined });
         if (!e.working) delete this.drafts[e.botId];
         if ("active" in e) delete this.stops[`chat-${e.botId}`]; // that run is over: this is the next one, or none
         break;
@@ -300,6 +306,10 @@ export class Store {
       case "harness_paused":
         if (e.until) this.paused[e.harness] = e.until;
         else delete this.paused[e.harness];
+        break;
+      case "note":
+        if (this.notes[e.botId]) this.loadNotes(e.botId);
+        if (e.state === "missed") this.toast(`Your note didn't reach ${this.bot(e.botId)?.name ?? "the Bot"}.`, { label: "See it", run: () => move("view", () => (e.task ? this.openTask(e.run) : this.openChat(e.botId, e.run))) });
         break;
       case "taskDraft": taskDraft[e.id] = e.text; break; // "" (the answer is final) replaces too: a stale tail never comes back
       case "task":
@@ -331,7 +341,7 @@ export class Store {
 
   upsertBot(b: Bot) {
     const i = this.bots.findIndex((x) => x.id === b.id);
-    if (i >= 0) this.bots[i] = { ...this.bots[i], ...b, attention: b.attention, thread: b.thread }; // left out by the server when nothing waits, or it is idle
+    if (i >= 0) this.bots[i] = { ...this.bots[i], ...b, attention: b.attention, thread: b.thread, run: b.run }; // left out by the server when nothing waits, or it is idle
     else this.bots.push(b);
   }
 
@@ -404,6 +414,7 @@ export class Store {
         ids.forEach((id, i) => { this.messages[id] = lists[i]; delete this.stops[`chat-${id}`]; });
         for (const m of lists.flat()) if (m.question?.picked != null) delete this.answering[m.id];
         for (const b of state.bots) this.drafts[b.id] = b.draft;
+        for (const id in this.notes) this.loadNotes(id);
         this.stale = false;
         this.loadError = null;
         this.syncedAt = Date.now();
@@ -768,6 +779,49 @@ export class Store {
     this.setDraft(id, text);
     this.setTo(id, thread);
     return this.send(id, text);
+  }
+
+  // ---- Notes to a run while it works ----
+  wantNotes(bot: string) { if (!this.notes[bot] && !this.#noteBots.has(bot)) this.loadNotes(bot); }
+  loadNotes(bot: string) { this.#noteBots.add(bot); this.refresh(this.fetchNotes); }
+  fetchNotes = async () => {
+    const ids = [...this.#noteBots];
+    this.#noteBots.clear();
+    const lists = await Promise.all(ids.map((id) => api.getNotes(id).catch((err) => { if (status(err)) return []; ids.forEach((x) => this.#noteBots.add(x)); throw err; }))); // an older server has none
+    ids.forEach((id, i) => (this.notes[id] = lists[i]));
+  };
+  /** The text changed: another note, so another id, and the old error no longer counts. */
+  noteEdited(run: number) { const d = this.noteDrafts[run]; if (d) { delete d.clientId; if (!d.late) delete d.error; } }
+  /** True when the server has it. Else the text stays, and says why; after no answer the next try can't make a second note. */
+  async sendNote(run: number, bot: string, mode: NoteMode) {
+    const d = this.noteDrafts[run];
+    if (!d || d.busy || !d.text.trim()) return false;
+    d.busy = true;
+    delete d.error;
+    d.clientId ??= newClientId();
+    try {
+      await api.addNote(run, d.text.trim(), mode, d.clientId);
+      delete this.noteDrafts[run];
+      this.loadNotes(bot);
+      return true;
+    } catch (err) {
+      d.busy = false;
+      if (status(err) !== 409) d.error = status(err) ? `Couldn't send: ${message(err)}.` : "No answer from the server. Try again: it arrives only once.";
+      else if (mode === "live" && this.runs(run)) d.choose = true; // it only waits for something it left running
+      else d.late = true;
+      return false;
+    }
+  }
+  /** Is this run still at work, as far as this page knows? */
+  runs = (run: number) => this.bots.some((b) => b.run === run) || [...(this.board ?? []), ...Object.values(this.tasks ?? {})].some((t) => t.id === run && t.status === "running");
+  /** Its text goes to the Bot's chat, to be sent as any message. What is already written there stays. */
+  noteToMessage(bot: string, text: string, thread: number | null, run?: number) {
+    if (this.sending[bot]?.state === "busy") return;
+    const old = this.draftOf(bot).trim();
+    this.setDraft(bot, old ? `${old}\n\n${text}` : text);
+    if (!old) this.setTo(bot, thread);
+    if (run !== undefined) delete this.noteDrafts[run];
+    move("view", () => this.openChat(bot));
   }
 
   stopChat = () => api.stopBot(this.activeId!).catch(() => {});

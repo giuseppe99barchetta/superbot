@@ -1,5 +1,5 @@
 // The server's HTTP API, typed. Errors throw with the server's message and `status`; none when no answer came.
-import type { RouterView, Away, BackupItem, BackupList, BackupReport, Bot, Day, Health, Limits, LoadView, Message, Model, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Thread, Tools, UpdateState, UsageRow, VersionView, Stats } from "./types.ts";
+import type { RouterView, Away, BackupItem, BackupList, BackupReport, Bot, Day, Health, Limits, LoadView, Message, Model, Note, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Thread, Tools, UpdateState, UsageRow, VersionView, Stats } from "./types.ts";
 import type { RecallOpen, RecallResult, RecallStatus } from "./recall.ts";
 
 // The login cookie counts on writes only with this header (botd's CSRF check): another site can't send it.
@@ -86,6 +86,9 @@ export const getTasks = (bot: string | null, since?: number) =>
 export const getTask = (id: number) => api<TaskDetail>("GET", `/api/tasks/${id}`);
 export const getTaskMessages = (id: number) => get<Message[]>(`/api/tasks/${id}/messages`);
 export const cancelTask = (id: number) => api("POST", `/api/tasks/${id}/cancel`);
+export const getNotes = (bot: string) => get<Note[]>(`/api/bots/${q(bot)}/notes`);
+/** To a run while it works. The same `clientId` again is the same note. 409: the run ended, or gave its answer. */
+export const addNote = (run: number, text: string, mode: Note["mode"], clientId: string) => api<Note>("POST", `/api/runs/${run}/notes`, { text, mode, clientId });
 export const getUsage = (since: number, bot?: string) => get<UsageRow[]>(`/api/usage?since=${since}${bot ? `&bot=${q(bot)}` : ""}`);
 export const getLimits = () => get<Limits>("/api/limits");
 export const getStats = (days: number, f: Partial<Record<"bot" | "harness" | "model" | "effort" | "project", string>> = {}) =>

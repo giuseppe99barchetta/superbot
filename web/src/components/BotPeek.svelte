@@ -7,6 +7,7 @@
   import type { Job, Now } from "../lib/bridge.ts";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
+  import Notes from "./Notes.svelte";
 
   let { bot, now, clock, onanswer }: { bot: Bot; now: Now; clock: number; onanswer: (id: number) => void } = $props();
   const s = $derived(now.bots[bot.id]);
@@ -14,6 +15,9 @@
   const WORD = { "": "Idle", work: "Working", wait: "Needs you", err: "Failed" };
   const END = { done: "done", fail: "failed", stop: "stopped", run: "", queued: "" };
   const next = (j: Job) => now.queued.find((q) => j.task !== null && q.after === j.task);
+  const task = (j: Job) => store.board?.find((t) => t.id === j.task);
+  // What you were writing to a run that ended meanwhile.
+  const unsent = $derived(Object.entries(store.noteDrafts).filter(([run, d]) => d.bot === bot.id && d.open && d.text.trim() && !s.jobs.some((j) => (j.task ?? bot.run) === +run)).map(([run]) => +run));
   const offline = $derived(!store.online || store.stale);
 
   let version = $state(Date.now()), seen = $state(false);
@@ -57,6 +61,7 @@
         {#if j.task !== null}<dt>Task</dt><dd><button type="button" class="link" onclick={() => move("view", () => store.openTask(j.task!))}>#{j.task}</button></dd>{/if}
       </dl>
       {#if live}
+        {#if j.task ?? bot.run}{@const run = (j.task ?? bot.run)!}{#key run}<Notes {run} {bot} chat={j.task === null} running steers={(j.task === null ? bot.steers : task(j)?.steers) ?? false} nested={task(j)?.nested} thread={j.thread} />{/key}{/if}
         <div class="row-btns"><button type="button" class="btn danger-quiet" aria-disabled={store.stops[key] === true} disabled={offline} onclick={() => store.stopRun(key)}><Icon name="stop" /><span>{store.stops[key] === true ? "Stopping…" : "Stop"}</span><span class="sr-only">: {j.title}</span></button></div>
         {#if typeof store.stops[key] === "string"}<p class="dim" role="alert">Couldn't stop it: {store.stops[key]}</p>{/if}
       {/if}
@@ -64,5 +69,6 @@
   {:else}
     {#if s.st !== "work"}<p class="dim">{#if s.queued[0]}Next: {s.queued[0].title}{s.queued[0].after ? `, after #${s.queued[0].after}` : ""}.{:else if s.last}Last job: {s.last.title}, {END[s.last.st]} at {hhmm(s.last.end!)}{s.last.cost ? `, ${money(s.last.cost)}` : ""}.{:else}No jobs today.{/if}</p>{/if}
   {/each}
+  {#if live}{#each unsent as run (run)}<Notes {run} {bot} running={false} steers={false} />{/each}{/if}
   {#if s.last && s.last.st === "fail" && s.last.error && !s.jobs.length}<p class="notice"><Icon name="info" /><span>{s.last.error}</span></p>{/if}
 </div>

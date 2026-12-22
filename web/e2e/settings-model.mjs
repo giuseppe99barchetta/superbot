@@ -28,7 +28,7 @@ const srv = http.createServer(async (q, r) => {
   if (u === "/api/stats") { const z = { runs: 0, input: 0, output: 0, cacheRead: 0, cacheCreate: null, costUsd: null, costUnverifiedUsd: null, apiCalls: null, compactions: null }; return json(r, { from: 0, to: 1, total: z, before: z, groups: { bot: [], model: [], harness: [], effort: [] }, perTask: { tasks: 0 }, contextBuckets: [], callsPast: {}, topSessions: [], tools: [], ends: [], odd: {}, rateLimits: [], suggestions: [] }); }
   if (u === "/api/bots/b1/messages") return json(r, [{ id: 1, botId: "b1", role: "bot", text: "hello", question: null, error: false, fromBot: null, replyTo: null, at: Date.now() }]);
   if (u.startsWith("/api/bots/b1/away")) return json(r, null);
-  if (u.startsWith("/api/")) return json(r, {});
+  if (u.startsWith("/api/")) return json(r, u.endsWith("/notes") ? [] : {});
   const f = path.join(dist, u === "/" ? "index.html" : u);
   fs.readFile(f, (e, d) => e ? r.writeHead(404).end() : r.writeHead(200, { "content-type": types[path.extname(f)] ?? "application/octet-stream" }).end(d));
 }).listen(0);

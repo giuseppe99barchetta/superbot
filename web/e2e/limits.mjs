@@ -25,7 +25,7 @@ const srv = http.createServer((q, r) => {
   if (u === "/api/health") return json(r, { checkedAt: Date.now(), level: "ok", disk: null, mem: null, backup: null, telegram: { on: false, lastOkAt: null }, warnings: [] });
   if (u.includes("/away")) return json(r, null);
   if (u.endsWith("/models") || u.endsWith("/routines") || u.includes("task")) return json(r, []);
-  if (u.startsWith("/api/")) return json(r, {}); // unknown endpoints
+  if (u.startsWith("/api/")) return json(r, u.endsWith("/notes") ? [] : {}); // unknown endpoints
   const f = path.join(dist, u === "/" ? "index.html" : u);
   fs.readFile(f, (e, d) => e ? r.writeHead(404).end() : r.writeHead(200, { "content-type": types[path.extname(f)] ?? "application/octet-stream" }).end(d));
 }).listen(0);

@@ -59,7 +59,7 @@ function world({ big = false, one = false } = {}) {
     if (u.endsWith("/messages") || u.endsWith("/models") || u === "/api/tasks" || u.endsWith("/prompts")) return json(r, []);
     if (u.endsWith("/away")) return json(r, null);
     if (u === "/api/health") return json(r, { error: "x" }, 500);
-    if (u.startsWith("/api/")) return json(r, {});
+    if (u.startsWith("/api/")) return json(r, u.endsWith("/notes") ? [] : {});
     const f = path.join(dist, u === "/" ? "index.html" : u);
     fs.readFile(f, (e, d) => e ? r.writeHead(404).end() : r.writeHead(200, { "content-type": types[path.extname(f)] ?? "application/octet-stream" }).end(d));
   }).listen(0);

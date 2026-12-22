@@ -21,7 +21,7 @@ const srv = http.createServer((q, r) => {
   if (u.endsWith("/messages") && q.method === "POST") { answers++; return json(r, {}); }
   if (u.endsWith("/messages")) return json(r, []);
   if (u.endsWith("/models")) return json(r, []);
-  if (u.startsWith("/api/")) return json(r, {});
+  if (u.startsWith("/api/")) return json(r, u.endsWith("/notes") ? [] : {});
   const f = path.join(dist, u === "/" ? "index.html" : u);
   fs.readFile(f, (e, d) => e ? r.writeHead(404).end() : r.writeHead(200, { "content-type": types[path.extname(f)] ?? "application/octet-stream" }).end(d));
 }).listen(0);
