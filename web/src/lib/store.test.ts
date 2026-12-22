@@ -38,15 +38,6 @@ class FakeES {
 
 const { Store, groupTasks, botState } = await import("./store.svelte.ts");
 
-test("execution log keeps recent task events and skips repeated statuses", () => {
-  const s = new Store();
-  for (let id=1; id<=160; id++) s.record("a","done",id);
-  s.record("a","done",160);
-  assert.equal(s.execution.length,150);
-  assert.equal(s.execution[0].task,160);
-  assert.equal(s.execution.at(-1)?.task,11);
-});
-
 test("message pins are scoped to a chat and toggle independently", () => {
   const s = new Store();
   s.togglePin("a", 12);
@@ -209,7 +200,7 @@ test("a closed stream reconnects after 2 s and reloads on open", async () => {
 test("task updates read the list once for all that came together", async () => {
   const s = fresh();
   await s.load();
-  s.view = "tasks";
+  s.view = "workspace";
   const slow = deferred<unknown>();
   routes["/api/state"] = slow.promise;
   const loading = s.load(); // keeps the reads busy
@@ -222,7 +213,7 @@ test("task updates read the list once for all that came together", async () => {
   assert.equal(calls.filter((c) => c.startsWith("GET /api/tasks?all=1")).length, 2, "one in load, one for the three updates");
 });
 
-test("a card answered from Today; a failed send opens it again", async () => {
+test("a card answered on the Bridge; a failed send opens it again", async () => {
   const s = fresh();
   routes["/api/state"] = state([bot("p", { primary: true, attention: "wait", pending: [{ id: 1, title: "Deploy?", options: ["Approve", "Reject"], approval: true, expiresAt: 5 }] })]);
   routes["/api/bots/p/messages"] = [msg(1, "p", { question: { title: "Deploy?", options: ["Approve", "Reject"], approval: true } })];
@@ -805,4 +796,26 @@ test("the chat without the threads list works as before", async () => {
   s.threads = {}; await s.fetchThreads();
   delete routes["/api/threads?bot=p"]; await s.fetchThreads();
   assert.deepEqual([s.threadList, s.stale], [[], false]);
+});
+
+test("the Bridge shows one panel at a time, and a part of it with none", () => {
+  const s = new Store(), open = () => [s.view, s.peek, s.tasksSel, s.usageOpen];
+  s.loadBoard = s.loadDay = async () => {};
+  s.openTask(5); assert.deepEqual(open(), ["bridge", null, 5, false]);
+  s.openPeek("a"); assert.deepEqual(open(), ["bridge", "a", null, false]);
+  s.openUsage(); assert.deepEqual(open(), ["bridge", null, null, true]);
+  s.bridge("tasks", { st: "fail" }); assert.deepEqual([...open(), s.part, s.taskFilter], ["bridge", null, null, false, "tasks", { st: "fail", bot: "", week: false }]);
+  s.taskFilter = { st: "fail", bot: "a", week: true };
+  s.bridge("tasks", { st: "done" }); assert.deepEqual(s.taskFilter, { st: "done", bot: "", week: false }, "a number shows what it counts: every Bot, today");
+  s.openTask(6); s.go("chat"); assert.deepEqual(open(), ["chat", null, null, false]);
+  s.decisions(); assert.deepEqual([s.view, s.part, s.wantDecisions], ["bridge", "decide", true]);
+});
+
+test("on the Bridge the day is read again when a chat run starts or ends, not at every step of it", async () => {
+  const s = fresh();
+  await s.load();
+  s.view = "bridge"; s.upsertBot(bot("p", { primary: true }) as never);
+  let days = 0; s.fetchDay = async () => { days++; };
+  const step = async (working: boolean, status?: string) => { s.apply({ type: "status", botId: "p", working, status }); await tick(); await tick(); return days; };
+  assert.deepEqual([await step(true, "Thinking"), await step(true, "Reading"), await step(false)], [1, 1, 2]);
 });

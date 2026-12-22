@@ -11,11 +11,10 @@
   import Room from "./Room.svelte";
   import ProjectCopies from "./ProjectCopies.svelte";
   import NewProject from "./NewProject.svelte";
-  import Mission from "./Mission.svelte";
   import Flow from "./Flow.svelte";
   import RoutineEditor from "./RoutineEditor.svelte";
 
-  const tabs = ["Projects","Files","Memory","Split view","Activity","Workflows"];
+  const tabs = ["Projects","Files","Memory","Split view","Workflows"];
   const tab = $derived(store.workspaceTab);
   let np = $state<NewProject>(), bot = $state(store.file?.bot ?? store.activeId ?? "");
   let other = $state(store.bots.find(b=>b.id!==bot && !b.hidden)?.id ?? "");
@@ -24,11 +23,6 @@
   let routines = $state<Routine[]>();
   const project = $derived(store.projects.find(p => p.name===store.project) ?? store.projects[0]);
   const tasks = $derived(store.board ?? []);
-  const events = $derived(tasks.flatMap(t => [
-    {id:t.id,at:t.createdAt,text:"Queued",task:t},
-    ...(t.startedAt ? [{id:t.id,at:t.startedAt,text:"Started",task:t}] : []),
-    ...(t.finishedAt ? [{id:t.id,at:t.finishedAt,text:t.status,task:t}] : [])
-  ]).sort((a,b) => b.at-a.at));
   $effect(() => {
     if (!store.project && project) store.project = project.name;
   });
@@ -107,14 +101,6 @@
       {:else}
         <section class="intro"><Icon name="folder"/><h2>Bring your team together</h2><p>Create a project to group Bots, share a conversation and keep related tasks and files together.</p></section>
       {/if}
-    {:else if tab==="Activity"}
-      <Mission/>
-      <h2>Task activity · Last 24 hours</h2>
-      {#if store.boardFailed}<button class="btn" onclick={()=>store.loadBoard()}>Retry loading tasks</button>
-      {:else if !store.board}<div class="skeleton" role="status" aria-label="Loading tasks"></div>{/if}
-      {#each events as event}
-        <button class="line" onclick={()=>store.openTask(event.id)}><time>{new Date(event.at).toLocaleTimeString()}</time><strong>{event.task.botName}</strong>{event.text} · {event.task.title || "#"+event.id}</button>
-      {:else}{#if store.board}<p>No recent activity.</p>{/if}{/each}
     {:else}
       <div class="tools">
         <select aria-label="Workspace Bot" value={bot} onchange={e=>{
@@ -160,7 +146,6 @@
   .intro { padding:60px 20px; text-align:center; }
   .intro :global(svg) { width:42px; height:42px; color:var(--fg-dim); }
   .intro p { max-width:42ch; margin:auto; }
-  time { color:var(--fg-dim); font-size:var(--t-sm); }
   @container main (max-width:680px) {
     .columns { grid-template-columns:1fr; }
     .chat-first section:last-child { order:-1; }

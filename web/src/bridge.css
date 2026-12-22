@@ -1,4 +1,4 @@
-/* The Bridge (components/Bridge.svelte). Tokens only. From 860px of `main` everything shows at once; below, one part at a time (tabs). */
+/* The Bridge (components/Bridge.svelte). Tokens only. From 860px of `main` the map or the tasks, the day and the decisions show at once; below, one part at a time (tabs). */
 .bridge .dim { margin: 0; color: var(--fg-dim); }
 .bridge :is(h2, h3) { margin: 0; letter-spacing: -.015em; line-height: var(--lh-ui); }
 .bridge h2 { font-size: var(--t-lg); font-weight: var(--w-bold); } .bridge h3 { font-size: var(--t-md); font-weight: var(--w-semi); overflow-wrap: anywhere; }
@@ -186,6 +186,96 @@
 .scr-off { display: flex; align-items: center; gap: 8px; margin: 0; height: 60px; padding-left: 14px; border-radius: var(--r-md); background: var(--bg-sunken); color: var(--fg-dim); font-size: var(--t-sm); }
 .job { display: grid; gap: 10px; } .job > * { margin: 0; } .job + .job { padding-top: 14px; border-top: 1px solid var(--line); }
 .bridge .facts dd { min-width: 0; overflow-wrap: anywhere; } .th-link { display: flex; align-items: baseline; gap: 6px; }
-@media (pointer: coarse) { .bridge :is(.btn, .in-head .btn-ghost) { min-height: var(--tap); } .bridge .facts .link { min-height: 28px; } }
+@media (pointer: coarse) { .bridge :is(.btn, .in-head .btn-ghost) { min-height: var(--tap); } .bridge .facts .link { min-height: var(--tap); } }
 @media (forced-colors: active) { .g1 { stop-color: Highlight; } .ln-fill, .ln-wait, .ln-chat { border: 1px solid CanvasText; } .pk { background: Highlight; } }
 .in-head b { justify-self: start; padding-right: 4px; line-height: 1.2; } .bridge .facts { align-items: baseline; }
+
+/* ---------- The head's numbers ---------- */
+.bridge .hd { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 18px; }
+.nums { display: flex; align-items: center; gap: 2px; margin-inline: -9px; }
+.nums button { min-height: 32px; padding: 0 9px; border-radius: var(--r-pill); font-size: var(--t-sm); color: var(--fg-dim); white-space: nowrap; }
+.nums b { font-size: var(--t-md); font-weight: var(--w-bold); color: var(--fg); }
+.nums button:hover { background: var(--bg-hover); }
+.nums [data-k="wait"], .nums [data-k="wait"] b { color: var(--attn-ink); } .nums [data-k="fail"], .nums [data-k="fail"] b { color: var(--fail-ink); }
+.nums [aria-pressed="true"]:is(*, :hover) { background: var(--signal); color: var(--on-signal); } .nums [aria-pressed="true"] b { color: inherit; }
+.nums [data-k="cost"] { position: relative; margin-left: 8px; } .nums [data-k="cost"]::before { content: ""; position: absolute; left: -5px; top: 8px; bottom: 8px; width: 1px; background: var(--line-strong); }
+.br-paused { flex: none; margin: 0 28px 10px; }
+.nav-item .nav-meta + .count { margin-left: 4px; }
+
+/* ---------- What is open, on the map and in the day; who wrote ---------- */
+.wires .wire[data-on] { stroke-width: 5; }
+.chips .chip[aria-pressed="true"] { background: var(--signal); color: var(--on-signal); box-shadow: none; }
+.ln-bar[aria-current] .ln-fill { outline: 2px solid var(--focus); outline-offset: 2px; }
+[data-new] > .node .what { color: var(--fg); font-weight: var(--w-semi); }
+[data-new] > .node .what::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; background: var(--signal); }
+@container stage (max-width: 520px) { [data-new] > .node .what { display: block; } [data-new] > .node .meta, [data-new] > .node .what::before { display: none; } }
+
+/* ---------- Tasks ---------- */
+.tl { flex: 1; min-height: 0; overflow: auto; padding: 2px 20px 16px; scrollbar-width: thin; }
+.tl-tools { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; }
+.tl-tools select { min-width: 0; }
+.bridge .tl h2 { position: sticky; top: -2px; z-index: 1; margin: 0 -8px; padding: 14px 8px 6px; background: var(--bg); font-size: var(--t-sm); font-weight: var(--w-semi); color: var(--fg-dim); }
+.tl ul { list-style: none; margin: 0; padding: 0; }
+.tl li + li { border-top: 1px solid var(--line); }
+.tl-row1 { display: grid; grid-template-columns: 30px minmax(0, 1fr) max-content; align-items: center; gap: 12px; width: calc(100% + 16px); min-height: 54px; margin: 0 -8px; padding: 7px 8px; border-radius: var(--r-sm); text-align: left; }
+.tl-row1:hover { background: var(--bg-hover); } .tl-row1[aria-current] { background: var(--bg-active); } .tl-row1:focus-visible { outline-offset: -2px; }
+.tl-t, .tl-m { display: grid; gap: 1px; min-width: 0; } .tl-t > b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--w-semi); }
+.tl-s { display: flex; gap: 8px; min-width: 0; font-size: var(--t-sm); color: var(--fg-dim); white-space: nowrap; } .tl-s > * { flex: none; }
+.tl-s > :last-child:not(:first-child) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tl-ask { color: var(--attn-ink); font-weight: var(--w-med); } [data-st="fail"] .tl-n { color: var(--fail-ink); }
+.tl-th { display: flex; align-items: center; gap: 6px; } .tl-th span { overflow: hidden; text-overflow: ellipsis; }
+.tl-m { justify-items: end; font-size: var(--t-sm); } .tl-m small { font-size: var(--t-xs); color: var(--fg-dim); }
+.tl-ic { display: grid; place-items: center; width: 30px; height: 30px; color: var(--fg-dim); }
+.tl-none { padding: 40px 0; text-align: center; }
+
+/* ---------- The log, as what came back ---------- */
+.log-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; } .log-h .seg button { padding: 4px 9px; font-size: var(--t-xs); }
+.log .log-t { padding-inline: 0; color: var(--fg-dim); } .log .log-t:hover { background: none; text-decoration: underline; }
+.log-s { display: block; font-size: var(--t-xs); color: var(--fg-dim); } .log [data-kind="fail"] .log-s { color: var(--fail-ink); }
+.log [aria-current] { background: var(--bg-active); }
+.log-new { width: 8px; height: 8px; margin: 10px auto 0; border-radius: 50%; background: var(--signal); } .log [data-kind="fail"] .log-new { background: var(--fail); }
+
+/* ---------- One task, and today's usage ---------- */
+.tk h2 { font-size: var(--t-xl); line-height: var(--lh-tight); overflow-wrap: anywhere; text-wrap: balance; } .bridge :is(.in-body, .in-head) h2:focus { outline: none; }
+.tk-who { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; font-size: var(--t-sm); color: var(--fg-dim); }
+.tk-who .link { display: inline-flex; align-items: center; gap: 7px; color: var(--fg); font-weight: var(--w-med); text-decoration: none; } .tk-who .link:hover span { text-decoration: underline; }
+.tk-id { font-size: var(--t-sm); } .tk-wide { display: none; }
+.tk-phase { display: flex; align-items: center; gap: 9px; font-weight: var(--w-med); overflow-wrap: anywhere; }
+.tk-live { max-height: 200px; overflow: auto; padding: 10px 14px; border-left: 2px solid var(--line-strong); font-size: var(--t-sm); color: var(--fg-dim); overflow-wrap: anywhere; scrollbar-width: thin; }
+.tk-result { overflow-wrap: anywhere; } :is(.tk-result, .tk-live) > :first-child { margin-top: 0; }
+.tk-err { display: flex; gap: 9px; padding: 10px 14px; border-radius: var(--r-md); background: var(--fail-soft); color: var(--fail-ink); font-size: var(--t-sm); overflow-wrap: anywhere; } .tk-err .ic { flex: none; width: 18px; height: 18px; } .tk-err span { min-width: 0; white-space: pre-wrap; }
+.tk > .facts { padding-top: 12px; border-top: 1px solid var(--line); } .tk > .facts:empty { display: none; }
+.tk-more > summary { min-height: 32px; display: flex; align-items: center; gap: 6px; font-size: var(--t-sm); font-weight: var(--w-med); color: var(--fg-dim); cursor: pointer; }
+.tk-more > summary::before { content: "›"; } .tk-more[open] > summary::before { rotate: 90deg; } .tk-more .facts { margin: 6px 0 12px; }
+.jt { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; text-align: left; font-weight: inherit; overflow-wrap: anywhere; } .jt .ic { flex: none; width: 16px; height: 16px; color: var(--fg-dim); } .jt:hover { text-decoration: underline; }
+.all-t { justify-self: start; }
+.us-total { display: flex; align-items: baseline; gap: 12px; color: var(--fg-dim); font-size: var(--t-sm); } .us-total b { font-size: 2rem; font-weight: 680; letter-spacing: -.02em; line-height: 1; color: var(--fg); }
+.us-hint { font-size: var(--t-sm); } .us .meters { padding: 12px 0; border: 0; border-block: 1px solid var(--line); }
+.us ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; } .us li { display: grid; gap: 5px; }
+.us-who { display: flex; align-items: center; gap: 8px; } .us-who b { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: var(--t-md); font-weight: var(--w-semi); }
+.us-bar { height: 4px; } .us-bar i { display: block; height: 100%; min-width: 2px; border-radius: 0 4px 4px 0; background: var(--signal); }
+.us-f { font-size: var(--t-xs); color: var(--fg-dim); } .us-f [data-over="true"] { color: var(--fail-ink); }
+.br-body :is(.in-body, .tl) section { min-height: auto; } /* a grid row must not squeeze them */
+
+/* What an open panel covers can't be reached by keyboard or read; `visibility` keeps its scroll. */
+.br-body[data-wide="true"] > :not(.br-bot) { visibility: hidden; }
+@container main (min-width: 860px) {
+  .bridge .view-head { padding-block: 16px 10px; }
+  .bridge[data-tab="tasks"] .br-lanes { display: none; }
+  .tk-wide { display: inline-grid; }
+  .br-body[data-wide="true"] .br-bot { grid-column: 1 / -1; border-left: 0; }
+  .br-body[data-wide="true"] .in-body { width: min(100%, 760px); margin-inline: auto; } .br-body[data-wide="true"] .tk-live { max-height: none; }
+}
+@container main (max-width: 859.98px) {
+  .bridge .seg button { padding-inline: 6px; }
+  .bridge .hd { row-gap: 0; } .nums { max-width: calc(100% + 18px); overflow-x: auto; scrollbar-width: none; }
+  .bridge:not([data-tab="tasks"]) .nums button:not([data-k="run"], [data-k="wait"], [data-k="cost"]) { display: none; }
+  .bridge[data-tab="tasks"] .br-body { grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); }
+  .bridge[data-tab="tasks"] .strip, .bridge[data-tab="tasks"][data-live="true"] .br-time { display: none; }
+  .tl { padding-inline: 16px; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+  .br-paused { margin: 0 12px 8px; }
+  .bridge[data-panel="true"] :is(.view-head, .br-paused) { display: none; } /* an open panel is the page */
+  .bridge[data-panel="true"] .br-body > :not(.br-bot) { visibility: hidden; }
+}
+@media (pointer: coarse) { .nums button, .tk-more > summary, .tk-who .link, .tl-tools select, .jt, .us .link, .in-body .dim .link, .log-h .seg button { min-height: var(--tap); } .log-new { margin-top: 18px; } }
+@media (max-width: 720px) { .side-nav .nav-meta + .count { margin: 0; } .side-nav .nav-meta:has(+ .count) { left: auto; right: calc(50% + 6px); top: 3px; } }

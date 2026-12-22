@@ -1,5 +1,5 @@
 // Phone 390x844: things move, in three modes. full = slides; reduce (iOS Reduce Motion) = fades only, never nothing;
-// the app's Animations switch off = nothing. Covers: list -> chat, Details panel in/out (its own Back), Today -> chat
+// the app's Animations switch off = nothing. Covers: list -> chat, Details panel in/out (its own Back), Bridge -> chat
 // (same pane), a new message, Settings sheet, a popover, :active press. Needs `npm run build`; DIST/PW via env.
 import http from "node:http"; import fs from "node:fs"; import path from "node:path";
 const pw = await import(process.env.PW ?? "playwright"); const { chromium } = pw.default ?? pw;
@@ -16,7 +16,9 @@ const srv = http.createServer((q, r) => {
   if (u === "/api/bots/b1/messages") return json(r, thread);
   if (u.endsWith("/models")) return json(r, []);
   if (u.startsWith("/api/bots/b1/away")) return json(r, null);
-  if (u.startsWith("/api/")) return json(r, u.endsWith("/notes") ? [] : {});
+  if (u === "/api/tasks") return json(r, []);
+  if (u === "/api/day") return json(r, { runs: [], cards: [] });
+  if (u.startsWith("/api/")) return json(r, /\/(notes|usage|threads)$/.test(u) ? [] : {});
   const f = path.join(dist, u === "/" ? "index.html" : u);
   fs.readFile(f, (e, d) => e ? r.writeHead(404).end() : r.writeHead(200, { "content-type": types[path.extname(f)] ?? "application/octet-stream" }).end(d));
 }).listen(0);
@@ -62,14 +64,15 @@ for (const mode of (process.env.MODES ?? "full,reduce,off").split(",")) {
   pr = probe(p); await p.locator(".panel").getByRole("button", { name: "Back" }).click(); check("details out (its Back)", await pr, ["panel|move", "main|move"]);
   await p.waitForTimeout(400);
   ok(await p.evaluate(() => document.querySelector(".app").dataset.view === "main" && document.querySelector(".app").dataset.slide === undefined), `${mode}: details closed clean`);
-  // back to the list, then Today, then a chat from Today (same pane)
+  // back to the list, then the Bridge, then a chat from there (same pane)
   await p.getByRole("button", { name: "Back to Bots" }).click(); await p.waitForTimeout(400);
-  await p.getByRole("button", { name: /^Today/ }).click(); await p.waitForTimeout(400);
-  const open = p.locator(".main .notification", { hasText: "Ada" }).first();
-  if (await open.count()) { pr = probe(p); await open.click(); check("Today -> chat (same pane)", await pr, ["main|move"]); await p.waitForTimeout(400); }
-  else ok(false, `${mode}: no chat button in Today (${JSON.stringify(await p.locator(".main").innerText().catch(() => "?"))})`);
+  await p.getByRole("button", { name: /^Bridge/ }).click(); await p.waitForTimeout(400);
+  await p.locator('.node:visible[aria-label^="Ada"]').click(); await p.waitForTimeout(300);
+  const open = p.locator(".br-bot").getByRole("button", { name: "Open chat" });
+  if (await open.count()) { pr = probe(p); await open.click(); check("Bridge -> chat (same pane)", await pr, ["main|move"]); await p.waitForTimeout(400); }
+  else ok(false, `${mode}: no chat button in the Bot’s panel (${JSON.stringify(await p.locator(".main").innerText().catch(() => "?"))})`);
   // Settings: a sheet that rises
-  await p.getByRole("button", { name: "Back to Bots" }).click(); await p.waitForTimeout(400);
+  await p.getByRole("button", { name: "Back to Bots" }).click(); await p.waitForTimeout(400); await p.goBack(); await p.waitForTimeout(400); // the Bridge is under it
   pr = probe(p); await p.getByRole("button", { name: "Settings" }).first().click(); check("settings sheet", await pr, ["dialog|move"]);
   if (OUT) await p.screenshot({ path: `${OUT}/settings-${mode}.png` });
   await p.keyboard.press("Escape"); await p.waitForTimeout(400);

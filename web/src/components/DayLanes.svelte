@@ -2,7 +2,6 @@
   // The day in one lane per Bot: its jobs as bars, its chat runs as thin ones, and in amber the time it waited for you.
   import { store } from "../lib/store.svelte.ts";
   import type { Bot, DayCard } from "../lib/types.ts";
-  import { move } from "../lib/motion.ts";
   import { hhmm, money } from "../lib/format.ts";
   import { over, pack, type Job } from "../lib/bridge.ts";
   import Avatar from "./Avatar.svelte";
@@ -41,9 +40,9 @@
         {#each r.chats as j (j.key)}<li class="ln-chat" data-st={j.st} data-future={j.start! > t} style:left="{pct(j.start!)}%" style:width="{pct(j.end ?? end) - pct(j.start!)}%" title="In its chat, {hhmm(j.start!)} to {j.end ? hhmm(j.end) : 'now'}"><span class="sr-only">In its chat, {hhmm(j.start!)} to {j.end ? hhmm(j.end) : "now"}, {WORD[j.st]}</span></li>{/each}
         {#each r.bars as { job: j, row }, i (j.key)}
           <li style:--row={row} style:left="min({pct(j.start!)}%, 100% - 6px)" style:width="max({pct(j.end ?? end) - pct(j.start!)}%, 6px)">
-            <button type="button" class="ln-bar" data-key={j.key} data-st={j.st} data-future={j.start! > t} tabindex={(r.bars.some((x) => x.job.key === at[r.b.id]) ? at[r.b.id] === j.key : i === 0) ? 0 : -1}
+            <button type="button" class="ln-bar" aria-current={store.tasksSel === j.task ? "true" : undefined} data-key={j.key} data-st={j.st} data-future={j.start! > t} tabindex={(r.bars.some((x) => x.job.key === at[r.b.id]) ? at[r.b.id] === j.key : i === 0) ? 0 : -1}
               title="#{j.task} {j.title}" aria-label="Task {j.task}, {j.title}, {hhmm(j.start!)} to {j.end ? hhmm(j.end) : 'now'}, {WORD[j.st]}{j.cost ? `, ${money(j.cost)}` : ''}"
-              onclick={() => move("view", () => store.openTask(j.task!))}><span class="ln-fill"></span></button>
+              onclick={() => store.openTask(j.task!)}><span class="ln-fill"></span></button>
           </li>
         {/each}
         {#each r.waits as c (c.id)}<li class="ln-wait" style:left="min({pct(c.at)}%, 100% - 3px)" style:width="max({pct(over(c) ?? end) - pct(c.at)}%, 3px)" title="Waited for you: {c.title}"><span class="sr-only">Waited for you, {hhmm(c.at)} to {over(c) ? hhmm(over(c)!) : "now"}: {c.title}</span></li>{/each}

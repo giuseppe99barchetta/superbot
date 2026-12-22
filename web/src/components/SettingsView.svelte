@@ -220,7 +220,7 @@
           <p>Commands <kbd>Ctrl / ⌘ K</kbd></p>
           <p>Toggle sidebar <kbd>Ctrl / ⌘ B</kbd></p>
           <p>Switch Bot <kbd>Alt ↑ / ↓</kbd></p>
-          <p>Bridge, Search, Today, Tasks <kbd>Alt 1–4</kbd></p>
+          <p>Bridge, Search, Decisions, Tasks <kbd>Alt 1–4</kbd></p>
         </details>
       {/if}
     </section>

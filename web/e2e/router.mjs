@@ -86,7 +86,8 @@ const srv = http.createServer(async (q, r) => {
   if (u === "/api/version") return json(r, { commit: "dev", update: null, state: null });
   if (u === "/api/harnesses/claude/models") return json(r, []);
   if (u === "/api/usage") return json(r, []);
-  if (u.startsWith("/api/")) return json(r, u.endsWith("/notes") ? [] : {});
+  if (u === "/api/day") return json(r, { runs: [], cards: [] });
+  if (u.startsWith("/api/")) return json(r, /\/(notes|usage|threads)$/.test(u) ? [] : {});
   const f = path.join(dist, u === "/" ? "index.html" : u);
   fs.readFile(f, (e, d) => e ? r.writeHead(404).end() : r.writeHead(200, { "content-type": types[path.extname(f)] ?? "application/octet-stream" }).end(d));
 }).listen(0);
@@ -246,7 +247,7 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
     const openTask = async (title) => {
       await openRouter();
       await p.locator(".rt-recent button", { hasText: title }).click();
-      await p.locator(".rd summary").click();
+      await p.locator(".tk-more > summary").click(); await p.locator(".rd summary").click();
     };
     await openTask("Fix the login bug");
     ok(/Ran on: default model \(the Bot's model\) · Router would pick: sonnet, medium effort \(level mid\)/.test(await p.locator(".rd-line").innerText()) && /Its reason\s*kind docs → mid/.test(await p.locator(".rd dl").innerText()), `${tag}: shadow decision on the task`);
@@ -254,15 +255,15 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
     const man = await p.locator(".rd dl").innerText();
     ok(/Ran on\s*haiku/.test(man) && /named this model/.test(man) && /Router would pick\s*sonnet, medium effort \(level mid\)/.test(man), `${tag}: a model named by hand has its own reason`);
     await openTask("Third attempt");
-    const third = await p.locator(".facts").innerText();
+    const third = await p.locator(".tk-more").innerText();
     ok(/Limited by: no more steps up/.test(third) && !/Lowered/.test(third) && /Claude week: no recent reading/.test(third) && /Signals\s*tests failed, tests failed/.test(third), `${tag}: a step refused isn't "lowered"; signals as the server sends them`);
     ok(await p.locator(".rd summary").evaluate((e) => getComputedStyle(e).display === "list-item" && e.getBoundingClientRect().height >= (innerWidth < 720 ? 40 : 20)), `${tag}: "Why this model" keeps its marker`);
     await openTask("Audit the auth code");
     const why = await p.locator(".rd dl").innerText();
     ok(/gpt-6\.3-astra, high effort · level high/.test(why) && /Claude 5h at 83% \(read 4 min before\)\s*applied/.test(why) && /review rejected/.test(why) && /own skills/.test(why) && /Moved from Claude Code to Codex/.test(await p.locator(".rd-line").innerText()) && /handoff/.test(why) && /soft \$5\.00, hard \$15\.00/.test(why), `${tag}: model, effort, reason, limits, signals, switch, context, budget`);
     await see(".rd", "5-dettaglio");
-    ok(!/(^|\n)opus/.test(await p.locator(".facts").innerText()), `${tag}: the model shown is the one it switched to`);
-    ok(/over its budget: \$16\.40 of \$15\.00/.test(await p.locator(".facts").innerText()), `${tag}: chain over budget on the task`);
+    ok(!/(^|\n)opus/.test(await p.locator(".tk-more").innerText()), `${tag}: the model shown is the one it switched to`);
+    ok(/over its budget: \$16\.40 of \$15\.00/.test(await p.locator(".tk").innerText()), `${tag}: chain over budget on the task`);
     await p.getByRole("button", { name: "Allow $5 more" }).click();
     await p.getByRole("button", { name: "Allow $5 more" }).waitFor({ state: "detached" });
     ok(puts.includes("budget 5"), `${tag}: allow posts extra_usd`);
@@ -271,19 +272,18 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
   }
 }
 v2 = false; saved = null;
-// Task badge: board and detail (outside Settings)
+// Task badge, on the task (outside Settings)
 {
   const ctx = await br.newContext({ viewport: { width: 1280, height: 800 } }); const p = await ctx.newPage();
   await p.goto(url + "#"); await p.getByText("Ada").first().waitFor();
   await p.evaluate(() => 1);
-  await p.getByRole("button", { name: /^Tasks/ }).first().click();
-  await p.getByRole("radio", { name: "Board" }).click();
-  await p.locator(".kanban-card").first().waitFor();
-  const cards = await p.locator(".kanban-card").evaluateAll((a) => a.map((e) => e.textContent));
-  ok(cards.some((c) => /sonnet · bugfix/.test(c)) && cards.some((c) => /opus · escalated/.test(c)) && cards.some((c) => /manual/.test(c)), "tasks board: badge on each card");
-  await p.locator(".kanban-card", { hasText: "Audit" }).click();
+  await p.keyboard.press("Alt+4"); await p.locator(".tl-row1").first().waitFor();
+  const seen = [];
+  for (const row of await p.locator(".tl-row1").all()) { await row.click(); await p.locator(".tk-more > summary").click(); seen.push(await p.locator(".tk-more .facts").first().innerText()); }
+  ok(seen.some((c) => /sonnet · bugfix/.test(c)) && seen.some((c) => /opus · escalated/.test(c)) && seen.some((c) => /manual/.test(c)), `each task says how its model was chosen ${JSON.stringify(seen)}`);
+  await p.locator(".tl-row1", { hasText: "Audit" }).click(); await p.locator(".tk-more > summary").click();
   await p.locator("dd [data-route]").waitFor();
-  ok(/opus · escalated/.test(await p.locator("dd [data-route]").innerText()) && /Limited by: Claude week at 86%/.test(await p.locator(".facts").innerText()), "task detail: badge and cap");
+  ok(/opus · escalated/.test(await p.locator("dd [data-route]").innerText()) && /Limited by: Claude week at 86%/.test(await p.locator(".tk-more").innerText()), "task detail: badge and cap");
   if (shots) await p.screenshot({ path: path.join(shots, "desktop-task.png") });
   await ctx.close();
 }

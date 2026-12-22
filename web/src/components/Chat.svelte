@@ -459,7 +459,7 @@
         <div class="empty-state">
           <div class="empty-av"><Avatar bot={b} size={112} label={false} /></div>
           <h1>{b.name} is ready.</h1>
-          <p>It has its own computer and works on its own. Give it a job once, then hand it tasks. Risky steps come to <b>Today</b> first.</p>
+          <p>It has its own computer and works on its own. Give it a job once, then hand it tasks. Risky steps come to the <b>Bridge</b> first.</p>
           <!-- Only on an empty composer: a suggestion never replaces what you wrote or what is on its way. -->
           {#if !store.input.trim() && store.sending[b.id]?.state !== "busy"}
           <div class="starters" role="group" aria-label="Ways to start">

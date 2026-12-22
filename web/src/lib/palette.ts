@@ -16,7 +16,7 @@ export interface Ctx {
   chat(id: string, mid?: number): unknown;
   /** The Bot's panel, on its Memory tab. */
   memory(botId: string): unknown;
-  view(v: "chat" | "inbox" | "tasks" | "bridge" | "search" | "workspace"): unknown;
+  view(v: "chat" | "decisions" | "tasks" | "bridge" | "search" | "workspace"): unknown;
   settings(): unknown;
   stop(botId: string): unknown;
   answer(botId: string, id: number, option: number): unknown;
@@ -55,10 +55,10 @@ export function items(c: Ctx): Item[] {
   // The Sidebar's order: the lead first, the visible ones, then the hidden ones.
   const bots = [...c.bots.filter((b) => b.primary), ...c.bots.filter((b) => !b.primary && !b.hidden), ...c.bots.filter((b) => !b.primary && b.hidden)];
   for (const b of bots) out.push({ id: `chat:${b.id}`, group: "Bots", label: `Open chat: ${b.name}${b.hidden ? " (hidden)" : ""}`, match: b.name, run: () => c.chat(b.id) });
-  out.push({ id: "v:chat", group: "Views", label: "Chat", run: () => c.view("chat") }, { id: "v:inbox", group: "Views", label: "Today", match: "Today Needs you approvals", run: () => c.view("inbox") },
+  out.push({ id: "v:chat", group: "Views", label: "Chat", run: () => c.view("chat") }, { id: "v:decisions", group: "Views", label: "Bridge: decisions", match: "Decisions Today Needs you approvals Bridge", run: () => c.view("decisions") },
     { id: "v:bridge", group: "Views", label: "Bridge", match: "Bridge Team map day", run: () => c.view("bridge") }, { id: "v:search", group: "Views", label: "Search chats", run: () => c.view("search") },
     { id: "v:workspace", group: "Views", label: "Workspace", run: () => c.view("workspace") },
-    { id: "v:tasks", group: "Views", label: "Tasks", run: () => c.view("tasks") }, { id: "v:settings", group: "Views", label: "Settings", run: () => c.settings() });
+    { id: "v:tasks", group: "Views", label: "Bridge: tasks", match: "Tasks Bridge", run: () => c.view("tasks") }, { id: "v:settings", group: "Views", label: "Settings", run: () => c.settings() });
   const name = (id: string) => c.bots.find((b) => b.id === id)?.name ?? "Bot";
   for (const b of c.bots) if (b.working || b.active > 0) out.push({ id: `stop:${b.id}`, group: "Actions", label: `Stop ${b.name}`, run: () => c.stop(b.id) });
   for (const k of c.cards) if (k.approval) {

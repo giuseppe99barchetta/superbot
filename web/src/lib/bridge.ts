@@ -39,7 +39,7 @@ export function merge(day: DayCard[], open: Card[], now: number): DayCard[] {
 export interface Now {
   /** null: live. */
   t: number | null;
-  running: Job[]; queued: Job[]; open: DayCard[]; spent: number;
+  running: Job[]; queued: Job[]; /** Over since the day started, the last one first. */ ended: Job[]; open: DayCard[]; spent: number;
   bots: Record<string, { st: BotState; jobs: Job[]; queued: Job[]; ask?: DayCard; last?: Job; out: number }>;
 }
 /** The Bridge at time `t`; null is live, where a Bot's state is the one the whole app shows. `since`: where the day starts. */
@@ -48,15 +48,21 @@ export function at(data: { bots: Bot[]; jobs: Job[]; cards: DayCard[] }, t: numb
   const running = data.jobs.filter((j) => (t === null ? j.st === "run" : past(j.start) && !past(j.end)));
   const queued = data.jobs.filter((j) => (t === null ? j.st === "queued" : j.queued <= t && !past(j.start) && !past(j.end)));
   const open = data.cards.filter((c) => c.at <= T && !past(over(c)));
-  const ended = data.jobs.filter((j) => past(j.end) && j.end! >= since);
+  const ended = data.jobs.filter((j) => past(j.end) && j.end! >= since).sort((a, b) => b.end! - a.end!);
   const bots: Now["bots"] = {};
   for (const b of data.bots) {
     const mine = running.filter((j) => j.bot === b.id).sort((x, y) => Number(x.task === null) - Number(y.task === null)); // a task says more than "in its chat"
-    const ask = open.find((c) => c.bot === b.id), last = ended.filter((j) => j.bot === b.id).reduce<Job | undefined>((x, j) => (!x || j.end! >= x.end! ? j : x), undefined);
+    const ask = open.find((c) => c.bot === b.id), last = ended.find((j) => j.bot === b.id);
     const st = t === null ? state(b) : ask ? "wait" : mine.length ? "work" : last?.st === "fail" ? "err" : "";
     bots[b.id] = { st, jobs: mine, queued: queued.filter((j) => j.bot === b.id), ask, last, out: running.filter((j) => j.from === b.id).length };
   }
-  return { t, running, queued, open, spent: ended.reduce((n, j) => n + (j.cost ?? 0), 0), bots };
+  return { t, running, queued, ended, open, spent: ended.reduce((n, j) => n + (j.cost ?? 0), 0), bots };
+}
+
+/** The job a card comes from, when there is just one it can be: a task says more than the chat. */
+export function askedBy(c: { bot: string; thread?: number | null }, running: Job[]): Job | undefined {
+  const all = running.filter((j) => j.bot === c.bot && j.thread === (c.thread ?? null)), tasks = all.filter((j) => j.task !== null), l = tasks.length ? tasks : all;
+  return l.length === 1 ? l[0] : undefined;
 }
 
 /** Where the day starts: midnight, or an hour ago right after it; then up to the hour of the first thing that happened. */

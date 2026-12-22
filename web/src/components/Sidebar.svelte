@@ -82,7 +82,6 @@
     if (searching) closeSearch();
     store.toggleSidebar();
   }
-  const badge = $derived(Math.max(store.cards.length, store.attentionCount));
   const rail = $derived(store.collapsed && !store.phone);
   function keydown(e: KeyboardEvent) {
     if (e.isComposing || e.defaultPrevented || document.querySelector("dialog[open]")) return;
@@ -92,10 +91,10 @@
       return;
     }
     if (e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
-      const view = (["bridge", "search", "inbox", "tasks"] as const)[Number(e.key) - 1];
+      const view = (["bridge", "search", "decisions", "tasks"] as const)[Number(e.key) - 1];
       if (view) {
         e.preventDefault();
-        if (!e.repeat) move("view", () => view === "search" ? store.openSearch() : store.go(view));
+        if (!e.repeat) move("view", () => view === "search" ? store.openSearch() : view === "decisions" ? store.decisions() : view === "tasks" ? store.bridge("tasks") : store.go(view));
         return;
       }
     }
@@ -132,17 +131,13 @@
     </div>
   {/if}
   <nav class="side-nav" aria-label="Views">
-    <button type="button" class="nav-item" title="Today · Alt+3" aria-keyshortcuts="Alt+3" aria-current={store.view === "inbox" ? "page" : undefined} onclick={() => move("view", () => store.go("inbox"))}>
-      <Icon name="inbox" /><span>Today</span>{#if badge}<span class="count attn">{badge}<span class="sr-only"> waiting or updated</span></span>{/if}
-    </button>
-    <button type="button" class="nav-item" title="Bridge · Alt+1" aria-keyshortcuts="Alt+1" aria-current={store.view === "bridge" ? "page" : undefined} onclick={() => move("view", () => store.go("bridge"))}>
+    <button type="button" class="nav-item" title="Bridge · Alt+1, decisions Alt+3, tasks Alt+4" aria-keyshortcuts="Alt+1 Alt+3 Alt+4" aria-current={store.view === "bridge" ? "page" : undefined} onclick={() => move("view", () => store.go("bridge"))}>
       <Icon name="bridge" /><span>Bridge</span>
+      {#if store.running}<span class="nav-meta"><span class="live-dot" aria-hidden="true"></span>{store.running} running</span>{/if}
+      {#if store.cards.length}<span class="count attn">{store.cards.length}<span class="sr-only"> waiting for you</span></span>{/if}
     </button>
     <button type="button" class="nav-item" title="Search chats · Alt+2" aria-keyshortcuts="Alt+2" aria-current={store.view === "search" ? "page" : undefined} onclick={() => move("view", () => store.openSearch())}>
       <Icon name="search" /><span>Search chats</span>
-    </button>
-    <button type="button" class="nav-item" title="Tasks · Alt+4" aria-keyshortcuts="Alt+4" aria-current={store.view === "tasks" ? "page" : undefined} onclick={() => move("view", () => store.go("tasks"))}>
-      <Icon name="tasks" /><span>Tasks</span>{#if store.running}<span class="nav-meta"><span class="live-dot" aria-hidden="true"></span>{store.running} running</span>{/if}
     </button>
     <button class="nav-item" title="Workspace" aria-current={store.view === "workspace" ? "page" : undefined} onclick={() => move("view", () => store.workspace())}>
       <Icon name="folder" /><span>Workspace</span>

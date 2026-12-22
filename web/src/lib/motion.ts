@@ -66,7 +66,7 @@ function slide(app: HTMLElement, update: () => void) {
   if (!old.isConnected && copy && now !== before) { // a still copy slides away in its place, then goes
     copy.inert = true; copy.setAttribute("aria-hidden", "true"); app.append(copy); old = copy;
   }
-  if (now === before) { // same pane, other view (Today -> a chat): the new one comes in
+  if (now === before) { // same pane, other view (the Bridge -> a chat): the new one comes in
     const a = old !== cur && play(cur, [{ opacity: 0, transform: "translateX(24px)" }, { opacity: 1, transform: "none" }], 240);
     if (a) a.finished.then(() => a.cancel(), () => {});
     return;

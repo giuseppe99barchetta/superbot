@@ -10,7 +10,6 @@
 
   let { bots, now, clock }: { bots: Bot[]; now: Now; clock: number } = $props();
   const past = $derived(now.t !== null);
-  const count = (...st: string[]) => bots.filter((b) => st.includes(now.bots[b.id].st)).length;
   let version = $state(Date.now());
   let live = $state<Record<string, boolean>>({});
   $effect(() => {
@@ -22,11 +21,6 @@
   function screen(bot: Bot) { move("view", () => { store.openChat(bot.id); store.openScreen(); }); }
 </script>
 
-<dl class="stats">
-  <div><dt>Working</dt><dd class="num">{count("work")}</dd></div>
-  <div class="attention-stat"><dt>Needs attention</dt><dd class="num">{count("wait", "err")}</dd></div>
-  <div><dt>Idle</dt><dd class="num">{count("")}</dd></div>
-</dl>
 <div class="team-grid">
   {#each bots as bot (bot.id)}
     {@const s = now.bots[bot.id]}
@@ -85,9 +79,6 @@
   .watch { display: flex; align-items: center; gap: 5px; background: var(--bg-raised); color: var(--fg); border-radius: var(--r-pill); padding: 5px 10px; font-size: var(--t-xs); box-shadow: var(--edge); }
   .watch :global(svg) { width: 14px; height: 14px; }
   .team-activity { height: 3em; }
-  .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .attention-stat dd { color: var(--attn-ink); }
-  @media (max-width: 720px) { .stats > div { padding: 10px 12px; } .stats > div:nth-child(3) { border-left: 1px solid var(--line); border-top: 0; } }
   .team-activity p { margin: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .team-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   .task-link { display: block; height: 28px; line-height: 28px; padding-block: 0; min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left; font-size: var(--t-sm); }

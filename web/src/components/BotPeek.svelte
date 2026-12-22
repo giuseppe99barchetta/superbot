@@ -12,6 +12,7 @@
   let { bot, now, clock, onanswer }: { bot: Bot; now: Now; clock: number; onanswer: (id: number) => void } = $props();
   const s = $derived(now.bots[bot.id]);
   const live = $derived(now.t === null);
+  const today = $derived([...now.running, ...now.queued, ...now.ended.filter((j) => j.task !== null)].filter((j) => j.bot === bot.id).length); // the rows its list has
   const WORD = { "": "Idle", work: "Working", wait: "Needs you", err: "Failed" };
   const END = { done: "done", fail: "failed", stop: "stopped", run: "", queued: "" };
   const next = (j: Job) => now.queued.find((q) => j.task !== null && q.after === j.task);
@@ -30,7 +31,7 @@
 </script>
 
 <header class="in-head">
-  <button type="button" class="btn-icon" aria-label="Close {bot.name}" onclick={() => store.closePeek()}><Icon name="close" /></button>
+  <button type="button" class="btn-icon" aria-label="Close {bot.name}" onclick={() => store.closeSide()}><Icon name="close" /></button>
   <div><Avatar {bot} size={40} state={live ? undefined : s.st} label={false} /><span class="t-main"><b tabindex="-1" bind:this={title}>{bot.name}</b><span class="br-st" data-st={s.st}>{WORD[s.st]}</span></span></div>
   <button type="button" class="btn-ghost" onclick={() => move("view", () => store.openChat(bot.id))}>Open chat</button>
 </header>
@@ -50,15 +51,16 @@
     {@const then = next(j)}
     {@const key = j.task === null ? `chat-${bot.id}` : `${j.task}`}
     <section class="job">
-      <h3>{j.title}</h3>
+      <h3>{#if j.task !== null}<button type="button" class="jt" onclick={() => store.openTask(j.task!)}>{j.title}<Icon name="right" /></button>{:else}{j.title}{/if}</h3>
       <p class="dim">{live ? j.phase || (j.task === null ? bot.status : "") || "Working" : `As it was at ${hhmm(now.t!)}`}</p>
+      {#if live && j.task === null && store.drafts[bot.id]}<p class="tk-live">{store.drafts[bot.id]!.slice(-600)}</p>{/if}
       <dl class="facts">
         <dt>Time</dt><dd class="num">{duration(clock - j.start!)}</dd>
         {#if live && j.cost}<dt>Cost</dt><dd class="num">{money(j.cost)}</dd>{/if}
         {#if j.from}<dt>From</dt><dd>{#if store.bot(j.from)}<button type="button" class="link" onclick={() => store.openPeek(j.from!)}>{store.bot(j.from)!.name}</button>{:else}a deleted Bot{/if}</dd>{/if}
         {#if th}<dt>For</dt><dd class="th-link" style:--th="var(--th-{store.threadColors[th.id] ?? 1})"><i class="knot" aria-hidden="true"></i><button type="button" class="link" onclick={() => move("view", () => store.openThread(th.id))}>{th.title}</button></dd>{/if}
         {#if then}<dt>Then</dt><dd><button type="button" class="link" onclick={() => store.openPeek(then.bot)}>{store.bot(then.bot)?.name}</button>: {then.title}</dd>{/if}
-        {#if j.task !== null}<dt>Task</dt><dd><button type="button" class="link" onclick={() => move("view", () => store.openTask(j.task!))}>#{j.task}</button></dd>{/if}
+        {#if j.task !== null}<dt>Task</dt><dd><button type="button" class="link" onclick={() => store.openTask(j.task!)}>#{j.task}</button></dd>{/if}
       </dl>
       {#if live}
         {#if j.task ?? bot.run}{@const run = (j.task ?? bot.run)!}{#key run}<Notes {run} {bot} chat={j.task === null} running steers={(j.task === null ? bot.steers : task(j)?.steers) ?? false} nested={task(j)?.nested} thread={j.thread} />{/key}{/if}
@@ -69,6 +71,7 @@
   {:else}
     {#if s.st !== "work"}<p class="dim">{#if s.queued[0]}Next: {s.queued[0].title}{s.queued[0].after ? `, after #${s.queued[0].after}` : ""}.{:else if s.last}Last job: {s.last.title}, {END[s.last.st]} at {hhmm(s.last.end!)}{s.last.cost ? `, ${money(s.last.cost)}` : ""}.{:else}No jobs today.{/if}</p>{/if}
   {/each}
+  {#if today}<button type="button" class="btn-ghost all-t" onclick={() => store.bridge("tasks", { bot: bot.id })}>All its tasks today <span class="num">{today}</span><Icon name="right" /></button>{/if}
   {#if live}{#each unsent as run (run)}<Notes {run} {bot} running={false} steers={false} />{/each}{/if}
   {#if s.last && s.last.st === "fail" && s.last.error && !s.jobs.length}<p class="notice"><Icon name="info" /><span>{s.last.error}</span></p>{/if}
 </div>

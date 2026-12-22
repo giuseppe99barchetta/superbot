@@ -22,6 +22,8 @@ export function duration(ms: number) {
   const parts = { hours: Math.floor(s / 3600), minutes: Math.floor(s / 60) % 60, seconds: s % 60 };
   return durations ? durations.format(parts) : `${Math.floor(s / 60)}m`;
 }
+/** The same without seconds, unless there is nothing else: "1h 32m", "40s". */
+export const shortly = (ms: number) => duration(ms).replace(/ \d+s$/, "");
 export const tokens = (n: number) => new Intl.NumberFormat("en", { notation: "compact" }).format(n);
 /** API-equivalent cost: "$0.42". */
 const usdFormat = new Intl.NumberFormat("en", { style: "currency", currency: "USD", maximumFractionDigits: 2 });

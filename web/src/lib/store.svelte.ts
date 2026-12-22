@@ -18,7 +18,9 @@ import { nav, ownBack } from "./nav.ts";
 import { navlog } from "./navlog.ts";
 import { target as refTarget } from "./recall.ts";
 
-export type View = "chat" | "inbox" | "tasks" | "bridge" | "search" | "workspace";
+export type View = "chat" | "bridge" | "search" | "workspace";
+/** The Bridge's part on show. Wide: map or tasks, the decisions and the day are always there. Narrow: one of the four. */
+export type Part = "map" | "decide" | "tasks" | "day";
 export type Pane = "list" | "main" | "panel"; // phone: the one pane on screen
 export type Panel = "details" | "screen" | null; // the right-hand column
 export type Scheme = "light dark" | "light" | "dark";
@@ -102,7 +104,7 @@ export class Store {
   settingsList = $state(true); // narrow screens: the list of sections (true) or one section's page
   paletteOpen = $state(false); // the command palette (Ctrl+K)
   newBotOpen = $state(false); // asks the Sidebar to open the New Bot window
-  tasksSel = $state<number | null>(null); // the task the Tasks view shows in detail
+  tasksSel = $state<number | null>(null); // the task open on the Bridge
   searchBot = $state<string | undefined>();
   /** The source open in the excerpt panel (Recall): `as` is the Bot whose view the user chose, if any. */
   recallRef = $state<{ ref: string; as?: string } | null>(null);
@@ -193,23 +195,21 @@ export class Store {
   results = $state<Record<number, TaskDetail | "loading" | "failed">>({});
   screen = $state({ url: null as string | null, error: null as string | null });
 
-  // ---- Tasks view ----
+  // ---- Tasks ----
   taskStatus = $state<Record<number, TaskStatus>>({}); // last known status per task id: reads and task events (the chat's progress lines)
   board = $state<Task[] | null>(null); // every Bot's tasks of the last 24 h
-  execution = $state<{bot:string;at:number;text:string;task?:number}[]>([]);
-  record(bot: string, text: string, task?:number) {
-    const last=this.execution[0];
-    if (last?.bot===bot && last.text===text && last.task===task) return;
-    this.execution.unshift({bot,at:Date.now(),text,task});
-    if (this.execution.length>150) this.execution.pop();
-  }
   boardFailed = $state(false);
 
   // ---- Bridge ----
   day = $state<Day | null>(null); // the chat runs and cards of the last 24 h
   dayFailed = $state(false);
   requests = $state<Record<number, Thread>>({}); // every chat's threads of those 24 h
-  peek = $state<string | null>(null); // the Bot whose panel is open
+  // Its right column shows one panel at a time over the decisions: a Bot (peek), a task (tasksSel) or today's usage.
+  peek = $state<string | null>(null);
+  usageOpen = $state(false);
+  part = $state<Part>("map");
+  taskFilter = $state<{ st: "" | "run" | "queued" | "fail" | "done"; bot: string; week: boolean }>({ st: "", bot: "", week: false });
+  wantDecisions = $state(false); // asked from outside the Bridge: it goes live, with the focus on the first card
   /** Cards set aside ("Later"), on this device only: they go to the back of the pile. */
   later = $state<number[]>([]);
   setLater(ids: number[]) { this.later = ids.slice(-50); ls.set("later", JSON.stringify(this.later)); }
@@ -296,8 +296,8 @@ export class Store {
         break;
       case "draft": this.drafts[e.botId] = e.text; break;
       case "status": {
-        this.record(e.botId,e.working ? e.status || "Working" : "Idle");
         const b = this.bot(e.botId);
+        if (b && b.working !== e.working && this.view === "bridge") this.refresh(this.fetchDay); // its chat run started or ended
         if (b) Object.assign(b, { working: e.working, status: e.status, active: e.active ?? b.active, thread: e.working ? e.thread ?? b.thread : undefined, run: e.working ? e.run ?? b.run : undefined });
         if (!e.working) delete this.drafts[e.botId];
         if ("active" in e) delete this.stops[`chat-${e.botId}`]; // that run is over: this is the next one, or none
@@ -314,12 +314,11 @@ export class Store {
       case "taskDraft": taskDraft[e.id] = e.text; break; // "" (the answer is final) replaces too: a stale tail never comes back
       case "task":
         this.taskStatus[e.id] = e.status;
-        this.record(e.bot,e.status,e.id);
         if (e.status === "done") this.lastSuccess[e.bot] = Date.now();
         if (e.status !== "running" && e.status !== "queued") delete taskDraft[e.id];
         this.refresh(this.fetchThreads);
         if (e.bot === this.details.bot || this.allTasks()) this.refresh(this.fetchTasks);
-        if (this.view === "tasks" || this.view === "bridge" || this.view === "workspace" || this.view === "inbox") this.refresh(this.fetchBoard);
+        if (this.view === "bridge" || this.view === "workspace") this.refresh(this.fetchBoard);
         if (this.view === "bridge") this.refresh(this.fetchDay);
         break;
       case "routine": {
@@ -403,7 +402,7 @@ export class Store {
         const state = await api.getState();
         const ids = state.bots.map((b) => b.id).filter((id) => this.messages[id] || id === this.activeId);
         if (this.panel === "details" && state.bots.some((b) => b.id === this.details.bot)) { await this.fetchTasks(); await this.fetchRoutines(); }
-        if (this.view === "tasks" || this.view === "bridge" || this.view === "workspace") await this.fetchBoard();
+        if (this.view === "bridge" || this.view === "workspace") await this.fetchBoard();
         if (this.view === "bridge") await this.fetchDay();
         const [lists] = await Promise.all([Promise.all(ids.map((id) => api.getMessages(id))), this.fetchThreads(), this.fetchOnly().catch(() => {})]);
         this.me = state.me;
@@ -451,15 +450,16 @@ export class Store {
 
   /** Phone: shows what the history entry says. True when the pane changed. */
   followHistory() {
-    const { depth: level = 0, panel = null, view: saved, task = null, thread = null, peek = null } = history.state ?? {};
-    const view = saved === "team" ? "bridge" : saved; // an entry from before the Bridge
+    const { depth: level = 0, panel = null, view: saved, task = null, thread = null, peek = null, usage = false } = history.state ?? {};
+    const view = ["team", "inbox", "tasks"].includes(saved) ? "bridge" : saved; // an entry from before there was one Bridge
     const was = this.pane;
     this.pane = level === 0 ? "list" : level === 1 ? "main" : "panel";
     if (view) this.view = view;
-    if (view === "tasks") this.tasksSel = task;
+    this.tasksSel = task;
     this.peek = peek;
+    this.usageOpen = usage;
     if (level < 2) this.#setOnly(thread);
-    if ((view === "tasks" || view === "bridge" || view === "workspace" || view === "inbox") && this.board === null) this.loadBoard();
+    if ((view === "bridge" || view === "workspace") && this.board === null) this.loadBoard();
     if (view === "bridge" && level === 1) this.loadDay();
     if (panel !== "details" && this.panel === "details") this.hideDetails();
     if (panel !== "screen" && this.panel === "screen") this.hideScreen();
@@ -475,36 +475,43 @@ export class Store {
   /** On a phone, Back closes what covers the view. */
   #closeOr(hide: () => void) { if (this.phone && depth() === 2) this.back(); else hide(); } // back(): it slides like the Back button
 
-  /** Tasks, with one task open (even one that is not on the board: its detail is read). */
-  openTask(id: number) {
-    if (this.view !== "tasks" || (this.phone && this.pane !== "main")) this.go("tasks");
-    this.tasksSel = id;
-    if (this.phone) {
-      nav.write(history.state?.task == null, { depth: 1, panel: null, view: "tasks", task: id });
-    }
-  }
-  /** The Bridge, with one Bot's panel open. */
-  openPeek(id: string) {
+  /** The Bridge, with one panel open. On a phone it has one history entry, whichever panel it is: Back closes it. */
+  #openPanel(p: { peek?: string; task?: number; usage?: true }) {
     if (this.view !== "bridge" || (this.phone && this.pane !== "main")) this.go("bridge");
-    this.peek = id;
-    if (this.phone) nav.write(history.state?.peek == null, { depth: 1, panel: null, view: "bridge", peek: id });
+    this.peek = p.peek ?? null; this.tasksSel = p.task ?? null; this.usageOpen = !!p.usage;
+    if (this.phone) nav.write(!this.#onPanel(), { depth: 1, panel: null, view: "bridge", ...p });
   }
-  closePeek() { if (this.phone && history.state?.peek != null) this.back(); else this.peek = null; }
-  closeTask() { if (this.phone && history.state?.task != null) this.back(); else this.tasksSel = null; }
+  #onPanel = () => { const s = history.state; return s?.peek != null || s?.task != null || !!s?.usage; };
+  /** Even a task that is not on the board: its detail is read. */
+  openTask(id: number) { this.#openPanel({ task: id }); }
+  openPeek(id: string) { this.#openPanel({ peek: id }); }
+  openUsage() { this.#openPanel({ usage: true }); }
+  closeSide() {
+    this.peek = null; this.tasksSel = null; this.usageOpen = false;
+    if (this.phone && this.#onPanel()) this.back();
+  }
+  /** The Bridge at one of its parts, with no panel over it. */
+  bridge(part: Part, filter: Partial<Store["taskFilter"]> = {}) {
+    if (this.view !== "bridge" || (this.phone && this.pane !== "main")) this.go("bridge");
+    else this.closeSide();
+    this.part = part;
+    if (part === "tasks") this.taskFilter = { st: "", bot: "", week: false, ...filter };
+  }
+  /** Alt+3, and the palette. */
+  decisions() { this.bridge("decide"); this.wantDecisions = true; }
   toggleTheme() {
     const dark = this.scheme === "dark" || (this.scheme === "light dark" && typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches);
     this.setScheme(dark ? "light" : "dark");
   }
 
-  /** Shows a view in the middle column: Needs you, Tasks, or the open chat. */
+  /** Shows a view in the middle column. */
   go(view: View) {
     if (this.panel === "details") this.hideDetails();
     if (this.panel === "screen") this.hideScreen();
     this.view = view;
-    this.peek = null;
-    if (this.phone && view === "tasks") this.tasksSel = null;
+    this.peek = null; this.tasksSel = null; this.usageOpen = false;
     this.goTo(1);
-    if (view === "tasks" || view === "bridge" || view === "workspace" || view === "inbox") this.loadBoard();
+    if (view === "bridge" || view === "workspace") this.loadBoard();
     if (view === "bridge") this.loadDay();
     if (view === "chat") this.markRead();
   }
@@ -725,7 +732,7 @@ export class Store {
     return s && (s.state === "failed" || s.state === "unsure") && this.draftOf(id).trim() === s.text ? this.send(id, s.text, true) : Promise.resolve(false);
   }
 
-  /** Picks option `k` of a card, from the chat or from Needs you. Not sent: the card stays open. */
+  /** Picks option `k` of a card, from the chat or on the Bridge. Not sent: the card stays open. */
   async answer(botId: string, messageId: number, k: number) {
     const m = this.messages[botId]?.find((x) => x.id === messageId);
     const card = m?.question ?? this.bot(botId)?.pending.find((c) => c.id === messageId);
@@ -968,7 +975,7 @@ export class Store {
     catch (err) { if (this.stops[key]) this.stops[key] = message(err); } // unless that run is already over
   }
 
-  // =================== Tasks view ===================
+  // =================== Tasks ===================
 
   fetchBoard = async () => {
     const list = await api.getTasks(null, Date.now() - 24 * 3_600_000);

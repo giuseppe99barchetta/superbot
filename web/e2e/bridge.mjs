@@ -1,5 +1,5 @@
 // The Bridge: mock API + SSE over the built app, an invented day at a fixed clock. Needs `npm run build`; Playwright via env PW, axe-core via env AXE (optional).
-// Screenshots to $SHOTS. Run: node e2e/bridge.mjs [look|times|pile|swipe|keys|approve|states ...]   (no group = all, side by side)
+// Screenshots to $SHOTS. Run: node e2e/bridge.mjs [dark|light|times|pile|swipe|keys|approve|states|tasks|task|usage|phone|many ...]   (no group = all, side by side)
 import http from "node:http"; import fs from "node:fs"; import path from "node:path";
 const { chromium } = await import(process.env.PW ?? "playwright");
 const dist = new URL("../dist/", import.meta.url).pathname, shots = process.env.SHOTS ?? "shots"; fs.mkdirSync(shots, { recursive: true });
@@ -34,15 +34,19 @@ const RUNS = () => [{ bot: "lead", from: hm("08:49"), to: hm("08:50"), costUsd: 
 const THREADS = () => [[1, "Bulk import: people want to load a whole spreadsheet at once"], [2, "Get release 2.4 out today"], [3, "Is the disk filling up again?"], [4, "CSV export, for people who want their data in a spreadsheet"], [5, "Pricing options for spring"]]
   .map(([id, title]) => ({ id, botId: "lead", title, at: hm("08:10"), lastAt: NOW, state: "running", tasks: 2, openTasks: 1, cards: 0, bots: ["lead"], costUsd: null }));
 
-function world({ n = 10, quiet = false, password = true, busy = false, expires = { 61: "14:44", 62: "14:54", 63: "14:57" } } = {}) {
-  const w = { posts: [], calls: [], tasks: TASKS(), cards: CARDS(), runs: RUNS(), threads: THREADS(), down: false, slow: 0 };
+const USAGE = () => [["dev", 2.56, 5, 2.4e6], ["arch", 1.44, 0, 1.2e6], ["lead", 0.3, 0, 4e5]].map(([id, costUsd, , input]) => ({ botId: id, botName: BOTS.find((b) => b[0] === id)[1], harness: "claude", runs: 3, input, output: 1000, cached: 0, costUsd, ms: 1 })).concat({ botId: "res", botName: "Research", harness: "codex", runs: 2, input: 5000, output: 100, cached: 0, costUsd: null, ms: 1 });
+const RESULT = "**Ready to merge.** Two small notes.\n\n" + "A longer line of the result. ".repeat(30);
+
+function world({ n = 10, quiet = false, password = true, busy = false, many = 0, unread = ["des", "pers"], paused = {}, expires = { 61: "14:44", 62: "14:54", 63: "14:57" } } = {}) {
+  const w = { posts: [], calls: [], tasks: TASKS(), cards: CARDS(), runs: RUNS(), threads: THREADS(), down: false, slow: 0, usage: USAGE(), usageDown: false, week: [] };
   if (quiet) { w.tasks = w.tasks.filter((t) => t.finishedAt); w.cards = w.cards.filter((c) => c.answeredAt || c.expiredAt); w.runs = w.runs.filter((r) => r.to); }
   if (busy) BOTS.slice(1, n).forEach(([id], i) => w.tasks.push(J(500 + i, i % 3 ? "lead" : BOTS[(i % 8) + 1][0], id, `A long job title for number ${i}`, "14:00", null, null, { thread: (i % 5) + 1 })));
+  for (let i = 0; i < many; i++) w.tasks.push(J(600 + i, "lead", BOTS[1 + (i % 9)][0], `Small job ${i}`, new Date(hm("08:00") + i * 18e4).toTimeString().slice(0, 5), new Date(hm("08:02") + i * 18e4).toTimeString().slice(0, 5), .01));
   const open = (c) => !c.answeredAt && !c.expiredAt && !c.closedAt;
   w.bots = () => BOTS.slice(0, n).map(([id, name, color, shape]) => {
     const active = w.tasks.filter((t) => t.bot === id && t.status === "running").length, working = w.runs.some((r) => r.bot === id && !r.to);
     const pending = w.cards.filter((c) => c.bot === id && open(c)).map((c) => ({ id: c.id, thread: c.thread ?? undefined, title: c.title, options: OPTS[c.id] ?? ["Approve", "Deny"], approval: c.kind === "approval" || undefined, handoff: c.kind === "handoff" || undefined, expiresAt: expires[c.id] ? hm(expires[c.id]) : undefined }));
-    return { id, name, color, shape, harness: "claude", model: null, effort: null, primary: id === "lead", hidden: false, unread: false, preview: "ok", working, active: active + working, status: working ? "Thinking" : undefined, pending, attention: pending.length ? "wait" : undefined };
+    return { id, name, color, shape, harness: "claude", model: null, effort: null, primary: id === "lead", hidden: false, unread: unread.includes(id), budgetUsd: id === "dev" ? 5 : null, preview: "ok", working, active: active + working, status: working ? "Thinking" : undefined, pending, attention: pending.length ? "wait" : undefined };
   });
   w.sse = new Set(); w.send = (e) => w.sse.forEach((r) => r.write(`data: ${JSON.stringify(e)}\n\n`));
   w.settle = (id, f) => { const c = w.cards.find((x) => x.id === id); f(c); const q = { title: c.title, options: OPTS[id] ?? ["Approve", "Deny"], picked: c.answer ? 0 : null, approval: c.kind === "approval" };
@@ -53,8 +57,14 @@ function world({ n = 10, quiet = false, password = true, busy = false, expires =
     if (u === "/api/events") { if (w.down) return r.writeHead(502).end(); r.writeHead(200, { "content-type": "text/event-stream" }); r.write(":\n\n"); w.sse.add(r); r.on("close", () => w.sse.delete(r)); return; }
     if (u.startsWith("/api/") && w.down) return json(r, { error: "down" }, 502);
     if (u === "/api/session") return json(r, { password, ok: true });
-    if (u === "/api/state") return json(r, { me: { name: "Ann" }, harnesses: ["claude"], defaultHarness: "claude", bots: w.bots(), paused: {} });
-    if (u === "/api/tasks") return w.never ? undefined : json(r, w.tasks);
+    if (u === "/api/state") return json(r, { me: { name: "Ann" }, harnesses: ["claude"], defaultHarness: "claude", bots: w.bots(), paused });
+    if (u === "/api/tasks") return w.never ? undefined : json(r, NOW - url.searchParams.get("since") > 2 * 864e5 ? [...w.tasks, ...w.week] : w.tasks);
+    if (u === "/api/usage") return w.usageDown ? json(r, { error: "x" }, 500) : json(r, w.usage);
+    if (u === "/api/limits") return json(r, { claude: { five_hour: { used_percent: 42, resets: "Dec 22, 9pm" }, week: { used_percent: 18 }, seen_at: NOW } });
+    { const m = u.match(/^\/api\/tasks\/(\d+)(\/\w+)?$/), t = m && [...w.tasks, ...w.week, ...(w.old ?? [])].find((x) => x.id === +m[1]);
+      if (m && !m[2]) return t ? json(r, { ...t, text: `Do this: ${t.title}`, result: t.status === "done" ? RESULT : null, draft: t.finishedAt ? undefined : "What it writes **now**", usage: { input: 1000, output: 50, costUsd: t.costUsd, costUnknownRuns: 1 } }) : json(r, { error: "no such task" }, 404);
+      if (m?.[2] === "/messages") return json(r, !t ? [] : [{ id: 1, botId: t.bot, role: "bot", text: "First step done", question: null, error: false, fromBot: null, replyTo: t.id, progress: true, thread: 1, at: t.createdAt }]);
+      if (m?.[2] === "/retry") { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { w.posts.push([u, b]); w.tasks.push({ ...t, id: 950 + w.posts.length - 1, status: "running", startedAt: NOW, finishedAt: null, text: JSON.parse(b).text ?? t.text }); const id = w.tasks.at(-1).id; json(r, { id }, 202); w.send({ type: "task", id, bot: t.bot, status: "running" }); }); return; } }
     if (u === "/api/day") return json(r, { runs: w.runs, cards: w.cards });
     if (u === "/api/threads") return json(r, w.threads);
     if (u.endsWith("/messages") && q.method === "POST") { let b = ""; q.on("data", (d) => (b += d)).on("end", async () => { b = JSON.parse(b); w.posts.push([b.answer?.messageId, b.answer?.dismiss ? "dismiss" : b.answer?.option]); await wait(w.slow);
@@ -65,7 +75,7 @@ function world({ n = 10, quiet = false, password = true, busy = false, expires =
     if (u.endsWith("/screen/preview")) return r.writeHead(404).end();
     if (u.endsWith("/away")) return json(r, null);
     if (u === "/api/health") return json(r, { error: "x" }, 500);
-    if (u === "/api/usage" || u.endsWith("/messages") || u.endsWith("/models") || u.endsWith("/prompts") || u.endsWith("/routines")) return json(r, []);
+    if (u.endsWith("/messages") || u.endsWith("/models") || u.endsWith("/prompts") || u.endsWith("/routines")) return json(r, []);
     if (u.startsWith("/api/")) return json(r, u.endsWith("/notes") ? [] : {});
     const f = path.join(dist, u === "/" ? "index.html" : u);
     fs.readFile(f, (e, d) => e ? r.writeHead(404).end() : r.writeHead(200, { "content-type": types[path.extname(f)] ?? "application/octet-stream" }).end(d));
@@ -88,7 +98,7 @@ async function open(o = {}, vp = WIDE, { scheme = "dark", motion = "no-preferenc
   return { p, w };
 }
 const shot = (p, n) => p.screenshot({ path: `${shots}/bridge-${n}.png` });
-const overflow = (p) => p.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1 || [...document.querySelectorAll(".br-body, .br-decide, .br-lanes, .in-body")].some((e) => e.checkVisibility() && getComputedStyle(e).overflowX !== "clip" && e.scrollWidth > e.clientWidth + 1));
+const overflow = (p) => p.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1 || [...document.querySelectorAll(".br-body, .br-decide, .br-lanes, .br-log, .in-body, .tl")].some((e) => e.checkVisibility() && getComputedStyle(e).overflowX !== "clip" && e.scrollWidth > e.clientWidth + 1));
 /** Bots, their labels, "You" and the chips must not cover each other, nor leave the stage. */
 const clash = (p) => p.evaluate(() => {
   const vis = (s) => [...document.querySelectorAll(s)].filter((e) => e.checkVisibility()), r = vis(".node .av, .node .node-t, .you-c").map((e) => ({ r: e.getBoundingClientRect(), o: e.closest("li, .you"), n: e.closest("li, .you").querySelector("b, .you-c").textContent })), out = [];
@@ -105,28 +115,38 @@ const yes = (p) => p.locator(".dlg-go:visible").click();
 /** What is cut or off the screen, clipped or not: every text and button of the card and the confirm. */
 const cut = (p) => p.evaluate(() => [...document.querySelectorAll(".ask:not(.leaving) :is(.ask-q, button), .dlg-confirm[open], .dlg-confirm[open] :is(h2, p, button)")].filter((e) => e.checkVisibility()).filter((e) => { const g = document.createRange(); g.selectNodeContents(e);
   return [e.getBoundingClientRect(), g.getBoundingClientRect()].some((b) => b.left < 0 || b.right > innerWidth + .5); }).map((e) => `${e.className || e.tagName} ${Math.round(e.getBoundingClientRect().right)}`));
+const seg = (p, t) => p.locator(".view-head .seg button:visible", { hasText: t }).click(), row = (p, t) => p.locator(".tl-row1", { hasText: t }).first();
+const num = async (p, k) => { const e = p.locator(`.nums [data-k=${k}] b`); return (await e.count()) ? +(await e.textContent()).replace("$", "") : 0; };
+const a11y = async (p, what) => { if (!process.env.AXE) return; if (!(await p.evaluate(() => !!window.axe))) await p.addScriptTag({ path: process.env.AXE }); await p.waitForTimeout(300);
+  const v = await p.evaluate(async () => (await axe.run(document.querySelector("#main"))).violations.map((x) => `${x.id}: ${x.nodes.slice(0, 3).map((y) => y.target).join(" ")}`)); ok(!v.length, `axe: ${what}`, v.join("\n")); };
+const goAt = async (p, t) => { await p.locator(".tm").evaluate((e, v) => { e.value = v; e.dispatchEvent(new Event("input", { bubbles: true })); e.dispatchEvent(new Event("change", { bubbles: true })); }, hm(t) / 6e4); await p.waitForTimeout(200); };
 const GROUPS = {};
 
-GROUPS.look = async () => {
-  await Promise.all([["1440", WIDE], ["1280", SMALL], ["390", PHONE], ["375", { width: 375, height: 667 }], ["zoom200", { width: 721, height: 450 }], ["320", { width: 320, height: 700 }]].flatMap(([n, vp]) => ["dark", "light"].map(async (scheme) => {
-    for (const [of, o] of [["10", {}], ["15", { n: 15 }], ["15busy", { n: 15, busy: true }], ["2", { n: 2 }]]) {
+const look = async (scheme) => {
+  await Promise.all([["1440", WIDE], ["1280", SMALL], ["390", PHONE], ["375", { width: 375, height: 667 }], ["zoom200", { width: 721, height: 450 }], ["320", { width: 320, height: 700 }], ["768", { width: 768, height: 1024 }], ["1024", { width: 1024, height: 768 }], ["1920", { width: 1920, height: 1080 }]].map(async ([n, vp]) => {
+    for (const [of, o] of ["768", "1024", "1920"].includes(n) ? [["10", {}]] : [["10", {}], ["15", { n: 15 }], ["15busy", { n: 15, busy: true }], ["2", { n: 2 }]]) {
       const { p } = await open(o, vp, { scheme });
       ok(!(await overflow(p)), `${n} ${scheme} ${of} Bots: no sideways scroll`);
       const c = await clash(p); ok(!c.length, `${n} ${scheme} ${of} Bots: nothing covers anything`, c.join("; "));
       if (of !== "2") await shot(p, `${n}-${scheme}-${of}`);
       if (of === "10") {
-        if (vp.width < 860) for (const t of ["Decide", "Day"]) { await p.locator(".main .seg button", { hasText: t }).click(); await p.waitForTimeout(250); ok(!(await overflow(p)), `${n} ${scheme} ${t}: no sideways scroll`); await shot(p, `${n}-${scheme}-${t.toLowerCase()}`); }
-        if (process.env.AXE && ["1440", "390"].includes(n)) { await p.addScriptTag({ path: process.env.AXE }); const v = await p.evaluate(async () => (await axe.run(document.querySelector("#main"))).violations.map((x) => `${x.id}: ${x.nodes.slice(0, 3).map((y) => y.target).join(" ")}`)); ok(!v.length, `${n} ${scheme}: axe`, v.join("\n")); }
+        if (vp.width < 860) for (const t of ["Decide", "Tasks", "Day"]) { await seg(p, t); await p.waitForTimeout(250); ok(!(await overflow(p)), `${n} ${scheme} ${t}: no sideways scroll`); await shot(p, `${n}-${scheme}-${t.toLowerCase()}`); }
+        else { await seg(p, "Tasks"); await p.waitForTimeout(250); ok(!(await overflow(p)), `${n} ${scheme} Tasks: no sideways scroll`); await shot(p, `${n}-${scheme}-tasks`); }
+        if (["1440", "390"].includes(n)) { await seg(p, "Map"); await a11y(p, `${n} ${scheme} map`); await seg(p, "Tasks"); await a11y(p, `${n} ${scheme} tasks`);
+          await row(p, "Review bulk import").click(); await p.locator(".tk-result").waitFor(); await a11y(p, `${n} ${scheme} task`); ok(!(await overflow(p)), `${n} ${scheme} task: no sideways scroll`); await shot(p, `${n}-${scheme}-task`);
+          await p.keyboard.press("Escape"); await p.waitForTimeout(300); await p.locator(".nums [data-k=cost]").click(); await p.locator(".us-total").waitFor(); await a11y(p, `${n} ${scheme} usage`); ok(!(await overflow(p)), `${n} ${scheme} usage: no sideways scroll`); await shot(p, `${n}-${scheme}-usage`); }
       }
       await p.context().close();
     }
-  })));
+  }));
 };
+GROUPS.dark = () => look("dark"); GROUPS.light = () => look("light");
 
 // AC10: what shows is what /tasks and /day say, worked out here again, on its own.
 GROUPS.times = async () => {
   const { p, w } = await open();
   const T = await p.locator(".tm").evaluate((e) => [+e.min * 6e4, +e.max * 6e4]); ok(T[0] === hm("08:00") && T[1] === NOW, "the day starts at the hour of the first job");
+  await p.locator(".log-h button", { hasText: "Everything" }).click();
   for (const s of ["09:15", "10:30", "13:00", "14:32"]) {
     const t = hm(s), live = t === NOW, on = (a, b) => a !== null && a <= t && !(b !== null && b <= t);
     await p.locator(".tm").evaluate((e, v) => { e.value = v; e.dispatchEvent(new Event("input", { bubbles: true })); e.dispatchEvent(new Event("change", { bubbles: true })); }, t / 6e4); await p.waitForTimeout(200);
@@ -138,7 +158,12 @@ GROUPS.times = async () => {
     const pairs = new Set(running.filter((j) => j.asker !== j.bot).map((j) => `${j.asker}-${j.bot}`)).size;
     ok(await p.locator('.layer[data-shape="wide"] .wire[data-kind="run"]').count() === pairs && await p.locator('.layer[data-shape="wide"] .wire[data-kind="you"]').count() === new Set(cards.map((c) => c.bot)).size, `${s}: one wire per pair at work, one to You per Bot that waits`);
     const done = w.tasks.filter((j) => j.finishedAt && j.finishedAt <= t).concat(w.runs.filter((r) => r.to && r.to <= t)).reduce((n, j) => n + (j.costUsd ?? 0), 0);
-    ok((await p.locator(".view-sub").innerText()).includes(`$${done.toFixed(2)}`), `${s}: cost of what is over, $${done.toFixed(2)}`, await p.locator(".view-sub").innerText());
+    const cost = live ? 4.3 : done; ok((await p.locator(".nums [data-k=cost]").innerText()) === `$${cost.toFixed(2)} ${live ? "today" : `by ${await p.evaluate((x) => new Date(x).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), t)}`}`, `${s}: the cost, $${cost.toFixed(2)}`, await p.locator(".nums [data-k=cost]").innerText());
+    // The head's numbers: the same as the data, and as the rows of the list
+    const ended = (...st) => w.tasks.filter((j) => j.finishedAt && j.finishedAt <= t && st.includes(j.status)).length, wants = { run: running.length + chats.length, queued: w.tasks.filter((j) => j.createdAt <= t && !(j.startedAt && j.startedAt <= t) && !(j.finishedAt && j.finishedAt <= t)).length, fail: ended("failed", "interrupted"), done: ended("done") };
+    ok(await num(p, "wait") === cards.length, `${s}: ${cards.length} need you`);
+    for (const [k, n] of Object.entries(wants)) { if (!n && k !== "run") { ok(await p.locator(`.nums [data-k=${k}]`).count() === 0, `${s}: no ${k}, no number`); continue; } await p.locator(`.nums [data-k=${k}]`).click(); await p.waitForTimeout(60); const rows = await p.locator(".tl .tl-row1").count(); ok(await num(p, k) === n && rows === n, `${s}: ${n} ${k} = rows`, `${await num(p, k)} ${rows}`); }
+    ok(live || !/timed out/.test(await p.locator(".tl").innerText()) || t >= hm("10:33"), `${s}: nothing from later in the list`); await seg(p, "Map"); await p.waitForTimeout(100);
     ok(await p.locator('.ln-bar[data-future="false"]').count() === w.tasks.filter((j) => j.startedAt && j.startedAt <= t).length, `${s}: lanes`);
     const ev = w.tasks.flatMap((j) => [j.startedAt, j.finishedAt]).concat(w.runs.map((r) => r.to), w.cards.flatMap((c) => [c.at, c.answeredAt ?? c.expiredAt])).filter((x) => x && x <= t).length;
     ok(await p.locator(".log li").count() === Math.min(40, ev), `${s}: log, ${ev} events`, `${await p.locator(".log li").count()}`);
@@ -157,10 +182,10 @@ GROUPS.times = async () => {
   await p.getByRole("button", { name: "Replay the day" }).click(); await p.waitForTimeout(900); const a = await p.locator(".tm").inputValue(); await p.waitForTimeout(500); ok(+(await p.locator(".tm").inputValue()) > +a, "replay runs");
   await p.locator(".br-time").getByRole("button", { name: "Back to live" }).click();
   // Links
-  await p.locator(".log button", { hasText: "finished “Compare three backup tools”" }).click(); await p.waitForTimeout(150); ok((await p.locator(".br-decide h2").innerText()).startsWith("Waiting at"), "a log row goes to its time"); await p.keyboard.press("Escape");
-  await p.locator(".chip:visible", { hasText: "#412" }).first().click(); await p.locator(".main.tasks").waitFor(); ok(true, "a chip opens its task"); await p.locator(".nav-item", { hasText: "Bridge" }).click();
+  await p.locator(".log li", { hasText: "finished “Compare three backup tools”" }).locator(".log-t").click(); await p.waitForTimeout(150); ok((await p.locator(".br-decide h2").innerText()).startsWith("Waiting at"), "a time in the log goes there"); await p.keyboard.press("Escape");
+  await p.locator(".chip:visible", { hasText: "#412" }).first().click(); await p.locator(".tk h2", { hasText: "Spec for CSV export" }).waitFor(); ok(await p.locator(".stage").isVisible() && await p.locator('.layer[data-shape="wide"] .wire[data-on]').count() === 1, "a chip opens its task next to the map, and its wire lights up"); await p.keyboard.press("Escape");
   await p.locator(".log .th-tag", { hasText: "CSV export" }).first().click(); await p.locator(".composer").waitFor(); await p.waitForTimeout(200); ok(w.calls.some((c) => c === "GET /api/bots/lead/messages") && /CSV export/.test(await p.locator("#main").innerText()), "a thread's label opens the chat on it");
-  await p.locator(".nav-item", { hasText: "Bridge" }).click(); await p.locator(".wires .hit").first().waitFor({ state: "attached" }); await p.waitForTimeout(500);
+  await p.locator(".nav-item", { hasText: "Bridge" }).click(); await p.locator(".log-h button", { hasText: "Results" }).waitFor(); await p.locator(".wires .hit").first().waitFor({ state: "attached" }); await p.waitForTimeout(500);
   const at = await p.evaluate(() => { const l = document.querySelector('.layer[data-shape="wide"]'), h = [...l.querySelectorAll(".hit")]; for (const e of h) for (const f of [.3, .4, .6, .7]) { const q = e.getPointAtLength(e.getTotalLength() * f), m = e.getScreenCTM(), x = q.x * m.a + m.e, y = q.y * m.d + m.f; if (document.elementFromPoint(x, y) === e) return [x, y]; } });
   await p.mouse.click(...at); await p.locator(".composer").waitFor(); ok(true, "a click on a wire opens its thread");
   ok(!w.posts.length, "looking around sends nothing", JSON.stringify(w.posts));
@@ -233,7 +258,11 @@ GROUPS.keys = async () => {
     await p.keyboard.press("Escape"); await p.waitForTimeout(200); ok(await p.locator(".in-body").count() === 0 && (await p.evaluate(() => document.activeElement.getAttribute("aria-label")))?.startsWith("Architect"), "Esc closes it and gives the focus back");
     const bar = p.locator(".ln-track[aria-label=SysAdmin] .ln-bar"); await bar.first().focus(); await p.keyboard.press("ArrowRight"); ok((await p.evaluate(() => document.activeElement.getAttribute("aria-label"))).startsWith("Task 409") && await p.locator('.ln-track[aria-label=SysAdmin] .ln-bar[tabindex="0"]').count() === 1, "arrows go along a lane, one tab stop each");
     await p.locator(".ask").focus(); await p.keyboard.press("Tab"); await p.locator('[aria-label="Show as list"]').click(); await p.locator(".team-card").first().waitFor(); await shot(p, "list-1440"); ok(await p.locator(".team-card").count() === 10, "the same as a list"); }
-  { const { p } = await open(); await p.locator(".nav-item", { hasText: "Tasks" }).click(); await p.keyboard.press("Alt+1"); await p.locator(".stage").waitFor(); ok(true, "Alt+1 opens the Bridge");
+  { const { p, w } = await open(); await p.locator(".nav-item", { hasText: "Search" }).click(); await p.keyboard.press("Alt+1"); await p.locator(".stage").waitFor(); ok(true, "Alt+1 opens the Bridge");
+    ok((await p.locator(".side-nav .nav-item").allInnerTexts()).map((x) => x.split("\n")[0]).join() === "Bridge,Search chats,Workspace", "three entries in the menu"); ok(/^7 running/.test(await p.locator(".side-nav .nav-meta").innerText()) && await num(p, "run") === 7 && (await p.locator(".side-nav .count").innerText()).startsWith("4") && await num(p, "wait") === 4, "the menu counts like the Bridge");
+    await p.keyboard.press("Alt+4"); await p.locator(".tl").waitFor(); ok(true, "Alt+4 opens the tasks"); await row(p, "Review bulk").click(); await p.locator(".tk h2").waitFor(); await goAt(p, "10:30"); await p.locator(".tk h2").focus();
+    await p.keyboard.press("Alt+3"); await p.waitForTimeout(300); ok(await p.locator("#main").getAttribute("data-live") === "true" && await p.evaluate(() => document.activeElement.classList.contains("ask")), "Alt+3 goes live, to the first decision");
+    await p.locator(".nav-item", { hasText: "Search" }).click(); await p.keyboard.press("Alt+3"); await p.waitForTimeout(700); ok(await p.evaluate(() => !!document.activeElement.closest(".pile")), "also from another view"); ok(!w.posts.length, "and nothing is sent");
     await p.keyboard.press("Control+k"); await p.keyboard.type("team"); await p.waitForTimeout(100); ok(/Bridge/.test(await p.locator("[role=option]").first().innerText()), "the palette finds it, by its old name too"); }
 };
 
@@ -250,7 +279,8 @@ GROUPS.approve = async () => {
     (async () => { const w = only(t), { p } = await open(w, PHONE); await p.locator(".strip").tap(); await p.waitForTimeout(600); await (await finger(p))(.55); await none(p, w, t, `${t}, swipe`);
       const b = await p.locator(".ask .opt.primary").boundingBox(); for (let i = 0; i < 2; i++) await p.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2); await p.waitForTimeout(400); ok(!w.posts.length, `${t}: a double tap sends nothing`, JSON.stringify(w.posts)); })(),
   ]));
-  { const w = only(PAY), { p } = await open(w); await p.locator(".nav-item", { hasText: "Today" }).click(); await p.locator(".ask .opt.primary").click(); await p.waitForTimeout(300); ok(!w.posts.length && await asked(p, PAY), "Today asks too"); }
+  { const w = only(PAY); w.tasks = w.tasks.map((t) => (t.id === 411 ? { ...t, thread: 1 } : t)); const { p } = await open(w); await seg(p, "Tasks"); ok(/Approval/.test(await row(p, "Release 2.4").innerText()), "the list says which task waits"); await row(p, "Release 2.4").click();
+    await p.locator(".tk .notice .btn", { hasText: "Answer" }).click(); await p.waitForTimeout(600); ok(await p.locator(".tk").count() === 0 && !w.posts.length, "Answer only brings the card up"); await p.locator(".ask .opt.primary").click(); await none(p, w, PAY, "from a task's panel"); }
   await Promise.all([[LONG1, "wide"], [LONG2, "300"], [LINES, "lines"]].flatMap(([t, n]) => [PHONE, { width: 320, height: 700 }, { width: 721, height: 450 }].map(async (vp) => {
     const w = only(t), { p } = await open(w, vp); if (await p.locator(".strip").isVisible()) await p.locator(".strip").click(); await p.waitForTimeout(600);
     let c = await cut(p); ok(!c.length && await p.locator(".ask .opt").count() === 2, `${n} at ${vp.width}: the card shows all of it`, c.join("; ")); if (vp === PHONE) await shot(p, `long-${n}-390`);
@@ -270,8 +300,74 @@ GROUPS.states = async () => {
     await p.getByRole("button", { name: "Replay the day" }).click(); await p.waitForTimeout(1600); ok((await p.locator(".tm-clock b").innerText()) === await p.evaluate((t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), hm("08:12")), "less motion: the replay goes from event to event", await p.locator(".tm-clock b").innerText());
     ok(!w.calls.some((c) => /explain|POST/.test(c)), "opening the Bridge asks no model anything"); }
   { const { p } = await open(); await p.getByRole("button", { name: "Hold the map still" }).click(); await p.waitForTimeout(100); ok(await p.evaluate(() => [...document.querySelectorAll(".pk")].every((e) => !e.getAnimations().length)), "the map can be held still"); }
-  { // an entry from before the Bridge
-    const { p } = await open({}, PHONE); await p.evaluate(() => { history.replaceState({ ...history.state, view: "team" }, ""); history.pushState({ depth: 2 }, ""); history.back(); }); await p.waitForTimeout(400); ok(await p.locator(".stage").isVisible(), "a saved Team entry opens the Bridge"); }
+  for (const v of ["team", "inbox", "tasks"]) { // an entry from before the one Bridge
+    const { p } = await open({}, PHONE); await p.evaluate((v) => { history.replaceState({ ...history.state, view: v, ...(v === "tasks" && { task: 404 }) }, ""); history.pushState({ depth: 2 }, ""); history.back(); }, v); await p.waitForTimeout(500); ok(v === "tasks" ? await p.locator(".tk h2", { hasText: "Review bulk import" }).isVisible() : await p.locator(".stage").isVisible(), `a saved ${v} entry opens the Bridge`); }
+  { const { p } = await open({ paused: { claude: hm("16:00") } }); ok(/Claude Code is paused until/.test(await p.locator(".br-paused").innerText()) && !(await clash(p)).length, "a paused harness is said over the map"); await shot(p, "paused-1440"); }
+};
+
+// The list: its filters, 7 days, the past.
+GROUPS.tasks = async () => {
+  const w = world(); w.week = [J(300, "lead", "dev", "Fix the date picker", "09:00", "09:30", .2), J(301, "lead", "sys", "An old failure", "09:00", "09:30", .2, { status: "failed", error: "Old error" })].map((t) => ({ ...t, createdAt: t.createdAt - 3 * 864e5, startedAt: t.startedAt - 3 * 864e5, finishedAt: t.finishedAt - 3 * 864e5 }));
+  const { p } = await open(w, SMALL); await p.locator(".nums [data-k=done]").click(); ok(await p.locator(".tl section").count() === 1, "a number shows only its tasks"); const today = await num(p, "done");
+  await p.getByRole("button", { name: "7 days" }).click(); await row(p, "Fix the date picker").waitFor(); ok(await p.locator(".tl .tl-row1").count() === today + 1, "7 days adds the older ones");
+  await p.locator(".tl-tools select").selectOption("dev"); ok(await p.locator(".tl .tl-row1").count() === 2, "one Bot's", `${await p.locator(".tl .tl-row1").count()}`);
+  await p.locator(".nums [data-k=fail]").click(); ok(await p.locator(".tl .tl-row1").count() === await num(p, "fail") && !/An old failure/.test(await p.locator(".tl").innerText()), "a number shows what it counts, whatever the filters were");
+  await p.locator(".nums [data-k=fail]").click(); await p.waitForTimeout(100); ok(await p.locator(".tl section").count() === 4, "again: all of them", `${await p.locator(".tl section").count()}`); ok(/after Spec for CSV export/.test(await row(p, "Build CSV export").innerText()) && /timed out/.test(await row(p, "Check disk growth").innerText()), "what one waits for, and why one failed");
+  ok(await p.locator(".br-decide .pile").isVisible() && await p.locator(".log").isVisible(), "the decisions and the log stay next to it");
+  await goAt(p, "10:25"); ok(/As it was at/.test(await p.locator(".tl-tools").innerText()) && !/timed out/.test(await p.locator(".tl").innerText()) && await p.locator('.tl section:has(#tl-run) .tl-row1', { hasText: "Check disk growth" }).count() === 2, "the past doesn't know yet how a job ended"); await shot(p, "tasks-past-1280");
+  await row(p, "Check disk growth").click(); await p.locator(".tk h2").waitFor(); ok(await p.locator(".tk .row-btns, .tk .notes").count() === 0 && /looking back/.test(await p.locator(".tk").innerText()), "looking back a task only tells");
+  await p.keyboard.press("Escape"); ok(await p.locator(".tk").count() === 0 && await p.locator("#main").getAttribute("data-live") === "false", "Esc: the panel first"); await p.keyboard.press("Escape"); await p.waitForTimeout(100); ok(await p.locator("#main").getAttribute("data-live") === "true", "then live");
+  await p.locator('[aria-label="Show"] button', { hasText: "Map" }).click(); await p.locator('.node:visible[aria-label^="Architect"]').click(); await p.locator(".all-t").click(); await p.waitForTimeout(150); const all = +(await p.locator(".tl section h2 .num").allInnerTexts()).reduce((a, b) => +a + +b, 0); ok(await p.locator(".tl-tools select").inputValue() === "arch" && all === 3, "a Bot's panel leads to its tasks", `${all}`);
+};
+
+// The panel of one task: from everywhere the same one, and all it can do.
+GROUPS.task = async () => {
+  { const { p, w } = await open(); const shut = async () => { await p.keyboard.press("Escape"); await p.waitForTimeout(80); }, is = async (t, from) => { await p.locator(".tk h2", { hasText: t }).waitFor(); ok(await p.locator(".br-bot").count() === 1, `the same panel from ${from}`); await shut(); };
+    await p.locator('.ln-bar[data-key="t404"]').click(); await is("Review bulk import", "a lane"); await p.locator(".log button", { hasText: "Review bulk import" }).click(); await is("Review bulk import", "the log");
+    await p.keyboard.press("Control+k"); await p.keyboard.type("#404"); await p.keyboard.press("Enter"); await is("Review bulk import", "the palette"); await p.locator('.node:visible[aria-label^="Architect"]').click(); await p.locator(".jt", { hasText: "Spec for CSV" }).click(); await is("Spec for CSV export", "a Bot's panel");
+    const back = p.locator(".log button", { hasText: "Review bulk import" }); await back.focus(); await p.keyboard.press("Enter"); await p.locator(".tk-result").waitFor(); ok(await p.evaluate(() => document.activeElement.textContent) === "Review bulk import", "the focus is on its title"); ok(await p.locator(".ln-bar[aria-current]").count() === 1, "its bar is marked"); ok(/Ready to merge/.test(await p.locator(".tk-result").innerText()), "the result comes first");
+    await p.locator(".tk-more summary").click(); ok(/1 run without a cost/.test(await p.locator(".tk-more").innerText()) && /First step done/.test(await p.locator(".tk-more").innerText()), "details and messages, folded");
+    const wide = p.getByRole("button", { name: "Read it wide" }); await wide.click(); await p.waitForTimeout(100); ok((await p.locator(".br-bot").boundingBox()).width > 1000, "wide to read"); await shot(p, "task-wide-1440"); for (let i = 0; i < 12; i++) await p.keyboard.press("Tab"); ok(await p.evaluate(() => !document.activeElement.closest(".br-map, .br-time, .br-lanes, .br-side")), "what it covers takes no focus");
+    await p.locator(".tk h2").focus(); await shut(); ok((await p.locator(".br-bot").boundingBox()).width < 400, "Esc: the column"); await shut(); ok(await p.locator(".br-bot").count() === 0 && await p.locator(".pile").isVisible() && await back.evaluate((e) => e === document.activeElement), "Esc: the decisions, with the focus back");
+    await back.click(); await p.locator(".tk .btn", { hasText: "Retry" }).first().click(); await p.locator(".tk-id", { hasText: "#950" }).waitFor(); await p.locator(".in-head .pill", { hasText: "Running" }).waitFor(); ok(JSON.stringify(w.posts) === '[["/api/tasks/404/retry","{}"]]', "Retry starts one new task and shows it", JSON.stringify(w.posts)); ok(/What it writes now/.test(await p.locator(".tk-live").innerText()), "and what it writes");
+    await p.locator(".tk .btn", { hasText: "Stop" }).click(); await p.waitForTimeout(150); ok(w.posts.at(-1)[0] === "/api/tasks/950/cancel", "Stop stops it"); await shut();
+    await back.click(); await p.locator(".tk .btn", { hasText: "Change and retry" }).click(); const box = p.locator("dialog[open] textarea"); ok(/^Do this: Review bulk import/.test(await box.inputValue()), "with its text to change"); await box.fill("Other words"); await p.locator("dialog[open] button", { hasText: "Start" }).click(); await p.waitForTimeout(200); ok(w.posts.at(-1)[1] === '{"text":"Other words"}', "a new task with the new text"); }
+  { const w = world(); w.old = [{ ...J(12, "lead", "dev", "A task of last week", "09:00", "09:30", .2), createdAt: hm("09:00") - 7 * 864e5, startedAt: hm("09:00") - 7 * 864e5, finishedAt: hm("09:30") - 7 * 864e5 }]; const { p } = await open(w); // a notification's link, for a task that is not on the board
+    await p.goto(`${w.url}?task=12`); await p.locator(".tk h2", { hasText: "A task of last week" }).waitFor(); ok(await p.locator(".stage").isVisible() && !/\?/.test(p.url()), "?task= opens it on the Bridge"); await p.goto(`${w.url}?task=99999`); await p.locator(".toast", { hasText: "No task #99999" }).waitFor(); await p.waitForTimeout(100); ok(await p.locator(".br-bot").count() === 0, "one that isn't there says so"); }
+  { const { p, w } = await open(); await p.locator(".chip:visible", { hasText: "#412" }).first().click(); await p.locator(".tk h2").waitFor(); w.down = true; w.sse.forEach((r) => r.destroy()); await p.locator(".tm-clock", { hasText: "Last seen" }).waitFor(); ok(await p.locator(".tk .btn", { hasText: "Stop" }).isDisabled(), "offline: Stop is off"); }
+};
+
+// Today's usage, and what came back.
+GROUPS.usage = async () => {
+  { const { p, w } = await open({}, SMALL); await p.locator(".nums [data-k=cost]").click(); await p.locator(".us-total").waitFor(); const t = await p.locator(".us").innerText(); ok(/\$4\.30/.test(t) && /51% of its \$5\.00 budget/.test(t) && /no cost/.test(t) && /42%/.test(t), "total, budget, a Bot without a cost, limits", t);
+    ok(/1 task done, 1h 32m/.test(t), "tasks done and their time", t);
+    const n = () => w.calls.filter((c) => c === "GET /api/usage").length, before = n(); await p.waitForTimeout(6000); ok(n() === before, "not read again when nothing ended", `${n() - before}`);
+    const j = w.tasks.find((x) => x.id === 414); Object.assign(j, { status: "done", finishedAt: NOW + 6000 }); w.usage[0].costUsd = 3.56; w.send({ type: "task", id: 414, bot: "biz", status: "done" }); await p.locator(".us-total", { hasText: "$5.30" }).waitFor({ timeout: 8000 }); ok(await p.locator(".nums [data-k=cost]", { hasText: "$5.30" }).count() === 1, "read again once a run ends");
+    const chat = w.runs.find((r) => !r.to); chat.to = NOW + 9000; w.usage[0].costUsd = 4.56; w.send({ type: "status", botId: "lead", working: false, active: 0 }); await p.locator(".us-total", { hasText: "$6.30" }).waitFor({ timeout: 8000 }); ok(true, "also a chat's run");
+    await p.keyboard.press("Escape"); await p.waitForTimeout(100); ok(await p.locator(".us").count() === 0 && await p.evaluate(() => document.activeElement.dataset.k) === "cost", "Esc closes it, the focus goes back"); }
+  { const w = world(); w.usageDown = true; const { p } = await open(w); ok(await p.locator(".nums [data-k=cost] b").innerText() === "—", "no usage: no number made up"); await p.locator(".nums [data-k=cost]").click(); await p.getByText("Usage unavailable.").waitFor(); w.usageDown = false; await p.locator(".us .link").click(); await p.locator(".us-total").waitFor(); ok(true, "Try again reads it"); }
+  { const { p } = await open(); const log = await p.locator(".log").innerText(); ok(/Designer wrote: ok/.test(log) && /Review bulk import/.test(log) && /The disk tool timed out/.test(log) && !/started/.test(log), "what came back: replies, results, failures", log); ok(/new reply/.test(await p.locator('.node:visible[aria-label^="Designer"]').getAttribute("aria-label")) && await p.locator('.node:visible[aria-label^="Designer"] .what').innerText() === "New reply", "the map says who wrote");
+    await p.locator(".log button", { hasText: "Designer wrote" }).click(); await p.locator(".composer").waitFor(); ok(/Designer/.test(await p.locator(".chat-head").innerText()), "a reply opens its chat"); }
+};
+
+// A phone: Back closes a panel, whichever it is, and nothing under it can be reached.
+GROUPS.phone = async () => {
+  const { p } = await open({}, PHONE), tiny = async (what) => { const l = await p.evaluate(() => [...document.querySelectorAll("#main button, #main select, #main summary")].filter((e) => e.checkVisibility({ visibilityProperty: true })).map((e) => [e.getAttribute("aria-label") ?? e.innerText, e.getBoundingClientRect()]).filter(([, r]) => r.width && r.height < 43.5).map(([n, r]) => `${n} ${r.height}`)); ok(!l.length, `44px to touch: ${what}`, l.join("; ")); };
+  const away = async (what, sel) => { await p.goBack(); await p.waitForTimeout(350); ok(await p.locator(".br-bot").count() === 0 && await p.locator(sel).isVisible(), `Back closes ${what}`); };
+  await seg(p, "Tasks"); await tiny("tasks"); await p.locator(".tl").evaluate((e) => (e.scrollTop = 300)); await row(p, "Review bulk").tap(); await p.locator(".tk-result").waitFor(); await tiny("task"); ok(!(await p.locator(".view-head").isVisible()) && await p.locator(".tl").evaluate((e) => getComputedStyle(e).visibility) === "hidden", "the task is the page"); await away("a task", ".tl"); ok(await p.locator(".tl").evaluate((e) => e.scrollTop) > 200, "and the list is where it was");
+  await p.locator(".nums [data-k=cost]").evaluate((e) => e.scrollIntoView()); await p.locator(".nums [data-k=cost]").tap(); await p.locator(".us-total").waitFor(); await tiny("usage"); await away("usage", ".tl");
+  await row(p, "Review bulk").tap(); await p.locator(".tk-who .link").tap(); await p.locator(".in-head b", { hasText: "Reviewer" }).waitFor(); await away("a Bot opened from a task, in one step", ".tl");
+  await row(p, "Review bulk").tap(); await p.locator(".tk h2").waitFor(); await p.locator('[aria-label="Close task"]').tap(); await p.waitForTimeout(400); ok(await p.locator(".tl").isVisible(), "Close does the same"); await p.goBack(); await p.waitForTimeout(400); ok(await p.locator(".app").getAttribute("data-view") === "list", "then Back goes to the list of Bots");
+  ok(await p.locator(".side-nav .nav-item").count() === 3 && await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "three tabs there"); await shot(p, "menu-390");
+  await p.locator(".nav-item", { hasText: "Bridge" }).tap(); await p.waitForTimeout(400); await seg(p, "Day"); ok(await p.locator(".log").isVisible() && await p.locator(".br-lanes").isVisible(), "Day: lanes and log"); await p.locator('.ln-bar[data-key="t411"]').tap(); await p.locator(".tk h2").waitFor(); await p.goBack(); await p.waitForTimeout(350); await seg(p, "Decide"); ok(await p.locator(".pile").isVisible(), "Decide: the pile");
+};
+
+// A full day: 120 tasks more.
+GROUPS.many = async () => {
+  await Promise.all([WIDE, PHONE].map(async (vp) => { const { p } = await open({ many: 120 }, vp), tag = `${vp.width}, 120 tasks`; await p.locator(".view-head .seg button", { hasText: "Tasks" }).click(); await p.waitForTimeout(200); ok(await p.locator('.tl section:has(#tl-done) .tl-row1').count() === 20, `${tag}: 20 done, then the rest`); await p.locator(".tl .btn-ghost", { hasText: "Show all" }).click(); ok(await p.locator('.tl section:has(#tl-done) .tl-row1').count() === await num(p, "done"), `${tag}: Show all shows them all`);
+    if (vp === WIDE) await p.locator(".view-head .seg button", { hasText: "Map" }).click(); else await seg(p, "Day");
+    const mid = await p.evaluate(async () => { const e = document.querySelector(".tm"); const steps = []; for (let i = 0; i < 25; i++) { const t = performance.now(); e.value = +e.min + ((e.max - e.min) * i) / 25; e.dispatchEvent(new Event("input", { bubbles: true })); await Promise.resolve(); document.body.offsetHeight; steps.push(performance.now() - t); await new Promise((r) => requestAnimationFrame(r)); } return steps.sort((a, b) => a - b)[12]; });
+    ok(mid < 150, `${tag}: dragging the time, a step takes ${Math.round(mid)} ms`); ok(!(await overflow(p)), `${tag}: no sideways scroll`); await shot(p, `many-${vp.width}`); }));
 };
 
 const pick = process.argv.slice(2);

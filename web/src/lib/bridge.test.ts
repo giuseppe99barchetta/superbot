@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Bot, DayCard, Task } from "./types.ts";
-import { HUB, YOU, at, bez, dayStart, events, intent, jobs, merge, pack, pile, placed, seats, wires, type Job } from "./bridge.ts";
+import { HUB, YOU, askedBy, at, bez, dayStart, events, intent, jobs, merge, pack, pile, placed, seats, wires, type Job } from "./bridge.ts";
 
 const H = 3_600_000, T0 = new Date(2026, 11, 22).getTime(), h = (n: number) => T0 + n * H;
 const bot = (id: string, o = {}) => ({ id, name: id, primary: id === "lead", hidden: false, working: false, active: 0, pending: [], ...o }) as unknown as Bot;
@@ -24,6 +24,19 @@ test("three times of one day: jobs, queue, cards, states and what it had cost by
 test("live follows the status, not this device's clock, and the app's own Bot state", () => {
   const n = at(data, null, h(0), (b) => (b.id === "c" ? "work" : ""));
   assert.deepEqual([n.running.map((j) => j.key), n.queued.map((j) => j.task), n.open.map((c) => c.id), n.bots.c.st, n.bots.a.st], [["t3", `clead-${h(11.5)}`], [4], [21], "work", ""]);
+});
+test("what is over by a time, the last first: what the numbers count is what the list shows", () => {
+  const over = (t: number | null) => at(data, t, h(0), () => "").ended.map((j) => `${j.key} ${j.st}`);
+  assert.deepEqual(over(h(9.5)), ["t1 done", `clead-${h(8.5)} done`]);
+  assert.deepEqual(over(null), ["t5 stop", "t2 fail", "t1 done", `clead-${h(8.5)} done`]);
+  assert.deepEqual(at(data, null, h(9.5), () => "").ended.map((j) => j.key), ["t5", "t2"], "since the day started");
+});
+test("the job a card comes from: only when it can be just one, a task before the chat", () => {
+  const run = jobs([task(1, "a", h(1), null), task(2, "a", h(1), null, { thread: 7 }), task(3, "a", h(1), null, { thread: 7 }), task(4, "b", h(1), null)], [{ bot: "b", from: h(1), to: null, costUsd: null, thread: 1, failed: false }, { bot: "c", from: h(1), to: null, costUsd: null, thread: null, failed: false }]);
+  assert.equal(askedBy({ bot: "a", thread: 1 }, run)?.task, 1);
+  assert.equal(askedBy({ bot: "a", thread: 7 }, run), undefined);
+  assert.equal(askedBy({ bot: "b", thread: 1 }, run)?.task, 4);
+  assert.equal(askedBy({ bot: "c" }, run)?.key, `cc-${h(1)}`);
 });
 test("a job a Bot gave itself has no asker; a chat run ends as done", () => {
   assert.equal(all.find((j) => j.task === 3)!.from, null);

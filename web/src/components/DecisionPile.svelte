@@ -1,5 +1,5 @@
 <script lang="ts">
-  // What waits for the user, one card at a time (the same cards as Today and the chats, answered with store.answer).
+  // What waits for the user, one card at a time (the same cards as the chats, answered with store.answer).
   // Swipe is for fingers and pens, with a button and a key for all it does. It never approves on its own: that asks first.
   // MWG swipe-to-remove, with pointer events instead of scroll-snap: left has two stages, right opens a confirm.
   import { tick, untrack } from "svelte";
@@ -8,7 +8,7 @@
   import { confirmState } from "../lib/confirm.svelte.ts";
   import { calm, move, play } from "../lib/motion.ts";
   import { duration, hhmm, money, plural } from "../lib/format.ts";
-  import { intent, outcome, over, pile, type Intent, type Job } from "../lib/bridge.ts";
+  import { askedBy, intent, outcome, over, pile, type Intent, type Job } from "../lib/bridge.ts";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
   import QuestionCard from "./QuestionCard.svelte";
@@ -150,8 +150,7 @@
   }
   const screen = (c: Card) => move("view", () => { store.openChat(c.botId); store.openScreen(); });
 
-  /** The job the card comes from, when there is just one it can be. */
-  const jobOf = (c: Card) => { const l = jobs.filter((j) => j.bot === c.botId && j.st === "run" && j.task !== null && j.thread === c.thread); return l.length === 1 ? l[0] : undefined; };
+  const jobOf = (c: Card) => { const j = askedBy({ bot: c.botId, thread: c.thread }, jobs.filter((x) => x.st === "run")); return j?.task != null ? j : undefined; };
   const askedAt = (c: Card) => store.day?.cards.find((x) => x.id === c.id)?.at;
 </script>
 
@@ -176,7 +175,7 @@
     {#snippet facts()}
       {#if job || c.thread && store.requests[c.thread]}<dl class="facts">
         {#if c.thread && store.requests[c.thread]}<dt>For</dt><dd><button type="button" class="link" onclick={() => move("view", () => store.openThread(c.thread!))}>{store.requests[c.thread].title}</button></dd>{/if}
-        {#if job}<dt>Task</dt><dd><button type="button" class="link" onclick={() => move("view", () => store.openTask(job.task!))}>#{job.task} {job.title}</button></dd>
+        {#if job}<dt>Task</dt><dd><button type="button" class="link" onclick={() => store.openTask(job.task!)}>#{job.task} {job.title}</button></dd>
         <dt>So far</dt><dd class="num">{duration(now - job.start!)}{job.cost ? ` · ${money(job.cost)}` : ""}</dd>{/if}
       </dl>{/if}
       {#if offline}<p class="dim">Offline. You can answer when the connection is back.</p>

@@ -1,11 +1,14 @@
 <script lang="ts">
   // The Bridge: who works on what, what waits for you, and the day so far. One time drives it all: every part is a function of
-  // (tasks, chat runs, cards, time), in lib/bridge.ts, so looking back needs no other data. From 860px of `main` everything
-  // shows at once; below, one part at a time.
-  import { tick } from "svelte";
-  import { store, botState } from "../lib/store.svelte.ts";
+  // (tasks, chat runs, cards, time), in lib/bridge.ts, so looking back needs no other data. From 860px of `main` the map (or the
+  // tasks), the day and the decisions show at once; below, one part at a time.
+  import { tick, untrack } from "svelte";
+  import { store, botState, type Part } from "../lib/store.svelte.ts";
   import { level, move } from "../lib/motion.ts";
-  import { hhmm, money, plural } from "../lib/format.ts";
+  import * as api from "../lib/api.ts";
+  import { HARNESS_NAMES, hhmm, money, plural, shortly, sumCost } from "../lib/format.ts";
+  import { midnight, nextMidnight } from "../lib/today.ts";
+  import type { UsageRow } from "../lib/types.ts";
   import { at, dayStart, events, jobs, merge, over, pile, type Event } from "../lib/bridge.ts";
   import Avatar from "./Avatar.svelte";
   import BotPeek from "./BotPeek.svelte";
@@ -13,7 +16,10 @@
   import DayLanes from "./DayLanes.svelte";
   import DecisionPile from "./DecisionPile.svelte";
   import Icon from "./Icon.svelte";
+  import TaskList from "./TaskList.svelte";
+  import TaskPeek from "./TaskPeek.svelte";
   import TeamView from "./TeamView.svelte";
+  import UsagePeek from "./UsagePeek.svelte";
 
   let clock = $state(Date.now());
   $effect(() => { const timer = setInterval(() => (clock = Date.now()), 15_000); return () => clearInterval(timer); });
@@ -30,16 +36,50 @@
   const log = $derived(events(all, cards, start));
   const cursor = $derived(t ?? end);
   const live = $derived(t === null);
-  const working = $derived(bots.filter((b) => now.bots[b.id].st === "work").length);
   const loaded = $derived(!!store.board && !!store.day);
   const failed = $derived(!loaded && (store.boardFailed || store.dayFailed));
 
-  let tab = $state<"map" | "decide" | "day">("map"); // narrow only
+  let width = $state(0);
+  const roomy = $derived(width >= 860); // as in bridge.css: the decisions and the day show next to the map or the tasks
+  const tab = $derived(store.part);
+  const PARTS: [Part, string][] = [["map", "Map"], ["decide", "Decide"], ["tasks", "Tasks"], ["day", "Day"]];
   let mode = $state<"map" | "list">("map");
   let still = $state(false);
   let decide = $state<DecisionPile>(), slider = $state<HTMLInputElement>();
   const top = $derived(pile(store.cards, store.later)[0]);
   const peek = $derived(store.peek ? store.bot(store.peek) : undefined);
+  const panel = $derived(loaded && (!!peek || store.tasksSel !== null || store.usageOpen));
+  let wide = $state(false); // the open task over the whole Bridge, to read it
+  $effect(() => { if (store.tasksSel === null) wide = false; });
+
+  // ---- The numbers of the head: the same jobs as the map, the lanes and the list, at the same time ----
+  const count = (st: string) => now.ended.filter((j) => j.task !== null && j.st === st).length;
+  const nums = $derived([
+    ["run", now.running.length, "running"], ["queued", now.queued.length, "up next"], ["wait", now.open.length, now.open.length === 1 ? "needs you" : "need you"],
+    ["fail", count("fail"), "failed"], ["done", count("done"), "done"],
+  ] as const);
+  const on = (k: string) => tab === "tasks" && store.taskFilter.st === k;
+  /** Shows just what the number counts: every Bot, today. Again: all the tasks. */
+  const pick = (k: (typeof nums)[number][0]) => (k === "wait" ? showDecisions() : store.bridge("tasks", { st: on(k) ? "" : k }));
+
+  // Usage since midnight, every run. Read again 5 s after a run ends, at midnight, and on coming back to the page.
+  let usage = $state<UsageRow[] | null>(null), usageFailed = $state(false), day0 = $state(midnight()), seq = 0;
+  async function loadUsage() {
+    const mine = ++seq;
+    try { const r = await api.getUsage(day0); if (mine === seq) { usage = r; usageFailed = false; } }
+    catch { if (mine === seq) usageFailed = true; }
+  }
+  const lastEnd = $derived(Math.max(0, ...all.map((j) => j.end ?? 0)));
+  $effect(() => { void [lastEnd, day0]; if (!loaded) return; const timer = setTimeout(loadUsage, untrack(() => usage) ? 5000 : 0); return () => clearTimeout(timer); });
+  $effect(() => { const timer = setTimeout(() => { usage = null; day0 = midnight(); store.loadBoard(); store.loadDay(); }, nextMidnight(day0) - Date.now()); return () => clearTimeout(timer); });
+  const cost = $derived(live ? usage && sumCost(usage.map((u) => u.costUsd)) : now.spent);
+
+  // ---- The log: what came back, or all that happened ----
+  let every = $state(false);
+  const beside = $derived(tab === "tasks" && roomy); // the results are in the list next to it: the log tells the rest
+  const full = $derived(every || beside);
+  const news = $derived(live && !full ? store.bots.filter((b) => b.attention === "err" || !store.isRead(b)) : []);
+  const rows = $derived(log.filter((e) => (live || e.t <= cursor) && (full || (e.task !== null && (e.kind === "done" || e.kind === "fail")))).reverse().slice(0, 40));
 
   let said = $state("");
   const say = (text: string) => { said = ""; tick().then(() => (said = text)); };
@@ -74,14 +114,15 @@
 
   async function showDecisions(id?: number) {
     if (!live) toLive();
-    tab = "decide";
-    if (store.peek) store.closePeek();
+    store.bridge("decide");
     await tick();
     if (id !== undefined) decide?.front(id); else decide?.focus();
   }
+  $effect(() => { if (store.wantDecisions && loaded) { store.wantDecisions = false; untrack(() => showDecisions()); } });
   function keydown(e: KeyboardEvent) {
     if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || document.querySelector("dialog[open], :popover-open, .menu")) return;
-    if (store.peek) store.closePeek();
+    if (wide) wide = false;
+    else if (panel) store.closeSide();
     else if (!live) toLive();
     else return;
     e.preventDefault();
@@ -91,12 +132,20 @@
 </script>
 
 <svelte:window onkeydown={keydown} />
-<main class="main view bridge" id="main" data-tab={tab} data-live={live}>
+<svelte:document onvisibilitychange={() => { if (document.visibilityState === "visible") loadUsage(); }} />
+<main class="main view bridge" id="main" data-tab={tab} data-live={live} data-panel={panel} bind:clientWidth={width}>
   <header class="view-head">
     <button type="button" class="btn-icon only-phone" aria-label="Back" onclick={() => store.back()}><Icon name="back" /></button>
-    <div><h1>Bridge</h1><p class="view-sub">{#if loaded}{working ? `${working} working · ` : ""}{now.open.length ? `${now.open.length} ${now.open.length === 1 ? "needs" : "need"} you · ` : ""}<span title="What the API would have charged for the jobs that are over">≈ {money(now.spent)} {!live ? `by ${hhmm(t!)}` : new Date(start).toDateString() === new Date(end).toDateString() ? "today" : `since ${hhmm(start)}`}</span>{:else}{failed ? "Couldn't load" : "Loading"}{/if}</p></div>
-    <div class="seg only-narrow" role="group" aria-label="Show">
-      {#each [["map", "Map"], ["decide", "Decide"], ["day", "Day"]] as const as [v, label] (v)}<button type="button" aria-pressed={tab === v} onclick={() => { tab = v; if (store.peek) store.closePeek(); }}>{label}{#if v === "decide" && now.open.length}{" "}<span class="num">{now.open.length}</span>{/if}</button>{/each}
+    <div class="hd"><h1>Bridge</h1>
+      {#if loaded}
+        <div class="nums" role="group" aria-label={live ? "Now" : `At ${hhmm(t!)}`}>
+          {#each nums as [k, n, word] (k)}{#if n || k === "run" || on(k)}<button type="button" data-k={k} aria-pressed={k === "wait" ? undefined : on(k)} onclick={() => pick(k)}><b class="num">{n}</b> {word}</button>{/if}{/each}
+          <button type="button" data-k="cost" title={live ? "Every run since midnight, at API prices" : "What was over by then, at API prices"} aria-pressed={store.usageOpen} onclick={() => (store.usageOpen ? store.closeSide() : store.openUsage())}><b class="num">{cost == null ? "—" : money(cost)}</b> {live ? "today" : `by ${hhmm(t!)}`}</button>
+        </div>
+      {:else}<p class="view-sub">{failed ? "Couldn't load" : "Loading"}</p>{/if}
+    </div>
+    <div class="seg" role="group" aria-label="Show">
+      {#each PARTS as [v, label] (v)}<button type="button" class:only-narrow={v === "decide" || v === "day"} aria-pressed={tab === v || (roomy && v === "map" && tab !== "tasks")} onclick={() => store.bridge(v)}>{label}{#if v === "decide" && now.open.length}{" "}<span class="num">{now.open.length}</span>{/if}</button>{/each}
     </div>
   </header>
   <p class="sr-only" role="status">{said}</p>
@@ -106,8 +155,12 @@
       {:else}<div class="skeleton"></div><div class="skeleton"></div>{/if}
     </div>
   {:else}
-  <div class="br-body" data-peek={!!peek}>
-    <section class="br-map" aria-label="Map" inert={!!peek && store.phone}>
+  {#each Object.entries(store.paused) as [h, until] (h)}
+    <p class="notice br-paused" role="status"><Icon name="clock" /><span><b>{HARNESS_NAMES[h] ?? h} is paused</b> until {hhmm(until)}: the plan's limit is reached. Its tasks wait.</span></p>
+  {/each}
+  <div class="br-body" data-wide={wide}>
+    <section class="br-map" aria-label={tab === "tasks" ? "Tasks" : "Map"}>
+      {#if tab === "tasks"}<TaskList {now} {all} clock={cursor} />{:else}
       <div class="map-tools">
         <button type="button" class="btn-icon" aria-label="Show as {mode === 'map' ? 'list' : 'map'}" title="Show as {mode === 'map' ? 'list' : 'map'}" onclick={() => (mode = mode === "map" ? "list" : "map")}><Icon name={mode === "map" ? "tasks" : "bridge"} /></button>
         {#if mode === "map" && live && !offline && store.motion && level() === "full" && (now.running.length || now.open.length)}
@@ -115,6 +168,7 @@
       </div>
       {#if mode === "map"}<BridgeMap {bots} {now} jobs={all} clock={cursor} {still} onlist={() => (mode = "list")} ondecide={() => showDecisions()} />
       {:else}<div class="stage-list"><TeamView {bots} {now} clock={cursor} /></div>{/if}
+      {/if}
     </section>
     {#if top && live}
       {@const b = store.bot(top.botId)!}
@@ -135,7 +189,7 @@
       </div>
     </section>
     <section class="br-lanes" aria-label="Timeline"><DayLanes {bots} jobs={all} {cards} {start} {end} t={cursor} /></section>
-    <div class="br-side" inert={!!peek && !store.phone}>
+    <div class="br-side" inert={panel}>
       <section class="br-decide" aria-label="Decisions">
         {#if live}<DecisionPile bind:this={decide} jobs={all} now={clock} {say} />
         {:else}
@@ -147,18 +201,27 @@
         {/if}
       </section>
       <section class="br-log" aria-label="Events">
-        <h2>{live ? "Latest" : `Up to ${hhmm(t!)}`}</h2>
+        <header class="log-h"><h2>{!live ? `Up to ${hhmm(t!)}` : full ? "Latest" : "Came back"}</h2>
+          {#if !beside}<div class="seg" role="group" aria-label="Show in the log">{#each [[false, "Results"], [true, "Everything"]] as const as [k, l] (l)}<button type="button" aria-pressed={every === k} onclick={() => (every = k)}>{l}</button>{/each}</div>{/if}</header>
         <ol class="log" role="list">
-          {#each (live ? [...log] : log.filter((e) => e.t <= cursor)).reverse().slice(0, 40) as e, i (`${e.t}${e.kind}${e.bot}${e.task}${e.text}${i}`)}
-            {@const th = thread(e)}
-            <li data-kind={e.kind} class:is-now={!live && i === 0}><time class="num">{hhmm(e.t)}</time><Icon name={EV[e.kind]} />
-              <div><button type="button" title="Go to {hhmm(e.t)}" onclick={() => { stop(); goTo(e.t); }}><b>{store.bot(e.bot)?.name ?? "A deleted Bot"}</b> {e.text}</button>
+          {#each news as b (b.id)}{@const bad = b.attention === "err"}
+            <li data-kind={bad ? "fail" : "new"}><span class="log-new" aria-hidden="true"></span><Icon name={bad ? "close" : "reply"} />
+              <div><button type="button" onclick={() => move("view", () => store.openChat(b.id))}><b>{b.name}</b> {bad ? "couldn't answer: its last run failed" : `wrote: ${b.preview || "a new message"}`}</button></div></li>
+          {/each}
+          {#each rows as e, i (`${e.t}${e.kind}${e.bot}${e.task}${e.text}${i}`)}
+            {@const th = full ? thread(e) : undefined}{@const j = full ? undefined : all.find((x) => x.task === e.task)}
+            <li data-kind={e.kind} class:is-now={!live && i === 0}><button type="button" class="log-t num" title="Go to {hhmm(e.t)}" onclick={() => { stop(); goTo(e.t); }}><span class="sr-only">Go to </span>{hhmm(e.t)}</button><Icon name={EV[e.kind]} />
+              <div><button type="button" aria-current={e.task !== null && store.tasksSel === e.task ? "true" : undefined} onclick={() => { if (e.task !== null) store.openTask(e.task); else { stop(); goTo(e.t); } }}>
+                {#if j}<b>{j.title}</b><span class="log-s">{store.bot(e.bot)?.name ?? "A deleted Bot"} · {j.st === "fail" ? j.error?.split("\n")[0] || "failed" : [j.start !== null && shortly(j.end! - j.start), j.cost && money(j.cost)].filter(Boolean).join(" · ")}</span>
+                {:else}<b>{store.bot(e.bot)?.name ?? "A deleted Bot"}</b> {e.text}{/if}</button>
               {#if th}<button type="button" class="th-tag" style:--th="var(--th-{store.threadColors[th.id] ?? 1})" title="Show this request in the chat" onclick={() => move("view", () => store.openThread(th.id))}><i class="knot" aria-hidden="true"></i><span>{th.title}</span></button>{/if}</div></li>
-          {:else}<li class="dim">Nothing yet.</li>{/each}
+          {:else}{#if !news.length}<li class="dim">{full ? "Nothing yet." : "No results yet today."}</li>{/if}{/each}
         </ol>
       </section>
     </div>
-    {#if peek}<section class="br-bot" aria-label={peek.name}><BotPeek bot={peek} {now} clock={cursor} onanswer={showDecisions} /></section>{/if}
+    {#if peek}<section class="br-bot" aria-label={peek.name}><BotPeek bot={peek} {now} clock={cursor} onanswer={showDecisions} /></section>
+    {:else if store.tasksSel !== null}<section class="br-bot" aria-label="Task">{#key store.tasksSel}<TaskPeek id={store.tasksSel} {all} clock={cursor} past={!live} bind:wide onanswer={showDecisions} />{/key}</section>
+    {:else if store.usageOpen}<section class="br-bot" aria-label="Usage"><UsagePeek rows={usage} failed={usageFailed} ended={at({ bots: [], jobs: all, cards: [] }, null, day0, botState).ended} onretry={loadUsage} /></section>{/if}
   </div>
   {/if}
 </main>

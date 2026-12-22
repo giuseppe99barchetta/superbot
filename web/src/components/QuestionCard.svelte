@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Developer A: a question, an approval or a handoff from a Bot. In its chat, (with `from`) in Needs you, and (with `pile`) on the Bridge.
+  // Developer A: a question, an approval or a handoff from a Bot. In its chat, and (with `pile`) on the Bridge.
   // The answer goes through store.answer: shown at once, put back with a toast if it couldn't be sent, never sent twice.
   import { tick } from "svelte";
   import type { Snippet } from "svelte";
@@ -30,7 +30,7 @@
     return () => clearInterval(t);
   });
   const left = $derived(q.expiresAt ? Math.max(0, q.expiresAt - now) : 0);
-  // Without the card's time (Needs you) the ring is full at 15 minutes or more.
+  // Without the card's time (in its chat) the ring is full at 15 minutes or more.
   const share = $derived(q.expiresAt ? Math.min(1, left / (at ? Math.max(1, q.expiresAt - at) : 15 * 60_000)) : 1);
   const clock = (ms: number) => { const s = Math.ceil(ms / 1000); return s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s / 60) % 60} min` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 

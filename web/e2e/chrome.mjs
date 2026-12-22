@@ -15,7 +15,8 @@ const srv = http.createServer((q, r) => {
   if (/\/messages$/.test(u)) return json(r, Array.from({ length: 40 }, (_, i) => ({ id: i + 1, botId: "b1", role: i % 2 ? "user" : "bot", text: "message " + i, question: null, error: false, fromBot: null, replyTo: null, at: Date.now() - 1e6 + i })));
   if (u.endsWith("/models")) return json(r, []);
   if (u.startsWith("/api/bots/") && u.includes("/away")) return json(r, null);
-  if (u.startsWith("/api/")) return json(r, u.endsWith("/notes") ? [] : {});
+  if (u === "/api/day") return json(r, { runs: [], cards: [] });
+  if (u.startsWith("/api/")) return json(r, /\/(notes|usage|threads)$/.test(u) ? [] : {});
   const f = path.join(dist, u === "/" ? "index.html" : u);
   fs.readFile(f, (e, d) => e ? r.writeHead(404).end() : r.writeHead(200, { "content-type": types[path.extname(f)] ?? "application/octet-stream" }).end(d));
 }).listen(0);
@@ -95,7 +96,7 @@ for (const scheme of ["dark", "light"]) {
   };
   const scrollAll = () => p.evaluate(() => { for (const e of document.querySelectorAll("*")) if (e.scrollHeight > e.clientHeight + 20 && /auto|scroll/.test(getComputedStyle(e).overflowY)) e.scrollTop = 200; });
   await scrollAll(); await check("home");
-  await p.locator(".nav-item", { hasText: "Today" }).click(); await p.waitForTimeout(450); await check("Today");
+  await p.locator(".nav-item", { hasText: "Bridge" }).click(); await p.waitForTimeout(450); await check("Bridge");
   await p.getByRole("button", { name: /Back/ }).first().click().catch(() => {}); await p.waitForTimeout(450);
   await p.locator(".bot-row").nth(3).click(); await p.waitForTimeout(450); await scrollAll(); await check("chat");
   const dock = await p.evaluate(() => { const d = document.querySelector(".dock").getBoundingClientRect(); return { gap: innerHeight - document.querySelector(".composer").getBoundingClientRect().bottom, bottom: d.bottom, ih: innerHeight }; });

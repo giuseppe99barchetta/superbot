@@ -8,8 +8,6 @@
 .d-stale { margin: 10px 16px 0; padding: 8px 12px; border-radius: var(--r-sm); background: var(--fail-soft); font-size: var(--t-sm); }
 .tag { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: var(--r-pill); background: var(--bg-sunken); box-shadow: var(--edge);
   font-size: var(--t-xs); font-weight: var(--w-med); color: var(--fg-dim); vertical-align: 1px; }
-.t-error, .field-err { margin: 0; font-size: var(--t-xs); color: var(--fail-ink); }
-.t-err { color: var(--fail-ink); overflow-wrap: anywhere; }
 .input { min-height: 36px; width: 170px; padding: 0 12px; border-radius: var(--r-sm); border: 1px solid var(--line-strong); background: var(--bg-raised); }
 .pick { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 .pick select { max-width: 160px; }
@@ -92,38 +90,10 @@ input[role="switch"]:disabled { opacity: .45; cursor: not-allowed; }
 .ask[data-state="done"] .ask-result .spin { width: 14px; height: 14px; }
 .inbox-empty { display: grid; justify-items: center; gap: 6px; margin-top: 8vh; margin-inline: auto; text-align: center; max-width: 420px !important; }
 .inbox-empty h2 { margin: 10px 0 0; font-size: var(--t-2xl); font-weight: var(--w-bold); letter-spacing: -.025em; }
-.inbox-empty p, .tl-state p { margin: 0; color: var(--fg-dim); text-wrap: pretty; }
+.inbox-empty p { margin: 0; color: var(--fg-dim); text-wrap: pretty; }
 .inbox-empty-ic { display: grid; place-items: center; width: 56px; height: 56px; border-radius: 50%; background: var(--live-soft); color: var(--live-ink); }
 .inbox-empty-ic .ic { width: 26px; height: 26px; stroke-width: 2; }
 
-/* ---------- Tasks ---------- */
-.main.tasks.no-detail { grid-template-columns: minmax(0, 1fr); grid-template-areas: "head" "body"; }
-.tl-state { display: grid; justify-items: center; gap: 12px; padding: 56px 24px; border-radius: var(--r-lg); background: var(--bg-raised); box-shadow: var(--edge), var(--lift); }
-.tl-state .spin { width: 22px; height: 22px; }
-.tl-state .inbox-empty-ic { background: var(--bg-sunken); color: var(--fg-dim); }
-.tl-track { background: repeating-linear-gradient(to right, color-mix(in oklch, var(--line) 70%, transparent) 0 1px, transparent 1px var(--grid, 16.6%));
-  background-position-x: var(--off, 0); }
-.tl-name { display: grid; min-width: 0; line-height: 1.2; }
-.tl-name > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tl-name small { font-size: 11.5px; font-weight: var(--w-reg); color: var(--fg-dim); font-variant-numeric: tabular-nums; }
-.tl-bar button { position: relative; display: block; width: 100%; height: 100%; padding: 0 8px; border-radius: inherit; font-size: var(--t-xs); font-weight: var(--w-med);
-  line-height: 26px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: inherit; isolation: isolate;
-  transition: transform var(--d-1) var(--ease-out); }
-.tl-bar button:hover { transform: translateY(-1px); }
-.tl-bar button span { display: block; overflow: hidden; text-overflow: ellipsis; }
-@container (max-width: 52px) { .tl-bar button span { display: none; } }
-.tl-bar[data-st="run"] button::before { content: ""; position: absolute; inset: 0 -24px 0 0; z-index: -1; pointer-events: none;
-  background: repeating-linear-gradient(-45deg, transparent 0 6px, color-mix(in oklch, var(--on-signal) 26%, transparent) 6px 12px); }
-@media (prefers-reduced-motion: no-preference) {
-  html:not([data-motion-off]) .tl-bar[data-st="run"] button::before { animation: stripes 1s linear infinite; }
-}
-.tl-bar[data-st="queue"] { background: var(--bg-raised); box-shadow: inset 0 0 0 1.5px var(--fg-faint); border: 0; outline: 1.5px dashed var(--fg-faint); outline-offset: -1.5px; box-shadow: none; }
-.tl-bar[data-st="queue"] button { color: var(--fg-dim); }
-.tl-bar[data-st="off"] { background: var(--bg-sunken); }
-.tl-bar[data-st="off"] button { color: var(--fg-dim); text-decoration: line-through; text-decoration-color: var(--fg-faint); }
-.tl-bar.is-sel button { outline: 2px solid var(--focus); outline-offset: 2px; }
-.tl-legend [data-st="queue"]::before { outline: 1.5px dashed var(--fg-faint); outline-offset: -1.5px; }
-.tl-now { z-index: 1; }
 
 /* ---------- Limits (sidebar) ---------- */
 .meter-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; }
@@ -242,10 +212,6 @@ dialog.dlg::backdrop { background: var(--bg-scrim); backdrop-filter: blur(2px); 
 /* Phone: the sheet scrolls itself, and its padding would scroll under the status bar; a border does not scroll. */
 @media (max-width: 720px) { dialog.dlg:not(.dlg-confirm) { inset: 0; margin: 0; width: 100%; max-width: 100%; height: 100%; max-height: 100%; border-radius: 0; border-top: env(safe-area-inset-top) solid var(--bg-raised); } .dlg input, .dlg textarea { font-size: 16px; min-height: 44px; } }
 
-/* ---------- Live answer of a running task (TasksView) ---------- */
-.live-out { margin-top: 14px; } .live-out h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); color: var(--fg-dim); }
-.live-text { max-height: 220px; overflow: auto; padding: 10px 12px; border-radius: var(--r-md); background: var(--bg-sunken); box-shadow: var(--edge); font-size: var(--t-sm); overflow-wrap: anywhere; scrollbar-width: thin; }
-.live-text:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 /* ---------- Daily budget per Bot (SettingsView) ---------- */
 .set-budget label.t-main { cursor: pointer; }
@@ -254,7 +220,6 @@ dialog.dlg::backdrop { background: var(--bg-scrim); backdrop-filter: blur(2px); 
 .set-budget .t-main { flex: 1; min-width: 0; } .set-budget .t-main span { white-space: normal; overflow: visible; text-overflow: clip; }
 
 /* A task's own messages in its detail */
-.said h3 { margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); color: var(--fg-dim); }
 .said-msg { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; padding: 6px 0; border-top: 1px solid var(--line); font-size: var(--t-sm); }
 .said-msg time { color: var(--fg-faint); font-variant-numeric: tabular-nums; }
 .said-msg.is-error { color: var(--fail-ink); }

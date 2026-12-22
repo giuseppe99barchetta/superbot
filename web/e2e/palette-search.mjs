@@ -28,7 +28,8 @@ const srv = http.createServer((q, r) => {
   if (u.endsWith("/messages")) return json(r, u.includes("b2") ? [msg(900, "recent")] : []);
   if (u.endsWith("/models")) return json(r, []);
   if (u.endsWith("/away")) return json(r, null);
-  if (u.startsWith("/api/")) return json(r, u === "/api/tasks" ? [] : {});
+  if (u === "/api/day") return json(r, { runs: [], cards: [] });
+  if (u.startsWith("/api/")) return json(r, /\/(tasks|usage|threads)$/.test(u) ? [] : {});
   const f = path.join(dist, u === "/" ? "index.html" : u);
   fs.readFile(f, (e, d) => e ? r.writeHead(404).end() : r.writeHead(200, { "content-type": types[path.extname(f)] ?? "application/octet-stream" }).end(d));
 }).listen(0);

@@ -24,7 +24,7 @@
     save: store.activeId && store.input.trim() && !store.input.trimStart().startsWith("/") ? () => { saveFor = store.activeId!; saveDlg?.open({ text: store.input.trim() }); } : undefined,
     chat: (id, mid) => move(store.view === "chat" ? "bot" : "view", () => store.openChat(id, mid)),
     memory: (id) => move("view", () => { store.openChat(id); if (store.panel !== "details") store.openDetails(); store.setTab("memory"); }),
-    view: (v) => move("view", () => v === "search" ? store.openSearch() : store.go(v)),
+    view: (v) => move("view", () => v === "search" ? store.openSearch() : v === "decisions" ? store.decisions() : v === "tasks" ? store.bridge("tasks") : store.go(v)),
     settings: () => (store.settingsOpen = true),
     stop: (id) => store.stopRun(`chat-${id}`),
     answer: async (b, id, k) => { const c = store.cards.find((x) => x.id === id); if (c && (k !== 0 || await askApprove(store.bot(b)?.name ?? "the Bot", c.title))) await store.answer(b, id, k); },
