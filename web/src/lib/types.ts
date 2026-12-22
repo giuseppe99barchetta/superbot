@@ -328,6 +328,7 @@ export type ServerEvent =
   | { type: "note"; id: number; run: number; task: boolean; botId: string; state: Note["state"] }
   | { type: "settings" }
   | { type: "session" }
+  | { type: "ping" } // every 30 s: the stream is alive
   | { type: "resync" };
 
 /** GET /api/update, and `state` of /api/version: deploy/update's phase. */

@@ -543,7 +543,8 @@ async fn events(State(app): State<AppState>, Extension(User(user)): Extension<Us
             Some(Extension(Session(key))) if e.as_ref().is_none_or(|e| e.starts_with(r#"{"type":"session""#)) => login::alive(&app.db, key, db::now(), None),
             _ => true,
         })
-        .filter_map(|e| e.map(|data| Ok::<_, Infallible>(Event::default().data(data))));
+        // The tick goes out too: the page can't see the keep-alive comments, and takes a long silence for a lost connection.
+        .map(|e| Ok::<_, Infallible>(Event::default().data(e.unwrap_or_else(|| r#"{"type":"ping"}"#.into()))));
     Ok(([("x-accel-buffering", "no")], Sse::new(stream).keep_alive(KeepAlive::default())))
 }
 

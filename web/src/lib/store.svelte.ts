@@ -238,6 +238,7 @@ export class Store {
   #toOpen: string | null = null; // a new Bot, opened as soon as it's known
   #es: EventSource | null = null;
   #reconnect: ReturnType<typeof setTimeout> | undefined;
+  #silent: ReturnType<typeof setTimeout> | undefined; // the stream said nothing for too long
   #lost = 0; // failed reconnects in a row, for the growing pause
   #screenTimer: ReturnType<typeof setInterval> | undefined;
   #toastId = 0;
@@ -350,10 +351,15 @@ export class Store {
     if (this.#es && this.#es.readyState !== EventSource.CLOSED) return;
     const es = (this.#es = new EventSource("/api/events"));
     const old = () => this.#es !== es; // a stream that was replaced says nothing more
-    es.onopen = () => { if (old()) return; this.online = true; this.#lost = 0; this.load(); }; // also after a reconnect, in case updates were missed
+    // On a connection that is open but dead no error ever comes: only the silence tells (botd sends a ping every 30 s).
+    const alive = (ms = 75_000) => { clearTimeout(this.#silent); this.#silent = setTimeout(() => { this.online = false; this.resume(); }, ms); };
+    alive(15_000); // to open
+    es.onopen = () => { if (old()) return; alive(); this.online = true; this.#lost = 0; this.load(); }; // also after a reconnect, in case updates were missed
     es.onmessage = (ev) => {
       if (old()) return;
+      alive();
       const e = JSON.parse(ev.data) as ServerEvent;
+      if (e.type === "ping") return;
       navlog.sse(e.type);
       if (e.type === "resync") return void this.load();
       if (this.#reading) return void this.#waiting.push(e);
@@ -365,11 +371,13 @@ export class Store {
       if (old()) return;
       this.online = false;
       if (!this.bots.length) this.loadError ??= "trying again…";
-      if (es.readyState === EventSource.CLOSED) this.#reconnect = setTimeout(() => this.checkSession().then((ok) => ok && this.connect()), backoffMs(this.#lost++));
+      if (es.readyState !== EventSource.CLOSED) return;
+      clearTimeout(this.#silent);
+      this.#reconnect = setTimeout(() => this.checkSession().then((ok) => ok && this.connect()), backoffMs(this.#lost++));
     };
   }
 
-  /** Back in the foreground or online again: a stream that slept may be half-open, so replace it, and load what was missed (load replaces the lists: no duplicates). */
+  /** Back in the foreground or online again: a stream that slept may be half-open, so replace it; once open, it loads what was missed (load replaces the lists: no duplicates). */
   async resume() {
     if (this.auth !== "in" || !(await this.checkSession())) return;
     clearTimeout(this.#reconnect);
@@ -377,7 +385,6 @@ export class Store {
     this.#es = null;
     this.#lost = 0;
     this.connect();
-    this.load();
   }
 
   /** "Retry now": a new stream if the old one gave up, and a new load. */
@@ -1077,6 +1084,7 @@ export class Store {
     void clearCaches();
     this.settingsOpen = false;
     clearTimeout(this.#reconnect);
+    clearTimeout(this.#silent);
     this.#es?.close();
     this.#es = null;
   };

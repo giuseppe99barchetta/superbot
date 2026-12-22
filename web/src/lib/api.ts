@@ -55,9 +55,9 @@ export async function uploadAttachment(bot: string, file: File): Promise<{ path:
   return data;
 }
 /** `answer` picks an option of a card, or drops it. `clientId` names the message: posted again, it makes no second one.
- *  `thread`: the request it goes on with; without, it opens a new one. */
+ *  `thread`: the request it goes on with; without, it opens a new one. No answer in 20 s: it may have arrived. */
 export const sendMessage = (bot: string, text: string, answer?: { messageId: number } & ({ option: number } | { dismiss: true }), clientId?: string, thread?: number) =>
-  api<unknown>("POST", `/api/bots/${q(bot)}/messages`, { text, answer, clientId, thread });
+  api<unknown>("POST", `/api/bots/${q(bot)}/messages`, { text, answer, clientId, thread }, AbortSignal.timeout(20_000));
 export const markRead = (bot: string) => api("POST", `/api/bots/${q(bot)}/read`);
 export const stopBot = (bot: string) => api("POST", `/api/bots/${q(bot)}/stop`);
 export const createBot = (b: { name: string; color: string; shape: string; harness: string; job?: string }) => api<{ id: string }>("POST", "/api/bots", b);

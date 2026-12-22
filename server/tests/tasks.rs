@@ -647,6 +647,14 @@ fn deleting_a_working_bot_tells_the_asker() {
     s.idle();
 }
 
+/// A comment (the keep-alive) is invisible to the page: a real event tells it the stream is alive.
+#[test]
+fn the_live_stream_says_it_is_alive() {
+    let s = Server::start();
+    let seen = updates(&s);
+    until("a ping", || seen.lock().unwrap().iter().any(|e| *e == json!({ "type": "ping" })));
+}
+
 #[test]
 fn idle_never_overtakes_the_next_start() {
     let s = Server::start();

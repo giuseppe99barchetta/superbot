@@ -23,6 +23,10 @@ const saved = new Map<string, string>();
 (globalThis as any).localStorage = { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v), removeItem: (k: string) => saved.delete(k) };
 const refuse = (status: number, text = "nope") => Object.assign(new Error(text), { status });
 
+// The live stream's silence timer (15 or 75 s) must not keep this test process alive.
+const later = globalThis.setTimeout;
+globalThis.setTimeout = ((f: () => void, ms?: number) => { const t = later(f, ms); return (ms ?? 0) >= 15_000 ? t.unref() : t; }) as typeof setTimeout;
+
 class FakeES {
   static CLOSED = 2;
   static all: FakeES[] = [];
@@ -577,8 +581,11 @@ test("resume replaces a sleeping stream and reloads without duplicating messages
   s.enter();
   await tick(); await tick();
   routes["/api/bots/p/messages"] = [msg(1), msg(2)];
+  const before = calls.filter((c) => c === "GET /api/state").length;
   await s.resume();
+  FakeES.all[1].onopen!();
   await tick(); await tick();
+  assert.equal(calls.filter((c) => c === "GET /api/state").length, before + 1, "one load, once the stream is open");
   assert.equal(FakeES.all[0].readyState, FakeES.CLOSED, "the old stream is closed");
   assert.equal(FakeES.all.length, 2);
   assert.deepEqual(s.messages.p.map((m) => m.id), [1, 2]);
@@ -587,6 +594,46 @@ test("resume replaces a sleeping stream and reloads without duplicating messages
   await s.resume();
   assert.equal(s.auth, "login");
   assert.equal(FakeES.all.length, 2);
+});
+
+test("a stream that goes silent is lost: the banner, and a new stream; the server's ping keeps it", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const s = fresh();
+    s.enter();
+    FakeES.all[0].onopen!();
+    mock.timers.tick(74_000);
+    FakeES.all[0].send({ type: "ping" });
+    mock.timers.tick(74_000);
+    assert.equal(s.online, true, "something came less than 75 s ago");
+    mock.timers.tick(1000);
+    assert.equal(s.online, false);
+    await tick(); await tick();
+    assert.equal(FakeES.all.length, 2, "a new stream");
+    mock.timers.tick(15_000); // this one never even opens
+    await tick(); await tick();
+    assert.equal(FakeES.all.length, 3, "tried again sooner");
+    FakeES.all[2].onopen!();
+    assert.equal(s.online, true);
+    s.loggedOut();
+    mock.timers.tick(200_000);
+    await tick(); await tick();
+    assert.equal(FakeES.all.length, 3, "nothing after the session ended");
+  } finally { mock.timers.reset(); }
+});
+
+test("a message with no answer in 20 s may have arrived: the text stays, and it can go again", async () => {
+  const s = fresh();
+  s.enter();
+  await s.load();
+  const was = globalThis.fetch, limit = AbortSignal.timeout, asked: number[] = [];
+  AbortSignal.timeout = (ms) => { asked.push(ms); return AbortSignal.abort(new DOMException("timed out", "TimeoutError")); };
+  globalThis.fetch = (async (_: string, init?: RequestInit) => { if (init?.signal?.aborted) throw init.signal.reason; return new Promise(() => {}); }) as typeof fetch;
+  try {
+    s.setDraft("p", "hello");
+    assert.equal(await Promise.race([s.send("p"), new Promise((r) => later(() => r("stuck"), 50))]), false);
+    assert.deepEqual([s.sending.p?.state, s.draftOf("p"), asked], ["unsure", "hello", [20_000]]);
+  } finally { globalThis.fetch = was; AbortSignal.timeout = limit; }
 });
 
 test("a 401 shows the login and keeps the draft and the text that didn't go", async () => {

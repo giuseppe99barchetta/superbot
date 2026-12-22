@@ -68,6 +68,24 @@ const sections = {
     ok(ms !== null && ms <= 6000, `${m}: the app opens by itself (${ms} ms after the server is back)`);
     await c.close();
   })),
+  /** The connection is open but dead: the page says so by itself, frees the composer, and catches up when the network is back. */
+  async silence() {
+    const n = await line(), p = await open(n), box = p.locator(".composer textarea");
+    await p.clock.install(); await p.reload(); await chat(p, "Reviewer"); await box.fill("half written"); await sleep(500);
+    n.mode = "hang"; await post("/api/bots/t0000002/messages", { text: "sent from another device" });
+    await p.locator(".send").tap();
+    ok(await within(23_000, async () => /Not sure it was sent/.test(await p.locator(".send-error").innerText()) && (await box.inputValue()) === "half written") !== null, "no answer: after 20 s the text is free again, marked as not sure");
+    await p.clock.fastForward(76_000);
+    ok(await within(3000, () => p.getByText("Connection lost").isVisible()) !== null, "after 75 s of silence: Connection lost");
+    await shot(p, "2-silence"); n.mode = "ok";
+    const tick = setInterval(() => p.clock.runFor(1000).catch(() => {}), 1000);
+    const ms = await within(18_000, () => p.getByText("sent from another device").first().isVisible()); clearInterval(tick);
+    ok(ms !== null && !(await p.getByText("Connection lost").isVisible()), `network back: the message arrives with no touch (${ms} ms)`);
+    ok((await get("/api/bots/t0000002/messages")).filter((m) => m.text === "half written").length === 0, "the unsure text did not go by itself");
+    n.log.length = 0; await p.evaluate(() => document.dispatchEvent(new Event("visibilitychange"))); await sleep(1500);
+    ok(n.log.filter((x) => x === "GET /api/state").length === 1, "back in the foreground: one load");
+    await p.context().close();
+  },
 };
 await Promise.all(Object.entries(sections).filter(([k]) => !process.env.ONLY || process.env.ONLY === k).map(([k, f]) => f().catch((e) => ok(false, `${k}: ${e}`))));
 await br.close(); botd.kill(); proxies.forEach((x) => { x.closeAllConnections(); x.close(); }); fs.rmSync(root, { recursive: true, force: true });
