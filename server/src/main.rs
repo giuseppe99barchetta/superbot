@@ -237,6 +237,7 @@ async fn main() {
         .route("/bots/{id}/screen", get(screen_info))
         .route("/bots/{id}/screen/preview", get(frontend::preview))
         .route("/ask", post(ask))
+        .route("/threads", get(list_threads))
         .route("/tasks", get(list_tasks))
         .route("/tasks/{id}", get(show_task))
         .route("/tasks/{id}/messages", get(task_messages))
@@ -832,6 +833,7 @@ async fn stop_bot(State(app): State<AppState>, Path(id): Path<String>) -> Res {
 #[derive(serde::Deserialize)]
 struct MessagePage {
     around: Option<i64>,
+    thread: Option<i64>,
 }
 
 async fn list_messages(State(app): State<AppState>, Path(id): Path<String>, Query(page): Query<MessagePage>) -> Res {
@@ -839,13 +841,44 @@ async fn list_messages(State(app): State<AppState>, Path(id): Path<String>, Quer
     if let Some(mid) = page.around {
         return Ok(Json(json!(app.db.message_context(&id, mid))));
     }
+    if let Some(thread) = page.thread {
+        return Ok(Json(json!(app.db.thread_messages(&id, thread))));
+    }
     Ok(Json(json!(app.db.messages(&id, 200))))
 }
 
-async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Extension(User(user)): Extension<User>, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
+/// The user's requests, each with what belongs to it (ADR 0020). For the user's pages: the titles are their words.
+async fn list_threads(State(app): State<AppState>, Extension(User(user)): Extension<User>, headers: header::HeaderMap, Query(q): Query<HashMap<String, String>>) -> Res {
+    if !user_view(user, &headers) {
+        return Err(forbidden());
+    }
+    let since = q.get("since").map(|s| s.parse().map_err(|_| bad("since must be a time in milliseconds"))).transpose()?;
+    let bot = q.get("bot").map(|id| need_bot(&app, id)).transpose()?.map(|b| b.id);
+    let list = app.db.threads(bot.as_deref(), since.unwrap_or(0), db::now());
+    Ok(Json(json!(list.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't read: {e}")))?)))
+}
+
+async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Extension(User(user)): Extension<User>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
     need_bot(&app, &id)?;
     // Approval cards: only the user answers them, never a Bot with its token.
     let mid = v["answer"]["messageId"].as_i64();
+    // Dropping a card that is no longer needed: nothing is sent to the Bot, unless it's waiting on it right now.
+    if v["answer"]["dismiss"] == json!(true) {
+        if !user_view(user, &headers) {
+            return Err(forbidden());
+        }
+        let mid = mid.ok_or_else(|| bad("messageId is required"))?;
+        match app.db.dismiss_question(&id, mid, db::now()) {
+            Settle::Missing => return Err(bad("No such question or handoff card")),
+            Settle::Already(_) => return Err(ApiError(StatusCode::CONFLICT, "This card was already answered".into())),
+            Settle::Done(_) => {}
+        }
+        app.push_card(mid);
+        if let Some(tx) = app.take_handoff(mid) {
+            let _ = tx.send("Dismissed".into());
+        }
+        return Ok((StatusCode::ACCEPTED, Json(json!(app.db.message(mid)))));
+    }
     if mid.and_then(|mid| app.db.message(mid)).and_then(|m| m.question).is_some_and(|q| q["approval"] == json!(true)) {
         if !user {
             return Err(ApiError(StatusCode::FORBIDDEN, "Only the user, logged in with AUTH_PASSWORD, can answer an approval here. Without a password, answer in Telegram.".into()));
@@ -866,7 +899,7 @@ async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Exten
         let text = q["options"][option as usize].as_str().unwrap_or_default().to_string();
         // The Bot is still waiting on this handoff: hand the answer to it directly.
         if let Some(tx) = app.take_handoff(mid) {
-            let msg = app.db.add_message(&id, "user", &text, None, false, Some("done"));
+            let msg = app.db.add_answer(&id, &text, mid);
             app.push_message(&msg);
             let _ = tx.send(text);
             return Ok((StatusCode::ACCEPTED, Json(json!(msg))));
@@ -881,9 +914,15 @@ async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Exten
         None | Some(Value::Null) => None,
         Some(k) => Some(k.as_str().filter(|k| (1..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).ok_or_else(|| bad("clientId must be 1-64 letters, digits, - or _"))?),
     };
-    let (msg, new) = app.db.add_user_message(&id, &text, client_id).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't save: {e}")))?;
+    // A card's answer goes in the card's thread; else the one chosen, or a new one.
+    let thread = match (mid, &v["thread"]) {
+        (Some(mid), _) => app.db.message(mid).map(|m| m.thread),
+        (_, Value::Null) => None,
+        (_, t) => Some(t.as_i64().filter(|t| app.db.has_thread(&id, *t)).ok_or_else(|| bad("No such thread in this chat"))?),
+    };
+    let (msg, new) = app.db.add_user_message(&id, &text, client_id, thread).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't save: {e}")))?;
     if !new {
-        if msg.text != text {
+        if msg.text != text || msg.thread != thread.unwrap_or(msg.id) {
             return Err(ApiError(StatusCode::CONFLICT, "This clientId was already used for another message".into()));
         }
         return Ok((StatusCode::ACCEPTED, Json(json!(msg))));

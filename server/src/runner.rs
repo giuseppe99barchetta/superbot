@@ -442,7 +442,7 @@ impl App {
     pub(crate) fn push_task(&self, id: i64) {
         let _st = self.state();
         if let Some(t) = self.db.task(id) {
-            self.send(json!({ "type": "task", "id": id, "bot": t.bot_id, "status": t.status }));
+            self.send(json!({ "type": "task", "id": id, "bot": t.bot_id, "status": t.status, "thread": t.thread }));
         }
     }
 
@@ -785,7 +785,10 @@ impl App {
             },
             "peer" => format!("(Task #{} from {}, another Bot. Your reply goes back to them, not the user.{up})\n\n{}{handoff_text}{}", msg.id, from(), before.unwrap_or_default(), msg.text),
             "reply" => format!("{}\n\n{}", self.result_header(msg, &from()), msg.text),
-            _ => msg.text.clone(),
+            _ => match self.db.earlier_request(msg) {
+                Some(title) => format!("(About this earlier request: \"{title}\")\n{}", msg.text),
+                None => msg.text.clone(),
+            },
         };
 
         // A task never touches the session of the Bot's conversation.
@@ -1223,7 +1226,7 @@ impl App {
         let dir = t.dir.clone().filter(|d| t.repo.is_none() && Path::new(d) != self.task_dirs().join(t.id.to_string()));
         // A routed task goes again at the level it had: a failure may be a limit or a timeout, not difficulty.
         let route = self.db.route(t.id).filter(|r| r.source != "manual").map(|r| Route { root: None, step: 0, escalated: false, ..r });
-        let o = Options { title: t.title.clone(), project: t.project.clone(), dir, repo: t.repo.clone(), model: t.model.clone(), timeout: t.timeout_min, kind: t.kind.clone(), route, ..Default::default() };
+        let o = Options { title: t.title.clone(), project: t.project.clone(), dir, repo: t.repo.clone(), model: t.model.clone(), timeout: t.timeout_min, kind: t.kind.clone(), route, thread: t.thread, ..Default::default() };
         let caller = Caller { run: None, worker: false };
         self.chain_blocked(t.id)?;
         let o = self.check(&from, caller, &to, o)?;
@@ -2135,7 +2138,7 @@ impl App {
             return Err("This approval has expired".into());
         }
         let answer = q["options"][option as usize].as_str().unwrap_or_default();
-        let msg = self.db.add_message(bot_id, "user", answer, None, false, Some("done"));
+        let msg = self.db.add_answer(bot_id, answer, id);
         self.push_message(&msg);
         // Only wakes the Bot: it reads the decision from the card.
         if let Some(tx) = self.waiters().remove(&id) {
@@ -2718,7 +2721,7 @@ mod tests {
     fn queue_order() {
         let msg = |id, role: &str| Message {
             id, bot_id: "a".into(), role: role.into(), text: String::new(), question: None, error: false,
-            status: None, from_bot: None, reply_to: None, progress: false, created_at: 0,
+            status: None, from_bot: None, reply_to: None, thread: id, progress: false, created_at: 0,
         };
         let mut q = VecDeque::new();
         for (id, role) in [(1, "routine"), (2, "reply"), (3, "user"), (4, "peer"), (5, "routine"), (6, "user"), (7, "reply")] {

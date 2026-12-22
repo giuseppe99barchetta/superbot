@@ -48,6 +48,8 @@ pub struct Message {
     /// For "bot": the message it answers. For "reply": the "peer" message that asked.
     #[serde(rename = "replyTo")]
     pub reply_to: Option<i64>,
+    /// The request it belongs to: the id of the message that opened it, maybe its own (ADR 0020).
+    pub thread: i64,
     /// A task's progress bubble (`reply_to` is the task): shown in the chat as work in progress.
     /// Only set by the queries that ask for it.
     pub progress: bool,
@@ -90,6 +92,8 @@ pub struct Task {
     /// The message the asker was working on.
     #[serde(rename = "origin")]
     pub origin_id: Option<i64>,
+    /// The request it belongs to, as in `Message`. None once every message that tells is deleted.
+    pub thread: Option<i64>,
     /// "queued" | "running" | "done" | "failed" | "cancelled" | "interrupted"
     pub status: String,
     /// None once the Bot, and its messages, are deleted.
@@ -311,6 +315,9 @@ pub struct Options {
     /// Router v2 fallback: set by the server only, never by the asker.
     #[serde(skip)]
     pub run_harness: Option<String>,
+    /// A retry stays in its task's thread: set by the server only.
+    #[serde(skip)]
+    pub thread: Option<i64>,
 }
 
 /// A task's outcome: what to tell the asker, the "reply" message if one was queued, those of
@@ -390,6 +397,8 @@ fn message_row(r: &Row) -> rusqlite::Result<Message> {
         status: r.get("status")?,
         from_bot: r.get("from_bot")?,
         reply_to: r.get("reply_to")?,
+        // NULL only on a row another program wrote since the start: `fill_threads` repairs it at the next one.
+        thread: r.get::<_, Option<i64>>("thread_id")?.unwrap_or(r.get("id")?),
         progress: r.get("progress").unwrap_or(false),
         created_at: r.get("created_at")?,
     })
@@ -402,6 +411,7 @@ fn task_row(r: &Row) -> rusqlite::Result<Task> {
         bot_name: r.get("bot_name")?,
         asker_id: r.get("asker_id")?,
         origin_id: r.get("origin_id")?,
+        thread: r.get("thread_id")?,
         status: r.get("status")?,
         text: r.get("text")?,
         result: r.get("result")?,
@@ -505,7 +515,7 @@ fn get_message(c: &Connection, id: i64) -> rusqlite::Result<Message> {
     c.query_row("SELECT * FROM messages WHERE id = ?", [id], message_row)
 }
 
-const GET_TASK: &str = "SELECT t.*, m.text, b.name AS bot_name, t.origin_id IS NOT NULL AND t.origin_id IN (SELECT id FROM tasks) AS nested,
+const GET_TASK: &str = "SELECT t.*, m.text, coalesce(m.thread_id, (SELECT o.thread_id FROM messages o WHERE o.id = t.origin_id)) AS thread_id, b.name AS bot_name, t.origin_id IS NOT NULL AND t.origin_id IN (SELECT id FROM tasks) AS nested,
     (SELECT SUM(u.cost_run) FROM usage u WHERE u.task_id = t.id) AS cost_usd,
     (SELECT SUM(u.cost_usd) FROM usage u WHERE u.task_id = t.id AND u.cost_basis IS NULL) AS cost_unverified_usd,
     (SELECT json_object('harness', r.harness, 'level', r.level, 'model', r.model, 'effort', r.effort, 'source', r.source, 'cap', r.cap, 'step', r.step,
@@ -547,19 +557,100 @@ pub fn snip(text: &str, q: &str) -> String {
 /// A task's progress bubble: it shows in the chat but is never new (no unread, no last message, no card).
 const PROGRESS: &str = "(role = 'bot' AND question IS NULL AND reply_to IN (SELECT id FROM tasks WHERE dir IS NOT NULL))";
 
-/// A queued message from another Bot: "peer" or "reply".
-fn add_queued(c: &Connection, bot_id: &str, role: &str, text: &str, from_bot: &str, reply_to: Option<i64>) -> rusqlite::Result<Message> {
+/// A row to add to `messages`.
+#[derive(Default)]
+struct New<'a> {
+    bot: &'a str,
+    role: &'a str,
+    text: &'a str,
+    question: Option<&'a Value>,
+    error: bool,
+    status: Option<&'a str>,
+    from_bot: Option<&'a str>,
+    reply_to: Option<i64>,
+    /// None: it opens a thread of its own.
+    thread: Option<i64>,
+}
+
+/// The only way into `messages`: every row gets its thread, in the same statement (a crash can't leave one without).
+fn insert_message(c: &Connection, m: &New) -> rusqlite::Result<Message> {
+    // Its own id, when it opens a thread: AUTOINCREMENT gives the one after the highest ever used.
     c.execute(
-        "INSERT INTO messages (bot_id, role, text, status, from_bot, reply_to, created_at) VALUES (?, ?, ?, 'queued', ?, ?, ?)",
-        params![bot_id, role, text, from_bot, reply_to, now()],
+        "INSERT INTO messages (bot_id, role, text, question, error, status, from_bot, reply_to, created_at, thread_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?,
+           coalesce(?, 1 + max(coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'messages'), 0), coalesce((SELECT max(id) FROM messages), 0))))",
+        params![m.bot, m.role, m.text, m.question.map(|q| q.to_string()), m.error, m.status, m.from_bot, m.reply_to, now(), m.thread],
     )?;
     get_message(c, c.last_insert_rowid())
+}
+
+/// The thread of message `id`. If it's gone with its Bot but was a task, that of what the task came from.
+fn thread_of(c: &Connection, id: Option<i64>) -> rusqlite::Result<Option<i64>> {
+    let mut up = id;
+    while let Some(id) = up {
+        let thread = c.prepare_cached("SELECT thread_id FROM messages WHERE id = ?")?.query_row([id], |r| r.get::<_, Option<i64>>(0)).optional()?.flatten();
+        if thread.is_some() {
+            return Ok(thread);
+        }
+        // Only to an older one, so this ends whatever the data says.
+        up = c.prepare_cached("SELECT CAST(origin_id AS INTEGER) FROM tasks WHERE id = ?1 AND CAST(origin_id AS INTEGER) < ?1")?.query_row([id], |r| r.get(0)).optional()?;
+    }
+    Ok(None)
+}
+
+/// Gives a thread to the messages without one: all of them the first time, later those an older version wrote after a
+/// rollback. In order of id, so what a message answers has its own already. No parent, or a wrong one: its own thread.
+fn fill_threads(c: &Connection) -> rusqlite::Result<()> {
+    let tx = rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Immediate)?;
+    // Cards up to here close as they did before threads (see `OPEN_CARD`): the messages after them had no thread to choose.
+    tx.execute(
+        "INSERT INTO kv (key, value) VALUES ('threads_since', coalesce((SELECT max(id) FROM messages WHERE thread_id IS NULL), 0))
+          ON CONFLICT (key) DO UPDATE SET value = max(value, excluded.value)",
+        [],
+    )?;
+    let rows: Vec<(i64, Option<i64>)> = tx
+        .prepare(
+            "SELECT m.id, CAST(CASE WHEN m.role = 'peer' THEN t.origin_id WHEN m.role IN ('bot', 'reply') THEN m.reply_to END AS INTEGER)
+              FROM messages m LEFT JOIN tasks t ON t.id = m.id WHERE m.thread_id IS NULL ORDER BY m.id",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, parent) in rows {
+        let thread = thread_of(&tx, parent)?.unwrap_or(id);
+        tx.prepare_cached("UPDATE messages SET thread_id = ? WHERE id = ?")?.execute([thread, id])?;
+    }
+    tx.commit()
+}
+
+/// A thread's title: the first line of its opening message, without the Telegram mark, quotes, and attachments.
+fn thread_title(m: &Message) -> String {
+    let text = m.text.strip_prefix(crate::telegram::PREFIX.trim_end()).unwrap_or(&m.text);
+    let extra = |l: &str| [">", "Attachment: ", "File path: "].iter().any(|p| l.starts_with(p));
+    let lines = || text.lines().map(str::trim).filter(|l| !l.is_empty());
+    // Nothing but those: the first of them says more than no title.
+    let line = lines().find(|l| !extra(l)).or_else(|| lines().next());
+    title(line.or(m.question.as_ref().and_then(|q| q["title"].as_str())).unwrap_or(""))
+}
+
+/// `messages m`, with the time as ?1: a card still waiting for the user. An approval before its deadline; a question or
+/// handoff the user hasn't answered, dismissed, or written after in its thread, or from Telegram, where no thread can be
+/// chosen. A card from before threads: written after at all.
+/// CROSS JOIN: few rows come from Telegram, many messages follow an old card. Use it before `IN_CHAT`, which reads every row.
+const OPEN_CARD: &str = "m.role = 'bot' AND m.question IS NOT NULL AND json_extract(m.question, '$.picked') IS NULL
+    AND CASE WHEN coalesce(json_extract(m.question, '$.approval'), 0) THEN coalesce(json_extract(m.question, '$.expiresAt'), 0) > ?1
+      WHEN m.id <= coalesce((SELECT value FROM kv WHERE key = 'threads_since'), 0)
+        THEN NOT EXISTS (SELECT 1 FROM messages u WHERE u.bot_id = m.bot_id AND u.role = 'user' AND u.id > m.id)
+      ELSE NOT EXISTS (SELECT 1 FROM messages u WHERE u.thread_id = m.thread_id AND u.id > m.id AND u.role = 'user' AND u.bot_id = m.bot_id)
+        AND NOT EXISTS (SELECT 1 FROM telegram_in t CROSS JOIN messages u ON u.id = t.message_id WHERE t.message_id > m.id AND u.bot_id = m.bot_id) END";
+
+/// A queued message from another Bot: "peer" or "reply".
+fn add_queued(c: &Connection, bot_id: &str, role: &str, text: &str, from_bot: &str, reply_to: Option<i64>, thread: Option<i64>) -> rusqlite::Result<Message> {
+    insert_message(c, &New { bot: bot_id, role, text, status: Some("queued"), from_bot: Some(from_bot), reply_to, thread, ..Default::default() })
 }
 
 fn add_reply(c: &Connection, id: i64, text: &str) -> rusqlite::Result<Option<Message>> {
     let of = "SELECT t.asker_id, t.bot_id FROM tasks t JOIN bots b ON b.id = t.asker_id WHERE t.id = ?";
     let ids: Option<(String, String)> = c.query_row(of, [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-    ids.map(|(asker, bot)| add_queued(c, &asker, "reply", text, &bot, Some(id))).transpose()
+    ids.map(|(asker, bot)| add_queued(c, &asker, "reply", text, &bot, Some(id), thread_of(c, Some(id))?)).transpose()
 }
 
 fn insert_route(c: &Connection, task: i64, bot: &str, r: &Route) -> rusqlite::Result<()> {
@@ -592,13 +683,9 @@ fn tg_queue(c: &Connection, source: Option<i64>, parts: &[String], markup: Optio
 
 /// A chat bubble of the Bot. If it shows in the chat, the user hasn't read it yet.
 fn add_bubble(c: &Connection, bot_id: &str, reply_to: Option<i64>, text: &str, question: Option<&Value>, error: bool) -> rusqlite::Result<Message> {
-    c.execute(
-        "INSERT INTO messages (bot_id, role, text, question, error, reply_to, created_at) VALUES (?, 'bot', ?, ?, ?, ?, ?)",
-        params![bot_id, text, question.map(|q| q.to_string()), error, reply_to, now()],
-    )?;
-    let id = c.last_insert_rowid();
-    c.execute(&format!("UPDATE bots SET unread = 1 WHERE id = ? AND (SELECT {IN_CHAT} FROM messages WHERE id = ?)"), params![bot_id, id])?;
-    get_message(c, id)
+    let m = insert_message(c, &New { bot: bot_id, role: "bot", text, question, error, reply_to, thread: thread_of(c, reply_to)?, ..Default::default() })?;
+    c.execute(&format!("UPDATE bots SET unread = 1 WHERE id = ? AND (SELECT {IN_CHAT} FROM messages WHERE id = ?)"), params![bot_id, m.id])?;
+    Ok(m)
 }
 
 /// Ends a task, once: None if it had already ended. With `reply`, queues the outcome for the asker,
@@ -981,6 +1068,18 @@ impl Db {
             UPDATE tasks SET status = 'interrupted', error = 'Finished by a version that does not track tasks.', finished_at = 1000 * strftime('%s', 'now')
               WHERE status IN ('queued', 'running') AND id IN (SELECT id FROM messages WHERE status = 'done');",
         )?;
+        // Threads (ADR 0020): a column a version before them ignores. Last: it needs the tasks added just above.
+        if let Err(e) = c.execute("ALTER TABLE messages ADD COLUMN thread_id INTEGER", [])
+            && !e.to_string().contains("duplicate column")
+        {
+            return Err(e);
+        }
+        c.execute_batch(
+            "CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread_id, id);
+            CREATE INDEX IF NOT EXISTS telegram_in_message ON telegram_in(message_id) WHERE message_id IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS usage_msg ON usage(msg_id);",
+        )?;
+        fill_threads(&c)?;
         Ok(Db(Mutex::new(c)))
     }
 
@@ -1038,11 +1137,72 @@ impl Db {
     // Messages
 
     pub fn messages(&self, bot_id: &str, limit: i64) -> Vec<Message> {
+        self.chat("bot_id = ?1 AND ?2 IS NULL", bot_id, None, limit)
+    }
+
+    /// What the Bot's chat shows of one thread, the last 500.
+    pub fn thread_messages(&self, bot_id: &str, thread: i64) -> Vec<Message> {
+        self.chat("bot_id = ?1 AND thread_id = ?2", bot_id, Some(thread), 500)
+    }
+
+    fn chat(&self, filter: &str, bot_id: &str, thread: Option<i64>, limit: i64) -> Vec<Message> {
         let c = self.c();
         let mut s = c
-            .prepare(&format!("SELECT * FROM (SELECT *, {PROGRESS} AS progress FROM messages WHERE bot_id = ? AND ({IN_CHAT} OR {PROGRESS}) ORDER BY id DESC LIMIT ?) ORDER BY id"))
+            .prepare(&format!("SELECT * FROM (SELECT *, {PROGRESS} AS progress FROM messages WHERE {filter} AND ({IN_CHAT} OR {PROGRESS}) ORDER BY id DESC LIMIT ?3) ORDER BY id"))
             .unwrap();
-        s.query_map(params![bot_id, limit], message_row).unwrap().filter_map(Result::ok).collect()
+        s.query_map(params![bot_id, thread, limit], message_row).unwrap().filter_map(Result::ok).collect()
+    }
+
+    /// Does the Bot's chat show anything of this thread? Only then can the user go on with it there.
+    pub fn has_thread(&self, bot_id: &str, thread: i64) -> bool {
+        let q = format!("SELECT 1 FROM messages WHERE thread_id = ? AND bot_id = ? AND ({IN_CHAT} OR {PROGRESS}) LIMIT 1");
+        self.c().query_row(&q, params![thread, bot_id], |_| Ok(())).is_ok()
+    }
+
+    /// The threads the user opened, the last active first, at most 100: with `bot` those with a message in its chat or
+    /// a task of its, with `since` (ms) those active since then.
+    pub fn threads(&self, bot: Option<&str>, since: i64, at: i64) -> rusqlite::Result<Vec<Value>> {
+        let c = self.c();
+        let mut s = c.prepare(&format!(
+            "WITH last AS (SELECT thread_id AS id, max(id) AS last FROM messages GROUP BY thread_id),
+             top AS MATERIALIZED (SELECT o.*, l.id AS last_id, l.created_at AS last_at FROM last JOIN messages o ON o.id = last.id JOIN messages l ON l.id = last.last
+               WHERE o.role = 'user' AND o.thread_id = o.id AND l.created_at >= ?2
+                 AND (?3 IS NULL OR o.id IN (SELECT thread_id FROM messages WHERE bot_id = ?3)) ORDER BY l.id DESC LIMIT 100)
+             SELECT top.*,
+               (SELECT count(*) FROM messages x JOIN tasks t ON t.id = x.id WHERE x.thread_id = top.id AND t.status IN ('queued', 'running')) AS open_tasks,
+               (SELECT count(*) FROM messages m WHERE m.thread_id = top.id AND {OPEN_CARD} AND {IN_CHAT}) AS cards,
+               EXISTS (SELECT 1 FROM messages x WHERE x.thread_id = top.id AND x.status IN ('queued', 'running')) AS busy,
+               (SELECT json_group_array(b) FROM (SELECT x.bot_id AS b FROM messages x WHERE x.thread_id = top.id GROUP BY x.bot_id ORDER BY min(x.id))) AS bots,
+               (SELECT sum(u.cost_run) FROM usage u WHERE u.msg_id IN (SELECT x.id FROM messages x WHERE x.thread_id = top.id)) AS cost
+             FROM top ORDER BY last_id DESC"
+        ))?;
+        s.query_map(params![at, since, bot], |r| {
+            let m = message_row(r)?;
+            let (tasks, cards): (i64, i64) = (r.get("open_tasks")?, r.get("cards")?);
+            let state = if cards > 0 { "waits" } else if tasks > 0 || r.get("busy")? { "running" } else { "closed" };
+            let bots: Value = serde_json::from_str(&r.get::<_, String>("bots")?).unwrap_or_default();
+            Ok(json!({ "id": m.id, "botId": m.bot_id, "title": thread_title(&m), "at": m.created_at, "lastAt": r.get::<_, i64>("last_at")?,
+                "state": state, "openTasks": tasks, "cards": cards, "bots": bots, "costUsd": r.get::<_, Option<f64>>("cost")? }))
+        })?
+        .collect()
+    }
+
+    /// The title of the user's request, when `m` goes on with one that isn't the last the Bot's chat was about: the Bot
+    /// has one session for all of them, and can't tell what a short answer is about.
+    pub fn earlier_request(&self, m: &Message) -> Option<String> {
+        if m.thread == m.id {
+            return None;
+        }
+        let c = self.c();
+        // What the Bot last said in its chat (a task's own words are another session), and the last it was told.
+        let last = "SELECT * FROM (SELECT thread_id FROM messages WHERE bot_id = ?1 AND role = 'bot'
+                AND coalesce(reply_to, 0) NOT IN (SELECT id FROM tasks WHERE dir IS NOT NULL) ORDER BY id DESC LIMIT 1)
+              UNION SELECT * FROM (SELECT thread_id FROM messages WHERE bot_id = ?1 AND id < ?2 AND role IN ('user', 'reply', 'routine') AND status = 'done' ORDER BY id DESC LIMIT 1)";
+        let last: Vec<Option<i64>> = c.prepare(last).ok()?.query_map(params![m.bot_id, m.id], |r| r.get(0)).ok()?.filter_map(Result::ok).collect();
+        if last == [Some(m.thread)] {
+            return None;
+        }
+        get_message(&c, m.thread).ok().map(|o| thread_title(&o)).filter(|t| !t.is_empty())
     }
 
     pub fn message_context(&self, bot_id: &str, mid: i64) -> Vec<Message> {
@@ -1160,28 +1320,21 @@ impl Db {
             .flatten()
     }
 
-    /// Cards in the Bot's chat still waiting for the user, the oldest first: an approval before its
-    /// deadline, or a question or handoff the user hasn't answered or written after.
+    /// Cards in the Bot's chat still waiting for the user (see `OPEN_CARD`), the oldest first.
     /// shortcut: scans the Bot's rows with json_extract; if /api/state passes ~50 ms on real history,
     /// add a partial index on (bot_id) WHERE question IS NOT NULL.
     pub fn open_cards(&self, bot_id: &str, at: i64) -> Vec<Value> {
         let c = self.c();
         let mut s = c
-            .prepare(&format!(
-                "SELECT id, question FROM messages m WHERE bot_id = ?1 AND role = 'bot' AND question IS NOT NULL
-                  AND json_extract(question, '$.picked') IS NULL AND {IN_CHAT}
-                  AND CASE WHEN coalesce(json_extract(question, '$.approval'), 0) THEN coalesce(json_extract(question, '$.expiresAt'), 0) > ?2
-                    ELSE NOT EXISTS (SELECT 1 FROM messages u WHERE u.bot_id = ?1 AND u.role = 'user' AND u.id > m.id) END
-                  ORDER BY id LIMIT 20"
-            ))
+            .prepare(&format!("SELECT id, question, coalesce(thread_id, id) FROM messages m WHERE bot_id = ?2 AND {OPEN_CARD} AND {IN_CHAT} ORDER BY id LIMIT 20"))
             .unwrap();
-        let row = |r: &Row| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?));
-        s.query_map(params![bot_id, at], row)
+        let row = |r: &Row| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?));
+        s.query_map(params![at, bot_id], row)
             .unwrap()
             .filter_map(Result::ok)
-            .map(|(id, q)| {
+            .map(|(id, q, thread)| {
                 let q: Value = serde_json::from_str(&q).unwrap_or_default();
-                let mut v = serde_json::json!({ "id": id, "title": q["title"], "options": q["options"] });
+                let mut v = serde_json::json!({ "id": id, "thread": thread, "title": q["title"], "options": q["options"] });
                 for k in ["approval", "handoff", "expiresAt"] {
                     if !q[k].is_null() {
                         v[k] = q[k].clone();
@@ -1211,18 +1364,19 @@ impl Db {
     }
 
     pub fn add_message(&self, bot_id: &str, role: &str, text: &str, question: Option<&Value>, error: bool, status: Option<&str>) -> Message {
+        insert_message(&self.c(), &New { bot: bot_id, role, text, question, error, status, ..Default::default() }).unwrap()
+    }
+
+    /// The user's answer to a card whose Bot is still waiting for it: nothing to run, in the card's thread.
+    pub fn add_answer(&self, bot_id: &str, text: &str, card: i64) -> Message {
         let c = self.c();
-        c.execute(
-            "INSERT INTO messages (bot_id, role, text, question, error, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            params![bot_id, role, text, question.map(|q| q.to_string()), error, status, now()],
-        )
-        .unwrap();
-        get_message(&c, c.last_insert_rowid()).unwrap()
+        let thread = thread_of(&c, Some(card)).unwrap();
+        insert_message(&c, &New { bot: bot_id, role: "user", text, status: Some("done"), thread, ..Default::default() }).unwrap()
     }
 
     /// A message of the user, queued. With `client_id`, once per Bot: the same id again gives the first
-    /// message and `false`, also after a restart, for a week.
-    pub fn add_user_message(&self, bot_id: &str, text: &str, client_id: Option<&str>) -> rusqlite::Result<(Message, bool)> {
+    /// message and `false`, also after a restart, for a week. `thread`: the one it goes on with (see `has_thread`).
+    pub fn add_user_message(&self, bot_id: &str, text: &str, client_id: Option<&str>, thread: Option<i64>) -> rusqlite::Result<(Message, bool)> {
         let mut c = self.c();
         // On its own: a repeated id, that commits nothing, still clears the expired ones.
         c.execute("DELETE FROM client_ids WHERE created_at < ?", [now() - CLIENT_ID_DAYS * 86_400_000])?;
@@ -1231,11 +1385,7 @@ impl Db {
         if let Some(id) = tx.query_row(first, params![bot_id, client_id], |r| r.get(0)).optional()? {
             return Ok((get_message(&tx, id)?, false));
         }
-        tx.execute(
-            "INSERT INTO messages (bot_id, role, text, status, created_at) VALUES (?, 'user', ?, 'queued', ?)",
-            params![bot_id, text, now()],
-        )?;
-        let m = get_message(&tx, tx.last_insert_rowid())?;
+        let m = insert_message(&tx, &New { bot: bot_id, role: "user", text, status: Some("queued"), thread, ..Default::default() })?;
         if let Some(k) = client_id {
             tx.execute("INSERT INTO client_ids (bot_id, client_id, message_id, created_at) VALUES (?, ?, ?, ?)", params![bot_id, k, m.id, m.created_at])?;
         }
@@ -1288,7 +1438,7 @@ impl Db {
                 return Err(format!("Task #{after} is {status}, so nothing can start after it").into());
             }
         }
-        let m = add_queued(&tx, to, "peer", text, from, None)?;
+        let m = add_queued(&tx, to, "peer", text, from, None, o.thread.or(thread_of(&tx, origin)?))?;
         let dir = o.dir.clone().unwrap_or_else(|| dirs.join(m.id.to_string()).to_string_lossy().into());
         // What a routine asks for can wait.
         let routine = request(&tx, origin).is_some_and(|m| m.role == "routine");
@@ -1333,7 +1483,7 @@ impl Db {
                 Some(i) => Some(*ids.get(*i).ok_or(rusqlite::Error::InvalidQuery)?),
                 None => None,
             };
-            let m = add_queued(&tx, bot, "peer", instruction, lead, None)?;
+            let m = add_queued(&tx, bot, "peer", instruction, lead, None, None)?;
             let dir = dirs.join(m.id.to_string()).to_string_lossy().into_owned();
             tx.execute("INSERT INTO tasks (id,bot_id,asker_id,status,title,project,dir,after_id,created_at)
                 VALUES (?,?,?,'queued',?,?,?,?,?)", params![m.id,bot,lead,title(instruction),project,dir,after,m.created_at])?;
@@ -1857,6 +2007,21 @@ impl Db {
         Settle::Done(q)
     }
 
+    /// The user drops a choice or handoff card: it ends unanswered, as an expired approval does. Never an approval.
+    pub fn dismiss_question(&self, bot_id: &str, id: i64, at: i64) -> Settle {
+        let c = self.c();
+        let Some(mut q) = get_message(&c, id).ok().filter(|m| m.bot_id == bot_id).and_then(|m| m.question).filter(|q| q["approval"] != true) else { return Settle::Missing };
+        if !q["picked"].is_null() {
+            return Settle::Already(q);
+        }
+        q["options"] = json!(["Dismissed"]);
+        q["picked"] = 0.into();
+        q["expired"] = true.into();
+        q["expiredAt"] = at.into();
+        c.execute("UPDATE messages SET question = ? WHERE id = ?", params![q.to_string(), id]).unwrap();
+        Settle::Done(q)
+    }
+
     /// At start: nobody waits for the cards still open. They end, and nothing runs again.
     pub fn expire_open_approvals(&self) -> Vec<i64> {
         let ids: Vec<i64> = {
@@ -2164,8 +2329,7 @@ impl Db {
             return None;
         }
         let msg = msg.map(|(bot, text)| {
-            t.execute("INSERT INTO messages (bot_id, role, text, status, created_at) VALUES (?, 'user', ?, 'queued', ?)", params![bot, text, now()]).unwrap();
-            let m = get_message(&t, t.last_insert_rowid()).unwrap();
+            let m = insert_message(&t, &New { bot, role: "user", text, status: Some("queued"), ..Default::default() }).unwrap();
             t.execute("UPDATE telegram_in SET message_id = ? WHERE update_id = ?", params![m.id, update]).unwrap();
             m
         });
@@ -2319,8 +2483,7 @@ impl Db {
         let Some((bot, text, true)) = t.query_row(row, [routine], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?))).optional()? else {
             return Ok(Accept::Paused);
         };
-        t.execute("INSERT INTO messages (bot_id, role, text, status, created_at) VALUES (?, 'routine', ?, 'queued', ?)", params![bot, text, now])?;
-        let msg = get_message(&t, t.last_insert_rowid())?;
+        let msg = insert_message(&t, &New { bot: &bot, role: "routine", text: &text, status: Some("queued"), ..Default::default() })?;
         t.execute(
             "INSERT INTO routine_runs (routine_id, webhook_id, origin, message_id, delivery, signed, bytes, content_type, event, payload, at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -2725,31 +2888,127 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    fn thread_ids(db: &Db) -> Vec<(i64, Option<i64>)> {
+        let c = db.c();
+        let mut s = c.prepare("SELECT id, thread_id FROM messages ORDER BY id").unwrap();
+        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
+    }
+
+    #[test]
+    fn old_messages_get_their_thread_whatever_the_data_says() {
+        let path = file("threads");
+        let db = Db::open(&path).unwrap();
+        let c = |sql: &str| db.c().execute_batch(sql).unwrap();
+        // As a version before threads left it, with rows that make no sense.
+        c("INSERT INTO bots (id, name, color, shape, harness, created_at) VALUES ('a', 'Ann', '', '', 'claude', 1), ('b', 'Ben', '', '', 'claude', 1);
+            INSERT INTO messages (id, bot_id, role, text, reply_to, created_at) VALUES
+              (10, 'a', 'user', 'one', NULL, 1), (11, 'a', 'user', 'two', NULL, 1), (12, 'b', 'peer', 'task of one', NULL, 1), (13, 'b', 'bot', 'doing', 12, 1),
+              (14, 'a', 'reply', 'result', 12, 1), (15, 'a', 'bot', 'told', 14, 1), (16, 'a', 'routine', 'daily', NULL, 1),
+              (20, 'a', 'bot', 'parent gone', 5, 1), (21, 'a', 'bot', 'its own parent', 21, 1), (22, 'a', 'bot', 'answers a later one', 23, 1), (23, 'a', 'user', 'later', NULL, 1),
+              (24, 'a', 'reply', 'its task went with its Bot', 6, 1), (25, 'a', 'reply', 'tasks in a circle', 7, 1), (26, 'a', 'bot', 'not a number', 'x', 1),
+              (27, 'b', 'peer', 'a peer without a task', NULL, 1), (28, 'a', 'odd', 'unknown role', 10, 1);
+            INSERT INTO tasks (id, bot_id, asker_id, origin_id, status, created_at) VALUES (12, 'b', 'a', 10, 'done', 1), (6, 'gone', 'a', 5, 'done', 1),
+              (5, 'gone', 'a', 3, 'done', 1), (7, 'gone', 'a', 8, 'done', 1), (8, 'gone', 'a', 7, 'done', 1);
+            UPDATE messages SET thread_id = NULL; DELETE FROM kv WHERE key = 'threads_since';");
+        drop(db);
+        let want = [(10, 10), (11, 11), (12, 10), (13, 10), (14, 10), (15, 10), (16, 16), (20, 20), (21, 21), (22, 22), (23, 23), (24, 24), (25, 25), (26, 26), (27, 27), (28, 28)]
+            .map(|(id, t)| (id, Some(t))).to_vec();
+        for _ in 0..2 {
+            let db = Db::open(&path).unwrap();
+            assert_eq!(thread_ids(&db), want);
+            assert_eq!(db.kv("threads_since"), Some(28));
+        }
+
+        // New rows: their own thread is their id, also after the last ones were deleted.
+        let db = Db::open(&path).unwrap();
+        let m = db.add_message("a", "user", "new", None, false, None);
+        assert_eq!((m.id, m.thread), (29, 29));
+        db.c().execute("DELETE FROM messages WHERE id IN (28, 29)", []).unwrap();
+        let m = db.add_message("a", "user", "new", None, false, None);
+        assert_eq!((m.id, m.thread), (30, 30));
+        assert_eq!(db.add_bubble("a", Some(15), "x", None, false).unwrap().thread, 10);
+        assert_eq!(db.kv("threads_since"), Some(28));
+
+        // After a rollback the old version wrote on: repaired, and its cards close by its own rule.
+        db.c().execute_batch("INSERT INTO messages (id, bot_id, role, text, question, reply_to, created_at) VALUES
+            (40, 'a', 'bot', '', '{\"title\":\"Which?\",\"options\":[\"A\"]}', 30, 1), (41, 'a', 'user', 'A', NULL, NULL, 1)").unwrap();
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        assert_eq!(thread_ids(&db)[thread_ids(&db).len() - 2..], [(40, Some(30)), (41, Some(41))]);
+        assert_eq!((db.kv("threads_since"), db.open_cards("a", 0).len()), (Some(41), 0));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_card_closes_in_its_thread_or_from_telegram() {
+        let path = file("thread-cards");
+        let db = Db::open(&path).unwrap();
+        let (a, b) = two_bots(&db);
+        let q = json!({ "title": "Which?", "options": ["A", "B"] });
+        let say = |bot: &str, thread: Option<i64>| db.add_user_message(bot, "text", None, thread).unwrap().0.id;
+        let ask = |to: i64| db.add_bubble(&a, Some(to), "", Some(&q), false).unwrap().id;
+        let open = || db.open_cards(&a, 0).iter().map(|c| c["id"].as_i64().unwrap()).collect::<Vec<_>>();
+        let (one, two) = (say(&a, None), say(&a, None));
+        let (first, second) = (ask(one), ask(two));
+        say(&a, None);
+        say(&b, None);
+        assert_eq!(open(), [first, second], "another request leaves both");
+        say(&a, Some(one));
+        assert_eq!(open(), [second]);
+        db.tg_store(&[(1, "{}".into()), (2, "{}".into())], 3).unwrap();
+        db.tg_deliver(1, Some((&b, "hi")), &[]);
+        assert_eq!(open(), [second], "to another Bot");
+        db.tg_deliver(2, Some((&a, "B")), &[]);
+        assert_eq!(open(), Vec::<i64>::new(), "from Telegram: no thread to choose");
+
+        // A card from before threads closes as it did then.
+        let old = ask(two);
+        db.set_kv("threads_since", old);
+        assert_eq!(open(), [old]);
+        say(&a, None);
+        assert_eq!(open(), Vec::<i64>::new());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_thread_is_named_after_its_first_words() {
+        let db = Db::open(&file("thread-title")).unwrap();
+        let (a, _) = two_bots(&db);
+        for (text, want) in [
+            ("  Paint it\nin green", "Paint it"), ("> quoted\n>\n> more\n\nmy question", "my question"),
+            ("Attachment: a.png\nFile path: /x/a.png\n\nlook", "look"), ("Attachment: a.png\nFile path: /x/a.png\n", "Attachment: a.png"),
+            ("[da Telegram] ciao", "ciao"), ("[da Telegram]\nAttachment: v.ogg\nFile path: /x\nsenti", "senti"), ("> only a quote", "> only a quote"),
+        ] {
+            assert_eq!(thread_title(&db.add_message(&a, "user", text, None, false, None)), want, "{text:?}");
+        }
+        assert_eq!(thread_title(&db.add_message(&a, "user", &"é".repeat(200), None, false, None)).chars().count(), 80);
+    }
+
     #[test]
     fn a_client_id_makes_one_message_per_bot_even_after_a_restart() {
         let path = file("client-id");
         let db = Db::open(&path).unwrap();
         let (a, b) = two_bots(&db);
-        let (m, new) = db.add_user_message(&a, "hi", Some("k1")).unwrap();
+        let (m, new) = db.add_user_message(&a, "hi", Some("k1"), None).unwrap();
         assert!(new);
-        assert_eq!(db.add_user_message(&a, "hi", Some("k1")).unwrap(), (m.clone(), false));
-        assert!(db.add_user_message(&b, "hi", Some("k1")).unwrap().1, "another Bot, another message");
-        assert!(db.add_user_message(&a, "hi", None).unwrap().1 && db.add_user_message(&a, "hi", None).unwrap().1, "without an id every post counts");
+        assert_eq!(db.add_user_message(&a, "hi", Some("k1"), None).unwrap(), (m.clone(), false));
+        assert!(db.add_user_message(&b, "hi", Some("k1"), None).unwrap().1, "another Bot, another message");
+        assert!(db.add_user_message(&a, "hi", None, None).unwrap().1 && db.add_user_message(&a, "hi", None, None).unwrap().1, "without an id every post counts");
         drop(db);
         let db = Arc::new(Db::open(&path).unwrap());
-        assert_eq!(db.add_user_message(&a, "hi", Some("k1")).unwrap(), (m, false));
+        assert_eq!(db.add_user_message(&a, "hi", Some("k1"), None).unwrap(), (m, false));
         // Together: one message.
-        let all: Vec<_> = (0..8).map(|_| { let (db, a) = (db.clone(), a.clone()); std::thread::spawn(move || db.add_user_message(&a, "x", Some("k2")).unwrap()) }).collect();
+        let all: Vec<_> = (0..8).map(|_| { let (db, a) = (db.clone(), a.clone()); std::thread::spawn(move || db.add_user_message(&a, "x", Some("k2"), None).unwrap()) }).collect();
         let all: Vec<_> = all.into_iter().map(|t| t.join().unwrap()).collect();
         assert_eq!(all.iter().filter(|(_, new)| *new).count(), 1);
         assert!(all.iter().all(|(m, _)| m.id == all[0].0.id));
         // Old ids go; a deleted Bot takes its ids along.
         db.c().execute("UPDATE client_ids SET created_at = 0 WHERE client_id = 'k1' AND bot_id = ?", [&a]).unwrap();
-        assert!(db.add_user_message(&a, "hi", Some("k3")).unwrap().1);
-        assert!(db.add_user_message(&a, "hi", Some("k1")).unwrap().1, "expired");
+        assert!(db.add_user_message(&a, "hi", Some("k3"), None).unwrap().1);
+        assert!(db.add_user_message(&a, "hi", Some("k1"), None).unwrap().1, "expired");
         // A repeated id commits nothing, yet clears the expired ones.
         db.c().execute("UPDATE client_ids SET created_at = 0 WHERE client_id = 'k2'", []).unwrap();
-        assert!(!db.add_user_message(&a, "hi", Some("k3")).unwrap().1);
+        assert!(!db.add_user_message(&a, "hi", Some("k3"), None).unwrap().1);
         assert_eq!(db.c().query_row("SELECT count(*) FROM client_ids WHERE client_id = 'k2'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
         db.delete_bot(&b);
         assert_eq!(db.c().query_row("SELECT count(*) FROM client_ids WHERE bot_id = ?", [&b], |r| r.get::<_, i64>(0)).unwrap(), 0);
@@ -3126,8 +3385,8 @@ mod tests {
         db.c().execute("INSERT INTO messages_fts(messages_fts) VALUES ('rebuild')", []).unwrap();
 
         let (a, b) = two_bots(&db);
-        let (m, _) = db.add_user_message(&a, "Il Deploy è fallito", None).unwrap();
-        db.add_user_message(&b, "deploy on the other Bot", None).unwrap();
+        let (m, _) = db.add_user_message(&a, "Il Deploy è fallito", None, None).unwrap();
+        db.add_user_message(&b, "deploy on the other Bot", None, None).unwrap();
         fts_ok(&db);
         assert_eq!(n(&db, "deploy"), 2);
         db.c().execute("UPDATE messages SET text = 'rollout ok' WHERE id = ?", [m.id]).unwrap();
@@ -3146,7 +3405,7 @@ mod tests {
         let db = Db::open(&file("search-all")).unwrap();
         let (a, b) = two_bots(&db);
         for t in ["Il Deploy è fallito", "Perché no?", "routine noise", "a <script>alert(1)</script> deploy"] {
-            db.add_user_message(&a, t, None).unwrap();
+            db.add_user_message(&a, t, None, None).unwrap();
         }
         // A task's request: only in the Tasks group, never in Messages.
         db.c().execute_batch(&format!(

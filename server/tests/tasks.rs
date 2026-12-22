@@ -136,6 +136,11 @@ impl Server {
         self.json("POST", &format!("/api/bots/{bot}/messages"), json!({ "text": text }))["id"].as_i64().unwrap()
     }
 
+    /// Like `user`, going on with a thread.
+    fn reply(&self, bot: &str, text: &str, thread: i64) -> i64 {
+        self.json("POST", &format!("/api/bots/{bot}/messages"), json!({ "text": text, "thread": thread }))["id"].as_i64().unwrap()
+    }
+
     fn messages(&self, bot: &str) -> Vec<Value> {
         self.json("GET", &format!("/api/bots/{bot}/messages"), Value::Null).as_array().unwrap().clone()
     }
@@ -1826,7 +1831,7 @@ fn updates_dont_carry_private_text() {
         if e["type"] == "task" || e["type"] == "routine" {
             assert!(!e.to_string().contains("LEAK"), "{e}");
             let keys: Vec<_> = e.as_object().unwrap().keys().map(String::as_str).collect();
-            assert_eq!(keys, if e["type"] == "task" { vec!["bot", "id", "status", "type"] } else { vec!["botId", "enabled", "id", "type"] });
+            assert_eq!(keys, if e["type"] == "task" { vec!["bot", "id", "status", "thread", "type"] } else { vec!["botId", "enabled", "id", "type"] });
         }
     }
     assert_eq!(seen.iter().filter(|e| e["type"] == "routine").count(), 5);
@@ -3118,7 +3123,7 @@ fn an_open_approval_waits_on_its_bot_until_answered() {
     assert_eq!(attention(&s, &a), (vec![], Value::Null), "no messages, nothing to show");
     let seen = updates(&s);
     let card = approval(&s, &a);
-    let want = json!({ "id": card["id"], "title": "Delete the old backups", "options": ["Approve", "Deny"], "approval": true, "expiresAt": card["question"]["expiresAt"] });
+    let want = json!({ "id": card["id"], "thread": card["thread"], "title": "Delete the old backups", "options": ["Approve", "Deny"], "approval": true, "expiresAt": card["question"]["expiresAt"] });
     assert_eq!(attention(&s, &a), (vec![want], json!("wait")));
     assert_eq!(answer(&s, &a, &card, 0, USER).0, 202);
     let (pending, att) = attention(&s, &a);
@@ -3154,16 +3159,19 @@ fn questions_and_handoffs_wait_until_the_user_writes() {
     let (pending, att) = attention(&s, &a);
     assert_eq!((pending.len(), &pending[0]["title"], &pending[0]["options"], &att), (1, &json!("Which?"), &json!(["A", "B"]), &json!("wait")));
     assert!(pending[0].get("approval").is_none() && pending[0].get("handoff").is_none());
-    s.user(&a, "B please");
+    s.user(&a, "something else");
     s.idle();
-    assert_eq!(attention(&s, &a), (vec![], Value::Null), "the user wrote after it");
+    assert_eq!(attention(&s, &a).0, pending, "another request leaves it open");
+    s.reply(&a, "B please", pending[0]["thread"].as_i64().unwrap());
+    s.idle();
+    assert_eq!(attention(&s, &a), (vec![], Value::Null), "the user wrote after it, in its thread");
 
     // A handoff stays open after its Bot stopped waiting: the user can still answer it.
     s.user(&a, "login");
     s.idle();
     let (pending, att) = attention(&s, &a);
     assert_eq!((pending.len(), &pending[0]["title"], &pending[0]["handoff"], &att), (1, &json!("Log in"), &json!(true), &json!("wait")));
-    s.user(&a, "done");
+    s.reply(&a, "done", pending[0]["thread"].as_i64().unwrap());
     s.idle();
     assert_eq!(attention(&s, &a).0, Vec::<Value>::new());
 
@@ -7284,4 +7292,199 @@ fn explaining_with_a_busy_history_does_not_stop_the_server() {
         assert!(asked.join().unwrap() > Duration::from_secs(1), "it did wait for the history");
         assert!(other < Duration::from_secs(1), "{other:?}");
     });
+}
+
+// Threads (ADR 0020)
+
+fn threads(s: &Server, query: &str) -> Vec<Value> {
+    s.json("GET", &format!("/api/threads{query}"), Value::Null).as_array().unwrap().clone()
+}
+
+/// The thread of every stored message, checked against what the API says of it.
+fn thread_ids(s: &Server) -> std::collections::HashMap<i64, i64> {
+    let db = s.db();
+    let mut q = db.prepare("SELECT id, thread_id FROM messages").unwrap();
+    q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|r| r.expect("no message without a thread")).collect()
+}
+
+#[test]
+fn everything_a_request_leads_to_is_in_its_thread() {
+    let s = Server::with(new_dir(), &[("MAX_WORKERS", "4")]);
+    let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cat"));
+    // Two requests at once; the tasks of the first end after the second began.
+    s.script(&a, r#"case "$PROMPT" in
+        *"first request") botctl delegate Ben "work one" > "$FAKE_DIR/one"; ID=$(grep -o '#[0-9]*' "$FAKE_DIR/one" | head -1 | tr -d '#')
+          botctl delegate --after "$ID" Cat "then two" > "$FAKE_DIR/two"; say started;;
+        *"second request") botctl delegate Cat "other work" > "$FAKE_DIR/other"; say other;;
+        *"one done"*) botctl delegate --continue "$(grep -o '#[0-9]*' "$FAKE_DIR/one" | head -1 | tr -d '#')" Ben "more" > "$FAKE_DIR/more"; say more;;
+        *) say noted;; esac"#);
+    s.script(&b, r#"await go; case "$PROMPT" in *"work one"*) say "asking"; botctl ask --wait Cat "nested question" > /dev/null; say "one done";; *) say "more done";; esac"#);
+    s.script(&c, "say cat");
+    let seen = updates(&s);
+    let one = s.user(&a, "first request");
+    until("the first delegation", || !s.read("two").is_empty());
+    let two = s.user(&a, "second request");
+    until("the second delegation", || !s.read("other").is_empty());
+    s.mark("go");
+    s.idle();
+    let work = task_id(&s.read("one"));
+    let third = s.user(&a, "thanks");
+    s.idle();
+
+    let ids = thread_ids(&s);
+    let (then, other, more) = (task_id(&s.read("two")), task_id(&s.read("other")), task_id(&s.read("more")));
+    let nested = s.role(&c, "peer").into_iter().find(|m| m["text"] == "nested question").unwrap()["id"].as_i64().unwrap();
+    for (what, id, thread) in [("task", work, one), ("--after", then, one), ("nested", nested, one), ("second", other, two), ("--continue", more, one)] {
+        assert_eq!(ids[&id], thread, "{what}");
+        assert_eq!(s.json("GET", &format!("/api/tasks/{id}"), Value::Null)["thread"], thread, "{what}");
+    }
+    // Every result and bubble follows what it answers, in every chat.
+    let mut n = 0;
+    for bot in [&a, &b, &c] {
+        for m in s.role(bot, "reply").into_iter().chain(s.role(bot, "bot")) {
+            assert_eq!(ids[&m["id"].as_i64().unwrap()], ids[&m["replyTo"].as_i64().unwrap()], "{m}");
+            n += 1;
+        }
+    }
+    assert!(n >= 12, "{n}");
+    assert_eq!(s.role(&a, "reply").len(), 4);
+
+    // One thread of one chat, and the list.
+    let list = s.json("GET", &format!("/api/bots/{b}/messages?thread={one}"), Value::Null);
+    assert!(!list.as_array().unwrap().is_empty() && list.as_array().unwrap().iter().all(|m| m["thread"] == one && m["botId"] == b.as_str()), "{list}");
+    assert_eq!(s.json("GET", &format!("/api/bots/{a}/messages?thread=999999"), Value::Null), json!([]));
+    let all = threads(&s, "");
+    assert_eq!(all.iter().map(|t| t["id"].as_i64().unwrap()).collect::<std::collections::BTreeSet<_>>(), [one, two, third].into());
+    let first = all.iter().find(|t| t["id"] == one).unwrap();
+    assert_eq!((&first["title"], &first["state"], &first["openTasks"], &first["cards"], &first["botId"]), (&json!("first request"), &json!("closed"), &json!(0), &json!(0), &json!(a)));
+    assert_eq!(first["bots"], json!([a, b, c]));
+    assert_eq!(threads(&s, &format!("?bot={b}")).iter().map(|t| &t["id"]).collect::<Vec<_>>(), [&json!(one)], "those Ben worked for");
+    assert_eq!(threads(&s, &format!("?since={}", db_now() + 60_000)), Vec::<Value>::new());
+    assert_eq!((s.http("GET", "/api/threads?since=x", Value::Null).0, s.http("GET", "/api/threads?bot=nobody", Value::Null).0), (400, 404));
+    // The live updates say which thread, for messages and tasks.
+    let seen = seen.lock().unwrap();
+    assert!(seen.iter().any(|e| e["type"] == "task" && e["id"] == work && e["thread"] == one));
+    assert!(seen.iter().filter(|e| e["type"] == "message").all(|e| e["message"]["thread"] == ids[&e["message"]["id"].as_i64().unwrap()]));
+}
+
+#[test]
+fn a_message_goes_on_with_the_thread_the_user_chose() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let bearer = bot_auth(&s);
+    let (a, b) = (s.bot("Ann"), s.bot("Ben"));
+    s.script(&a, r#"case "$PROMPT" in ask*) say 'Pick\n```question\n{\"title\":\"Which?\",\"options\":[\"A\",\"B\"]}\n```';; *) say ok;; esac"#);
+    let one = s.user(&a, "paint the house\nin green");
+    s.idle();
+    let next = s.reply(&a, "ok", one);
+    s.idle();
+    let two = s.user(&a, "ask me");
+    s.idle();
+    let back = s.reply(&a, "ok", one);
+    s.idle();
+    let ids = thread_ids(&s);
+    assert_eq!((ids[&one], ids[&next], ids[&two], ids[&back]), (one, one, two, one));
+    // Only when the Bot last spoke of something else is it told which request; what is stored is the user's text.
+    assert_eq!(s.runs(&a), ["paint the house in green", "ok", "ask me", r#"(About this earlier request: "paint the house") ok"#]);
+    assert_eq!(s.role(&a, "user").last().unwrap()["text"], "ok");
+
+    // The question of the second is still open, and its answer goes there whatever thread is sent along.
+    let (pending, _) = attention(&s, &a);
+    assert_eq!((pending.len(), &pending[0]["thread"]), (1, &json!(two)));
+    let path = format!("/api/bots/{a}/messages");
+    let list = |id: i64| threads(&s, "").into_iter().find(|t| t["id"] == id).unwrap();
+    assert_eq!((&list(two)["state"], &list(two)["cards"], &list(one)["state"]), (&json!("waits"), &json!(1), &json!("closed")));
+    let answer = s.json("POST", &path, json!({ "answer": { "messageId": pending[0]["id"], "option": 1 }, "thread": one }));
+    assert_eq!((&answer["thread"], &answer["text"]), (&json!(two), &json!("B")));
+    s.idle();
+    assert_eq!(list(two)["state"], "closed");
+
+    // Not a thread, another chat's, or not a number: refused, and nothing is stored.
+    let theirs = s.user(&b, "hello");
+    s.idle();
+    let before = s.role(&a, "user").len();
+    for bad in [json!(999_999), json!(theirs), json!(next), json!("1"), json!(1.5)] {
+        assert_eq!(s.http("POST", &path, json!({ "text": "x", "thread": bad })).0, 400, "{bad}");
+    }
+    assert_eq!(s.role(&a, "user").len(), before);
+
+    // The same clientId again: one message, in its thread; into another one it's a conflict.
+    let body = |thread: Value| json!({ "text": "again", "clientId": "k", "thread": thread });
+    let first = s.json("POST", &path, body(json!(one)));
+    assert_eq!(s.json("POST", &path, body(json!(one)))["id"], first["id"]);
+    assert_eq!((s.http("POST", &path, body(json!(two))).0, s.http("POST", &path, body(Value::Null)).0), (409, 409));
+    s.idle();
+
+    assert_eq!(s.http_as("GET", "/api/threads", &bearer, Value::Null).0, 403);
+    assert_eq!(s.http_as("GET", "/api/threads", "", Value::Null).0, 401);
+}
+
+#[test]
+fn a_question_can_be_dismissed_but_never_an_approval() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let bearer = bot_auth(&s);
+    let a = s.bot("Ann");
+    s.script(&a, r#"case "$PROMPT" in
+        ask) say 'Pick\n```question\n{\"title\":\"Which?\",\"options\":[\"A\",\"B\"]}\n```';;
+        login) botctl handoff "Log in" > "$FAKE_DIR/handoff"; say after;;
+        *) say ok;; esac"#);
+    s.user(&a, "ask");
+    s.idle();
+    let path = format!("/api/bots/{a}/messages");
+    let dismiss = |id: &Value, auth: &str| s.http_as("POST", &path, auth, json!({ "answer": { "messageId": id, "dismiss": true } })).0;
+    let id = attention(&s, &a).0[0]["id"].clone();
+    assert_eq!((dismiss(&id, &bearer), dismiss(&json!(999_999), USER), dismiss(&Value::Null, USER)), (403, 400, 400));
+    assert_eq!(attention(&s, &a).0.len(), 1);
+    let runs = s.runs(&a).len();
+    assert_eq!(dismiss(&id, USER), 202);
+    s.idle();
+    assert_eq!((attention(&s, &a), s.runs(&a).len()), ((vec![], Value::Null), runs), "closed, and the Bot didn't run");
+    assert_eq!(dismiss(&id, USER), 409);
+    assert_eq!(s.http("POST", &path, json!({ "answer": { "messageId": id, "option": 0 } })).0, 409, "too late to answer");
+    let card = s.messages(&a).into_iter().find(|m| m["id"] == id).unwrap();
+    assert_eq!((&card["question"]["expired"], &card["question"]["options"]), (&json!(true), &json!(["Dismissed"])));
+
+    // A Bot waiting on a handoff hears it at once.
+    s.user(&a, "login");
+    until("the handoff", || !attention(&s, &a).0.is_empty());
+    assert_eq!(dismiss(&attention(&s, &a).0[0]["id"], USER), 202);
+    s.idle();
+    assert_eq!(s.read("handoff").trim(), "The user answered: Dismissed");
+
+    let p = s.primary();
+    let card = approval(&s, &p);
+    let path = format!("/api/bots/{p}/messages");
+    assert_eq!(s.http("POST", &path, json!({ "answer": { "messageId": card["id"], "dismiss": true } })).0, 400);
+    assert_eq!(attention(&s, &p).0.len(), 1, "still open");
+    assert_eq!(answer(&s, &p, &card, 0, USER).0, 202);
+    let ids = thread_ids(&s);
+    let said = s.role(&p, "user").last().unwrap()["id"].as_i64().unwrap();
+    assert_eq!(json!(ids[&said]), card["thread"], "the answer is in the card's thread");
+}
+
+#[test]
+fn threads_survive_a_restart_and_a_retry() {
+    let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    bot_auth(&s);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&a, r#"case "$PROMPT" in *"do it") botctl delegate Ben "the work" > "$FAKE_DIR/id"; say started;; *) say noted;; esac"#);
+    s.script(&b, r#"mark "at-$BOT_RUN"; await "go-$BOT_RUN"; say did"#);
+    let one = s.user(&a, "do it");
+    until("the task", || !s.read("id").is_empty());
+    let id = task_id(&s.read("id"));
+    s.await_mark(&format!("at-{id}"));
+    let state = |s: &Server| { let t = threads(s, "").into_iter().find(|t| t["id"] == one).unwrap(); (t["state"].as_str().unwrap().to_string(), t["openTasks"].as_i64().unwrap()) };
+    assert_eq!(state(&s), ("running".into(), 1));
+    s.restart("KILL");
+    s.idle();
+    assert_eq!((s.task(id).0.as_str(), state(&s)), ("interrupted", ("closed".into(), 0)));
+    // The user's retry has no request of its own, but stays in the thread, with its result.
+    let again = s.json("POST", &format!("/api/tasks/{id}/retry"), Value::Null)["id"].as_i64().unwrap();
+    s.await_mark(&format!("at-{again}"));
+    assert_eq!(state(&s), ("running".into(), 1));
+    s.mark(&format!("go-{again}"));
+    s.delivered(&a, again);
+    s.idle();
+    let ids = thread_ids(&s);
+    let result = s.role(&a, "reply").into_iter().find(|m| m["replyTo"] == again).unwrap()["id"].as_i64().unwrap();
+    assert_eq!((ids[&again], ids[&result], state(&s)), (one, one, ("closed".into(), 0)));
 }
