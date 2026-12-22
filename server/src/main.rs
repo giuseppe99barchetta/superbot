@@ -238,6 +238,7 @@ async fn main() {
         .route("/bots/{id}/screen/preview", get(frontend::preview))
         .route("/ask", post(ask))
         .route("/threads", get(list_threads))
+        .route("/day", get(show_day))
         .route("/tasks", get(list_tasks))
         .route("/tasks/{id}", get(show_task))
         .route("/tasks/{id}/messages", get(task_messages))
@@ -858,6 +859,28 @@ async fn list_threads(State(app): State<AppState>, Extension(User(user)): Extens
     Ok(Json(json!(list.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't read: {e}")))?)))
 }
 
+/// What happened besides the tasks between `since` and `until` (ms; default the last 24 hours), for the Bridge: chat runs and cards.
+async fn show_day(State(app): State<AppState>, Extension(User(user)): Extension<User>, headers: header::HeaderMap, Query(q): Query<HashMap<String, String>>) -> Res {
+    if !user_view(user, &headers) {
+        return Err(forbidden());
+    }
+    let now = db::now();
+    let time = |k: &str, or: i64| q.get(k).map_or(Ok(or), |s| s.parse::<i64>().ok().filter(|t| *t >= 0).ok_or_else(|| bad("since and until must be times in milliseconds")));
+    let until = time("until", now)?;
+    let since = time("since", (until - 24 * 3_600_000).max(0))?;
+    if since > until || until - since > 7 * 24 * 3_600_000 {
+        return Err(bad("since must come before until, at most 7 days"));
+    }
+    // The running ones first: one that ends meanwhile is then in both, never in neither.
+    let mut live = app.chats_now();
+    live.retain(|r| r["from"].as_i64() <= Some(until));
+    let read = |e: rusqlite::Error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't read: {e}"));
+    let mut runs = app.db.chat_runs(since, until).map_err(read)?;
+    live.retain(|l| !runs.iter().any(|r| r["bot"] == l["bot"] && r["to"].as_i64() >= Some(now)));
+    runs.append(&mut live);
+    Ok(Json(json!({ "runs": runs, "cards": app.db.day_cards(since, until, now).map_err(read)? })))
+}
+
 fn card_closed(q: &Value) -> ApiError {
     ApiError(StatusCode::CONFLICT, if q["picked"].is_null() { "This question is closed: you wrote in the chat instead" } else { "This card was already answered" }.into())
 }
@@ -1411,9 +1434,12 @@ async fn handoff(State(app): State<AppState>, Json(v): Json<Value>) -> Result<St
 async fn approve(State(app): State<AppState>, Json(v): Json<Value>) -> Result<String, ApiError> {
     let bot = v["from"].as_str().and_then(|id| app.db.bot(id)).ok_or_else(|| bad("Unknown Bot (BOT_ID)"))?;
     let text = v["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("Say what you will do"))?;
-    let text: String = text.chars().take(300).collect();
+    // Never cut: the user would approve a text that isn't the one the Bot asked with.
+    if text.chars().count() > 300 {
+        return Err(bad("Too long to approve: say what you will do in at most 300 characters, and ask again"));
+    }
     let caller = app.caller(&bot.id, v["run"].as_i64()).map_err(bad)?;
-    Ok(app.approve(&bot, caller, &text, app.cfg.ask_timeout).await.into())
+    Ok(app.approve(&bot, caller, text, app.cfg.ask_timeout).await.into())
 }
 
 // Version and updates (deploy/update): the user starts one in the app; a Bot only through an approval card.

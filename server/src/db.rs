@@ -2020,6 +2020,7 @@ impl Db {
             return Settle::Missing;
         }
         q["picked"] = option.into();
+        q["answeredAt"] = now().into();
         c.execute("UPDATE messages SET question = ? WHERE id = ?", params![q.to_string(), id]).unwrap();
         Settle::Done(q)
     }
@@ -2159,6 +2160,49 @@ impl Db {
             ))
             .unwrap();
         s.query_map(params![since, bot], |r| r.get::<_, String>(0)).unwrap().filter_map(|j| serde_json::from_str(&j.ok()?).ok()).collect()
+    }
+
+    /// The chat runs (no tasks) that overlap `since`..`until` (ms), the last 1000, oldest first. A run's row is written when it ends.
+    pub fn chat_runs(&self, since: i64, until: i64) -> rusqlite::Result<Vec<Value>> {
+        let c = self.c();
+        let mut s = c.prepare(
+            "SELECT * FROM (SELECT u.id, u.bot_id, u.created_at - u.ms AS start, u.created_at, u.cost_run, m.thread_id, coalesce(u.end_reason IN ('error', 'timeout', 'lost_session'), 0) AS failed
+               FROM usage u LEFT JOIN messages m ON m.id = u.msg_id
+               WHERE u.task_id IS NULL AND u.created_at >= ?1 AND u.created_at - u.ms <= ?2 ORDER BY u.id DESC LIMIT 1000) ORDER BY id",
+        )?;
+        s.query_map([since, until], |r| {
+            Ok(json!({ "bot": r.get::<_, String>(1)?, "from": r.get::<_, i64>(2)?, "to": r.get::<_, i64>(3)?, "costUsd": r.get::<_, Option<f64>>(4)?,
+                "thread": r.get::<_, Option<i64>>(5)?, "failed": r.get::<_, bool>(6)? }))
+        })?
+        .collect()
+    }
+
+    /// The cards shown to the user before `until` (ms) and not over by `since`, the last 1000, oldest first. One still open
+    /// at `at` has no end; one with none saved (from before `answeredAt`, or closed by writing) ends with what the user wrote after it.
+    pub fn day_cards(&self, since: i64, until: i64, at: i64) -> rusqlite::Result<Vec<Value>> {
+        let c = self.c();
+        let mut s = c.prepare(&format!(
+            "WITH card AS (SELECT m.*, coalesce(json_extract(m.question, '$.answeredAt'), json_extract(m.question, '$.expiredAt')) AS over, {OPEN_CARD} AS open
+               FROM messages m WHERE m.role = 'bot' AND m.question IS NOT NULL AND m.created_at <= ?3),
+             done AS (SELECT *, CASE WHEN over IS NULL AND NOT open THEN coalesce((SELECT u.created_at FROM messages u WHERE u.bot_id = card.bot_id AND u.role = 'user' AND u.id > card.id
+                 AND (u.thread_id = card.thread_id OR card.id <= coalesce((SELECT value FROM kv WHERE key = 'threads_since'), 0) OR u.id IN (SELECT message_id FROM telegram_in)) ORDER BY u.id LIMIT 1),
+                 created_at) END AS closed FROM card)
+             SELECT * FROM (SELECT id, bot_id, question, created_at, thread_id, closed FROM done WHERE coalesce(over, closed, ?2) >= ?2 AND {IN_CHAT} ORDER BY id DESC LIMIT 1000) ORDER BY id"
+        ))?;
+        s.query_map([at, since, until], |r| {
+            let (id, q): (i64, String) = (r.get(0)?, r.get(2)?);
+            let q: Value = serde_json::from_str(&q).unwrap_or_default();
+            let kind = if q["approval"] == true { "approval" } else if q["handoff"] == true { "handoff" } else { "question" };
+            let mut v = json!({ "id": id, "bot": r.get::<_, String>(1)?, "kind": kind, "title": q["title"], "at": r.get::<_, i64>(3)?, "thread": r.get::<_, Option<i64>>(4)?,
+                "answer": q["picked"].as_u64().map(|k| &q["options"][k as usize]) });
+            for (k, x) in [("answeredAt", &q["answeredAt"]), ("expiredAt", &q["expiredAt"]), ("closedAt", &json!(r.get::<_, Option<i64>>(5)?))] {
+                if !x.is_null() {
+                    v[k] = x.clone();
+                }
+            }
+            Ok(v)
+        })?
+        .collect()
     }
 
     /// A task's totals over all its runs, or None before its first run.

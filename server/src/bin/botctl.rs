@@ -46,7 +46,7 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
                                                    Only the excerpt around a source's ref, not the whole file
   botctl handoff "<what you need>"                 Ask the user to take over your screen; waits for "Done"
   botctl screen <command> [args]                   Run a command on your screen (it starts the screen). agent-browser and agent-desktop do it by themselves
-  botctl approve "<what you will do>"              Ask the user to approve an action; waits. Exit 0 only if approved
+  botctl approve "<what you will do>"              Ask the user to approve an action (at most 300 characters); waits. Exit 0 only if approved
   botctl bot create --name N [--harness claude|codex] [--model M] [--color #hex] [--shape S] [--job "text"]
                                                    Primary Bot only: create a Bot. Waits for the user's approval; at most 3 a day
   botctl update --check                            Running version, new commits on origin/main, update phase (JSON)

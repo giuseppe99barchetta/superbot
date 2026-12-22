@@ -2346,6 +2346,78 @@ fn approve_waits_for_the_user_only() {
 }
 
 #[test]
+fn a_text_too_long_to_show_whole_is_never_put_up_for_approval() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let a = s.primary();
+    s.script(&a, r#"botctl approve "$(printf 'à%.0s' $(seq 301))" 2> "$FAKE_DIR/refused"; echo $? > "$FAKE_DIR/exit"; say finished"#);
+    s.user(&a, "go");
+    s.idle();
+    assert_eq!(s.read("exit").trim(), "1");
+    assert!(s.read("refused").contains("at most 300 characters"), "{}", s.read("refused"));
+    assert!(s.messages(&a).iter().all(|m| m["question"].is_null()), "no card");
+    s.script(&a, r#"botctl approve "$(printf 'à%.0s' $(seq 300))""#);
+    s.user(&a, "go");
+    let card = || s.messages(&a).into_iter().find(|m| m["question"]["approval"] == json!(true));
+    until("the card", || card().is_some());
+    assert_eq!(card().unwrap()["question"]["title"].as_str().unwrap().chars().count(), 300);
+    assert_eq!(answer(&s, &a, &card().unwrap(), 1, USER).0, 202);
+    s.idle();
+}
+
+#[test]
+fn the_day_has_chat_runs_and_cards_with_their_ends() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let bearer = bot_auth(&s);
+    let a = s.bot("Ann");
+    s.script(&a, r#"case "$PROMPT" in
+        ask*) say 'Pick\n```question\n{\"title\":\"Which?\",\"options\":[\"A\",\"B\"]}\n```';;
+        slow) say hm; await go;;
+        *) say ok;; esac"#);
+    let day = |q: &str| s.json("GET", &format!("/api/day{q}"), Value::Null);
+    let cards = || day("")["cards"].as_array().unwrap().clone();
+    let runs = || day("")["runs"].as_array().unwrap().iter().filter(|r| r["bot"] == json!(a)).cloned().collect::<Vec<_>>(); // not the one of `bot_auth`
+    let t0 = db_now();
+    // Picked, dismissed, closed by writing in its thread, and still open.
+    let ids: Vec<i64> = (0..4).map(|n| { let id = s.user(&a, &format!("ask {n}")); s.idle(); id }).collect();
+    let open = cards();
+    assert_eq!(open.len(), 4);
+    let c = &open[0];
+    assert_eq!((&c["bot"], &c["kind"], &c["title"], &c["answer"], &c["thread"]), (&json!(a), &json!("question"), &json!("Which?"), &Value::Null, &json!(ids[0])));
+    assert!(c["at"].as_i64().unwrap() >= t0 && open.iter().all(|c| ["answeredAt", "expiredAt", "closedAt"].iter().all(|k| c.get(k).is_none())), "{open:?}");
+    let path = format!("/api/bots/{a}/messages");
+    s.json("POST", &path, json!({ "answer": { "messageId": open[0]["id"], "option": 1 } }));
+    s.json("POST", &path, json!({ "answer": { "messageId": open[1]["id"], "dismiss": true } }));
+    s.reply(&a, "neither", ids[2]);
+    s.idle();
+    let over = cards();
+    assert_eq!((&over[0]["answer"], &over[1]["answer"], &over[2]["answer"]), (&json!("B"), &json!("Dismissed"), &Value::Null));
+    for (c, k) in over.iter().zip(["answeredAt", "expiredAt", "closedAt"]) {
+        assert!(c[k].as_i64().unwrap() >= c["at"].as_i64().unwrap(), "{k}: {c}");
+    }
+    assert!(over[3].get("closedAt").is_none(), "still open");
+
+    // Runs: the ones that ended, and the one going on.
+    s.user(&a, "slow");
+    until("the slow run", || runs().last().unwrap()["to"].is_null());
+    let list = runs();
+    assert_eq!(list.len(), 7, "{list:?}");
+    assert!(list[..6].iter().all(|r| r["from"].as_i64() <= r["to"].as_i64() && r["failed"] == json!(false)), "{list:?}");
+    assert_eq!(list[0]["thread"], json!(ids[0]));
+    std::fs::write(s.dir.join("go"), "").unwrap();
+    s.idle();
+    assert!(runs().iter().all(|r| !r["to"].is_null()) && runs().len() == 7);
+
+    // Only what overlaps the range: before it began nothing; a card that ended before it isn't there, an open one is.
+    assert_eq!(day(&format!("?since={}&until={}", t0 - 120_000, t0 - 60_000)), json!({ "runs": [], "cards": [] }));
+    let now = db_now() + 1;
+    assert_eq!(day(&format!("?since={now}&until={}", now + 1))["cards"].as_array().unwrap().iter().map(|c| c["id"].clone()).collect::<Vec<_>>(), [open[3]["id"].clone()]);
+    for bad in ["?since=x", "?since=-1", "?since=2&until=1", &format!("?since={}", t0 - 7 * 86_400_000 - 1)] {
+        assert_eq!(s.http("GET", &format!("/api/day{bad}"), Value::Null).0, 400, "{bad}");
+    }
+    assert_eq!((s.http_as("GET", "/api/day", &bearer, Value::Null).0, s.http_as("GET", "/api/day", "", Value::Null).0), (403, 401));
+}
+
+#[test]
 fn approve_without_an_answer_is_a_no() {
     let s = Server::with(new_dir(), &[("ASK_TIMEOUT_SECONDS", "1")]);
     let a = s.primary();

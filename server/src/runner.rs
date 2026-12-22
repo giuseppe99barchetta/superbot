@@ -73,6 +73,8 @@ struct Run {
     /// One per message: stays the same if the harness has to start twice.
     abort: watch::Sender<AbortReason>,
     status: String,
+    /// When it started, in ms.
+    since: i64,
     /// When it last did something, in ms.
     active_at: i64,
     draft: String,
@@ -88,7 +90,7 @@ struct Run {
 impl Run {
     fn new(message: i64, screen: bool) -> Run {
         let key = crate::random_hex(16);
-        Run { message, screen, key, abort: watch::channel(None).0, status: "Thinking".into(), active_at: now(), draft: String::new(), draft_sent_at: 0, draft_shown: false }
+        Run { message, screen, key, abort: watch::channel(None).0, status: "Thinking".into(), since: now(), active_at: now(), draft: String::new(), draft_sent_at: 0, draft_shown: false }
     }
 
     /// The first reason stays.
@@ -374,6 +376,13 @@ impl App {
         let Some((spent, budget)) = self.db.budget_due(&bot.id, midnight, today) else { return };
         crate::telegram::notice(&self.db, &format!("Budget alert: {} used ${spent:.2} of API-equivalent cost today, over its ${budget:.2} daily budget. A subscription is not billed this way.", bot.name));
         self.send(json!({ "type": "budget", "botId": bot.id, "spentUsd": spent, "budgetUsd": budget }));
+    }
+
+    /// The chats that run now, as `Db::chat_runs` gives the ones that ended.
+    pub fn chats_now(&self) -> Vec<Value> {
+        let st = self.state();
+        let runs = st.chats.iter().filter_map(|(bot, c)| Some((bot, c.run.as_ref()?)));
+        runs.map(|(bot, r)| json!({ "bot": bot, "from": r.since, "to": null, "costUsd": null, "thread": self.db.message(r.message).map(|m| m.thread), "failed": false })).collect()
     }
 
     /// What each Bot spent today (API-equivalent), from midnight local time.
