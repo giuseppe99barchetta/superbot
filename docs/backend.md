@@ -61,28 +61,15 @@ Add a harness: write one adapter file and add it to `get()` and `NAMES` in `adap
 
 ## Run it
 
-```sh
-npm --prefix web ci --ignore-scripts && npm --prefix web run build   # web app into web/dist (Node 22.12+)
-cargo build --release          # makes target/release/botd and target/release/botctl
-cp .env.example .env           # fill it in
-set -a; . ./.env; set +a
-./target/release/botd
-```
+See the [install guide](install.md): build, `.env`, systemd, access, updates. Settings are in [.env.example](../.env.example). What to know beyond it:
 
-Settings are in [.env.example](../.env.example). Keep `botctl` next to `botd`: the server puts that folder on the Bots' PATH.
-
-## Deploying on a Linux VPS
-
-- Keep your server IP, domain, and secrets out of this repo. They go in `.env` on the server.
-
-- Install the harness CLIs you want and log them in **as the user that runs `botd`**: `claude` (then `claude login` or `ANTHROPIC_API_KEY`), `codex` (`codex login` or `OPENAI_API_KEY`), `pi` (provider API key, e.g. `OPENROUTER_API_KEY`). Their env vars pass through to the Bots.
-- Run `botd` as a normal user, not root. Claude Code refuses to skip permissions as root.
-- Run it under systemd with `Restart=always`. It shuts down cleanly on SIGTERM.
-- Put HTTPS in front (e.g. Caddy) and set `AUTH_PASSWORD` and `HOST=0.0.0.0`, or keep `HOST=127.0.0.1` behind the proxy. The app shows its own login page for that password (see Login below); the proxy must not add its own Basic auth, or the browser's popup comes back.
+- Keep `botctl` next to `botd`: the server puts that folder on the Bots' PATH.
+- The harnesses' API keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, ...) pass from botd's environment to the Bots.
+- It shuts down cleanly on SIGTERM. Under systemd use `Restart=always`: a restore exits with 0 and needs the restart.
+- Behind a proxy keep `HOST=127.0.0.1`. The app shows its own login page (see Login below); the proxy must not add its own Basic auth, or the browser's popup comes back.
 - Set `ALLOWED_HOSTS` to the Host the proxy forwards (Caddy forwards the public name): botd answers 403 to other Host headers, so a web page can't reach it through DNS rebinding. `botctl` calls `127.0.0.1:PORT`, always allowed.
 - Proxies must not buffer `/api/events` (it's an SSE stream), nor compress it. botd itself gzips the app's files and the API's JSON from 1 KB (`server/src/gzip.rs`), never a stream: the proxy needs no compression.
-- Set `TZ` to the user's time zone. Routines use it.
-- Backups: botd makes its own (see Backups below), on the same disk. Copy them off the machine too (download from the app, or the host's own backup). `DATA_DIR/project/`, `knowledge/` and the Bots' browser profiles are not in them: they belong to the host's backup. `WORKSPACE_DIR` is the Bots' scratch and files.
+- Not in botd's own backups: `DATA_DIR/project/`, `knowledge/`, the Bots' browser profiles, and `WORKSPACE_DIR`. They belong to the host's backup.
 - `GET /healthz` returns `{"ok":true}` without auth.
 - `/manifest.webmanifest`, `/icon-192.png`, `/icon-512.png`, `/icon-maskable-512.png`, and `/apple-touch-icon.png` are served without auth too, so the app can be installed: they hold nothing private. The page, its scripts, styles, and font are public too, so the login page loads: they are the open-source app, no data. `/api` stays behind the login. The icons are drawn from the favicon once (`web/`), not at build time.
 

@@ -6,6 +6,10 @@ Swaps a new `botd`/`botctl` in a running install without root: waits until no Bo
 
 Copy `update.conf.example` to `~/.config/superbot/update.conf` and fill in the placeholders. `deploy.py` reads only that file; `prepare.sh` reads it through `deploy.py`'s parser. `STATE` must be a folder of its own (no symlink, not containing the install, the data, `SRC` or `HOME`, not inside `SRC` or inside another deploy state folder) and `NEW_DIR` must be exactly `STATE/new`. `BRIDGE_SKIP` defaults to `1` (Telegram is native in `botd`).
 
+It needs `python3` 3.11+, `cron`, and a systemd service with `Restart=always`. `NOTIFY` is a command of yours that gets the message as its only argument and must exit 0, or the deploy never closes: use `/usr/bin/true` if you don't want messages. The messages of `deploy.py` are in Italian.
+
+`prepare.sh` builds offline: when an update brings new Rust crates it stops with "no matching package" or "failed to download". Run `cargo fetch --locked` once in a checkout of that commit, then try again.
+
 ## First run
 
 `prepare.sh` compares `origin/main` with the commit in `STATE/installed.json`, which `deploy.py` writes after each successful deploy. Before the first update with a new `STATE`, create it from the commit that is running now: copy `installed.json` from the previous deploy's state folder, or write `{"commit": "<sha of the running build>"}`. Without it `prepare.sh` stops.

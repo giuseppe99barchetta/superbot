@@ -23,13 +23,13 @@ Screens are work surfaces, not security boundaries. All Bots run as one Linux us
 
 ## Install
 
-On Ubuntu 24.04 or later, as root:
+On Ubuntu 24.04 or later, x86_64, as root, from the repository:
 
 ```sh
 deploy/install-computer.sh <user that runs botd>
 ```
 
-Then add `AGENT_BROWSER_SKILLS_DIR=/opt/computer/share/agent-browser-skills` to botd's environment and restart it. It prints `Screens: on.`
+`.env.example` already has `AGENT_BROWSER_SKILLS_DIR`: keep it in your `.env`, with `SCREENS=on`, and restart botd. It prints `Screens: on.`
 
 The script also adds 4 GB of swap and earlyoom, which kills the biggest Chrome before the server runs out of memory.
 

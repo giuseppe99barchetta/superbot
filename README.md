@@ -4,7 +4,7 @@
 
 <p align="center">
   <b>A team of AI Bots that work for you. Each one has a name, a job, memory, and a real computer.</b><br>
-  Open source. Self-hosted on your VPS. Runs on the coding agent you already use.
+  Open source. Self-hosted on your own Linux server. Runs on the coding agent you already use.
 </p>
 
 <p align="center">
@@ -14,32 +14,34 @@
   <img src="https://img.shields.io/badge/status-early-4cc06a?style=flat-square" alt="Status: early">
 </p>
 
+> This is a fork of [davidondrej/superbot](https://github.com/davidondrej/superbot) by David Ondrej, who started the project, with more features and its own guides.
+>
 > An open-source alternative to Grok Bot. Not affiliated with xAI or X. "Grok" is a trademark of xAI.
 
 ---
 
 <p align="center">
-  <img src="docs/images/superbot-app.png" alt="The SuperBot web app: a sidebar of robot Bots and a chat with the main Bot" width="100%">
+  <img src="docs/images/superbot-app.png" alt="The SuperBot web app: Bridge, Search and Workspace, the list of Bots, and a chat with the main Bot" width="100%">
 </p>
 
 You message Bots like teammates. They finish work end to end and only ask you when they need approval.
 
 ## What you get
 
-<p align="center">
-  <img src="docs/images/superbot-features.png" alt="Features: a team of Bots, memory, routines, Bot to Bot, any agent, computer use, approvals" width="100%">
-</p>
-
-- **A team of Bots**: named teammates, each with one job, its own chat, and its own memory.
-- **Memory that grows**: Bots save your rules and preferences as plain files. Ask "What do you remember about me?"
-- **Routines**: run a Bot on a schedule. Bots create their own cron jobs.
-- **Bot to Bot**: Bots ask each other for help and pass work along.
-- **Any agent**: Claude Code, Codex, or Pi, through one small adapter each.
-- **Computer use**: each Bot has its own screen to drive a browser and GUI apps. You can watch it live, take over, and hand a login or CAPTCHA back to the Bot.
-- **Model router**: optional. Picks a model and effort for each delegated task from rules you write, with quota and cost caps, and escalates only on failures. No model call to decide; a new install only logs what it would pick. See [ADR 0017](docs/adr/0017-model-router-v2.md).
-- **Approvals**: a Bot can ask you before a risky action (`botctl approve`). You answer in the app or on Telegram. They are voluntary: the harness does not enforce them yet.
-
-Also planned: shared skills and Slack.
+- **A team of Bots**: named teammates, each with one job, its own chat, and its own memory. They hand work to each other and run several tasks at once.
+- **Any agent**: Claude Code, Codex, or Pi, through one small adapter each. Pick agent, model and effort per Bot.
+- **The Bridge**: one page for what is running, what waits for you, what came back, and what it cost.
+- **Projects**: a folder, notes and Bots that go with every request of the project. Lay out a workflow of steps and run it.
+- **Threads**: each request keeps its answers, tasks and questions together. The Bot puts a new message where it belongs; you can move or merge.
+- **Notes while it works**: correct a Bot without stopping it (Claude Code), or have it take the note when it ends or restarts (Codex, Pi).
+- **Memory and search**: Bots save your rules as plain files, and search chats, tasks and folders you choose, with sources.
+- **Routines**: run a Bot on a schedule or from a webhook. Bots can set up their own.
+- **Computer use** *(optional)*: each Bot has its own screen and browser. Watch it live, take over for a login or CAPTCHA, hand it back.
+- **Approvals**: a Bot asks before a risky action, and you answer in the app or on Telegram. They are voluntary: nothing forces a Bot to ask.
+- **Telegram** *(optional)*: write to your Bots, send files, approve from your phone.
+- **On your phone and desktop**: installable web app with push notifications, and a [desktop app](docs/desktop.md).
+- **Costs under control**: use per Bot and model, daily budgets, pauses at subscription limits, and an optional [model router](docs/adr/0017-model-router-v2.md).
+- **Backups and updates**: daily backups with restore, and updates from the app with automatic rollback.
 
 ## How it works
 
@@ -50,31 +52,28 @@ Also planned: shared skills and Slack.
 1. You talk to **SuperBot**, your main Bot.
 2. It hands work to focused Bots, like Developer, Researcher, or Inbox.
 3. Each Bot runs on the agent you picked for it.
-4. They all share **one Linux computer** on your VPS. Files and sign-ins stick around between tasks.
-
-## Meet the bots
-
-<p align="center">
-  <img src="docs/images/superbot-bots.png" alt="The 12 SuperBot robot avatars: waddle, drop, cloud, bean, onigiri, peanut, pebble, square, jelly, gem, gear, heart" width="100%">
-</p>
-
-Every Bot gets a robot. Pick one of 12 shapes and 11 colors when you create it.
+4. They all share **one Linux computer**, your server. Files and sign-ins stick around between tasks.
 
 ## Quick start
 
+You need Linux, Rust 1.89+, Node 22.12+, a C compiler, and an agent CLI (`claude`, `codex` or `pi`) installed and logged in as the user that will run SuperBot.
+
 ```sh
-npm --prefix web ci --ignore-scripts && npm --prefix web run build   # web app into web/dist (needs Node 22.12+)
-cargo build --release          # makes target/release/botd and target/release/botctl
-cp .env.example .env           # fill it in
+git clone https://github.com/giuseppe99barchetta/superbot.git && cd superbot
+npm --prefix web ci --ignore-scripts && npm --prefix web run build   # first: it goes inside botd
+cargo build --release
+cp .env.example .env && chmod 600 .env                               # set AUTH_PASSWORD and USER_NAME
 set -a; . ./.env; set +a
 ./target/release/botd
 ```
 
+Open <http://localhost:3000> and say hi.
+
+**To keep it running on a server, follow the [install guide](docs/install.md)**: service, access from your phone, Telegram, updates, backups, and common problems.
+
+> **Security.** Bots run commands without asking, as the user that runs `botd`. Use a machine of its own, set a long password, and never expose it directly to the internet: use a VPN or an SSH tunnel. See [Security](docs/install.md#security).
+
 To work on the web app: `npm --prefix web run dev` (proxies `/api` to `botd` on `PORT`), or `npm --prefix web run build -- --watch` with `WEB_DIR=web/dist`.
-
-Then open the web app and say hi to SuperBot. Install and log in to the agent CLIs you want (`claude`, `codex`, `pi`) as the same user that runs `botd`.
-
-Deploying on a VPS: see [Backend](docs/backend.md).
 
 ## Harness agnostic
 
@@ -102,14 +101,18 @@ Details: [VM specs](docs/background/grok-bot-computer-specs.md) and [running man
 
 ## Docs
 
+- [Install](docs/install.md): from an empty server to a running SuperBot.
+- [Backend](docs/backend.md): how the server works, and its API.
+- [Computer](docs/computer.md): the Bots' screens and browser.
+- [Desktop app](docs/desktop.md) and [its updates](docs/desktop-updates.md).
+- [Updates from the app](deploy/update/README.md).
+- [Architecture](docs/architecture.md) and the [decisions](docs/adr/).
 - [Grok Bot reference](docs/grok-bot-reference.md): what we are rebuilding.
-- [Architecture](docs/architecture.md): the plan and open decisions.
-- [Backend](docs/backend.md): how the server works, and how to run and deploy it.
 
 ## Status
 
-Early. Chat with Bots on Claude Code, Codex, or Pi works, with memory, routines, and Bot to Bot. Computer use and approvals work too (approvals are not enforced by the harness yet). Next: skills, a vault for secrets, and Slack.
+Early: it works, but expect rough edges. Not built yet: approvals enforced by the agent, a vault for secrets, limits per Bot on memory and CPU, and Slack. All Bots run as one Linux user.
 
-## License
+## Credits and license
 
-MIT
+[MIT](LICENSE), Copyright (c) 2026 David Ondrej. Original project: [davidondrej/superbot](https://github.com/davidondrej/superbot).
