@@ -181,15 +181,35 @@ async function drafts() {
   try {
     const a = await device(s), { id } = await a.call("POST", "/api/projects", { name: "Shop" }), get = async () => (await a.projects()).find((p) => p.id === id);
     const b = await a.context().newPage(); b.setDefaultTimeout(8000); b.on("pageerror", (e) => errors.push(String(e))); await b.goto(s.url);
-    const patch = "**/api/projects/*", open = async (p) => { await workspace(p); await openProject(p, "Shop"); return p.locator("#pn"); }, kept = () => a.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("notes:")).length);
+    const patch = "**/api/projects/*", open = async (p) => { await workspace(p); await openProject(p, "Shop"); return p.locator("#pn"); }, kept = () => a.evaluate(() => Object.entries(localStorage).filter(([k, v]) => k.startsWith("notes:") && "text" in JSON.parse(v)).length);
     const [na, nb] = await Promise.all([open(a), open(b)]);
     let go; const held = new Promise((r) => (go = r)); await a.route(patch, async (r) => { await held; await r.continue(); }); await b.route(patch, (r) => r.abort());
     await na.fill("From tab A"); await na.blur(); await nb.fill("From tab B"); await nb.blur(); await b.getByText("This browser keeps them.").waitFor();
     go(); await until("A is saved", async () => (await get()).notes === "From tab A"); await until("A drops its own", async () => await kept() === 1); ok(true, "two tabs: one is saved, the draft of the other stays");
     await a.unroute(patch); await b.unroute(patch); await b.reload(); await open(b); await b.locator(".clash").waitFor();
     ok(await nb.inputValue() === "From tab B" && (await b.locator(".clash").innerText()).includes("From tab A"), "after a reload both texts are there"); await b.getByRole("button", { name: "Keep mine" }).click(); await until("saved", async () => (await get()).notes === "From tab B" && await kept() === 0); ok(true, "chosen: nothing is left behind");
+    // A draft that failed here is taken over by a tab opened after; then the notes go back, or on: the old draft never comes again
+    let c = b, sent = 0; const count = (p) => p.on("request", (r) => { if (r.method() === "PATCH") sent++; }); count(a);
+    const fails = (r) => (r.request().method() === "PATCH" ? r.abort() : r.continue());
+    for (const last of ["online", "new"]) {
+      await na.fill("online"); await na.blur(); await until("online", async () => (await get()).notes === "online" && await kept() === 0);
+      await a.route(patch, fails); await na.fill("draft"); await na.blur(); await a.getByText("This browser keeps them.").waitFor();
+      await c.close(); c = await a.context().newPage(); c.setDefaultTimeout(8000); await c.goto(s.url); const nc = await open(c); await until("taken over", async () => (await get()).notes === "draft" && await kept() === 0);
+      ok(await until("A lets go", async () => await na.inputValue() === "draft" && !(await a.getByText("This browser keeps them.").count())), `${last}: a tab opened after saves the draft, the first lets it go`);
+      await nc.fill(last); await nc.blur(); await until("the last text", async () => (await get()).notes === last); await a.unroute(patch); sent = 0; count(c);
+      await a.context().setOffline(true); await a.waitForTimeout(100); await a.context().setOffline(false); await until("A follows", async () => await na.inputValue() === last);
+      await a.reload(); await open(a); await c.reload(); await open(c); await a.waitForTimeout(700);
+      ok(sent === 0 && (await get()).notes === last && await na.inputValue() === last && !(await a.locator(".clash").count()) && !(await c.locator(".clash").count()), `${last}: back on line and opened again, nothing is written or asked`, `${sent} PATCH, ${(await get()).notes}`);
+    }
+    await c.close();
+    // Saved, but the answer is lost; another device puts the notes back
+    await a.route(patch, async (r) => { if (r.request().method() !== "PATCH") return r.continue(); await r.fetch(); await r.abort(); });
+    await na.fill("no answer"); await na.blur(); await a.getByText("This browser keeps them.").waitFor(); await a.unroute(patch); const lost = await get(); ok(lost.notes === "no answer", "the answer is lost, the text arrived");
+    await a.call("PATCH", `/api/projects/${id}`, { revision: lost.revision, notes: "new" }); await a.reload(); await open(a); await a.locator(".clash").waitFor();
+    ok((await get()).notes === "new" && await na.inputValue() === "no answer", "put back elsewhere: asked, not written again"); await a.getByRole("button", { name: "Use the others" }).click(); await until("settled", async () => await kept() === 0);
+    await na.fill("From tab B"); await na.blur(); await until("saved", async () => (await get()).notes === "From tab B");
     // A backup, then two more texts here: one saved, one not
-    await b.close(); s.db((db) => db.exec(`VACUUM INTO '${s.root}/before.sqlite'`)); await a.reload(); await open(a);
+    s.db((db) => db.exec(`VACUUM INTO '${s.root}/before.sqlite'`)); await a.reload(); await open(a);
     await na.fill("New base"); await na.blur(); await until("the new base", async () => (await get()).notes === "New base"); await a.route(patch, (r) => r.abort()); await na.fill("Draft"); await na.blur(); await a.getByText("This browser keeps them.").waitFor();
     await s.down(); for (const x of ["-wal", "-shm"]) fs.rmSync(`${s.root}/data/app.sqlite${x}`, { force: true }); fs.cpSync(`${s.root}/before.sqlite`, `${s.root}/data/app.sqlite`); await s.up(); await a.unroute(patch);
     await a.goto(s.url); await a.locator("#login-password, .nav-item").first().waitFor(); if (await a.locator("#login-password").count()) { await a.locator("#login-password").fill(PASS); await a.locator("button.go").click(); } await open(a); await a.locator(".clash").waitFor();

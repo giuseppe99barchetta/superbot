@@ -903,7 +903,7 @@ test("a project changed elsewhere: the change is made again on theirs; past requ
   assert.equal(s.earlier.a, undefined);
 });
 
-const drafts = () => [...saved.keys()].filter((k) => k.startsWith("notes:"));
+const drafts = () => [...saved.keys()].filter((k) => k.startsWith("notes:") && "text" in JSON.parse(saved.get(k)!)); // the marks of settled ones aside
 test("notes: one request at a time, a conflict keeps both texts, and what isn't saved survives a reload", async () => {
   const { store } = await import("./store.svelte.ts");
   const { ProjectNotes } = await import("./projectnotes.svelte.ts");
@@ -1001,4 +1001,104 @@ test("notes: each page keeps its own unsaved text; a reload finds them all, one 
   assert.deepEqual([g.text, g.theirs], ["one", "from A"]); g.takeTheirs();
   const set = localStorage.setItem;
   try { localStorage.setItem = () => { throw new Error("full"); }; g.write("x"); assert.equal(g.kept, false, "not kept here: it isn't promised"); } finally { localStorage.setItem = set; }
+});
+
+/** Notes on a server that keeps them, and pages of one browser. `lost`: a write arrives, its answer doesn't. */
+async function notesWorld(notes: string) {
+  const { store } = await import("./store.svelte.ts");
+  const { ProjectNotes } = await import("./projectnotes.svelte.ts");
+  await chat();
+  const w = { notes, revision: 1, down: false, lost: false, patches: 0, hear: [] as ((e: object) => void)[] };
+  const now = () => proj("n", { notes: w.notes, revision: w.revision }) as any;
+  Object.defineProperty(routes, "/api/projects", { enumerable: true, configurable: true, get: () => (w.down ? new TypeError("offline") : { projects: [now()], threads: {} }) });
+  Object.defineProperty(routes, "/api/projects/n", { enumerable: true, configurable: true, get: () => {
+    w.patches++;
+    const b = bodies.at(-1);
+    if (b.revision !== w.revision) return stale(now());
+    w.notes = b.notes; w.revision++;
+    return w.lost ? new TypeError("no answer") : now();
+  } });
+  const page = async () => {
+    (globalThis as any).addEventListener = (type: string, f: (e: object) => void) => { if (type === "storage") w.hear.push(f); };
+    store.projects = [now()];
+    const n = new ProjectNotes(now()); delete (globalThis as any).addEventListener;
+    await flush();
+    return n;
+  };
+  /** What the other pages hear of the changes `f` makes to the browser's storage. */
+  const heard = async (f: () => unknown) => {
+    const before = new Map(saved); await f(); await flush();
+    for (const k of new Set([...before.keys(), ...saved.keys()])) if (before.get(k) !== saved.get(k)) for (const h of w.hear) h({ key: k, oldValue: before.get(k) ?? null, newValue: saved.get(k) ?? null });
+    await flush();
+  };
+  const set = (text: string) => { w.notes = text; w.revision++; }; // another device
+  return { w, page, heard, set, now };
+}
+
+for (const events of [true, false]) for (const last of ["online", "new"]) test(`notes: a draft another tab settled is over in its own tab too (${events ? "told" : "asleep meanwhile"}, then "${last}")`, async () => {
+  const { w, page, heard, now } = await notesWorld("online");
+  const a = await page();
+  w.down = true; a.write("draft"); await a.save(); w.down = false;
+  if (!events) w.hear.length = 0;
+  let b!: typeof a;
+  await heard(async () => { b = await page(); });
+  assert.deepEqual([w.notes, b.st, a.text === "draft"], ["draft", "saved", !events], "opened after, it goes on with the draft and saves it");
+  await heard(async () => { b.write(last); await b.save(); });
+  w.patches = 0;
+  await heard(() => a.save()); a.follow(now()); // back on line
+  const c = await page();
+  assert.deepEqual([w.notes, w.patches, a.text, a.theirs, a.st === "failed", c.text, c.theirs], [last, 0, last, null, false, last, null]);
+});
+
+test("notes: what was typed after another tab took the draft over is kept, and asked about", async () => {
+  const { w, page, heard, now } = await notesWorld("online");
+  const a = await page();
+  w.down = true; a.write("draft"); await a.save(); w.down = false;
+  const hear = w.hear.splice(0);
+  await page(); // saves "draft"
+  a.write("draft and more"); w.hear = hear;
+  const b = await page();
+  assert.deepEqual([b.text, b.theirs], ["draft and more", "draft"]);
+  await heard(() => b.takeTheirs()); a.follow(now());
+  assert.deepEqual([a.text, a.theirs, w.notes], ["draft", null, "draft"], "decided there: over here");
+});
+
+test("notes: typed on a draft that was settled, with the first text back on the server: asked, not written", async () => {
+  const { w, page } = await notesWorld("online");
+  const a = await page();
+  w.down = true; a.write("draft"); await a.save(); w.down = false; w.hear.length = 0;
+  const b = await page(); b.write("online"); await b.save();
+  w.patches = 0;
+  a.write("draft and more"); await a.save();
+  assert.deepEqual([w.patches, w.notes, a.theirs, a.text], [0, "online", "online", "draft and more"]);
+});
+
+test("notes: saved but the answer was lost, then put back elsewhere: neither the page nor a reload writes it again by itself", async () => {
+  const { w, page, set } = await notesWorld("online");
+  const a = await page();
+  w.lost = true; a.write("draft"); await a.save(); w.lost = false;
+  assert.deepEqual([w.notes, a.st], ["draft", "failed"]);
+  set("online"); w.patches = 0;
+  await a.save(); const b = await page();
+  for (const x of [a, b]) assert.deepEqual([x.text, x.theirs, w.patches, w.notes], ["draft", "online", 0, "online"]);
+  await b.keepMine();
+  assert.equal(w.notes, "draft", "the user's choice is written");
+});
+
+test("notes: a lost answer and nothing else: it is there, no second write", async () => {
+  const { w, page } = await notesWorld("online");
+  const a = await page();
+  w.lost = true; a.write("draft"); await a.save(); w.lost = false; w.patches = 0;
+  await a.save();
+  assert.deepEqual([w.patches, a.st, a.theirs, drafts()], [0, "saved", null, []]);
+});
+
+test("notes: a draft of a page that is gone is saved when nothing changed; another field changed while typing asks nothing", async () => {
+  const { w, page } = await notesWorld("online");
+  const a = await page();
+  w.down = true; a.write("draft"); await a.save(); w.down = false; w.hear.length = 0;
+  const b = await page();
+  assert.deepEqual([w.notes, b.st, b.theirs], ["draft", "saved", null]);
+  b.write("draft 2"); w.revision += 3; await b.save(); // its Bots, say
+  assert.deepEqual([w.notes, b.st, b.theirs], ["draft 2", "saved", null]);
 });
