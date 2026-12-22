@@ -958,12 +958,10 @@ export class Store {
     try { this.results[id] = await api.getTask(id); } catch { this.results[id] = "failed"; }
   }
 
-  /** A new task from a finished one, with `text` changed or as it was. Returns its id (toast, and selected in Tasks); throws the message. */
+  /** A new task from a finished one, with `text` changed or as it was. Returns its id: who asked opens it, if still there. Throws the message. */
   async retryTask(id: number, text?: string) {
     const { id: n } = await api.retryTask(id, text);
     this.toast(`Task #${n} started.`);
-    this.tasksSel = n;
-    if (this.phone && history.state?.task != null) history.replaceState({ ...history.state, task: n }, "");
     return n;
   }
 

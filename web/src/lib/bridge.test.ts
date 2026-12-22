@@ -33,10 +33,18 @@ test("what is over by a time, the last first: what the numbers count is what the
 });
 test("the job a card comes from: only when it can be just one, a task before the chat", () => {
   const run = jobs([task(1, "a", h(1), null), task(2, "a", h(1), null, { thread: 7 }), task(3, "a", h(1), null, { thread: 7 }), task(4, "b", h(1), null)], [{ bot: "b", from: h(1), to: null, costUsd: null, thread: 1, failed: false }, { bot: "c", from: h(1), to: null, costUsd: null, thread: null, failed: false }]);
-  assert.equal(askedBy({ bot: "a", thread: 1 }, run)?.task, 1);
-  assert.equal(askedBy({ bot: "a", thread: 7 }, run), undefined);
-  assert.equal(askedBy({ bot: "b", thread: 1 }, run)?.task, 4);
-  assert.equal(askedBy({ bot: "c" }, run)?.key, `cc-${h(1)}`);
+  const day = [card(20, "a", h(2)), card(21, "a", h(2), { thread: 7 }), card(22, "b", h(2)), card(23, "c", h(2), { thread: null })];
+  assert.equal(askedBy(20, run, day)?.task, 1);
+  assert.equal(askedBy(21, run, day), undefined);
+  assert.equal(askedBy(22, run, day)?.task, 4);
+  assert.equal(askedBy(23, run, day)?.key, `cc-${h(1)}`);
+});
+test("a card outlives its stopped task: the retry after it, and a task next to it, didn't ask", () => {
+  const day = [card(20, "a", h(2))], old = task(1, "a", h(1), h(3), { status: "cancelled" });
+  assert.equal(askedBy(20, jobs([old, task(9, "a", h(4), null)], []), day)?.task, 1);
+  assert.equal(askedBy(20, jobs([task(9, "a", h(4), null)], []), day), undefined);
+  assert.equal(askedBy(20, jobs([old, task(3, "a", h(1), null)], []), day), undefined, "two could have asked");
+  assert.equal(askedBy(20, jobs([task(1, "a", h(1), null)], []), []), undefined, "the server didn't say when it asked yet");
 });
 test("a job a Bot gave itself has no asker; a chat run ends as done", () => {
   assert.equal(all.find((j) => j.task === 3)!.from, null);

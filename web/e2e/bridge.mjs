@@ -1,5 +1,5 @@
 // The Bridge: mock API + SSE over the built app, an invented day at a fixed clock. Needs `npm run build`; Playwright via env PW, axe-core via env AXE (optional).
-// Screenshots to $SHOTS. Run: node e2e/bridge.mjs [dark|light|times|pile|swipe|keys|approve|states|tasks|task|usage|phone|many ...]   (no group = all, side by side)
+// Screenshots to $SHOTS. Run: node e2e/bridge.mjs [dark|light|times|pile|swipe|keys|approve|states|tasks|task|usage|phone|races|many ...]   (no group = all, side by side)
 import http from "node:http"; import fs from "node:fs"; import path from "node:path";
 const { chromium } = await import(process.env.PW ?? "playwright");
 const dist = new URL("../dist/", import.meta.url).pathname, shots = process.env.SHOTS ?? "shots"; fs.mkdirSync(shots, { recursive: true });
@@ -38,7 +38,7 @@ const USAGE = () => [["dev", 2.56, 5, 2.4e6], ["arch", 1.44, 0, 1.2e6], ["lead",
 const RESULT = "**Ready to merge.** Two small notes.\n\n" + "A longer line of the result. ".repeat(30);
 
 function world({ n = 10, quiet = false, password = true, busy = false, many = 0, unread = ["des", "pers"], paused = {}, expires = { 61: "14:44", 62: "14:54", 63: "14:57" } } = {}) {
-  const w = { posts: [], calls: [], tasks: TASKS(), cards: CARDS(), runs: RUNS(), threads: THREADS(), down: false, slow: 0, usage: USAGE(), usageDown: false, week: [] };
+  const w = { posts: [], calls: [], tasks: TASKS(), cards: CARDS(), runs: RUNS(), threads: THREADS(), down: false, slow: 0, usage: USAGE(), usageDown: false, week: [], slowRetry: 0 };
   if (quiet) { w.tasks = w.tasks.filter((t) => t.finishedAt); w.cards = w.cards.filter((c) => c.answeredAt || c.expiredAt); w.runs = w.runs.filter((r) => r.to); }
   if (busy) BOTS.slice(1, n).forEach(([id], i) => w.tasks.push(J(500 + i, i % 3 ? "lead" : BOTS[(i % 8) + 1][0], id, `A long job title for number ${i}`, "14:00", null, null, { thread: (i % 5) + 1 })));
   for (let i = 0; i < many; i++) w.tasks.push(J(600 + i, "lead", BOTS[1 + (i % 9)][0], `Small job ${i}`, new Date(hm("08:00") + i * 18e4).toTimeString().slice(0, 5), new Date(hm("08:02") + i * 18e4).toTimeString().slice(0, 5), .01));
@@ -64,7 +64,7 @@ function world({ n = 10, quiet = false, password = true, busy = false, many = 0,
     { const m = u.match(/^\/api\/tasks\/(\d+)(\/\w+)?$/), t = m && [...w.tasks, ...w.week, ...(w.old ?? [])].find((x) => x.id === +m[1]);
       if (m && !m[2]) return t ? json(r, { ...t, text: `Do this: ${t.title}`, result: t.status === "done" ? RESULT : null, draft: t.finishedAt ? undefined : "What it writes **now**", usage: { input: 1000, output: 50, costUsd: t.costUsd, costUnknownRuns: 1 } }) : json(r, { error: "no such task" }, 404);
       if (m?.[2] === "/messages") return json(r, !t ? [] : [{ id: 1, botId: t.bot, role: "bot", text: "First step done", question: null, error: false, fromBot: null, replyTo: t.id, progress: true, thread: 1, at: t.createdAt }]);
-      if (m?.[2] === "/retry") { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { w.posts.push([u, b]); w.tasks.push({ ...t, id: 950 + w.posts.length - 1, status: "running", startedAt: NOW, finishedAt: null, text: JSON.parse(b).text ?? t.text }); const id = w.tasks.at(-1).id; json(r, { id }, 202); w.send({ type: "task", id, bot: t.bot, status: "running" }); }); return; } }
+      if (m?.[2] === "/retry") { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { w.posts.push([u, b]); w.tasks.push({ ...t, id: 950 + w.posts.length - 1, status: "running", startedAt: NOW, finishedAt: null, text: JSON.parse(b).text ?? t.text }); const id = w.tasks.at(-1).id; setTimeout(() => json(r, { id }, 202), w.slowRetry); w.send({ type: "task", id, bot: t.bot, status: "running" }); }); return; } }
     if (u === "/api/day") return json(r, { runs: w.runs, cards: w.cards });
     if (u === "/api/threads") return json(r, w.threads);
     if (u.endsWith("/messages") && q.method === "POST") { let b = ""; q.on("data", (d) => (b += d)).on("end", async () => { b = JSON.parse(b); w.posts.push([b.answer?.messageId, b.answer?.dismiss ? "dismiss" : b.answer?.option]); await wait(w.slow);
@@ -86,11 +86,11 @@ function world({ n = 10, quiet = false, password = true, busy = false, many = 0,
 
 const br = await chromium.launch(), servers = [];
 const WIDE = { width: 1440, height: 900 }, SMALL = { width: 1280, height: 800 }, PHONE = { width: 390, height: 844 };
-async function open(o = {}, vp = WIDE, { scheme = "dark", motion = "no-preference", ready = true } = {}) {
+async function open(o = {}, vp = WIDE, { scheme = "dark", motion = "no-preference", ready = true, time = NOW } = {}) {
   const w = o.srv ? o : world(o); servers.push(w.srv);
   const phone = vp.width < 720, ctx = await br.newContext({ viewport: vp, colorScheme: scheme, reducedMotion: motion, hasTouch: phone, isMobile: phone, deviceScaleFactor: phone ? 2 : 1 });
   const p = await ctx.newPage(); p.setDefaultTimeout(5000); p.on("pageerror", (e) => ok(false, "page error: " + String(e.stack).slice(0, 500)));
-  await p.clock.install({ time: NOW });
+  await p.clock.install({ time });
   await p.goto(w.url);
   await p.locator(".nav-item", { hasText: "Bridge" }).click();
   if (ready) await p.locator(".stage").waitFor();
@@ -360,6 +360,33 @@ GROUPS.phone = async () => {
   await row(p, "Review bulk").tap(); await p.locator(".tk h2").waitFor(); await p.locator('[aria-label="Close task"]').tap(); await p.waitForTimeout(400); ok(await p.locator(".tl").isVisible(), "Close does the same"); await p.goBack(); await p.waitForTimeout(400); ok(await p.locator(".app").getAttribute("data-view") === "list", "then Back goes to the list of Bots");
   ok(await p.locator(".side-nav .nav-item").count() === 3 && await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "three tabs there"); await shot(p, "menu-390");
   await p.locator(".nav-item", { hasText: "Bridge" }).tap(); await p.waitForTimeout(400); await seg(p, "Day"); ok(await p.locator(".log").isVisible() && await p.locator(".br-lanes").isVisible(), "Day: lanes and log"); await p.locator('.ln-bar[data-key="t411"]').tap(); await p.locator(".tk h2").waitFor(); await p.goBack(); await p.waitForTimeout(350); await seg(p, "Decide"); ok(await p.locator(".pile").isVisible(), "Decide: the pile");
+};
+
+// What comes late must not move what is open by then, nor take another job's place under the finger.
+GROUPS.races = async () => {
+  const which = (p) => p.locator(".tk-id").innerText(), at = (p) => p.evaluate(() => history.state?.task ?? null), started = (p, n) => p.locator(".toast", { hasText: `Task #${n} started` }).first().waitFor();
+  const retry = (p) => p.locator(".tk .btn", { hasText: "Retry" }).first().tap(), show = async (p, t) => { await row(p, t).tap(); await p.locator(".tk h2", { hasText: t }).waitFor(); await p.waitForTimeout(450); };
+  const phone = async () => { const w = world(); w.slowRetry = 1500; const { p } = await open(w, PHONE); await seg(p, "Tasks"); await show(p, "Review bulk import"); return { p, w }; };
+  await Promise.all([async () => { const { p, w } = await phone(); await retry(p); await p.goBack(); await p.waitForTimeout(350); await show(p, "Spec for CSV export"); await started(p, 950); await p.waitForTimeout(200);
+    ok(await which(p) === "#412" && await at(p) === 412, "a late Retry leaves the task opened meanwhile, in the history too", `${await which(p)} ${await at(p)}`); await p.locator(".tk .btn", { hasText: "Stop" }).tap(); await p.waitForTimeout(150); ok(w.posts.at(-1)[0] === "/api/tasks/412/cancel", "and Stop stops that one", w.posts.at(-1)[0]); },
+  async () => { const { p } = await phone(); await retry(p); await p.goBack(); await started(p, 950); await p.waitForTimeout(200); ok(await p.locator(".br-bot").count() === 0 && await at(p) === null, "a late Retry opens nothing once closed"); },
+  async () => { const { p } = await phone(); await retry(p); await p.goBack(); await p.waitForTimeout(350); await p.locator(".tl section:has(#tl-done) .tl-row1", { hasText: "Review bulk import" }).tap(); await started(p, 950); await p.waitForTimeout(200); ok(await which(p) === "#404", "nor in the same task opened again", await which(p)); },
+  async () => { const { p, w } = await phone(); w.slowRetry = 0; await retry(p); await p.waitForFunction(() => { const e = document.querySelector(".tk .danger-quiet"); e?.click(); return !!e; }, null, { polling: "raf" }); await p.waitForTimeout(150); ok(w.posts.length === 1, "a second tap on Retry doesn't stop the new task", JSON.stringify(w.posts));
+    await p.waitForTimeout(450); await p.locator(".tk .btn", { hasText: "Stop" }).tap(); await p.waitForTimeout(150); ok(w.posts.at(-1)[0] === "/api/tasks/950/cancel", "a real tap does"); },
+  async () => { const { p, w } = await phone(); w.slowRetry = 0; const change = async () => { await p.locator(".tk .btn", { hasText: "Change and retry" }).tap(); return p.locator("dialog[open] textarea"); }; await (await change()).fill("Other"); await p.locator("dialog[open] .dlg-go").tap(); await p.locator(".tk-id", { hasText: "#950" }).waitFor(); await p.waitForTimeout(300);
+    ok(await at(p) === 950 && await p.evaluate(() => !history.state.dlg), "Change and retry: the history has the new task", await p.evaluate(() => JSON.stringify(history.state))); await p.goBack(); await p.waitForTimeout(400); ok(await p.locator(".br-bot").count() === 0 && await p.locator(".tl").isVisible(), "and one Back closes it"); },
+  async () => { const { p } = await phone(); const change = () => p.locator(".tk .btn", { hasText: "Change and retry" }).tap(), box = p.locator("dialog[open] textarea"); await change(); await box.fill("First"); await p.locator("dialog[open] .dlg-go").tap(); await p.locator("dialog[open] .btn", { hasText: "Cancel" }).tap(); await p.waitForTimeout(200); await change(); await box.fill("Second"); await started(p, 950); await p.waitForTimeout(200);
+    ok(await box.count() === 1 && await box.inputValue() === "Second", "a late answer doesn't close the form opened again"); },
+  async () => { const { p, w } = await open(); await p.locator('.node:visible[aria-label^="Architect"]').click(); await p.waitForTimeout(500); const n = await p.locator(".job").count(); Object.assign(w.tasks.find((t) => t.id === 412), { status: "done", finishedAt: NOW }); w.send({ type: "task", id: 412, bot: "arch", status: "done" });
+    await p.waitForFunction((n) => { const l = document.querySelectorAll(".job"); if (l.length !== n - 1) return false; l[0].querySelector(".danger-quiet").click(); return true; }, n, { polling: "raf" }); await p.waitForTimeout(150); ok(n === 2 && !w.posts.length, "a Bot's jobs move up: a tap meant for the one that ended stops nothing", JSON.stringify(w.posts)); },
+  async () => { // Stop leaves the approval open; the retry has the same Bot and thread
+    const w = world(); Object.assign(w.tasks.find((t) => t.id === 411), { status: "cancelled", finishedAt: hm("14:25") }); const { p } = await open(w, PHONE); await seg(p, "Tasks"); await show(p, "Release 2.4"); await retry(p); await p.locator(".tk-id", { hasText: "#950" }).waitFor(); await p.locator(".in-head .pill", { hasText: "Running" }).waitFor(); await p.waitForTimeout(400);
+    ok(await p.locator(".tk .notice").count() === 0, "an approval from before isn't the new task's"); await shot(p, "old-approval-390"); await p.goBack(); await p.waitForTimeout(350); ok(!/Approval/.test(await row(p, "Release 2.4").innerText()), "nor in the list"); await seg(p, "Decide"); await p.locator(".behind button", { hasText: "Developer" }).tap(); await p.waitForTimeout(600);
+    ok(/Push release/.test(await title(p)) && !/#950/.test(await p.locator(".pile").innerText()), "it waits in the pile, with no task's name"); },
+  async () => { // 00:15: the map still shows the last hour, "today" is new
+    const w = world({ quiet: true }), y = J(500, "lead", "dev", "Late job", "23:30", "23:50", .5); w.tasks = [y, J(501, "lead", "arch", "Night job", "23:40", null, null)].map((t) => ({ ...t })); w.cards = []; w.runs = []; const { p } = await open(w, WIDE, { time: hm("24:15") });
+    ok(await p.locator(".ln-bar").count() === 2, "after midnight the last hour is still on the map"); ok(await p.locator(".nums [data-k=done]").count() === 0 && await num(p, "run") === 1, "but yesterday's job isn't done today"); await seg(p, "Tasks"); ok(await p.locator(".tl .tl-row1").count() === 1, "nor in Today's list"); await shot(p, "midnight-1440"); },
+  ].map((f) => f().catch((e) => ok(false, `races: ${e.message.split("\n").slice(0, 3).join(" ")} ${e.stack.match(/bridge\.mjs:\d+/)?.[0]}`))));
 };
 
 // A full day: 120 tasks more.

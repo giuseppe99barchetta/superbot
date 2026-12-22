@@ -26,8 +26,7 @@
   const b = $derived(task ? store.bot(task.bot) : undefined);
   const said = $derived(store.taskMessages[id]);
   const th = $derived(task?.thread ? store.requests[task.thread] : undefined);
-  const running = $derived(all.filter((j) => j.st === "run"));
-  const card = $derived(task?.status === "running" ? store.cards.find((c) => askedBy({ bot: c.botId, thread: c.thread }, running)?.task === id) : undefined);
+  const card = $derived(task?.status === "running" ? store.cards.find((c) => askedBy(c.id, all, store.day?.cards)?.task === id) : undefined);
   const titleOf = (n: number) => all.find((j) => j.task === n)?.title ?? `#${n}`;
   $effect(() => { if (!store.results[id]) store.loadResult(id); });
   $effect(() => { if (!store.taskMessages[id]) store.loadTaskMessages(id); });
@@ -47,15 +46,28 @@
   $effect(() => { title?.focus({ preventScroll: true }); });
   // Retry: one click, one task; the button waits for the answer. "Change and retry": the same with the text changed.
   let retrying = $state(false), relaunch = $state<TextDialog>();
+  let here = true; // this panel, on this task: an answer that comes later must not move what is open by then
+  $effect(() => () => { here = false; });
+  const follow = (n: number) => { if (here) store.openTask(n); };
+  // Stop and Retry take each other's place: a tap meant for the one before does nothing.
+  const over = $derived(!!task?.finishedAt);
+  let since = 0;
+  $effect(() => { void over; since = performance.now(); });
+  const settled = () => performance.now() - since > 400;
   async function retry() {
-    if (retrying) return;
+    if (retrying || !settled()) return;
     retrying = true;
-    try { await store.retryTask(id); } catch (err) { store.toast(err instanceof Error ? err.message : String(err)); }
+    try { follow(await store.retryTask(id)); } catch (err) { store.toast(err instanceof Error ? err.message : String(err)); }
     retrying = false;
   }
+  let allowing = $state(false);
   async function allow(root: number) {
-    try { await api.allowBudget(root, 5); store.toast(`Chain #${root} may spend $5 more.`); await store.loadResult(id); }
+    if (allowing) return;
+    allowing = true;
+    const of = id; // the prop follows the open task
+    try { await api.allowBudget(root, 5); store.toast(`Chain #${root} may spend $5 more.`); await store.loadResult(of); }
     catch (e) { store.toast(e instanceof Error ? e.message : String(e)); }
+    allowing = false;
   }
 </script>
 
@@ -85,14 +97,14 @@
     {:else if full === "failed"}<p class="dim">Couldn't load its result. <button type="button" class="link" onclick={() => store.loadResult(id)}>Try again</button></p>{/if}
 
     {#if !past}
-      {#if detail?.chainOver}{@const over = detail.chainOver}<p class="notice" role="status"><Icon name="info" /><span>Chain #{over.root} is over its budget: {money(over.chainUsd)} of {money(over.hardUsd)}. It gets no new run.</span>{#if store.password}<button type="button" class="btn" disabled={offline} onclick={() => allow(over.root)}>Allow $5 more</button>{/if}</p>{/if}
+      {#if detail?.chainOver}{@const chain = detail.chainOver}<p class="notice" role="status"><Icon name="info" /><span>Chain #{chain.root} is over its budget: {money(chain.chainUsd)} of {money(chain.hardUsd)}. It gets no new run.</span>{#if store.password}<button type="button" class="btn" disabled={allowing || offline} onclick={() => allow(chain.root)}>Allow $5 more</button>{/if}</p>{/if}
       {#if b}<Notes run={id} bot={b} running={task.status === "running"} steers={task.steers ?? false} nested={task.nested} thread={task.thread} />{/if}
       <div class="row-btns">
         {#if task.finishedAt}
           <button type="button" class="btn" disabled={retrying || offline} onclick={retry}><Icon name="retry" /><span>Retry</span></button>
-          <button type="button" class="btn" disabled={offline} onclick={() => relaunch?.open({ text: detail?.text ?? task.text ?? "" })}>Change and retry</button>
+          <button type="button" class="btn" disabled={offline} onclick={() => settled() && relaunch?.open({ text: detail?.text ?? task.text ?? "" })}>Change and retry</button>
         {:else}
-          <button type="button" class="btn danger-quiet" disabled={offline} aria-disabled={store.stops[id] === true} onclick={() => store.stopRun(String(id))}><Icon name="stop" /><span>{store.stops[id] === true ? "Stopping…" : "Stop"}</span></button>
+          <button type="button" class="btn danger-quiet" disabled={offline} aria-disabled={store.stops[id] === true} onclick={() => { if (settled()) store.stopRun(String(id)); }}><Icon name="stop" /><span>{store.stops[id] === true ? "Stopping…" : "Stop"}</span></button>
         {/if}
         {#if detail?.result}<button type="button" class="btn-icon" aria-label="Download the result" title="Download the result" onclick={() => downloadText(`task-${id}.md`, detail!.result!)}><Icon name="download" /></button>{/if}
         <button type="button" class="btn-ghost" onclick={() => move("view", () => store.openChat(task.bot))}>Open chat</button>
@@ -129,4 +141,4 @@
   {/if}
 </div>
 <TextDialog bind:this={relaunch} title="Change and retry" submit="Start" textLabel="Task text" hint="A new task starts with this text; the old one stays as it was."
-  onsubmit={async ({ text }) => { await store.retryTask(id, text); }} />
+  onsubmit={async ({ text }) => { const n = await store.retryTask(id, text); return () => follow(n); }} />

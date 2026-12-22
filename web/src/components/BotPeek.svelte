@@ -20,6 +20,10 @@
   // What you were writing to a run that ended meanwhile.
   const unsent = $derived(Object.entries(store.noteDrafts).filter(([run, d]) => d.bot === bot.id && d.open && d.text.trim() && !s.jobs.some((j) => (j.task ?? bot.run) === +run)).map(([run]) => +run));
   const offline = $derived(!store.online || store.stale);
+  // When a job ends the next one takes its place: a tap meant for the one before stops nothing.
+  const shown = $derived(s.jobs.map((j) => j.key).join());
+  let since = 0;
+  $effect(() => { void shown; since = performance.now(); });
 
   let version = $state(Date.now()), seen = $state(false);
   $effect(() => { const timer = setInterval(() => { if (!document.hidden) version = Date.now(); }, 15_000); return () => clearInterval(timer); });
@@ -64,7 +68,7 @@
       </dl>
       {#if live}
         {#if j.task ?? bot.run}{@const run = (j.task ?? bot.run)!}{#key run}<Notes {run} {bot} chat={j.task === null} running steers={(j.task === null ? bot.steers : task(j)?.steers) ?? false} nested={task(j)?.nested} thread={j.thread} />{/key}{/if}
-        <div class="row-btns"><button type="button" class="btn danger-quiet" aria-disabled={store.stops[key] === true} disabled={offline} onclick={() => store.stopRun(key)}><Icon name="stop" /><span>{store.stops[key] === true ? "Stopping…" : "Stop"}</span><span class="sr-only">: {j.title}</span></button></div>
+        <div class="row-btns"><button type="button" class="btn danger-quiet" aria-disabled={store.stops[key] === true} disabled={offline} onclick={() => { if (performance.now() - since > 400) store.stopRun(key); }}><Icon name="stop" /><span>{store.stops[key] === true ? "Stopping…" : "Stop"}</span><span class="sr-only">: {j.title}</span></button></div>
         {#if typeof store.stops[key] === "string"}<p class="dim" role="alert">Couldn't stop it: {store.stops[key]}</p>{/if}
       {/if}
     </section>

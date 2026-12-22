@@ -27,9 +27,9 @@
   }
   async function send() {
     if (!d?.text.trim() || d.busy || offline) return;
-    const mode: NoteMode = live ? "live" : later;
+    const mode: NoteMode = live ? "live" : later, to = run, who = bot.id; // the props follow the open panel, the question below doesn't
     if (mode === "restart" && !(await ask({ title: `Stop ${bot.name} and start again?`, text: "What it is doing right now is cut off. It then goes on from there, with your note.", ok: "Stop and restart", danger: true }))) return;
-    if (await store.sendNote(run, bot.id, mode)) opener?.focus();
+    if (await store.sendNote(to, who, mode)) opener?.focus();
   }
   function keydown(e: KeyboardEvent) {
     if (e.key === "Escape" && !e.isComposing) { e.preventDefault(); e.stopPropagation(); show(false); return; }

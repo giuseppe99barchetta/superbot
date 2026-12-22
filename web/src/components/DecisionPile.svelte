@@ -150,7 +150,7 @@
   }
   const screen = (c: Card) => move("view", () => { store.openChat(c.botId); store.openScreen(); });
 
-  const jobOf = (c: Card) => { const j = askedBy({ bot: c.botId, thread: c.thread }, jobs.filter((x) => x.st === "run")); return j?.task != null ? j : undefined; };
+  const jobOf = (c: Card) => { const j = askedBy(c.id, jobs, store.day?.cards); return j?.task != null && j.st === "run" ? j : undefined; };
   const askedAt = (c: Card) => store.day?.cards.find((x) => x.id === c.id)?.at;
 </script>
 

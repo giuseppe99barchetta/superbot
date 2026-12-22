@@ -31,7 +31,7 @@
   const all = $derived(jobs(store.board ?? [], store.day?.runs ?? []));
   const cards = $derived(merge(store.day?.cards ?? [], store.cards, end));
   const start = $derived(dayStart(end, all, cards));
-  const now = $derived(at({ bots: store.bots, jobs: all, cards }, t, start, botState));
+  const now = $derived(at({ bots: store.bots, jobs: all, cards }, t, midnight(t ?? end), botState)); // the map may start before midnight, "today" doesn't
   const bots = $derived(store.bots.filter((b) => !b.hidden || now.bots[b.id].st)); // a hidden Bot shows while it does something
   const log = $derived(events(all, cards, start));
   const cursor = $derived(t ?? end);

@@ -39,10 +39,10 @@ export function merge(day: DayCard[], open: Card[], now: number): DayCard[] {
 export interface Now {
   /** null: live. */
   t: number | null;
-  running: Job[]; queued: Job[]; /** Over since the day started, the last one first. */ ended: Job[]; open: DayCard[]; spent: number;
+  running: Job[]; queued: Job[]; /** Over since `since`, the last one first. */ ended: Job[]; open: DayCard[]; spent: number;
   bots: Record<string, { st: BotState; jobs: Job[]; queued: Job[]; ask?: DayCard; last?: Job; out: number }>;
 }
-/** The Bridge at time `t`; null is live, where a Bot's state is the one the whole app shows. `since`: where the day starts. */
+/** The Bridge at time `t`; null is live, where a Bot's state is the one the whole app shows. `since`: from when what is over counts. */
 export function at(data: { bots: Bot[]; jobs: Job[]; cards: DayCard[] }, t: number | null, since: number, state: (b: Bot) => BotState): Now {
   const T = t ?? Infinity, past = (x: number | null) => x !== null && x <= T;
   const running = data.jobs.filter((j) => (t === null ? j.st === "run" : past(j.start) && !past(j.end)));
@@ -59,9 +59,12 @@ export function at(data: { bots: Bot[]; jobs: Job[]; cards: DayCard[] }, t: numb
   return { t, running, queued, ended, open, spent: ended.reduce((n, j) => n + (j.cost ?? 0), 0), bots };
 }
 
-/** The job a card comes from, when there is just one it can be: a task says more than the chat. */
-export function askedBy(c: { bot: string; thread?: number | null }, running: Job[]): Job | undefined {
-  const all = running.filter((j) => j.bot === c.bot && j.thread === (c.thread ?? null)), tasks = all.filter((j) => j.task !== null), l = tasks.length ? tasks : all;
+/** The job a card comes from, when there is just one it can be: a task says more than the chat. It was running when the card
+ *  was made, by the server's own time (`day`): a card outlives a stopped task, and must not pass to the next one. */
+export function askedBy(id: number, jobs: Job[], day: DayCard[] = []): Job | undefined {
+  const c = day.find((x) => x.id === id);
+  if (!c) return undefined;
+  const all = jobs.filter((j) => j.bot === c.bot && j.thread === (c.thread ?? null) && j.start !== null && j.start <= c.at && (j.end === null || j.end >= c.at)), tasks = all.filter((j) => j.task !== null), l = tasks.length ? tasks : all;
   return l.length === 1 ? l[0] : undefined;
 }
 

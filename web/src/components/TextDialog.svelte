@@ -6,17 +6,18 @@
 
   let { title, submit, nameLabel, textLabel = "Text", hint = "", onsubmit }: {
     title: string; submit: string; nameLabel?: string; textLabel?: string; hint?: string;
-    /** Throws the message to show; resolves to close. */
-    onsubmit: (v: { name: string; text: string }) => Promise<unknown>;
+    /** Throws the message to show; resolves to close, and to what to do once closed (it may take this dialog off the page). */
+    onsubmit: (v: { name: string; text: string }) => Promise<void | (() => void)>;
   } = $props();
 
   let dialog = $state<HTMLDialogElement>();
   let shown = $state(false); // the form exists only while the dialog is open: a closed one adds no fields to the page
   let name = $state(""), text = $state(""), error = $state(""), busy = $state(false);
   const id = $props.id();
+  let turn = 0, then: void | (() => void); // closed and opened again: an answer to the time before is not for this one
 
   export async function open(v: { name?: string; text?: string } = {}) {
-    name = v.name ?? ""; text = v.text ?? ""; error = ""; busy = false; shown = true;
+    name = v.name ?? ""; text = v.text ?? ""; error = ""; busy = false; shown = true; turn++; then = undefined;
     await tick(); // the form first: showModal() gives the focus to its autofocus (Cancel)
     dialog?.showModal();
   }
@@ -24,13 +25,14 @@
     e.preventDefault();
     if (busy || !text.trim() || (nameLabel && !name.trim())) return;
     busy = true; error = "";
-    try { await onsubmit({ name: name.trim(), text }); dialog?.close(); }
-    catch (err) { error = err instanceof Error ? err.message : String(err); }
-    busy = false;
+    const mine = turn;
+    try { const next = await onsubmit({ name: name.trim(), text }); if (mine === turn && dialog?.open) { then = next; dialog.close(); } }
+    catch (err) { if (mine === turn) error = err instanceof Error ? err.message : String(err); }
+    if (mine === turn) busy = false;
   }
 </script>
 
-<dialog class="dlg" bind:this={dialog} aria-labelledby="{id}-t" closedby="any" onclose={() => (shown = false)} onclick={(e) => { if (e.target === dialog) dialog?.close(); }}>
+<dialog class="dlg" bind:this={dialog} aria-labelledby="{id}-t" closedby="any" onclose={() => { shown = false; then?.(); }} onclick={(e) => { if (e.target === dialog) dialog?.close(); }}>
   {#if shown}<form onsubmit={send}>
     <header><h2 id="{id}-t">{title}</h2><button type="button" class="btn-icon" aria-label="Close" onclick={() => dialog?.close()}><Icon name="close" /></button></header>
     {#if nameLabel}

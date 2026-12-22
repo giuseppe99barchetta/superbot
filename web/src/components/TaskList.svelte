@@ -19,7 +19,7 @@
   $effect(() => { if (week) { void store.board; loadWeek(); } }); // again on every task update
 
   const ended = $derived((week && weekly ? jobs(weekly, []).filter((j) => j.end !== null).sort((a, b) => b.end! - a.end!) : now.ended).filter((j) => j.task !== null));
-  const asks = $derived(new Map(now.open.map((c) => [askedBy(c, now.running)?.key, c] as [string | undefined, DayCard])));
+  const asks = $derived(new Map(now.open.map((c) => [askedBy(c.id, all, store.day?.cards)?.key, c] as [string | undefined, DayCard])));
   const groups = $derived(([
     ["run", "Running", [...now.running].sort((a, b) => Number(asks.has(b.key)) - Number(asks.has(a.key)) || a.start! - b.start!)],
     ["queued", "Up next", now.queued],

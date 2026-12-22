@@ -635,16 +635,17 @@ test("taskDraft: set by events, \"\" replaces (final), cleared when the task end
   assert.equal(taskDraft[8], "x", "a running update keeps the live text");
 });
 
-test("retryTask: posts the new text (or {}), toasts, selects the new task; a refusal throws its message", async () => {
+test("retryTask: posts the new text (or {}), toasts, and leaves what is open alone; a refusal throws its message", async () => {
   const s = fresh();
   await s.load();
   routes["/api/tasks/5/retry"] = { id: 9 };
+  s.tasksSel = 7; // opened while the answer was on its way
   assert.equal(await s.retryTask(5), 9);
-  assert.equal(s.tasksSel, 9);
+  assert.equal(s.tasksSel, 7);
   assert.ok(s.toasts.at(-1)!.text.includes("#9"));
   routes["/api/tasks/6/retry"] = refuse(409, "Task is still open");
   await assert.rejects(s.retryTask(6, "new text"), /still open/);
-  assert.equal(s.tasksSel, 9);
+  assert.equal(s.tasksSel, 7);
 });
 
 test("budget: PUT updates the Bot (also clearing to null); the budget event is a toast with the Bot's name", async () => {
