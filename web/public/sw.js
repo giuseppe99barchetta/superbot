@@ -93,8 +93,11 @@ self.addEventListener("push", (e) => {
   // One at a time: Chrome forgets a notification that is being shown while getNotifications() reads the list.
   e.waitUntil(shown = shown.catch(() => {}).then(async () => {
     await self.registration.showNotification(TITLES[d.k] ?? "SuperBot", { body: "Open SuperBot to read it.", icon: "/icon-192.png", data, ...(tag && { tag, renotify: true }) });
-    // The icon's number while the app is closed: the chats with a notification. Open, the app sets the exact one.
+    // The icon's number while the app is closed: the chats with a notification. A page in view sets the exact one; one in the background, if awake, right after.
+    const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    if (pages.some((c) => c.visibilityState === "visible")) return;
     const chats = new Set((await self.registration.getNotifications()).map((n) => n.data?.chat).filter(Boolean));
     if (chats.size) await self.navigator.setAppBadge?.(chats.size);
+    for (const c of pages) c.postMessage({ type: "badge" });
   }));
 });

@@ -1,6 +1,7 @@
 // Service worker (public/sw.js) from the page's side: register it, offer the update, wipe its caches, open what a notification points at.
 import { OPEN_CHAT } from "./desktop.ts";
 import { closeDialogs } from "./nav.ts";
+import { badge } from "./notify.ts";
 import type { Store } from "./store.svelte.ts";
 
 /** Only where browsers allow it (https, localhost) and only in the built app: `vite dev` would serve the unprocessed worker. */
@@ -43,6 +44,7 @@ export function register(store: Store) {
   const sw = navigator.serviceWorker;
   sw.addEventListener("message", (e) => { if (e.data?.type === "open") open(store, e.data); });
   sw.addEventListener("message", (e) => { if (e.data?.type === "update") offerOn(store, () => location.reload()); });
+  sw.addEventListener("message", (e) => { if (e.data?.type === "badge" && store.syncedAt) badge(store.waiting); }); // the worker's was a guess
   const build = document.querySelector<HTMLMetaElement>('meta[name="build"]')?.content;
   // Tells a new worker which version this page is: if another, it answers "update". Never one that was waiting before this
   // page opened: the page comes from the network, so it is not older than that one.

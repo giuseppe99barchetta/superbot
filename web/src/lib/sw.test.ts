@@ -16,14 +16,14 @@ function boot(net: (u: string, signal?: AbortSignal) => Promise<Response>, wait:
     delete: async (n: string) => store.delete(n),
     match: async (k: string, o: { cacheName: string }) => store.get(o.cacheName)?.get(k)?.clone(),
   };
-  const win = { url: ORIGIN + "/", focus: async () => { if (self.refuse) throw new Error("not allowed"); }, postMessage: (m: unknown) => posted.push(m) };
+  const win = { url: ORIGIN + "/", visibilityState: "hidden", focus: async () => { if (self.refuse) throw new Error("not allowed"); }, postMessage: (m: unknown) => posted.push(m) };
   const self: any = {
     addEventListener: (t: string, f: (e: any) => void) => (on[t] = f), location: { origin: ORIGIN }, registration: { showNotification: async (t: string, o: any) => void shown.push([t, o]), getNotifications: async () => shown.map(([, o]) => o) }, navigator: { setAppBadge: async (n: number) => (self.badge = n) }, skipWaiting: () => (self.skipped = true),
     clients: { claim: async () => {}, matchAll: async () => (self.noWindow ? [] : [win]), openWindow: async (u: string) => void opened.push(u) },
   };
   const code = readFileSync(new URL("../../public/sw.js", import.meta.url), "utf8").replace("__BUILD__", "v1");
   vm.runInNewContext(code, { self, caches, fetch: (r: Request | string, o?: RequestInit) => net(typeof r === "string" ? r : r.url, o?.signal ?? undefined), Request: Req, Response, URL, URLSearchParams, Promise, Error, AbortController, clearTimeout() {}, setTimeout: wait });
-  return { on, store, self, posted, opened, shown };
+  return { on, store, self, posted, opened, shown, win };
 }
 const req = (path: string, o: { mode?: string; method?: string } = {}) => ({ url: ORIGIN + path, method: o.method ?? "GET", mode: o.mode ?? "no-cors" });
 const basic = (r: Response) => Object.defineProperty(r, "type", { value: "basic" }); // what a same-origin fetch gives
@@ -169,6 +169,10 @@ test("push: generic title and tag per kind, data for the click, and always a not
   assert.equal(w.self.badge, 1, "one chat waits: a task or a test is not a chat");
   await push({ k: "reply", chat: "b1" }); await push({ k: "reply", chat: "b2" });
   assert.equal(w.self.badge, 2);
+  assert.equal(JSON.stringify(w.posted.at(-1)), JSON.stringify({ type: "badge" }), "a page in the background sets its own count after it");
+  w.win.visibilityState = "visible"; w.self.badge = 5; w.posted.length = 0; // what the page counted
+  await push({ k: "reply", chat: "b3" });
+  assert.deepEqual([w.self.badge, w.posted.length], [5, 0], "a page in view has the exact number: the worker leaves it");
   for (const bad of [() => { throw new SyntaxError("x"); }, null, 5, "x", { k: "constructor", chat: "b1" }]) { // unreadable or foreign: still shown, opens nothing
     const [t, o] = await push(bad);
     assert.deepEqual([t, o.data, o.tag], ["SuperBot", {}, undefined], String(bad));
