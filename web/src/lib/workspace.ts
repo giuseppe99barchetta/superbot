@@ -12,7 +12,8 @@ export type Project = {
 /** The projects this browser kept before they were on the server (ADR 0023), with their workflow, as they are: the server
  *  judges them. Only read: the keys stay as they were. `unread` names what can't be read. */
 export function oldProjects(get: (key: string) => string | null): { projects: Record<string, unknown>[]; unread: string[] } {
-  const parse = (key: string) => { const text = get(key); try { return text === null ? null : JSON.parse(text); } catch { return undefined; } };
+  // null: not there. undefined: there but unreadable, or the browser refuses to tell.
+  const parse = (key: string) => { try { const text = get(key); return text === null ? null : JSON.parse(text) ?? undefined; } catch { return undefined; } };
   const all = parse("projects.v1");
   if (all === null) return { projects: [], unread: [] };
   if (!Array.isArray(all)) return { projects: [], unread: ["the projects"] };
@@ -20,7 +21,7 @@ export function oldProjects(get: (key: string) => string | null): { projects: Re
   all.forEach((p, i) => {
     if (!p || typeof p !== "object" || Array.isArray(p)) return void unread.push(`project ${i + 1}`);
     const plan = typeof p.name === "string" ? parse(`plan:${p.name}`) : null;
-    if (plan === undefined) unread.push(`the workflow of “${p.name}”`);
+    if (plan !== null && !Array.isArray(plan)) unread.push(`the workflow of “${p.name}”`);
     projects.push({ ...p, plan: plan ?? null });
   });
   return { projects, unread };

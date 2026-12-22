@@ -131,7 +131,7 @@ async function work() {
     const shop = (await a.projects()).find((p) => p.name === "Shop"); ok(await until("its request", async () => (await a.projects()).find((p) => p.id === shop.id).requests === 1), "the request is in it");
     // AC9: moved here, seen on the phone without a reload; Undo forgets the choice
     await workspace(m); await openProject(m, "Shop"); await m.locator(".rq", { hasText: "Sell the first thing" }).waitFor();
-    await a.locator(".th-tag, .th-label", { hasText: "Fix the importer" }).first().click().catch(() => {}); 
+    await a.locator(".th-tag, .th-label", { hasText: "Fix the importer" }).first().click().catch(() => {});
     await a.locator(".to[popovertarget='th-menu-to']").click(); await a.locator("#th-menu-to li button", { hasText: "Fix the importer" }).click();
     await a.locator(".to.pp").click(); await a.locator(".th-menu:popover-open li button", { hasText: "Shop" }).click(); await a.locator(".toast", { hasText: "Moved to Shop" }).waitFor();
     await m.locator(".rq", { hasText: "Fix the importer" }).waitFor(); ok(true, "AC9: moved in a chat, it shows on the other device");
@@ -153,7 +153,7 @@ async function work() {
     await a.call("POST", "/api/projects", { name: "Other" }); await na.fill("Shop's own"); await a.getByRole("button", { name: "All projects" }).click(); await openProject(a, "Other"); ok(await na.inputValue() === "", "another project has its own notes");
     await until("saved in Shop", async () => (await a.projects()).find((p) => p.name === "Shop").notes === "Shop's own"); ok((await a.projects()).find((p) => p.name === "Other").notes === "", "left while writing: saved in the right one");
     // Folder: past requests only if asked, and only for what was seen
-    await a.getByRole("button", { name: "Choose a folder" }).click(); await a.getByLabel("Folder on the server").fill("/no/such/place"); await a.locator(".fd").getByRole("button", { name: "Save" }).click(); await a.locator(".fd [role=alert]").waitFor(); ok(true, "a folder that isn't there: said");
+    await a.getByRole("button", { name: "Choose a folder" }).click(); await a.getByLabel("Folder on the server").fill("/no/such/place"); { const o = (await a.projects()).find((p) => p.name === "Other"); await m.call("PATCH", `/api/projects/${o.id}`, { revision: o.revision, files: [{ bot: nth(1), area: "workspace", path: "docs/plan.md" }] }); } await a.locator(".fl", { hasText: "docs/plan.md" }).waitFor(); ok(await a.getByLabel("Folder on the server").inputValue() === "/no/such/place", "changed on another device: the form being filled stays open"); await a.locator(".fd").getByRole("button", { name: "Save" }).click(); await a.locator(".fd [role=alert]").waitFor(); ok(true, "a folder that isn't there: said");
     await axe(a, "choosing a folder, light", "#main"); await shot(a, "cartella-1280-light"); await a.locator(".fd li button", { hasText: "code/app" }).click(); const offer = a.locator("aside .notice"); await offer.waitFor(); ok((await offer.innerText()).includes("1 earlier request worked in"), "it counts the past requests");
     const other = (await a.projects()).find((p) => p.name === "Other"); await m.call("PATCH", `/api/projects/${other.id}`, { revision: other.revision, folder: `${s.root}/code/site` }); await a.locator(".fp", { hasText: "code/site" }).waitFor();
     await offer.getByRole("button", { name: "Add it" }).click(); await offer.locator(":scope", { hasText: "changed meanwhile" }).waitFor(); let now = (await a.call("GET", "/api/projects")).threads; ok(!now[one.thread] && !now[two.thread] && (await offer.innerText()).includes("“site”"), "changed since: nothing is added, and it asks again for the new folder"); await shot(a, "adopt-1280-light");
@@ -172,6 +172,28 @@ async function work() {
     await axe(a, "the list, light", "#main"); await shot(a, "elenco-1280-light"); await a.emulateMedia({ colorScheme: "dark" }); await axe(a, "the list, dark", "#main"); await shot(a, "elenco-1280-dark");
     // The phone's Back
     await m.locator(".workspace nav button", { hasText: "Files" }).click(); await m.locator(".view-body select").first().waitFor(); await m.goBack(); await m.locator(".ph h2").waitFor(); await m.goBack(); await m.locator(".pl").waitFor(); ok(true, "phone: Back goes from Files to the project, then to the list"); await wide(m, "the list, 390"); await targets(m, ".view-body button", "the list"); await shot(m, "elenco-390-dark"); await m.goBack(); await m.getByTitle("Workspace").waitFor(); ok(await m.getByTitle("Workspace").isVisible(), "then out");
+  } finally { await s.down(); fs.rmSync(s.root, { recursive: true, force: true }); }
+}
+
+// AC14, the hard ways: two tabs of one browser, and a backup restored under a text not saved yet
+async function drafts() {
+  const s = await server(2);
+  try {
+    const a = await device(s), { id } = await a.call("POST", "/api/projects", { name: "Shop" }), get = async () => (await a.projects()).find((p) => p.id === id);
+    const b = await a.context().newPage(); b.setDefaultTimeout(8000); b.on("pageerror", (e) => errors.push(String(e))); await b.goto(s.url);
+    const patch = "**/api/projects/*", open = async (p) => { await workspace(p); await openProject(p, "Shop"); return p.locator("#pn"); }, kept = () => a.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("notes:")).length);
+    const [na, nb] = await Promise.all([open(a), open(b)]);
+    let go; const held = new Promise((r) => (go = r)); await a.route(patch, async (r) => { await held; await r.continue(); }); await b.route(patch, (r) => r.abort());
+    await na.fill("From tab A"); await na.blur(); await nb.fill("From tab B"); await nb.blur(); await b.getByText("This browser keeps them.").waitFor();
+    go(); await until("A is saved", async () => (await get()).notes === "From tab A"); await until("A drops its own", async () => await kept() === 1); ok(true, "two tabs: one is saved, the draft of the other stays");
+    await a.unroute(patch); await b.unroute(patch); await b.reload(); await open(b); await b.locator(".clash").waitFor();
+    ok(await nb.inputValue() === "From tab B" && (await b.locator(".clash").innerText()).includes("From tab A"), "after a reload both texts are there"); await b.getByRole("button", { name: "Keep mine" }).click(); await until("saved", async () => (await get()).notes === "From tab B" && await kept() === 0); ok(true, "chosen: nothing is left behind");
+    // A backup, then two more texts here: one saved, one not
+    await b.close(); s.db((db) => db.exec(`VACUUM INTO '${s.root}/before.sqlite'`)); await a.reload(); await open(a);
+    await na.fill("New base"); await na.blur(); await until("the new base", async () => (await get()).notes === "New base"); await a.route(patch, (r) => r.abort()); await na.fill("Draft"); await na.blur(); await a.getByText("This browser keeps them.").waitFor();
+    await s.down(); for (const x of ["-wal", "-shm"]) fs.rmSync(`${s.root}/data/app.sqlite${x}`, { force: true }); fs.cpSync(`${s.root}/before.sqlite`, `${s.root}/data/app.sqlite`); await s.up(); await a.unroute(patch);
+    await a.goto(s.url); await a.locator("#login-password, .nav-item").first().waitFor(); if (await a.locator("#login-password").count()) { await a.locator("#login-password").fill(PASS); await a.locator("button.go").click(); } await open(a); await a.locator(".clash").waitFor();
+    ok((await get()).notes === "From tab B" && await na.inputValue() === "Draft", "after a restore: the server's notes are not replaced without asking");
   } finally { await s.down(); fs.rmSync(s.root, { recursive: true, force: true }); }
 }
 
@@ -195,7 +217,7 @@ async function sizes() {
   }
 }
 
-const groups = { imports, work, sizes }, wanted = process.env.ONLY ? process.env.ONLY.split(",") : Object.keys(groups);
+const groups = { imports, work, drafts, sizes }, wanted = process.env.ONLY ? process.env.ONLY.split(",") : Object.keys(groups);
 const done = await Promise.allSettled(wanted.map((g) => groups[g]()));
 for (const [i, r] of done.entries()) if (r.status === "rejected") { fails++; console.log("FAIL", wanted[i], String(r.reason?.stack ?? r.reason).split("\n").slice(0, 12).join("\n")); }
 ok(!errors.length, "no page errors", errors.join("; "));

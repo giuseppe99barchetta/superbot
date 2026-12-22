@@ -24,7 +24,7 @@
   </div>
 {/if}
 <textarea id="pn" class="input" rows="5" maxlength="8000" placeholder="Goals, limits, decisions" bind:this={area} value={n.text} oninput={(e) => n.write(e.currentTarget.value)} onblur={() => void n.save()} aria-describedby="pn-hint"></textarea>
-{#if n.st === "failed"}<p class="t-error" role="alert"><Icon name="info" /><span>Not saved: {n.error}. This browser keeps them.</span> <button type="button" class="link" onclick={() => void n.save()}>Try again</button></p>{/if}
+{#if n.st === "failed"}<p class="t-error" role="alert"><Icon name="info" /><span>Not saved: {n.error}. {n.kept ? "This browser keeps them." : "They are only on this page: don't close it."}</span> <button type="button" class="link" onclick={() => void n.save()}>Try again</button></p>{/if}
 <p class="dim" id="pn-hint">Bots read them with every request of this project.</p>
 
 <style>

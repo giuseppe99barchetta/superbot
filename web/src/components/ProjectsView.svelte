@@ -41,8 +41,9 @@
   let title = $state<HTMLElement>(), rowsEl = $state<HTMLElement>(), was: string | undefined;
   let naming = $state(false), nameErr = $state(""), choosing = $state(false), path = $state(""), pathErr = $state(""), busy = $state(false);
   let folders = $state<{ path: string; threads: number }[] | null>(null);
+  const pid = $derived(p?.id); // the same through every new read, which must not close a form being filled
   $effect(() => {
-    const id = p?.id;
+    const id = pid;
     untrack(() => {
       naming = choosing = false;
       if (id !== was) tick().then(() => (id ? title : rowsEl?.querySelector<HTMLElement>(`[data-id="${was}"]`))?.focus({ preventScroll: true })).then(() => { was = id; });

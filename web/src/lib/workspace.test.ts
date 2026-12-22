@@ -49,7 +49,10 @@ test("old projects: read as they are with their workflow, and what can't be read
     unread: ["the workflow of “B”", "project 3"],
   });
   assert.deepEqual(oldProjects(() => null), { projects: [], unread: [] });
-  for (const bad of ["{oops", "{}", "3"]) assert.deepEqual(oldProjects((k) => (k === "projects.v1" ? bad : null)), { projects: [], unread: ["the projects"] });
+  const denied = (name: string) => (k: string) => { if (k === name) throw new Error("denied"); return get(k); };
+  assert.deepEqual(oldProjects(denied("projects.v1")), { projects: [], unread: ["the projects"] });
+  assert.ok(oldProjects(denied("plan:A")).unread.includes("the workflow of “A”"));
+  for (const bad of ["{oops", "{}", "3", "null"]) assert.deepEqual(oldProjects((k) => (k === "projects.v1" ? bad : null)), { projects: [], unread: ["the projects"] });
 });
 
 test("import news: the name on the server when it is another, and what was left out", () => {

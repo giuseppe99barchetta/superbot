@@ -134,14 +134,15 @@ export class Store {
   projectName = (id: string | null | undefined) => (id ? this.projects?.find((p) => p.id === id)?.name : undefined);
   projectOf = (thread: number | null | undefined) => (thread == null ? null : this.threadProjects[thread] ?? null);
 
+  #getProjects = async () => {
+    const r = await api.getProjects();
+    if (!Array.isArray(r?.projects)) throw new Error("The projects couldn't be read"); // an older server
+    this.projects = r.projects;
+    this.threadProjects = r.threads ?? {};
+    this.projectsFailed = false;
+  };
   fetchProjects = async () => {
-    try {
-      const r = await api.getProjects();
-      if (!Array.isArray(r?.projects)) throw new Error("no projects"); // an older server
-      this.projects = r.projects;
-      this.threadProjects = r.threads ?? {};
-      this.projectsFailed = false;
-    } catch { this.projectsFailed = !this.projects; } // the rest of the app does without
+    try { await this.#getProjects(); } catch { this.projectsFailed = !this.projects; } // the rest of the app does without
   };
   fetchProjectThreads = async () => {
     const id = this.project;
@@ -158,11 +159,11 @@ export class Store {
   async sendOldProjects() {
     if (this.#sentOld) return;
     this.#sentOld = true;
-    const { projects, unread } = oldProjects(ls.get);
+    const { projects, unread } = oldProjects((k) => localStorage.getItem(k)); // not `ls`: a refused read must be told
     const news = unread.map((what) => `Can't read ${what} kept in this browser. Nothing was changed there.`);
     const came: string[] = [];
     for (const [i, old] of projects.entries()) {
-      const name = String(old.name || "Untitled");
+      const name = typeof old.name === "string" && old.name ? old.name : "Untitled";
       try {
         const r = await api.importProject(old);
         news.push(...importNews(name, r));
@@ -182,9 +183,11 @@ export class Store {
 
   #edits: Promise<unknown> = Promise.resolve();
   /** Changes a project, one change at a time. `make` says what, from the project as it is; when someone else changed it
-   *  meanwhile it is asked again, with theirs. null: then it's no longer wanted. */
+   *  meanwhile it is asked again, with theirs. null: then it's no longer wanted. Read first: after a restored backup what the
+   *  page has may be newer than the server's, even with the same revision. */
   editProject(id: string, make: (p: Project) => api.ProjectPatch | null) {
     const done = this.#edits.then(async () => {
+      await this.read(this.#getProjects);
       let p = this.projects?.find((x) => x.id === id);
       if (!p) throw new Error("This project is gone");
       for (let tries = 0; ; tries++) {

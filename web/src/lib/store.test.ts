@@ -20,7 +20,7 @@ globalThis.fetch = (async (path: string, init?: RequestInit) => {
 }) as typeof fetch;
 
 const saved = new Map<string, string>();
-(globalThis as any).localStorage = { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v), removeItem: (k: string) => saved.delete(k) };
+(globalThis as any).localStorage = { get length() { return saved.size; }, key: (i: number) => [...saved.keys()][i] ?? null, getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v), removeItem: (k: string) => saved.delete(k) };
 const refuse = (status: number, text = "nope") => Object.assign(new Error(text), { status });
 
 class FakeES {
@@ -841,6 +841,15 @@ test("projects: at every start this browser's are sent, one by one, and its copy
   s = await start({ outcome: "already", project: proj("a"), skipped: { files: 0, tasks: 0, steps: 0 } });
   assert.deepEqual([bodies.length, s.fromBrowser.length, s.toasts.length], [2, 0, 0]);
   assert.deepEqual([...saved], before);
+  saved.set("projects.v1", '[{"name":{"toString":1}},{"name":"Good"}]');
+  s = await start({ outcome: "created", project: proj("a"), skipped: { files: 0, tasks: 0, steps: 0 } });
+  assert.deepEqual([bodies.length, bodies[1]?.name], [2, "Good"], "a name that is no text stops no other");
+  const get = localStorage.getItem;
+  try {
+    localStorage.getItem = (k) => { if (k === "projects.v1") throw new Error("denied"); return get(k); };
+    s = await start(refuse(500));
+    assert.deepEqual([bodies.length, s.fromBrowser], [0, ["Can't read the projects kept in this browser. Nothing was changed there."]]);
+  } finally { localStorage.getItem = get; }
 });
 
 test("a new thread's project: kept with the draft, sent once, then none; Send again uses the first try's", async () => {
@@ -894,6 +903,7 @@ test("a project changed elsewhere: the change is made again on theirs; past requ
   assert.equal(s.earlier.a, undefined);
 });
 
+const drafts = () => [...saved.keys()].filter((k) => k.startsWith("notes:"));
 test("notes: one request at a time, a conflict keeps both texts, and what isn't saved survives a reload", async () => {
   const { store } = await import("./store.svelte.ts");
   const { ProjectNotes } = await import("./projectnotes.svelte.ts");
@@ -909,18 +919,86 @@ test("notes: one request at a time, a conflict keeps both texts, and what isn't 
   await tick();
   assert.equal(bodies.length, 1);
   routes["/api/projects/n"] = stale(proj("n", { revision: 5, notes: "theirs" }));
+  routes["/api/projects"] = { projects: [proj("n", { revision: 5, notes: "theirs" })], threads: {} };
   slow.resolve(proj("n", { revision: 2, notes: "mine" }));
   await save;
-  assert.deepEqual([bodies.map((b) => b.notes), n.theirs, n.text], [["mine", "mine, longer"], "theirs", "mine, longer"]);
+  assert.deepEqual([bodies.map((b) => b.notes), n.theirs, n.text], [["mine"], "theirs", "mine, longer"]);
   const later = new ProjectNotes(proj("n", { revision: 5, notes: "theirs" }) as any);
   assert.equal(later.text, "mine, longer", "after a reload it is still here");
-  await tick(); await tick(); await tick();
+  await flush();
   assert.equal(later.theirs, "theirs");
   routes["/api/projects/n"] = proj("n", { revision: 6, notes: "mine, longer" });
   await later.keepMine();
-  assert.deepEqual([later.st, later.theirs, saved.has("notes:n")], ["saved", null, false]);
-  later.follow(proj("n", { revision: 5, notes: "theirs" }) as any);
-  assert.equal(later.text, "mine, longer", "an older read changes nothing");
+  assert.deepEqual([later.st, later.theirs, drafts()], ["saved", null, []]);
   later.follow(proj("n", { revision: 7, notes: "newer" }) as any);
   assert.equal(later.text, "newer");
+});
+
+test("notes: a read that fails after a save is no conflict", async () => {
+  const { store } = await import("./store.svelte.ts");
+  const { ProjectNotes } = await import("./projectnotes.svelte.ts");
+  await chat();
+  store.projects = [proj("n", { notes: "old" })] as any;
+  routes["/api/projects"] = { projects: store.projects, threads: {} };
+  const n = new ProjectNotes(store.projects![0]);
+  const slow = deferred<unknown>();
+  routes["/api/projects/n"] = slow.promise;
+  n.write("mine"); const save = n.save(); await flush();
+  routes["/api/projects"] = refuse(500);
+  slow.resolve(proj("n", { revision: 2, notes: "mine" }));
+  await save;
+  n.follow(store.projects![0]);
+  assert.deepEqual([n.st, n.theirs, n.text], ["saved", null, "mine"]);
+  n.write("more"); await n.save();
+  assert.deepEqual([n.st, n.theirs, n.kept, drafts().length], ["failed", null, true, 1], "it can't tell what is there: nothing is sent, the text stays");
+});
+
+for (const revision of [2, 3]) test(`notes: after a restore the server's text, at revision ${revision}, is never replaced without asking`, async () => {
+  const { store } = await import("./store.svelte.ts");
+  const { ProjectNotes } = await import("./projectnotes.svelte.ts");
+  await chat();
+  const page = proj("n", { notes: "new base", revision: 3 }), restored = proj("n", { notes: "original", revision });
+  store.projects = [page] as any;
+  routes["/api/projects"] = { projects: [page], threads: {} };
+  routes["/api/projects/n"] = new TypeError("offline");
+  const n = new ProjectNotes(page as any);
+  n.write("draft"); await n.save();
+  assert.equal(n.st, "failed");
+  // Restored, and the page still has what it read before
+  routes["/api/projects"] = { projects: [restored], threads: {} };
+  routes["/api/projects/n"] = proj("n", { notes: "draft", revision: revision + 1 });
+  bodies.length = 0;
+  await n.save();
+  const reloaded = new ProjectNotes(restored as any); await flush();
+  for (const x of [n, reloaded]) assert.deepEqual([bodies.length, x.theirs, x.text], [0, "original", "draft"]);
+});
+
+test("notes: each page keeps its own unsaved text; a reload finds them all, one after the other", async () => {
+  const { store } = await import("./store.svelte.ts");
+  const { ProjectNotes } = await import("./projectnotes.svelte.ts");
+  await chat();
+  const at = (notes: string, revision: number) => { const p = proj("n", { notes, revision }); routes["/api/projects"] = { projects: [p], threads: {} }; store.projects = [p] as any; return p as any; };
+  const p = at("old", 1), a = new ProjectNotes(p), b = new ProjectNotes(p);
+  const slow = deferred<unknown>();
+  routes["/api/projects/n"] = slow.promise;
+  a.write("from A"); const save = a.save(); await flush();
+  b.write("from B");
+  slow.resolve(at("from A", 2)); await save;
+  assert.equal(drafts().length, 1, "A is saved: only its own is gone");
+  const c = new ProjectNotes(at("from A", 2)); await flush();
+  assert.deepEqual([c.text, c.theirs], ["from B", "from A"]);
+  c.write("from B, and C"); // the one it came from is taken over, not asked about again
+  const d = new ProjectNotes(at("from A", 2)); await flush();
+  assert.deepEqual([d.text, d.theirs], ["from B, and C", "from A"]);
+  d.takeTheirs(); await flush();
+  assert.deepEqual([d.text, d.theirs, drafts()], ["from A", null, []]);
+  // Two that nobody saved: both come back
+  routes["/api/projects/n"] = new TypeError("offline");
+  const e = new ProjectNotes(p), f = new ProjectNotes(p);
+  e.write("one"); await tick(); await new Promise((r) => setTimeout(r, 3)); f.write("two");
+  const g = new ProjectNotes(at("from A", 2)); await flush();
+  assert.equal(g.text, "two"); g.takeTheirs(); await flush();
+  assert.deepEqual([g.text, g.theirs], ["one", "from A"]); g.takeTheirs();
+  const set = localStorage.setItem;
+  try { localStorage.setItem = () => { throw new Error("full"); }; g.write("x"); assert.equal(g.kept, false, "not kept here: it isn't promised"); } finally { localStorage.setItem = set; }
 });
