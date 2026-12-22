@@ -1,11 +1,17 @@
+<script module lang="ts">
+  let followed: number | null = null; // the task a Retry opens: its Stop is where Retry was
+</script>
+
 <script lang="ts">
   // One task on the Bridge, in the column of the decisions. First what you came for (what it writes now, its result, why it
   // failed), then what you can do, then where it comes from; the rest is folded.
+  import { untrack } from "svelte";
   import { store } from "../lib/store.svelte.ts";
   import * as api from "../lib/api.ts";
   import { WAITS_WHY, costText, hhmm, modelName, money, plural, shortly, tokens, when } from "../lib/format.ts";
   import { md } from "../lib/md.ts";
   import { focusBack, move } from "../lib/motion.ts";
+  import { Hold } from "../lib/hold.svelte.ts";
   import { downloadText } from "../lib/download.ts";
   import { taskDraft } from "../lib/taskdraft.svelte.ts";
   import { routeBadge } from "../lib/router.ts";
@@ -48,14 +54,15 @@
   let retrying = $state(false), relaunch = $state<TextDialog>();
   let here = true; // this panel, on this task: an answer that comes later must not move what is open by then
   $effect(() => () => { here = false; });
-  const follow = (n: number) => { if (here) store.openTask(n); };
-  // Stop and Retry take each other's place: a tap meant for the one before does nothing.
-  const over = $derived(!!task?.finishedAt);
-  let since = 0;
-  $effect(() => { void over; since = performance.now(); });
-  const settled = () => performance.now() - since > 400;
+  const follow = (n: number) => { if (here) { followed = n; store.openTask(n); } };
+  // Stop and Retry take each other's place: after a Retry, and when the open task ends.
+  const hold = new Hold(), over = $derived(task && !!task.finishedAt);
+  if (untrack(() => id) === followed) hold.start();
+  followed = null;
+  let was: boolean | null = null;
+  $effect(() => { if (was !== null && over !== was) untrack(() => hold.start()); was = over; });
   async function retry() {
-    if (retrying || !settled()) return;
+    if (retrying) return;
     retrying = true;
     try { follow(await store.retryTask(id)); } catch (err) { store.toast(err instanceof Error ? err.message : String(err)); }
     retrying = false;
@@ -101,10 +108,10 @@
       {#if b}<Notes run={id} bot={b} running={task.status === "running"} steers={task.steers ?? false} nested={task.nested} thread={task.thread} />{/if}
       <div class="row-btns">
         {#if task.finishedAt}
-          <button type="button" class="btn" disabled={retrying || offline} onclick={retry}><Icon name="retry" /><span>Retry</span></button>
-          <button type="button" class="btn" disabled={offline} onclick={() => settled() && relaunch?.open({ text: detail?.text ?? task.text ?? "" })}>Change and retry</button>
+          <button type="button" class="btn" disabled={retrying || hold.on || offline} onclick={retry}><Icon name="retry" /><span>Retry</span></button>
+          <button type="button" class="btn" disabled={retrying || hold.on || offline} onclick={() => relaunch?.open({ text: detail?.text ?? task.text ?? "" })}>Change and retry</button>
         {:else}
-          <button type="button" class="btn danger-quiet" disabled={offline} aria-disabled={store.stops[id] === true} onclick={() => { if (settled()) store.stopRun(String(id)); }}><Icon name="stop" /><span>{store.stops[id] === true ? "Stopping…" : "Stop"}</span></button>
+          <button type="button" class="btn danger-quiet" disabled={hold.on || offline} aria-disabled={store.stops[id] === true} onclick={() => store.stopRun(String(id))}><Icon name="stop" /><span>{store.stops[id] === true ? "Stopping…" : "Stop"}</span></button>
         {/if}
         {#if detail?.result}<button type="button" class="btn-icon" aria-label="Download the result" title="Download the result" onclick={() => downloadText(`task-${id}.md`, detail!.result!)}><Icon name="download" /></button>{/if}
         <button type="button" class="btn-ghost" onclick={() => move("view", () => store.openChat(task.bot))}>Open chat</button>
