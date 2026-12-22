@@ -1,9 +1,9 @@
-// Workspace > Projects: "New project" opens a dialog; create (name, Bots, file), list, reload, edit, remove. Needs `npm run build`. Playwright path via env PW.
+// Workspace > Projects: "New project" opens a dialog; create (name only), list, reload, edit, remove. Needs `npm run build`. Playwright path via env PW.
 import http from "node:http"; import fs from "node:fs"; import path from "node:path";
 const { chromium } = await import(process.env.PW ?? "playwright");
 const dist = new URL("../dist/", import.meta.url).pathname;
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2" };
-const bots = ["Ada", "Bo"].map((name, i) => ({ id: "b" + i, name, color: "#4aa3ff", shape: "circle", harness: "claude", model: null, effort: null, primary: !i, hidden: false, unread: false, preview: "", working: false, active: 0, pending: [] }));
+const bots = ["Ada", "Bo", "Cy", "Di", "Ed", "Flo", "Gus", "Hal", "Ida", "Jo"].map((name, i) => ({ id: "b" + i, name, color: "#4aa3ff", shape: "circle", harness: "claude", model: null, effort: null, primary: !i, hidden: false, unread: false, preview: "", working: false, active: 0, pending: [] }));
 const json = (r, v) => r.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(v));
 const srv = http.createServer((q, r) => {
   const u = q.url.split("?")[0];
@@ -34,13 +34,12 @@ for (const [name, vp, touch] of [["desktop", { width: 1280, height: 800 }, false
   if (touch) { await p.waitForTimeout(500); const b = await dlg.boundingBox(); ok(b && b.x >= 0 && b.x + b.width <= vp.width && b.y >= 0 && b.y + b.height <= vp.height, `${name}: dialog inside the viewport`); }
   if (process.env.OUT) await p.screenshot({ path: `${process.env.OUT}/${name}-dialog.png` });
   await dlg.getByLabel("Project name").fill("Alpha");
-  await dlg.getByRole("checkbox", { name: "Bo" }).check();
-  await dlg.getByLabel("File path").fill("docs/plan.md");
+  { const b = await dlg.getByRole("button", { name: "Create project" }).boundingBox(); ok(b && b.y + b.height <= (touch ? vp.height / 2 : vp.height), `${name}: Create is on screen, on a phone above the keyboard, with ten Bots`); }
   await dlg.getByRole("button", { name: "Create project" }).click();
   await dlg.waitFor({ state: "hidden" }).catch(() => {}); ok(!(await dlg.isVisible()), `${name}: dialog closes`);
   await p.getByRole("heading", { name: "Alpha", level: 2 }).waitFor();
   ok(await p.getByLabel("Current project").inputValue() === "Alpha", `${name}: project in the list`);
-  ok(await p.getByRole("button", { name: "docs/plan.md" }).count() === 1, `${name}: file shortcut listed`);
+  await p.locator(".columns section").first().getByRole("checkbox", { name: "Bo" }).check();
   ok(await p.locator(".columns section").first().getByRole("checkbox", { name: "Bo" }).isChecked() && !(await p.locator(".columns section").first().getByRole("checkbox", { name: "Ada" }).isChecked()), `${name}: Bot membership`);
   await p.reload(); await ws();
   ok(await p.getByLabel("Current project").inputValue() === "Alpha" && await p.locator(".columns section").first().getByRole("checkbox", { name: "Bo" }).isChecked(), `${name}: persists after reload`);
