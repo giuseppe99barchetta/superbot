@@ -13,4 +13,4 @@ export function ask(a: Ask): Promise<boolean> {
 }
 
 /** Every Approve in the app asks this first, with the whole text: the Bot writes it, so no word in it can tell what is harmless. */
-export const askApprove = (text: string) => ask({ title: "Approve this?", text, ok: "Approve", danger: true });
+export const askApprove = (bot: string, text: string) => ask({ title: `Approve for ${bot}?`, text, ok: "Approve" });

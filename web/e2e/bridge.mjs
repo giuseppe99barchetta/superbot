@@ -108,7 +108,7 @@ const cut = (p) => p.evaluate(() => [...document.querySelectorAll(".ask:not(.lea
 const GROUPS = {};
 
 GROUPS.look = async () => {
-  await Promise.all([["1440", WIDE], ["1280", SMALL], ["390", PHONE], ["zoom200", { width: 721, height: 450 }], ["320", { width: 320, height: 700 }]].flatMap(([n, vp]) => ["dark", "light"].map(async (scheme) => {
+  await Promise.all([["1440", WIDE], ["1280", SMALL], ["390", PHONE], ["375", { width: 375, height: 667 }], ["zoom200", { width: 721, height: 450 }], ["320", { width: 320, height: 700 }]].flatMap(([n, vp]) => ["dark", "light"].map(async (scheme) => {
     for (const [of, o] of [["10", {}], ["15", { n: 15 }], ["15busy", { n: 15, busy: true }], ["2", { n: 2 }]]) {
       const { p } = await open(o, vp, { scheme });
       ok(!(await overflow(p)), `${n} ${scheme} ${of} Bots: no sideways scroll`);

@@ -10,12 +10,12 @@
 
   let { bots, now, jobs, clock, still, onlist, ondecide }: { bots: Bot[]; now: Now; jobs: Job[]; /** What time it is, or was. */ clock: number; still: boolean; onlist: () => void; ondecide: () => void } = $props();
   const WORD = { "": "idle", work: "working", wait: "needs you", err: "failed" };
-  const ASK = { approval: "Needs approval", question: "Has a question", handoff: "Needs a hand" };
+  const ASK = { approval: "Approval", question: "Question", handoff: "Handoff" };
   const name = (id: string) => store.bot(id)?.name ?? "a deleted Bot";
   const took = (j: Job) => duration(clock - j.start!).replace(/ \d+s$/, "");
   const cost = (j: Job) => (now.t === null && j.cost ? ` · ${money(j.cost)}` : ""); // looking back, a job that wasn't over has no cost to show
   const what = (id: string) => { const s = now.bots[id], j = s.jobs[0]; return s.ask ? ASK[s.ask.kind] : j ? (now.t === null && j.phase) || j.title : s.st === "work" ? "In its chat" : ""; };
-  const meta = (id: string) => { const s = now.bots[id], j = s.jobs[0]; return j ? `${took(j)}${cost(j)}${s.jobs.length > 1 ? ` · ${s.jobs.length} jobs` : ""}` : s.st === "err" ? "Failed" : s.queued.length ? "Up next" : ""; };
+  const meta = (id: string) => { const s = now.bots[id], j = s.jobs[0]; return j ? `${took(j)}${s.jobs.length > 1 ? ` · ${s.jobs.length} jobs` : cost(j)}` : s.st === "err" ? "Failed" : s.queued.length ? "Up next" : ""; };
   const aria = (b: Bot) => { const s = now.bots[b.id], j = s.jobs[0]; return [b.name, WORD[s.st], s.ask?.title, j && `${j.title}, ${took(j)}${cost(j)}`, !j && s.queued[0] && `next: ${s.queued[0].title}`, s.jobs.length > 1 && `${s.jobs.length} jobs`, s.out && `${plural(s.out, "job")} handed out`].filter(Boolean).join(", "); };
   const color = (w: Wire) => (w.thread && store.requests[w.thread] ? `var(--th-${store.threadColors[w.thread] ?? 1})` : "var(--signal)");
   const open = (w: Wire) => { if (w.thread && store.requests[w.thread]) move("view", () => store.openThread(w.thread!)); };

@@ -53,7 +53,7 @@
     // Approve (option 0) always asks first; Deny never does.
     if (q.approval && k === 0) {
       const inside = card?.contains(document.activeElement);
-      if (!(await askApprove(q.title))) return;
+      if (!(await askApprove(store.bot(botId)?.name ?? "the Bot", q.title))) return;
       if (inside) card?.focus({ preventScroll: true }); // the button was off meanwhile, so the dialog couldn't give the focus back
     }
     if (phase !== "wait") return; // expired or answered elsewhere while the dialog was open
