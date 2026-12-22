@@ -934,6 +934,14 @@ test("the Bridge shows one panel at a time, and a part of it with none", () => {
   s.decisions(); assert.deepEqual([s.view, s.part, s.wantDecisions], ["bridge", "decide", true]);
 });
 
+test("the Bridge shows a project only while it is active", () => {
+  const s = new Store(), p = (id: string, archivedAt: number | null = null) => ({ id, archivedAt }) as never, on = (v: string) => { s.onlyProject = v; return s.bridgeProject; };
+  assert.deepEqual([on("a"), on("none")], ["", ""], "no menu, no filter");
+  s.projects = [p("a"), p("b", 5)];
+  assert.deepEqual([on("a"), on("b"), on("none"), on("")], ["a", "", "none", ""]);
+  s.onlyProject = "a"; s.projects = [p("a", 9), p("b")]; assert.equal(s.bridgeProject, "", "archived meanwhile: all of them");
+});
+
 test("on the Bridge the day is read again when a chat run starts or ends, not at every step of it", async () => {
   const s = fresh();
   await s.load();

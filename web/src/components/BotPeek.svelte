@@ -11,7 +11,7 @@
   import Icon from "./Icon.svelte";
   import Notes from "./Notes.svelte";
 
-  let { bot, now, clock, onanswer }: { bot: Bot; now: Now; clock: number; onanswer: (id: number) => void } = $props();
+  let { bot, now, whole, away, clock, onanswer }: { bot: Bot; now: Now; /** The same with every project, and if it is busy only there. */ whole: Now; away: boolean; clock: number; onanswer: (id: number) => void } = $props();
   const s = $derived(now.bots[bot.id]);
   const live = $derived(now.t === null);
   const today = $derived([...now.running, ...now.queued, ...now.ended.filter((j) => j.task !== null)].filter((j) => j.bot === bot.id).length); // the rows its list has
@@ -20,7 +20,7 @@
   const next = (j: Job) => now.queued.find((q) => j.task !== null && q.after === j.task);
   const task = (j: Job) => store.board?.find((t) => t.id === j.task);
   // What you were writing to a run that ended meanwhile.
-  const unsent = $derived(Object.entries(store.noteDrafts).filter(([run, d]) => d.bot === bot.id && d.open && d.text.trim() && !s.jobs.some((j) => (j.task ?? bot.run) === +run)).map(([run]) => +run));
+  const unsent = $derived(Object.entries(store.noteDrafts).filter(([run, d]) => d.bot === bot.id && d.open && d.text.trim() && !whole.bots[bot.id].jobs.some((j) => (j.task ?? bot.run) === +run)).map(([run]) => +run));
   const offline = $derived(!store.online || store.stale);
   // When a job ends the next one takes its place: a tap meant for the one before stops nothing.
   const hold = new Hold(), shown = $derived(`${bot.id}: ${s.jobs.map((j) => `${j.key},`).join("")}`);
@@ -38,7 +38,7 @@
 
 <header class="in-head">
   <button type="button" class="btn-icon" aria-label="Close {bot.name}" onclick={() => store.closeSide()}><Icon name="close" /></button>
-  <div><Avatar {bot} size={40} state={live ? undefined : s.st} label={false} /><span class="t-main"><b tabindex="-1" bind:this={title}>{bot.name}</b><span class="br-st" data-st={s.st}>{WORD[s.st]}</span></span></div>
+  <div><Avatar {bot} size={40} state={live && !store.bridgeProject ? undefined : s.st} label={false} /><span class="t-main"><b tabindex="-1" bind:this={title}>{bot.name}</b><span class="br-st" data-st={s.st}>{!s.st && away ? "Elsewhere" : WORD[s.st]}</span></span></div>
   <button type="button" class="btn-ghost" onclick={() => move("view", () => store.openChat(bot.id))}>Open chat</button>
 </header>
 <div class="in-body">
@@ -75,6 +75,7 @@
       {/if}
     </section>
   {:else}
+    {#if away}<p class="dim">Busy in another project.</p>{/if}
     {#if s.st !== "work"}<p class="dim">{#if s.queued[0]}Next: {s.queued[0].title}{s.queued[0].after ? `, after #${s.queued[0].after}` : ""}.{:else if s.last}Last job: {s.last.title}, {END[s.last.st]} at {hhmm(s.last.end!)}{s.last.cost ? `, ${money(s.last.cost)}` : ""}.{:else}No jobs today.{/if}</p>{/if}
   {/each}
   {#if today}<button type="button" class="btn-ghost all-t" onclick={() => store.bridge("tasks", { bot: bot.id })}>All its tasks today <span class="num">{today}</span><Icon name="right" /></button>{/if}

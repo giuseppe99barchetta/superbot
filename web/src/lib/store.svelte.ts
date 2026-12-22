@@ -391,6 +391,9 @@ export class Store {
   usageOpen = $state(false);
   part = $state<Part>("map");
   taskFilter = $state<{ st: "" | "run" | "queued" | "fail" | "done"; bot: string; week: boolean }>({ st: "", bot: "", week: false });
+  onlyProject = $state(""); // the project chosen on the Bridge, or "none"; not saved
+  /** The one on show; "" for all, also once it is archived. */
+  bridgeProject = $derived(this.openProjects.some((p) => this.onlyProject === "none" || p.id === this.onlyProject) ? this.onlyProject : "");
   wantDecisions = $state(false); // asked from outside the Bridge: it goes live, with the focus on the first card
   /** Cards set aside ("Later"), on this device only: they go to the back of the pile. */
   later = $state<number[]>([]);

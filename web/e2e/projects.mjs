@@ -259,7 +259,27 @@ async function flows() {
   } finally { await s.down(); fs.rmSync(s.root, { recursive: true, force: true }); }
 }
 
-const groups = { imports, work, drafts, flows, sizes }, wanted = process.env.ONLY ? process.env.ONLY.split(",") : Object.keys(groups);
+// The Bridge with one project on show (AC9, AC12): botd's own costs, and a request moved on another device
+async function bridge() {
+  const s = await server(3);
+  try {
+    const l = ["Fix the importer", "Write the site", "Ask around", "Old thing"].map((t) => s.past(t, `${s.root}/code`)), costs = [1, 0.5, 0.25, 2];
+    s.db((db) => { const lead = db.prepare("SELECT id FROM bots WHERE primary_bot = 1").get().id; const put = db.prepare("INSERT INTO usage (bot_id, harness, msg_id, task_id, input, output, cached, ms, created_at, cost_run) VALUES (?, 'claude', ?, ?, 100, 10, 0, 1000, ?, ?)");
+      l.forEach((x, i) => put.run(nth(1), x.task, x.task, Date.now(), costs[i])); put.run(lead, null, null, Date.now(), 0.125); });
+    const [a, m] = await Promise.all([device(s), device(s)]), make = async (name, thread) => { const { id } = await a.call("POST", "/api/projects", { name }); await a.call("PUT", `/api/threads/${thread}/project`, { project: id }); return id; };
+    const shop = await make("Shop", l[0].thread), site = await make("Site", l[1].thread), old = await make("Old", l[3].thread);
+    await a.call("PATCH", `/api/projects/${old}`, { revision: (await a.projects()).find((p) => p.id === old).revision, archived: true });
+    await m.getByTitle("Bridge").click(); await m.locator(".br-proj option", { hasText: "Site" }).waitFor({ state: "attached" });
+    const read = async (v) => { await m.locator(".br-proj").selectOption(v); await until(`the cost of ${v || "all"}`, async () => !(await m.locator(".nums [data-k=cost]").innerText()).includes("—")); return [+(await m.locator(".nums [data-k=done] b").innerText()), +(await m.locator(".nums [data-k=cost] b").innerText()).replace("$", "")]; };
+    const all = await read(""), parts = []; for (const v of [shop, site, "none"]) parts.push(await read(v));
+    ok(JSON.stringify([all, ...parts]) === "[[4,3.88],[1,1],[1,0.5],[2,2.38]]", "AC12: tasks and costs of the projects and of none make the total, an archived one is in none", JSON.stringify([all, ...parts]));
+    await read(shop); await a.call("PUT", `/api/threads/${l[2].thread}/project`, { project: shop });
+    await until("the move", async () => (await m.locator(".nums [data-k=done] b").innerText()) === "2" && (await m.locator(".nums [data-k=cost] b").innerText()) === "$1.25"); ok(true, "AC9: a request moved on another device brings its task and its cost");
+    await shot(m, "bridge-1280-light");
+  } finally { await s.down(); fs.rmSync(s.root, { recursive: true, force: true }); }
+}
+
+const groups = { imports, work, drafts, flows, sizes, bridge }, wanted = process.env.ONLY ? process.env.ONLY.split(",") : Object.keys(groups);
 const done = await Promise.allSettled(wanted.map((g) => groups[g]()));
 for (const [i, r] of done.entries()) if (r.status === "rejected") { fails++; console.log("FAIL", wanted[i], String(r.reason?.stack ?? r.reason).split("\n").slice(0, 12).join("\n")); }
 ok(!errors.length, "no page errors", errors.join("; "));

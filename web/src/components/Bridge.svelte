@@ -9,7 +9,7 @@
   import { HARNESS_NAMES, hhmm, money, plural, shortly, sumCost } from "../lib/format.ts";
   import { midnight, nextMidnight } from "../lib/today.ts";
   import type { UsageRow } from "../lib/types.ts";
-  import { at, dayStart, events, jobs, merge, over, pile, type Event } from "../lib/bridge.ts";
+  import { at, dayStart, events, inProject, jobs, merge, over, pile, type Event } from "../lib/bridge.ts";
   import Avatar from "./Avatar.svelte";
   import BotPeek from "./BotPeek.svelte";
   import BridgeMap from "./BridgeMap.svelte";
@@ -28,11 +28,21 @@
   const end = $derived(offline ? store.syncedAt ?? clock : clock); // without the connection the day stops where it was last seen
 
   let t = $state<number | null>(null); // null: live
-  const all = $derived(jobs(store.board ?? [], store.day?.runs ?? []));
-  const cards = $derived(merge(store.day?.cards ?? [], store.cards, end));
-  const start = $derived(dayStart(end, all, cards));
-  const now = $derived(at({ bots: store.bots, jobs: all, cards }, t, midnight(t ?? end), botState)); // the map may start before midnight, "today" doesn't
-  const bots = $derived(store.bots.filter((b) => !b.hidden || now.bots[b.id].st)); // a hidden Bot shows while it does something
+  const everyJob = $derived(jobs(store.board ?? [], store.day?.runs ?? []));
+  const everyCard = $derived(merge(store.day?.cards ?? [], store.cards, end));
+  const start = $derived(dayStart(end, everyJob, everyCard));
+  const whole = $derived(at({ bots: store.bots, jobs: everyJob, cards: everyCard }, t, midnight(t ?? end), botState)); // the map may start before midnight, "today" doesn't
+  // One project on show: jobs and cards are filtered here only, so the numbers, the map, the lanes, the list and the log agree.
+  const show = $derived(store.bridgeProject);
+  const mine = (x: { thread?: number | null }) => inProject(show, store.projectOf(x.thread), store.openProjects);
+  const all = $derived(everyJob.filter(mine));
+  const cards = $derived(everyCard.filter(mine));
+  const waiting = $derived(store.cards.filter(mine));
+  const other = $derived(store.cards.length - waiting.length);
+  const now = $derived(show ? at({ bots: store.bots, jobs: all, cards }, t, midnight(t ?? end)) : whole);
+  /** Bots busy in what isn't on show. */
+  const away = $derived(new Set(show ? store.bots.filter((b) => !["work", "wait"].includes(now.bots[b.id].st) && ["work", "wait"].includes(whole.bots[b.id].st)).map((b) => b.id) : []));
+  const bots = $derived(store.bots.filter((b) => !b.hidden || now.bots[b.id].st).map((b) => (show ? { ...b, active: now.bots[b.id].jobs.length } : b))); // a hidden Bot shows while it does something
   const log = $derived(events(all, cards, start));
   const cursor = $derived(t ?? end);
   const live = $derived(t === null);
@@ -46,7 +56,7 @@
   let mode = $state<"map" | "list">("map");
   let still = $state(false);
   let decide = $state<DecisionPile>(), slider = $state<HTMLInputElement>();
-  const top = $derived(pile(store.cards, store.later)[0]);
+  const top = $derived(pile(waiting, store.later)[0]);
   const peek = $derived(store.peek ? store.bot(store.peek) : undefined);
   const panel = $derived(loaded && (!!peek || store.tasksSel !== null || store.usageOpen));
   let wide = $state(false); // the open task over the whole Bridge, to read it
@@ -63,22 +73,25 @@
   const pick = (k: (typeof nums)[number][0]) => (k === "wait" ? showDecisions() : store.bridge("tasks", { st: on(k) ? "" : k }));
 
   // Usage since midnight, every run. Read again 5 s after a run ends, at midnight, and on coming back to the page.
-  let usage = $state<UsageRow[] | null>(null), usageFailed = $state(false), day0 = $state(midnight()), seq = 0;
+  // With one project on show, at once when it changes, or what is in it. `of`: what the rows are about.
+  const usageOf = $derived({ show, threads: show ? store.threadProjects : null });
+  let usage = $state.raw<{ rows: UsageRow[]; of: typeof usageOf } | null>(null), usageFailed = $state(false), day0 = $state(midnight()), seq = 0;
   async function loadUsage() {
-    const mine = ++seq;
-    try { const r = await api.getUsage(day0); if (mine === seq) { usage = r; usageFailed = false; } }
-    catch { if (mine === seq) usageFailed = true; }
+    const n = ++seq, of = usageOf;
+    try { const rows = await api.getUsage(day0, undefined, of.show || undefined); if (n === seq) { usage = { rows, of }; usageFailed = false; } }
+    catch { if (n === seq) usageFailed = true; }
   }
-  const lastEnd = $derived(Math.max(0, ...all.map((j) => j.end ?? 0)));
-  $effect(() => { void [lastEnd, day0]; if (!loaded) return; const timer = setTimeout(loadUsage, untrack(() => usage) ? 5000 : 0); return () => clearTimeout(timer); });
+  const lastEnd = $derived(Math.max(0, ...everyJob.map((j) => j.end ?? 0)));
+  $effect(() => { void [lastEnd, day0]; const of = usageOf; if (!loaded) return; const timer = setTimeout(loadUsage, untrack(() => usage?.of) === of ? 5000 : 0); return () => clearTimeout(timer); });
   $effect(() => { const timer = setTimeout(() => { usage = null; day0 = midnight(); store.loadBoard(); store.loadDay(); }, nextMidnight(day0) - Date.now()); return () => clearTimeout(timer); });
-  const cost = $derived(live ? usage && sumCost(usage.map((u) => u.costUsd)) : now.spent);
+  const usageRows = $derived(usage?.of.show === show ? usage.rows : null); // never another project's
+  const cost = $derived(live ? usageRows && sumCost(usageRows.map((u) => u.costUsd)) : now.spent);
 
   // ---- The log: what came back, or all that happened ----
   let every = $state(false);
   const beside = $derived(tab === "tasks" && roomy); // the results are in the list next to it: the log tells the rest
   const full = $derived(every || beside);
-  const news = $derived(live && !full ? store.bots.filter((b) => b.attention === "err" || !store.isRead(b)) : []);
+  const news = $derived(live && !full && !show ? store.bots.filter((b) => b.attention === "err" || !store.isRead(b)) : []);
   const rows = $derived(log.filter((e) => (live || e.t <= cursor) && (full || (e.task !== null && (e.kind === "done" || e.kind === "fail")))).reverse().slice(0, 40));
 
   let said = $state("");
@@ -87,8 +100,15 @@
   $effect(() => { // a new decision is announced, the clocks never are
     const ids = store.cards.map((c) => c.id), c = known && store.cards.find((x) => !known!.has(x.id));
     known = new Set(ids);
-    if (c) say(`New decision from ${store.bot(c.botId)?.name}: ${c.title}`);
+    if (c) say(`New decision${mine(c) ? "" : " in another project"} from ${store.bot(c.botId)?.name}: ${c.title}`);
   });
+
+  // ---- Which project ----
+  function choose(project: string) {
+    store.onlyProject = project;
+    tick().then(() => say(`${plural(now.running.length, "job")} running, ${now.open.length} waiting for you`)); // the menu says its own name
+  }
+  function showAll() { choose(""); tick().then(() => decide?.focus()); } // its button goes away
 
   // ---- Time ----
   function goTo(to: number, quiet = false) {
@@ -114,11 +134,12 @@
 
   async function showDecisions(id?: number) {
     if (!live) toLive();
+    if (id !== undefined && !waiting.some((c) => c.id === id)) store.onlyProject = ""; // asked by a task or a Bot of another project
     store.bridge("decide");
     await tick();
     if (id !== undefined) decide?.front(id); else decide?.focus();
   }
-  $effect(() => { if (store.wantDecisions && loaded) { store.wantDecisions = false; untrack(() => showDecisions()); } });
+  $effect(() => { if (store.wantDecisions && loaded) { store.wantDecisions = false; untrack(() => { if (!waiting.length) store.onlyProject = ""; showDecisions(); }); } });
   function keydown(e: KeyboardEvent) {
     if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || document.querySelector("dialog[open], :popover-open, .menu")) return;
     if (wide) wide = false;
@@ -144,6 +165,8 @@
         </div>
       {:else}<p class="view-sub">{failed ? "Couldn't load" : "Loading"}</p>{/if}
     </div>
+    {#if store.openProjects.length}<select class="br-proj" data-on={!!show} aria-label="Project" value={show} onchange={(e) => choose(e.currentTarget.value)}>
+      <option value="">All projects</option>{#each store.openProjects as p (p.id)}<option value={p.id}>{p.name}</option>{/each}<option value="none">No project</option></select>{/if}
     <div class="seg" role="group" aria-label="Show">
       {#each PARTS as [v, label] (v)}<button type="button" class:only-narrow={v === "decide" || v === "day"} aria-pressed={tab === v || (roomy && v === "map" && tab !== "tasks")} onclick={() => store.bridge(v)}>{label}{#if v === "decide" && now.open.length}{" "}<span class="num">{now.open.length}</span>{/if}</button>{/each}
     </div>
@@ -160,19 +183,19 @@
   {/each}
   <div class="br-body" data-wide={wide}>
     <section class="br-map" aria-label={tab === "tasks" ? "Tasks" : "Map"}>
-      {#if tab === "tasks"}<TaskList {now} {all} clock={cursor} />{:else}
+      {#if tab === "tasks"}<TaskList {now} all={everyJob} {mine} clock={cursor} />{:else}
       <div class="map-tools">
         <button type="button" class="btn-icon" aria-label="Show as {mode === 'map' ? 'list' : 'map'}" title="Show as {mode === 'map' ? 'list' : 'map'}" onclick={() => (mode = mode === "map" ? "list" : "map")}><Icon name={mode === "map" ? "tasks" : "bridge"} /></button>
         {#if mode === "map" && live && !offline && store.motion && level() === "full" && (now.running.length || now.open.length)}
           <button type="button" class="btn-icon" aria-pressed={still} aria-label="Hold the map still" title={still ? "Move the map again" : "Hold the map still"} onclick={() => (still = !still)}><Icon name={still ? "play" : "pause"} /></button>{/if}
       </div>
-      {#if mode === "map"}<BridgeMap {bots} {now} jobs={all} clock={cursor} {still} onlist={() => (mode = "list")} ondecide={() => showDecisions()} />
-      {:else}<div class="stage-list"><TeamView {bots} {now} clock={cursor} /></div>{/if}
+      {#if mode === "map"}<BridgeMap {bots} {now} {away} jobs={everyJob} clock={cursor} {still} onlist={() => (mode = "list")} ondecide={() => showDecisions()} />
+      {:else}<div class="stage-list"><TeamView {bots} {now} {away} clock={cursor} /></div>{/if}
       {/if}
     </section>
     {#if top && live}
       {@const b = store.bot(top.botId)!}
-      <button type="button" class="strip only-narrow" onclick={() => showDecisions()}><Avatar bot={b} size={26} state="wait" label={false} /><span class="t-main"><b>{top.title}</b><span>{b.name}{store.cards.length > 1 ? ` and ${store.cards.length - 1} more` : ""}</span></span><Icon name="right" /></button>
+      <button type="button" class="strip only-narrow" onclick={() => showDecisions()}><Avatar bot={b} size={26} state="wait" label={false} /><span class="t-main"><b>{top.title}</b><span>{b.name}{waiting.length > 1 ? ` and ${waiting.length - 1} more` : ""}</span></span><Icon name="right" /></button>
     {/if}
     <section class="br-time" aria-label="Time">
       <div class="tm-ctl">
@@ -191,7 +214,8 @@
     <section class="br-lanes" aria-label="Timeline"><DayLanes {bots} jobs={all} {cards} {start} {end} t={cursor} /></section>
     <div class="br-side" inert={panel}>
       <section class="br-decide" aria-label="Decisions">
-        {#if live}<DecisionPile bind:this={decide} jobs={all} now={clock} {say} />
+        {#if live}<DecisionPile bind:this={decide} cards={waiting} jobs={everyJob} now={clock} {say} />
+          {#if other}<p class="br-other"><Icon name="bell" /><span>{plural(other, "decision")} in other projects</span><button type="button" class="btn" onclick={showAll}>Show all</button></p>{/if}
         {:else}
           <h2>Waiting at {hhmm(t!)}</h2>
           {#if now.open.length}<ul class="was" role="list">{#each now.open as c (c.id)}{@const b = store.bot(c.bot)}
@@ -219,9 +243,9 @@
         </ol>
       </section>
     </div>
-    {#if peek}<section class="br-bot" aria-label={peek.name}><BotPeek bot={peek} {now} clock={cursor} onanswer={showDecisions} /></section>
-    {:else if store.tasksSel !== null}<section class="br-bot" aria-label="Task">{#key store.tasksSel}<TaskPeek id={store.tasksSel} {all} clock={cursor} past={!live} bind:wide onanswer={showDecisions} />{/key}</section>
-    {:else if store.usageOpen}<section class="br-bot" aria-label="Usage"><UsagePeek rows={usage} failed={usageFailed} ended={at({ bots: [], jobs: all, cards: [] }, null, day0, botState).ended} onretry={loadUsage} /></section>{/if}
+    {#if peek}<section class="br-bot" aria-label={peek.name}><BotPeek bot={peek} {now} {whole} away={away.has(peek.id)} clock={cursor} onanswer={showDecisions} /></section>
+    {:else if store.tasksSel !== null}<section class="br-bot" aria-label="Task">{#key store.tasksSel}<TaskPeek id={store.tasksSel} all={everyJob} clock={cursor} past={!live} bind:wide onanswer={showDecisions} />{/key}</section>
+    {:else if store.usageOpen}<section class="br-bot" aria-label="Usage"><UsagePeek rows={usageRows} failed={usageFailed} ended={at({ bots: [], jobs: all, cards: [] }, null, day0).ended} onretry={loadUsage} /></section>{/if}
   </div>
   {/if}
 </main>

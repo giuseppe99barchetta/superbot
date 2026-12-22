@@ -17,6 +17,7 @@ Projects were in each browser's `localStorage`: one made on the phone wasn't on 
 - Browsers send their old projects at every start and delete nothing. The server knows a content by its hash, so a restored backup gets them back and a repeat does nothing. The same name with other notes, or another plan, becomes "Name (2)": no text is lost. The JSON is kept as it came in `project_imports`.
 - The copies of ADR 0010 come in the same way at every start. `shared_projects` is no longer written.
 - Projects are for the user's pages, with or without a password, and never for a Bot's token. Workflows still need the password; they take the project's id, and read its Bots and notes here.
+- The Bridge can show one project, or "No project": what is in no active one, archived ones too, so that the parts make the total, the cost as well. The choice isn't saved. The left menu, the plans' limits and the budgets keep counting everything.
 - The live event `projects` says only that something changed.
 
 ## Consequences

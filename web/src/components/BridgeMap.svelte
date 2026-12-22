@@ -8,16 +8,16 @@
   import { bez, placed, wires, YOU, type Job, type Now, type Wire } from "../lib/bridge.ts";
   import Avatar from "./Avatar.svelte";
 
-  let { bots, now, jobs, clock, still, onlist, ondecide }: { bots: Bot[]; now: Now; jobs: Job[]; /** What time it is, or was. */ clock: number; still: boolean; onlist: () => void; ondecide: () => void } = $props();
+  let { bots, now, away, jobs, clock, still, onlist, ondecide }: { bots: Bot[]; now: Now; /** Busy in a project that isn't on show. */ away: Set<string>; jobs: Job[]; /** What time it is, or was. */ clock: number; still: boolean; onlist: () => void; ondecide: () => void } = $props();
   const WORD = { "": "idle", work: "working", wait: "needs you", err: "failed" };
   const ASK = { approval: "Approval", question: "Question", handoff: "Handoff" };
   const name = (id: string) => store.bot(id)?.name ?? "a deleted Bot";
   const took = (j: Job) => duration(clock - j.start!).replace(/ \d+s$/, "");
   const cost = (j: Job) => (now.t === null && j.cost ? ` · ${money(j.cost)}` : ""); // looking back, a job that wasn't over has no cost to show
   const what = (id: string) => { const s = now.bots[id], j = s.jobs[0]; return s.ask ? ASK[s.ask.kind] : j ? (now.t === null && j.phase) || j.title : s.st === "work" ? "In its chat" : fresh(id) ? "New reply" : ""; };
-  const fresh = (id: string) => { const b = store.bot(id); return now.t === null && !now.bots[id].st && !!b && !store.isRead(b); };
-  const meta = (id: string) => { const s = now.bots[id], j = s.jobs[0]; return j ? `${took(j)}${s.jobs.length > 1 ? ` · ${s.jobs.length} jobs` : cost(j)}` : s.st === "err" ? "Failed" : s.queued.length ? "Up next" : ""; };
-  const aria = (b: Bot) => { const s = now.bots[b.id], j = s.jobs[0]; return [b.name, WORD[s.st], s.ask?.title, j && `${j.title}, ${took(j)}${cost(j)}`, !j && s.queued[0] && `next: ${s.queued[0].title}`, s.jobs.length > 1 && `${s.jobs.length} jobs`, s.out && `${plural(s.out, "job")} handed out`, fresh(b.id) && "new reply"].filter(Boolean).join(", "); };
+  const fresh = (id: string) => { const b = store.bot(id); return now.t === null && !store.bridgeProject && !now.bots[id].st && !!b && !store.isRead(b); };
+  const meta = (id: string) => { const s = now.bots[id], j = s.jobs[0]; return j ? `${took(j)}${s.jobs.length > 1 ? ` · ${s.jobs.length} jobs` : cost(j)}` : s.st === "err" ? "Failed" : s.queued.length ? "Up next" : away.has(id) ? "Elsewhere" : ""; };
+  const aria = (b: Bot) => { const s = now.bots[b.id], j = s.jobs[0]; return [b.name, (s.st || !away.has(b.id)) && WORD[s.st], s.ask?.title, j && `${j.title}, ${took(j)}${cost(j)}`, !j && s.queued[0] && `next: ${s.queued[0].title}`, s.jobs.length > 1 && `${s.jobs.length} jobs`, s.out && `${plural(s.out, "job")} handed out`, fresh(b.id) && "new reply", away.has(b.id) && "busy in another project"].filter(Boolean).join(", "); };
   const color = (w: Wire) => (w.thread && store.requests[w.thread] ? `var(--th-${store.threadColors[w.thread] ?? 1})` : "var(--signal)");
   const open = (w: Wire) => { if (w.thread && store.requests[w.thread]) move("view", () => store.openThread(w.thread!)); };
 
@@ -57,7 +57,7 @@
           {@const s = now.bots[b.id]}
           <li style:left="{seat.pos[b.id][0]}%" style:top="{seat.pos[b.id][1]}%" data-st={s.st || "idle"} data-new={fresh(b.id) || undefined} data-lead={b.primary || undefined}>
             <button type="button" class="node" aria-pressed={store.peek === b.id} aria-label={aria(b)} onclick={() => store.openPeek(b.id)}>
-              <Avatar bot={now.t === null ? b : { ...b, active: s.jobs.length }} size={b.primary ? 60 : s.st ? 52 : 42} state={now.t === null ? undefined : s.st} label={false} />
+              <Avatar bot={now.t === null ? b : { ...b, active: s.jobs.length }} size={b.primary ? 60 : s.st ? 52 : 42} state={now.t === null && !store.bridgeProject ? undefined : s.st} label={false} />
               <span class="node-t"><b>{b.name}</b>{#if what(b.id)}<span class="what">{what(b.id)}</span>{/if}{#if meta(b.id)}<span class="meta num">{meta(b.id)}</span>{/if}</span>
             </button>
           </li>
@@ -73,7 +73,7 @@
       {/if}{/each}</div>
       <button type="button" class="you" style:left="{YOU[0]}%" style:top="{YOU[1]}%" data-n={now.open.length} aria-label="You, {plural(now.open.length, 'decision')} waiting" onclick={ondecide}>
         <span class="you-c" aria-hidden="true">You</span>{#if now.open.length}<span class="count attn num" aria-hidden="true">{now.open.length}</span>{/if}</button>
-      {#if !now.running.length && !now.open.length && bots.every((b) => now.bots[b.id].st !== "work")}<p class="quiet">{now.t === null ? "Nobody is working. Write to a Bot to start." : "Nobody was working."}</p>{/if}
+      {#if !now.running.length && !now.open.length && bots.every((b) => now.bots[b.id].st !== "work")}<p class="quiet">{store.bridgeProject ? `Nobody ${now.t === null ? "is" : "was"} working here.` : now.t === null ? "Nobody is working. Write to a Bot to start." : "Nobody was working."}</p>{/if}
     </div>
   {/each}
 </div>

@@ -25,17 +25,18 @@
 
 <header class="in-head">
   <button type="button" class="btn-icon" aria-label="Close usage" onclick={() => store.closeSide()}><Icon name="close" /></button>
-  <div><h2 tabindex="-1" bind:this={title}>Usage today</h2></div>
+  <div><h2 tabindex="-1" bind:this={title}>Usage today{store.bridgeProject ? `, ${store.projectName(store.bridgeProject) ?? "no project"}` : ""}</h2></div>
 </header>
 <div class="in-body us">
   {#if failed}<p class="dim" role="status">{use ? "This may be old: usage couldn't be read again." : "Usage unavailable."} <button type="button" class="link" onclick={onretry}>Try again</button></p>{/if}
   {#if use}
     <p class="us-total"><b class="num">{use.cost == null ? "—" : money(use.cost)}</b><span class="num">{tokens(use.tokens)} tokens</span></p>
     <p class="dim us-hint">What the API would charge since midnight. Your plan is flat: what counts are the limits.</p>
+    {#if store.bridgeProject}<p class="dim us-hint">The limits count every project together.</p>{/if}
     <Limits />
     <ul role="list" aria-label="By Bot">
       {#each use.bots as e (e.id)}
-        {@const b = store.bot(e.id)}{@const cap = b?.budgetUsd}{@const pct = cap && e.cost != null ? Math.round((e.cost / cap) * 100) : null}
+        {@const b = store.bot(e.id)}{@const cap = store.bridgeProject ? null : b?.budgetUsd}{@const pct = cap && e.cost != null ? Math.round((e.cost / cap) * 100) : null}
         <li>
           <span class="us-who">{#if b}<Avatar bot={b} size={24} state="" label={false} />{/if}<b>{e.name}</b><span class="num">{e.cost == null ? "no cost" : money(e.cost)}</span></span>
           <span class="us-bar" aria-hidden="true"><i style:width="{(e.cost ?? 0) / most * 100}%"></i></span>

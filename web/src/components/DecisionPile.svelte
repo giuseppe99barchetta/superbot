@@ -13,10 +13,10 @@
   import Icon from "./Icon.svelte";
   import QuestionCard from "./QuestionCard.svelte";
 
-  let { jobs, now, say }: { jobs: Job[]; now: number; say: (text: string) => void } = $props();
+  let { cards, jobs, now, say }: { /** Those of the project on show. */ cards: Card[]; jobs: Job[]; now: number; say: (text: string) => void } = $props();
 
   let gone = $state<number[]>([]); // answered here: they leave before the server says so
-  const list = $derived(pile(store.cards.filter((c) => !gone.includes(c.id) && store.answering[c.id] == null), store.later));
+  const list = $derived(pile(cards.filter((c) => !gone.includes(c.id) && store.answering[c.id] == null), store.later));
   const offline = $derived(!store.online || store.stale);
   const kindOf = (c: Card): DayCard["kind"] => (c.approval ? "approval" : c.handoff ? "handoff" : "question");
 
@@ -94,7 +94,7 @@
     put(list.find((c) => c.id !== id)?.id);
   }
   function later(c: Card) {
-    if (list.length < 2) { say("This is the only decision waiting."); store.toast("It's the only one waiting."); return; }
+    if (list.length < 2) { const here = store.bridgeProject ? " here" : ""; say(`This is the only decision waiting${here}.`); store.toast(`It's the only one waiting${here}.`); return; }
     leave(-1);
     store.setLater([...store.later.filter((x) => x !== c.id), c.id]);
     put(pile(list, store.later)[0].id);
@@ -190,7 +190,7 @@
     </div>
   {/if}
 {:else}
-  <h2 tabindex="-1" bind:this={heading}>Nothing needs you</h2>
+  <h2 tabindex="-1" bind:this={heading}>Nothing needs you{store.bridgeProject ? " here" : ""}</h2>
   <p class="dim">Questions and approvals from your Bots land here.</p>
 {/if}
 {#if leftCard}<p class="dim left"><b>{store.bot(leftCard.bot)?.name}</b> {outcome(leftCard)} <span class="num">{hhmm(over(leftCard)!)}</span></p>{/if}

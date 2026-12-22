@@ -1,5 +1,5 @@
 // The Bridge: mock API + SSE over the built app, an invented day at a fixed clock. Needs `npm run build`; Playwright via env PW, axe-core via env AXE (optional).
-// Screenshots to $SHOTS. Run: node e2e/bridge.mjs [dark|light|times|pile|swipe|keys|approve|states|tasks|task|usage|phone|races|many ...]   (no group = all, side by side)
+// Screenshots to $SHOTS. Run: node e2e/bridge.mjs [dark|light|times|pile|swipe|keys|approve|states|tasks|task|usage|project|phone|races|many ...]   (no group = all, side by side)
 import http from "node:http"; import fs from "node:fs"; import path from "node:path";
 const { chromium } = await import(process.env.PW ?? "playwright");
 const dist = new URL("../dist/", import.meta.url).pathname, shots = process.env.SHOTS ?? "shots"; fs.mkdirSync(shots, { recursive: true });
@@ -59,7 +59,8 @@ function world({ n = 10, quiet = false, password = true, busy = false, many = 0,
     if (u === "/api/session") return json(r, { password, ok: true });
     if (u === "/api/state") return json(r, { me: { name: "Ann" }, harnesses: ["claude"], defaultHarness: "claude", bots: w.bots(), paused });
     if (u === "/api/tasks") return w.never ? undefined : json(r, NOW - url.searchParams.get("since") > 2 * 864e5 ? [...w.tasks, ...w.week] : w.tasks);
-    if (u === "/api/usage") return w.usageDown ? json(r, { error: "x" }, 500) : json(r, w.usage);
+    if (u === "/api/usage") return w.usageDown ? json(r, { error: "x" }, 500) : json(r, w.usageOf ? w.usageOf(url.searchParams.get("project")) : w.usage);
+    if (u === "/api/projects" && w.projects) return json(r, { projects: w.projects, threads: w.belongs });
     if (u === "/api/limits") return json(r, { claude: { five_hour: { used_percent: 42, resets: "Dec 22, 9pm" }, week: { used_percent: 18 }, seen_at: NOW } });
     { const m = u.match(/^\/api\/tasks\/(\d+)(\/\w+)?$/), t = m && [...w.tasks, ...w.week, ...(w.old ?? [])].find((x) => x.id === +m[1]);
       if (m && !m[2]) return t ? json(r, { ...t, text: `Do this: ${t.title}`, result: t.status === "done" ? RESULT : null, draft: t.finishedAt ? undefined : "What it writes **now**", usage: { input: 1000, output: 50, costUsd: t.costUsd, costUnknownRuns: 1 } }) : json(r, { error: "no such task" }, 404);
@@ -116,7 +117,7 @@ const yes = (p) => p.locator(".dlg-go:visible").click();
 const cut = (p) => p.evaluate(() => [...document.querySelectorAll(".ask:not(.leaving) :is(.ask-q, button), .dlg-confirm[open], .dlg-confirm[open] :is(h2, p, button)")].filter((e) => e.checkVisibility()).filter((e) => { const g = document.createRange(); g.selectNodeContents(e);
   return [e.getBoundingClientRect(), g.getBoundingClientRect()].some((b) => b.left < 0 || b.right > innerWidth + .5); }).map((e) => `${e.className || e.tagName} ${Math.round(e.getBoundingClientRect().right)}`));
 const seg = (p, t) => p.locator(".view-head .seg button:visible", { hasText: t }).click(), row = (p, t) => p.locator(".tl-row1", { hasText: t }).first();
-const num = async (p, k) => { const e = p.locator(`.nums [data-k=${k}] b`); return (await e.count()) ? +(await e.textContent()).replace("$", "") : 0; };
+const num = async (p, k) => { const e = p.locator(`.nums [data-k=${k}] b`); return (await e.count()) ? +((await e.textContent()).replace("$", "").replace("—", "0")) : 0; };
 const a11y = async (p, what) => { if (!process.env.AXE) return; if (!(await p.evaluate(() => !!window.axe))) await p.addScriptTag({ path: process.env.AXE }); await p.waitForTimeout(300);
   const v = await p.evaluate(async () => (await axe.run(document.querySelector("#main"))).violations.map((x) => `${x.id}: ${x.nodes.slice(0, 3).map((y) => y.target).join(" ")}`)); ok(!v.length, `axe: ${what}`, v.join("\n")); };
 const goAt = async (p, t) => { await p.locator(".tm").evaluate((e, v) => { e.value = v; e.dispatchEvent(new Event("input", { bubbles: true })); e.dispatchEvent(new Event("change", { bubbles: true })); }, hm(t) / 6e4); await p.waitForTimeout(200); };
@@ -351,6 +352,63 @@ GROUPS.usage = async () => {
 };
 
 // A phone: Back closes a panel, whichever it is, and nothing under it can be reached.
+// One project on show: "csv" has threads 4, "bulk" thread 1, an archived one thread 3; threads 2, 5 and what has no thread are in none.
+const projects = (o) => { const w = world(o), P = (id, name, archivedAt = null) => ({ id, name, folder: null, notes: "", bots: [], files: [], plan: null, archivedAt, revision: 1, createdAt: 1, updatedAt: 1, requests: 1, lastAt: NOW, costUsd: null });
+  w.projects = [P("csv", "CSV export"), P("bulk", "Bulk import, a project with quite a long name"), P("disk", "Disk", 5)]; w.belongs = { 4: "csv", 1: "bulk", 3: "disk" };
+  // As botd: by the run's thread, "none" for no active project. 1.5 is a run that has no task and no chat here.
+  w.usageOf = (p) => { const on = (t) => { const x = w.belongs[t]; return !p || (p === "none" ? !w.projects.some((q) => q.id === x && !q.archivedAt) : x === p); };
+    return [...w.tasks, ...w.runs, { bot: "lead", costUsd: 1.5, thread: null }].filter((x) => x.costUsd && on(x.thread)).map((x) => ({ botId: x.bot, botName: x.bot, harness: "claude", runs: 1, input: 1000, output: 10, cached: 0, costUsd: x.costUsd, ms: 1 })); };
+  w.week = [J(301, "lead", "dev", "Last week, bulk", "09:00", "10:00", 1, { finishedAt: NOW - 3 * 864e5 }), J(302, "lead", "dev", "Last week, none", "09:00", "10:00", 1, { thread: 5, finishedAt: NOW - 3 * 864e5 })];
+  return w; };
+GROUPS.project = async () => {
+  const menu = (p) => p.locator(".br-proj"), show = async (p, v) => { await menu(p).selectOption(v); await p.waitForTimeout(250); }, KEYS = ["run", "queued", "wait", "fail", "done", "cost"];
+  const nums = async (p) => { const o = {}; for (const k of KEYS) o[k] = await num(p, k); return o; };
+  const sum = (l) => Object.fromEntries(KEYS.map((k) => [k, +l.reduce((n, x) => n + x[k], 0).toFixed(2)])), same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  await Promise.all([
+  async () => { // the parts make the total, live and looking back, and every number is the rows it shows
+    const { p } = await open(projects()); ok((await menu(p).locator("option").allTextContents()).join("|") === "All projects|CSV export|Bulk import, a project with quite a long name|No project", "the menu has the active projects");
+    for (const when of ["live", "10:30", "11:20"]) {
+      if (when !== "live") await goAt(p, when);
+      const of = {}; for (const v of ["", "csv", "bulk", "none"]) { await show(p, v); of[v] = await nums(p);
+        const c = of[v], decided = await p.locator(when === "live" ? ".pile .ask" : ".was li").count(), behind = when === "live" ? await p.locator(".behind button").count() : 0;
+        ok(decided + behind === c.wait && +(await p.locator(".you:visible").getAttribute("data-n")) === c.wait, `${when}, ${v || "all"}: the decisions are ${c.wait}`, `${decided + behind}`);
+        await seg(p, "Tasks"); const rows = {}; for (const k of ["run", "queued", "fail", "done"]) rows[k] = await p.locator(`.tl section:has(#tl-${k}) .tl-row1`).count();
+        ok(["run", "queued", "fail", "done"].every((k) => rows[k] === c[k]), `${when}, ${v || "all"}: each number is its rows`, JSON.stringify([rows, c])); await seg(p, "Map"); }
+      const parts = sum([of.csv, of.bulk, of.none]); ok(same(parts, of[""]) && of.csv.run + of.bulk.run + of.none.run > 0, `${when}: the projects and none make the total, cost too`, JSON.stringify([parts, of[""]]));
+      ok(new Set(["csv", "bulk", "none"].map((v) => JSON.stringify(of[v]))).size === 3, `${when}: and they differ`); await show(p, ""); } },
+  async () => { // what isn't on show
+    const { p, w } = await open(projects()); await shot(p, "project-all-1440"); await show(p, "csv"); await shot(p, "project-1440"); await a11y(p, "one project, dark");
+    const node = (n) => p.locator(`.node:visible[aria-label^="${n}"]`), says = (n) => node(n).getAttribute("aria-label");
+    ok(/Elsewhere/.test(await node("Business").innerText()) && /busy in another project/.test(await says("Business")) && !/idle/.test(await says("Business")), "a Bot busy in another project says so", await says("Business"));
+    ok(!/Release 2.4/.test(await says("Developer")) && await p.locator('.nodes:visible [data-st="wait"]').count() === 0, "and not what for");
+    ok(await p.locator(".node:visible .what", { hasText: "New reply" }).count() === 0 && await p.locator(".log [data-kind=new]").count() === 0, "no New reply: it may be another project's");
+    ok(/^4 decisions in other projects/.test((await p.locator(".br-other").innerText()).trim()) && /Nothing needs you here/.test(await p.locator(".br-decide h2").innerText()), "the decisions elsewhere are counted", await p.locator(".br-decide").innerText());
+    ok((await p.locator(".nav-item", { hasText: "Bridge" }).innerText()).includes("4"), "the menu on the left still counts all of them");
+    await node("Business").click(); ok(/Elsewhere/.test(await p.locator(".in-head").innerText()) && await p.locator(".job").count() === 0 && /Busy in another project/.test(await p.locator(".in-body").innerText()), "its panel says it too"); await p.keyboard.press("Escape");
+    await p.locator(".map-tools .btn-icon").first().click(); const cardOf = p.locator(".team-card", { hasText: "Business" }); ok(/Elsewhere/.test(await cardOf.innerText()) && /No active runs/.test(await cardOf.innerText()), "and the list", await cardOf.innerText()); await p.locator(".map-tools .btn-icon").first().click();
+    w.ask(80, "pers", "question", "Book it?", { thread: 2 }); await p.waitForTimeout(300); ok(/New decision in another project from Personal/.test(await p.locator("main > [role=status]").innerText()), "a new decision elsewhere is announced as such", await p.locator("main > [role=status]").innerText());
+    await p.locator(".br-other .btn").click(); await p.waitForTimeout(200); ok(await menu(p).inputValue() === "" && await p.locator(".br-other").count() === 0 && await p.evaluate(() => !!document.activeElement.closest(".pile")), "Show all shows them, with the focus on the first"); },
+  async () => { // usage: this project's, without a budget that counts them all
+    const { p, w } = await open(projects()); await p.locator(".nums [data-k=cost]").click(); await p.locator(".us li").first().waitFor(); ok(/% of its/.test(await p.locator(".us").innerText()), "all projects: the budget"); await show(p, "bulk"); const t = await p.locator(".br-bot").innerText();
+    ok(/Usage today, Bulk import/.test(t) && !/budget/.test(t) && /limits count every project/.test(t), "one project: no share of a budget that counts all", t); ok(await p.locator(".us-total b").innerText() === `$${(await num(p, "cost")).toFixed(2)}`, "its total is the number in the head"); await shot(p, "project-usage-1440");
+    w.usageDown = true; await show(p, "csv"); ok(await p.locator(".nums [data-k=cost] b").innerText() === "—", "usage can't be read: no other project's cost stays", await p.locator(".nums [data-k=cost]").innerText()); },
+  async () => { // moved or archived on another device
+    const { p, w } = await open(projects()); await show(p, "bulk"); const was = await nums(p); w.belongs = { ...w.belongs, 4: "bulk" }; w.send({ type: "projects" }); await p.waitForTimeout(700); const now = await nums(p);
+    ok(now.run === was.run + 4 && now.queued === was.queued + 2 && now.cost >= was.cost, "a request moved elsewhere moves its tasks here", JSON.stringify([was, now])); w.belongs = { ...w.belongs, 1: "csv" }; w.send({ type: "projects" }); await p.waitForTimeout(700); ok((await nums(p)).cost < was.cost, "and its cost, at once", JSON.stringify(await nums(p)));
+    w.projects = w.projects.map((x) => (x.id === "bulk" ? { ...x, archivedAt: NOW } : x)); w.send({ type: "projects" }); await p.waitForTimeout(700); ok(await menu(p).inputValue() === "" && await num(p, "run") === 7, "archived: back to all the projects", `${await menu(p).inputValue()} ${await num(p, "run")}`); },
+  async () => { // a task and a Bot opened before the menu changed
+    const { p } = await open(projects()); await seg(p, "Tasks"); await row(p, "Release 2.4").click(); await show(p, "csv"); await p.locator(".tk .notice .btn", { hasText: "Answer" }).click(); await p.waitForTimeout(400); ok(await menu(p).inputValue() === "" && /Push release/.test(await title(p)), "Answer finds its decision, whatever is on show", await menu(p).inputValue());
+    await p.locator('.node:visible[aria-label^="Developer"]').click(); await p.locator(".job .n-open").click(); await p.locator(".job textarea").fill("Wait for me"); await show(p, "csv"); ok(await p.locator(".in-body textarea").count() === 0 && !/Wait for me/.test(await p.locator(".in-body").innerText()), "a note being written to a run elsewhere isn't told as one that missed it", await p.locator(".in-body").innerText()); await show(p, ""); ok(await p.locator(".job textarea").inputValue() === "Wait for me", "and it is still there"); },
+  async () => { // the week, and Alt+3
+    const { p } = await open(projects()); await seg(p, "Tasks"); await show(p, "bulk"); await p.locator(".tl .seg button", { hasText: "7 days" }).click(); await p.locator(".tl-row1", { hasText: "Last week, bulk" }).waitFor(); ok(await p.locator(".tl-row1", { hasText: "Last week, none" }).count() === 0, "7 days has the same filter");
+    await p.keyboard.press("Alt+3"); await p.waitForTimeout(400); ok(await menu(p).inputValue() === "" && await p.locator(".pile .ask").count() > 0, "the decisions asked from outside: when none is here, all of them"); await p.reload(); await p.locator(".nav-item", { hasText: "Bridge" }).click(); ok(await menu(p).inputValue() === "", "nothing is kept"); },
+  ...[[390, 844], [320, 700], [440, 956], [768, 1024], [1280, 800], [1920, 1080]].map(([width, height]) => async () => { for (const scheme of width === 390 ? ["light", "dark"] : ["light"]) { const { p } = await open(projects(), { width, height }, { scheme }), tag = `one project, ${width} ${scheme}`; await show(p, "bulk"); await shot(p, `project-${width}-${scheme}`);
+    ok(!(await overflow(p)) && await p.evaluate(() => [...document.querySelectorAll(".view-head :is(h1, select), .view-head .seg")].every((e) => { const b = e.getBoundingClientRect(); return b.left >= 0 && b.right <= innerWidth && b.width > 40; })), `${tag}: the head fits`); const c = await clash(p); ok(!c.length, `${tag}: nothing covers anything`, c.join("; "));
+    if (width < 720) { ok((await menu(p).boundingBox()).height >= 44, `${tag}: 44px to tap`); await seg(p, "Decide"); await p.waitForTimeout(200); await shot(p, `project-decide-${width}-${scheme}`); ok((await p.locator(".br-other .btn").boundingBox()).height >= 44 && !(await overflow(p)), `${tag}: the others' decisions fit`); } await a11y(p, tag); } }),
+  async () => { const w = projects(); w.projects = w.projects.filter((x) => x.archivedAt); const { p } = await open(w); ok(await menu(p).count() === 0, "no active project: no menu"); },
+  ].map((f) => f().catch((e) => ok(false, `project: ${e.message.split("\n").slice(0, 3).join(" ")} ${e.stack.match(/bridge\.mjs:\d+/)?.[0]}`))));
+};
+
 GROUPS.phone = async () => {
   const { p } = await open({}, PHONE), tiny = async (what) => { const l = await p.evaluate(() => [...document.querySelectorAll("#main button, #main select, #main summary")].filter((e) => e.checkVisibility({ visibilityProperty: true })).map((e) => [e.getAttribute("aria-label") ?? e.innerText, e.getBoundingClientRect()]).filter(([, r]) => r.width && r.height < 43.5).map(([n, r]) => `${n} ${r.height}`)); ok(!l.length, `44px to touch: ${what}`, l.join("; ")); };
   const away = async (what, sel) => { await p.goBack(); await p.waitForTimeout(350); ok(await p.locator(".br-bot").count() === 0 && await p.locator(sel).isVisible(), `Back closes ${what}`); };

@@ -106,7 +106,8 @@ export const cancelTask = (id: number) => api("POST", `/api/tasks/${id}/cancel`)
 export const getNotes = (bot: string) => get<Note[]>(`/api/bots/${q(bot)}/notes`);
 /** To a run while it works. The same `clientId` again is the same note. 409: the run ended, or gave its answer. */
 export const addNote = (run: number, text: string, mode: Note["mode"], clientId: string) => api<Note>("POST", `/api/runs/${run}/notes`, { text, mode, clientId }, AbortSignal.timeout(20_000));
-export const getUsage = (since: number, bot?: string) => get<UsageRow[]>(`/api/usage?since=${since}${bot ? `&bot=${q(bot)}` : ""}`);
+/** `project`: its id, or "none" for what is in no active one. */
+export const getUsage = (since: number, bot?: string, project?: string) => get<UsageRow[]>(`/api/usage?since=${since}${bot ? `&bot=${q(bot)}` : ""}${project ? `&project=${q(project)}` : ""}`);
 export const getLimits = () => get<Limits>("/api/limits");
 export const getStats = (days: number, f: Partial<Record<"bot" | "harness" | "model" | "effort" | "project", string>> = {}) =>
   get<Stats>(`/api/stats?days=${days}${Object.entries(f).filter(([, v]) => v).map(([k, v]) => `&${k}=${q(v!)}`).join("")}`);

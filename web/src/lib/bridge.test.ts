@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Bot, DayCard, Task } from "./types.ts";
-import { HUB, YOU, askedBy, at, bez, dayStart, events, intent, jobs, merge, pack, pile, placed, seats, wires, type Job } from "./bridge.ts";
+import { inProject, HUB, YOU, askedBy, at, bez, dayStart, events, intent, jobs, merge, pack, pile, placed, seats, wires, type Job } from "./bridge.ts";
 
 const H = 3_600_000, T0 = new Date(2026, 11, 22).getTime(), h = (n: number) => T0 + n * H;
 const bot = (id: string, o = {}) => ({ id, name: id, primary: id === "lead", hidden: false, working: false, active: 0, pending: [], ...o }) as unknown as Bot;
@@ -117,4 +117,14 @@ test("what a swipe does: right never answers a question, only an approval is den
   assert.deepEqual(of(-0.2), [null, null, null]);
   assert.deepEqual(of(-0.3), ["later", "later", "later"]);
   assert.deepEqual(of(-0.7), ["deny", "later", "later"]);
+});
+
+test("the active projects and none make the total, whatever a thread is in", () => {
+  const active = [{ id: "a" }, { id: "b" }], of = ["a", "b", "a", null, "archived", "gone"];
+  const n = (show: string) => of.filter((p) => inProject(show, p, active)).length;
+  assert.deepEqual([n(""), n("a"), n("b"), n("none")], [6, 2, 1, 3]);
+});
+test("with one project on show a live Bot's state is what it does there", () => {
+  const bots = [bot("a", { attention: "wait" }), bot("c")], none = at({ bots, jobs: [], cards: [] }, null, 0), ask = at({ bots, jobs: [], cards: [card(9, "c", h(1))] }, null, 0);
+  assert.deepEqual([none.bots.a.st, ask.bots.c.st, ask.bots.a.st], ["", "wait", ""]);
 });

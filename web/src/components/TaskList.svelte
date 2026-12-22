@@ -9,7 +9,7 @@
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
 
-  let { now, all, clock }: { now: Now; /** Every job, to name the one another waits for. */ all: Job[]; clock: number } = $props();
+  let { now, all, mine, clock }: { now: Now; /** Every job, to name the one another waits for. */ all: Job[]; /** In the project on show. */ mine: (j: Job) => boolean; clock: number } = $props();
   const live = $derived(now.t === null), f = $derived(store.taskFilter), week = $derived(f.week && live);
   let weekly = $state<Task[] | null>(null), weekFailed = $state(false), whole = $state(false);
   function loadWeek() {
@@ -18,7 +18,7 @@
   }
   $effect(() => { if (week) { void store.board; loadWeek(); } }); // again on every task update
 
-  const ended = $derived((week && weekly ? jobs(weekly, []).filter((j) => j.end !== null).sort((a, b) => b.end! - a.end!) : now.ended).filter((j) => j.task !== null));
+  const ended = $derived((week && weekly ? jobs(weekly, []).filter((j) => j.end !== null && mine(j)).sort((a, b) => b.end! - a.end!) : now.ended).filter((j) => j.task !== null));
   const asks = $derived(new Map(now.open.map((c) => [askedBy(c.id, all, store.day?.cards)?.key, c] as [string | undefined, DayCard])));
   const groups = $derived(([
     ["run", "Running", [...now.running].sort((a, b) => Number(asks.has(b.key)) - Number(asks.has(a.key)) || a.start! - b.start!)],
@@ -68,6 +68,6 @@
         </ul>
         {#if g.k === "done" && !whole && g.list.length > 20}<button type="button" class="btn-ghost" onclick={() => (whole = true)}>Show all {g.list.length}</button>{/if}
       </section>
-    {:else}<p class="dim tl-none">{f.bot ? "No tasks of this Bot." : live ? "No tasks yet. Write to a Bot to start." : "Nothing had started yet."}</p>{/each}
+    {:else}<p class="dim tl-none">{f.bot ? "No tasks of this Bot." : live && store.bridgeProject ? `No tasks here ${week ? "in the last 7 days" : "today"}.` : live ? "No tasks yet. Write to a Bot to start." : "Nothing had started yet."}</p>{/each}
   {/if}
 </div>

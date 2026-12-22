@@ -8,7 +8,7 @@
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
 
-  let { bots, now, clock }: { bots: Bot[]; now: Now; clock: number } = $props();
+  let { bots, now, away, clock }: { bots: Bot[]; now: Now; /** Busy in a project that isn't on show. */ away: Set<string>; clock: number } = $props();
   const past = $derived(now.t !== null);
   let version = $state(Date.now());
   let live = $state<Record<string, boolean>>({});
@@ -29,8 +29,8 @@
     {@const queued = s.queued.length}
     <article class="team-card">
       <div class="team-head">
-        <Avatar {bot} size={48} state={past ? state : undefined} />
-        <div class="team-name"><h2>{bot.name}</h2><span data-state={state}>{statuses[state]}{!past && bot.active > 1 ? ` · ${bot.active} runs` : ""}</span></div>
+        <Avatar {bot} size={48} state={past || store.bridgeProject ? state : undefined} />
+        <div class="team-name"><h2>{bot.name}</h2><span data-state={state}>{!state && away.has(bot.id) ? "Elsewhere" : statuses[state]}{!past && bot.active > 1 ? ` · ${bot.active} runs` : ""}</span></div>
         <button class="btn-icon favorite" aria-label="Favorite {bot.name}" aria-pressed={store.favorites.includes(bot.id)} onclick={() => store.toggleFavorite(bot.id)}><Icon name="star" /></button>
       </div>
       {#if !past}<button class="preview" class:live={live[bot.id]} onclick={() => screen(bot)}>
@@ -45,7 +45,7 @@
         {#if state === "wait"}<p>{s.ask?.title ?? "Waiting for your input"}</p>
         {:else if state === "err"}<p>{s.last?.st === "fail" ? s.last.error || s.last.title : "Last answer failed"}</p>
         {:else if running.length}<p>{running[0].title}{!past && running[0].phase ? ` · ${running[0].phase}` : ""}</p>
-        {:else if past}<p>{s.jobs.length ? "In its chat" : s.last ? `Last: ${s.last.title}` : "Nothing yet"}</p>
+        {:else if past || store.bridgeProject}<p>{s.jobs.length ? "In its chat" : s.last ? `Last: ${s.last.title}` : "Nothing yet"}</p>
         {:else}<p>{activity(bot) || bot.preview || "Ready for work"}</p>{/if}
       </div>
       <!-- one fixed line, always present: card height never depends on how many runs are active -->
