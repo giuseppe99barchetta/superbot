@@ -1,13 +1,12 @@
 <script lang="ts">
   // What waits for the user, one card at a time (the same cards as Today and the chats, answered with store.answer).
-  // Swipe is for fingers and pens, with a button and a key for all it does. It never approves what `risky` flags: that asks first.
-  // MWG swipe-to-remove, with pointer events instead of scroll-snap: left has two stages, right may need a confirm.
+  // Swipe is for fingers and pens, with a button and a key for all it does. It never approves on its own: that asks first.
+  // MWG swipe-to-remove, with pointer events instead of scroll-snap: left has two stages, right opens a confirm.
   import { tick, untrack } from "svelte";
   import type { DayCard } from "../lib/types.ts";
   import { store, type Card } from "../lib/store.svelte.ts";
   import { confirmState } from "../lib/confirm.svelte.ts";
   import { calm, move, play } from "../lib/motion.ts";
-  import { risky } from "../lib/risky.ts";
   import { duration, hhmm, money, plural } from "../lib/format.ts";
   import { intent, outcome, over, pile, type Intent, type Job } from "../lib/bridge.ts";
   import Avatar from "./Avatar.svelte";
@@ -105,7 +104,7 @@
 
   // ---- Swipe ----
   const does = $derived<Intent>(drag?.on ? intent(drag.dx, drag.w, kindOf(drag.card)) : null);
-  const right = (c: Card) => (c.approval ? (risky(c.title) ? "Review and approve" : "Approve") : c.handoff ? "Open screen" : null);
+  const right = (c: Card) => (c.approval ? "Review and approve" : c.handoff ? "Open screen" : null);
   const offFor = (c: Card) => offline || (!!c.approval && !store.password); // without a password the server takes approvals only from Telegram
   function down(e: PointerEvent) {
     if (!top || e.pointerType === "mouse" || !e.isPrimary || e.clientX < 24 || !ready() || offFor(top)) return; // 24px: the system's back gesture
@@ -134,7 +133,7 @@
     const still = d.card.id === topId;
     if (still && what === "go" && !d.card.handoff) {
       swiped = 1;
-      if (risky(d.card.title)) settle(); // it stays, and asks
+      settle(); // it stays, and asks
       await card?.pick(0);
     } else if (still && what === "deny") { swiped = -1; await card?.pick(1); }
     else if (still && what === "later") later(d.card);

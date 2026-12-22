@@ -11,3 +11,6 @@ export function ask(a: Ask): Promise<boolean> {
   confirmState.req?.done(false);
   return new Promise((done) => { confirmState.req = { ...a, done }; });
 }
+
+/** Every Approve in the app asks this first, with the whole text: the Bot writes it, so no word in it can tell what is harmless. */
+export const askApprove = (text: string) => ask({ title: "Approve this?", text, ok: "Approve", danger: true });

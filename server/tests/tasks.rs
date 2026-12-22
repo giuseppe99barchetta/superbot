@@ -2418,6 +2418,29 @@ fn the_day_has_chat_runs_and_cards_with_their_ends() {
 }
 
 #[test]
+fn a_full_day_drops_the_oldest_runs_never_the_one_going_on() {
+    let s = Server::with(new_dir(), &[]);
+    let a = s.bot("Ann");
+    s.script(&a, "await go");
+    s.user(&a, "slow");
+    let runs = || s.json("GET", "/api/day", Value::Null)["runs"].as_array().unwrap().clone();
+    until("the slow run", || runs().len() == 1);
+    let t = db_now();
+    let db = rusqlite::Connection::open(s.dir.join("data/app.sqlite")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    db.execute(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+         INSERT INTO usage (bot_id, harness, input, output, cached, ms, created_at) SELECT ?1, 'claude', 0, 0, 0, 1, ?2 - 2000 + i FROM n",
+        rusqlite::params![a, t],
+    )
+    .unwrap();
+    let list = runs();
+    assert_eq!((list.len(), &list[0]["to"], &list[999]["to"]), (1000, &json!(t - 1998), &Value::Null));
+    std::fs::write(s.dir.join("go"), "").unwrap();
+    s.idle();
+}
+
+#[test]
 fn approve_without_an_answer_is_a_no() {
     let s = Server::with(new_dir(), &[("ASK_TIMEOUT_SECONDS", "1")]);
     let a = s.primary();

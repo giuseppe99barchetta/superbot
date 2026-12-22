@@ -6,6 +6,7 @@
   import { items, search, remote, parts, plain, type Ctx, type Item } from "../lib/palette.ts";
   import { searchAll } from "../lib/api.ts";
   import { move } from "../lib/motion.ts";
+  import { askApprove } from "../lib/confirm.svelte.ts";
   import { savePrompt } from "../lib/prompts.svelte.ts";
   import TextDialog from "./TextDialog.svelte";
   import Avatar from "./Avatar.svelte";
@@ -26,7 +27,7 @@
     view: (v) => move("view", () => v === "search" ? store.openSearch() : store.go(v)),
     settings: () => (store.settingsOpen = true),
     stop: (id) => store.stopRun(`chat-${id}`),
-    answer: (b, id, k) => store.answer(b, id, k),
+    answer: async (b, id, k) => { const c = store.cards.find((x) => x.id === id); if (c && (k !== 0 || await askApprove(c.title))) await store.answer(b, id, k); },
     task: (id) => move("view", () => store.openTask(id)),
     newBot: () => (store.newBotOpen = true),
     theme: () => move("theme", () => store.toggleTheme()),

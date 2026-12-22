@@ -877,6 +877,9 @@ async fn show_day(State(app): State<AppState>, Extension(User(user)): Extension<
     let read = |e: rusqlite::Error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't read: {e}"));
     let mut runs = app.db.chat_runs(since, until).map_err(read)?;
     live.retain(|l| !runs.iter().any(|r| r["bot"] == l["bot"] && r["to"].as_i64() >= Some(now)));
+    // At most 1000 in all, and the ones going on are always there.
+    let over = (runs.len() + live.len()).saturating_sub(1000).min(runs.len());
+    runs.drain(..over);
     runs.append(&mut live);
     Ok(Json(json!({ "runs": runs, "cards": app.db.day_cards(since, until, now).map_err(read)? })))
 }

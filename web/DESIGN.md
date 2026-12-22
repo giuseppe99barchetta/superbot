@@ -77,7 +77,7 @@ The motion system. Tokens: `--motion-*` in `tokens.css`. Only `transform` and `o
 - Shared patterns (buttons, fields, dialogs, lists) live in `ui.css`. A component may keep a scoped `<style>` block for its own layout (ADR 0006, amended 2026-12-19).
 - Rule: a scoped block uses tokens only. No colour values, and font sizes from the scale (16px inputs on phones are the one exception).
 - Bridge: one time drives the map, the cards, the lanes and the log, all pure functions of (data, time) in `lib/bridge.ts`. Looking back answers nothing. The map has two layouts in the page and a container query shows one; seats and wires are in percent, nothing is measured.
-- Swipe (the Bridge's pile): touch and pen only, each gesture has a button and a key. It never approves what `risky()` flags: that opens `ask()`. The card in use never changes under the finger or the focus.
+- Swipe (the Bridge's pile): touch and pen only, each gesture has a button and a key. No gesture, key or button approves on its own: Approve always opens `askApprove()`, with the whole text. Deny goes at once. The card in use never changes under the finger or the focus.
 - Confirmations: `ask()` from `lib/confirm.svelte.ts`, never the browser's `confirm()`. The title is the question, the button names the action ("Delete Bot"), `danger` for what cannot be undone.
 - Icons: one set, `Icon.svelte`. Do not add a second icon set.
 - Avatars: `Avatar.svelte`. A light colour gets an outline so it shows on a light surface.

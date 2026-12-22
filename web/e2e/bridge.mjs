@@ -1,5 +1,5 @@
 // The Bridge: mock API + SSE over the built app, an invented day at a fixed clock. Needs `npm run build`; Playwright via env PW, axe-core via env AXE (optional).
-// Screenshots to $SHOTS. Run: node e2e/bridge.mjs [look|times|pile|swipe|keys|states ...]   (no group = all, side by side)
+// Screenshots to $SHOTS. Run: node e2e/bridge.mjs [look|times|pile|swipe|keys|approve|states ...]   (no group = all, side by side)
 import http from "node:http"; import fs from "node:fs"; import path from "node:path";
 const { chromium } = await import(process.env.PW ?? "playwright");
 const dist = new URL("../dist/", import.meta.url).pathname, shots = process.env.SHOTS ?? "shots"; fs.mkdirSync(shots, { recursive: true });
@@ -99,6 +99,12 @@ const clash = (p) => p.evaluate(() => {
   c.forEach(([n, a], i) => c.slice(i + 1).forEach(([m, b]) => hit(a, b, 0) && out.push(`${n} on ${m}`)));
   return out; });
 const title = (p) => p.locator(".pile .ask:not(.leaving) .ask-q").innerText();
+/** The confirm is open, with the whole text in it; `yes` answers it. */
+const asked = (p, t) => p.locator(".dlg-confirm").evaluate((d, t) => d.open && d.querySelector("#confirm-d").textContent === t && document.activeElement.textContent === "Cancel", t);
+const yes = (p) => p.locator(".dlg-go:visible").click();
+/** What is cut or off the screen, clipped or not: every text and button of the card and the confirm. */
+const cut = (p) => p.evaluate(() => [...document.querySelectorAll(".ask:not(.leaving) :is(.ask-q, button), .dlg-confirm[open], .dlg-confirm[open] :is(h2, p, button)")].filter((e) => e.checkVisibility()).filter((e) => { const g = document.createRange(); g.selectNodeContents(e);
+  return [e.getBoundingClientRect(), g.getBoundingClientRect()].some((b) => b.left < 0 || b.right > innerWidth + .5); }).map((e) => `${e.className || e.tagName} ${Math.round(e.getBoundingClientRect().right)}`));
 const GROUPS = {};
 
 GROUPS.look = async () => {
@@ -171,11 +177,11 @@ GROUPS.pile = async () => {
     await p.locator(".ask", { hasText: "Which price" }).getByRole("button", { name: "Dismiss" }).click(); await p.waitForTimeout(500); ok(JSON.stringify(w.posts.at(-1)) === '[64,"dismiss"]', "Dismiss closes a question");
     ok((await title(p)).startsWith("Sign in"), "then the next"); w.settle(63, (c) => { c.answeredAt = NOW; c.answer = "Done"; }); await p.waitForTimeout(500);
     ok(/SysAdmin got your answer: Done/.test(await p.locator(".br-decide .left").innerText()) && (await title(p)).startsWith("Set the night"), "decided elsewhere: it leaves and says what was decided");
-    await p.locator(".ask .opt", { hasText: "Approve" }).click(); await p.waitForTimeout(500); ok(JSON.stringify(w.posts.at(-1)) === "[61,0]" && (await p.locator(".br-decide h2").innerText()) === "Nothing needs you", "the last one: nothing needs you"); ok(await p.evaluate(() => document.activeElement.tagName) === "H2", "with the focus on that");
+    await p.locator(".ask .opt", { hasText: "Approve" }).click(); await yes(p); await p.waitForTimeout(500); ok(JSON.stringify(w.posts.at(-1)) === "[61,0]" && (await p.locator(".br-decide h2").innerText()) === "Nothing needs you", "the last one: nothing needs you"); ok(await p.evaluate(() => document.activeElement.tagName) === "H2", "with the focus on that");
   }
   { // refused and failed answers
     const { p, w } = await open(); w.cards.find((c) => c.id === 61).answeredAt = NOW; w.cards.find((c) => c.id === 61).answer = "Deny"; // Telegram was faster, the page doesn't know yet
-    await p.locator(".ask .opt", { hasText: "Approve" }).click(); await p.locator(".toast").waitFor(); for (let i = 0; i < 30 && ((await title(p)).startsWith("Set the night")); i++) await p.waitForTimeout(100); ok(/already answered/.test(await p.locator(".toast").innerText()) && !(await title(p)).startsWith("Set the night"), "409: says so, and the card is gone");
+    await p.locator(".ask .opt", { hasText: "Approve" }).click(); await yes(p); await p.locator(".toast").waitFor(); for (let i = 0; i < 30 && ((await title(p)).startsWith("Set the night")); i++) await p.waitForTimeout(100); ok(/already answered/.test(await p.locator(".toast").innerText()) && !(await title(p)).startsWith("Set the night"), "409: says so, and the card is gone");
     w.down = true; const before = await title(p); await p.waitForTimeout(500); await p.locator(".ask .opt").nth(1).click(); await p.locator(".toast", { hasText: "Couldn't send" }).waitFor(); await p.waitForTimeout(300); ok(await title(p) === before && await p.locator(".toast", { hasText: "Couldn't send" }).count() === 1, "not sent: the card comes back"); }
 };
 
@@ -196,6 +202,7 @@ GROUPS.swipe = async () => {
     await swipe(.05, null, 200); ok(!w.posts.length, "nor does a vertical one");
     // AC11: a more urgent card comes while the finger is on this one
     await swipe(.55, async (i) => { if (i === 7) { w.ask(70, "dev", "approval", "Something more urgent", { expires: "14:33" }); await p.waitForTimeout(300); ok((await title(p)).startsWith("Set the night"), "a more urgent card waits while the finger is on this one"); } else await shot(p, "swipe-right-390"); });
+    ok(!w.posts.length && await asked(p, "Set the night temperature to 18° until March"), "swipe right asks, about the card that was touched"); await p.locator(".dlg-go:visible").tap(); await p.waitForTimeout(550);
     ok(JSON.stringify(w.posts) === "[[61,0]]", "the answer goes to the card that was touched", JSON.stringify(w.posts)); ok((await title(p)) === "Something more urgent", "then the urgent one is on top");
     await swipe(-.7, async (i) => i === 10 && shot(p, "swipe-deny-390")); ok(JSON.stringify(w.posts.at(-1)) === "[70,1]", "long left denies", JSON.stringify(w.posts));
     ok((await title(p)).startsWith("Push release"), "the push is next"); await swipe(.6); ok(await p.locator(".dlg-confirm").evaluate((d) => d.open) && w.posts.length === 2, "swipe right on a public push only asks"); await shot(p, "confirm-390");
@@ -214,10 +221,11 @@ GROUPS.keys = async () => {
   { // AC12: A held down on two approvals approves one
     const w = world(); w.cards = w.cards.filter((c) => c.answeredAt || c.expiredAt || c.id === 61); w.cards.push(C(71, "dev", "approval", "Use the second photo", "14:30"), C(72, "arch", "approval", "Use the third photo", "14:31"));
     const { p } = await open(w); await p.locator(".you:visible").click(); await p.waitForTimeout(600);
-    await p.keyboard.down("a"); for (let i = 0; i < 25; i++) { await p.waitForTimeout(40); await p.keyboard.down("a"); } ok(w.posts.length === 1, "A held for a second approves one card", JSON.stringify(w.posts));
-    await p.evaluate(() => { for (let i = 0; i < 5; i++) document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "a", code: "KeyA", bubbles: true })); }); await p.waitForTimeout(200); ok(w.posts.length === 1, "even if the system doesn't mark the repeats");
-    await p.keyboard.up("a"); await p.keyboard.press("a"); await p.waitForTimeout(600); ok(w.posts.length === 2, "released and pressed again: the next one", JSON.stringify(w.posts));
-    await p.locator(".ask .opt", { hasText: "Approve" }).dblclick(); await p.waitForTimeout(500); ok(w.posts.length === 3 && await p.locator(".pile").count() === 0, "a double click answers once", JSON.stringify(w.posts)); }
+    await p.keyboard.down("a"); for (let i = 0; i < 25; i++) { await p.waitForTimeout(40); await p.keyboard.down("a"); } ok(!w.posts.length && await asked(p, "Set the night temperature to 18° until March"), "A held for a second only asks, once", JSON.stringify(w.posts));
+    await p.evaluate(() => { for (let i = 0; i < 5; i++) document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "a", code: "KeyA", bubbles: true })); }); await p.waitForTimeout(200); ok(!w.posts.length, "even if the system doesn't mark the repeats"); await yes(p); await p.waitForTimeout(600); ok(w.posts.length === 1, "Approve in the confirm answers that card");
+    await p.evaluate(() => { for (let i = 0; i < 5; i++) document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "a", code: "KeyA", bubbles: true })); }); await p.waitForTimeout(200); ok(!(await p.locator(".dlg-confirm").evaluate((d) => d.open)), "the next card waits for the key to come up");
+    await p.keyboard.up("a"); await p.keyboard.press("a"); await yes(p); await p.waitForTimeout(600); ok(w.posts.length === 2, "released and pressed again: the next one", JSON.stringify(w.posts));
+    await p.locator(".ask .opt", { hasText: "Approve" }).dblclick(); await p.waitForTimeout(300); ok(w.posts.length === 2 && await p.locator(".dlg-confirm").evaluate((d) => d.open), "a double click only asks", JSON.stringify(w.posts)); await yes(p); await p.waitForTimeout(500); ok(w.posts.length === 3 && await p.locator(".pile").count() === 0, "and the last one is gone", JSON.stringify(w.posts)); }
   { const { p, w } = await open(); const node = p.locator('.node:visible[aria-label^="Architect"]');
     await node.focus(); await p.keyboard.press("Enter"); await p.locator(".in-body").waitFor(); await p.waitForTimeout(150); ok(await p.evaluate(() => document.activeElement.textContent) === "Architect", "Enter opens the Bot, with the focus on its name"); await shot(p, "bot-1440");
     const t = await p.locator(".in-body").innerText(); ok(/Spec for CSV export/.test(t) && /Rename the export columns/.test(t) && /SuperBot/.test(t) && /Build CSV export/.test(t), "its jobs, who asked and what follows", t);
@@ -227,6 +235,29 @@ GROUPS.keys = async () => {
     await p.locator(".ask").focus(); await p.keyboard.press("Tab"); await p.locator('[aria-label="Show as list"]').click(); await p.locator(".team-card").first().waitFor(); await shot(p, "list-1440"); ok(await p.locator(".team-card").count() === 10, "the same as a list"); }
   { const { p } = await open(); await p.locator(".nav-item", { hasText: "Tasks" }).click(); await p.keyboard.press("Alt+1"); await p.locator(".stage").waitFor(); ok(true, "Alt+1 opens the Bridge");
     await p.keyboard.press("Control+k"); await p.keyboard.type("team"); await p.waitForTimeout(100); ok(/Bridge/.test(await p.locator("[role=option]").first().innerText()), "the palette finds it, by its old name too"); }
+};
+
+// No approval goes with one gesture, whatever its text says; and the text is all there to read.
+GROUPS.approve = async () => {
+  const PAY = "Pago la fattura di 500 euro", WIRE = "Bonifico di 500 euro al fornitore", LONG1 = `Archivio ${"x".repeat(90)} e poi bonifico`, LONG2 = `Leggi ${"x".repeat(283)} e cancella`, LINES = `Read the log\n\n  1. then   pay\n${"another step\n".repeat(18)}  2. and delete it`;
+  const only = (title, o) => { const w = world(o); w.cards = [C(80, "dev", "approval", title, "14:30")]; return w; };
+  const none = async (p, w, t, how) => { await p.waitForTimeout(500); ok(!w.posts.length && await asked(p, t), `${how}: asks with the whole text, sends nothing`, JSON.stringify(w.posts)); await p.keyboard.press("Escape"); await p.waitForTimeout(500); ok(!w.posts.length && await title(p) === t, `${how}: nor after Cancel`, JSON.stringify(w.posts)); };
+  await Promise.all([PAY, WIRE, "Read the docs"].flatMap((t) => [
+    (async () => { const w = only(t), { p } = await open(w); await p.waitForTimeout(500); await p.locator(".ask").focus(); await p.keyboard.press("a"); await none(p, w, t, `${t}, A`);
+      await p.locator(".ask .opt.primary").click(); await none(p, w, t, `${t}, button`);
+      await p.keyboard.press("Control+k"); await p.keyboard.type("approve"); await p.keyboard.press("Enter"); await none(p, w, t, `${t}, palette`);
+      await p.keyboard.press("Control+k"); await p.keyboard.type("approve"); await p.keyboard.press("Enter"); await yes(p); await p.waitForTimeout(500); ok(JSON.stringify(w.posts) === "[[80,0]]", `${t}, palette, confirmed: sent once`, JSON.stringify(w.posts)); })(),
+    (async () => { const w = only(t), { p } = await open(w, PHONE); await p.locator(".strip").tap(); await p.waitForTimeout(600); await (await finger(p))(.55); await none(p, w, t, `${t}, swipe`);
+      const b = await p.locator(".ask .opt.primary").boundingBox(); for (let i = 0; i < 2; i++) await p.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2); await p.waitForTimeout(400); ok(!w.posts.length, `${t}: a double tap sends nothing`, JSON.stringify(w.posts)); })(),
+  ]));
+  { const w = only(PAY), { p } = await open(w); await p.locator(".nav-item", { hasText: "Today" }).click(); await p.locator(".ask .opt.primary").click(); await p.waitForTimeout(300); ok(!w.posts.length && await asked(p, PAY), "Today asks too"); }
+  await Promise.all([[LONG1, "wide"], [LONG2, "300"], [LINES, "lines"]].flatMap(([t, n]) => [PHONE, { width: 320, height: 700 }, { width: 721, height: 450 }].map(async (vp) => {
+    const w = only(t), { p } = await open(w, vp); if (await p.locator(".strip").isVisible()) await p.locator(".strip").click(); await p.waitForTimeout(600);
+    let c = await cut(p); ok(!c.length && await p.locator(".ask .opt").count() === 2, `${n} at ${vp.width}: the card shows all of it`, c.join("; ")); if (vp === PHONE) await shot(p, `long-${n}-390`);
+    await p.locator(".ask .opt.primary").click(); await p.waitForTimeout(400); c = await cut(p); ok(!c.length && await asked(p, t), `${n} at ${vp.width}: so does the confirm`, c.join("; "));
+    ok(await p.locator("#confirm-d").evaluate((e) => { const d = e.closest("dialog"), b = d.getBoundingClientRect(); return d.scrollTop === 0 && e.getBoundingClientRect().top >= b.top && (e.scrollHeight <= e.clientHeight + 1) && d.querySelector(".dlg-go").getBoundingClientRect().top >= e.getBoundingClientRect().bottom; }), `${n} at ${vp.width}: it opens on its first line, with the buttons after the last`);
+    ok(/pre/.test(await p.locator("#confirm-d").evaluate((e) => getComputedStyle(e).whiteSpace)), `${n} at ${vp.width}: spaces and lines kept`); if (vp === PHONE) await shot(p, `long-${n}-confirm-390`); })));
+  { const w = only("x"); w.cards = [C(64, "biz", "question", "Which one?", "14:30")]; const old = OPTS[64]; OPTS[64] = ["y".repeat(80), `Two ${"z".repeat(80)}`]; const { p } = await open(w, PHONE); await p.locator(".strip").tap(); await p.waitForTimeout(300); const c = await cut(p); ok(!c.length, "long options fit", c.join("; ")); OPTS[64] = old; }
 };
 
 GROUPS.states = async () => {

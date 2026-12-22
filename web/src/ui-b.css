@@ -237,9 +237,10 @@ dialog.dlg::backdrop { background: var(--bg-scrim); backdrop-filter: blur(2px); 
 /* Confirm (ConfirmDialog.svelte): a question and two named actions. */
 .dlg-confirm { width: min(420px, 100% - 32px); }
 .dlg-confirm h2 { font-size: var(--t-lg); line-height: var(--lh-ui); }
+.dlg-confirm .dlg-hint { white-space: pre-wrap; overflow-wrap: anywhere; }
 .dlg-go.is-danger { background: var(--fail); color: var(--on-fail); }
 /* Phone: the sheet scrolls itself, and its padding would scroll under the status bar; a border does not scroll. */
-@media (max-width: 720px) { dialog.dlg { inset: 0; margin: 0; width: 100%; height: 100%; max-height: 100%; border-radius: 0; border-top: env(safe-area-inset-top) solid var(--bg-raised); } .dlg input, .dlg textarea { font-size: 16px; min-height: 44px; } }
+@media (max-width: 720px) { dialog.dlg:not(.dlg-confirm) { inset: 0; margin: 0; width: 100%; max-width: 100%; height: 100%; max-height: 100%; border-radius: 0; border-top: env(safe-area-inset-top) solid var(--bg-raised); } .dlg input, .dlg textarea { font-size: 16px; min-height: 44px; } }
 
 /* ---------- Live answer of a running task (TasksView) ---------- */
 .live-out { margin-top: 14px; } .live-out h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); color: var(--fg-dim); }

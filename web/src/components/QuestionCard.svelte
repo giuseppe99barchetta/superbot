@@ -6,8 +6,7 @@
   import { store } from "../lib/store.svelte.ts";
   import { hhmm } from "../lib/format.ts";
   import { calm, move } from "../lib/motion.ts";
-  import { ask } from "../lib/confirm.svelte.ts";
-  import { risky } from "../lib/risky.ts";
+  import { askApprove } from "../lib/confirm.svelte.ts";
   import type { Bot, Question } from "../lib/types.ts";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
@@ -51,8 +50,12 @@
   }
   export const pick = (k: number) => once(async () => {
     if (pile && (pile.off || !pile.ready())) return;
-    // Only Approve (option 0) on a risky title asks first; Deny never does.
-    if (q.approval && k === 0 && risky(q.title) && !(await ask({ title: "Approve this?", text: q.title, ok: "Approve", danger: true }))) return;
+    // Approve (option 0) always asks first; Deny never does.
+    if (q.approval && k === 0) {
+      const inside = card?.contains(document.activeElement);
+      if (!(await askApprove(q.title))) return;
+      if (inside) card?.focus({ preventScroll: true }); // the button was off meanwhile, so the dialog couldn't give the focus back
+    }
     if (phase !== "wait") return; // expired or answered elsewhere while the dialog was open
     if (pile) return pile.send(k);
     await send(k);
