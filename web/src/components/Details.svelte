@@ -35,7 +35,7 @@
   const title = (t: Task) => t.title || t.text || `Task #${t.id}`;
   const stateText = (t: Task) => (t.status !== "queued" ? STATES[t.status] ?? t.status : t.waitsFor ? `Waiting for task #${t.waitsFor}` : t.waitsWhy ? WAITS_WHY[t.waitsWhy] : "Waiting for a free slot or folder");
   const since = (t: Task) => (t.finishedAt && !t.startedAt ? "" : duration((t.finishedAt ?? now) - (t.startedAt ?? t.createdAt)));
-  const meta = (t: Task) => [everyone && (t.botName || "Deleted Bot"), t.project, stateText(t), since(t), costText(t.costUsd, t.costUnverifiedUsd)].filter(Boolean).join(" · ");
+  const meta = (t: Task) => [everyone && (t.botName || "Deleted Bot"), store.projectName(store.projectOf(t.thread)), stateText(t), since(t), costText(t.costUsd, t.costUnverifiedUsd)].filter(Boolean).join(" · ");
   const pause = $derived(Object.entries(store.paused).filter(([h]) => everyone || h === b?.harness));
 
   function facts(t: Task) {

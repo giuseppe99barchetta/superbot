@@ -17,16 +17,17 @@
   const file = $derived(store.file);
   const name = $derived(artifact?.name ?? file?.path.split("/").at(-1) ?? "");
   const ext = $derived(name.split(".").at(-1)?.toLowerCase() || "");
-  const project = $derived(store.projects.find(p => p.name === store.project));
+  const project = $derived(store.current);
   const blocks = $derived((store.messages[bot] ?? []).filter(m => m.role === "bot").flatMap(codeBlocks).reverse());
   function close() { store.file = null; store.artifact = null; source = false; editing=false; copy=""; }
   function show(item: Resource) { close(); store.file = item; }
   function folder(next: string) { close(); path = next; filter = ""; }
   function bookmark(item: Resource) {
     if (!project) return;
-    if (!project.files.some(f => fileUrl(f) === fileUrl(item))) {
-      project.files.push(item); store.saveProjects(); store.toast("Added to "+project.name);
-    } else store.toast("Already in "+project.name);
+    const { id, name } = project;
+    if (project.files.some(f => fileUrl(f) === fileUrl(item))) return store.toast("Already in "+name);
+    const file = $state.snapshot(item);
+    store.changeProject(id, p => ({ files: [...p.files, file] })).then(ok => { if (ok) store.toast("Added to "+name); });
   }
   $effect(() => {
     void refresh;

@@ -1,37 +1,43 @@
 <script lang="ts">
-  // New project window: the name only; Bots and files are chosen on the project's page. Same dialog pattern as TextDialog (.dlg).
+  // New project: a name, nothing else; the rest is on its page. One window for the whole app (store.newProject), outside
+  // the composer's form. MWG dialog, forms.
   import { store } from "../lib/store.svelte.ts";
+  import { createProject } from "../lib/api.ts";
   import Icon from "./Icon.svelte";
 
-  let dialog = $state<HTMLDialogElement>();
-  let name = $state("");
-  const title = $derived(name.trim());
-  const dup = $derived(store.projects.some(p => p.name.toLowerCase() === title.toLowerCase()));
+  let dialog = $state<HTMLDialogElement>(), field = $state<HTMLInputElement>();
+  let name = $state(""), error = $state(""), busy = $state(false);
+  $effect(() => { if (dialog) { name = error = ""; dialog.showModal(); } });
 
-  export function open() {
-    name = "";
-    dialog?.showModal();
-  }
-  function submit(e: SubmitEvent) {
+  async function submit(e: SubmitEvent) {
     e.preventDefault();
-    if (!title || dup) return;
-    store.projects.push({ name: title, bots: [], files: [], tasks: [] });
-    store.project = title; store.saveProjects();
-    dialog?.close();
+    if (busy) return;
+    const ask = store.newProject;
+    busy = true; error = "";
+    try {
+      const { id } = await createProject(name.trim());
+      await store.read(store.fetchProjects);
+      if (ask && store.newProject === ask) { dialog?.close(); ask.done(id); } // closed meanwhile: the project is there, and that's all
+    } catch (err) { if (store.newProject === ask) { error = err instanceof Error ? err.message : String(err); field?.focus(); } } // the name stays written
+    busy = false;
   }
 </script>
 
-<dialog class="dlg" bind:this={dialog} aria-labelledby="np-title" closedby="any" onclick={e => { if (e.target === dialog) dialog?.close(); }}>
+{#if store.newProject}
+<dialog class="dlg dlg-confirm np" bind:this={dialog} aria-labelledby="np-title" closedby="any" onclose={() => (store.newProject = null)} onclick={(e) => { if (e.target === dialog) dialog?.close(); }}>
   <form onsubmit={submit}>
-    <header><h2 id="np-title">New project</h2><button type="button" class="btn-icon" aria-label="Close" onclick={() => dialog?.close()}><Icon name="close"/></button></header>
+    <h2 id="np-title">New project</h2>
     <label class="dlg-field"><b>Name</b>
       <!-- svelte-ignore a11y_autofocus -->
-      <input aria-label="Project name" bind:value={name} autofocus maxlength="60" autocomplete="off" placeholder="e.g. Launch" required aria-invalid={dup}/>
+      <input name="name" bind:this={field} bind:value={name} oninput={() => (error = "")} autofocus maxlength="60" autocomplete="off" enterkeyhint="done" required aria-invalid={!!error} aria-describedby="np-hint" />
     </label>
-    {#if dup}<p role="alert">A project with this name already exists.</p>{/if}
-    <div class="tools"><button type="button" class="btn" onclick={() => dialog?.close()}>Cancel</button><button class="btn primary" disabled={!title || dup}>Create project</button></div>
+    <div id="np-hint">{#if error}<p class="send-error" role="alert"><Icon name="off" /><span>{error}</span></p>{:else}<p class="dlg-hint">Folder, notes and Bots can come later.</p>{/if}</div>
+    <footer><button type="button" class="btn" onclick={() => dialog?.close()}>Cancel</button><button class="btn dlg-go" disabled={busy}>Create</button></footer>
   </form>
 </dialog>
+{/if}
+
 <style>
-  p { color: var(--danger, var(--fg-dim)); margin: 0; }
+  /* On a phone it sits high, clear of the keyboard. */
+  @media (max-width: 720px) { .np { margin-top: calc(env(safe-area-inset-top) + min(72px, 8vh)); } }
 </style>

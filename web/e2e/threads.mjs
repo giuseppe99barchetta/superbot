@@ -122,17 +122,17 @@ async function look(vp, scheme) {
   if (phone) await p.goBack(); else { await box(p).focus(); await p.keyboard.press("Escape"); }
   await p.locator(".th-head").waitFor({ state: "detached" }); await p.waitForTimeout(250);
   ok(Math.abs((await top(p)) - was) <= 1, `${tag}: ${phone ? "Back" : "Esc"} returns to the same point`, [was, await top(p)]);
-  ok(await box(p).inputValue() === "unsent words" && await p.locator(".to .th-t").first().textContent().then((t) => t.startsWith("Bulk")), `${tag}: the draft keeps its text and its thread`);
-  if (!phone) { await p.keyboard.press("Escape"); ok(await p.locator(".to .th-t").first().textContent() === "New thread" && await box(p).inputValue() === "unsent words", `${tag}: a second Esc only drops the destination`); }
-  else { await p.getByRole("button", { name: "Start a new thread instead" }).click(); ok(await p.locator(".to .th-t").first().textContent() === "New thread", `${tag}: X goes back to a new thread`); }
+  ok(await box(p).inputValue() === "unsent words" && await p.locator(".to:not(.pp) .th-t").first().textContent().then((t) => t.startsWith("Bulk")), `${tag}: the draft keeps its text and its thread`);
+  if (!phone) { await p.keyboard.press("Escape"); ok(await p.locator(".to:not(.pp) .th-t").first().textContent() === "New thread" && await box(p).inputValue() === "unsent words", `${tag}: a second Esc only drops the destination`); }
+  else { await p.getByRole("button", { name: "Start a new thread instead" }).click(); ok(await p.locator(".to:not(.pp) .th-t").first().textContent() === "New thread", `${tag}: X goes back to a new thread`); }
   // Where it goes, chosen from the menu; then a new one again.
-  await p.locator(".to[popovertarget]").click(); await p.locator("#th-menu-to li").first().waitFor(); await p.waitForTimeout(150); await shot("menu");
+  await p.locator(".to[popovertarget=th-menu-to]").click(); await p.locator("#th-menu-to li").first().waitFor(); await p.waitForTimeout(150); await shot("menu");
   const r = await p.locator("#th-menu-to").boundingBox(); ok(r.x >= 0 && r.y >= 0 && r.x + r.width <= vp.width, `${tag}: the menu is inside the window`, r);
   await p.locator("#th-menu-to li button", { hasText: "Pricing" }).click();
   if (phone) await p.locator(".send").click(); else { ok(await p.evaluate(() => document.activeElement?.tagName) === "TEXTAREA", `${tag}: focus back in the field`); await p.keyboard.press("Enter"); }
   await p.waitForTimeout(250);
   ok(w.posts.at(-1).thread === 50 && w.posts.at(-1).text === "unsent words", `${tag}: sent to the chosen thread`, w.posts.at(-1));
-  ok(await p.locator(".to .th-t").first().textContent() === "New thread" && await p.getByText("unsent words").isVisible(), `${tag}: then a new thread again`);
+  ok(await p.locator(".to:not(.pp) .th-t").first().textContent() === "New thread" && await p.getByText("unsent words").isVisible(), `${tag}: then a new thread again`);
   await box(p).fill("brand new"); await p.locator(".send").click(); await p.waitForTimeout(200);
   ok(!("thread" in w.posts.at(-1)), `${tag}: without a choice it opens a new one`);
   // It may have arrived: other threads in between, Enter never sends it again; Send again does, to the first thread, with its id.
@@ -147,7 +147,7 @@ async function look(vp, scheme) {
   ok(w.posts.length === n + 2 && w.posts.at(-1).thread === 50 && w.posts.at(-1).clientId === first.clientId, `${tag}: Send again: same thread, same id`, w.posts.slice(n));
   await p.getByRole("button", { name: "Show all" }).click(); await p.locator(".th-head").waitFor({ state: "detached" });
   // The open question, one tap; and dismissing it.
-  await p.locator(".to.answer").click(); ok(await p.locator(".to .th-t").first().textContent() === "Get release 2.4 out today", `${tag}: Answer: … chooses the question's thread`);
+  await p.locator(".to.answer").click(); ok(await p.locator(".to:not(.pp) .th-t").first().textContent() === "Get release 2.4 out today", `${tag}: Answer: … chooses the question's thread`);
   await p.locator(".ask", { hasText: "Which release name" }).getByRole("button", { name: "Dismiss" }).click(); await p.getByText("Dismissed", { exact: true }).waitFor(); await p.waitForTimeout(400);
   const over = p.locator("#main .ask[data-state=expired]"), size = await over.boundingBox();
   ok(size.height <= 44, `${tag}: a card that is over is one line`, size); ok(await over.evaluate((e) => e === document.activeElement), `${tag}: the focus stays on the card`);
@@ -197,11 +197,11 @@ async function keyboard() {
   await p.keyboard.press("Escape"); await p.waitForTimeout(100); ok(!(await p.locator(".th-head").count()), "keyboard: the next Esc leaves the thread");
   // Reply and Quote; only this thread from a message.
   const msg = p.locator(".msg", { hasText: "61% used" }); await msg.hover(); await msg.getByRole("button", { name: "Reply in this thread" }).click(); await p.waitForTimeout(50);
-  ok((await p.locator(".to .th-t").first().textContent()).startsWith("Is the disk") && await p.evaluate(() => document.activeElement?.tagName) === "TEXTAREA", "Reply aims at the message's thread");
+  ok((await p.locator(".to:not(.pp) .th-t").first().textContent()).startsWith("Is the disk") && await p.evaluate(() => document.activeElement?.tagName) === "TEXTAREA", "Reply aims at the message's thread");
   await p.reload(); await p.locator(".msg.you").first().waitFor(); await p.waitForTimeout(300);
-  ok((await p.locator(".to .th-t").first().textContent()).startsWith("Is the disk"), "the destination survives a reload");
+  ok((await p.locator(".to:not(.pp) .th-t").first().textContent()).startsWith("Is the disk"), "the destination survives a reload");
   const m2 = p.locator(".msg", { hasText: "Three options" }); await m2.hover(); await m2.getByRole("button", { name: "Quote" }).click(); await p.waitForTimeout(50);
-  ok((await box(p).inputValue()).startsWith("> Three options") && (await p.locator(".to .th-t").first().textContent()).startsWith("Pricing"), "Quote aims at the quoted thread");
+  ok((await box(p).inputValue()).startsWith("> Three options") && (await p.locator(".to:not(.pp) .th-t").first().textContent()).startsWith("Pricing"), "Quote aims at the quoted thread");
   await m2.hover(); await m2.getByRole("button", { name: "More actions" }).click(); await m2.getByRole("menuitem", { name: "Show only this thread" }).click(); ok((await p.locator(".th-head h2").textContent()).startsWith("Pricing"), "a message shows its thread alone");
   await p.getByRole("button", { name: "Show all" }).click();
   // What arrives while you look stays open; it folds when the chat opens again.
@@ -214,7 +214,7 @@ async function keyboard() {
 
 async function plain() { // one thread: the chat as it always was, but for the destination
   const w = world({ one: true }), p = await open(w, { width: 1280, height: 800 }, "dark");
-  ok(!(await p.locator(".ths, .rail, .th-label, .th-steps").count()) && await p.getByText("Looking.").isVisible() && await p.locator(".to .th-t").textContent() === "New thread", "one thread: nothing new but the destination");
+  ok(!(await p.locator(".ths, .rail, .th-label, .th-steps").count()) && await p.getByText("Looking.").isVisible() && await p.locator(".to:not(.pp) .th-t").textContent() === "New thread", "one thread: nothing new but the destination");
   await p.screenshot({ path: path.join(shots, "threads-single-1280-dark.png") }); await p.context().close(); w.srv.close();
 }
 

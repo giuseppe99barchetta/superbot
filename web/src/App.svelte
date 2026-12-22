@@ -12,6 +12,7 @@
   import Screen from "./components/Screen.svelte";
   import SettingsView from "./components/SettingsView.svelte";
   import CommandPalette from "./components/CommandPalette.svelte";
+  import NewProject from "./components/NewProject.svelte";
   import Toasts from "./components/Toasts.svelte";
   import TitleBar from "./components/TitleBar.svelte";
   import Login from "./components/Login.svelte";
@@ -33,6 +34,7 @@
 </div>
 <SettingsView />
 <CommandPalette />
+<NewProject />
 {/if}
 <ConfirmDialog />
 <RecallPanel />

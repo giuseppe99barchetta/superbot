@@ -1,28 +1,39 @@
 <script lang="ts">
+  import {untrack} from "svelte";
   import {store,newClientId} from "../lib/store.svelte.ts";
+  import {ask} from "../lib/confirm.svelte.ts";
   import {api} from "../lib/api.ts";
-  import type {Project} from "../lib/workspace.ts";
+  import type {Project,Step} from "../lib/workspace.ts";
   import Icon from "./Icon.svelte";
   let {project}: {project:Project}=$props();
-  type Step={instruction:string;bot:string;after:number};
   const workers=$derived(store.bots.filter(b=>!b.primary && !b.hidden && project.bots.includes(b.id)));
   const empty=(after:number):Step=>({instruction:"",bot:"",after});
-  const key=$derived("plan:"+project.name);
-  function read():Step[] {
-    try {
-      const plan=JSON.parse(localStorage.getItem(key)??"null");
-      if (Array.isArray(plan) && plan.length && plan.length<=16 && plan.every((s,i)=>typeof s.instruction==="string" && typeof s.bot==="string" && Number.isInteger(s.after) && s.after>=-1 && s.after<i)) return plan;
-    } catch {}
-    return [empty(-1)];
-  }
-  let steps=$state<Step[]>(read()), busy=$state(false), error=$state("");
+  const shown=(plan:Step[]|null)=>JSON.stringify(plan?.length?plan:[empty(-1)]);
+  let base=$state(shown(untrack(()=>project.plan))); // the server's plan these steps come from
+  let steps=$state<Step[]>(JSON.parse(untrack(()=>base))), busy=$state(false), error=$state("");
+  // Changed on another device while nothing is changed here: follow it.
+  $effect(()=>{ const now=shown(project.plan); untrack(()=>{ if(!busy && now!==base && JSON.stringify(steps)===base){ steps=JSON.parse(now); base=now; } }); });
   let lastRun=$state<number[]>([]), submitted=$state("");
   const samePlan=$derived(submitted===JSON.stringify(steps));
   const arcs=$derived(steps.some((s,i)=>s.after>=0 && s.after<i-1));
   let attempt="", fingerprint="";
-  function save(){
-    try { localStorage.setItem(key,JSON.stringify(steps)); store.toast("Workflow saved on this device."); }
-    catch { error="Unable to save this workflow."; }
+  async function save(){
+    const {id,name}=project, plan=$state.snapshot(steps), mine=JSON.stringify(plan);
+    let other=""; // what someone else saved since these steps were read
+    const put=()=>store.editProject(id,p=>{
+      const now=shown(p.plan);
+      if(now!==base && now!==other && now!==mine){ other=now; return null; }
+      return {plan};
+    });
+    busy=true; error="";
+    try {
+      let done=await put();
+      while(!done){
+        if(!await ask({title:`Replace the workflow of ${name}?`,text:"It was changed on another device since you opened it here.",ok:"Replace with mine",cancel:"Keep editing"})) return;
+        done=await put();
+      }
+      base=mine; store.toast("Workflow saved.");
+    } catch(e) { error=e instanceof Error?e.message:String(e); } finally { busy=false; }
   }
   function remove(i:number){
     steps.splice(i,1);
@@ -31,17 +42,16 @@
   async function run(){
     if (busy) return;
     busy=true; error="";
-    const plan={project:project.name,bots:workers.map(b=>b.id),memory:project.memory??"",
-      steps:steps.map(s=>({instruction:s.instruction,bot:s.bot||null,after:s.after<0?null:s.after}))};
+    // Bots and notes are the project's: the server reads them.
+    const plan={project:project.id,steps:steps.map(s=>({instruction:s.instruction,bot:s.bot||null,after:s.after<0?null:s.after}))};
     if(fingerprint!==JSON.stringify(plan)){attempt=newClientId();fingerprint=JSON.stringify(plan);}
     try {
       const r=await api<{tasks:number[]}>("POST","/api/workflows/run",{...plan,client:attempt});
       lastRun=r.tasks; submitted=JSON.stringify(steps);
-      project.tasks=[...new Set([...project.tasks,...r.tasks])];store.saveProjects();
       fingerprint="";
-      store.toast("Workflow queued · "+r.tasks.map(n=>"#"+n).join(", "),{label:"Watch",run:()=>store.workspace("Activity")});
+      store.toast("Workflow queued · "+r.tasks.map(n=>"#"+n).join(", "),{label:"Watch",run:()=>store.bridge("tasks")});
       store.loadBoard();
-    } catch(e) { error=String(e); } finally {busy=false;}
+    } catch(e) { error=e instanceof Error?e.message:String(e); } finally {busy=false;}
   }
 </script>
 
@@ -80,10 +90,10 @@
     </div>
     <div class="tools">
       <button class="btn" disabled={busy || steps.length>=16} onclick={()=>steps.push(empty(steps.length-1))}><Icon name="plus"/> Add step</button>
-      <button class="btn" disabled={busy} onclick={save}>Save on device</button>
+      <button class="btn" disabled={busy} onclick={save}>Save</button>
       <button class="btn primary" disabled={busy || steps.some(s=>!s.instruction.trim() || (s.bot && !workers.some(b=>b.id===s.bot)))} onclick={run}>Run {steps.length} {steps.length===1?"step":"steps"}</button>
     </div>
-    {#if project.memory}<small>All steps receive the project memory.</small>{/if}
+    {#if project.notes}<small>All steps receive the project’s notes.</small>{/if}
     {#if error}<p role="alert">{error}</p>{/if}
   {/if}
 </section>

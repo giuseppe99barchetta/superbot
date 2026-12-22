@@ -8,6 +8,7 @@
   import type { Prompt } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
   import ModelPicker from "./ModelPicker.svelte";
+  import ProjectPick from "./ProjectPick.svelte";
   import ThreadMenu from "./ThreadMenu.svelte";
 
   let form = $state<HTMLFormElement>();
@@ -110,13 +111,24 @@
   const to = $derived(b ? store.toOf(b.id) : null);
   const question = $derived(to === null && store.only === null ? b?.pending.filter((c) => !c.approval && !c.handoff && c.thread != null).at(-1) : undefined);
   function aim(v: number | "routines" | null) { store.aim(v as number | null); area?.focus(); }
+  const project = $derived(to !== null ? store.projectOf(to) : store.toProjectOf(b?.id ?? null));
+  // Made for what is open now: a project created meanwhile still goes to the Bot and thread it was asked for.
+  const file = $derived.by(() => {
+    const id = b?.id, thread = to, now = project;
+    return (v: string | null) => {
+      if (thread !== null) { if (v !== now) store.moveThread(thread, { project: v }); }
+      else if (id) { store.setToProject(id, v); area?.focus(); }
+    };
+  });
+  /** An unsure message goes again where it went first, which may not be what the row says now. */
+  const elsewhere = $derived(out?.state === "unsure" && ((out.thread ?? null) !== to || (to === null && (out.project ?? null) !== project)));
 
   const slash = $derived(store.input.startsWith("/") && !popOpen);
 </script>
 
 <div class="dock" bind:this={dock}>
   {#if out?.error}
-    <p class="send-error" role="alert"><Icon name="off" /><span>{out.error}{#if out.state === "unsure" && (out.thread ?? null) !== to}{" "}Send again goes where it was sent first: {out.thread ? `“${store.threadTitle(out.thread)}”` : "a new thread"}.{/if}</span>
+    <p class="send-error" role="alert"><Icon name="off" /><span>{out.error}{#if elsewhere}{" "}Send again goes where it was sent first: {out.thread ? `“${store.threadTitle(out.thread)}”` : `a new thread ${out.project ? `in ${store.projectName(out.project) ?? "its project"}` : "in no project"}`}.{/if}</span>
       {#if out.state !== "toolong"}<button type="button" class="btn-ghost sm" onclick={again}><Icon name="retry" /><span>{out.state === "unsure" ? "Send again" : "Retry"}</span></button>{/if}</p>
   {/if}
   {#if slash}<p class="slash-hint"><kbd>/</kbd><span>Sent to {HARNESS_NAMES[b?.harness ?? ""] ?? "the harness"} as written: its commands and skills run there.</span></p>{/if}
@@ -133,6 +145,7 @@
     <div class="to-row">
       <ThreadMenu mode="to" pick={aim} disabled={busy} />
       {#if to !== null && store.only === null}<button type="button" class="btn-icon sm" aria-label="Start a new thread instead" title="Start a new thread instead" disabled={busy} onclick={() => aim(null)}><Icon name="close" /></button>{/if}
+      {#if store.only !== "routines"}<ProjectPick value={project} pick={file} thread={to !== null} disabled={busy} />{/if}
       {#if question}<button type="button" class="to answer" title={question.title} disabled={busy} onclick={() => aim(question.thread!)}><Icon name="reply" /><span class="th-t">Answer: {question.title}</span></button>{/if}
     </div>
     <textarea bind:this={area} rows="1" role="combobox" aria-haspopup="listbox" aria-autocomplete="list" aria-expanded={popOpen} aria-controls="slash-list" aria-activedescendant={popOpen ? `slash-o-${pa}` : undefined} autocomplete="off" enterkeyhint="send" aria-label={to === null ? `Message ${b?.name ?? ""}` : `Message ${b?.name ?? ""}, reply in the thread ${store.threadTitle(to)}`} placeholder={to === null ? `Message ${b?.name ?? ""}…` : "Reply in this thread…"}

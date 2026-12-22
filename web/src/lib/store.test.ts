@@ -15,7 +15,7 @@ globalThis.fetch = (async (path: string, init?: RequestInit) => {
   if (!(path in routes)) return { ok: false, status: 404, json: async () => ({ error: "Not found" }) };
   const body = await routes[path];
   if (body instanceof TypeError) throw body; // no answer at all: the request may or may not have arrived
-  if (body instanceof Error) return { ok: false, status: (body as Error & { status?: number }).status ?? 500, json: async () => ({ error: body.message }) };
+  if (body instanceof Error) return { ok: false, status: (body as Error & { status?: number }).status ?? 500, json: async () => ({ error: body.message, project: (body as { project?: unknown }).project }) };
   return { ok: true, status: 200, json: async () => body };
 }) as typeof fetch;
 
@@ -819,4 +819,108 @@ test("on the Bridge the day is read again when a chat run starts or ends, not at
   let days = 0; s.fetchDay = async () => { days++; };
   const step = async (working: boolean, status?: string) => { s.apply({ type: "status", botId: "p", working, status }); await tick(); await tick(); return days; };
   assert.deepEqual([await step(true, "Thinking"), await step(true, "Reading"), await step(false)], [1, 1, 2]);
+});
+
+// ---- Projects ----
+const proj = (id: string, more = {}) => ({ id, name: id.toUpperCase(), folder: null, notes: "", bots: [], files: [], plan: null, archivedAt: null, revision: 1, createdAt: 1, updatedAt: 1, requests: 0, lastAt: null, costUsd: null, ...more });
+const stale = (project: object) => Object.assign(refuse(409, "changed"), { project });
+
+test("projects: at every start this browser's are sent, one by one, and its copy is never written; one that fails stops no other", async () => {
+  await chat();
+  const text = JSON.stringify([{ name: "Old", bots: [], files: [], tasks: [] }, { name: "Two", bots: [] }]);
+  saved.set("projects.v1", text); saved.set("plan:Old", "[]");
+  const before = [...saved];
+  routes["/api/projects"] = { projects: [proj("a")], threads: { 1: "a" } };
+  const start = async (answer: unknown) => { bodies.length = 0; routes["/api/projects/import"] = answer; const s = new Store(); await Promise.all([s.load(), s.load()]); await flush(); return s; };
+  let s = await start(refuse(500, "broken"));
+  assert.deepEqual(bodies.map((b) => b.name), ["Old", "Two"], "two loads at the start, sent once");
+  assert.match(s.fromBrowser.join(), /“Old” is still only in this browser: broken.*“Two”/);
+  s = await start(new TypeError("offline"));
+  assert.equal(bodies.length, 1, "no answer for one: the others wait too");
+  assert.match(s.fromBrowser[0], /^2 projects are still only in this browser/);
+  s = await start({ outcome: "already", project: proj("a"), skipped: { files: 0, tasks: 0, steps: 0 } });
+  assert.deepEqual([bodies.length, s.fromBrowser.length, s.toasts.length], [2, 0, 0]);
+  assert.deepEqual([...saved], before);
+});
+
+test("a new thread's project: kept with the draft, sent once, then none; Send again uses the first try's", async () => {
+  const s = await chat();
+  routes["/api/projects"] = { projects: [proj("a"), proj("b"), proj("z", { archivedAt: 5 })], threads: { 1: "a" } };
+  await s.fetchProjects();
+  s.setToProject("p", "a");
+  const again = new Store(); again.projects = s.projects;
+  assert.equal(again.toProjectOf("p"), "a", "a reload finds it");
+  s.setToProject("p", "z");
+  assert.equal(s.toProjectOf("p"), null, "archived: none");
+  s.setToProject("p", "a");
+  s.input = "hi";
+  routes["/api/bots/p/messages"] = refuse(400);
+  await s.send();
+  const first = bodies.at(-1);
+  assert.equal(first.project, "a");
+  await s.resend("p");
+  assert.equal(bodies.at(-1).clientId, first.clientId, "same words, same place: same message");
+  s.setToProject("p", "b");
+  routes["/api/bots/p/messages"] = refuse(502);
+  await s.send();
+  const unsure = bodies.at(-1);
+  assert.equal(unsure.project, "b"); assert.notEqual(unsure.clientId, first.clientId);
+  s.setToProject("p", "a");
+  routes["/api/bots/p/messages"] = { id: 9, botId: "p" };
+  assert.equal(await s.resend("p"), true);
+  assert.deepEqual([bodies.at(-1).project, bodies.at(-1).clientId], ["b", unsure.clientId]);
+  assert.deepEqual([s.toProjectOf("p"), saved.has("in:p")], [null, false]);
+  s.setToProject("p", "a"); s.aim(1); s.input = "in the thread"; await s.send();
+  assert.ok(!("project" in bodies.at(-1)), "a thread that is there has its own");
+});
+
+test("a project changed elsewhere: the change is made again on theirs; past requests are asked again", async () => {
+  const s = await chat();
+  routes["/api/projects"] = { projects: [proj("a")], threads: {} };
+  await s.fetchProjects();
+  const seen: string[][] = [];
+  routes["/api/projects/a"] = stale(proj("a", { revision: 7, bots: ["q"] }));
+  await assert.rejects(s.editProject("a", (p) => { seen.push([...p.bots]); return seen.length > 1 ? (routes["/api/projects/a"] = refuse(400, "enough"), { bots: [...p.bots, "p"] }) : { bots: ["p"] }; }), /enough/);
+  assert.deepEqual([seen, bodies.at(-1)], [[[], ["q"]], { bots: ["q", "p"], revision: 7 }]);
+  routes["/api/projects/a"] = proj("a", { revision: 8, folder: "/x", earlier: 3 });
+  await s.setFolder("a", "/x");
+  routes["/api/projects/a/adopt"] = stale(proj("a", { revision: 9, folder: "/y" }));
+  await s.adopt("a");
+  assert.equal(bodies.at(-1).revision, 8);
+  assert.deepEqual({ ...s.earlier.a }, { count: null, folder: "/y", revision: 9, again: true });
+  routes["/api/projects/a/adopt"] = { threads: [1, 2] };
+  await s.adopt("a");
+  assert.equal(bodies.at(-1).revision, 9);
+  assert.equal(s.earlier.a, undefined);
+});
+
+test("notes: one request at a time, a conflict keeps both texts, and what isn't saved survives a reload", async () => {
+  const { store } = await import("./store.svelte.ts");
+  const { ProjectNotes } = await import("./projectnotes.svelte.ts");
+  await chat(); // its routes: a store of an earlier test that still tries to load must succeed, or it tries for ever
+  store.projects = [proj("n", { notes: "old" })] as any;
+  routes["/api/projects"] = { projects: [proj("n", { notes: "old" })], threads: {} };
+  const n = new ProjectNotes(store.projects![0]);
+  const slow = deferred<unknown>();
+  routes["/api/projects/n"] = slow.promise;
+  n.write("mine"); const save = n.save();
+  await tick();
+  n.write("mine, longer"); void n.save();
+  await tick();
+  assert.equal(bodies.length, 1);
+  routes["/api/projects/n"] = stale(proj("n", { revision: 5, notes: "theirs" }));
+  slow.resolve(proj("n", { revision: 2, notes: "mine" }));
+  await save;
+  assert.deepEqual([bodies.map((b) => b.notes), n.theirs, n.text], [["mine", "mine, longer"], "theirs", "mine, longer"]);
+  const later = new ProjectNotes(proj("n", { revision: 5, notes: "theirs" }) as any);
+  assert.equal(later.text, "mine, longer", "after a reload it is still here");
+  await tick(); await tick(); await tick();
+  assert.equal(later.theirs, "theirs");
+  routes["/api/projects/n"] = proj("n", { revision: 6, notes: "mine, longer" });
+  await later.keepMine();
+  assert.deepEqual([later.st, later.theirs, saved.has("notes:n")], ["saved", null, false]);
+  later.follow(proj("n", { revision: 5, notes: "theirs" }) as any);
+  assert.equal(later.text, "mine, longer", "an older read changes nothing");
+  later.follow(proj("n", { revision: 7, notes: "newer" }) as any);
+  assert.equal(later.text, "newer");
 });

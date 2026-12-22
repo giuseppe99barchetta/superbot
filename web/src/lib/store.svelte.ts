@@ -10,7 +10,7 @@ import { colors, ordered, stateOf, titleOf } from "./threads.ts";
 import { money, sumCost } from "./format.ts";
 import { taskDraft } from "./taskdraft.svelte.ts";
 import { away } from "./away.svelte.ts";
-import { readProjects, type Project } from "./workspace.ts";
+import { importNews, oldProjects, type Project } from "./workspace.ts";
 import { backoffMs } from "./backoff.ts";
 import { clearCaches } from "./sw.ts";
 import * as push from "./push.ts";
@@ -41,7 +41,7 @@ const status = (err: unknown) => (err as { status?: number })?.status;
 export const MAX_TEXT = 100_000;
 /** A message on its way, or why it didn't go: "busy" while the request is out; "failed" refused for sure (4xx),
  *  Retry; "unsure" no answer came, it may have arrived: check the chat first; "toolong" never sent (over 10 MB even as a file). A text over MAX_TEXT goes as a .txt: `path` is its upload, kept for a retry. */
-export type Sending = { text: string; state: "busy" | "failed" | "unsure" | "toolong"; error: string; clientId?: string; thread?: number; path?: string; name?: string };
+export type Sending = { text: string; state: "busy" | "failed" | "unsure" | "toolong"; error: string; clientId?: string; thread?: number; project?: string; path?: string; name?: string };
 const MAX_FILE = 10 * 1024 * 1024; // the server's upload limit
 const pad = (n: number) => String(n).padStart(2, "0");
 /** A message's own id, so the server takes it once. getRandomValues, unlike randomUUID, works on plain http too. */
@@ -117,11 +117,159 @@ export class Store {
     ls.set("accent", color);
   }
   workspaceTab = $state("Projects");
-  projects = $state<Project[]>(readProjects());
-  project = $state("");
-  saveProjects() {
-    try { localStorage.setItem("projects.v1", JSON.stringify(this.projects)); }
-    catch { this.toast("Projects could not be saved in this browser."); }
+
+  // ---- Projects (ADR 0023): on the server. A thread is in one or in none, and its tasks, runs, cards and cost go with it. ----
+  projects = $state<Project[] | null>(null);
+  projectsFailed = $state(false);
+  threadProjects = $state<Record<string, string>>({}); // thread -> its project
+  project = $state<string | null>(null); // the one open in Workspace > Projects
+  lastProject = $state<string | null>(null); // the one Files and Workflows are about
+  projectThreads = $state<{ id: string; list: Thread[] | "failed" } | null>(null); // the open one's requests
+  newProject = $state<{ done: (id: string) => void } | null>(null); // the New project window, and what to do with the project
+  fromBrowser = $state<string[]>([]); // what became of the projects this browser kept
+  /** Past requests that worked in a folder just chosen, to add only if the user says so. `again`: the project changed since. */
+  earlier = $state<Record<string, { count: number | null; folder: string; revision: number; again: boolean } | undefined>>({});
+  openProjects = $derived((this.projects ?? []).filter((p) => p.archivedAt === null));
+  current = $derived(this.openProjects.find((p) => p.id === this.lastProject) ?? this.openProjects[0]);
+  projectName = (id: string | null | undefined) => (id ? this.projects?.find((p) => p.id === id)?.name : undefined);
+  projectOf = (thread: number | null | undefined) => (thread == null ? null : this.threadProjects[thread] ?? null);
+
+  fetchProjects = async () => {
+    try {
+      const r = await api.getProjects();
+      if (!Array.isArray(r?.projects)) throw new Error("no projects"); // an older server
+      this.projects = r.projects;
+      this.threadProjects = r.threads ?? {};
+      this.projectsFailed = false;
+    } catch { this.projectsFailed = !this.projects; } // the rest of the app does without
+  };
+  fetchProjectThreads = async () => {
+    const id = this.project;
+    if (!id) return;
+    const list = await api.getProjectThreads(id).catch(() => null);
+    if (this.project !== id) return;
+    if (!list) { if (this.projectThreads?.id !== id) this.projectThreads = { id, list: "failed" }; return; }
+    this.threadColors = colors(this.threadColors, list.map((t) => t.id));
+    this.projectThreads = { id, list };
+  };
+  #sentOld = false; // a start may load twice
+  /** Sends the projects this browser kept, at every start: the server knows which it has (after a restored backup, none).
+   *  Nothing is written here, so they can't be lost. */
+  async sendOldProjects() {
+    if (this.#sentOld) return;
+    this.#sentOld = true;
+    const { projects, unread } = oldProjects(ls.get);
+    const news = unread.map((what) => `Can't read ${what} kept in this browser. Nothing was changed there.`);
+    const came: string[] = [];
+    for (const [i, old] of projects.entries()) {
+      const name = String(old.name || "Untitled");
+      try {
+        const r = await api.importProject(old);
+        news.push(...importNews(name, r));
+        if (r.outcome !== "already") came.push(r.project.name);
+      } catch (err) {
+        if (status(err)) { news.push(`“${name}” is still only in this browser: ${message(err)}`); continue; }
+        const left = projects.length - i;
+        news.push(`${left === 1 ? `“${name}” is` : `${left} projects are`} still only in this browser: the server didn't answer. SuperBot tries again the next time you open it.`);
+        break;
+      }
+    }
+    this.fromBrowser = came.length ? [`From this browser, now on the server for all your devices: ${came.join(", ")}.`, ...news] : news;
+    if (!came.length) return;
+    this.refresh(this.fetchProjects);
+    this.toast(`${came.length === 1 ? "A project" : `${came.length} projects`} from this browser ${came.length === 1 ? "is" : "are"} now on the server.`, { label: "See", run: () => move("view", () => this.workspace()) });
+  }
+
+  #edits: Promise<unknown> = Promise.resolve();
+  /** Changes a project, one change at a time. `make` says what, from the project as it is; when someone else changed it
+   *  meanwhile it is asked again, with theirs. null: then it's no longer wanted. */
+  editProject(id: string, make: (p: Project) => api.ProjectPatch | null) {
+    const done = this.#edits.then(async () => {
+      let p = this.projects?.find((x) => x.id === id);
+      if (!p) throw new Error("This project is gone");
+      for (let tries = 0; ; tries++) {
+        const patch = make(p);
+        if (!patch) return null;
+        try {
+          const saved = await api.patchProject(id, { ...patch, revision: p.revision });
+          await this.read(this.fetchProjects);
+          this.projects = this.projects!.map((x) => (x.id === id && x.revision < saved.revision ? saved : x)); // that read may have failed
+          return saved;
+        } catch (err) {
+          const theirs = (err as { project?: Project }).project;
+          if (status(err) !== 409 || !theirs || tries === 4) throw err;
+          p = theirs;
+        }
+      }
+    });
+    this.#edits = done.catch(() => {});
+    return done;
+  }
+  /** The same, for a button: an error is told. True when it's done. */
+  async changeProject(id: string, make: (p: Project) => api.ProjectPatch | null) {
+    try { return !!(await this.editProject(id, make)); } catch (err) { this.toast(message(err)); return false; }
+  }
+  async archiveProject(p: Project, on: boolean) {
+    if (!await this.changeProject(p.id, () => ({ archived: on }))) return;
+    if (!on) return void this.toast(`${p.name} is back.`);
+    if (this.project === p.id) this.openProject(null);
+    this.toast(`${p.name} archived. Its requests stay in the chats.`, { label: "Undo", run: () => void this.archiveProject(p, false) });
+  }
+  async setFolder(id: string, folder: string | null) {
+    const p = await this.editProject(id, () => ({ folder }));
+    if (p) this.earlier[id] = p.earlier && p.folder ? { count: p.earlier, folder: p.folder, revision: p.revision, again: false } : undefined;
+  }
+  /** Adds those past requests: exactly for the project the user saw. It changed since: they are asked again. */
+  async adopt(id: string) {
+    const e = this.earlier[id];
+    if (!e) return;
+    try {
+      const { threads } = await api.adoptThreads(id, e.revision);
+      this.earlier[id] = undefined;
+      await this.read(this.fetchProjects);
+      this.toast(`${threads.length === 1 ? "1 earlier request" : `${threads.length} earlier requests`} added.`);
+    } catch (err) {
+      const now = (err as { project?: Project }).project;
+      if (status(err) !== 409 || !now) return void this.toast(message(err));
+      this.earlier[id] = now.folder && now.archivedAt === null ? { count: now.folder === e.folder ? e.count : null, folder: now.folder, revision: now.revision, again: true } : undefined;
+      this.refresh(this.fetchProjects);
+    }
+  }
+  /** Moves a thread, with its tasks, runs, cards and cost. */
+  async moveThread(thread: number, to: api.Belongs) {
+    let was: api.Belongs;
+    try { was = await api.setThreadProject(thread, to); } catch (err) { return void this.toast(`Couldn't move it: ${message(err)}`); }
+    await this.read(this.fetchProjects);
+    const name = this.projectName(this.projectOf(thread));
+    this.toast(name ? `Moved to ${name}, with its tasks.` : "In no project now.", { label: "Undo", run: () => void this.moveThread(thread, was) });
+  }
+  /** A project's page, or the list (null). On a phone it is a step in: Back leaves it. */
+  openProject(id: string | null) {
+    if (this.view !== "workspace" || this.workspaceTab !== "Projects" || (this.phone && this.pane !== "main")) this.workspace();
+    this.project = id;
+    if (id) this.lastProject = id;
+    if (!this.phone) return;
+    const inside = history.state?.project != null;
+    if (id) nav.write(!inside, { depth: 1, panel: null, view: "workspace", project: id });
+    else if (inside) this.back();
+  }
+  /** Another part of Workspace. From a project's page, on a phone, Back returns to it. */
+  workspacePart(tab: string) {
+    this.file = null; this.artifact = null;
+    if (this.workspaceTab === tab) return;
+    this.workspaceTab = tab;
+    if (!this.phone) return;
+    const s = history.state, project = s?.project;
+    if (project && s.tab && tab === "Projects") this.back();
+    else nav.write(!!project && !s.tab, { depth: 1, panel: null, view: "workspace", project, tab: tab === "Projects" ? undefined : tab });
+  }
+  /** A new thread in this project, from the main Bot's chat. */
+  requestIn(id: string) {
+    const lead = this.primary?.id;
+    if (!lead) return;
+    this.openChat(lead);
+    this.setTo(lead, null);
+    this.setToProject(lead, id);
   }
   async branch(source: Bot, context: string) {
     const { id } = await api.createBot({name: source.name.slice(0, 40) + " branch", shape: source.shape, color: source.color, harness: source.harness});
@@ -134,7 +282,9 @@ export class Store {
   workspace(tab = "Projects") {
     if (tab !== "Files") { this.file = null; this.artifact = null; }
     this.workspaceTab = tab;
+    this.project = null;
     this.go("workspace");
+    if (this.phone && tab !== "Projects") nav.write(false, { depth: 1, panel: null, view: "workspace", tab });
   }
   async loadConversation(id: string) {
     if (this.messages[id]) return this.refresh(this.fetchThreads);
@@ -175,6 +325,7 @@ export class Store {
   threadColors = $state<Record<number, number>>({});
   only = $state<number | "routines" | null>(null); // the open chat shows just this thread
   onlyList = $state<Message[] | null>(null); // its messages as read from the server, null = not yet
+  toProject = $state<Record<string, string>>({}); // botId -> the project a new thread will be in ("": none), as `to`
   to = $state<Record<string, number | null>>({}); // botId -> the thread the draft goes to (null: a new one), also kept in this browser
   news = $state<Record<number, number>>({}); // thread -> what came there while another one was shown alone
   threadList = $derived(ordered((this.threads[this.activeId ?? ""] ?? []).map((t) => ({ t, st: stateOf(t, this.bot(t.botId)), color: this.threadColors[t.id] ?? 1 }))));
@@ -333,6 +484,7 @@ export class Store {
       }
       case "budget": this.toast(`Budget alert: ${this.bot(e.botId)?.name ?? "A Bot"} used ${money(e.spentUsd)} of API-equivalent cost today, over its ${money(e.budgetUsd)} daily budget. A subscription is not billed this way.`); break;
       case "settings": this.settingsRev++; break;
+      case "projects": this.refresh(this.fetchProjects); break;
       case "session": this.checkSession(); break; // someone logged out: maybe this browser
 
     }
@@ -404,7 +556,7 @@ export class Store {
         if (this.panel === "details" && state.bots.some((b) => b.id === this.details.bot)) { await this.fetchTasks(); await this.fetchRoutines(); }
         if (this.view === "bridge" || this.view === "workspace") await this.fetchBoard();
         if (this.view === "bridge") await this.fetchDay();
-        const [lists] = await Promise.all([Promise.all(ids.map((id) => api.getMessages(id))), this.fetchThreads(), this.fetchOnly().catch(() => {})]);
+        const [lists] = await Promise.all([Promise.all(ids.map((id) => api.getMessages(id))), this.fetchThreads(), this.fetchProjects(), this.fetchOnly().catch(() => {})]);
         this.me = state.me;
         this.harnesses = state.harnesses;
         this.defaultHarness = state.defaultHarness;
@@ -424,6 +576,7 @@ export class Store {
     }
     if (first) {
       this.activeId = this.bot(this.activeId)?.id ?? this.primary?.id ?? null;
+      void this.sendOldProjects();
       if (this.phone) this.followHistory(); // a reload keeps its entry
       else if (depth()) history.go(-depth());
     }
@@ -450,7 +603,7 @@ export class Store {
 
   /** Phone: shows what the history entry says. True when the pane changed. */
   followHistory() {
-    const { depth: level = 0, panel = null, view: saved, task = null, thread = null, peek = null, usage = false } = history.state ?? {};
+    const { depth: level = 0, panel = null, view: saved, task = null, thread = null, peek = null, usage = false, project = null, tab = "Projects" } = history.state ?? {};
     const view = ["team", "inbox", "tasks"].includes(saved) ? "bridge" : saved; // an entry from before there was one Bridge
     const was = this.pane;
     this.pane = level === 0 ? "list" : level === 1 ? "main" : "panel";
@@ -458,6 +611,7 @@ export class Store {
     this.tasksSel = task;
     this.peek = peek;
     this.usageOpen = usage;
+    if (view === "workspace") { this.project = project; this.workspaceTab = tab; if (project) this.lastProject = project; }
     if (level < 2) this.#setOnly(thread);
     if ((view === "bridge" || view === "workspace") && this.board === null) this.loadBoard();
     if (view === "bridge" && level === 1) this.loadDay();
@@ -632,6 +786,13 @@ export class Store {
     // The old error is about another message; but one that may have arrived still goes again only by Send again, where it went.
     if (this.sending[id]?.state !== "busy" && this.sending[id]?.state !== "unsure") delete this.sending[id];
   }
+  /** The project of the new thread being written to a Bot, kept with its draft; null for none, or one archived meanwhile. */
+  toProjectOf = (id: string | null) => { const v = id ? this.toProject[id] ?? ls.get(`in:${id}`) : null; return this.openProjects.some((p) => p.id === v) ? v : null; };
+  setToProject(id: string, project: string | null) {
+    this.toProject[id] = project ?? "";
+    ls.set(`in:${id}`, project);
+    if (this.sending[id]?.state !== "busy" && this.sending[id]?.state !== "unsure") delete this.sending[id]; // as in setTo
+  }
   /** The user chose where the open chat's draft goes. Another thread than the one shown alone: everything shows again. */
   aim(thread: number | null) {
     if (!this.activeId || this.sending[this.activeId]?.state === "busy") return;
@@ -649,6 +810,8 @@ export class Store {
   followDraft = (e: StorageEvent) => {
     const to = e.key?.startsWith("to:") ? e.key.slice(3) : null; // its thread comes with it
     if (to && this.sending[to]?.state !== "busy" && this.enterHeld !== to) this.setTo(to, Number(e.newValue) || null);
+    const into = e.key?.startsWith("in:") ? e.key.slice(3) : null; // and its project
+    if (into && this.sending[into]?.state !== "busy" && this.enterHeld !== into) this.setToProject(into, e.newValue);
     const id = e.key?.startsWith("draft:") ? e.key.slice(6) : null;
     if (id && this.sending[id]?.state !== "busy" && this.enterHeld !== id) this.inputs[id] = e.newValue ?? "";
   };
@@ -677,15 +840,16 @@ export class Store {
     if (this.sending[id]?.state === "unsure" && this.sending[id]!.text === text && !again) return false; // it may have arrived: only Send again repeats it
     const prev = this.sending[id]?.text === text ? this.sending[id] : undefined;
     const thread = again && prev ? prev.thread : this.toOf(id) ?? undefined;
+    const project = again && prev ? prev.project : thread === undefined ? this.toProjectOf(id) ?? undefined : undefined;
     const long = [...text].length > MAX_TEXT;
     if (long && new TextEncoder().encode(text).length > MAX_FILE) {
       this.sending[id] = { text, state: "toolong", error: `Too large to send, even as a file: the limit is 10 MB. Shorten it or send it in parts.` };
       return false;
     }
     // The same text again, after it failed or may have arrived, keeps its id: botd won't post it twice.
-    const clientId = (prev?.thread === thread && prev?.clientId) || newClientId();
+    const clientId = (prev?.thread === thread && prev?.project === project && prev?.clientId) || newClientId();
     let { path, name } = prev ?? ({} as Sending);
-    this.sending[id] = { text, state: "busy", error: "", clientId, thread, path, name };
+    this.sending[id] = { text, state: "busy", error: "", clientId, thread, project, path, name };
     let body = text.startsWith("//") ? text.slice(1) : text; // "//x" sends "/x" as written
     if (long) {
       try {
@@ -695,7 +859,7 @@ export class Store {
           path = (await api.uploadAttachment(id, new File([text], name, { type: "text/plain" }))).path;
         }
       } catch (err) {
-        this.sending[id] = { text, state: "failed", error: `Couldn't upload the text as a file: ${message(err)}. Your message is still here.`, clientId, thread };
+        this.sending[id] = { text, state: "failed", error: `Couldn't upload the text as a file: ${message(err)}. Your message is still here.`, clientId, thread, project };
         return false;
       }
       this.sending[id] = { ...this.sending[id]!, path, name };
@@ -703,16 +867,16 @@ export class Store {
     }
     try {
       // botd confirms with the queued message (202); anything else, e.g. a proxy's 200 login page, isn't a confirmation.
-      const m = (await api.sendMessage(id, body, undefined, clientId, thread)) as Partial<Message> | null; // "//x" sends "/x" as written
+      const m = (await api.sendMessage(id, body, undefined, clientId, thread, project)) as Partial<Message> | null; // "//x" sends "/x" as written
       if (typeof m?.id !== "number" || m.botId !== id) throw new Error("no confirmation");
     } catch (err) {
       const s = status(err), refused = !!s && s < 500;
       // Refused now, but the first try may have arrived: still unsure.
       this.sending[id] = refused && prev?.state === "unsure"
-        ? { text, state: "unsure", error: `Couldn't send it again: ${message(err)}. The first try may have arrived: check the chat. Your message is still here.`, clientId, thread, path, name }
+        ? { text, state: "unsure", error: `Couldn't send it again: ${message(err)}. The first try may have arrived: check the chat. Your message is still here.`, clientId, thread, project, path, name }
         : refused
-        ? { text, state: "failed", error: `Couldn't send: ${message(err)}. Your message is still here.`, clientId, thread, path, name }
-        : { text, state: "unsure", error: "Not sure it was sent: check the chat first. Your message is still here.", clientId, thread, path, name };
+        ? { text, state: "failed", error: `Couldn't send: ${message(err)}. Your message is still here.`, clientId, thread, project, path, name }
+        : { text, state: "unsure", error: "Not sure it was sent: check the chat first. Your message is still here.", clientId, thread, project, path, name };
       return false;
     }
     delete this.sending[id];
@@ -723,6 +887,7 @@ export class Store {
     // With everything shown the next message opens a new thread again; a thread shown alone keeps its own.
     const alone = id === this.activeId && this.only !== null;
     if (!alone && (again || this.toOf(id) === (thread ?? null))) this.setTo(id, null);
+    if (this.toProject[id] || ls.get(`in:${id}`)) this.setToProject(id, null); // the next new thread starts in no project
     if (alone && this.only === "routines" && thread === undefined) this.showThread(null); // or your own message would be out of sight
     return true;
   }

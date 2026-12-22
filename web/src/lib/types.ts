@@ -328,6 +328,7 @@ export type ServerEvent =
   | { type: "note"; id: number; run: number; task: boolean; botId: string; state: Note["state"] }
   | { type: "settings" }
   | { type: "session" }
+  | { type: "projects" }
   | { type: "resync" };
 
 /** GET /api/update, and `state` of /api/version: deploy/update's phase. */

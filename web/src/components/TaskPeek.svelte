@@ -32,6 +32,7 @@
   const b = $derived(task ? store.bot(task.bot) : undefined);
   const said = $derived(store.taskMessages[id]);
   const th = $derived(task?.thread ? store.requests[task.thread] : undefined);
+  const project = $derived(store.projects?.find((p) => p.id === store.projectOf(task?.thread)));
   const card = $derived(task?.status === "running" ? store.cards.find((c) => askedBy(c.id, all, store.day?.cards)?.task === id) : undefined);
   const titleOf = (n: number) => all.find((j) => j.task === n)?.title ?? `#${n}`;
   $effect(() => { if (!store.results[id]) store.loadResult(id); });
@@ -121,6 +122,7 @@
 
     <dl class="facts">
       {#if th}<dt>For</dt><dd class="th-link" style:--th="var(--th-{store.threadColors[th.id] ?? 1})"><i class="knot" aria-hidden="true"></i><button type="button" class="link" onclick={() => move("view", () => store.openThread(th.id))}>{th.title}</button></dd>{/if}
+      {#if project}<dt>Project</dt><dd>{#if project.archivedAt === null}<button type="button" class="link" onclick={() => move("view", () => store.openProject(project.id))}>{project.name}</button>{:else}{project.name} (archived){/if}</dd>{/if}
       {#if task.asker !== task.bot && store.bot(task.asker)}<dt>From</dt><dd><button type="button" class="link" onclick={() => store.openPeek(task.asker)}>{store.bot(task.asker)!.name}</button></dd>{/if}
       {#each all.filter((j) => j.after === id) as j (j.key)}<dt>Then</dt><dd><button type="button" class="link" onclick={() => store.openTask(j.task!)}>{store.bot(j.bot)?.name ?? "Deleted Bot"}: {j.title}</button></dd>{/each}
     </dl>
@@ -130,7 +132,6 @@
         <dt>Queued</dt><dd class="num">{stamp(task.createdAt)}</dd>
         {#if task.startedAt}<dt>Started</dt><dd class="num">{stamp(task.startedAt)}{task.attempts > 1 ? ` · attempt ${task.attempts}` : ""}</dd>{/if}
         {#if task.finishedAt}<dt>Ended</dt><dd class="num">{stamp(task.finishedAt)}</dd>{/if}
-        {#if task.project}<dt>Project</dt><dd><code>{task.project}</code></dd>{/if}
         <dt>Model</dt><dd>{task.route?.switchedFrom && task.route.source === "fallback_switch" ? task.route.model : modelName(task.model || b?.model || "Default model")}{#if routeBadge(task)} <span class="tag" data-route>{task.route?.source === "fallback_switch" ? "switched" : routeBadge(task)}</span>{/if}</dd>
         {#if task.route}<dt></dt><dd><RouteDetail {task} /></dd>{/if}
         {#if detail?.usage}

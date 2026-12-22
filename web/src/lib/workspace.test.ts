@@ -1,23 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Message } from "./types.ts";
-import { attachments, branchContext, codeBlocks, deliver, fileUrl, parseAttachments } from "./workspace.ts";
-
-test("team retries keep client IDs and skip confirmed recipients", async () => {
-  const targets = ["a","b","c"].map(bot=>({bot,clientId:"key-"+bot}));
-  const failed = await deliver("hello", targets, async bot => {
-    if (bot==="b") throw Error("offline");
-    return bot==="a" ? {botId:bot,id:4} : {};
-  });
-  assert.deepEqual(failed, targets.slice(1));
-  const keys:string[] = [];
-  const remaining = await deliver("hello", failed, async (bot,_,__,key) => {
-    keys.push(key);
-    return {botId:bot,id:5};
-  });
-  assert.deepEqual(keys,["key-b","key-c"]);
-  assert.deepEqual(remaining,[]);
-});
+import { attachments, branchContext, codeBlocks, fileUrl, importNews, oldProjects, parseAttachments, type Imported } from "./workspace.ts";
 
 test("branches end at the selected message and include at most twenty turns", () => {
   const history = Array.from({length: 30}, (_, id) => ({id, role:"user", text:"turn "+id} as Message));
@@ -52,4 +36,25 @@ test("parseAttachments: items, odd formats, text kept", () => {
   assert.deepEqual(parseAttachments(`hi\nFile path: /p/attachments/${id}/k.pub`, "b").items.map((i) => i.name), ["k.pub"]);
   // plain text is never touched
   assert.deepEqual(parseAttachments("File path: /etc/hosts is odd\nFile path: /etc/hosts"), { text: "File path: /etc/hosts is odd\nFile path: /etc/hosts", items: [] });
+});
+
+test("old projects: read as they are with their workflow, and what can't be read is told", () => {
+  const kept: Record<string, string> = {
+    "projects.v1": JSON.stringify([{ name: "A", bots: ["b1"], files: [], tasks: [3], memory: "n" }, { name: "B", odd: 1 }, null, { bots: [] }]),
+    "plan:A": '[{"instruction":"go","bot":"","after":-1}]', "plan:B": "{broken",
+  };
+  const get = (k: string) => kept[k] ?? null;
+  assert.deepEqual(oldProjects(get), {
+    projects: [{ name: "A", bots: ["b1"], files: [], tasks: [3], memory: "n", plan: [{ instruction: "go", bot: "", after: -1 }] }, { name: "B", odd: 1, plan: null }, { bots: [], plan: null }],
+    unread: ["the workflow of “B”", "project 3"],
+  });
+  assert.deepEqual(oldProjects(() => null), { projects: [], unread: [] });
+  for (const bad of ["{oops", "{}", "3"]) assert.deepEqual(oldProjects((k) => (k === "projects.v1" ? bad : null)), { projects: [], unread: ["the projects"] });
+});
+
+test("import news: the name on the server when it is another, and what was left out", () => {
+  const r = (outcome: Imported["outcome"], skipped = {}) => ({ outcome, project: { name: "A (2)" }, skipped: { files: 0, tasks: 0, steps: 0, ...skipped } }) as Imported;
+  assert.deepEqual(importNews("A", r("merged")), []);
+  assert.match(importNews("A", r("separate"))[0], /“A” was already .* “A \(2\)”/);
+  assert.match(importNews("A", r("created", { files: 1, steps: 2 }))[0], /1 file, 2 steps/);
 });

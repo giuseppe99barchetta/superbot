@@ -1,5 +1,6 @@
 // The server's HTTP API, typed. Errors throw with the server's message and `status`; none when no answer came.
 import type { RouterView, Away, BackupItem, BackupList, BackupReport, Bot, Day, Health, Limits, LoadView, Message, Model, Note, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Thread, Tools, UpdateState, UsageRow, VersionView, Stats } from "./types.ts";
+import type { Imported, Project } from "./workspace.ts";
 import type { RecallOpen, RecallResult, RecallStatus } from "./recall.ts";
 
 // The login cookie counts on writes only with this header (botd's CSRF check): another site can't send it.
@@ -21,7 +22,7 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401) loggedOut();
-  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status, retryAfter: data.retryAfter, blockers: data.blockers, line: data.line });
+  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status, retryAfter: data.retryAfter, blockers: data.blockers, line: data.line, project: data.project });
   return data as T;
 }
 /** For `read`: updates wait for it, so it can't take forever. */
@@ -55,9 +56,22 @@ export async function uploadAttachment(bot: string, file: File): Promise<{ path:
   return data;
 }
 /** `answer` picks an option of a card, or drops it. `clientId` names the message: posted again, it makes no second one.
- *  `thread`: the request it goes on with; without, it opens a new one. */
-export const sendMessage = (bot: string, text: string, answer?: { messageId: number } & ({ option: number } | { dismiss: true }), clientId?: string, thread?: number) =>
-  api<unknown>("POST", `/api/bots/${q(bot)}/messages`, { text, answer, clientId, thread });
+ *  `thread`: the request it goes on with; without, it opens a new one, in `project` if given. */
+export const sendMessage = (bot: string, text: string, answer?: { messageId: number } & ({ option: number } | { dismiss: true }), clientId?: string, thread?: number, project?: string) =>
+  api<unknown>("POST", `/api/bots/${q(bot)}/messages`, { text, answer, clientId, thread, project });
+// Projects (ADR 0023), the same on every device. `threads`: which project each decided request is in.
+export const getProjects = () => get<{ projects: Project[]; threads: Record<string, string> }>("/api/projects");
+export const createProject = (name: string) => api<Project>("POST", "/api/projects", { name }, AbortSignal.timeout(15000));
+export type ProjectPatch = Partial<Pick<Project, "name" | "folder" | "notes" | "bots" | "files" | "plan"> & { archived: boolean }>;
+/** 409 with `project`: it changed since `revision`. `earlier`: requests that worked in the new folder before. */
+export const patchProject = (id: string, body: ProjectPatch & { revision: number }) => api<Project & { earlier?: number }>("PATCH", `/api/projects/${q(id)}`, body, AbortSignal.timeout(15000));
+export const adoptThreads = (id: string, revision: number) => api<{ threads: number[] }>("POST", `/api/projects/${q(id)}/adopt`, { revision }, AbortSignal.timeout(15000));
+export const importProject = (old: Record<string, unknown>) => api<Imported>("POST", "/api/projects/import", old, AbortSignal.timeout(15000));
+export const getProjectThreads = (id: string) => get<Thread[]>(`/api/threads?project=${q(id)}`);
+/** A thread's project, or that nobody decided it. The answer is what it was: sent back, it undoes this. */
+export type Belongs = { project: string | null } | { auto: true };
+export const setThreadProject = (thread: number, to: Belongs) => api<Belongs>("PUT", `/api/threads/${thread}/project`, to, AbortSignal.timeout(15000));
+export const getFolders = () => get<{ path: string; threads: number }[]>("/api/folders");
 export const markRead = (bot: string) => api("POST", `/api/bots/${q(bot)}/read`);
 export const stopBot = (bot: string) => api("POST", `/api/bots/${q(bot)}/stop`);
 export const createBot = (b: { name: string; color: string; shape: string; harness: string; job?: string }) => api<{ id: string }>("POST", "/api/bots", b);

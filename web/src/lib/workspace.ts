@@ -1,22 +1,40 @@
 import type { Message } from "./types.ts";
 
 export type Resource = { bot: string; area: string; path: string };
-export type Project = { name: string; bots: string[]; files: Resource[]; tasks: number[]; memory?:string };
+/** One step of a workflow; `after`: the step it waits for, -1 for none. */
+export type Step = { instruction: string; bot: string; after: number };
+/** A project on the server. `requests`, `lastAt` and `costUsd` are counted there. */
+export type Project = {
+  id: string; name: string; folder: string | null; notes: string; bots: string[]; files: Resource[]; plan: Step[] | null;
+  archivedAt: number | null; revision: number; createdAt: number; updatedAt: number; requests: number; lastAt: number | null; costUsd: number | null;
+};
 
-export type Recipient = { bot: string; clientId: string };
-export async function deliver(body: string, recipients: Recipient[], send: (id:string, text:string, answer:undefined, clientId:string)=>Promise<unknown>) {
-  const results = await Promise.allSettled(recipients.map(async ({bot,clientId}) => {
-    const message = await send(bot,body,undefined,clientId) as {id:number;botId:string};
-    if (typeof message?.id !== "number" || message.botId !== bot) throw Error("No confirmation");
-  }));
-  return recipients.filter((_,i) => results[i].status === "rejected");
+/** The projects this browser kept before they were on the server (ADR 0023), with their workflow, as they are: the server
+ *  judges them. Only read: the keys stay as they were. `unread` names what can't be read. */
+export function oldProjects(get: (key: string) => string | null): { projects: Record<string, unknown>[]; unread: string[] } {
+  const parse = (key: string) => { const text = get(key); try { return text === null ? null : JSON.parse(text); } catch { return undefined; } };
+  const all = parse("projects.v1");
+  if (all === null) return { projects: [], unread: [] };
+  if (!Array.isArray(all)) return { projects: [], unread: ["the projects"] };
+  const unread: string[] = [], projects: Record<string, unknown>[] = [];
+  all.forEach((p, i) => {
+    if (!p || typeof p !== "object" || Array.isArray(p)) return void unread.push(`project ${i + 1}`);
+    const plan = typeof p.name === "string" ? parse(`plan:${p.name}`) : null;
+    if (plan === undefined) unread.push(`the workflow of “${p.name}”`);
+    projects.push({ ...p, plan: plan ?? null });
+  });
+  return { projects, unread };
 }
 
-export function readProjects(): Project[] {
-  try {
-    const data = JSON.parse(localStorage.getItem("projects.v1") ?? "[]");
-    return data.filter((p: Project) => typeof p?.name === "string" && Array.isArray(p.bots) && Array.isArray(p.files) && Array.isArray(p.tasks));
-  } catch { return []; }
+/** What the server made of one of them. */
+export type Imported = { outcome: "created" | "merged" | "separate" | "already"; project: Project; skipped: { files: number; tasks: number; steps: number } };
+/** What to say of one that came in, besides that it did. */
+export function importNews(name: string, { outcome, project, skipped }: Imported): string[] {
+  const left = (["files", "tasks", "steps"] as const).filter((k) => skipped[k]).map((k) => `${skipped[k]} ${skipped[k] === 1 ? k.slice(0, -1) : k}`);
+  return [
+    ...(outcome === "separate" ? [`“${name}” was already on the server with other notes or another workflow: the one from this browser is “${project.name}”.`] : []),
+    ...(left.length ? [`Not taken from “${name}”, because they are gone or not valid: ${left.join(", ")}. This browser still has them.`] : []),
+  ];
 }
 
 export function codeBlocks(m: Message) {
