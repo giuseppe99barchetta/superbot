@@ -8420,10 +8420,14 @@ fn a_local_command_names_the_threads() {
     s.user(&a, "this one will fail, so it keeps its words");
     s.user(&a, "short one");
     s.user(&a, "the new password: hunter2secret99 please save it somewhere safe");
-    until("the second was asked", || s.read("asked").contains("fail"));
+    for secret in ["please use token = marker for the new service from today", "il token è marker123456 per il servizio nuovo di casa", "the token is marker for the new service from today on"] {
+        s.user(&a, secret);
+    }
+    s.user(&a, "please find a way to use less tokens per run");
+    until("the last was asked", || s.read("asked").contains("less tokens"));
     s.idle();
-    assert_eq!(titles()[1..], ["short one", "this one will fail, so it keeps its words", "Slow backup on the server"]);
-    assert_eq!(s.read("asked"), "please look at why the backup takes all night|this one will fail, so it keeps its words|", "neither few words nor a secret");
+    assert_eq!(titles()[5..], ["short one", "this one will fail, so it keeps its words", "Slow backup on the server"]);
+    assert_eq!(s.read("asked"), "please look at why the backup takes all night|this one will fail, so it keeps its words|please find a way to use less tokens per run|", "neither few words nor a secret");
     let shown = s.messages(&a);
     assert!(shown.iter().all(|m| m.get("threadTitle").is_none() && m.get("thread_title").is_none()));
 }

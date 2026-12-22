@@ -84,8 +84,31 @@ fn recent(c: &Connection, m: &Message, only: Option<i64>) -> rusqlite::Result<Ve
 /// `has_secret`: a title can do without, and a short or unmarked password follows words like these.
 pub fn sensitive(text: &str, exact: &[String]) -> bool {
     let lower = text.to_lowercase();
-    let words = ["password", "passwd", "passphrase", "passcode", "pwd", "psw", "credenzial", "credential", "segreto", "api key", "api_key", "api-key", "apikey", "private key", "secret=", "secret:", "token=", "token:"];
-    words.iter().any(|w| lower.contains(w)) || recall::has_secret(text, exact)
+    let words = ["password", "passwd", "passphrase", "passcode", "pwd", "psw", "credenzial", "credential", "segreto", "api key", "api_key", "api-key", "apikey", "chiave api", "private key"];
+    words.iter().any(|w| lower.contains(w)) || told(&lower) || recall::has_secret(text, exact)
+}
+
+/// Does the lowercase text give a token or a secret: "token = x", "the token for GitHub is x", "il token è x"? The word
+/// alone says nothing: tokens are also what a run uses. In doubt, yes.
+/// shortcut: a value before the word ("x is the token") passes, a real parser of sentences if that turns out to matter.
+fn told(lower: &str) -> bool {
+    let spaced = lower.replace("->", "=").replace('→', "=").replace('=', " = ").replace(':', " : ");
+    let words: Vec<&str> = spaced.split_whitespace().collect();
+    let sign = |w: &str| matches!(w, "=" | ":" | "is" | "are" | "was" | "were" | "è" | "é" | "e'" | "e\u{300}" | "sono" | "era" | "sarà" | "diventa");
+    let key = |w: Option<&&str>| w.is_some_and(|w| w.chars().count() >= 8 && w.contains(|c: char| c.is_ascii_digit()) && w.contains(char::is_alphabetic));
+    let ends = |w: &str| w.ends_with(['.', ',', ';', '!', '?']);
+    words.iter().enumerate().any(|(i, w)| {
+        let part = |ends: [&str; 2]| w.split(|c: char| !c.is_alphanumeric()).any(|p| ends.iter().any(|e| p.ends_with(e)));
+        let one = part(["token", "secret"]);
+        if !(one || part(["tokens", "secrets"])) || ends(w) {
+            return false;
+        }
+        let after = &words[i + 1..];
+        // What it is for may come between: "token for the new service is".
+        let whose = one && after.first().is_some_and(|w| w.starts_with('(') || matches!(*w, "for" | "of" | "to" | "from" | "per" | "di" | "da" | "del" | "dello" | "della" | "dei" | "delle") || w.starts_with("dell'"));
+        let near = after.iter().take(6).position(|w| sign(w) || ends(w)).filter(|&n| sign(after[n]));
+        key(after.first()) || near.is_some_and(|n| n == 0 || after[n] == "=" || whose || key(after.get(n + 1)))
+    })
 }
 
 /// A request nobody chose a thread for: its own.
@@ -556,19 +579,31 @@ mod tests {
         let (db, a, _, path) = open("secret");
         let own = ["exact-value-of-ours".to_string()];
         let long = format!("{} password=marker", "x".repeat(70)); // the title would end before the value
-        for text in ["password=marker", "la password è marker", "TOKEN: marker-marker", "use exact-value-of-ours marker", "ghp_markermarkermarkermarker", &long, "marker\nand the PIN\npsw marker"] {
-            say(&db, &a, text, None);
+        for text in ["password=marker", "la password è marker", "TOKEN: marker-marker", "token = marker", "il token è marker123456 per il servizio", "use exact-value-of-ours marker", "ghp_markermarkermarkermarker", &long, "marker\nand the PIN\npsw marker"] {
+            let id = say(&db, &a, text, None); // one by one: only the last few are listed
+            let new = db.message(say(&db, &a, "new", None)).unwrap();
+            assert!(db.threads_to_join(&new, &own).is_none_or(|(line, ids)| !ids.contains(&id) && !line.contains("marker") && !line.contains("xxx")), "{text}");
+            let title = db.earlier_request(&db.message(say(&db, &a, "go on", Some(id))).unwrap(), &own).unwrap();
+            assert!(!title.contains("marker") && !title.contains("xxx"), "{title}");
         }
         let fine = say(&db, &a, "less tokens per run", None);
         let new = db.message(say(&db, &a, "new", None)).unwrap();
         let (line, ids) = db.threads_to_join(&new, &own).unwrap();
-        assert!(ids == [fine] && !line.contains("marker") && !line.contains("xxx"), "{line}");
-        let secret = all_threads(&db)[0].0;
-        let next = say(&db, &a, "go on", Some(secret));
-        say(&db, &a, "between", None);
-        let title = db.earlier_request(&db.message(next).unwrap(), &own).unwrap();
-        assert!(!title.contains("marker"), "{title}");
+        assert!(ids.contains(&fine) && !line.contains("marker") && !line.contains("xxx"), "{line}");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_token_told_is_not_a_token_counted() {
+        for t in ["token = x1", "token : x", "GITHUB_TOKEN = x", "access-token=x", "\"token\" : \"x\"", "**Token**: x", "token -> x", "secret = x", "client_secret: x",
+            "the token is x", "The secret is x", "il token è x", "Il token E' x", "IL TOKEN È X", "i token sono x e y", "the token for the service is x", "il token del nuovo servizio è x", "token per GitHub: x",
+            "token (GitHub): x", "token github = x", "il token github è marker123456", "usa il token marker123456", "token:\nx", "la chiave API è x", "my API key is x"] {
+            assert!(sensitive(t, &[]), "{t}");
+        }
+        for t in ["less tokens per run", "less tokens per run: how?", "meno token per ogni giro", "why is token usage so high?", "token usage is high", "il consumo di token resta alto", "quanti token usa Ben e perché?",
+            "count the tokens, then tell me: is it a lot?", "tokenizer: which one?", "ask the secretary: is it open?", "the token expired", "rinnova il token e riprova"] {
+            assert!(!sensitive(t, &[]), "{t}");
+        }
     }
 
     #[test]
