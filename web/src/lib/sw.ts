@@ -25,9 +25,10 @@ export async function clearCaches() {
 }
 
 const NEW = "New version ready";
-/** Update only reloads: pages come from the network, so the new one opens; its worker takes over once the app is closed. */
+/** Update only reloads: pages come from the network, so the new one opens; its worker takes over once the app is closed.
+ *  Not while a message is on its way or may have arrived: a reload forgets its id, and sent again it would be a second one. */
 export function offerOn(store: Store, reload: () => void) {
-  if (!store.toasts.some((t) => t.text === NEW)) store.toast(NEW, { label: "Update", run: reload });
+  if (!store.toasts.some((t) => t.text === NEW)) store.toast(NEW, { label: "Update", run: reload, wait: () => store.updateWait });
 }
 
 export function register(store: Store) {

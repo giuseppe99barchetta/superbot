@@ -14,6 +14,10 @@
     const sent = new Set(all.filter(m => m.role==="user" && m.text.startsWith(prefix)).map(m => m.id));
     return all.filter(m => sent.has(m.id) || (m.role==="bot" && m.replyTo && sent.has(m.replyTo)));
   });
+  $effect(() => {
+    store.roomWait = busy ? `Update waits: sending to ${project.name}` : pending.length ? `Update waits: check ${project.name}'s chat` : "";
+    return () => { store.roomWait = ""; };
+  });
   async function send() {
     if (!text.trim() || busy) return;
     busy = true;

@@ -141,11 +141,14 @@ test("registration only where it is safe", () => {
 });
 
 test("the update is offered once, in English, and Update only reloads: the page comes from the network", () => {
-  const store: any = { toasts: [], toast: (text: string, action: object) => store.toasts.push({ text, action }) };
+  const store: any = { updateWait: "", toasts: [], toast: (text: string, action: object) => store.toasts.push({ text, action }) };
   let reloads = 0;
   offerOn(store, () => reloads++); offerOn(store, () => reloads++);
   assert.deepEqual(store.toasts.map((t: any) => [t.text, t.action.label]), [["New version ready", "Update"]]);
-  store.toasts[0].action.run();
+  const { run, wait } = store.toasts[0].action;
+  assert.equal(wait(), "");
+  store.updateWait = "Update waits: sending to Mara"; assert.equal(wait(), "Update waits: sending to Mara", "asked again each time");
+  run();
   assert.equal(reloads, 1);
 });
 

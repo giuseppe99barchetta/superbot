@@ -1,5 +1,5 @@
 // The installed app against a REAL botd in an isolated HOME/DATA (never production), behind a proxy that can fail like a real network:
-// "ok", "502" (botd restarting), "down" (no connection), "hang" (accepted, then silence; open streams go silent too).
+// "ok", "lost" (a POST arrives, its answer doesn't), "502" (botd restarting), "down" (no connection), "hang" (accepted, then silence; open streams go silent too).
 // BOTD = path of the botd binary; PW = path of playwright; SHOTS = screenshot folder (optional); ONLY = one section. The sections run together, each behind its own proxy: under a minute.
 import fs from "node:fs"; import http from "node:http"; import net from "node:net"; import os from "node:os"; import path from "node:path"; import { spawn } from "node:child_process"; import { DatabaseSync } from "node:sqlite";
 const { chromium } = await import(process.env.PW ?? "playwright");
@@ -7,7 +7,7 @@ const PASS = "pw-real-test", root = fs.mkdtempSync(path.join(os.tmpdir(), "pware
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const free = () => new Promise((r) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });
 fs.cpSync(new URL("../dist", import.meta.url).pathname, web, { recursive: true });
-fs.mkdirSync(`${root}/bin`); fs.writeFileSync(`${root}/bin/claude`, `#!/bin/sh\ncat >/dev/null\nprintf '{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}\\n'\n`, { mode: 0o755 });
+fs.mkdirSync(`${root}/bin`); fs.writeFileSync(`${root}/bin/claude`, `#!/bin/sh\nread -r _\nprintf '{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}\\n'\n`, { mode: 0o755 });
 const port = await free(), fronts = []; for (let i = 0; i < 20; i++) fronts.push(await free());
 const direct = `http://127.0.0.1:${port}`;
 const botd = spawn(process.env.BOTD, [], { cwd: root, stdio: "ignore", env: { PATH: `${root}/bin:/usr/bin:/bin`, HOME: root, DATA_DIR: `${root}/data`, WORKSPACE_DIR: `${root}/ws`, WEB_DIR: web, LOAD_PROC_DIR: root,
@@ -25,6 +25,7 @@ async function line() {
     const file = n.build && { "/": "index.html", "/sw.js": "sw.js" }[q.url.split("?")[0]];
     if (file) return r.writeHead(200, { "content-type": file === "sw.js" ? "text/javascript" : "text/html", "cache-control": "no-cache" }).end(fs.readFileSync(`${web}/${file}`, "utf8").replace(BUILD, n.build));
     const up = http.request({ host: "127.0.0.1", port, path: q.url, method: q.method, headers: q.headers }, (a) => {
+      if (n.mode === "lost" && q.method === "POST" && q.url.endsWith("/messages")) return a.resume();
       r.writeHead(a.statusCode, a.headers); r.flushHeaders();
       a.on("data", (d) => { if (n.mode !== "hang") r.write(d); }); a.on("end", () => { if (n.mode !== "hang") r.end(); });
     });
@@ -104,6 +105,25 @@ const sections = {
     ok(n.log.filter((x) => x === "GET /api/state").length === 1, "back in the foreground: one load");
     await p.context().close();
   },
+  /** A deploy while a message is on its way, then without its answer: Update waits and says why, also from another chat, until Send again settles it. */
+  async hold() {
+    const n = await line(), p = await open(n), box = p.locator(".composer textarea"), there = async () => (await get("/api/bots/t0000006/messages")).filter((m) => m.role === "user" && m.text === "only once").length;
+    const button = p.locator(".toast .btn-ghost"), says = async (t, off) => (await button.innerText()) === t && (await button.isDisabled()) === off;
+    await chat(p, "Business"); await box.fill("only once"); n.build = "v2"; await p.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
+    ok(await within(8000, () => says("Update", false)) !== null, "a draft alone doesn't hold Update");
+    n.mode = "lost"; await p.locator(".send").tap();
+    ok(await within(3000, () => says("Update waits: sending to Business", true)) !== null, "on its way: Update waits and says why");
+    await shot(p, "7-update-waits-sending");
+    ok(await within(23_000, () => says("Update waits: check Business's chat", true)) !== null && (await there()) === 1, "answer lost, the server has it: Update still waits");
+    await shot(p, "7-update-waits-unsure"); await p.goBack(); await sleep(500); ok(await says("Update waits: check Business's chat", true), "also away from that chat");
+    await button.tap({ force: true }).catch(() => {}); await sleep(500); ok((await p.locator('meta[name="build"]').getAttribute("content")) !== "v2", "a tap on it reloads nothing");
+    n.mode = "ok"; await chat(p, "Business"); await p.getByRole("button", { name: "Send again" }).tap();
+    ok(await within(5000, async () => (await box.inputValue()) === "" && await says("Update", false)) !== null && (await there()) === 1, `Send again: ${await there()} on the server, Update is free`);
+    await button.tap(); ok(await within(8000, async () => (await p.locator('meta[name="build"]').getAttribute("content")) === "v2" && (await box.inputValue()) === "" && (await p.locator(".send-error").count()) === 0) !== null, "Update: the new version, nothing comes back");
+    await box.fill("from before"); await p.reload(); await within(5000, async () => (await box.inputValue()) === "from before"); await p.locator(".send").tap();
+    ok(await within(5000, async () => (await box.inputValue()) === "") !== null, "a draft from before a reload leaves the field once sent");
+    await p.context().close();
+  },
   /** Notifications (delivered through the DevTools protocol) go away when their chat is read, one tapped shows its chat, and the icon has the count. */
   async push() {
     const n = await line(), p = await open(n), s = await p.context().newCDPSession(p); let id;
@@ -114,11 +134,13 @@ const sections = {
     // The other sections write to the same Bots: the number to expect is the server's.
     const right = async () => { const b = await get("/api/bots"), k = b.filter((x) => x.unread).length; return (await p.evaluate(() => window.badges.at(-1))) === k && b; };
     await p.evaluate(() => { window.badges = []; navigator.setAppBadge = async (x) => void window.badges.push(x); });
+    await p.context().serviceWorkers()[0].evaluate(() => { self.badges = []; self.navigator.setAppBadge = async (x) => void self.badges.push(x); });
     for (const b of ["t0000004", "t0000005"]) await post(`/api/bots/${b}/messages`, { text: "hello" });
     ok(await within(5000, async () => { const b = await right(); return b && ["t0000004", "t0000005"].every((id) => b.find((x) => x.id === id).unread); }) !== null, "two Bots answered: the icon has the unread chats");
     await push({ k: "reply", chat: "t0000004" }); await push({ k: "approval", chat: "t0000004" }); await push({ k: "reply", chat: "t0000005" }); await push({ k: "failed", task: 7 });
     await sleep(2500); // no polling: Chrome forgets a notification that is being shown while the list is read
     ok((await tags()) === "approval-t0000004,failed-7,reply-t0000004,reply-t0000005", "four notifications");
+    ok((await p.context().serviceWorkers()[0].evaluate(() => self.badges.length)) === 0 && await right(), "with the app in view the worker leaves the icon to it");
     await chat(p, "Sysadmin");
     ok(await within(3000, async () => (await tags()) === "failed-7,reply-t0000005" && (await right())) !== null, "chat read: only its notifications go, and the icon follows");
     await p.goBack(); await sleep(500);

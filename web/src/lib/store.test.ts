@@ -636,6 +636,45 @@ test("a message with no answer in 20 s may have arrived: the text stays, and it 
   } finally { globalThis.fetch = was; AbortSignal.timeout = limit; }
 });
 
+test("Update waits while a message or a note is on its way or may have arrived, and says why; a refusal or another text frees it", async () => {
+  const s = fresh(), path = "/api/bots/p/messages", list = routes[path];
+  await s.load();
+  const who = s.bot("p")!.name;
+  assert.equal(s.updateWait, "");
+  s.setDraft("p", "hello"); assert.equal(s.updateWait, "", "a draft is kept in the browser");
+  let answer = deferred<unknown>(); routes[path] = answer.promise;
+  let going = s.send("p"); assert.equal(s.updateWait, `Update waits: sending to ${who}`);
+  answer.resolve(new TypeError("Failed to fetch")); await going;
+  assert.equal(s.updateWait, `Update waits: check ${who}'s chat`);
+  s.followDraft({ key: "draft:p", newValue: "from another tab" } as StorageEvent);
+  assert.equal(s.updateWait, "", "its text is gone: nothing to send again");
+  s.setDraft("p", "hello"); assert.notEqual(s.updateWait, "", "the same text again: it may have arrived");
+  s.setDraft("p", "other"); routes[path] = refuse(400); await s.send("p");
+  assert.deepEqual([s.sending.p?.state, s.updateWait], ["failed", ""], "refused: it isn't there");
+  routes[path] = new TypeError("Failed to fetch"); await s.resend("p"); assert.notEqual(s.updateWait, "");
+  routes[path] = { id: 9, botId: "p" }; assert.equal(await s.resend("p"), true); assert.equal(s.updateWait, "");
+  routes[path] = list;
+
+  const note = () => { s.noteDrafts[5] = { bot: "p", text: "stop at ten", open: true }; }, at = "/api/runs/5/notes";
+  routes["/api/bots/p/notes"] = [];
+  note(); answer = deferred<unknown>(); routes[at] = answer.promise;
+  going = s.sendNote(5, "p", "live"); assert.equal(s.updateWait, `Update waits: sending to ${who}`);
+  answer.resolve(refuse(502)); await going; assert.equal(s.updateWait, `Update waits: check your note to ${who}`);
+  s.noteDrafts[5]!.open = false; assert.equal(s.updateWait, "", "closed and its run over: no way to reach it, so it can't hold Update");
+  s.noteDrafts[5]!.open = true; s.noteEdited(5); assert.equal(s.updateWait, "");
+  routes[at] = new TypeError("Failed to fetch"); await s.sendNote(5, "p", "live"); assert.notEqual(s.updateWait, "");
+  routes[at] = refuse(409); await s.sendNote(5, "p", "live"); assert.equal(s.updateWait, "", "the run ended first: it isn't there");
+});
+
+test("a draft from before a reload leaves the field once sent", async () => {
+  const s = fresh(), path = "/api/bots/p/messages", list = routes[path];
+  saved.set("draft:p", "from before"); await s.load();
+  routes[path] = { id: 9, botId: "p" };
+  const going = s.send("p"); assert.equal(s.inputs.p, "from before", "the field follows memory: storage alone doesn't tell it");
+  assert.equal(await going, true); routes[path] = list;
+  assert.equal(s.draftOf("p"), "");
+});
+
 test("a 401 shows the login and keeps the draft and the text that didn't go", async () => {
   const s = fresh();
   s.enter();

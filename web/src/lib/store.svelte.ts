@@ -43,6 +43,8 @@ export const MAX_TEXT = 100_000;
 /** A message on its way, or why it didn't go: "busy" while the request is out; "failed" refused for sure (4xx),
  *  Retry; "unsure" no answer came, it may have arrived: check the chat first; "toolong" never sent (over 10 MB even as a file). A text over MAX_TEXT goes as a .txt: `path` is its upload, kept for a retry. */
 export type Sending = { text: string; state: "busy" | "failed" | "unsure" | "toolong"; error: string; clientId?: string; thread?: number; path?: string; name?: string };
+/** `wait`: why it can't run yet; shown in place of the label. */
+export type ToastAction = { label: string; run: () => void; wait?: () => string };
 const MAX_FILE = 10 * 1024 * 1024; // the server's upload limit
 const pad = (n: number) => String(n).padStart(2, "0");
 /** A message's own id, so the server takes it once. getRandomValues, unlike randomUUID, works on plain http too. */
@@ -169,7 +171,7 @@ export class Store {
   sending = $state<Record<string, Sending>>({}); // botId -> the message on its way, or why it didn't go
   uploading = $state<Record<string, boolean>>({});
   answering = $state<Record<number, number>>({}); // card message id -> option sent from here
-  toasts = $state<{ id: number; text: string; action?: { label: string; run: () => void } }[]>([]);
+  toasts = $state<{ id: number; text: string; action?: ToastAction }[]>([]);
 
   // ---- Threads (ADR 0020) ----
   threads = $state<Record<string, Thread[]>>({}); // botId -> the user's requests that show in its chat, last active first
@@ -686,6 +688,7 @@ export class Store {
   async send(id = this.activeId, text = this.draftOf(id).trim(), again = false) {
     if (!id || !this.bot(id) || !text || this.draftOf(id).trim() !== text || this.sending[id]?.state === "busy" || this.uploading[id]) return false;
     if (this.sending[id]?.state === "unsure" && this.sending[id]!.text === text && !again) return false; // it may have arrived: only Send again repeats it
+    this.inputs[id] ??= this.draftOf(id); // a draft from before a reload is only in storage: without this, the field would keep it once sent
     const prev = this.sending[id]?.text === text ? this.sending[id] : undefined;
     const thread = again && prev ? prev.thread : this.toOf(id) ?? undefined;
     const long = [...text].length > MAX_TEXT;
@@ -736,6 +739,18 @@ export class Store {
     if (!alone && (again || this.toOf(id) === (thread ?? null))) this.setTo(id, null);
     if (alone && this.only === "routines" && thread === undefined) this.showThread(null); // or your own message would be out of sight
     return true;
+  }
+  /** The Project chat's own hold, set by Room: its recipients live there. */
+  roomWait = $state("");
+  /** Why the page can't reload for an update yet, "" when it can. Only what can still be sent again or changed from the page counts, or it would wait forever. */
+  get updateWait(): string {
+    for (const b of this.bots) {
+      const s = this.sending[b.id], notes = Object.entries(this.noteDrafts).filter(([, d]) => d.bot === b.id);
+      if (s?.state === "busy" || notes.some(([, d]) => d.busy)) return `Update waits: sending to ${b.name}`;
+      if (s?.state === "unsure" && s.text === this.draftOf(b.id).trim()) return `Update waits: check ${b.name}'s chat`;
+      if (notes.some(([run, d]) => d.unsure && (d.open || this.runs(+run)))) return `Update waits: check your note to ${b.name}`;
+    }
+    return this.roomWait;
   }
   /** Retry, or Send again: only the text that didn't go, of that Bot. */
   resend(id: string) {
@@ -809,7 +824,7 @@ export class Store {
     ids.forEach((id, i) => (this.notes[id] = lists[i]));
   };
   /** The text changed: another note, so another id, and the old error no longer counts. */
-  noteEdited(run: number) { const d = this.noteDrafts[run]; if (d) { delete d.clientId; if (!d.late) delete d.error; } }
+  noteEdited(run: number) { const d = this.noteDrafts[run]; if (d) { delete d.clientId; delete d.unsure; if (!d.late) delete d.error; } }
   /** True when the server has it. Else the text stays, and says why; after no answer the next try can't make a second note. */
   async sendNote(run: number, bot: string, mode: NoteMode) {
     const d = this.noteDrafts[run];
@@ -824,6 +839,8 @@ export class Store {
       return true;
     } catch (err) {
       d.busy = false;
+      const s = status(err);
+      if (!s || s >= 500) d.unsure = true; else if (s === 409) delete d.unsure; // refused otherwise: an earlier try may still have arrived
       if (status(err) !== 409) d.error = status(err) ? `Couldn't send: ${message(err)}.` : "No answer from the server. Try again: it arrives only once.";
       else if (mode === "live" && this.runs(run)) d.choose = true; // it only waits for something it left running
       else d.late = true;
@@ -865,7 +882,7 @@ export class Store {
     try { await api.deleteBot(id); this.closePanel(); } catch (err) { this.toast(message(err)); }
   }
 
-  toast(text: string, action?: { label: string; run: () => void }) { this.toasts.push({ id: ++this.#toastId, text, action }); }
+  toast(text: string, action?: ToastAction) { this.toasts.push({ id: ++this.#toastId, text, action }); }
   openSettings(section = "general") { this.settingsSection = section; this.settingsList = false; this.settingsOpen = true; }
 
   /** Says once per new origin/main tip that an update is there. The server fetches at most once an hour. */
