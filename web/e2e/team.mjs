@@ -16,6 +16,7 @@ const srv = http.createServer((q, r) => {
   if (u === "/api/session") return json(r, { password: false, ok: true });
   if (u === "/api/state") return json(r, { me: { name: "G" }, harnesses: ["claude"], defaultHarness: "claude", bots: bots(), paused: {} });
   if (u === "/api/tasks") return json(r, tasks());
+  if (u === "/api/day") return json(r, { runs: [], cards: [] });
   if (live && u.endsWith("/screen/preview")) return r.writeHead(200, { "content-type": "image/png" }).end(png);
   if (u.startsWith("/api/")) return json(r, u.endsWith("/screen/preview") ? "" : []);
   const f = path.join(dist, u === "/" ? "index.html" : u);
@@ -30,7 +31,7 @@ for (const [name, vp] of [["1400", { width: 1400, height: 900 }], ["390", { widt
     runs = n; live = lv;
     const p = await (await br.newContext({ viewport: vp, hasTouch: name === "390" })).newPage();
     await p.goto(url);
-    await p.locator(".nav-item", { hasText: "Team" }).first().click().catch(() => {});
+    await p.locator(".nav-item", { hasText: "Bridge" }).first().click(); await p.locator(`[aria-label="Show as list"]`).click();
     await p.locator(".team-card").first().waitFor(); await p.waitForTimeout(500);
     const hs = await p.$$eval(".team-card", els => els.map(e => Math.round(e.getBoundingClientRect().height)));
     const tops = await p.$$eval(".team-card", els => els.map(e => Math.round(e.getBoundingClientRect().top)));

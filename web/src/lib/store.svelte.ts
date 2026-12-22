@@ -2,7 +2,7 @@
 // Ported from the old web/app.js: same reads, same order rules, same retries.
 import * as api from "./api.ts";
 import type { BotPatch } from "./api.ts";
-import type { Bot, TaskStatus, Limits, Message, PendingCard, Routine, ServerEvent, Task, TaskDetail, Thread } from "./types.ts";
+import type { Bot, Day, TaskStatus, Limits, Message, PendingCard, Routine, ServerEvent, Task, TaskDetail, Thread } from "./types.ts";
 import { move, settle } from "./motion.ts";
 import { quote } from "./msg.ts";
 import { colors, ordered, stateOf, titleOf } from "./threads.ts";
@@ -17,7 +17,7 @@ import { nav, ownBack } from "./nav.ts";
 import { navlog } from "./navlog.ts";
 import { target as refTarget } from "./recall.ts";
 
-export type View = "chat" | "inbox" | "tasks" | "team" | "search" | "workspace";
+export type View = "chat" | "inbox" | "tasks" | "bridge" | "search" | "workspace";
 export type Pane = "list" | "main" | "panel"; // phone: the one pane on screen
 export type Panel = "details" | "screen" | null; // the right-hand column
 export type Scheme = "light dark" | "light" | "dark";
@@ -199,6 +199,15 @@ export class Store {
   }
   boardFailed = $state(false);
 
+  // ---- Bridge ----
+  day = $state<Day | null>(null); // the chat runs and cards of the last 24 h
+  dayFailed = $state(false);
+  requests = $state<Record<number, Thread>>({}); // every chat's threads of those 24 h
+  peek = $state<string | null>(null); // the Bot whose panel is open
+  /** Cards set aside ("Later"), on this device only: they go to the back of the pile. */
+  later = $state<number[]>([]);
+  setLater(ids: number[]) { this.later = ids.slice(-50); ls.set("later", JSON.stringify(this.later)); }
+
   // ---- Preferences (this browser) ----
   scheme = $state<Scheme>("light dark");
   motion = $state(true);
@@ -267,6 +276,7 @@ export class Store {
         if (m.role === "bot" && !m.error && !m.question && !m.progress && i < 0) this.lastSuccess[m.botId] = Date.now();
         if (list && i < 0 && m.botId === this.activeId && m.role !== "user" && !m.progress && !this.shows(m)) this.news[m.thread] = (this.news[m.thread] ?? 0) + 1;
         if (!m.progress) this.refresh(this.fetchThreads);
+        if (!m.progress && this.view === "bridge") this.refresh(this.fetchDay);
         if (e.bot) this.upsertBot(e.bot);
         if (m.botId === this.activeId) this.markRead();
         break;
@@ -299,7 +309,8 @@ export class Store {
         if (e.status !== "running" && e.status !== "queued") delete taskDraft[e.id];
         this.refresh(this.fetchThreads);
         if (e.bot === this.details.bot || this.allTasks()) this.refresh(this.fetchTasks);
-        if (this.view === "tasks" || this.view === "team" || this.view === "workspace" || this.view === "inbox") this.refresh(this.fetchBoard);
+        if (this.view === "tasks" || this.view === "bridge" || this.view === "workspace" || this.view === "inbox") this.refresh(this.fetchBoard);
+        if (this.view === "bridge") this.refresh(this.fetchDay);
         break;
       case "routine": {
         if (e.botId !== this.details.bot) return;
@@ -382,7 +393,8 @@ export class Store {
         const state = await api.getState();
         const ids = state.bots.map((b) => b.id).filter((id) => this.messages[id] || id === this.activeId);
         if (this.panel === "details" && state.bots.some((b) => b.id === this.details.bot)) { await this.fetchTasks(); await this.fetchRoutines(); }
-        if (this.view === "tasks" || this.view === "team" || this.view === "workspace") await this.fetchBoard();
+        if (this.view === "tasks" || this.view === "bridge" || this.view === "workspace") await this.fetchBoard();
+        if (this.view === "bridge") await this.fetchDay();
         const [lists] = await Promise.all([Promise.all(ids.map((id) => api.getMessages(id))), this.fetchThreads(), this.fetchOnly().catch(() => {})]);
         this.me = state.me;
         this.harnesses = state.harnesses;
@@ -428,13 +440,16 @@ export class Store {
 
   /** Phone: shows what the history entry says. True when the pane changed. */
   followHistory() {
-    const { depth: level = 0, panel = null, view, task = null, thread = null } = history.state ?? {};
+    const { depth: level = 0, panel = null, view: saved, task = null, thread = null, peek = null } = history.state ?? {};
+    const view = saved === "team" ? "bridge" : saved; // an entry from before the Bridge
     const was = this.pane;
     this.pane = level === 0 ? "list" : level === 1 ? "main" : "panel";
     if (view) this.view = view;
     if (view === "tasks") this.tasksSel = task;
+    this.peek = peek;
     if (level < 2) this.#setOnly(thread);
-    if ((view === "tasks" || view === "team" || view === "workspace" || view === "inbox") && this.board === null) this.loadBoard();
+    if ((view === "tasks" || view === "bridge" || view === "workspace" || view === "inbox") && this.board === null) this.loadBoard();
+    if (view === "bridge" && level === 1) this.loadDay();
     if (panel !== "details" && this.panel === "details") this.hideDetails();
     if (panel !== "screen" && this.panel === "screen") this.hideScreen();
     if (panel === "details" && this.panel !== "details") this.showDetails();
@@ -457,6 +472,13 @@ export class Store {
       nav.write(history.state?.task == null, { depth: 1, panel: null, view: "tasks", task: id });
     }
   }
+  /** The Bridge, with one Bot's panel open. */
+  openPeek(id: string) {
+    if (this.view !== "bridge" || (this.phone && this.pane !== "main")) this.go("bridge");
+    this.peek = id;
+    if (this.phone) nav.write(history.state?.peek == null, { depth: 1, panel: null, view: "bridge", peek: id });
+  }
+  closePeek() { if (this.phone && history.state?.peek != null) this.back(); else this.peek = null; }
   closeTask() { if (this.phone && history.state?.task != null) this.back(); else this.tasksSel = null; }
   toggleTheme() {
     const dark = this.scheme === "dark" || (this.scheme === "light dark" && typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches);
@@ -468,9 +490,11 @@ export class Store {
     if (this.panel === "details") this.hideDetails();
     if (this.panel === "screen") this.hideScreen();
     this.view = view;
+    this.peek = null;
     if (this.phone && view === "tasks") this.tasksSel = null;
     this.goTo(1);
-    if (view === "tasks" || view === "team" || view === "workspace" || view === "inbox") this.loadBoard();
+    if (view === "tasks" || view === "bridge" || view === "workspace" || view === "inbox") this.loadBoard();
+    if (view === "bridge") this.loadDay();
     if (view === "chat") this.markRead();
   }
 
@@ -711,10 +735,11 @@ export class Store {
 
   /** Drops a question or handoff that is no longer needed: the Bot isn't started for it. */
   async dismissCard(botId: string, messageId: number) {
-    try { await api.sendMessage(botId, "", { messageId, dismiss: true }); }
+    try { await api.sendMessage(botId, "", { messageId, dismiss: true }); return true; }
     catch (err) {
       this.toast(status(err) === 409 ? message(err) : `Couldn't dismiss: ${message(err)}`);
       if (status(err) === 409) this.load();
+      return false;
     }
   }
 
@@ -902,6 +927,29 @@ export class Store {
     try { await this.read(this.fetchBoard); } catch { this.boardFailed = !this.board; }
   }
 
+  // =================== Bridge ===================
+
+  fetchDay = async () => {
+    const since = Date.now() - 24 * 3_600_000;
+    const [day, threads] = await Promise.all([api.getDay(since), api.getThreads(null, since).catch(() => null)]); // without the threads only their titles are missing
+    this.day = day;
+    this.dayFailed = false;
+    if (!threads) return;
+    this.threadColors = colors(this.threadColors, threads.map((t) => t.id));
+    this.requests = Object.fromEntries(threads.map((t) => [t.id, t]));
+  };
+  async loadDay() {
+    this.dayFailed = false;
+    try { await this.read(this.fetchDay); } catch { this.dayFailed = !this.day; }
+  }
+  /** The chat a request was written in, with that thread alone. */
+  openThread(id: number) {
+    const t = this.requests[id];
+    if (!t) return;
+    this.openChat(t.botId);
+    this.showThread(id);
+  }
+
   // =================== Screen ===================
   // The Bot's own desktop, streamed by voxl. Opening it also keeps it running while you watch.
 
@@ -942,6 +990,7 @@ export class Store {
       this.pins = JSON.parse(ls.get("messagePins") ?? "[]").filter((p: { bot: string; id: number }) =>
         typeof p?.bot === "string" && Number.isSafeInteger(p.id));
     } catch { this.pins = []; }
+    try { this.later = JSON.parse(ls.get("later") ?? "[]").filter(Number.isSafeInteger); } catch { this.later = []; }
     this.scheme = (ls.get("color-scheme") as Scheme | null) ?? "light dark";
     this.motion = ls.get("motion") !== "off";
     applyScheme(this.scheme); // index.html

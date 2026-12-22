@@ -1,5 +1,5 @@
 // The server's HTTP API, typed. Errors throw with the server's message and `status`; none when no answer came.
-import type { RouterView, Away, BackupItem, BackupList, BackupReport, Bot, Health, Limits, LoadView, Message, Model, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Thread, Tools, UpdateState, UsageRow, VersionView, Stats } from "./types.ts";
+import type { RouterView, Away, BackupItem, BackupList, BackupReport, Bot, Day, Health, Limits, LoadView, Message, Model, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Thread, Tools, UpdateState, UsageRow, VersionView, Stats } from "./types.ts";
 import type { RecallOpen, RecallResult, RecallStatus } from "./recall.ts";
 
 // The login cookie counts on writes only with this header (botd's CSRF check): another site can't send it.
@@ -34,7 +34,10 @@ export const getState = () => get<StateResponse>("/api/state");
 export const getMessages = (bot: string) => get<Message[]>(`/api/bots/${q(bot)}/messages`);
 /** One thread as this chat shows it, at most the last 500 messages. */
 export const getThreadMessages = (bot: string, thread: number) => get<Message[]>(`/api/bots/${q(bot)}/messages?thread=${thread}`);
-export const getThreads = (bot: string) => get<Thread[]>(`/api/threads?bot=${q(bot)}`);
+/** The user's requests that show in a Bot's chat; null: in any, with something new after `since` (ms). */
+export const getThreads = (bot: string | null, since = 0) => get<Thread[]>(bot ? `/api/threads?bot=${q(bot)}` : `/api/threads?since=${since}`);
+/** Chat runs and cards from `since` (ms) to now, for the Bridge. */
+export const getDay = (since: number) => get<Day>(`/api/day?since=${since}`);
 export const messageContext = (bot: string, id: number) => get<Message[]>(`/api/bots/${q(bot)}/messages?around=${id}`);
 export const searchMessages = (text: string, bot?: string, before?: number) => get<Message[]>(`/api/messages/search?q=${q(text)}${bot ? `&bot=${q(bot)}` : ""}${before != null ? `&before=${before}` : ""}`);
 /** The palette's server search (messages by full-text index, tasks, MEMORY.md lines). Snippets mark hits with U+E000/U+E001. */

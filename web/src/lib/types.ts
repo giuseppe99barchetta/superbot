@@ -76,6 +76,17 @@ export interface Thread {
   costUsd: number | null;
 }
 
+/** GET /api/day: the chat runs and the cards of a stretch of time, for the Bridge (the tasks come from /api/tasks). */
+export interface DayCard {
+  id: number; bot: string; kind: "approval" | "question" | "handoff"; title: string; at: number; thread: number | null;
+  answer: string | null;
+  answeredAt?: number; expiredAt?: number; closedAt?: number; // none of the three: still open
+}
+export interface Day {
+  runs: { bot: string; from: number; to: number | null; costUsd: number | null; thread: number | null; failed: boolean }[];
+  cards: DayCard[];
+}
+
 export type TaskStatus = "queued" | "running" | "done" | "failed" | "cancelled" | "interrupted";
 
 /** task_view: no result, text and error cut. */
@@ -85,6 +96,7 @@ export interface Task {
   botName: string | null;
   asker: string;
   origin: number | null;
+  thread?: number | null; // the request it belongs to
   status: TaskStatus;
   text: string | null;
   error: string | null;

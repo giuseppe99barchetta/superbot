@@ -1,0 +1,68 @@
+<script lang="ts">
+  // One Bot on the Bridge: its screen, its jobs, where they come from and what follows. Looking back it only tells, nothing acts.
+  import { store } from "../lib/store.svelte.ts";
+  import type { Bot } from "../lib/types.ts";
+  import { focusBack, move } from "../lib/motion.ts";
+  import { duration, hhmm, money } from "../lib/format.ts";
+  import type { Job, Now } from "../lib/bridge.ts";
+  import Avatar from "./Avatar.svelte";
+  import Icon from "./Icon.svelte";
+
+  let { bot, now, clock, onanswer }: { bot: Bot; now: Now; clock: number; onanswer: (id: number) => void } = $props();
+  const s = $derived(now.bots[bot.id]);
+  const live = $derived(now.t === null);
+  const WORD = { "": "Idle", work: "Working", wait: "Needs you", err: "Failed" };
+  const END = { done: "done", fail: "failed", stop: "stopped", run: "", queued: "" };
+  const next = (j: Job) => now.queued.find((q) => j.task !== null && q.after === j.task);
+  const offline = $derived(!store.online || store.stale);
+
+  let version = $state(Date.now()), seen = $state(false);
+  $effect(() => { const timer = setInterval(() => { if (!document.hidden) version = Date.now(); }, 15_000); return () => clearInterval(timer); });
+  $effect(() => { void bot.id; seen = false; });
+
+  let title = $state<HTMLElement>();
+  $effect(() => focusBack(".node"));
+  $effect(() => { void bot.id; title?.focus({ preventScroll: true }); });
+</script>
+
+<header class="in-head">
+  <button type="button" class="btn-icon" aria-label="Close {bot.name}" onclick={() => store.closePeek()}><Icon name="close" /></button>
+  <div><Avatar {bot} size={40} state={live ? undefined : s.st} label={false} /><span class="t-main"><b tabindex="-1" bind:this={title}>{bot.name}</b><span class="br-st" data-st={s.st}>{WORD[s.st]}</span></span></div>
+  <button type="button" class="btn-ghost" onclick={() => move("view", () => store.openChat(bot.id))}>Open chat</button>
+</header>
+<div class="in-body">
+  {#if live}
+    <div class="scr-wrap">
+      <img class="scr" class:off={!seen} src="/api/bots/{encodeURIComponent(bot.id)}/screen/preview?v={version}" alt="{bot.name}'s screen" onload={() => (seen = true)} onerror={() => (seen = false)} />
+      {#if !seen}<p class="scr-off"><Icon name="monitor" /><span>Screen is off</span></p>{/if}
+      <button type="button" class="btn" onclick={() => move("view", () => { store.openChat(bot.id); store.openScreen(); })}><Icon name="full" /><span>{seen ? "Watch live" : "Open screen"}</span></button>
+    </div>
+  {/if}
+  {#if s.ask}
+    <p class="notice"><Icon name="bell" /><span>{s.ask.title}</span>{#if live}<button type="button" class="btn" onclick={() => onanswer(s.ask!.id)}>Answer</button>{/if}</p>
+  {/if}
+  {#each s.jobs as j (j.key)}
+    {@const th = j.thread ? store.requests[j.thread] : undefined}
+    {@const then = next(j)}
+    {@const key = j.task === null ? `chat-${bot.id}` : `${j.task}`}
+    <section class="job">
+      <h3>{j.title}</h3>
+      <p class="dim">{live ? j.phase || (j.task === null ? bot.status : "") || "Working" : `As it was at ${hhmm(now.t!)}`}</p>
+      <dl class="facts">
+        <dt>Time</dt><dd class="num">{duration(clock - j.start!)}</dd>
+        {#if live && j.cost}<dt>Cost</dt><dd class="num">{money(j.cost)}</dd>{/if}
+        {#if j.from}<dt>From</dt><dd>{#if store.bot(j.from)}<button type="button" class="link" onclick={() => store.openPeek(j.from!)}>{store.bot(j.from)!.name}</button>{:else}a deleted Bot{/if}</dd>{/if}
+        {#if th}<dt>For</dt><dd class="th-link" style:--th="var(--th-{store.threadColors[th.id] ?? 1})"><i class="knot" aria-hidden="true"></i><button type="button" class="link" onclick={() => move("view", () => store.openThread(th.id))}>{th.title}</button></dd>{/if}
+        {#if then}<dt>Then</dt><dd><button type="button" class="link" onclick={() => store.openPeek(then.bot)}>{store.bot(then.bot)?.name}</button>: {then.title}</dd>{/if}
+        {#if j.task !== null}<dt>Task</dt><dd><button type="button" class="link" onclick={() => move("view", () => store.openTask(j.task!))}>#{j.task}</button></dd>{/if}
+      </dl>
+      {#if live}
+        <div class="row-btns"><button type="button" class="btn danger-quiet" aria-disabled={store.stops[key] === true} disabled={offline} onclick={() => store.stopRun(key)}><Icon name="stop" /><span>{store.stops[key] === true ? "Stopping…" : "Stop"}</span><span class="sr-only">: {j.title}</span></button></div>
+        {#if typeof store.stops[key] === "string"}<p class="dim" role="alert">Couldn't stop it: {store.stops[key]}</p>{/if}
+      {/if}
+    </section>
+  {:else}
+    {#if s.st !== "work"}<p class="dim">{#if s.queued[0]}Next: {s.queued[0].title}{s.queued[0].after ? `, after #${s.queued[0].after}` : ""}.{:else if s.last}Last job: {s.last.title}, {END[s.last.st]} at {hhmm(s.last.end!)}{s.last.cost ? `, ${money(s.last.cost)}` : ""}.{:else}No jobs today.{/if}</p>{/if}
+  {/each}
+  {#if s.last && s.last.st === "fail" && s.last.error && !s.jobs.length}<p class="notice"><Icon name="info" /><span>{s.last.error}</span></p>{/if}
+</div>

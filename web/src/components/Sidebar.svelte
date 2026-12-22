@@ -92,7 +92,7 @@
       return;
     }
     if (e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
-      const view = (["team", "search", "inbox", "tasks"] as const)[Number(e.key) - 1];
+      const view = (["bridge", "search", "inbox", "tasks"] as const)[Number(e.key) - 1];
       if (view) {
         e.preventDefault();
         if (!e.repeat) move("view", () => view === "search" ? store.openSearch() : store.go(view));
@@ -135,8 +135,8 @@
     <button type="button" class="nav-item" title="Today · Alt+3" aria-keyshortcuts="Alt+3" aria-current={store.view === "inbox" ? "page" : undefined} onclick={() => move("view", () => store.go("inbox"))}>
       <Icon name="inbox" /><span>Today</span>{#if badge}<span class="count attn">{badge}<span class="sr-only"> waiting or updated</span></span>{/if}
     </button>
-    <button type="button" class="nav-item" title="Team · Alt+1" aria-keyshortcuts="Alt+1" aria-current={store.view === "team" ? "page" : undefined} onclick={() => move("view", () => store.go("team"))}>
-      <Icon name="users" /><span>Team</span>
+    <button type="button" class="nav-item" title="Bridge · Alt+1" aria-keyshortcuts="Alt+1" aria-current={store.view === "bridge" ? "page" : undefined} onclick={() => move("view", () => store.go("bridge"))}>
+      <Icon name="bridge" /><span>Bridge</span>
     </button>
     <button type="button" class="nav-item" title="Search chats · Alt+2" aria-keyshortcuts="Alt+2" aria-current={store.view === "search" ? "page" : undefined} onclick={() => move("view", () => store.openSearch())}>
       <Icon name="search" /><span>Search chats</span>

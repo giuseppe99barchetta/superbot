@@ -13,6 +13,9 @@ export function when(ts: number) {
   return `${d.toLocaleDateString([], { month: "short", day: "numeric" })} ${time}`;
 }
 
+export const hhmm = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
 const durations = "DurationFormat" in Intl ? new (Intl as any).DurationFormat("en", { style: "narrow", secondsDisplay: "always" }) : null;
 export function duration(ms: number) {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -21,7 +24,8 @@ export function duration(ms: number) {
 }
 export const tokens = (n: number) => new Intl.NumberFormat("en", { notation: "compact" }).format(n);
 /** API-equivalent cost: "$0.42". */
-export const money = (usd: number) => new Intl.NumberFormat("en", { style: "currency", currency: "USD", maximumFractionDigits: 2 }).format(usd);
+const usdFormat = new Intl.NumberFormat("en", { style: "currency", currency: "USD", maximumFractionDigits: 2 });
+export const money = (usd: number) => usdFormat.format(usd);
 /** A cost for people: what the API would charge, not money spent (a subscription is flat). Runs from before the cost was
  *  verified counted a session's earlier runs again: they show apart, as the most they could be. "" when there is none. */
 export function costText(verified?: number | null, unverified?: number | null) {

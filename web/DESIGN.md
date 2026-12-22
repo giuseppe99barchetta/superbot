@@ -16,7 +16,7 @@ The look is "Graphite & Signal". Source of truth for values: `src/tokens.css`. R
 - Neutrals have hue 75 and almost no chroma: warm, never beige.
 - Text tokens: `--fg` (primary), `--fg-dim` (secondary, at least 4.5:1 on every surface), `--fg-faint` (icons and large meta, at least 3:1).
 - Status: `--attn` (needs you), `--fail` (failed), `--live` (working, same as `--signal`). Status as text uses `--attn-ink` and `--fail-ink`, which pass 4.5:1.
-- Threads: `--th-1` to `--th-5`, given in rotation to the user's requests. Only for the line and the knot in the chat's margin, never for text, always next to the thread's title. At least 3:1 on `--bg` and `--bg-raised`; clear of amber and red, no green.
+- Threads: `--th-1` to `--th-5`, given in rotation to the user's requests. Only for the line and the knot in the chat's margin and on the Bridge (wires, knots), never for text, always next to the thread's title or with it a tap away. At least 3:1 on `--bg` and `--bg-raised`; clear of amber and red, no green.
 - Focus ring: `--focus` (= `--signal`), at least 3:1 against the surface.
 - Forced colours and `prefers-contrast: more` swap in system colours and stronger lines.
 - Rule: no hex or `rgb()` in components. Use tokens. Only `tokens.css` defines colour values.
@@ -73,9 +73,11 @@ The motion system. Tokens: `--motion-*` in `tokens.css`. Only `transform` and `o
 
 ## 8. Components
 
-- Global classes live in `src/ui.css` and `src/ui-b.css`. Components use those classes.
+- Global classes live in `src/ui.css`, `src/ui-b.css` and `src/bridge.css` (the Bridge only). Components use those classes.
 - Shared patterns (buttons, fields, dialogs, lists) live in `ui.css`. A component may keep a scoped `<style>` block for its own layout (ADR 0006, amended 2026-12-19).
 - Rule: a scoped block uses tokens only. No colour values, and font sizes from the scale (16px inputs on phones are the one exception).
+- Bridge: one time drives the map, the cards, the lanes and the log, all pure functions of (data, time) in `lib/bridge.ts`. Looking back answers nothing. The map has two layouts in the page and a container query shows one; seats and wires are in percent, nothing is measured.
+- Swipe (the Bridge's pile): touch and pen only, each gesture has a button and a key. It never approves what `risky()` flags: that opens `ask()`. The card in use never changes under the finger or the focus.
 - Confirmations: `ask()` from `lib/confirm.svelte.ts`, never the browser's `confirm()`. The title is the question, the button names the action ("Delete Bot"), `danger` for what cannot be undone.
 - Icons: one set, `Icon.svelte`. Do not add a second icon set.
 - Avatars: `Avatar.svelte`. A light colour gets an outline so it shows on a light surface.

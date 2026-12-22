@@ -1,8 +1,10 @@
 <script lang="ts">
-  // Developer A: a question, an approval or a handoff from a Bot. In its chat, and (with `from`) in Needs you.
+  // Developer A: a question, an approval or a handoff from a Bot. In its chat, (with `from`) in Needs you, and (with `pile`) on the Bridge.
   // The answer goes through store.answer: shown at once, put back with a toast if it couldn't be sent, never sent twice.
   import { tick } from "svelte";
+  import type { Snippet } from "svelte";
   import { store } from "../lib/store.svelte.ts";
+  import { hhmm } from "../lib/format.ts";
   import { calm, move } from "../lib/motion.ts";
   import { ask } from "../lib/confirm.svelte.ts";
   import { risky } from "../lib/risky.ts";
@@ -10,7 +12,9 @@
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
 
-  let { botId, id, q, at, from, fresh = false, closed = false }: { botId: string; id: number; q: Question; at?: number; from?: { bot: Bot; where: string }; fresh?: boolean; closed?: boolean } = $props();
+  let { botId, id, q, at, from, fresh = false, closed = false, pile }: { botId: string; id: number; q: Question; at?: number; from?: { bot: Bot; where: string }; fresh?: boolean; closed?: boolean;
+    /** In the pile: `off` turns the answers off (not Later); `ready` is false right after the card came up; `send` posts instead of store.answer. */
+    pile?: { off: boolean; ready: () => boolean; later: () => void; send: (k: number) => void; dismiss: () => void; facts: Snippet } } = $props();
 
   const sent = $derived(store.answering[id]);
   const picked = $derived(q.picked ?? sent ?? null);
@@ -30,7 +34,6 @@
   // Without the card's time (Needs you) the ring is full at 15 minutes or more.
   const share = $derived(q.expiresAt ? Math.min(1, left / (at ? Math.max(1, q.expiresAt - at) : 15 * 60_000)) : 1);
   const clock = (ms: number) => { const s = Math.ceil(ms / 1000); return s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s / 60) % 60} min` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
-  const hhmm = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
   // True from the tap to the answer (also while the confirm dialog is open): no second tap, no second request.
   let busy = $state(false);
@@ -46,13 +49,15 @@
       if (inside && (!document.activeElement || document.activeElement === document.body)) card?.focus({ preventScroll: true });
     }
   }
-  const pick = (k: number) => once(async () => {
+  export const pick = (k: number) => once(async () => {
+    if (pile && (pile.off || !pile.ready())) return;
     // Only Approve (option 0) on a risky title asks first; Deny never does.
     if (q.approval && k === 0 && risky(q.title) && !(await ask({ title: "Approve this?", text: q.title, ok: "Approve", danger: true }))) return;
     if (phase !== "wait") return; // expired or answered elsewhere while the dialog was open
+    if (pile) return pile.send(k);
     await send(k);
   });
-  const dismiss = () => once(() => store.dismissCard(botId, id));
+  const dismiss = () => once(() => (!pile ? store.dismissCard(botId, id) : !pile.off && pile.ready() ? pile.dismiss() : undefined));
   async function send(k: number) {
     // The card settles in place with a view transition where movement is allowed; elsewhere it just changes.
     if (!calm()) await document.startViewTransition(async () => { store.answer(botId, id, k); await tick(); }).updateCallbackDone;
@@ -60,14 +65,15 @@
   }
   // A to F pick an option while the focus is inside the card (never a bare key elsewhere).
   function keydown(e: KeyboardEvent) {
-    if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || phase !== "wait") return;
+    if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || e.repeat || phase !== "wait") return; // a key held down answers one card, not the next ones too
+    if (pile && e.key.toLowerCase() === "l") { e.preventDefault(); if (pile.ready()) pile.later(); return; }
     const k = KEYS.indexOf(e.key.toUpperCase());
     if (e.key.length === 1 && k >= 0 && k < q.options.length) { e.preventDefault(); pick(k); }
   }
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
-<article class="ask" class:fresh data-state={phase} aria-labelledby="ask-{id}" tabindex={from ? 0 : -1} bind:this={card} style:view-transition-name="ask-{id}" onkeydown={keydown}>
+<article class="ask" class:fresh data-state={phase} aria-labelledby="ask-{id}" tabindex={from ? 0 : -1} bind:this={card} style:view-transition-name={pile ? undefined : `ask-${id}`} onkeydown={keydown}>
   <header class="ask-head">
     {#if from}<Avatar bot={from.bot} size={28} state={phase === "wait" ? "wait" : ""} /><span class="ask-from"><button type="button" class="link" onclick={() => move("view", () => store.openChat(botId))}><b>{from.bot.name}</b></button><span>{from.where}</span></span>{/if}
     <span class="ask-kind" data-kind={kind}>{kind}</span>
@@ -76,13 +82,15 @@
     {/if}
   </header>
   <p class="ask-q" id="ask-{id}">{q.title}</p>
+  {@render pile?.facts()}
   {#if phase === "wait"}
     {#if q.handoff}<div class="row-btns"><button type="button" class="btn" onclick={() => { if (store.activeId !== botId) store.openChat(botId); store.openScreen(); }}><Icon name="monitor" /><span>Open screen</span></button></div>{/if}
     <div class="ask-opts" role="group" aria-label="Answer" aria-busy={busy}>
       {#each q.options as o, k (k)}
-        <button type="button" class="opt" class:primary={q.approval && k === 0} aria-keyshortcuts={KEYS[k]} disabled={busy} onclick={() => pick(k)}><kbd aria-hidden="true">{KEYS[k]}</kbd><span>{o}</span></button>
+        <button type="button" class="opt" class:primary={q.approval && k === 0} aria-keyshortcuts={KEYS[k]} disabled={busy || pile?.off} onclick={() => pick(k)}><kbd aria-hidden="true">{KEYS[k]}</kbd><span>{o}</span></button>
       {/each}
-      {#if !q.approval}<button type="button" class="btn-ghost" disabled={busy} title="No longer needed: close it without an answer" onclick={dismiss}><Icon name="close" /><span>Dismiss</span></button>{/if}
+      {#if pile}<button type="button" class="btn-ghost later" disabled={busy} aria-keyshortcuts="L" title="To the back of the pile, on this device; it still expires" onclick={() => pile.ready() && pile.later()}><span>Later</span><kbd aria-hidden="true">L</kbd></button>{/if}
+      {#if !q.approval}<button type="button" class="btn-ghost" disabled={busy || pile?.off} title="No longer needed: close it without an answer" onclick={dismiss}><Icon name="close" /><span>Dismiss</span></button>{/if}
     </div>
   {:else if phase === "done"}
     <p class="ask-result"><Icon name="check" /><span>{sent != null && q.picked == null ? "Sending" : "You picked"} <b>{q.options[picked!] ?? ""}</b>{sent != null && q.picked == null ? "…" : ""}</span></p>
