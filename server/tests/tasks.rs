@@ -4690,21 +4690,24 @@ fn statistics_sum_the_runs_and_keep_the_usage_windows_that_moved() {
 #[test]
 fn statistics_group_and_filter_by_project() {
     let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
-    bot_auth(&s);
-    let (a, b) = (s.primary(), s.bot("Ben"));
-    s.script(&b, "say ok");
-    s.user(&b, "no project");
-    s.idle();
-    for (project, text) in [("shop", "one"), ("shop", "two"), ("blog", "three")] {
-        let id = s.delegate(&a, &["--project", project, "Ben", text]);
-        s.delivered(&a, id);
+    let a = s.primary();
+    let mut ids = Vec::new();
+    for (name, requests) in [("shop", 2), ("blog", 1)] {
+        let id = page(&s, "POST", "/api/projects", json!({ "name": name })).1["id"].as_str().unwrap().to_string();
+        for i in 0..requests {
+            assert_eq!(page(&s, "POST", &format!("/api/bots/{a}/messages"), json!({ "text": format!("{name} {i}"), "project": id })).0, 202);
+        }
+        ids.push(id);
     }
+    s.user(&a, "no project");
+    s.idle();
+    assert_eq!(page(&s, "PATCH", &format!("/api/projects/{}", ids[1]), json!({ "revision": 1, "archived": true })).0, 200);
+    let runs = |q: &str| s.json("GET", &format!("/api/stats?days=7{q}"), Value::Null)["total"]["runs"].as_i64().unwrap();
     let v = s.json("GET", "/api/stats?days=7", Value::Null);
-    let runs = |name: &str| v["groups"]["project"].as_array().unwrap().iter().find(|g| g["name"] == name).map(|g| g["runs"].as_i64().unwrap());
-    assert_eq!((runs("shop"), runs("blog")), (Some(2), Some(1)), "{}", v["groups"]["project"]);
-    assert_eq!(s.json("GET", "/api/stats?days=7&project=shop", Value::Null)["total"]["runs"], 2);
-    assert_eq!(s.json("GET", "/api/stats?days=7&project=%E2%80%94", Value::Null)["total"]["runs"].as_i64(), runs("—")); // chats and results have no project
-    assert_eq!(s.json("GET", "/api/stats?days=7&project=nope", Value::Null)["total"]["runs"], 0);
+    let mut groups: Vec<_> = v["groups"]["project"].as_array().unwrap().iter().map(|g| (g["name"].as_str().unwrap(), g["key"].as_str().unwrap(), g["runs"].as_i64().unwrap())).collect();
+    groups.sort();
+    assert_eq!(groups, [("No project", "none", 1), ("blog", ids[1].as_str(), 1), ("shop", ids[0].as_str(), 2)], "archived ones too");
+    assert_eq!((runs(""), runs(&format!("&project={}", ids[0])), runs("&project=none"), runs("&project=nope")), (4, 2, 1, 0));
 }
 
 #[test]
@@ -4744,11 +4747,14 @@ fn workflow_assigns_workers_once_and_passes_results() {
     let a = s.bot("Plan");
     let b = s.bot("Review");
     s.script(&a, "say 'draft-marker'");
-    s.script(&b, "case \"$PROMPT\" in *draft-marker*project-note*) say reviewed;; *) say missing;; esac");
+    s.script(&b, "case \"$PROMPT\" in *project-note*project-note*) say twice;; *project-note*draft-marker*) say reviewed;; *) say missing;; esac");
     let auth = format!("Cookie: {}", s.cookie());
     let origin = format!("Origin: http://127.0.0.1:{}", s.port);
     let send = |plan: &Value| s.raw("POST", "/api/workflows/run", &[PAGE[0],PAGE[1],PAGE[2],&auth,&origin], &plan.to_string());
-    let mut plan = json!({"client":"a".repeat(32),"project":"Demo","memory":"project-note","bots":[a,b],
+    let p = page(&s, "POST", "/api/projects", json!({ "name": "Demo" })).1;
+    let edit = json!({ "revision": 1, "notes": "project-note", "bots": [a, b] });
+    assert_eq!(page(&s, "PATCH", &format!("/api/projects/{}", p["id"].as_str().unwrap()), edit).0, 200);
+    let mut plan = json!({"client":"a".repeat(32),"project":p["id"],
         "steps":[{"bot":a,"instruction":"Draft"},{"after":1,"instruction":"Review"}]});
     assert_eq!(send(&plan).0,400);
     plan["steps"][1]["after"]=json!(0);
@@ -4759,31 +4765,144 @@ fn workflow_assigns_workers_once_and_passes_results() {
     let id=tasks["tasks"][1].as_i64().unwrap();
     until("dependent task", || s.task(id).0=="done");
     assert_eq!(s.task(id).1,"reviewed");
+    let threads = page(&s, "GET", "/api/projects", Value::Null).1["threads"].clone();
+    let list = page(&s, "GET", &format!("/api/threads?project={}", p["id"].as_str().unwrap()), Value::Null).1;
+    assert_eq!((threads.as_object().unwrap().len(), list.as_array().unwrap().len()), (2, 2), "every step's request is in the project");
+    assert_eq!(s.json("GET", &format!("/api/tasks/{id}"), Value::Null)["project"], "Demo");
+    plan["project"] = json!("nope");
+    assert_eq!(send(&plan).0, 400);
+}
+
+/// A request from our page, logged in if the server has a password.
+fn page(s: &Server, method: &str, path: &str, body: Value) -> (u16, Value) {
+    let origin = format!("Origin: http://127.0.0.1:{}", s.port);
+    let cookie = if s.envs.contains(&("AUTH_PASSWORD", "pw")) { format!("Cookie: {}", s.cookie()) } else { "X-None: 1".into() };
+    let head = [PAGE[0], PAGE[1], PAGE[2], &origin, &cookie];
+    let (code, _, text) = s.raw(method, path, &head, &if body.is_null() { String::new() } else { body.to_string() });
+    (code, serde_json::from_str(&text).unwrap_or(Value::Null))
 }
 
 #[test]
-fn shared_projects_reject_stale_writes_and_deletes() {
+fn projects_are_the_users_with_or_without_a_password_and_never_a_bots() {
+    for password in ["", "pw"] {
+        let s = Server::with(new_dir(), &[("AUTH_PASSWORD", password)]);
+        let bearer = bot_auth(&s);
+        let a = s.primary();
+        let (code, p) = page(&s, "POST", "/api/projects", json!({ "name": "Shop" }));
+        assert_eq!((code, &p["name"], &p["revision"]), (200, &json!("Shop"), &json!(1)), "{p}");
+        let one = format!("/api/projects/{}", p["id"].as_str().unwrap());
+        let (code, msg) = page(&s, "POST", &format!("/api/bots/{a}/messages"), json!({ "text": "hi", "project": p["id"] }));
+        assert_eq!(code, 202, "{msg}");
+        s.idle();
+        let thread = msg["thread"].as_i64().unwrap();
+        let folder = s.folder("repo");
+        assert_eq!(page(&s, "PATCH", &one, json!({ "revision": 1, "notes": "n", "folder": folder })).0, 200);
+
+        let all = [("GET", "/api/projects".to_string(), Value::Null), ("POST", "/api/projects".into(), json!({ "name": "Mine" })), ("PATCH", one.clone(), json!({ "revision": 2, "notes": "x" })),
+            ("POST", "/api/projects/import".into(), json!({ "name": "Mine" })), ("POST", format!("{one}/adopt"), Value::Null), ("PUT", format!("/api/threads/{thread}/project"), json!({ "project": null })),
+            ("GET", format!("/api/threads?project={}", p["id"].as_str().unwrap()), Value::Null), ("GET", "/api/folders".into(), Value::Null),
+            ("POST", format!("/api/bots/{a}/messages"), json!({ "text": "sneaky", "project": p["id"] }))];
+        let before = page(&s, "GET", "/api/projects", Value::Null).1;
+        for (method, path, body) in &all {
+            assert_eq!(s.http_as(method, path, &bearer, body.clone()).0, 403, "a Bot: {method} {path}");
+            // Another site's page.
+            let away = ["Origin: https://evil.example", "Sec-Fetch-Site: cross-site", PAGE[2]];
+            assert!(path.contains("/threads?") || matches!(s.raw(method, path, &away, &body.to_string()).0, 401 | 403), "{method} {path}");
+        }
+        assert_eq!(page(&s, "GET", "/api/projects", Value::Null).1, before);
+        assert!(s.role(&a, "user").iter().all(|m| m["text"] != "sneaky"));
+        for (method, path, body) in all.into_iter().filter(|(_, p, _)| !p.ends_with("/messages")) {
+            assert_eq!(page(&s, method, &path, body).0, 200, "the user: {method} {path}");
+        }
+    }
+}
+
+#[test]
+fn a_request_carries_its_project_everywhere() {
     let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
-    let route = "/api/projects";
-    let auth = format!("Cookie: {}", s.cookie());
-    let origin = format!("Origin: http://127.0.0.1:{}", s.port);
-    let write = |method, body: Value| s.raw(method, route, &[PAGE[0], PAGE[1], PAGE[2], &auth, &origin], &body.to_string());
-    let project = json!({"name":"Notes","bots":[s.primary()],"files":[],"tasks":[]});
-    let create = json!({"project":project});
-    assert_eq!(s.http("PUT", route, create.clone()).0, 403);
-    let (status, _, body) = write("PUT", create.clone());
-    assert_eq!(status, 200);
-    let first: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(write("PUT", create).0, 409);
-    assert_eq!(s.json("GET", route, Value::Null)[0], first);
-    let update = json!({"project":project,"revision":first["revision"]});
-    let (status, _, body) = write("PUT", update.clone());
-    assert_eq!(status, 200);
-    let second: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(write("PUT", update).0, 409);
-    assert_eq!(write("DELETE", json!({"name":"Notes","revision":first["revision"]})).0, 409);
-    assert_eq!(write("DELETE", json!({"name":"Notes","revision":second["revision"]})).0, 200);
-    assert_eq!(s.json("GET", route, Value::Null), json!([]));
+    bot_auth(&s);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    let (repo, path) = (s.repo("repo"), format!("/api/bots/{a}/messages"));
+    // A page that listens.
+    let mut live = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    write!(live, "GET /api/events HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nAuthorization: {USER}\r\n\r\n", s.port).unwrap();
+    live.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+
+    let new = |name: &str| page(&s, "POST", "/api/projects", json!({ "name": name })).1;
+    let p = new("Secret shop");
+    let id = p["id"].as_str().unwrap().to_string();
+    let edit = json!({ "revision": 1, "folder": repo, "notes": "Always in green", "bots": [b, a, "gone"] });
+    let (code, p) = page(&s, "PATCH", &format!("/api/projects/{id}"), edit.clone());
+    assert_eq!((code, &p["earlier"]), (200, &json!(0)));
+    let (code, stale) = page(&s, "PATCH", &format!("/api/projects/{id}"), edit);
+    assert_eq!((code, &stale["project"]["revision"], &stale["project"]["notes"]), (409, &json!(2), &json!("Always in green")));
+
+    // The Bot asked hears of it, hands the work to another, and that one too: once each.
+    s.script(&a, r#"case "$PROMPT" in *"End of the project"*paint*) botctl delegate Ben "do the walls";; esac; say ok"#);
+    let body = json!({ "text": "paint", "project": id, "clientId": "k" });
+    let (_, m) = page(&s, "POST", &path, body.clone());
+    assert_eq!(page(&s, "POST", &path, body).1["id"], m["id"]);
+    until("the task", || !s.runs(&b).is_empty());
+    s.idle();
+    let (asked, did) = (s.runs(&a)[1..].to_vec(), s.runs(&b));
+    assert_eq!((asked[0].matches("Always in green").count(), did[0].matches("Always in green").count()), (1, 1), "{asked:?} {did:?}");
+    assert!(asked[0].ends_with("paint") && asked[0].contains(&repo) && asked[0].contains("Give work first to: Ben."), "{}", asked[0]);
+    assert!(did[0].ends_with("do the walls") && !did[0].contains("Give work first"), "{}", did[0]);
+    assert!(asked[1].starts_with("(Result of task") && !asked[1].contains("Always in green"), "{}", asked[1]);
+    assert_eq!((s.role(&a, "user")[1]["text"].as_str(), s.role(&b, "peer")[0]["text"].as_str()), (Some("paint"), Some("do the walls")));
+
+    // Work in its folder takes the request in; a chat about nothing stays out.
+    let out = s.user(&a, "nothing");
+    s.idle();
+    let t = s.delegate(&a, &["--repo", &repo, "Ben", "from the terminal"]);
+    s.idle();
+    let list = page(&s, "GET", "/api/projects", Value::Null).1;
+    let (mine, thread) = (m["id"].to_string(), s.json("GET", &format!("/api/tasks/{t}"), Value::Null)["thread"].to_string());
+    assert_eq!(list["threads"], json!({ mine.clone(): id, thread: id }));
+    assert_eq!(list["projects"][0]["requests"], 2);
+    let threads = |q: &str| page(&s, "GET", &format!("/api/threads?{q}"), Value::Null).1.as_array().unwrap().len();
+    assert_eq!((threads(&format!("project={id}")), threads("")), (2, 3), "one the user opened and one a Bot did; the plain list has the user's three");
+
+    // The costs: of this one, of none, and all of them.
+    s.exec("UPDATE usage SET cost_run = id", []);
+    let cost = |q: &str| s.json("GET", &format!("/api/usage?{q}"), Value::Null).as_array().unwrap().iter().filter_map(|r| r["costUsd"].as_f64()).sum::<f64>();
+    let costs = |id: &str| (cost(&format!("project={id}")), cost("project=none"), cost(""));
+    let (own, none, all) = costs(&id);
+    assert!(own > 0.0 && none > 0.0 && own + none == all, "{own} {none} {all}");
+    assert_eq!(page(&s, "GET", "/api/projects", Value::Null).1["projects"][0]["costUsd"].as_f64(), Some(own));
+    let route = format!("/api/threads/{mine}/project");
+    assert_eq!(page(&s, "PUT", &route, json!({ "project": null })), (200, json!({ "project": id })));
+    let moved = costs(&id);
+    assert!(moved.0 < own && moved.0 + moved.1 == all, "{moved:?}");
+    assert_eq!(page(&s, "PUT", &route, json!({ "project": id })), (200, json!({ "project": null })));
+    assert_eq!(costs(&id), (own, none, all));
+    assert_eq!(page(&s, "PUT", &format!("/api/threads/{out}/project"), json!({ "project": id })).1, json!({ "auto": true }));
+    assert_eq!(page(&s, "PUT", &format!("/api/threads/{out}/project"), json!({ "auto": true })).1, json!({ "project": id }));
+    for bad in [json!({}), json!({ "project": 5 }), json!({ "project": "nope" }), json!({ "auto": true, "project": null })] {
+        assert_eq!(page(&s, "PUT", &route, bad.clone()).0, 400, "{bad}");
+    }
+    assert_eq!(page(&s, "PUT", "/api/threads/999999/project", json!({ "project": null })).0, 404);
+
+    // Only a new request chooses, and only an active project; a refused message is not saved.
+    let n = s.role(&a, "user").len();
+    for (bad, code) in [(json!({ "text": "x", "project": id, "thread": m["id"] }), 400), (json!({ "text": "x", "project": "nope" }), 400), (json!({ "text": "x", "project": 5 }), 400)] {
+        assert_eq!(page(&s, "POST", &path, bad.clone()).0, code, "{bad}");
+    }
+    let rev = page(&s, "GET", "/api/projects", Value::Null).1["projects"][0]["revision"].clone();
+    assert_eq!(page(&s, "PATCH", &format!("/api/projects/{id}"), json!({ "revision": rev, "archived": true })).0, 200);
+    assert_eq!(page(&s, "POST", &path, json!({ "text": "x", "project": id })).0, 400);
+    assert_eq!(s.role(&a, "user").len(), n);
+    assert_eq!((cost(&format!("project={id}")), cost("project=none")), (own, all), "archived: in no active project, and its own cost is still told");
+
+    // What the pages heard: that something changed, and not what.
+    let (mut heard, mut buf) = (Vec::new(), [0; 65536]);
+    while let Ok(n @ 1..) = live.read(&mut buf) {
+        heard.extend_from_slice(&buf[..n]);
+    }
+    let heard = String::from_utf8_lossy(&heard);
+    let events: Vec<_> = heard.lines().filter(|l| l.contains(r#""type":"projects""#)).collect();
+    assert!(events.len() >= 5 && events.iter().all(|l| *l == r#"data: {"type":"projects"}"#), "{events:?}");
+    assert!(!heard.contains("Secret shop") && !heard.contains("Always in green"));
 }
 
 #[test]

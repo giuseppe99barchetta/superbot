@@ -77,7 +77,7 @@ pub fn next_runs(expr: &str) -> Result<Vec<i64>, String> {
 /// A built-in report reads recorded counters without starting another paid run.
 pub fn report(app: &App, bot: &str, now: i64) -> String {
     let since = now - 86_400_000;
-    let rows = app.db.usage(since, Some(bot));
+    let rows = app.db.usage(since, Some(bot), None);
     let sum = |key: &str| rows.iter().filter_map(|row| row[key].as_i64()).sum::<i64>();
     let verified = rows.iter().filter_map(|row| row["costUsd"].as_f64()).reduce(|a,b| a+b);
     let cost = verified.map_or_else(|| "Unavailable".to_string(), |usd| format!("USD {usd:.2}"));

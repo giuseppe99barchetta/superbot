@@ -429,7 +429,7 @@ impl App {
     /// What each Bot spent today (API-equivalent), from midnight local time.
     pub fn spent_today(&self) -> HashMap<String, f64> {
         let mut by_bot = HashMap::new();
-        for u in self.db.usage(today().0, None) {
+        for u in self.db.usage(today().0, None, None) {
             if let (Some(bot), Some(c)) = (u["botId"].as_str(), u["costUsd"].as_f64()) {
                 *by_bot.entry(bot.to_string()).or_default() += c;
             }
@@ -489,6 +489,11 @@ impl App {
     pub fn all_tasks(&self, since: Option<i64>) -> Vec<Value> {
         let st = self.state();
         self.db.all_tasks(since).iter().map(|t| self.task_view(&st, t)).collect()
+    }
+
+    /// Projects, or what is in them, changed: the pages read them again. Says nothing of them.
+    pub(crate) fn push_projects(&self) {
+        self.send(json!({ "type": "projects" }));
     }
 
     pub(crate) fn push_task(&self, id: i64) {
@@ -802,6 +807,32 @@ impl App {
         end
     }
 
+    /// What a run hears of its request's project. The stored message stays the user's.
+    // shortcut: every turn repeats the notes, about 2000 tokens when full; send only what changed if that weighs.
+    fn project_note(&self, bot: &Bot, thread: i64) -> String {
+        let p = match self.db.thread_project(thread) {
+            Ok(Some(p)) => p,
+            Ok(None) => return String::new(),
+            Err(e) => {
+                eprintln!("projects: thread {thread}: {e}");
+                return String::new();
+            }
+        };
+        let mut s = format!("[This request is part of the user's project \"{}\".", p.name);
+        if let Some(folder) = &p.folder {
+            s += &format!("\nFolder: {folder}");
+        }
+        let first: Vec<String> = self.db.bots().into_iter().filter(|b| bot.primary && !b.primary && !b.hidden && p.bots.contains(&b.id)).map(|b| b.name).collect();
+        if !first.is_empty() {
+            s += &format!("\nGive work first to: {}. A preference: another Bot may do it too.", first.join(", "));
+        }
+        if !p.notes.trim().is_empty() {
+            // One that came from a browser may be longer.
+            s += &format!("\nThe user's notes on it:\n{}", p.notes.chars().take(crate::projects::NOTES).collect::<String>());
+        }
+        s + "\n[End of the project.]\n\n"
+    }
+
     async fn run_one(self: &Arc<Self>, bot: Bot, msg: &Message, dir: Option<&Path>, abort: watch::Receiver<AbortReason>, timeout: Duration) -> End {
         let task = dir.and_then(|_| self.db.task(msg.id));
         let bot = match &task {
@@ -850,6 +881,8 @@ impl App {
                 None => msg.text.clone(),
             },
         };
+
+        let prompt = if msg.role == "reply" { prompt } else { self.project_note(&bot, msg.thread) + &prompt };
 
         // A task never touches the session of the Bot's conversation.
         let save_session = |s: Option<String>| match dir {
@@ -1270,6 +1303,9 @@ impl App {
         if new {
             self.push_task(msg.id);
             self.push_message(&msg);
+            if self.db.joined_since(msg.thread, msg.created_at) {
+                self.push_projects();
+            }
             self.schedule();
         }
         Ok((msg.id, None))

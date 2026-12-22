@@ -864,7 +864,7 @@ fn stop_all(app: &Arc<App>) -> String {
 
 /// Tokens and API-equivalent cost since midnight.
 fn use_today(app: &App) -> Option<String> {
-    let u = app.db.usage(crate::runner::today().0, None);
+    let u = app.db.usage(crate::runner::today().0, None, None);
     let sum = |k: &str| u.iter().filter_map(|r| r[k].as_f64()).sum::<f64>();
     (!u.is_empty()).then(|| format!("Today: {:.0}k tokens in, {:.0}k out, ${:.2} API-equivalent", sum("input") / 1e3, sum("output") / 1e3, sum("costUsd")))
 }

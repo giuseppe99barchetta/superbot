@@ -15,11 +15,15 @@ pub struct Filter {
     pub project: Option<String>,
 }
 
-// ?1 from, ?2 to, ?3 bot, ?4 harness, ?5 model, ?6 effort, ?7 project.
-const PROJECT: &str = "coalesce((SELECT tk.project FROM tasks tk WHERE tk.id = u.task_id), '—')";
-const W: &str = "u.created_at >= ?1 AND u.created_at < ?2 AND (?3 IS NULL OR u.bot_id = ?3) AND (?4 IS NULL OR u.harness = ?4)
+// ?1 from, ?2 to, ?3 bot, ?4 harness, ?5 model, ?6 effort, ?7 project: its id, or `none`.
+fn project() -> String {
+    format!("coalesce({}, 'none')", crate::projects::OF_USAGE)
+}
+fn filter() -> String {
+    format!("u.created_at >= ?1 AND u.created_at < ?2 AND (?3 IS NULL OR u.bot_id = ?3) AND (?4 IS NULL OR u.harness = ?4)
   AND (?5 IS NULL OR coalesce(u.model, 'default') = ?5) AND (?6 IS NULL OR coalesce(u.effort, 'default') = ?6)
-  AND (?7 IS NULL OR coalesce((SELECT tk.project FROM tasks tk WHERE tk.id = u.task_id), '—') = ?7)";
+  AND (?7 IS NULL OR {} = ?7)", project())
+}
 const SUMS: &str = "'runs', COUNT(*), 'input', coalesce(SUM(u.input), 0), 'output', coalesce(SUM(u.output), 0), 'cacheRead', coalesce(SUM(u.cached), 0),
   'cacheCreate', SUM(u.cache_create), 'costUsd', SUM(u.cost_run), 'costUnverifiedUsd', SUM(CASE WHEN u.cost_basis IS NULL THEN u.cost_usd END),
   'apiCalls', SUM(u.turns), 'compactions', SUM(u.compactions)";
@@ -42,6 +46,7 @@ pub fn stats(db: &Db, from: i64, to: i64, f: &Filter) -> Value {
         crate::router::Any::V1(p) => p.price_of(m),
         crate::router::Any::V2(p) => p.price(crate::router::find(&lists, m).map_or(m, |o| &o.id)).map(|x| x.input),
     };
+    let (w, project) = (filter(), project());
     let c = db.c();
     use rusqlite::types::Value as V;
     let text = |o: &Option<String>| o.clone().map_or(V::Null, V::Text);
@@ -59,24 +64,24 @@ pub fn stats(db: &Db, from: i64, to: i64, f: &Filter) -> Value {
         };
         s.query_map(p(from, to), |r| r.get::<_, String>(0)).map(|rows| rows.flatten().filter_map(|x| serde_json::from_str(&x).ok()).collect()).unwrap_or_default()
     };
-    let total = one(&format!("SELECT json_object({SUMS}) FROM usage u WHERE {W}"), from, to);
-    let before = one(&format!("SELECT json_object({SUMS}) FROM usage u WHERE {W}"), from - (to - from), from);
+    let total = one(&format!("SELECT json_object({SUMS}) FROM usage u WHERE {w}"), from, to);
+    let before = one(&format!("SELECT json_object({SUMS}) FROM usage u WHERE {w}"), from - (to - from), from);
     let by = |key: &str, name: &str| {
         many(&format!(
-            "SELECT json_object('key', {key}, 'name', {name}, {SUMS}) FROM usage u LEFT JOIN bots b ON b.id = u.bot_id WHERE {W} GROUP BY {key}
+            "SELECT json_object('key', {key}, 'name', {name}, {SUMS}) FROM usage u LEFT JOIN bots b ON b.id = u.bot_id WHERE {w} GROUP BY {key}
              ORDER BY coalesce(SUM(u.cost_run), 0) DESC, SUM(u.input) + SUM(u.output) DESC LIMIT 30"
         ))
     };
     let groups = json!({
         "bot": by("u.bot_id", "coalesce(b.name, u.bot_id)"), "model": by("coalesce(u.model, 'default')", "coalesce(u.model, 'default')"),
         "harness": by("u.harness", "u.harness"), "effort": by("coalesce(u.effort, 'default')", "coalesce(u.effort, 'default')"),
-        "project": by(PROJECT, PROJECT),
+        "project": by(&project, &format!("coalesce((SELECT p.name FROM projects p WHERE p.id = {project}), 'No project')")),
     });
     // Per finished task: the runs of one task together.
     let tasks = many(&format!(
         "SELECT json_object('id', u.task_id, 'bot', coalesce(b.name, u.bot_id), 'runs', COUNT(*), 'apiCalls', SUM(u.turns), 'toolCalls', SUM(u.tool_results),
            'peakContext', MAX(u.ctx_last), 'costUsd', SUM(u.cost_run), 'tokens', SUM(u.input) + SUM(u.output)) FROM usage u LEFT JOIN bots b ON b.id = u.bot_id
-         WHERE {W} AND u.task_id IS NOT NULL GROUP BY u.task_id ORDER BY coalesce(SUM(u.cost_run), 0) DESC, SUM(u.input) DESC LIMIT 2000"
+         WHERE {w} AND u.task_id IS NOT NULL GROUP BY u.task_id ORDER BY coalesce(SUM(u.cost_run), 0) DESC, SUM(u.input) DESC LIMIT 2000"
     ));
     let col = |k: &str| -> Vec<f64> { tasks.iter().filter_map(|t| t[k].as_f64()).collect() };
     let spread = |k: &str| json!({ "p50": pct(&mut col(k), 0.5), "p90": pct(&mut col(k), 0.9) });
@@ -84,22 +89,22 @@ pub fn stats(db: &Db, from: i64, to: i64, f: &Filter) -> Value {
                            "peakContext": spread("peakContext"), "top": tasks.iter().take(5).collect::<Vec<_>>() });
     // Context: where the runs ended, how many calls ran with a big context, the sessions that grew most.
     let bucket = "CASE WHEN u.ctx_last < 50000 THEN '<50k' WHEN u.ctx_last < 100000 THEN '50-100k' WHEN u.ctx_last < 150000 THEN '100-150k' WHEN u.ctx_last < 200000 THEN '150-200k' WHEN u.ctx_last < 250000 THEN '200-250k' ELSE '250k+' END";
-    let buckets = many(&format!("SELECT json_object('bucket', {bucket}, 'runs', COUNT(*), 'costUsd', SUM(u.cost_run)) FROM usage u WHERE {W} AND u.ctx_last IS NOT NULL GROUP BY {bucket}"));
+    let buckets = many(&format!("SELECT json_object('bucket', {bucket}, 'runs', COUNT(*), 'costUsd', SUM(u.cost_run)) FROM usage u WHERE {w} AND u.ctx_last IS NOT NULL GROUP BY {bucket}"));
     let calls_past = one(
         &format!("SELECT json_object('total', COUNT(*), 'over100k', coalesce(SUM(t.ctx > 100000), 0), 'over150k', coalesce(SUM(t.ctx > 150000), 0), 'over200k', coalesce(SUM(t.ctx > 200000), 0),
-                   'over250k', coalesce(SUM(t.ctx > 250000), 0)) FROM usage_turn t JOIN usage u ON u.id = t.usage_id WHERE {W}"),
+                   'over250k', coalesce(SUM(t.ctx > 250000), 0)) FROM usage_turn t JOIN usage u ON u.id = t.usage_id WHERE {w}"),
         from,
         to,
     );
     let sessions = many(&format!(
         "SELECT json_object('bot', coalesce(b.name, u.bot_id), 'task', MAX(u.task_id), 'runs', COUNT(*), 'apiCalls', SUM(u.turns), 'firstContext', MIN(u.ctx_first), 'peakContext', MAX(u.ctx_last),
            'compactions', SUM(u.compactions), 'costUsd', SUM(u.cost_run)) FROM usage u LEFT JOIN bots b ON b.id = u.bot_id
-         WHERE {W} AND u.session_id IS NOT NULL GROUP BY u.session_id ORDER BY coalesce(SUM(u.cost_run), 0) DESC, MAX(u.ctx_last) DESC LIMIT 8"
+         WHERE {w} AND u.session_id IS NOT NULL GROUP BY u.session_id ORDER BY coalesce(SUM(u.cost_run), 0) DESC, MAX(u.ctx_last) DESC LIMIT 8"
     ));
     // Tools: calls and result size per tool, from the per-run tool lists.
     let mut tools: BTreeMap<String, [u64; 2]> = BTreeMap::new();
     {
-        let mut s = c.prepare(&format!("SELECT u.tools FROM usage u WHERE {W} AND u.tools IS NOT NULL LIMIT 20000")).unwrap();
+        let mut s = c.prepare(&format!("SELECT u.tools FROM usage u WHERE {w} AND u.tools IS NOT NULL LIMIT 20000")).unwrap();
         for t in s.query_map(p(from, to), |r| r.get::<_, String>(0)).unwrap().flatten() {
             for (k, v) in serde_json::from_str::<BTreeMap<String, [u64; 2]>>(&t).unwrap_or_default() {
                 let e = tools.entry(k).or_default();
@@ -113,10 +118,10 @@ pub fn stats(db: &Db, from: i64, to: i64, f: &Filter) -> Value {
     tool_list.sort_by_key(|(_, v)| std::cmp::Reverse(v[1]));
     let tool_list: Vec<Value> = tool_list.iter().take(12).map(|(k, v)| json!({ "tool": k, "calls": v[0], "resultBytes": v[1], "estTokens": v[1] / 4 })).collect();
     // Runs that did not end well, and rows with nothing to count.
-    let ends = many(&format!("SELECT json_object('end', coalesce(u.end_reason, 'unknown'), 'runs', COUNT(*)) FROM usage u WHERE {W} GROUP BY coalesce(u.end_reason, 'unknown')"));
+    let ends = many(&format!("SELECT json_object('end', coalesce(u.end_reason, 'unknown'), 'runs', COUNT(*)) FROM usage u WHERE {w} GROUP BY coalesce(u.end_reason, 'unknown')"));
     let odd = one(
         &format!("SELECT json_object('zeroTokenRuns', coalesce(SUM(u.input = 0), 0), 'partialRuns', coalesce(SUM(u.usage_status = 'partial'), 0), 'retriedRuns', coalesce(SUM(u.attempt > 0), 0),
-                   'unknownCostRuns', coalesce(SUM(u.cost_basis = 'unknown_baseline'), 0), 'noUsageRuns', coalesce(SUM(u.usage_status = 'none'), 0)) FROM usage u WHERE {W}"),
+                   'unknownCostRuns', coalesce(SUM(u.cost_basis = 'unknown_baseline'), 0), 'noUsageRuns', coalesce(SUM(u.usage_status = 'none'), 0)) FROM usage u WHERE {w}"),
         from,
         to,
     );
@@ -134,7 +139,7 @@ pub fn stats(db: &Db, from: i64, to: i64, f: &Filter) -> Value {
               (SELECT coalesce(SUM(u.input + u.output), 0) FROM usage u WHERE u.task_id = r.task_id)
             FROM route_log r WHERE r.created_at >= ?1 AND r.created_at < ?2 AND (?3 IS NULL OR r.bot_id = ?3) AND (?4 IS NULL OR r.harness = ?4)
               AND (?5 IS NULL OR r.model = ?5) AND (?6 IS NULL OR coalesce(r.effort, 'default') = ?6)
-              AND (?7 IS NULL OR coalesce((SELECT tk.project FROM tasks tk WHERE tk.id = r.task_id), '—') = ?7) LIMIT 20000";
+              AND (?7 IS NULL OR coalesce((SELECT tp.project_id FROM messages m JOIN thread_project tp ON tp.thread_id = m.thread_id WHERE m.id = r.task_id), 'none') = ?7) LIMIT 20000";
         let row = |r: &rusqlite::Row| -> rusqlite::Result<Routed> {
             Ok(Routed { root: r.get(0)?, level: r.get(1)?, model: r.get(2)?, baseline: r.get(3)?, source: r.get(4)?, went_up_later: r.get(5)?, cost: r.get(6)?, tokens: r.get(7)? })
         };

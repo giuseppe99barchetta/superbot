@@ -1143,6 +1143,9 @@ impl Db {
             CREATE INDEX IF NOT EXISTS usage_msg ON usage(msg_id);",
         )?;
         fill_threads(&c)?;
+        // Projects (ADR 0023). After the threads: the old copies bring theirs.
+        c.execute_batch(crate::projects::TABLES)?;
+        crate::projects::import_copies(&c)?;
         Ok(Db(Mutex::new(c)))
     }
 
@@ -1224,13 +1227,14 @@ impl Db {
     }
 
     /// The threads the user opened, the last active first, at most 100: with `bot` those its chat shows
-    /// something of (see `has_thread`), with `since` (ms) those active since then.
-    pub fn threads(&self, bot: Option<&str>, since: i64, at: i64) -> rusqlite::Result<Vec<Value>> {
+    /// something of (see `has_thread`), with `since` (ms) those active since then, with `project` those in it, whoever opened them.
+    pub fn threads(&self, bot: Option<&str>, project: Option<&str>, since: i64, at: i64) -> rusqlite::Result<Vec<Value>> {
         let c = self.c();
         let mut s = c.prepare(&format!(
             "WITH last AS (SELECT thread_id AS id, max(id) AS last FROM messages GROUP BY thread_id),
              top AS MATERIALIZED (SELECT o.*, l.id AS last_id, l.created_at AS last_at FROM last JOIN messages o ON o.id = last.id JOIN messages l ON l.id = last.last
-               WHERE o.role = 'user' AND o.thread_id = o.id AND l.created_at >= ?2
+               WHERE (o.role = 'user' OR ?4 IS NOT NULL) AND o.thread_id = o.id AND l.created_at >= ?2
+                 AND (?4 IS NULL OR o.id IN (SELECT thread_id FROM thread_project WHERE project_id = ?4))
                  AND (?3 IS NULL OR o.id IN (SELECT thread_id FROM messages WHERE bot_id = ?3 AND ({IN_CHAT} OR {PROGRESS}))) ORDER BY l.id DESC LIMIT 100)
              SELECT top.*,
                (SELECT count(*) FROM messages x JOIN tasks t ON t.id = x.id WHERE x.thread_id = top.id AND t.status IN ('queued', 'running')) AS open_tasks,
@@ -1241,7 +1245,7 @@ impl Db {
                (SELECT sum(u.cost_run) FROM usage u WHERE u.msg_id IN (SELECT x.id FROM messages x WHERE x.thread_id = top.id)) AS cost
              FROM top ORDER BY last_id DESC"
         ))?;
-        s.query_map(params![at, since, bot], |r| {
+        s.query_map(params![at, since, bot, project], |r| {
             let m = message_row(r)?;
             let (tasks, cards): (i64, i64) = (r.get("open_tasks")?, r.get("cards")?);
             let state = if cards > 0 { "waits" } else if tasks > 0 || r.get("busy")? { "running" } else { "closed" };
@@ -1441,7 +1445,8 @@ impl Db {
 
     /// A message of the user, queued. With `client_id`, once per Bot: the same id again gives the first
     /// message and `false`, also after a restart, for a week. `thread`: the one it goes on with (see `has_thread`).
-    pub fn add_user_message(&self, bot_id: &str, text: &str, client_id: Option<&str>, thread: Option<i64>) -> rusqlite::Result<(Message, bool)> {
+    /// `project`: of the thread it opens; `QueryReturnedNoRows`, and nothing saved, if it isn't an active one.
+    pub fn add_user_message(&self, bot_id: &str, text: &str, client_id: Option<&str>, thread: Option<i64>, project: Option<&str>) -> rusqlite::Result<(Message, bool)> {
         let mut c = self.c();
         // On its own: a repeated id, that commits nothing, still clears the expired ones.
         c.execute("DELETE FROM client_ids WHERE created_at < ?", [now() - CLIENT_ID_DAYS * 86_400_000])?;
@@ -1451,6 +1456,12 @@ impl Db {
             return Ok((get_message(&tx, id)?, false));
         }
         let m = insert_message(&tx, &New { bot: bot_id, role: "user", text, status: Some("queued"), thread, ..Default::default() })?;
+        if let Some(p) = project {
+            if !crate::projects::active(&tx, p)? {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            crate::projects::join(&tx, m.id, p, m.created_at)?;
+        }
         if let Some(k) = client_id {
             tx.execute("INSERT INTO client_ids (bot_id, client_id, message_id, created_at) VALUES (?, ?, ?, ?)", params![bot_id, k, m.id, m.created_at])?;
         }
@@ -1585,6 +1596,7 @@ impl Db {
               VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![m.id, to, from, origin, title(o.title.as_deref().unwrap_or(text)), o.project, dir, o.repo, o.lock, o.model, o.after, o.continues, priority, o.timeout, m.created_at, o.kind, o.escalate, o.run_harness],
         )?;
+        crate::projects::join_by_folder(&tx, m.thread, m.id, o.repo.as_deref(), o.dir.as_deref(), dirs, m.created_at)?;
         if let Some(r) = &o.route {
             insert_route(&tx, m.id, to, r)?;
         }
@@ -1611,7 +1623,7 @@ impl Db {
     }
 
     /// Queue the entire graph before a worker can observe any of it. Earlier indices only.
-    pub fn workflow(&self, client: &str, lead: &str, project: &str, dirs: &Path,
+    pub fn workflow(&self, client: &str, lead: &str, project: &crate::projects::Project, dirs: &Path,
         steps: &[(String, String, Option<usize>)]) -> rusqlite::Result<(Vec<i64>, bool)> {
         let mut c = self.c();
         let tx = c.transaction()?;
@@ -1628,7 +1640,8 @@ impl Db {
             let m = add_peer(&tx, bot, instruction, lead, None)?;
             let dir = dirs.join(m.id.to_string()).to_string_lossy().into_owned();
             tx.execute("INSERT INTO tasks (id,bot_id,asker_id,status,title,project,dir,after_id,created_at)
-                VALUES (?,?,?,'queued',?,?,?,?,?)", params![m.id,bot,lead,title(instruction),project,dir,after,m.created_at])?;
+                VALUES (?,?,?,'queued',?,?,?,?,?)", params![m.id,bot,lead,title(instruction),project.name,dir,after,m.created_at])?;
+            crate::projects::join(&tx, m.thread, &project.id, m.created_at)?;
             ids.push(m.id);
         }
         tx.execute("DELETE FROM workflow_runs WHERE created_at < ?", [now() - CLIENT_ID_DAYS * 86_400_000])?;
@@ -2289,17 +2302,21 @@ impl Db {
         self.c().execute("DELETE FROM usage_turn WHERE created_at < ?", [before]).unwrap();
     }
 
-    /// Totals per Bot and harness since `since` (ms), the biggest first.
-    pub fn usage(&self, since: i64, bot: Option<&str>) -> Vec<Value> {
+    /// Totals per Bot and harness since `since` (ms), the biggest first. `project`: only the runs of this one, or with
+    /// `none` those of no active project, so that with the active ones they make the total.
+    pub fn usage(&self, since: i64, bot: Option<&str>, project: Option<&str>) -> Vec<Value> {
         let c = self.c();
+        let project_of = crate::projects::OF_USAGE;
         let mut s = c
             .prepare(&format!(
                 "SELECT json_object('botId', u.bot_id, 'botName', b.name, 'harness', u.harness, {TOTALS}) FROM usage u LEFT JOIN bots b ON b.id = u.bot_id
-                  WHERE u.created_at >= ?1 AND (?2 IS NULL OR u.bot_id = ?2) GROUP BY u.bot_id, u.harness
+                  WHERE u.created_at >= ?1 AND (?2 IS NULL OR u.bot_id = ?2) AND (?3 IS NULL OR CASE ?3 WHEN 'none'
+                    THEN NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = {project_of} AND p.archived_at IS NULL) ELSE {project_of} IS ?3 END)
+                  GROUP BY u.bot_id, u.harness
                   ORDER BY SUM(u.input) + SUM(u.output) DESC, u.bot_id, u.harness"
             ))
             .unwrap();
-        s.query_map(params![since, bot], |r| r.get::<_, String>(0)).unwrap().filter_map(|j| serde_json::from_str(&j.ok()?).ok()).collect()
+        s.query_map(params![since, bot, project], |r| r.get::<_, String>(0)).unwrap().filter_map(|j| serde_json::from_str(&j.ok()?).ok()).collect()
     }
 
     /// The chat runs (no tasks) that overlap `since`..`until` (ms), the last 1000, oldest first. A run's row is written when it ends.
@@ -3146,7 +3163,7 @@ mod tests {
         let db = Db::open(&path).unwrap();
         let (a, b) = two_bots(&db);
         let q = json!({ "title": "Which?", "options": ["A", "B"] });
-        let say = |bot: &str, thread: Option<i64>| db.add_user_message(bot, "text", None, thread).unwrap().0.id;
+        let say = |bot: &str, thread: Option<i64>| db.add_user_message(bot, "text", None, thread, None).unwrap().0.id;
         let ask = |to: i64| db.add_bubble(&a, Some(to), "", Some(&q), false).unwrap().id;
         let open = || db.open_cards(&a, 0).iter().map(|c| c["id"].as_i64().unwrap()).collect::<Vec<_>>();
         let (one, two) = (say(&a, None), say(&a, None));
@@ -3190,26 +3207,26 @@ mod tests {
         let path = file("client-id");
         let db = Db::open(&path).unwrap();
         let (a, b) = two_bots(&db);
-        let (m, new) = db.add_user_message(&a, "hi", Some("k1"), None).unwrap();
+        let (m, new) = db.add_user_message(&a, "hi", Some("k1"), None, None).unwrap();
         assert!(new);
-        assert_eq!(db.add_user_message(&a, "hi", Some("k1"), None).unwrap(), (m.clone(), false));
-        assert!(db.add_user_message(&b, "hi", Some("k1"), None).unwrap().1, "another Bot, another message");
-        assert!(db.add_user_message(&a, "hi", None, None).unwrap().1 && db.add_user_message(&a, "hi", None, None).unwrap().1, "without an id every post counts");
+        assert_eq!(db.add_user_message(&a, "hi", Some("k1"), None, None).unwrap(), (m.clone(), false));
+        assert!(db.add_user_message(&b, "hi", Some("k1"), None, None).unwrap().1, "another Bot, another message");
+        assert!(db.add_user_message(&a, "hi", None, None, None).unwrap().1 && db.add_user_message(&a, "hi", None, None, None).unwrap().1, "without an id every post counts");
         drop(db);
         let db = Arc::new(Db::open(&path).unwrap());
-        assert_eq!(db.add_user_message(&a, "hi", Some("k1"), None).unwrap(), (m, false));
+        assert_eq!(db.add_user_message(&a, "hi", Some("k1"), None, None).unwrap(), (m, false));
         // Together: one message.
-        let all: Vec<_> = (0..8).map(|_| { let (db, a) = (db.clone(), a.clone()); std::thread::spawn(move || db.add_user_message(&a, "x", Some("k2"), None).unwrap()) }).collect();
+        let all: Vec<_> = (0..8).map(|_| { let (db, a) = (db.clone(), a.clone()); std::thread::spawn(move || db.add_user_message(&a, "x", Some("k2"), None, None).unwrap()) }).collect();
         let all: Vec<_> = all.into_iter().map(|t| t.join().unwrap()).collect();
         assert_eq!(all.iter().filter(|(_, new)| *new).count(), 1);
         assert!(all.iter().all(|(m, _)| m.id == all[0].0.id));
         // Old ids go; a deleted Bot takes its ids along.
         db.c().execute("UPDATE client_ids SET created_at = 0 WHERE client_id = 'k1' AND bot_id = ?", [&a]).unwrap();
-        assert!(db.add_user_message(&a, "hi", Some("k3"), None).unwrap().1);
-        assert!(db.add_user_message(&a, "hi", Some("k1"), None).unwrap().1, "expired");
+        assert!(db.add_user_message(&a, "hi", Some("k3"), None, None).unwrap().1);
+        assert!(db.add_user_message(&a, "hi", Some("k1"), None, None).unwrap().1, "expired");
         // A repeated id commits nothing, yet clears the expired ones.
         db.c().execute("UPDATE client_ids SET created_at = 0 WHERE client_id = 'k2'", []).unwrap();
-        assert!(!db.add_user_message(&a, "hi", Some("k3"), None).unwrap().1);
+        assert!(!db.add_user_message(&a, "hi", Some("k3"), None, None).unwrap().1);
         assert_eq!(db.c().query_row("SELECT count(*) FROM client_ids WHERE client_id = 'k2'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
         db.delete_bot(&b);
         assert_eq!(db.c().query_row("SELECT count(*) FROM client_ids WHERE bot_id = ?", [&b], |r| r.get::<_, i64>(0)).unwrap(), 0);
@@ -3231,13 +3248,13 @@ mod tests {
             serde_json::json!({"runs": 2, "input": 28060, "output": 95, "cached": 22458, "costUsd": null, "ms": 3000, "costUnverifiedUsd": null, "costUnknownRuns": 0, "partialRuns": 0, "cacheCreate": null, "compactions": null})
         );
         assert_eq!(db.task_usage(8), None);
-        let all = db.usage(0, None);
+        let all = db.usage(0, None, None);
         let rows: Vec<_> = all.iter().map(|u| (u["botName"].as_str(), u["harness"].as_str().unwrap(), u["runs"].as_i64().unwrap(), u["costUsd"].as_f64())).collect();
         assert_eq!(rows, [(Some("Ben"), "claude", 1, Some(0.25)), (Some("Ben"), "codex", 2, None), (None, "claude", 1, Some(0.5))]);
-        assert_eq!(db.usage(0, Some("gone")).len(), 1);
-        assert!(db.usage(now() + 1000, None).is_empty());
+        assert_eq!(db.usage(0, Some("gone"), None).len(), 1);
+        assert!(db.usage(now() + 1000, None, None).is_empty());
         // Opening again keeps the rows: the table is only added once.
-        assert_eq!(Db::open(&path).unwrap().usage(0, None).len(), 3);
+        assert_eq!(Db::open(&path).unwrap().usage(0, None, None).len(), 3);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -3277,7 +3294,7 @@ mod tests {
         assert!(near(c[6].0, 0.05));
         assert_eq!((c[7].0, c[7].1.as_deref()), (None, Some("none")));
         assert!(near(c[8].0, 0.04) && c[8].1.as_deref() == Some("exact"));
-        let t = db.usage(0, None).remove(0);
+        let t = db.usage(0, None, None).remove(0);
         assert!((t["costUsd"].as_f64().unwrap() - 0.22).abs() < 1e-9, "{t}");
         assert_eq!((t["costUnknownRuns"].clone(), t["costUnverifiedUsd"].clone()), (2.into(), serde_json::Value::Null));
     }
@@ -3296,7 +3313,7 @@ mod tests {
         drop(c);
         let db = Db::open(&path).unwrap();
         paid(&db, "a", None, [10, 1, 0], Some(0.1));
-        let t = db.usage(0, Some("a")).remove(0);
+        let t = db.usage(0, Some("a"), None).remove(0);
         assert_eq!((t["runs"].clone(), t["costUsd"].clone(), t["costUnverifiedUsd"].clone()), (3.into(), 0.1.into(), 0.5.into()));
         let _ = std::fs::remove_file(&path);
     }
@@ -3597,8 +3614,8 @@ mod tests {
         db.c().execute("INSERT INTO messages_fts(messages_fts) VALUES ('rebuild')", []).unwrap();
 
         let (a, b) = two_bots(&db);
-        let (m, _) = db.add_user_message(&a, "Il Deploy è fallito", None, None).unwrap();
-        db.add_user_message(&b, "deploy on the other Bot", None, None).unwrap();
+        let (m, _) = db.add_user_message(&a, "Il Deploy è fallito", None, None, None).unwrap();
+        db.add_user_message(&b, "deploy on the other Bot", None, None, None).unwrap();
         fts_ok(&db);
         assert_eq!(n(&db, "deploy"), 2);
         db.c().execute("UPDATE messages SET text = 'rollout ok' WHERE id = ?", [m.id]).unwrap();
@@ -3617,7 +3634,7 @@ mod tests {
         let db = Db::open(&file("search-all")).unwrap();
         let (a, b) = two_bots(&db);
         for t in ["Il Deploy è fallito", "Perché no?", "routine noise", "a <script>alert(1)</script> deploy"] {
-            db.add_user_message(&a, t, None, None).unwrap();
+            db.add_user_message(&a, t, None, None, None).unwrap();
         }
         // A task's request: only in the Tasks group, never in Messages.
         db.c().execute_batch(&format!(

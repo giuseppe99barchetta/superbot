@@ -1,163 +1,95 @@
-//! Explicit, versioned project copies for the signed-in user's devices.
+//! The user's projects over HTTP (ADR 0023). The rules are in `crate::projects`.
 use super::*;
+use crate::projects::{Edit, Fail};
 use axum::http::Method;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileLink {
-    area: String,
-    bot: String,
-    path: String,
+/// The user's pages only, never a Bot's token. Without AUTH_PASSWORD too: projects need no login.
+pub(crate) fn allowed(user: User, headers: &HeaderMap, method: Method) -> Res<()> {
+    if user_view(user.0, headers) && crate::login::same_origin(&method, headers) { Ok(()) } else { Err(crate::forbidden()) }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Project {
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    memory: String,
-    name: String,
-    bots: Vec<String>,
-    files: Vec<FileLink>,
-    tasks: Vec<i64>,
+fn storage(e: rusqlite::Error) -> ApiError {
+    eprintln!("projects: {e}");
+    ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Project storage is unavailable".into())
 }
 
-#[derive(Deserialize)]
-pub struct Save {
-    project: Project,
-    revision: Option<String>,
-}
-
-#[derive(Deserialize)]
-pub struct Remove {
-    name: String,
-    revision: String,
-}
-
-fn allowed(user: User, headers: &HeaderMap, method: Method) -> Res<()> {
-    if !user.0 || !crate::login::same_origin(&method, headers) {
-        return Err(crate::forbidden());
+/// A stale edit is answered with the project as it is now.
+fn answer(done: Result<Value, Fail>) -> Res<Response> {
+    match done {
+        Ok(v) => Ok(Json(v).into_response()),
+        Err(Fail::Stale(p)) => Ok((StatusCode::CONFLICT, Json(json!({ "error": "The project was changed elsewhere", "project": p }))).into_response()),
+        Err(Fail::Bad(e)) => Err(bad(e)),
+        Err(Fail::Taken(e)) => Err(ApiError(StatusCode::CONFLICT, e)),
+        Err(Fail::Missing) => Err(not_found("Project")),
+        Err(Fail::Db(e)) => Err(storage(e)),
     }
-    Ok(())
 }
 
-fn conflict() -> ApiError {
-    ApiError(
-        StatusCode::CONFLICT,
-        "The server copy changed. Refresh and review it first.".into(),
-    )
-}
-
-fn storage_error(_: rusqlite::Error) -> ApiError {
-    ApiError(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "Project storage is unavailable".into(),
-    )
-}
-
-pub async fn list(
-    State(app): State<AppState>,
-    Extension(user): Extension<User>,
-    headers: HeaderMap,
-) -> Res<Response> {
+pub async fn list(State(app): State<AppState>, Extension(user): Extension<User>, headers: HeaderMap) -> Res<Response> {
     allowed(user, &headers, Method::GET)?;
-    let c = app.db.c();
-    let mut stmt = c
-        .prepare("SELECT project, revision, updated FROM shared_projects ORDER BY updated DESC")
-        .map_err(storage_error)?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)?,
-            ))
-        })
-        .map_err(storage_error)?;
-    let mut projects = vec![];
-    for row in rows {
-        let (data, revision, updated) = row.map_err(storage_error)?;
-        let project: Value =
-            serde_json::from_str(&data).map_err(|_| bad("Invalid stored project"))?;
-        projects.push(json!({ "project":project,"revision":revision,"updated":updated }));
-    }
-    Ok(([(header::CACHE_CONTROL, "no-store")], Json(projects)).into_response())
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(app.db.projects().map_err(storage)?)).into_response())
 }
 
-pub async fn save(
-    State(app): State<AppState>,
-    Extension(user): Extension<User>,
-    headers: HeaderMap,
-    Json(edit): Json<Save>,
-) -> Res {
+#[derive(Deserialize)]
+pub struct New {
+    name: String,
+}
+
+pub async fn create(State(app): State<AppState>, Extension(user): Extension<User>, headers: HeaderMap, Json(v): Json<New>) -> Res<Response> {
+    allowed(user, &headers, Method::POST)?;
+    let p = app.db.create_project(&v.name);
+    changed(&app, p.is_ok());
+    answer(p)
+}
+
+fn changed(app: &AppState, yes: bool) {
+    if yes {
+        app.push_projects();
+    }
+}
+
+pub async fn edit(State(app): State<AppState>, Path(id): Path<String>, Extension(user): Extension<User>, headers: HeaderMap, Json(e): Json<Edit>) -> Res<Response> {
+    allowed(user, &headers, Method::PATCH)?;
+    let p = app.db.edit_project(&id, e, &app.task_dirs());
+    changed(&app, p.is_ok());
+    answer(p)
+}
+
+/// The body is the project as the browser kept it, with its `plan`: stored as it came.
+pub async fn import(State(app): State<AppState>, Extension(user): Extension<User>, headers: HeaderMap, data: String) -> Res<Response> {
+    allowed(user, &headers, Method::POST)?;
+    let p = app.db.import_project(&data);
+    changed(&app, p.as_ref().is_ok_and(|p| p["outcome"] != "already"));
+    answer(p)
+}
+
+pub async fn adopt(State(app): State<AppState>, Path(id): Path<String>, Extension(user): Extension<User>, headers: HeaderMap) -> Res<Response> {
+    allowed(user, &headers, Method::POST)?;
+    let threads = app.db.adopt(&id, &app.task_dirs());
+    changed(&app, threads.as_ref().is_ok_and(|t| !t.is_empty()));
+    answer(threads.map(|t| json!({ "threads": t })))
+}
+
+/// `{project: id | null}` or `{auto: true}`, which forgets the choice. Answers what it was, in the same words: sent back, it undoes this.
+pub async fn set_thread(State(app): State<AppState>, Path(id): Path<i64>, Extension(user): Extension<User>, headers: HeaderMap, Json(v): Json<Value>) -> Res<Response> {
     allowed(user, &headers, Method::PUT)?;
-    let p = edit.project;
-    let valid_id = |id: &str| {
-        !id.is_empty()
-            && id.len() <= 80
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    let to = match (&v["auto"], v.get("project")) {
+        (Value::Bool(true), None) => None,
+        (Value::Null, Some(Value::Null)) => Some(None),
+        (Value::Null, Some(Value::String(p))) => Some(Some(p.as_str())),
+        _ => return Err(bad("Give project, an id or null, or auto: true")),
     };
-    if p.memory.chars().count() > 8000
-        || p.name.trim().is_empty()
-        || p.name.trim() != p.name
-        || p.name.chars().count() > 60
-        || p.name.chars().any(char::is_control)
-        || p.bots.iter().any(|id| !valid_id(id))
-        || p.tasks.iter().any(|id| *id <= 0)
-        || p.files.iter().any(|f| {
-            !valid_id(&f.bot)
-                || !matches!(f.area.as_str(), "workspace" | "attachments")
-                || f.path.split('/').any(|s| {
-                    s.is_empty()
-                        || s.starts_with('.')
-                        || s.contains('\\')
-                        || s.chars().any(char::is_control)
-                })
-        })
-    {
-        return Err(bad("Invalid project metadata"));
+    let was = app.db.set_thread_project(id, to);
+    changed(&app, was.is_ok());
+    if let Err(Fail::Missing) = was {
+        return Err(not_found("Thread"));
     }
-    let body = json!(p).to_string();
-    if body.len() > 65536 {
-        return Err(bad("Project metadata exceeds 64 KB"));
-    }
-    let updated = crate::db::now();
-    let revision = crate::random_hex(16);
-    let c = app.db.c();
-    let changed = match edit.revision {
-        Some(previous) => c.execute("UPDATE shared_projects SET revision=?1,updated=?2,project=?3 WHERE name=?4 AND revision=?5",
-            rusqlite::params![revision,updated,body,p.name,previous]),
-        None => c.execute("INSERT INTO shared_projects (revision,updated,project,name) VALUES (?1,?2,?3,?4) ON CONFLICT(name) DO NOTHING",
-            rusqlite::params![revision,updated,body,p.name]),
-    }.map_err(storage_error)?;
-    if changed == 0 {
-        return Err(conflict());
-    }
-    Ok(Json(
-        json!({"project":p,"revision":revision,"updated":updated}),
-    ))
+    answer(was.map(|w| w.map_or(json!({ "auto": true }), |p| json!({ "project": p }))))
 }
 
-pub async fn remove(
-    State(app): State<AppState>,
-    Extension(user): Extension<User>,
-    headers: HeaderMap,
-    Json(edit): Json<Remove>,
-) -> Res {
-    allowed(user, &headers, Method::DELETE)?;
-    let changed = app
-        .db
-        .c()
-        .execute(
-            "DELETE FROM shared_projects WHERE name=?1 AND revision=?2",
-            rusqlite::params![edit.name, edit.revision],
-        )
-        .map_err(storage_error)?;
-    if changed == 0 {
-        return Err(conflict());
-    }
-    Ok(Json(json!({"ok":true})))
+pub async fn folders(State(app): State<AppState>, Extension(user): Extension<User>, headers: HeaderMap) -> Res<Response> {
+    allowed(user, &headers, Method::GET)?;
+    let list = app.db.work_folders(&app.task_dirs()).map_err(storage)?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(list)).into_response())
 }

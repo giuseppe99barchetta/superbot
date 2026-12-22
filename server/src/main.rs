@@ -10,6 +10,7 @@ mod login;
 mod health;
 mod frontend;
 mod profile;
+mod projects;
 mod prompt;
 mod push;
 mod recall;
@@ -215,7 +216,12 @@ async fn main() {
         .route("/recall/open", get(recall::open))
         .route("/recall/status", get(recall::status))
         .route("/recall/reindex", post(recall::reindex))
-        .route("/projects", get(frontend::projects::list).put(frontend::projects::save).delete(frontend::projects::remove))
+        .route("/projects", get(frontend::projects::list).post(frontend::projects::create))
+        .route("/projects/import", post(frontend::projects::import))
+        .route("/projects/{id}", patch(frontend::projects::edit))
+        .route("/projects/{id}/adopt", post(frontend::projects::adopt))
+        .route("/threads/{id}/project", axum::routing::put(frontend::projects::set_thread))
+        .route("/folders", get(frontend::projects::folders))
         .route("/workflows/run", post(frontend::workflow::run))
         .route("/bots/{id}/attachments", post(frontend::upload).layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024)))
         .route("/bots/{id}/memory", post(remember).get(frontend::memory).put(frontend::edit_memory))
@@ -857,7 +863,7 @@ async fn list_threads(State(app): State<AppState>, Extension(User(user)): Extens
     }
     let since = q.get("since").map(|s| s.parse().map_err(|_| bad("since must be a time in milliseconds"))).transpose()?;
     let bot = q.get("bot").map(|id| need_bot(&app, id)).transpose()?.map(|b| b.id);
-    let list = app.db.threads(bot.as_deref(), since.unwrap_or(0), db::now());
+    let list = app.db.threads(bot.as_deref(), q.get("project").map(String::as_str), since.unwrap_or(0), db::now());
     Ok(Json(json!(list.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't read: {e}")))?)))
 }
 
@@ -892,6 +898,17 @@ fn card_closed(q: &Value) -> ApiError {
 
 async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Extension(User(user)): Extension<User>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
     need_bot(&app, &id)?;
+    // First of all, so a refused message answers no card.
+    let project = match &v["project"] {
+        Value::Null => None,
+        p => {
+            frontend::projects::allowed(User(user), &headers, axum::http::Method::POST)?;
+            if !v["thread"].is_null() || !v["answer"].is_null() {
+                return Err(bad("Only a new request can choose its project"));
+            }
+            Some(p.as_str().ok_or_else(|| bad("project must be an id"))?)
+        }
+    };
     // Approval cards: only the user answers them, never a Bot with its token.
     let mid = v["answer"]["messageId"].as_i64();
     // Dropping a card that is no longer needed: nothing is sent to the Bot, unless it's waiting on it right now.
@@ -948,7 +965,10 @@ async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Exten
         (_, Value::Null) => None,
         (_, t) => Some(t.as_i64().filter(|t| app.db.has_thread(&id, *t)).ok_or_else(|| bad("No such thread in this chat"))?),
     };
-    let (msg, new) = app.db.add_user_message(&id, &text, client_id, thread).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't save: {e}")))?;
+    let (msg, new) = app.db.add_user_message(&id, &text, client_id, thread, project).map_err(|e| match e {
+        rusqlite::Error::QueryReturnedNoRows if project.is_some() => bad("That project is archived or no longer there"),
+        e => ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't save: {e}")),
+    })?;
     if !new {
         if msg.text != text || msg.thread != thread.unwrap_or(msg.id) {
             return Err(ApiError(StatusCode::CONFLICT, "This clientId was already used for another message".into()));
@@ -956,6 +976,9 @@ async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Exten
         return Ok((StatusCode::ACCEPTED, Json(json!(msg))));
     }
     app.push_message(&msg);
+    if project.is_some() {
+        app.push_projects();
+    }
     app.enqueue(msg.clone());
     Ok((StatusCode::ACCEPTED, Json(json!(msg))))
 }
@@ -1065,13 +1088,13 @@ async fn task_messages(State(app): State<AppState>, Path(id): Path<i64>, Extensi
     Ok(Json(json!(app.db.task_messages(id, 200))))
 }
 
-/// Tokens used per Bot and harness since `since` (ms; default: the last 24 hours), optionally for one `bot`.
+/// Tokens used per Bot and harness since `since` (ms; default: the last 24 hours), optionally for one `bot` or `project` (its id, or `none`).
 async fn usage(State(app): State<AppState>, Query(q): Query<HashMap<String, String>>) -> Res {
     let since = match q.get("since") {
         Some(s) => s.parse().map_err(|_| bad("since must be a time in milliseconds"))?,
         None => db::now() - 24 * 3_600_000,
     };
-    Ok(Json(json!(app.db.usage(since, q.get("bot").map(String::as_str)))))
+    Ok(Json(json!(app.db.usage(since, q.get("bot").map(String::as_str), q.get("project").map(String::as_str)))))
 }
 
 /// Numbers for the Statistics page, `?days=N` (1 to 365) and optional `bot`, `harness`, `model`, `effort`, `project`. Only the user.

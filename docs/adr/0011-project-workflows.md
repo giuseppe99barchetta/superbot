@@ -1,6 +1,6 @@
 # 0011. Project workflows and monitoring
 
-Accepted
+Accepted. Changed by 0023: the plan and the notes are on the server, and a workflow names its project by id.
 
 ## Context
 

@@ -12,11 +12,9 @@ struct Step {
 #[derive(Deserialize)]
 pub struct Plan {
     client: String,
+    /// Its id: its Bots do the steps, and its notes reach them as every run of the project gets them.
     project: String,
-    bots: Vec<String>,
     steps: Vec<Step>,
-    #[serde(default)]
-    memory: String,
 }
 
 pub async fn run(
@@ -30,14 +28,16 @@ pub async fn run(
     }
     if plan.client.len() != 32
         || !plan.client.bytes().all(|b| b.is_ascii_hexdigit())
-        || plan.project.trim().is_empty()
-        || plan.project.chars().count() > 60
-        || plan.memory.chars().count() > 8000
         || !(1..=16).contains(&plan.steps.len())
-        || !(1..=100).contains(&plan.bots.len())
     {
         return Err(bad("Invalid workflow"));
     }
+    let project = app
+        .db
+        .project(&plan.project)
+        .map_err(|_| bad("Cannot read the project"))?
+        .filter(|p| p.archived_at.is_none())
+        .ok_or_else(|| bad("That project is archived or no longer there"))?;
     let bots = app.db.bots();
     let lead = bots
         .iter()
@@ -46,7 +46,7 @@ pub async fn run(
     let mut load = BTreeMap::new();
     for b in bots
         .iter()
-        .filter(|b| !b.primary && !b.hidden && plan.bots.contains(&b.id))
+        .filter(|b| !b.primary && !b.hidden && project.bots.contains(&b.id))
     {
         load.insert(
             b.id.clone(),
@@ -58,7 +58,7 @@ pub async fn run(
     }
     let mut tasks = vec![];
     for (index, step) in plan.steps.into_iter().enumerate() {
-        let mut instruction = step.instruction.trim().to_owned();
+        let instruction = step.instruction.trim().to_owned();
         if instruction.is_empty()
             || instruction.chars().count() > 8000
             || step.after.is_some_and(|i| i >= index)
@@ -73,10 +73,6 @@ pub async fn run(
         *load
             .get_mut(&bot)
             .ok_or_else(|| bad("Choose an available project member"))? += 1;
-        if !plan.memory.trim().is_empty() {
-            instruction.push_str("\n\nProject notes\n");
-            instruction.push_str(&plan.memory);
-        }
         tasks.push((bot, instruction, step.after));
     }
     let (ids, new) = app
@@ -84,7 +80,7 @@ pub async fn run(
         .workflow(
             &plan.client,
             &lead.id,
-            &plan.project,
+            &project,
             &app.task_dirs(),
             &tasks,
         )
@@ -93,6 +89,7 @@ pub async fn run(
         for id in &ids {
             app.push_task(*id);
         }
+        app.push_projects();
         app.schedule();
     }
     Ok(Json(json!({"tasks":ids})))

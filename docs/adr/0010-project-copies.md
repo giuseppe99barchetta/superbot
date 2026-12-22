@@ -1,6 +1,6 @@
 # 0010. Project copies across devices
 
-Accepted
+Superseded by 0023
 
 ## Context
 
