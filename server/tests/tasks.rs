@@ -7204,6 +7204,8 @@ fn two_servers_share_the_places() {
             now.0 + now.1 == 7
         });
         assert!(now.0 >= 1 && now.1 >= 1, "round {r}: {now:?}");
+        // Running in the database comes before the harness's own mark.
+        until("every harness at work", || std::fs::read_to_string(total).is_ok_and(|t| t.matches('+').count() - t.matches('-').count() == 7));
         [&one, &two].iter().for_each(|s| s.mark(&format!("round-{r}")));
         let end = Instant::now() + Duration::from_secs(90);
         while [&one, &two].iter().any(|s| count(s, "queued") + count(s, "running") > 0) {
@@ -7753,7 +7755,7 @@ fn a_harness_that_cant_read_notes_gets_them_after_or_restarts() {
     assert_eq!((code, after["next"].is_i64()), (201, true));
     let (code, again) = s.note(run, "restart", "no, do that");
     assert_eq!((code, &again["next"]), (201, &Value::Null));
-    until("restarted", || s.runs(&b).len() == 2);
+    until("restarted", || s.starts(&b).len() == 2); // the last thing a fake harness writes about its start
     let first = s.starts(&b)[1].0;
     s.mark(&format!("go-{first}"));
     s.mark(&format!("go-{}", after["next"]));
@@ -7993,25 +7995,31 @@ fn a_late_cancel_works_or_says_where_the_work_went() {
     }
 }
 
+/// The first run is never let go, so an "ok" can only come from the one that carries the note.
 #[test]
 fn a_stop_while_a_chat_takes_up_a_note_drops_it() {
     for mode in ["restart", "after"] {
         let s = Server::start();
         let a = s.primary();
-        s.script(&a, r#"mark "up-$BOT_RUN"; await go; say ok"#);
+        s.script(&a, r#"mark "up-$BOT_RUN"; await "go-$BOT_RUN"; say ok"#);
         let run = s.user(&a, "work");
         s.await_mark(&format!("up-{run}"));
         slow(&s, "BEFORE INSERT ON messages WHEN NEW.role = 'user'");
         std::thread::scope(|t| {
             t.spawn(|| assert_eq!(s.note(run, mode, "x").0, 201));
-            std::thread::sleep(Duration::from_millis(400));
+            // The last write before the slow one: the end of the first run, or the note itself.
+            let sql = if mode == "restart" { "SELECT count(*) FROM messages WHERE id = ? AND status = 'done'" } else { "SELECT count(*) FROM notes WHERE run_id = ?" };
+            until("the note's message", || s.db().query_row(sql, [run], |r| r.get::<_, i64>(0)).unwrap() == 1);
             s.json("POST", &format!("/api/bots/{a}/stop"), Value::Null);
         });
-        s.mark("go");
+        let next = || s.db().query_row("SELECT next_id FROM notes WHERE run_id = ?", [run], |r| r.get::<_, Option<i64>>(0)).unwrap();
+        until("the note's message is there, or the note is lost", || next().is_some() || s.notes(&a)[0].1 == "missed");
+        if let Some(next) = next() { s.mark(&format!("go-{next}")); }
         s.idle();
-        // Either it was still in the queue, or it had just begun and was stopped: nothing goes on.
-        let said: Vec<_> = s.role(&a, "bot").into_iter().map(|m| m["text"].clone()).collect();
-        assert!(said.iter().all(|t| t == "Stopped.") && (s.notes(&a) == [sent(mode, "missed", true)] || said.len() == 2 || mode == "restart" && said.len() == 1), "{mode}: {said:?} {:?}", s.notes(&a));
+        // Still in the queue, or just begun and stopped: nothing goes on.
+        let said: Vec<_> = s.role(&a, "bot").into_iter().map(|m| (m["replyTo"].as_i64(), m["text"].clone())).collect();
+        assert!(said.iter().all(|(_, t)| t == "Stopped."), "{mode}: {said:?}");
+        assert!(s.notes(&a)[0].1 == "missed" || said.iter().any(|(to, _)| to.is_some() && *to == next()), "{mode}: {said:?} {:?}", s.notes(&a));
     }
 }
 
