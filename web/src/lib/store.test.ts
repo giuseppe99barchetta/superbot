@@ -1283,3 +1283,24 @@ test("messages that changed thread: the chat, the thread shown alone and the dra
   s.apply({ type: "threads", moved: { 3: 3 } }); await flush();
   assert.deepEqual([s.messages.p.map((m) => m.thread), s.only], [[1, 1, 3], 1]);
 });
+
+test("a chat that isn't loaded yet doesn't wait for a load that gets no answer, nor for its threads; updates still go on top", async () => {
+  const s = fresh(); await s.load(); s.connect();
+  const never = new Promise(() => {}), stuck = deferred<object>();
+  Object.assign(routes, { "/api/projects": stuck.promise, "/api/threads?bot=b": never });
+  void s.load(); await tick(); // after a wake: it hangs, and what comes next used to stay in line behind it
+  void s.open("b"); await tick();
+  FakeES.all.at(-1)!.send({ type: "message", message: msg(6, "b"), bot: bot("b") });
+  await new Promise((r) => later(r, 1100));
+  assert.deepEqual(s.messages.b?.map((m) => m.id), [5]);
+  stuck.resolve({ projects: [], threads: {} }); await tick(); await tick();
+  assert.deepEqual(s.messages.b?.map((m) => m.id), [5, 6]);
+});
+
+test("a task's result that gets no answer ends in 'failed', with its Try again", async () => {
+  const s = fresh(), real = AbortSignal.timeout, over = new AbortController(), fetched = globalThis.fetch;
+  AbortSignal.timeout = () => over.signal;
+  globalThis.fetch = ((_: string, i?: RequestInit) => new Promise((_ok, no) => i?.signal?.addEventListener("abort", () => no(new Error("timeout"))))) as typeof fetch;
+  try { const read = s.loadResult(9); assert.equal(s.results[9], "loading"); over.abort(); await Promise.race([read, new Promise((r) => later(r, 50))]); assert.equal(s.results[9], "failed"); }
+  finally { AbortSignal.timeout = real; globalThis.fetch = fetched; }
+});

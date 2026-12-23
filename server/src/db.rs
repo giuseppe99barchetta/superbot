@@ -1465,7 +1465,7 @@ impl Db {
             .map(|(id, q, thread)| {
                 let q: Value = serde_json::from_str(&q).unwrap_or_default();
                 let mut v = serde_json::json!({ "id": id, "thread": thread, "title": q["title"], "options": q["options"] });
-                for k in ["approval", "work", "handoff", "expiresAt"] {
+                for k in ["approval", "work", "handoff", "secret", "expiresAt"] {
                     if !q[k].is_null() {
                         v[k] = q[k].clone();
                     }

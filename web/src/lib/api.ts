@@ -117,7 +117,7 @@ export const previewRoutine = (cron: string) => get<{ runs: number[] }>(`/api/ro
 /** One Bot's tasks, or everyone's (`since` in ms, for the dashboard). */
 export const getTasks = (bot: string | null, since?: number) =>
   get<Task[]>(bot ? `/api/tasks?bot=${q(bot)}` : `/api/tasks?all=1${since != null ? `&since=${since}` : ""}`);
-export const getTask = (id: number) => api<TaskDetail>("GET", `/api/tasks/${id}`);
+export const getTask = (id: number) => get<TaskDetail>(`/api/tasks/${id}`);
 export const getTaskMessages = (id: number) => get<Message[]>(`/api/tasks/${id}/messages`);
 export const cancelTask = (id: number) => api("POST", `/api/tasks/${id}/cancel`);
 export const getNotes = (bot: string) => get<Note[]>(`/api/bots/${q(bot)}/notes`);

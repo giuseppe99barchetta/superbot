@@ -11,5 +11,3 @@ export function nameError(name: string): string {
 }
 /** The field would join the lines without a word, so a text with more than one is refused before. */
 export const oneLine = (text: string) => !/[\r\n\u2028\u2029]/.test(text.trim());
-/** The draft with the news for the Bot on a line of its own at the end. Only the name. */
-export const tell = (draft: string, name: string) => `${draft}${draft && !draft.endsWith("\n") ? "\n" : ""}Secret saved: ${name} (use it with botctl secret run)`;

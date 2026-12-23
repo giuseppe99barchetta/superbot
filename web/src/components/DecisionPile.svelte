@@ -104,7 +104,7 @@
 
   // ---- Swipe ----
   const does = $derived<Intent>(drag?.on ? intent(drag.dx, drag.w, kindOf(drag.card)) : null);
-  const right = (c: Card) => (c.approval ? "Review and approve" : c.handoff ? "Open screen" : null);
+  const right = (c: Card) => (c.approval ? "Review and approve" : c.secret ? "Enter it" : c.handoff ? "Open screen" : null);
   const offFor = (c: Card) => offline || (!!c.approval && !store.password); // without a password the server takes approvals only from Telegram
   function down(e: PointerEvent) {
     if (!top || e.pointerType === "mouse" || !e.isPrimary || e.clientX < 24 || !ready() || offFor(top)) return; // 24px: the system's back gesture
@@ -131,13 +131,13 @@
     const eat = (x: Event) => { x.preventDefault(); x.stopPropagation(); }, el = box;
     el?.addEventListener("click", eat, true); setTimeout(() => el?.removeEventListener("click", eat, true), 50);
     const still = d.card.id === topId;
-    if (still && what === "go" && !d.card.handoff) {
+    if (still && what === "go" && (!d.card.handoff || d.card.secret)) {
       swiped = 1;
       settle(); // it stays, and asks
       await card?.pick(0);
     } else if (still && what === "deny") { swiped = -1; await card?.pick(1); }
     else if (still && what === "later") later(d.card);
-    if (still && what === "go" && d.card.handoff) screen(d.card);
+    if (still && what === "go" && d.card.handoff && !d.card.secret) screen(d.card);
     swiped = 0;
     if (d.card.id === topId) settle();
   }
@@ -165,7 +165,7 @@
   <div class="pile" data-behind={Math.min(2, list.length - 1)} data-swipe={drag?.on ? (drag.dx > 0 ? "right" : "left") : undefined} data-intent={does ?? undefined} bind:this={box}
     onpointerdown={down} onpointermove={pan} onpointerup={up} onpointercancel={up}>
     <div class="under" aria-hidden="true">
-      <span class="u-l">{#if right(c)}<Icon name={c.handoff ? "monitor" : "check"} />{right(c)}{/if}</span>
+      <span class="u-l">{#if right(c)}<Icon name={c.secret ? "key" : c.handoff ? "monitor" : "check"} />{right(c)}{/if}</span>
       <span class="u-r"><Icon name={does === "deny" ? "close" : "clock"} />{does === "deny" ? "Deny" : "Later"}</span>
     </div>
     {#key c.id}

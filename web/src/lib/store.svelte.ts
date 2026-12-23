@@ -322,9 +322,10 @@ export class Store {
   async loadConversation(id: string) {
     if (this.messages[id]) return this.refresh(this.fetchThreads);
     await this.read(async () => {
-      const [list] = await Promise.all([api.getMessages(id), this.fetchThreads()]); // together: the chat shows once, already in threads
+      const threads = this.fetchThreads(), list = await api.getMessages(id);
+      await Promise.race([threads, new Promise((r) => setTimeout(r, 1000))]); // the chat shows once, already in threads, unless they are late
       this.messages[id] ??= list;
-    });
+    }, true);
   }
   compact = $state(ls.get("density") === "compact");
   taskAlerts = $state(ls.get("taskAlerts") === "on");
@@ -443,13 +444,14 @@ export class Store {
   // come meanwhile wait and go on top. Every change sends an update: what was read ends up current.
   // The answer to a write is never stored: it can come after newer updates. Only updates and `read` change the state.
 
-  read<T>(fetchAndStore: () => Promise<T>): Promise<T> {
+  /** `now`: not in line, for what the user is waiting to see: one read without an answer (a phone that just woke up) holds the line for 15 s or more. */
+  read<T>(fetchAndStore: () => Promise<T>, now = false): Promise<T> {
     this.#reading++;
-    const done = this.#reads.then(fetchAndStore).finally(() => {
+    const done = (now ? fetchAndStore() : this.#reads.then(fetchAndStore)).finally(() => {
       if (--this.#reading) return;
       this.#waiting.splice(0).forEach((e) => this.apply(e));
     });
-    this.#reads = done.catch(() => {});
+    if (!now) this.#reads = done.catch(() => {});
     return done;
   }
 
@@ -678,7 +680,7 @@ export class Store {
   }
 
   /** Back, on a phone; on a wide window nothing is under the view. */
-  back() { this.#backAt = performance.now(); history.back(); }
+  back() { this.#backAt = performance.now(); nav.back(); }
   #backAt = -Infinity; // only the in-app Back slides out (ownBack); the system's own swipe-back already animates itself
   /** On a phone, Back closes what covers the view. */
   #closeOr(hide: () => void) { if (this.phone && depth() === 2) this.back(); else hide(); } // back(): it slides like the Back button
@@ -817,7 +819,7 @@ export class Store {
     if (!this.phone) return;
     const inside = history.state?.thread != null;
     if (v !== null) nav.write(!inside, { depth: 1, panel: null, view: "chat", thread: v });
-    else if (inside) history.back();
+    else if (inside) nav.back();
   }
   #setOnly(v: number | "routines" | null) {
     const id = this.activeId;
@@ -1007,6 +1009,9 @@ export class Store {
       return false;
     }
   }
+
+  /** The secret a card asks for: App.svelte opens the field and clears this. Saving it answers the card, on the server. */
+  wantSecret = $state<{ name: string; bot: string } | null>(null);
 
   /** Drops a question or handoff that is no longer needed: the Bot isn't started for it. */
   async dismissCard(botId: string, messageId: number) {

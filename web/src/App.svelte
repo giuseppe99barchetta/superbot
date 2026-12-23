@@ -1,5 +1,6 @@
 <script lang="ts">
   // The only file both Developers touch: one component per line.
+  import { untrack } from "svelte";
   import { store } from "./lib/store.svelte.ts";
   import ConnBanner from "./components/ConnBanner.svelte";
   import Sidebar from "./components/Sidebar.svelte";
@@ -19,6 +20,10 @@
   import DebugPanel from "./components/DebugPanel.svelte";
   import ConfirmDialog from "./components/ConfirmDialog.svelte";
   import RecallPanel from "./components/RecallPanel.svelte";
+  import SecretDialog from "./components/SecretDialog.svelte";
+
+  let secret = $state<SecretDialog>();
+  $effect(() => { const want = store.wantSecret; if (want && secret) untrack(() => { store.wantSecret = null; secret!.open(want); }); });
 </script>
 
 <TitleBar />
@@ -35,6 +40,7 @@
 <SettingsView />
 <CommandPalette />
 <NewProject />
+<SecretDialog bind:this={secret} />
 {/if}
 <ConfirmDialog />
 <RecallPanel />

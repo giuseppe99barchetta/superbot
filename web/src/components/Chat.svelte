@@ -563,7 +563,7 @@
           {/each}
           {#each others as c (c.id)}
             {@const from = store.bot(c.botId)}
-            {#if from}<QuestionCard botId={c.botId} id={c.id} q={c} from={{ bot: from, where: c.approval ? "asks to go ahead" : c.handoff ? "hands over to you" : "asks you" }} />{/if}
+            {#if from}<QuestionCard botId={c.botId} id={c.id} q={c} from={{ bot: from, where: c.approval ? "asks to go ahead" : c.secret ? "needs a key" : c.handoff ? "hands over to you" : "asks you" }} />{/if}
           {/each}
 
           {#if tasks > 0 && only === null}

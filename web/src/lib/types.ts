@@ -9,6 +9,7 @@ export interface PendingCard {
   approval?: boolean;
   work?: boolean; // an approval for the whole request (ADR 0025)
   handoff?: boolean;
+  secret?: string; // see Question
   expiresAt?: number; // ms; approvals only
 }
 
@@ -48,6 +49,7 @@ export interface Question {
   expired?: boolean;
   approval?: boolean;
   handoff?: boolean;
+  secret?: string; // a handoff that asks for this secret (ADR 0027): option 0 is given by saving it
   expiresAt?: number;
   work?: boolean; // an approval for the whole request (ADR 0025): once approved it holds `until` then, unless `revokedAt`
   until?: number;

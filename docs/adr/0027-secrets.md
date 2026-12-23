@@ -13,7 +13,7 @@ A key pasted in the chat ends up in the database, its search index, the model's 
 - **The Bot gets the name.** `botctl secret run NAME -- <command>` puts the value in that command's environment and replaces it with `[NAME]` in what the command prints. There is no command that shows it.
 - **Only the Bots the user ticks**, and only from a run at work: botd checks the run's own random key (`BOT_RUN_KEY`), as a `BOT_ID` alone can be written by anyone.
 - **Only the logged-in user** saves, lists (names, never values) and deletes. Without `AUTH_PASSWORD` nobody does.
-- **Saving sends nothing**: it adds a line with the name to the draft.
+- **The Bot asks, the field comes with the request** (since 2026-12-24, in place of a key button always in the chat): `botctl secret ask NAME "<what for>"` posts a card and waits, as a handoff does. Its button opens the field, with the name and that Bot already set. Saving a secret, from the card or from Settings, answers the cards of the Bots that may now use it; "Saved" can't be said any other way. The run proves itself with its key, as the card offers the secret to the Bot it names.
 - **The field is a text field drawn as dots** where the browser can (`-webkit-text-security`), else a password field: Chromium offers to keep what a password field held, with the secret's name as the user.
 - The filters of the prompts and of the index also know these values (the index's from the next start).
 

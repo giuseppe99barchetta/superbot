@@ -2430,11 +2430,9 @@ impl App {
         self.screens.is_none() || caller.run.is_none_or(|id| self.with_run(id, |r| r.screen))
     }
 
-    /// The Bot needs the user on its screen (a login, 2FA, a CAPTCHA). Posts a card
-    /// with "Done" and waits for the answer, or None after `wait`; then the answer
-    /// reaches the Bot later as a normal message.
-    pub async fn handoff(&self, bot: &Bot, caller: Caller, text: &str, wait: Duration) -> Option<String> {
-        let q = json!({ "title": text, "options": ["Done", "I can't right now"], "handoff": true });
+    /// The Bot needs the user: on its screen (a login, 2FA, a CAPTCHA), or for a secret. Posts the card `q`, with
+    /// `handoff` set, and waits for the answer, or None after `wait`; then the answer reaches the Bot later as a normal message.
+    pub async fn handoff(&self, bot: &Bot, caller: Caller, q: Value, wait: Duration) -> Option<String> {
         let m = self.db.add_bubble(&bot.id, caller.run, "", Some(&q), false)?;
         let (tx, rx) = oneshot::channel();
         self.waiters().insert(m.id, tx);
@@ -2500,6 +2498,11 @@ impl App {
             let _ = tx.send(answer.into());
         }
         Ok(msg)
+    }
+
+    /// Is a Bot's command waiting on this card?
+    pub fn waited_on(&self, message_id: i64) -> bool {
+        self.waiters().contains_key(&message_id)
     }
 
     /// Takes the waiter for a handoff card, if its Bot is still waiting.

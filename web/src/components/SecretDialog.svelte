@@ -10,10 +10,11 @@
 
   let { onsaved }: { /** Once saved, also if the dialog was closed meanwhile. */ onsaved?: (name: string, bots: string[]) => void } = $props();
 
-  let dialog = $state<HTMLDialogElement>(), nameField = $state<HTMLInputElement>();
+  let dialog = $state<HTMLDialogElement>(), nameField = $state<HTMLInputElement>(), valueField = $state<HTMLInputElement>();
   let shown = $state(false), name = $state(""), value = $state(""), picks = $state<string[]>([]), list = $state<Secret[]>([]);
   let left = $state(false), lines = $state(false), error = $state(""), busy = $state(false);
-  let turn = 0, was: string | null = null, mine: string[] = [];
+  let asker = $state<string>(); // the Bot whose card asks: the name is its own, and it is ticked
+  let turn = 0, chosen = false; // the user changed the ticks: from then on only they do
   const id = $props.id();
   // Chromium offers to save what a password field held, with the name as the user, whatever `autocomplete` says: a text field drawn as dots, where the browser can.
   const MASK = CSS.supports("-webkit-text-security", "disc");
@@ -24,22 +25,19 @@
   const valueError = $derived(lines ? "Only one-line values. SSH and PEM keys can't be saved here." : size > MAX_VALUE ? `At most ${MAX_VALUE.toLocaleString("en")} characters.` : "");
   const ready = $derived(!busy && !wrong && !valueError && size > 0 && picks.length > 0);
 
-  export async function open(v: { name?: string; bot?: string | null } = {}) {
+  /** With `bot`, for its card. */
+  export async function open(v: { name?: string; bot?: string } = {}) {
     const now = ++turn;
-    name = v.name ?? ""; value = error = ""; left = lines = busy = false; list = []; was = null;
-    picks = v.bot && store.bot(v.bot) ? [v.bot] : []; shown = true;
+    name = v.name ?? ""; value = error = ""; left = lines = busy = false; list = []; chosen = false;
+    asker = v.bot && store.bot(v.bot) ? v.bot : undefined; known(); shown = true;
     await tick();
     dialog?.showModal();
-    if (matchMedia("(pointer: fine)").matches) nameField?.focus(); // on a phone the keyboard would cover the rest
+    if (matchMedia("(pointer: fine)").matches) (asker ? valueField : nameField)?.focus(); // on a phone the keyboard would cover the rest
     try { const l = await getSecrets(); if (now === turn && shown) { list = l; known(); } } catch { /* the server refuses a name that is taken, and then it is asked */ }
   }
-  /** On a name that is there already the ticks are those it has; off it, those from before. */
+  /** The ticks until the user changes them: the Bot that asks, and those the name has if it is there already. */
   function known() {
-    const now = old?.name ?? null;
-    if (now === was) return;
-    if (!was) mine = picks;
-    picks = old ? old.bots.filter((b) => store.bot(b)) : mine;
-    was = now;
+    if (!chosen) picks = [...new Set([...(old?.bots.filter((b) => store.bot(b)) ?? []), ...(asker ? [asker] : [])])];
   }
   function typed(el: HTMLInputElement) {
     const at = el.selectionStart;
@@ -66,7 +64,7 @@
     } catch (err) {
       if ((err as { status?: number }).status === 409 && here()) { // saved meanwhile: the next press replaces it, for the Bots ticked here
         const l = await getSecrets().catch(() => [...list, { name: to, bots: who, savedAt: null }]);
-        if (here()) { list = l; mine = picks; was = old?.name ?? null; if (!old) error = err instanceof Error ? err.message : String(err); }
+        if (here()) { list = l; chosen = true; if (!old) error = err instanceof Error ? err.message : String(err); }
       } else {
         const why = err instanceof Error ? err.message : String(err);
         if (here()) error = why; else store.toast(`Couldn't save ${to}: ${why}`);
@@ -80,15 +78,15 @@
   {#if shown}<form class="sec" onsubmit={save} autocomplete="off">
     <header><h2 id="{id}-t">Save a secret</h2><button type="button" class="btn-icon" aria-label="Close" onclick={shut}><Icon name="close" /></button></header>
     <div class="dlg-field"><label for="{id}-n"><b>Name</b></label>
-      <input id="{id}-n" class="mono" bind:this={nameField} value={name} oninput={(e) => { if (!(e as unknown as InputEvent).isComposing) typed(e.currentTarget); }} oncompositionend={(e) => typed(e.currentTarget)} onblur={() => (left ||= !!name)}
+      <input id="{id}-n" class="mono" bind:this={nameField} readonly={!!asker} value={name} oninput={(e) => { if (!(e as unknown as InputEvent).isComposing) typed(e.currentTarget); }} oncompositionend={(e) => typed(e.currentTarget)} onblur={() => (left ||= !!name)}
         placeholder="TMDB_KEY" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="next" aria-invalid={left && !!wrong} aria-describedby="{id}-nh" />
       <p class={left && wrong ? "field-err" : "dlg-hint"} id="{id}-nh" aria-live="polite">{left && wrong ? wrong : "Capitals, digits, _"}</p></div>
     <div class="dlg-field"><label for="{id}-v"><b>Value</b></label>
-      <input id="{id}-v" class:mask={MASK} type={MASK ? "text" : "password"} {value} oninput={(e) => { value = e.currentTarget.value; lines = false; }} onpaste={(e) => into(e, e.clipboardData?.getData("text"))} ondrop={(e) => into(e, e.dataTransfer?.getData("text"))}
+      <input id="{id}-v" bind:this={valueField} class:mask={MASK} type={MASK ? "text" : "password"} {value} oninput={(e) => { value = e.currentTarget.value; lines = false; }} onpaste={(e) => into(e, e.clipboardData?.getData("text"))} ondrop={(e) => into(e, e.dataTransfer?.getData("text"))}
         autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done" aria-invalid={!!valueError} aria-describedby="{id}-vh" />
       <p class={valueError ? "field-err" : "dlg-hint"} id="{id}-vh" aria-live="polite">{valueError || `${size.toLocaleString("en")} ${size === 1 ? "character" : "characters"}`}</p></div>
     {#if old}<p class="notice" role="status"><Icon name="info" /><span>Replaces the value saved{old.savedAt ? ` on ${new Date(old.savedAt).toLocaleDateString([], { day: "numeric", month: "short" })}` : " before"}.</span></p>{/if}
-    <fieldset aria-describedby="{id}-w"><legend>Who can use it</legend>
+    <fieldset aria-describedby="{id}-w" onchange={() => (chosen = true)}><legend>Who can use it</legend>
       {#each bots as b (b.id)}<label><input type="checkbox" value={b.id} bind:group={picks} /><Avatar bot={b} size={24} state="" label={false} /><span>{b.name}</span></label>{/each}
     </fieldset>
     <p class="dlg-hint" id="{id}-w" aria-live="polite">{picks.length ? "" : "Pick at least one Bot."}</p>

@@ -243,7 +243,7 @@ html[data-kb] .dock { padding-bottom: 4px; } /* the keyboard covers the home bar
   background: none; outline: none; font-size: var(--t-md); line-height: var(--lh-read); }
 .composer textarea::placeholder { color: var(--fg-dim); }
 .composer-bar { display: flex; align-items: center; gap: 10px; margin-top: 8px; min-width: 0; container: composer-bar / inline-size; }
-@media (max-width: 720px) { .composer-bar { gap: 4px; } } @media (max-width: 374px) { .composer-bar { gap: 0; } }
+@media (max-width: 720px) { .composer-bar { gap: 4px; } }
 .chip-select { display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px 4px 10px; border-radius: var(--r-pill); background: var(--bg-sunken);
   font-size: var(--t-sm); font-weight: var(--w-med); }
 .chip-select .dim { color: var(--fg-dim); } .chip-select .ic { width: 16px; height: 16px; color: var(--fg-dim); }

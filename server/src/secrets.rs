@@ -2,7 +2,7 @@
 //! live events or the logs. A Bot gets the name, and uses it with `botctl secret run`, which doesn't show the value.
 //! It guards against mistakes, not against a hostile Bot: they all run as one system user. See docs/adr/0027-secrets.md.
 
-use crate::{backup, bad, need_bot, not_found, user_only, ApiError, AppState, User};
+use crate::{backup, bad, db, need_bot, not_found, user_only, ApiError, AppState, User};
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{header, StatusCode};
@@ -184,7 +184,7 @@ pub async fn put(State(app): State<AppState>, Path(name): Path<String>, Extensio
     if bots.is_empty() {
         return Err(bad("Pick at least one Bot"));
     }
-    write(dir, &name, &Secret { bots, value: value.into() }, v["replace"] == true).map_err(|e| match e.kind() {
+    write(dir, &name, &Secret { bots: bots.clone(), value: value.into() }, v["replace"] == true).map_err(|e| match e.kind() {
         ErrorKind::AlreadyExists => ApiError(StatusCode::CONFLICT, match text(&path(dir, &name)) {
             Some(_) => "There is a secret with this name already".into(),
             None => "A file that isn't SuperBot's has this name in the secrets folder: use another name".into(),
@@ -192,6 +192,12 @@ pub async fn put(State(app): State<AppState>, Path(name): Path<String>, Extensio
         _ => storage(e),
     })?;
     eprintln!("secrets: {name} saved");
+    // The Bots that asked for it and may now use it hear it. One the user unticked keeps its card.
+    for bot in &bots {
+        for card in asked(&app, bot, &name) {
+            let _ = crate::answer_card(&app, bot, card, 0); // answered meanwhile: nothing to say
+        }
+    }
     Ok(private(StatusCode::NO_CONTENT))
 }
 
@@ -221,10 +227,41 @@ pub async fn give(State(app): State<AppState>, Path(name): Path<String>, data: B
     let Some(s) = name_ok(&name).ok().and_then(|_| may(&name)) else {
         let mine: Vec<String> = names(dir).into_iter().filter(|n| may(n).is_some()).collect();
         let mine = if mine.is_empty() { "none".into() } else { mine.join(", ") };
-        return Err(no(format!("No such secret for this Bot. It can use: {mine}. Ask the user to save it, with the key button in the chat")));
+        return Err(no(format!("No such secret for this Bot. It can use: {mine}. Ask the user for one with botctl secret ask NAME \"<what it is for>\"")));
     };
     eprintln!("secrets: {name} used by {bot}, run {run}");
     Ok(private(s.value))
+}
+
+/// The cards of this Bot that still wait for this secret.
+/// shortcut: only among its 20 oldest open cards, as `open_cards` gives them; a query of its own if Bots ever leave more.
+fn asked(app: &AppState, bot: &str, name: &str) -> Vec<i64> {
+    app.db.open_cards(bot, db::now()).iter().filter(|c| c["secret"] == name).filter_map(|c| c["id"].as_i64()).collect()
+}
+
+/// `{from, run, key, text}` from `botctl secret ask`: a card in the chat, whose button opens the field, and the wait for it.
+/// Only a run at work may, with its key: the card offers to give the secret to the Bot it names.
+pub async fn ask(State(app): State<AppState>, Path(name): Path<String>, data: Bytes) -> Result<String, ApiError> {
+    let v = body(&data)?;
+    let (bot, run) = (need_bot(&app, v["from"].as_str().unwrap_or_default())?, v["run"].as_i64().unwrap_or(0));
+    if !app.owns_run(&bot.id, run, v["key"].as_str().unwrap_or_default()) {
+        return Err(ApiError(StatusCode::FORBIDDEN, "Only the Bot's own run can ask for a secret, while it works".into()));
+    }
+    if !on() {
+        return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "The user can't save secrets on this server: tell them what you need in your answer".into()));
+    }
+    name_ok(&name).map_err(bad)?;
+    let text = v["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("Say what it is for"))?;
+    let text: String = text.chars().take(300).collect();
+    let caller = app.caller(&bot.id, Some(run)).map_err(bad)?;
+    // Asked again after a wait that ran out: this card takes the place of the one before, so one save gives one answer.
+    for card in asked(&app, &bot.id, &name) {
+        if !app.waited_on(card) && matches!(app.db.dismiss_question(&bot.id, card, db::now()), db::Settle::Done(_)) {
+            app.push_card(card);
+        }
+    }
+    let q = json!({ "title": text, "options": [format!("Saved {name}"), "Not now"], "handoff": true, "secret": name });
+    Ok(crate::answered(app.handoff(&bot, caller, q, app.cfg.ask_timeout).await, caller.worker))
 }
 
 /// What a Bot's instructions say about them, once the user can save some.
@@ -233,7 +270,7 @@ pub fn prompt(botctl: &str) -> String {
         return String::new();
     }
     format!(
-        "- Keys the user saved for you (\"Secret saved: NAME\"): run what needs one as `{botctl} secret run NAME -- sh -c 'curl -H \"Authorization: Bearer $NAME\" ...'`, in single quotes. Never print a key or write it anywhere. If you need another one, ask the user to save it with the key button in the chat, not to paste it.\n"
+        "- Keys the user saved for you: run what needs one as `{botctl} secret run NAME -- sh -c 'curl -H \"Authorization: Bearer $NAME\" ...'`, in single quotes. Never print a key or write it anywhere. If you need another one, run `{botctl} secret ask NAME \"<what it is for, in one line>\"`: the user gets a field for it outside the chat, and the command waits, so give it a 10 minute timeout. Never ask them to paste a key in the chat.\n"
     )
 }
 

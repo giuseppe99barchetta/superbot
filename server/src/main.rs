@@ -289,6 +289,7 @@ async fn main() {
         .route("/secrets", get(secrets::list))
         .route("/secrets/{name}", axum::routing::put(secrets::put).delete(secrets::delete))
         .route("/secrets/{name}/use", post(secrets::give))
+        .route("/secrets/{name}/ask", post(secrets::ask))
         .route("/approve", post(approve))
         .route("/approved", get(approved))
         .route("/version", get(version))
@@ -921,6 +922,25 @@ fn card_closed(q: &Value) -> ApiError {
     ApiError(StatusCode::CONFLICT, if q["picked"].is_null() { "This question is closed: you wrote in the chat instead" } else { "This card was already answered" }.into())
 }
 
+/// Answers a choice or handoff card for the user: straight to the Bot that waits on it, else as a new message.
+fn answer_card(app: &AppState, bot: &str, mid: i64, option: u64) -> Result<db::Message, ApiError> {
+    let q = match app.db.pick_question(bot, mid, option) {
+        Settle::Missing => return Err(bad("No such card or option")),
+        Settle::Already(q) => return Err(card_closed(&q)),
+        Settle::Done(q) => q,
+    };
+    app.push_card(mid);
+    let text = q["options"][option as usize].as_str().unwrap_or_default().to_string();
+    let waiter = app.take_handoff(mid);
+    let msg = app.db.add_answer(bot, &text, mid, if waiter.is_some() { "done" } else { "queued" });
+    app.push_message(&msg);
+    match waiter {
+        Some(tx) => drop(tx.send(text)),
+        None => app.enqueue(msg.clone()),
+    }
+    Ok(msg)
+}
+
 async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Extension(User(user)): Extension<User>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
     need_bot(&app, &id)?;
     // Going on with a request, or answering what it asks, speaks for the user: a Bot could slip work into what they approved (ADR 0025).
@@ -970,24 +990,10 @@ async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Exten
     // Answering a choice or handoff card: decided once, and the answer is the option's own text.
     if let Some(mid) = mid {
         let option = v["answer"]["option"].as_u64().ok_or_else(|| bad("option is required"))?;
-        let q = match app.db.pick_question(&id, mid, option) {
-            Settle::Missing => return Err(bad("No such card or option")),
-            Settle::Already(q) => return Err(card_closed(&q)),
-            Settle::Done(q) => q,
-        };
-        app.push_card(mid);
-        let text = q["options"][option as usize].as_str().unwrap_or_default().to_string();
-        // The Bot is still waiting on this handoff: hand the answer to it directly.
-        if let Some(tx) = app.take_handoff(mid) {
-            let msg = app.db.add_answer(&id, &text, mid, "done");
-            app.push_message(&msg);
-            let _ = tx.send(text);
-            return Ok((StatusCode::ACCEPTED, Json(json!(msg))));
+        if option == 0 && app.db.message(mid).and_then(|m| m.question).is_some_and(|q| q["secret"].is_string()) {
+            return Err(bad("Save the secret in the app: that answers this card"));
         }
-        let msg = app.db.add_answer(&id, &text, mid, "queued");
-        app.push_message(&msg);
-        app.enqueue(msg.clone());
-        return Ok((StatusCode::ACCEPTED, Json(json!(msg))));
+        return Ok((StatusCode::ACCEPTED, Json(json!(answer_card(&app, &id, mid, option)?))));
     }
     let text = v["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("Text is required"))?;
     let text: String = text.chars().take(100_000).collect();
@@ -1514,11 +1520,17 @@ async fn handoff(State(app): State<AppState>, Json(v): Json<Value>) -> Result<St
     if !app.can_hand_off(caller) {
         return Err(bad("This run has no screen that the user can take over. Say in your answer what you need from them."));
     }
-    Ok(match app.handoff(&bot, caller, &text, app.cfg.ask_timeout).await {
+    let q = json!({ "title": text, "options": ["Done", "I can't right now"], "handoff": true });
+    Ok(answered(app.handoff(&bot, caller, q, app.cfg.ask_timeout).await, caller.worker))
+}
+
+/// What the Bot that asked with a handoff card hears.
+fn answered(answer: Option<String>, worker: bool) -> String {
+    match answer {
         Some(answer) => format!("The user answered: {answer}"),
-        None if caller.worker => "The user hasn't answered yet. Run the same command again to keep waiting, or finish and say what you need.".into(),
+        None if worker => "The user hasn't answered yet. Run the same command again to keep waiting, or finish and say what you need.".into(),
         None => "The user hasn't answered yet. Stop here and tell them in one line what you need. You'll get their answer as a new message.".into(),
-    })
+    }
 }
 
 // A Bot asks the user before a risky action: `botctl approve`. Says Approved, Denied, or No answer.

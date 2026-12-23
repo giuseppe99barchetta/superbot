@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Developer A: a question, an approval or a handoff from a Bot. In its chat, and (with `pile`) on the Bridge.
+  // Developer A: a question, an approval, a handoff or a request for a secret from a Bot. In its chat, and (with `pile`) on the Bridge.
   // The answer goes through store.answer: shown at once, put back with a toast if it couldn't be sent, never sent twice.
   import { tick } from "svelte";
   import type { Snippet } from "svelte";
@@ -20,7 +20,7 @@
   const picked = $derived(q.picked ?? sent ?? null);
   const phase = $derived(q.expired ? "expired" : picked != null ? "done" : closed ? "closed" : "wait");
   const dropped = $derived(!!q.expired && !q.approval && q.options[0] === "Dismissed");
-  const kind = $derived(q.approval ? "Approval" : q.handoff ? "Handoff" : "Question");
+  const kind = $derived(q.approval ? "Approval" : q.secret ? "Secret" : q.handoff ? "Handoff" : "Question");
   const KEYS = "ABCDEF";
 
   // Expiry ring: what is left of the time between the card and its deadline.
@@ -68,6 +68,7 @@
   }
   export const pick = (k: number) => once(async () => {
     if (pile && (pile.off || !pile.ready())) return;
+    if (q.secret && k === 0) { store.wantSecret = { name: q.secret, bot: botId }; return; } // saving it answers the card
     // Approve (option 0) always asks first; Deny never does.
     if (q.approval && k === 0) {
       const inside = card?.contains(document.activeElement);
@@ -106,10 +107,10 @@
   {#if q.work && phase === "wait"}<WorkNote text={WORK} />{/if}
   {@render pile?.facts()}
   {#if phase === "wait"}
-    {#if q.handoff}<div class="row-btns"><button type="button" class="btn" onclick={() => { if (store.activeId !== botId) store.openChat(botId); store.openScreen(); }}><Icon name="monitor" /><span>Open screen</span></button></div>{/if}
+    {#if q.handoff && !q.secret}<div class="row-btns"><button type="button" class="btn" onclick={() => { if (store.activeId !== botId) store.openChat(botId); store.openScreen(); }}><Icon name="monitor" /><span>Open screen</span></button></div>{/if}
     <div class="ask-opts" role="group" aria-label="Answer" aria-busy={busy}>
       {#each q.options as o, k (k)}
-        <button type="button" class="opt" class:primary={q.approval && k === 0} aria-keyshortcuts={KEYS[k]} disabled={busy || pile?.off} onclick={() => pick(k)}><kbd aria-hidden="true">{KEYS[k]}</kbd><span>{o}</span></button>
+        <button type="button" class="opt" class:primary={(q.approval || q.secret) && k === 0} aria-haspopup={q.secret && k === 0 ? "dialog" : undefined} aria-keyshortcuts={KEYS[k]} disabled={busy || pile?.off} onclick={() => pick(k)}><kbd aria-hidden="true">{KEYS[k]}</kbd><span>{q.secret && k === 0 ? `Enter ${q.secret}` : o}</span></button>
       {/each}
       {#if pile}<button type="button" class="btn-ghost later" disabled={busy} aria-keyshortcuts="L" title="To the back of the pile, on this device; it still expires" onclick={() => pile.ready() && pile.later()}><span>Later</span><kbd aria-hidden="true">L</kbd></button>{/if}
       {#if !q.approval}<button type="button" class="btn-ghost" disabled={busy || pile?.off} title="No longer needed: close it without an answer" onclick={dismiss}><Icon name="close" /><span>Dismiss</span></button>{/if}

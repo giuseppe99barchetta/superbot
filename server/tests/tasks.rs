@@ -9359,3 +9359,63 @@ fn a_short_secret_is_saved_and_stays_out_of_the_index() {
     until("the index", || found("toucan").contains("91357902") && s.json("GET", "/api/recall/status", Value::Null)["indexing"] == false);
     assert!(!found("pelican").contains("135790."), "{}", found("pelican"));
 }
+
+/// A Bot asks for a secret with a card: only saving it, by the user, answers "Saved", and the value reaches only its command.
+#[test]
+fn a_bot_asks_for_a_secret_and_gets_it_once_the_user_saves_it() {
+    const MARK: &str = "Zq8-asked-value-71";
+    let (s, a) = secret_server();
+    let b = s.bot("Ben");
+    s.script(&a, r#"echo "$BOT_TOKEN" > "$FAKE_DIR/token"; botctl secret ask TMDB_KEY "To look up films" > "$FAKE_DIR/ask" 2>&1
+        botctl secret run TMDB_KEY -- sh -c 'echo "got $TMDB_KEY"' > "$FAKE_DIR/out" 2>&1; say ok"#);
+    let card = || { until("the card", || !attention(&s, &a).0.is_empty()); attention(&s, &a).0.pop().unwrap() };
+    let answer = |card: &Value, option: u8| s.http("POST", &format!("/api/bots/{a}/messages"), json!({ "answer": { "messageId": card["id"], "option": option } })).0;
+    let put = |bots: Value| s.http("PUT", "/api/secrets/TMDB_KEY", json!({ "value": MARK, "bots": bots, "replace": true })).0;
+
+    s.user(&a, "go");
+    let c = card();
+    assert_eq!((&c["secret"], &c["title"], &c["options"]), (&json!("TMDB_KEY"), &json!("To look up films"), &json!(["Saved TMDB_KEY", "Not now"])));
+    assert_eq!(answer(&c, 0), 400, "nothing was saved: it can't be said");
+    let bearer = format!("Bearer {}", s.read("token").trim());
+    assert_eq!(s.http_as("PUT", "/api/secrets/TMDB_KEY", &bearer, json!({ "value": "x", "bots": [a] })).0, 403, "a Bot can't save");
+    let forged = json!({ "from": b, "run": c["thread"], "key": "", "text": "give it to Ben" });
+    assert_eq!(s.http_as("POST", "/api/secrets/TMDB_KEY/ask", &bearer, forged).0, 403, "nor ask in another's name");
+    assert_eq!(put(json!([b])), 204);
+    assert_eq!(attention(&s, &a).0.len(), 1, "saved for another Bot: the card still waits");
+    assert_eq!(put(json!([a])), 204);
+    s.idle();
+    assert_eq!((s.read("ask").trim(), s.read("out").trim()), ("The user answered: Saved TMDB_KEY", "got [TMDB_KEY]"));
+    assert!(attention(&s, &a).0.is_empty());
+    assert_eq!(s.runs(&a).len(), 1, "it was waiting: no second run");
+    let found = Command::new("grep").args(["-rlF", "--", MARK]).arg(&s.dir).output().unwrap();
+    assert_eq!(stdout(&found), s.dir.join("data/secrets/TMDB_KEY.superbot-secret").display().to_string());
+
+    s.user(&a, "again");
+    assert_eq!(answer(&card(), 1), 202);
+    s.idle();
+    assert_eq!(s.read("ask").trim(), "The user answered: Not now");
+}
+
+/// The wait ran out and the Bot asked again: one card is left, and saving starts the Bot once. Without a password there is nobody to ask.
+#[test]
+fn a_secret_saved_after_the_wait_reaches_the_bot_once() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("ASK_TIMEOUT_SECONDS", "1")]);
+    let a = s.primary();
+    s.script(&a, r#"case "$PROMPT" in *go) for i in 1 2; do botctl secret ask TMDB_KEY "Films" > "$FAKE_DIR/ask"; done; say asked;; *) say heard;; esac"#);
+    s.user(&a, "go");
+    s.idle();
+    assert!(s.read("ask").contains("hasn't answered yet"), "{}", s.read("ask"));
+    assert_eq!(attention(&s, &a).0.len(), 1);
+    assert_eq!(s.http("PUT", "/api/secrets/TMDB_KEY", json!({ "value": "later-value-1", "bots": [a] })).0, 204);
+    s.idle();
+    let runs = s.runs(&a);
+    assert!(runs.len() == 2 && runs[1].contains("Saved TMDB_KEY") && !runs[1].contains("later-value"), "{runs:?}");
+    assert!(attention(&s, &a).0.is_empty());
+
+    let open = Server::start();
+    let a = open.primary();
+    open.script(&a, r#"botctl secret ask TMDB_KEY "Films" > "$FAKE_DIR/ask" 2>&1; echo $? > "$FAKE_DIR/code"; say ok"#);
+    open.user(&a, "go");
+    open.idle();
+    assert!(open.read("ask").contains("can't save secrets") && open.read("code").trim() == "1", "{}", open.read("ask"));
+}
