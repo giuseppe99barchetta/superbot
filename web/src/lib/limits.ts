@@ -1,8 +1,8 @@
-import type { LimitWindow } from "./types.ts";
+import type { Estimate, LimitWindow } from "./types.ts";
 
 const MON = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 /** Claude writes its own text: "6:50pm", "Dec 19, 10pm", "Dec 18, 6:50pm (Europe/Rome)". Local time; the zone is dropped
- *  (shortcut: assumes the browser is in Claude's zone, upgrade when the server sends resets_at for Claude). null if unreadable. */
+ *  (shortcut: assumes the browser is in Claude's zone; only until a run has told the server its resets_at). null if unreadable. */
 export function parseReset(text: string, now = Date.now()): number | null {
   const m = text.replace(/\s*\([^)]*\)\s*$/, "").trim().toLowerCase().match(/^(?:([a-z]{3})[a-z]*\.? (\d{1,2}),? )?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/);
   if (!m) return null;
@@ -30,3 +30,20 @@ export function relReset(at: number | null, now = Date.now()): string | null {
 
 export const level = (p: number) => (p >= 90 ? "full" : p >= 75 ? "high" : "ok");
 export const STALE_MS = 3_600_000;
+
+/** "18:50" today, else "Wed 30 Dec, 21:00". */
+export const clock = (at: number, now = Date.now()) => new Date(at).toLocaleString("en-GB", { hour: "2-digit", minute: "2-digit",
+  ...(new Date(at).toDateString() === new Date(now).toDateString() ? {} : { weekday: "short", day: "numeric", month: "short" }) });
+
+/** The estimate in words: what happens, and since when the pace is measured (null when there is no pace). */
+export function forecast(e: Estimate, now = Date.now()): { text: string; basis: string | null; soon: boolean } {
+  const say = (text: string, basis: string | null = null, soon = false) => ({ text, basis, soon });
+  switch (e.state) {
+    case "out": return say("Used up until it resets.", null, true);
+    case "ends": return say(e.at <= now ? "At this pace it runs out any moment now." : `At this pace it runs out around ${clock(e.at, now)}.`, `pace since ${clock(e.from, now)}`, true);
+    case "lasts": return say(`At this pace it lasts until it resets, with about ${e.left}% left unused.`, `pace since ${clock(e.from, now)}`);
+    case "idle": return say(`No use since ${clock(e.from, now)}, so the pace is zero: ${e.left}% would be left unused.`);
+    case "few": return say("No estimate yet: not enough readings in this window.");
+    case "old": return say("No estimate: the last reading is too old.");
+  }
+}

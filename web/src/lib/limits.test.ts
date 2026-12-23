@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { level, parseReset, relReset, resetAt } from "./limits.ts";
+import { clock, forecast, level, parseReset, relReset, resetAt } from "./limits.ts";
 
 const now = new Date(2026, 11, 18, 15, 30).getTime(); // Dec 18, 15:30 local
 const at = (mo: number, d: number, h: number, m = 0) => new Date(2026, mo, d, h, m).getTime();
@@ -28,4 +28,13 @@ test("relReset: same format for both harnesses", () => {
 });
 test("level: ok under 75, high from 75, full from 90", () => {
   assert.deepEqual([0, 74, 75, 89, 90, 100].map(level), ["ok", "ok", "high", "high", "full", "full"]);
+});
+test("forecast: in words, with the period it is based on, and no time without a pace", () => {
+  const from = at(11, 18, 14, 25);
+  assert.equal(clock(at(11, 30, 0, 5), now), "Wed 30 Dec, 00:05");
+  assert.deepEqual(forecast({ state: "ends", from, at: at(11, 18, 17, 5) }, now), { text: "At this pace it runs out around 17:05.", basis: "pace since 14:25", soon: true });
+  assert.match(forecast({ state: "ends", from, at: now }, now).text, /any moment now/);
+  assert.deepEqual(forecast({ state: "lasts", from: at(11, 15, 9), left: 34 }, now), { text: "At this pace it lasts until it resets, with about 34% left unused.", basis: "pace since Tue 15 Dec, 09:00", soon: false });
+  assert.match(forecast({ state: "idle", from, left: 60 }, now).text, /^No use since 14:25, so the pace is zero: 60%/);
+  for (const state of ["few", "old", "out"] as const) { const f = forecast({ state }, now); assert.ok(!/\d/.test(f.text) && f.basis === null, state); }
 });

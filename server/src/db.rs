@@ -2114,6 +2114,16 @@ impl Db {
         self.c().query_row(sql, [now()], |r| Ok((r.get(0)?, r.get(1)?))).optional().unwrap()
     }
 
+    /// The kept readings of a usage window since `since` (ms), oldest first.
+    pub fn readings(&self, harness: &str, win: &str, since: i64) -> Vec<crate::forecast::Reading> {
+        // Claude reports seconds; a value already in ms is taken as it is.
+        let sql = "SELECT created_at, utilization * 100, CASE WHEN resets_at < 100000000000 THEN resets_at * 1000 ELSE resets_at END
+                     FROM rate_limit WHERE created_at >= ? AND harness = ? AND win = ? ORDER BY created_at, rowid";
+        let c = self.c();
+        let mut s = c.prepare(sql).unwrap();
+        s.query_map(params![since, harness, win], |r| Ok(crate::forecast::Reading { at: r.get(0)?, used: r.get(1)?, resets: r.get(2)? })).unwrap().flatten().collect()
+    }
+
     /// API-equivalent cost of these Bots since `since` (ms).
     pub fn spent_since(&self, bots: &[String], since: i64) -> f64 {
         let ids = serde_json::to_string(bots).unwrap();

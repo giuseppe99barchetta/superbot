@@ -13,6 +13,9 @@ const LIMITS = {
     codex: { five_hour: { used_percent: 93, resets_at: inH(1.5) }, week: { used_percent: 41, resets_at: inH(70) }, seen_at: Date.now() - 2 * 3600_000 } }),
   one: () => ({ codex: { week: { used_percent: 80, resets_at: inH(30) }, seen_at: Date.now() } }),
   empty: () => ({}),
+  est: () => ({ claude: { five_hour: { used_percent: 62, resets_at: inH(2.2), estimate: { state: "ends", from: inH(-1), at: inH(1.1) } },
+      week: { used_percent: 34, seen_at: Date.now() - 60_000, resets_at: inH(31), estimate: { state: "lasts", from: inH(-72), left: 48, stranded: { percent: 23, windows: 6 } } }, seen_at: Date.now() },
+    codex: { five_hour: { used_percent: 12, resets_at: inH(3), estimate: { state: "old" } }, week: { used_percent: 41, resets_at: inH(70), estimate: { state: "idle", from: inH(-90), left: 59 } }, seen_at: Date.now() - 2 * 3600_000 } }),
 };
 const srv = http.createServer((q, r) => {
   const u = q.url.split("?")[0];
@@ -92,6 +95,32 @@ for (const [name, vp, mobile] of [["phone", { width: 440, height: 897 }, true], 
   ok(await p.locator(".meter-track span").first().evaluate((e) => parseFloat(getComputedStyle(e).transitionDuration) === 0.42 && getComputedStyle(e).transitionProperty === "transform"), "motion on: 420ms transform only");
   await p.context().close();
 }
+
+// The overlay: opens by click, tap and keyboard, closes with Esc and outside, inside the viewport, estimates in words
+for (const [name, vp, mobile] of [["phone", { width: 390, height: 844 }, true], ["phone-360", { width: 360, height: 640 }, true], ["desktop", { width: 1280, height: 800 }, false]])
+  for (const scheme of ["dark", "light"]) {
+    const tag = `overlay-${name}-${scheme}`; mode = "est";
+    const p = await open(vp, scheme, mobile ? { hasTouch: true, isMobile: true, deviceScaleFactor: 2 } : {});
+    const btn = p.getByRole("button", { name: "Usage details and estimates" }), pop = p.locator(".lim-pop:popover-open");
+    await btn.waitFor(); ok((await btn.boundingBox()).height >= 44, `${tag}: target at least 44px`);
+    const before = hits; await (mobile ? btn.tap() : btn.click()); await pop.waitFor(); await p.waitForTimeout(400);
+    ok(hits === before + 1, `${tag}: opening reads the limits again`);
+    const t = (await pop.innerText()).replace(/\s+/g, " "), clk = "\\d\\d:\\d\\d", day = "\\w{3} \\d+ \\w{3,4}, ";
+    for (const re of [`5 hours ?62% used Resets (${day})?${clk}, in 2h 1\\dm At this pace it runs out around (${day})?${clk}\\. Read (${day})?${clk} · pace since (${day})?${clk}`,
+      `Week ?34% used Resets ${day}${clk} At this pace it lasts until it resets, with about 48% left unused\\. Read (${day})?${clk} · pace since ${day}${clk} About 23% of the week can't be used in time, even with every 5-hour window full until it resets \\(6 left\\)`,
+      "No estimate: the last reading is too old", `No use since ${day}${clk}, so the pace is zero: 59%`]) ok(new RegExp(re).test(t), `${tag}: ${re.slice(0, 40)}${new RegExp(re).test(t) ? "" : " in " + t}`);
+    const r = await pop.boundingBox(), b = await btn.boundingBox();
+    ok(r.x >= 0 && r.y >= 0 && r.x + r.width <= vp.width + 1 && r.y + r.height <= vp.height + 1 && await pop.evaluate((e) => e.scrollWidth <= e.clientWidth), `${tag}: inside the viewport (${Math.round(r.width)}x${Math.round(r.height)})`);
+    if (!mobile) ok(r.y + r.height <= b.y && b.y - r.y - r.height <= 12, `${tag}: just over the meters`);
+    ok(await pop.evaluate((e) => [...e.querySelectorAll("*")].every((c) => parseFloat(getComputedStyle(c).fontSize) >= 12)), `${tag}: no text under 12px`);
+    await shot(p, tag);
+    await p.keyboard.press("Escape"); await pop.waitFor({ state: "detached" }); ok(true, `${tag}: Esc closes`);
+    ok(await btn.evaluate((e) => e === document.activeElement), `${tag}: focus back on the button`);
+    await p.keyboard.press("Enter"); await pop.waitFor(); ok(true, `${tag}: Enter opens`);
+    await (mobile ? p.touchscreen.tap(vp.width / 2, 20) : p.mouse.click(900, 300)); await pop.waitFor({ state: "detached" }); ok(true, `${tag}: a ${mobile ? "tap" : "click"} outside closes`);
+    ok(!p.errs.length, `${tag}: no page errors ${p.errs}`);
+    await p.context().close();
+  }
 
 // Settings on a phone: the label never breaks per letter, the header clears the status bar
 for (const scheme of ["dark", "light"]) {

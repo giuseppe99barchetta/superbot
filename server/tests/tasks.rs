@@ -3403,8 +3403,8 @@ fn usage_limits_need_a_login_and_start_claude_once() {
     assert_eq!(
         v,
         json!({
-            "claude": { "five_hour": { "used_percent": 55.0, "resets": "Dec 18, 6:50pm (Europe/Rome)" }, "week": { "used_percent": 76.0, "resets": "Dec 19, 10pm (Europe/Rome)" }, "seen_at": null },
-            "codex": { "five_hour": { "used_percent": 28.0, "resets_at": resets }, "seen_at": null }
+            "claude": { "five_hour": { "used_percent": 55.0, "resets": "Dec 18, 6:50pm (Europe/Rome)", "estimate": { "state": "few" } }, "week": { "used_percent": 76.0, "resets": "Dec 19, 10pm (Europe/Rome)", "estimate": { "state": "few" } }, "seen_at": null },
+            "codex": { "five_hour": { "used_percent": 28.0, "resets_at": resets, "seen_at": 1797609442550i64, "estimate": { "state": "old" } }, "seen_at": null }
         }),
         "only these fields; Codex's week has reset, so it's left out; Pi can't tell"
     );
@@ -3413,9 +3413,33 @@ fn usage_limits_need_a_login_and_start_claude_once() {
     assert!(runs.ends_with(" -p /usage --output-format json --no-session-persistence\n"), "{runs}");
     assert!(!runs.contains(&s.dir.join("workspace").display().to_string()), "not in a Bot's folder");
     assert!(!s.read("usage-env").contains("AUTH_PASSWORD"));
-    assert!(s.json("GET", "/api/limits", Value::Null)["claude"].is_object());
+    // The readings kept from the runs tell when Claude resets, and the pace: 40 to 55 in the last hour or so.
+    let (now, resets) = (db_now(), db_now() / 1000 + 7200);
+    s.exec("INSERT INTO rate_limit VALUES (?, 'claude', 'five_hour', 0.4, ?, 'allowed')", rusqlite::params![now - 3_700_000, resets]);
+    let five = s.json("GET", "/api/limits", Value::Null)["claude"]["five_hour"].take();
+    assert_eq!((&five["resets_at"], &five["estimate"]["state"], &five["estimate"]["from"]), (&json!(resets * 1000), &json!("lasts"), &json!(now - 3_700_000)), "{five}");
     assert_eq!(s.read("usage-runs").lines().count(), 1, "cached");
     assert_eq!(s.db().query_row("SELECT (SELECT count(*) FROM tasks) + (SELECT count(*) FROM usage)", [], |r| r.get::<_, i64>(0)).unwrap(), 0, "not a run");
+}
+
+/// Review 1 of #6607: what the history tells is for the user logged in; a Bot, or anyone without a password, gets the reading alone.
+#[test]
+fn only_the_user_gets_estimates() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let bot = bot_auth(&s); // from a run, so before `claude` only answers /usage
+    std::fs::write(s.dir.join("bin/claude"), FAKE_USAGE).unwrap();
+    let kept = |s: &Server| s.exec("INSERT INTO rate_limit VALUES (?, 'claude', 'five_hour', 0.4, ?, 'allowed')", rusqlite::params![db_now() - 3_700_000, db_now() / 1000 + 7200]);
+    let plain = json!({ "used_percent": 55.0, "resets": "Dec 18, 6:50pm (Europe/Rome)" });
+    kept(&s);
+    assert!(s.json("GET", "/api/limits", Value::Null)["claude"]["five_hour"]["estimate"].is_object());
+    let (code, text) = s.http_as("GET", "/api/limits", &bot, Value::Null);
+    assert_eq!((code, &serde_json::from_str::<Value>(&text).unwrap()["claude"]["five_hour"]), (200, &plain), "a Bot");
+    let dir = new_dir();
+    std::fs::write(dir.join("bin/claude"), FAKE_USAGE).unwrap();
+    let open = Server::with(dir, &[]);
+    kept(&open);
+    let (code, text) = open.http_as("GET", "/api/limits", "", Value::Null);
+    assert_eq!((code, &serde_json::from_str::<Value>(&text).unwrap()["claude"]["five_hour"]), (200, &plain), "no password");
 }
 
 #[test]

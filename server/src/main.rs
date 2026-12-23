@@ -5,6 +5,7 @@ mod adapters;
 mod backup;
 mod cron;
 mod db;
+mod forecast;
 mod load;
 mod login;
 mod health;
@@ -1125,10 +1126,18 @@ async fn show_stats(State(app): State<AppState>, Extension(user): Extension<User
     Ok(Json(all.await.unwrap_or_default()))
 }
 
-/// How much of each harness's usage windows is used. Harnesses that can't tell are left out.
-async fn usage_limits() -> Json<Value> {
-    let v = tokio::task::spawn_blocking(|| {
-        let list = adapters::installed().into_iter().filter_map(|h| Some((h.to_string(), adapters::limits(h)?)));
+/// How much of each harness's usage windows is used, and for the user when they would run out: what the
+/// history tells is not for a Bot, nor for anyone without a password. Harnesses that can't tell are left out.
+async fn usage_limits(State(app): State<AppState>, Extension(User(user)): Extension<User>) -> Json<Value> {
+    let v = tokio::task::spawn_blocking(move || {
+        let list = adapters::installed().into_iter().filter_map(|h| {
+            let (mut v, now) = (adapters::limits(h)?, db::now());
+            if user {
+                let rows = |win| app.db.readings(h, win, now - forecast::HISTORY);
+                forecast::add(&mut v, &rows("five_hour"), &rows("seven_day"), now);
+            }
+            Some((h.to_string(), v))
+        });
         Value::Object(list.collect())
     });
     Json(v.await.unwrap_or_default())

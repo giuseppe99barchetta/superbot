@@ -177,10 +177,15 @@ export interface UsageRow extends UsageTotals {
   harness: string;
 }
 
+/** When a window would run out at its recent pace (server/src/forecast.rs). `from` (ms): since when the pace is measured. `left`: % unused at the reset. */
+export type Estimate = ({ state: "ends"; from: number; at: number } | { state: "lasts" | "idle"; from: number; left: number } | { state: "out" | "few" | "old" })
+  & { /** Week only: % that can't be used even with every 5-hour window full, and how many windows that is. */ stranded?: { percent: number; windows: number } };
 export interface LimitWindow {
   used_percent: number;
   resets?: string; // Claude: as Claude Code wrote it
-  resets_at?: number; // Codex: ms
+  resets_at?: number; // ms. Claude: once a run has told it
+  seen_at?: number; // ms, with an estimate: when this window was read (a run may have said more than the harness's own reading)
+  estimate?: Estimate; // absent without a password, and on a server from before it
 }
 export interface HarnessLimits {
   five_hour?: LimitWindow;

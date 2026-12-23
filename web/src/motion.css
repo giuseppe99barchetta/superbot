@@ -61,12 +61,12 @@ dialog:is(.dialog, .nb, .cp, .dlg)[open]::backdrop {
 }
 
 /* ---------- Popovers and menus: drop in from their anchor, fade out (MWG animate-to-from-top-layer) ---------- */
-:is(.mp-pop, .slash-pop, .hp-pop):popover-open {
+:is(.mp-pop, .slash-pop, .hp-pop, .lim-pop):popover-open {
   opacity: 1; transform: none; transition: opacity var(--motion-enter) var(--motion-ease-out), transform var(--motion-enter) var(--motion-ease-out), display var(--motion-exit) allow-discrete, overlay var(--motion-exit) allow-discrete;
   @starting-style { opacity: 0; transform: translateY(calc(var(--motion-shift) * .75)) scale(.97); }
 }
-:is(.mp-pop, .slash-pop, .hp-pop) { opacity: 0; transition: opacity var(--motion-exit) var(--motion-ease-in), display var(--motion-exit) allow-discrete, overlay var(--motion-exit) allow-discrete; }
-@media (prefers-reduced-motion: reduce) { :is(.mp-pop, .slash-pop, .hp-pop):popover-open { @starting-style { transform: none; } } }
+:is(.mp-pop, .slash-pop, .hp-pop, .lim-pop) { opacity: 0; transition: opacity var(--motion-exit) var(--motion-ease-in), display var(--motion-exit) allow-discrete, overlay var(--motion-exit) allow-discrete; }
+@media (prefers-reduced-motion: reduce) { :is(.mp-pop, .slash-pop, .hp-pop, .lim-pop):popover-open { @starting-style { transform: none; } } }
 html:not([data-motion-off]) .menu[role="menu"] { animation: m-pop var(--motion-enter) var(--motion-ease-out) backwards; transform-origin: top right; }
 @keyframes m-pop { from { opacity: 0; transform: translateY(calc(var(--motion-shift) * -.5)) scale(calc(1 - var(--motion-shift) / 200px)); } }
 
