@@ -21,7 +21,7 @@ function view(s, hours) {
   if (two === "hidden") Object.assign(anna, { bots: null, name: null });
   if (two === "off") Object.assign(anna, { live: false, tasks: null, mem: { ...anna.mem, now: null }, cpu: { ...anna.cpu, now: null } });
   const available = s.why === "memory" ? 0.9 * G : 7.1 * G, kept = two ? 0 : 0;
-  const v = { at, hours, since: at - at % STEP - (hours === 24 ? 24 * 36e5 - STEP : 36e5 * 24 - STEP), mem: { available, total }, cpu: 0.39, disk: { free: 56e9, total: 100e9 }, warnings: s.warnings ?? [], pressure: { memory: 2, cpu: s.why === "cpu" ? 61 : 12 },
+  const v = { at, hours, since: at - at % STEP - (hours === 24 ? 24 * 36e5 - STEP : 36e5 * 24 - STEP), mem: { available, total }, cpu: 0.39, disk: { free: 56e9, total: 100e9 }, folders: s.empty ? null : 18.5e9, warnings: s.warnings ?? [], pressure: { memory: 2, cpu: s.why === "cpu" ? 61 : 12 },
     limits: { margin: 1.5 * G, weight: 0.75 * G, low: G, memory: 10, cpu: 50, cpuBusy: 40, waitMinutes: 30 }, room: { places: s.why ? 0 : 4, why: s.why ?? null, turn: s.why === "turn" ? "8081" : null },
     sum: { free: available, committed: 1.4e9, margin: 1.5 * G, kept, keptFor: s.kept ? ["8081"] : [], left: available - 1.4e9 - 1.5 * G - (s.kept ? 0.75 * G : 0) }, waits: s.why === "memory" ? { memory: 2 } : {}, caps: { all: s.why === "cap" ? 4 : 0, bot: 0, harness: 0 },
     people: two ? [me, anna] : [me], other: uses(500 * M), unmatched: uses(150 * M), used: uses(5.4e9, 0.39), step: STEP, free: past(at, hours, (x) => (6 - 4 * x) * 1e9), low: [0.9e9, at - 36e5], suggestions: s.tips ? [
@@ -68,9 +68,9 @@ await all([[390, "light"], [390, "dark"], [640, "light"], [768, "dark"], [1280, 
   const seen = await p.locator(".sys-now, .sys-meters .meter:first-child").evaluateAll((a) => a.every((e) => { const b = e.getBoundingClientRect(); return b.top >= 0 && b.bottom <= innerHeight; }));
   ok(seen, `${p.tag}: the answer and the memory show without scrolling`);
   const t = await text(p);
-  ok(/Room for 4 more tasks/.test(t) && /The last backup failed\./.test(t) && /Consider 10 to 12 GB/.test(t) && !/^You\b/m.test(t) && !/GiB/.test(t), `${p.tag}: one person`);
+  ok(/Room for 4 more tasks/.test(t) && /The last backup failed\./.test(t) && /Consider 10 to 12 GB/.test(t) && /Task folders\s+18\.5 GB/.test(t) && !/^You\b/m.test(t) && !/GiB/.test(t), `${p.tag}: one person`);
   const y = await p.locator(".sys h4").evaluateAll((a) => a.map((e) => e.firstChild.textContent.trim()));
-  ok(y.join() === "Room for 4 more tasks,Suggestions,How work is managed,What uses the most,Memory over time", `${p.tag}: order ${y}`);
+  ok(y.join() === "Room for 4 more tasks,Suggestions,How work is managed,Disk space,What uses the most,Memory over time", `${p.tag}: order ${y}`);
   const small = w < 800 ? await p.locator(w === 390 ? ".sys button, .sys summary" : ".sys .link, .sys summary").evaluateAll((a) => a.filter((e) => e.getBoundingClientRect().height < 43.5).map((e) => e.textContent)) : [];
   ok(!small.length, `${p.tag}: targets of 44 px, not ${small}`);
   await p.getByRole("button", { name: "Show all 12 Bots" }).click();

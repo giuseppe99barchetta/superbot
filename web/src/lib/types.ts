@@ -22,6 +22,7 @@ export interface Bot {
   model: string | null;
   effort: string | null;
   profile?: string | null; // context profile; null or absent = full
+  connectors?: boolean; // may use the AI account's connectors; an older server leaves it out
   primary: boolean;
   hidden: boolean;
   unread: boolean;
@@ -307,6 +308,7 @@ export interface LoadView {
   mem: { available: number; total: number } | null;
   cpu: number | null;
   disk: { free: number; total: number } | null;
+  folders?: number | null; // bytes in the tasks' folders; null until they are measured
   warnings: Health["warnings"];
   pressure: { memory: number | null; cpu: number | null };
   limits: { margin: number; weight: number; low: number; memory: number; cpu: number; cpuBusy: number; waitMinutes: number };

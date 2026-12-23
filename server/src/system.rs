@@ -287,6 +287,7 @@ impl Meter {
             "mem": mem.map(|(available, total)| json!({ "available": available, "total": total })),
             "cpu": sampled.then_some(last.cpu),
             "disk": health["disk"],
+            "folders": crate::cleanup::size(),
             "warnings": health["warnings"],
             "pressure": { "memory": p.memory, "cpu": p.cpu },
             "limits": {

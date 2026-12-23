@@ -160,6 +160,7 @@ th > .bar { position: absolute; inset: 0 auto 0 0; background: var(--bg-active);
 .set-bots .t-main { flex: 1; min-width: 0; }
 .set-bots li > .pick > * { min-width: 0; }
 .set-bots .pick select { max-width: 100%; }
+.set-conn { display: inline-flex; align-items: center; gap: 8px; min-height: var(--tap); font-size: var(--t-sm); cursor: pointer; }
 @container set (max-width: 599.98px) {
   .field-step { flex-wrap: wrap; }
   .field-step > label { flex: 1 1 60%; }
@@ -182,7 +183,7 @@ th > .bar { position: absolute; inset: 0 auto 0 0; background: var(--bg-active);
   .btn, .btn-ghost, .seg button, .opt, .stepper button, select, .input { min-height: 44px; }
   .btn-icon, .btn-icon.sm { width: 44px; height: 44px; }
   .stepper button { width: 44px; } .stepper input[type="number"] { min-height: 44px; }
-  .set-bots .pick { width: 100%; justify-content: stretch; } .set-bots .pick select { flex: 1; max-width: none; }
+  .set-bots .pick { width: 100%; flex-wrap: wrap; justify-content: stretch; } .set-bots .pick select { flex: 1 1 160px; max-width: none; }
   .input { width: 100%; }
 }
 .field-switch > .field-text { flex: 1; display: grid; gap: 2px; margin: 0; }

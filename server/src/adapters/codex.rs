@@ -42,6 +42,9 @@ impl Adapter for Codex {
             a.push("resume".into());
         }
         a.extend(["--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox"].map(String::from));
+        if !input.connectors {
+            a.extend(["--disable", "apps"].map(String::from)); // checked on 0.179: no tool of codex_apps is left
+        }
         if let Some(m) = &input.model {
             a.extend(["-m".into(), m.clone()]);
         }

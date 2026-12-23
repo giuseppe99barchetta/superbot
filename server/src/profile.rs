@@ -38,6 +38,9 @@ pub fn note(p: &Profile) -> String {
     }
 }
 
+/// The same for a Bot whose connectors are off.
+pub const NO_CONNECTORS: &str = "- The user's connectors (apps linked to their AI account, like email, calendar or home) are off for you. If a job needs one, say so in your reply; don't look for a way around it.\n";
+
 #[cfg(test)]
 mod tests {
     use super::*;

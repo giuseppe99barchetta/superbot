@@ -428,6 +428,15 @@ def prepare(s):
         drop(os.path.join(C["STATE"], stale))  # copia più vecchia di questo stesso deploy, mai installato
 
 
+def prune():
+    """Tiene le ultime 5 copie del DB: ognuna contiene tutte le chat. Un errore qui non ferma un deploy riuscito."""
+    try:
+        for f in sorted(f for f in os.listdir(C["STATE"]) if re.fullmatch(r"app-\d{8}-\d{6}-pre-deploy\.sqlite", f))[:-5]:
+            drop(os.path.join(C["STATE"], f))
+    except OSError as e:
+        log(f"copie vecchie del DB non tolte: {type(e).__name__}")
+
+
 def drop(p):
     if os.path.lexists(p):
         os.remove(p)
@@ -759,6 +768,7 @@ def deploy_step(s):
         os.replace(tmp, INST)
         for k in PARTS:
             drop(path(k) + ".prev.old")
+        prune()
         if REPLACE:  # solo a verifica riuscita; se fallisce il deploy resta valido: botd tiene il lock, il bridge non parte
             err = drop_bridge_cron()
             return finish(s, f"SuperBot aggiornato a {s['commit']}: servizio attivo, {s['bots']} Bot, login ok, Telegram ora in botd. Backup del DB fatto." +

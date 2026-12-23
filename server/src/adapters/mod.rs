@@ -103,6 +103,8 @@ pub struct RunInput {
     pub effort: Option<String>,
     /// What to load on top of the instructions; None = everything. Only some harnesses can apply it.
     pub profile: Option<crate::profile::Profile>,
+    /// The connectors of the user's AI account. Without them Claude Code loads no MCP server at all.
+    pub connectors: bool,
     pub env: HashMap<String, String>,
     /// A private folder for this Bot's harness files.
     pub state_dir: PathBuf,
@@ -685,6 +687,7 @@ mod tests {
             model: None,
             effort: None,
             profile: None,
+            connectors: true,
             env: HashMap::from([("CODEX_HOME".to_string(), home.display().to_string())]),
             state_dir: home.clone(),
             notes: None,
@@ -700,6 +703,9 @@ mod tests {
         codex.launch(&input(Some("no-such-thread")), &mut Vec::new());
         assert!(usage(&mut codex, &turn(100, 50, 5)).is_empty());
         assert_eq!(usage(&mut codex, &turn(130, 60, 9)), [(30, 4, 10, None)]);
+        // Connectors off: also when a thread goes on.
+        let args = codex.launch(&RunInput { connectors: false, ..input(Some("t")) }, &mut Vec::new()).args.join(" ");
+        assert!(args.starts_with("exec resume ") && args.ends_with(" --disable apps -- t -"), "{args}");
     }
 
     // The Reviewer's cases (03-review-C1.md): base (100,50,10) in the session file, then the run's totals.
@@ -723,6 +729,7 @@ mod tests {
             model: None,
             effort: None,
             profile: None,
+            connectors: true,
             env: HashMap::from([("CODEX_HOME".to_string(), home.display().to_string())]),
             state_dir: home.clone(),
             notes: None,
@@ -890,7 +897,7 @@ for a; do [ "$last" = --append-system-prompt-file ] && { cat "$a" > system; stat
         let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
         RunInput {
             prompt: prompt.into(), system: "SECRET-system\nline two".into(), session_id: session.map(String::from), cwd: dir.into(),
-            model: Some("m1".into()), effort: Some("high".into()), profile: None,
+            model: Some("m1".into()), effort: Some("high".into()), profile: None, connectors: true,
             env: HashMap::from([("PATH".into(), path), ("CODEX_HOME".into(), dir.display().to_string())]), state_dir: dir.join("bot"), notes: None,
         }
     }

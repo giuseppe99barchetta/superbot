@@ -83,16 +83,15 @@ impl Adapter for Claude {
             a.extend(["--input-format", "stream-json", "--replay-user-messages"].map(String::from));
         }
         // A context profile: what is not loaded is not re-read on every call. Limited tools always come with no MCP (see profile.rs).
-        if let Some(p) = &input.profile {
-            if let Some(t) = &p.tools {
-                a.extend(["--tools".into(), t.join(",")]);
-            }
-            if p.tools.is_some() || !p.mcp {
-                a.push("--strict-mcp-config".into());
-            }
-            if !p.skills {
-                a.push("--disable-slash-commands".into());
-            }
+        let p = input.profile.as_ref();
+        if let Some(t) = p.and_then(|p| p.tools.as_ref()) {
+            a.extend(["--tools".into(), t.join(",")]);
+        }
+        if !input.connectors || p.is_some_and(|p| p.tools.is_some() || !p.mcp) {
+            a.push("--strict-mcp-config".into());
+        }
+        if p.is_some_and(|p| !p.skills) {
+            a.push("--disable-slash-commands".into());
         }
         let stdin = if input.notes.is_some() { line(&input.prompt, None) } else { input.prompt.clone() };
         Launch { args: a, stdin: Some(stdin), file: Some((file, input.system.clone())) }
@@ -468,15 +467,19 @@ mod tests {
 
     #[test]
     fn a_profile_limits_tools_mcp_and_skills() {
-        let input = |profile| RunInput {
-            prompt: "go".into(), system: String::new(), session_id: None, cwd: ".".into(), model: None, effort: None, profile,
+        let input = |profile, connectors| RunInput {
+            prompt: "go".into(), system: String::new(), session_id: None, cwd: ".".into(), model: None, effort: None, profile, connectors,
             env: Default::default(), state_dir: ".".into(), notes: None,
         };
-        let args = |p| Claude::default().launch(&input(p), &mut Vec::new()).args.join(" ");
+        let args = |p| Claude::default().launch(&input(p, true), &mut Vec::new()).args.join(" ");
         assert!(!args(None).contains("--tools") && !args(None).contains("--strict-mcp-config"));
         let chat = args(crate::profile::get("chat"));
         assert!(chat.ends_with("--tools Bash,Read,WebFetch,WebSearch --strict-mcp-config --disable-slash-commands"), "{chat}");
         assert!(!args(crate::profile::get("developer")).contains("--disable-slash-commands"));
+        // Connectors off: only MCP goes, and the switch is there once.
+        let off = |p| Claude::default().launch(&input(p, false), &mut Vec::new()).args.join(" ");
+        assert!(off(None).ends_with(" --strict-mcp-config") && !off(None).contains("--tools"), "{}", off(None));
+        assert_eq!(off(crate::profile::get("chat")).matches("--strict-mcp-config").count(), 1);
     }
 
     #[test]

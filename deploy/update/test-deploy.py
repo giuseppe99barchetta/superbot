@@ -257,10 +257,20 @@ def prepared(i, ok):
     ok(i.running() == i.old and "Rollback fatto" in i.notes()[-1], "and the rollback works")
 
 
+def copies(i, ok):
+    """A finished deploy keeps the last 5 copies of the DB, its own included, and touches no other file"""
+    old = [f"app-2020010{n}-000000-pre-deploy.sqlite" for n in range(1, 8)]
+    for f in (*old, "app-mine.sqlite", "notes.txt"):
+        write(f"{i.T}/state/{f}", "x")
+    i.run("deploy.sh"); i.step()
+    left = sorted(f for f in os.listdir(f"{i.T}/state") if f.endswith("-pre-deploy.sqlite"))
+    ok(i.running() == i.new and len(left) == 5 and left[:4] == old[-4:] and left[4] > "app-2026", f"the last 5 stay: {left}")
+    ok(all(os.path.exists(f"{i.T}/state/{f}") for f in ("app-mine.sqlite", "notes.txt")), "other files stay")
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--serve"]:
         serve(int(sys.argv[2]), sys.argv[3])
-    for f in (waits, uncertain, stale, changed, full, interrupted, dead, other_line, prepared):
+    for f in (waits, uncertain, stale, changed, full, interrupted, dead, other_line, prepared, copies):
         scenario(f)
     print("FAILED" if failed else "ALL OK")
     sys.exit(bool(failed))

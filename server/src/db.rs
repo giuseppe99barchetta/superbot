@@ -20,6 +20,8 @@ pub struct Bot {
     pub effort: Option<String>,
     /// Context profile (see profile.rs); None = full.
     pub profile: Option<String>,
+    /// May use the connectors of the user's AI account (mail, calendar, home).
+    pub connectors: bool,
     #[serde(skip)]
     pub session_id: Option<String>,
     pub primary: bool,
@@ -362,6 +364,7 @@ pub struct BotPatch {
     pub model: Option<Option<String>>,
     pub effort: Option<Option<String>>,
     pub profile: Option<Option<String>>,
+    pub connectors: Option<bool>,
     pub session_id: Option<Option<String>>,
     pub hidden: Option<bool>,
     pub unread: Option<bool>,
@@ -383,6 +386,7 @@ fn bot_row(r: &Row) -> rusqlite::Result<Bot> {
         model: r.get("model")?,
         effort: r.get("effort")?,
         profile: r.get("profile")?,
+        connectors: r.get("connectors")?,
         session_id: r.get("session_id")?,
         primary: r.get("primary_bot")?,
         hidden: r.get("hidden")?,
@@ -964,6 +968,9 @@ impl Db {
         let _ = c.execute("ALTER TABLE messages ADD COLUMN from_bot TEXT", []);
         let _ = c.execute("ALTER TABLE bots ADD COLUMN effort TEXT", []);
         let _ = c.execute("ALTER TABLE bots ADD COLUMN profile TEXT", []);
+        // On for the Bots that were there, and for one an older version makes: they had them. `create_bot` turns it off.
+        let _ = c.execute("ALTER TABLE bots ADD COLUMN connectors INTEGER NOT NULL DEFAULT 1", []);
+        c.prepare("SELECT connectors FROM bots LIMIT 0")?;
         let _ = c.execute("ALTER TABLE messages ADD COLUMN reply_to INTEGER", []);
         for col in [
             "title TEXT", "project TEXT", "dir TEXT", "repo TEXT", "lock TEXT", "model TEXT", "harness TEXT", "session_id TEXT",
@@ -1206,7 +1213,7 @@ impl Db {
         let id = crate::short_id();
         self.c()
             .execute(
-                "INSERT INTO bots (id, name, color, shape, harness, model, primary_bot, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO bots (id, name, color, shape, harness, model, primary_bot, connectors, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)",
                 params![id, name, color, shape, harness, model, primary, now()],
             )
             .unwrap();
@@ -1225,6 +1232,7 @@ impl Db {
         if let Some(v) = p.model { set("model", &v) }
         if let Some(v) = p.effort { set("effort", &v) }
         if let Some(v) = p.profile { set("profile", &v) }
+        if let Some(v) = p.connectors { set("connectors", &v) }
         if let Some(v) = p.session_id { set("session_id", &v) }
         if let Some(v) = p.hidden { set("hidden", &v) }
         if let Some(v) = p.unread { set("unread", &v) }
@@ -1589,6 +1597,17 @@ impl Db {
     }
 
     // Tasks
+
+    /// Runs `f` if every task in this folder of `dirs`, or in one inside it, ended before `before`; None if not, or if no
+    /// task is known there. No task can be added, continued or started meanwhile: each needs the database first.
+    pub fn if_over<T>(&self, dirs: &Path, folder: &str, before: i64, f: impl FnOnce() -> T) -> Option<T> {
+        let c = self.c();
+        let own = format!("{}/", dirs.display());
+        let sql = "SELECT count(*) > 0 AND total(status IN ('queued', 'running') OR coalesce(finished_at, created_at) > ?3) = 0
+            FROM (SELECT status, finished_at, created_at, coalesce(dir, ?1 || id) || '/' AS d FROM tasks) WHERE substr(d, 1, length(?2)) = ?2";
+        let over = c.query_row(sql, params![own, format!("{own}{folder}/"), before], |r| r.get(0)).unwrap_or(false);
+        over.then(f)
+    }
 
     /// Queues a task for Bot `to`, by default in its own folder under `dirs`. If the same one is still
     /// open, returns that and `false`: a command repeated after a timeout must not repeat the work.
@@ -3873,5 +3892,28 @@ mod tests {
         let db = Db::open(&path).unwrap();
         println!("200k: open with rebuild {:.0} ms, search p95 {:.2} ms", t.elapsed().as_secs_f64() * 1000.0, p95(&db));
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// From the last release: its Bots keep their connectors, new ones have none, the next start changes nothing,
+    /// and the version before still reads and adds Bots.
+    #[test]
+    fn connectors_stay_on_only_for_the_bots_that_were_there() {
+        let path = std::env::temp_dir().join(format!("botd-connectors-{}.sqlite", std::process::id()));
+        for schema in [include_str!("../tests/old_schema.sql"), include_str!("../tests/release_schema.sql")] {
+            let _ = std::fs::remove_file(&path);
+            Connection::open(&path).unwrap().execute_batch(schema).unwrap();
+            let add = "INSERT INTO bots (id, name, color, shape, harness, created_at) VALUES (?, 'Same', '', '', 'claude', 1)";
+            Connection::open(&path).unwrap().execute(add, ["was"]).unwrap();
+            let db = Db::open(&path).unwrap();
+            assert!(db.bots().iter().all(|b| b.connectors));
+            let new = db.create_bot("New", "c", "s", "claude", None, false).id;
+            db.update_bot("was", BotPatch { connectors: Some(false), ..Default::default() });
+            db.c().execute(add, ["by-the-old-version"]).unwrap();
+            drop(db);
+            let db = Db::open(&path).unwrap();
+            let on = |id: &str| db.bot(id).unwrap().connectors;
+            assert!(!on(&new) && !on("was") && on("by-the-old-version"));
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 }

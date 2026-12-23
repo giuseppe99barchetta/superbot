@@ -78,11 +78,11 @@ pub fn unlink(dir: &OwnedFd, n: &str, folder: bool) -> Result<()> {
     check(unsafe { libc::unlinkat(dir.as_raw_fd(), c.as_ptr(), if folder { libc::AT_REMOVEDIR } else { 0 }) }).map(|_| ())
 }
 
-/// Renames `from` to `to`, both in `dir`.
-pub fn rename(dir: &OwnedFd, from: &str, to: &str) -> Result<()> {
+/// Moves `from` of `dir` to `to` of `into`.
+pub fn rename(dir: &OwnedFd, from: &str, into: &OwnedFd, to: &str) -> Result<()> {
     let (a, b) = (name(from)?, name(to)?);
-    // SAFETY: a valid folder fd and NUL-terminated names.
-    check(unsafe { libc::renameat(dir.as_raw_fd(), a.as_ptr(), dir.as_raw_fd(), b.as_ptr()) }).map(|_| ())
+    // SAFETY: valid folder fds and NUL-terminated names.
+    check(unsafe { libc::renameat(dir.as_raw_fd(), a.as_ptr(), into.as_raw_fd(), b.as_ptr()) }).map(|_| ())
 }
 
 /// Removes the folder `n` of `dir` and all it holds. Every step from an open folder: links inside go as

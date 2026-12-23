@@ -5330,6 +5330,59 @@ fn a_context_profile_limits_what_claude_loads_and_tells_the_bot() {
 }
 
 #[test]
+fn connectors_are_off_for_new_bots_and_only_the_user_turns_them_on() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let last = |b: &str| s.read("args").lines().rfind(|l| l.starts_with(b)).unwrap().to_string();
+    let say = |b: &str| {
+        s.user(b, "go");
+        s.idle();
+        last(b)
+    };
+    let note = "connectors (apps linked to their AI account";
+    // A Bot from before the choice has them, as it always did.
+    let (ben, cy) = (s.bot("Ben"), s.bot_on("Cy", "codex"));
+    assert_eq!(s.json("GET", "/api/bots", Value::Null).as_array().unwrap().iter().find(|b| b["id"] == json!(ben)).unwrap()["connectors"], true);
+    assert!(!say(&ben).contains("--strict-mcp-config") && !say(&cy).contains("--disable apps") && !last(&ben).contains(note));
+    // Off: in chats, on a resumed session too, whatever the context profiles say.
+    let off = |b: &str| assert_eq!(s.json("PATCH", &format!("/api/bots/{b}"), json!({ "connectors": false }))["connectors"], false);
+    off(&ben);
+    off(&cy);
+    s.json("PUT", "/api/settings", json!({ "context_profiles": false }));
+    let (b, c) = (say(&ben), say(&cy));
+    assert!(b.contains("--resume") && b.contains("--strict-mcp-config") && !b.contains("--tools"), "{b}");
+    assert!(c.contains("--disable apps"), "{c}");
+    assert!(s.raw_runs(&ben).last().unwrap().contains(note) && s.raw_runs(&cy).last().unwrap().contains(note), "told as a change of the rules");
+    // In a task and in a routine.
+    let r = s.json("POST", &format!("/api/bots/{ben}/routines"), json!({ "name": "r", "cron": "0 0 1 1 *", "instruction": "check" }));
+    let runs = s.read("args").lines().count();
+    s.json("POST", &format!("/api/routines/{}/test", r["id"].as_str().unwrap()), json!({}));
+    until("the routine", || s.read("args").lines().count() > runs);
+    s.idle();
+    assert!(last(&ben).contains("--strict-mcp-config"));
+    let a = s.primary();
+    s.script(&a, r#"case "$PROMPT" in *token) echo "$BOT_TOKEN" > "$FAKE_DIR/token";; esac; case "$PROMPT" in *hand) botctl delegate Ben "do it";; esac; say ok"#);
+    let runs = s.read("args").lines().filter(|l| l.starts_with(&ben)).count();
+    s.user(&a, "hand");
+    until("the task", || s.read("args").lines().filter(|l| l.starts_with(&ben)).count() > runs);
+    s.idle();
+    assert!(last(&ben).contains("--strict-mcp-config"), "{}", last(&ben));
+    // New Bots: off, the first one too.
+    let new = s.json("POST", "/api/bots", json!({ "name": "Dee", "connectors": true }));
+    assert_eq!(new["connectors"], false);
+    assert!(last(&a).contains("--strict-mcp-config") && last(&a).contains(note));
+    // A Bot can't turn its own on.
+    s.user(&a, "token");
+    s.idle();
+    let token = format!("Bearer {}", s.read("token").trim());
+    let path = format!("/api/bots/{ben}");
+    assert_eq!(s.http_as("PATCH", &path, &token, json!({ "connectors": true })).0, 403);
+    assert_eq!(s.http("PATCH", &path, json!({ "connectors": "yes" })).0, 400);
+    assert_eq!(s.json("PATCH", &path, json!({ "name": "Ben" }))["connectors"], false, "a change of something else leaves it");
+    assert_eq!(s.json("PATCH", &path, json!({ "connectors": true }))["connectors"], true);
+    assert!(!say(&ben).contains("--strict-mcp-config"));
+}
+
+#[test]
 fn only_the_user_opens_a_screen_view() {
     let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
     let path = format!("/api/bots/{}/screen", s.primary());

@@ -260,11 +260,16 @@
                 <select id="set-{b.id}-profile" aria-label="{b.name}'s context profile" onchange={async (e) => { if (!(await store.patchBot({ profile: e.currentTarget.value || null }, b.id))) profRev++; }}>
                   {#each PROFILES as [v, label] (v)}<option value={v} selected={v === (b.profile ?? "")}>{label}</option>{/each}
                 </select>
-              {/key}{/if}</span>
+              {/key}{/if}
+              {#if b.connectors != null && (b.harness === "claude" || b.harness === "codex")}
+                <label class="set-conn"><input type="checkbox" role="switch" id="set-{b.id}-conn" aria-label="{b.name}'s connectors" checked={b.connectors}
+                  onchange={async (e) => { const el = e.currentTarget; if (!(await store.patchBot({ connectors: el.checked }, b.id))) el.checked = !el.checked; }} />Connectors</label>
+              {/if}</span>
           </li>
         {/each}
       </ul>
       <p class="fine">Context profile (Claude Code only): what a Bot loads on every call. Full is everything. The others give it fewer built-in tools and no MCP servers, so each call re-reads less; Coordinator and Chat also drop skills. A Bot can't use what its profile leaves out: it says so and stops. Applies from its next message.</p>
+      <p class="fine">Connectors (Claude Code and Codex): the apps linked to your AI account, like email, calendar or home. Off, the Bot can't use them in chats, tasks or routines; on Claude Code that leaves out every other MCP server too. New Bots start with them off, and only you can turn them on.</p>
     </section>
 
     <section id="set-secrets" class="set-sec" hidden={!store.password || !shown("secrets")} aria-label="Secrets">

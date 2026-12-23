@@ -405,7 +405,7 @@ impl App {
             if t.is_empty() { m.question.and_then(|q| q["title"].as_str().map(String::from)).unwrap_or_default() } else { t }
         });
         let mut v = json!({
-            "id": b.id, "name": b.name, "color": b.color, "shape": b.shape, "harness": b.harness, "model": b.model, "effort": b.effort, "profile": b.profile,
+            "id": b.id, "name": b.name, "color": b.color, "shape": b.shape, "harness": b.harness, "model": b.model, "effort": b.effort, "profile": b.profile, "connectors": b.connectors,
             "primary": b.primary, "hidden": b.hidden, "unread": b.unread, "preview": preview.unwrap_or_default(), "working": false,
         });
         v["active"] = json!(st.active(&b.id));
@@ -996,6 +996,7 @@ impl App {
                 model: model.clone(),
                 effort: effort.clone(),
                 profile,
+                connectors: bot.connectors,
                 env,
                 state_dir: self.bot_dir(&bot.id),
                 notes: None,
@@ -1199,7 +1200,7 @@ impl App {
         let (model, effort, _) = prev.and_then(|id| self.db.last_run(id)).unwrap_or_default();
         let run = RunInput {
             prompt: "/compact".into(), system: input.system.clone(), session_id: input.session_id.clone(), cwd: input.cwd.clone(),
-            model: model.or(input.model.clone()), effort: effort.or(input.effort.clone()), profile: None, env: input.env.clone(), state_dir: input.state_dir.clone(), notes: None,
+            model: model.or(input.model.clone()), effort: effort.or(input.effort.clone()), profile: None, connectors: input.connectors, env: input.env.clone(), state_dir: input.state_dir.clone(), notes: None,
         };
         let (model, effort) = (run.model.clone(), run.effort.clone());
         let (started, mut used, mut cost, mut detail, mut failed, mut compacted, mut heard) = (std::time::Instant::now(), [0u64; 3], None::<f64>, None::<Box<UsageDetail>>, false, false, false);
@@ -2712,7 +2713,10 @@ impl App {
             false if self.screens.is_some() => OWN_BROWSER.to_string(),
             false => String::new(),
         };
-        let limits = profile.as_ref().map(profile::note).unwrap_or_default();
+        let mut limits = profile.as_ref().map(profile::note).unwrap_or_default();
+        if !bot.connectors && ["claude", "codex"].contains(&bot.harness.as_str()) {
+            limits += profile::NO_CONNECTORS;
+        }
         let secrets = crate::secrets::prompt(&botctl);
         let ws = dir.unwrap_or(&self.cfg.workspace).display().to_string();
         let outbox = self.cfg.workspace.join("outbox").display().to_string();
@@ -2948,7 +2952,7 @@ fn prev_v2(r: &Route) -> Option<router::PrevV2> {
 }
 
 /// A git command in `dir`: no shell, no optional locks, no secrets, 10 s at most; its stdout.
-fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let mut c = std::process::Command::new("git");
     c.arg("-C").arg(dir).arg("--no-optional-locks").args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).no_secrets();
     adapters::run_limited(c, Duration::from_secs(10))
@@ -2956,7 +2960,7 @@ fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
 
 /// Is `dir` itself the top of a git work tree? Git also answers for a repository around it (a task folder inside a
 /// checkout), whose state says nothing about the task.
-fn own_repo(dir: &Path) -> bool {
+pub(crate) fn own_repo(dir: &Path) -> bool {
     let top = git(dir, &["rev-parse", "--show-toplevel"]).and_then(|o| Path::new(String::from_utf8_lossy(&o).trim_end()).canonicalize().ok());
     top.is_some() && top == dir.canonicalize().ok()
 }

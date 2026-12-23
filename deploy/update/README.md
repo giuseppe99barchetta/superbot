@@ -24,7 +24,7 @@ It needs `python3` 3.11+, `cron`, and a systemd service with `Restart=always`. `
 
 Order: read the diff `installed..origin/main` → `prepare.sh --expect <that sha>` → approval → `deploy.sh`.
 
-State (`run.json`, `installed.json`, `deploy.log`, `deploy.lock`, DB backups) lives in `STATE`.
+State (`run.json`, `installed.json`, `deploy.log`, `deploy.lock`, DB backups) lives in `STATE`. Each finished deploy keeps the last 5 DB backups and deletes the older ones.
 
 The build runs the new code (npm and build scripts, tests) as the calling user, with its access to the data and credentials: that is why only an approved sha is built.
 

@@ -169,6 +169,12 @@
       <li><b>Your caps</b><span>{caps || "None"} <button type="button" class="link" onclick={() => store.openSettings("limits")}>Change in Limits</button></span></li>
     </ul>
 
+    {#if v.folders !== undefined}
+      <h4>Disk space</h4>
+      <ul class="stat-list" role="list"><li><b>Task folders</b><span>{v.folders == null ? "Not measured yet" : gb(v.folders)}</span></li></ul>
+      <p class="fine">Three days after a task ends, its target, node_modules, .venv, .cache and .pytest_cache folders are removed if git ignores them. Nothing else is deleted.</p>
+    {/if}
+
     <h4>What uses the most</h4>
     {#if top}<p class="fine">{top.name} uses the most: {top[measure].avg != null ? `${amount(measure, top[measure].avg)} on average` : `${amount(measure, top[measure].now)} now`}.</p>{/if}
     <div class="sys-segs">

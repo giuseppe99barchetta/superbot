@@ -3,6 +3,7 @@
 
 mod adapters;
 mod backup;
+mod cleanup;
 mod cron;
 mod db;
 mod forecast;
@@ -326,6 +327,7 @@ async fn main() {
     push::start(app.clone());
     backup::start(app.clone());
     recall::start(app.clone(), restored);
+    cleanup::start(app.clone());
     if app.screens.is_some() {
         // agent-browser and agent-desktop in a Bot's PATH are botctl: it gets the screen, then runs the real tool.
         let shims = app.shims_dir();
@@ -628,6 +630,11 @@ fn bot_patch(v: &Value) -> Res<BotPatch> {
         }
         Value::String(_) => return Err(bad("Invalid effort")),
         _ => {}
+    }
+    match &v["connectors"] {
+        Value::Null => {}
+        Value::Bool(on) => p.connectors = Some(*on),
+        _ => return Err(bad("connectors must be true or false")),
     }
     match &v["profile"] {
         Value::Null if v.get("profile").is_some() => p.profile = Some(None),

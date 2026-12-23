@@ -550,7 +550,7 @@ async fn download(tg: &Tg, file_path: &str, data_dir: &std::path::Path, bot: &st
         Ok(m) if m.is_file() && m.nlink() == 1 => return fail("oltre 20 MB"),
         _ => return fail("file scaricato non valido"),
     }
-    if file.sync_all().and_then(|_| at::rename(&dir, &part, name)).is_err() {
+    if file.sync_all().and_then(|_| at::rename(&dir, &part, &dir, name)).is_err() {
         return fail("file non salvato");
     }
     for old in at::names(&dir).into_iter().filter(|n| n.starts_with(".part")) {
@@ -1427,7 +1427,7 @@ mod tests {
     fn the_menu_follows_telegrams_limits() {
         let bot = |name: &str, hidden: bool| crate::db::Bot {
             id: name.into(), name: name.into(), color: String::new(), shape: String::new(), harness: "pi".into(), model: None, effort: None,
-            profile: None, session_id: None, primary: false, hidden, unread: false, created_at: 0,
+            profile: None, connectors: false, session_id: None, primary: false, hidden, unread: false, created_at: 0,
         };
         let names = |bots: &[crate::db::Bot]| command_list(bots).into_iter().map(|c| c.0).collect::<Vec<_>>();
         let fixed = FIXED.len();
