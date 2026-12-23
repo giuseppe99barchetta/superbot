@@ -9,12 +9,14 @@
   import { HARNESS_NAMES, hhmm, money, plural, shortly, sumCost } from "../lib/format.ts";
   import { midnight, nextMidnight } from "../lib/today.ts";
   import type { UsageRow } from "../lib/types.ts";
+  import { groups } from "../lib/pending.ts";
   import { at, dayStart, events, inProject, jobs, merge, over, pile, type Event } from "../lib/bridge.ts";
   import Avatar from "./Avatar.svelte";
   import BotPeek from "./BotPeek.svelte";
   import BridgeMap from "./BridgeMap.svelte";
   import DayLanes from "./DayLanes.svelte";
   import DecisionPile from "./DecisionPile.svelte";
+  import PendingList from "./PendingList.svelte";
   import Icon from "./Icon.svelte";
   import TaskList from "./TaskList.svelte";
   import TaskPeek from "./TaskPeek.svelte";
@@ -39,6 +41,8 @@
   const cards = $derived(everyCard.filter(mine));
   const waiting = $derived(store.cards.filter(mine));
   const other = $derived(store.cards.length - waiting.length);
+  const pending = $derived((store.pending?.items ?? []).filter(mine));
+  const todo = $derived(groups(pending, clock).todo.length);
   const now = $derived(show ? at({ bots: store.bots, jobs: all, cards }, t, midnight(t ?? end)) : whole);
   /** Bots busy in what isn't on show. */
   const away = $derived(new Set(show ? store.bots.filter((b) => !["work", "wait"].includes(now.bots[b.id].st) && ["work", "wait"].includes(whole.bots[b.id].st)).map((b) => b.id) : []));
@@ -51,11 +55,12 @@
 
   let width = $state(0);
   const roomy = $derived(width >= 860); // as in bridge.css: the decisions and the day show next to the map or the tasks
-  const tab = $derived(store.part);
-  const PARTS: [Part, string][] = [["map", "Map"], ["decide", "Decide"], ["tasks", "Tasks"], ["day", "Day"]];
+  // What is pending is only about now, and on a phone it is under the decisions.
+  const tab = $derived<Part>(store.part !== "pending" ? store.part : !roomy ? "decide" : live ? "pending" : "map");
+  const PARTS: [Part, string][] = [["map", "Map"], ["decide", "Decide"], ["tasks", "Tasks"], ["day", "Day"], ["pending", "Pending"]];
   let mode = $state<"map" | "list">("map");
   let still = $state(false);
-  let decide = $state<DecisionPile>(), slider = $state<HTMLInputElement>();
+  let decide = $state<DecisionPile>(), list = $state<PendingList>(), slider = $state<HTMLInputElement>();
   const top = $derived(pile(waiting, store.later)[0]);
   const peek = $derived(store.peek ? store.bot(store.peek) : undefined);
   const panel = $derived(loaded && (!!peek || store.tasksSel !== null || store.usageOpen));
@@ -139,6 +144,14 @@
     await tick();
     if (id !== undefined) decide?.front(id); else decide?.focus();
   }
+  /** Where there is room the list takes the map's place; on a phone it is further down in Decide. */
+  async function showPending() {
+    stop(); t = null;
+    store.bridge("pending");
+    if (roomy) return;
+    await tick();
+    list?.focus();
+  }
   $effect(() => { if (store.wantDecisions && loaded) { store.wantDecisions = false; untrack(() => { if (!waiting.length) store.onlyProject = ""; showDecisions(); }); } });
   function keydown(e: KeyboardEvent) {
     if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || document.querySelector("dialog[open], :popover-open, .menu")) return;
@@ -152,6 +165,7 @@
   const thread = (e: Event) => (e.thread ? store.requests[e.thread] : undefined);
 </script>
 
+{#snippet left()}<PendingList bind:this={list} items={pending} grants={(store.pending?.grants ?? []).filter(mine)} other={groups(store.pending?.items ?? [], clock).todo.length - todo} now={clock} {say} showAll={() => { choose(""); tick().then(() => list?.focus()); }} />{/snippet}
 <svelte:window onkeydown={keydown} />
 <svelte:document onvisibilitychange={() => { if (document.visibilityState === "visible") loadUsage(); }} />
 <main class="main view bridge" id="main" data-tab={tab} data-live={live} data-panel={panel} bind:clientWidth={width}>
@@ -161,6 +175,7 @@
       {#if loaded}
         <div class="nums" role="group" aria-label={live ? "Now" : `At ${hhmm(t!)}`}>
           {#each nums as [k, n, word] (k)}{#if n || k === "run" || on(k)}<button type="button" data-k={k} aria-pressed={k === "wait" ? undefined : on(k)} onclick={() => pick(k)}><b class="num">{n}</b> {word}</button>{/if}{/each}
+          {#if live && todo}<button type="button" data-k="todo" aria-pressed={roomy ? tab === "pending" : undefined} onclick={showPending}><b class="num">{todo}</b> to do</button>{/if}
           <button type="button" data-k="cost" title={live ? "Every run since midnight, at API prices" : "What was over by then, at API prices"} aria-pressed={store.usageOpen} onclick={() => (store.usageOpen ? store.closeSide() : store.openUsage())}><b class="num">{cost == null ? "—" : money(cost)}</b> {live ? "today" : `by ${hhmm(t!)}`}</button>
         </div>
       {:else}<p class="view-sub">{failed ? "Couldn't load" : "Loading"}</p>{/if}
@@ -168,7 +183,7 @@
     {#if store.openProjects.length}<select class="br-proj" data-on={!!show} aria-label="Project" value={show} onchange={(e) => choose(e.currentTarget.value)}>
       <option value="">All projects</option>{#each store.openProjects as p (p.id)}<option value={p.id}>{p.name}</option>{/each}<option value="none">No project</option></select>{/if}
     <div class="seg" role="group" aria-label="Show">
-      {#each PARTS as [v, label] (v)}<button type="button" class:only-narrow={v === "decide" || v === "day"} aria-pressed={tab === v || (roomy && v === "map" && tab !== "tasks")} onclick={() => store.bridge(v)}>{label}{#if v === "decide" && now.open.length}{" "}<span class="num">{now.open.length}</span>{/if}{#if v === "decide" && live && other}{" "}<span class="num dec-more" aria-hidden="true">+{other}</span><span class="sr-only">, {other} in other projects</span>{/if}</button>{/each}
+      {#each PARTS.filter(([v]) => roomy || v !== "pending") as [v, label] (v)}<button type="button" class:only-narrow={v === "decide" || v === "day"} aria-pressed={tab === v || (roomy && v === "map" && tab !== "tasks" && tab !== "pending")} onclick={() => (v === "pending" ? showPending() : store.bridge(v))}>{label}{#if v === "decide" && now.open.length}{" "}<span class="num">{now.open.length}</span>{/if}{#if v === "decide" && live && other}{" "}<span class="num dec-more" aria-hidden="true">+{other}</span><span class="sr-only">, {other} in other projects</span>{/if}</button>{/each}
     </div>
   </header>
   <p class="sr-only" role="status">{said}</p>
@@ -182,8 +197,8 @@
     <p class="notice br-paused" role="status"><Icon name="clock" /><span><b>{HARNESS_NAMES[h] ?? h} is paused</b> until {hhmm(until)}: the plan's limit is reached. Its tasks wait.</span></p>
   {/each}
   <div class="br-body" data-wide={wide}>
-    <section class="br-map" aria-label={tab === "tasks" ? "Tasks" : "Map"}>
-      {#if tab === "tasks"}<TaskList {now} all={everyJob} {mine} clock={cursor} />{:else}
+    <section class="br-map" aria-label={tab === "tasks" ? "Tasks" : tab === "pending" ? "Pending" : "Map"}>
+      {#if tab === "tasks"}<TaskList {now} all={everyJob} {mine} clock={cursor} />{:else if tab === "pending"}<div class="pd-wide">{@render left()}</div>{:else}
       <div class="map-tools">
         <button type="button" class="btn-icon" aria-label="Show as {mode === 'map' ? 'list' : 'map'}" title="Show as {mode === 'map' ? 'list' : 'map'}" onclick={() => (mode = mode === "map" ? "list" : "map")}><Icon name={mode === "map" ? "tasks" : "bridge"} /></button>
         {#if mode === "map" && live && !offline && store.motion && level() === "full" && (now.running.length || now.open.length)}
@@ -217,6 +232,7 @@
       <section class="br-decide" aria-label="Decisions">
         {#if live}<DecisionPile bind:this={decide} cards={waiting} jobs={everyJob} now={clock} {say} />
           {#if other}<p class="br-other"><Icon name="bell" /><span>{plural(other, "decision")} in other projects</span><button type="button" class="btn" onclick={showAll}>Show all</button></p>{/if}
+          {#if !roomy}{@render left()}{/if}
         {:else}
           <h2>Waiting at {hhmm(t!)}</h2>
           {#if now.open.length}<ul class="was" role="list">{#each now.open as c (c.id)}{@const b = store.bot(c.bot)}

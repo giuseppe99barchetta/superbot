@@ -51,6 +51,11 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
   botctl approve --work "<all you will do>"        The same, once for the whole request: valid for 3 days for every Bot on it, only for what
                                                    the text names (repository, branch, actions). Only from the chat that got the request
   botctl approved                                  What the user approved in advance for the request you work on. Read it before you ask
+  botctl pending                                   What is left for the user: waiting, put off, in progress
+  botctl pending add "<what, in one line>" [--until YYYY-MM-DD]
+                                                   Leave something to the user, or put it off to that day. They see it on the Bridge
+  botctl pending later <id> <YYYY-MM-DD>           Put it off
+  botctl pending done <id>                         It's finished
   botctl bot create --name N [--harness claude|codex] [--model M] [--color #hex] [--shape S] [--job "text"]
                                                    Primary Bot only: create a Bot. Waits for the user's approval; at most 3 a day
   botctl update --check                            Running version, new commits on origin/main, update phase (JSON)
@@ -261,6 +266,22 @@ fn run(args: &[String]) -> Result<String, String> {
             let run = std::env::var("BOT_RUN").ok().and_then(|r| r.parse::<i64>().ok()).ok_or("Only while you work on a message or a task")?;
             api("GET", &format!("/api/approved?from={}&run={run}", url(&bot)), None)
         }
+        ["pending"] => api("GET", "/api/pending", None).map(|l| pending_lines(&l, chrono::Utc::now().timestamp_millis())),
+        ["pending", "add", title] | ["pending", "add", title, "--until", _] | ["pending", "add", "--until", _, title] if !title.starts_with("--") => {
+            let until = match a.as_slice() {
+                [_, _, _, "--until", day] | [_, _, "--until", day, _] => format!(",\"until\":{}", json_str(day)),
+                _ => String::new(),
+            };
+            let out = api("POST", "/api/pending", Some(format!("{{\"from\":{},\"title\":{}{until}{}}}", json_str(&bot), json_str(title), run_field())))?;
+            let out: serde_json::Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
+            Ok(if out["new"] == true { format!("Added #{}.", out["id"]) } else { format!("It's there already: #{}. Nothing was changed.", out["id"]) })
+        }
+        ["pending", cmd @ "done", id] | ["pending", cmd @ "later", id, _] => {
+            let id = id.trim_start_matches('#').parse::<i64>().map_err(|_| "Give the number that botctl pending shows")?;
+            let until = a.get(3).map(|d| format!(",\"until\":{}", json_str(d))).unwrap_or_default();
+            api("PATCH", &format!("/api/pending/{id}"), Some(format!("{{\"action\":\"{cmd}\"{until}}}"))).map(|_| if *cmd == "done" { "Closed." } else { "Put off." }.into())
+        }
+        ["pending", ..] => Err("Usage: botctl pending [add \"<what>\" [--until YYYY-MM-DD] | later <id> <YYYY-MM-DD> | done <id>]".into()),
         ["bot", "create", rest @ ..] => {
             if std::env::var_os("PRIMARY_BOT_TOKEN").is_none() {
                 return Err("Only the primary Bot can create Bots. Ask the user to create it in the app.".into());
@@ -353,6 +374,23 @@ fn run_lines(list: &str) -> String {
         format!("#{} {} {} {} ({} bytes{signed})", r["id"], s("origin"), when(r["at"].as_i64().unwrap_or(0)), s("status"), r["bytes"])
     };
     if list.is_empty() { "No runs yet.".into() } else { list.iter().map(line).collect::<Vec<_>>().join("\n") }
+}
+
+/// "#12 waiting since 2026-12-21: Renew the backup key". What is closed is left out.
+fn pending_lines(list: &str, now: i64) -> String {
+    let list: serde_json::Value = serde_json::from_str(list).unwrap_or_default();
+    let line = |p: &serde_json::Value| {
+        let day = |k: &str| when(p[k].as_i64().unwrap_or(0)).chars().take(10).collect::<String>();
+        let state = match p["state"].as_str()? {
+            "open" if p["until"].as_i64() > Some(now) => format!("put off until {}", day("until")),
+            "open" => format!("waiting since {}", day("createdAt")),
+            "doing" => format!("in progress since {}", day("updatedAt")),
+            _ => return None,
+        };
+        Some(format!("#{} {state}: {}", p["id"], p["title"].as_str()?))
+    };
+    let lines: Vec<String> = list["items"].as_array().into_iter().flatten().filter_map(line).collect();
+    if lines.is_empty() { "Nothing pending.".into() } else { lines.join("\n") }
 }
 
 /// A time in ms as local "YYYY-MM-DD HH:MM".
@@ -452,6 +490,16 @@ mod tests {
         let list = r#"[{"id":7,"botName":"Ben","status":"running","title":"Fix it","createdAt":0},{"id":8,"botName":null,"status":"done","title":"Old","createdAt":0}]"#;
         assert_eq!(task_lines(list, 3 * 3_600_000), "#7 Ben running: Fix it (3h ago)\n#8 a deleted Bot done: Old (3h ago)");
         assert_eq!(task_lines("[]", 0), "");
+    }
+
+    #[test]
+    fn one_line_per_pending_item() {
+        let list = r#"{"items":[{"id":1,"state":"open","until":null,"createdAt":0,"updatedAt":0,"title":"Renew it"},{"id":2,"state":"open","until":172800000,"createdAt":0,"updatedAt":0,"title":"Later"},
+            {"id":3,"state":"doing","until":null,"createdAt":0,"updatedAt":0,"title":"Now"},{"id":4,"state":"done","until":null,"createdAt":0,"updatedAt":0,"title":"Over"}]}"#;
+        let (d0, d2) = (when(0), when(172_800_000));
+        assert_eq!(pending_lines(list, 5), format!("#1 waiting since {}: Renew it\n#2 put off until {}: Later\n#3 in progress since {}: Now", &d0[..10], &d2[..10], &d0[..10]));
+        assert!(pending_lines(list, 172_800_000).contains(&format!("#2 waiting since {}", &d0[..10])), "its day came");
+        assert_eq!(pending_lines(r#"{"items":[]}"#, 0), "Nothing pending.");
     }
 
     #[test]

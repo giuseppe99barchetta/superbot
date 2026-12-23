@@ -1,5 +1,5 @@
 // The server's HTTP API, typed. Errors throw with the server's message and `status`; none when no answer came.
-import type { RouterView, Away, BackupItem, BackupList, BackupReport, Bot, Day, Health, Limits, LoadView, Message, Model, Note, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Thread, Tools, UpdateState, UsageRow, VersionView, Stats } from "./types.ts";
+import type { RouterView, Away, BackupItem, BackupList, BackupReport, Bot, Day, Grant, Health, Limits, LoadView, Message, Model, Note, PendingAct, PendingItem, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Thread, Tools, UpdateState, UsageRow, VersionView, Stats } from "./types.ts";
 import type { Imported, Project, Step } from "./workspace.ts";
 import type { RecallOpen, RecallResult, RecallStatus } from "./recall.ts";
 
@@ -64,6 +64,10 @@ export const sendMessage = (bot: string, text: string, answer?: { messageId: num
 export const moveTurn = (message: number, thread: number | null, all = false) =>
   api<{ thread: number; closed: number; undo?: { thread: number | null } }>("PUT", `/api/messages/${message}/thread`, { thread, all }, AbortSignal.timeout(15000));
 /** Takes back an approval for a whole request (ADR 0025). 409 if it is over already. */
+/** Without `grants` it isn't the user who asks. */
+export const getPending = () => get<{ items: PendingItem[]; grants?: Grant[] }>("/api/pending");
+/** 409: it isn't as `p` any more. */
+export const actPending = (p: PendingItem, act: PendingAct) => api<PendingItem>("PATCH", `/api/pending/${p.id}`, { ...act, seen: p.updatedAt }, AbortSignal.timeout(15000));
 export const withdraw = (message: number) => api<void>("POST", `/api/messages/${message}/withdraw`, {}, AbortSignal.timeout(15000));
 // Projects (ADR 0023), the same on every device. `threads`: which project each decided request is in.
 export const getProjects = () => get<{ projects: Project[]; threads: Record<string, string> }>("/api/projects");

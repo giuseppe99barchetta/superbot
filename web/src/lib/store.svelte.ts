@@ -2,7 +2,7 @@
 // Ported from the old web/app.js: same reads, same order rules, same retries.
 import * as api from "./api.ts";
 import type { BotPatch } from "./api.ts";
-import type { Bot, Day, TaskStatus, Limits, Message, Note, PendingCard, Routine, ServerEvent, Task, TaskDetail, Thread } from "./types.ts";
+import type { Bot, Day, Grant, PendingAct, PendingItem, TaskStatus, Limits, Message, Note, PendingCard, Routine, ServerEvent, Task, TaskDetail, Thread } from "./types.ts";
 import { move, settle } from "./motion.ts";
 import type { NoteDraft, NoteMode } from "./notes.ts";
 import { quote } from "./msg.ts";
@@ -21,8 +21,9 @@ import { navlog } from "./navlog.ts";
 import { target as refTarget } from "./recall.ts";
 
 export type View = "chat" | "bridge" | "search" | "workspace";
-/** The Bridge's part on show. Wide: map or tasks, the decisions and the day are always there. Narrow: one of the four. */
-export type Part = "map" | "decide" | "tasks" | "day";
+/** The Bridge's part on show. Wide: map, tasks or pending; the decisions and the day are always there. Narrow: one of the
+ *  four; what is pending is under the decisions. */
+export type Part = "map" | "decide" | "tasks" | "day" | "pending";
 export type Pane = "list" | "main" | "panel"; // phone: the one pane on screen
 export type Panel = "details" | "screen" | null; // the right-hand column
 export type Scheme = "light dark" | "light" | "dark";
@@ -386,6 +387,8 @@ export class Store {
   // ---- Bridge ----
   day = $state<Day | null>(null); // the chat runs and cards of the last 24 h
   dayFailed = $state(false);
+  pending = $state<{ items: PendingItem[]; grants: Grant[] } | null>(null); // what is left for the user (ADR 0026)
+  pendingFailed = $state(false);
   requests = $state<Record<number, Thread>>({}); // every chat's threads of those 24 h
   // Its right column shows one panel at a time over the decisions: a Bot (peek), a task (tasksSel) or today's usage.
   peek = $state<string | null>(null);
@@ -473,6 +476,7 @@ export class Store {
         if (list && i < 0 && m.botId === this.activeId && m.role !== "user" && !m.progress && !this.shows(m)) this.news[m.thread] = (this.news[m.thread] ?? 0) + 1;
         if (!m.progress) this.refresh(this.fetchThreads);
         if (!m.progress && this.view === "bridge") this.refresh(this.fetchDay);
+        if (m.question?.work && this.view === "bridge") this.refresh(this.fetchPending); // approved for the whole request, or taken back
         if (e.bot) this.upsertBot(e.bot);
         if (m.botId === this.activeId) this.markRead();
         break;
@@ -527,6 +531,7 @@ export class Store {
       case "budget": this.toast(`Budget alert: ${this.bot(e.botId)?.name ?? "A Bot"} used ${money(e.spentUsd)} of API-equivalent cost today, over its ${money(e.budgetUsd)} daily budget. A subscription is not billed this way.`); break;
       case "settings": this.settingsRev++; break;
       case "projects": this.refresh(this.fetchProjects); break;
+      case "pending": if (this.view === "bridge") this.refresh(this.fetchPending); break;
       case "threads": this.#regroup(e.moved); break;
       case "session": this.checkSession(); break; // someone logged out: maybe this browser
 
@@ -604,7 +609,7 @@ export class Store {
         const ids = state.bots.map((b) => b.id).filter((id) => this.messages[id] || id === this.activeId);
         if (this.panel === "details" && state.bots.some((b) => b.id === this.details.bot)) { await this.fetchTasks(); await this.fetchRoutines(); }
         if (this.view === "bridge" || this.view === "workspace") await this.fetchBoard();
-        if (this.view === "bridge") await this.fetchDay();
+        if (this.view === "bridge") { await this.fetchDay(); await this.fetchPending(); }
         const [lists] = await Promise.all([Promise.all(ids.map((id) => api.getMessages(id))), this.fetchThreads(), this.fetchProjects(), this.fetchOnly().catch(() => {})]);
         this.me = state.me;
         this.harnesses = state.harnesses;
@@ -663,7 +668,7 @@ export class Store {
     if (view === "workspace") { this.project = project; this.workspaceTab = tab; if (project) this.lastProject = project; }
     if (level < 2) this.#setOnly(thread);
     if ((view === "bridge" || view === "workspace") && this.board === null) this.loadBoard();
-    if (view === "bridge" && level === 1) this.loadDay();
+    if (view === "bridge" && level === 1) { this.loadDay(); this.loadPending(); }
     if (panel !== "details" && this.panel === "details") this.hideDetails();
     if (panel !== "screen" && this.panel === "screen") this.hideScreen();
     if (panel === "details" && this.panel !== "details") this.showDetails();
@@ -715,7 +720,7 @@ export class Store {
     this.peek = null; this.tasksSel = null; this.usageOpen = false;
     this.goTo(1);
     if (view === "bridge" || view === "workspace") this.loadBoard();
-    if (view === "bridge") this.loadDay();
+    if (view === "bridge") { this.loadDay(); this.loadPending(); }
     if (view === "chat") this.markRead();
   }
 
@@ -836,7 +841,7 @@ export class Store {
       else this.refresh(this.fetchOnly);
     }
     this.refresh(this.fetchThreads);
-    if (this.view === "bridge") { this.refresh(this.fetchDay); this.refresh(this.fetchBoard); }
+    if (this.view === "bridge") { this.refresh(this.fetchDay); this.refresh(this.fetchBoard); this.refresh(this.fetchPending); }
   }
   /** Moves the turn of a message of the open chat, or its whole thread, to another thread (null: a new one). */
   async moveTurn(id: number, thread: number | null, all = false) {
@@ -1269,6 +1274,24 @@ export class Store {
   async loadDay() {
     this.dayFailed = false;
     try { await this.read(this.fetchDay); } catch { this.dayFailed = !this.day; }
+  }
+  /** Never fails: the rest of the Bridge does without. */
+  fetchPending = async () => {
+    try {
+      const r = await api.getPending();
+      if (!Array.isArray(r?.items)) throw new Error("The pending list couldn't be read"); // e.g. a proxy's page
+      this.pending = { items: r.items, grants: r.grants ?? [] };
+      this.pendingFailed = false;
+    } catch { this.pendingFailed = true; }
+  };
+  loadPending = () => this.read(this.fetchPending);
+  /** Changes one item, if it still is as `p`; the list is read again whatever happened. null: it didn't go. */
+  async actPending(p: PendingItem, act: PendingAct) {
+    let done: PendingItem | null = null;
+    try { done = await api.actPending(p, act); }
+    catch (err) { this.toast(status(err) === 409 ? "It was already changed elsewhere." : `Couldn't change it: ${message(err)}`); }
+    await this.loadPending();
+    return done;
   }
   /** The chat a request was written in, with that thread alone. */
   openThread(id: number) {

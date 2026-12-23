@@ -8,6 +8,7 @@ mod db;
 mod forecast;
 mod load;
 mod login;
+mod pending;
 mod health;
 mod gzip;
 mod frontend;
@@ -278,6 +279,8 @@ async fn main() {
         .route("/presence", post(push::presence))
         .route("/screen", post(screen_env))
         .route("/handoff", post(handoff))
+        .route("/pending", get(pending::list).post(pending::add))
+        .route("/pending/{id}", patch(pending::act))
         .route("/approve", post(approve))
         .route("/approved", get(approved))
         .route("/version", get(version))

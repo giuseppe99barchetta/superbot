@@ -515,6 +515,11 @@ impl App {
         self.send(json!({ "type": "projects" }));
     }
 
+    /// The pending list changed: the pages read it again. Says nothing of it.
+    pub(crate) fn push_pending(&self) {
+        self.send(json!({ "type": "pending" }));
+    }
+
     pub(crate) fn push_task(&self, id: i64) {
         let _st = self.state();
         if let Some(t) = self.db.task(id) {
@@ -2973,6 +2978,11 @@ fn git_state(dir: &Path) -> Option<i64> {
 
 fn delegate_prompt(botctl: &str, primary: bool, routed: bool, v2: bool) -> String {
     let free = if primary { " Delegate long work, so you stay free for the user." } else { "" };
+    let pending = if primary {
+        format!("\n- When something is left for the user to start, or is put off, add it: {botctl} pending add \"<what, in one line>\" [--until YYYY-MM-DD]. They see the list on the Bridge. Close it with {botctl} pending done <id> when it's finished.\n- Before you say how things stand or what is still open, read {botctl} pending.")
+    } else {
+        String::new()
+    };
     let v2 = if v2 { " With `--continue` after a failed review or tests, add `--signal review_rejected|tests_failed`." } else { "" };
     let routed = if routed { format!(" Add `--kind` (security, migration, docs, mechanical, …) so the router picks the model; `--escalate` with `--continue` when a review failed.{v2}") } else { String::new() };
     format!(
@@ -2980,7 +2990,7 @@ fn delegate_prompt(botctl: &str, primary: bool, routed: bool, v2: bool) -> Strin
 - The Bot does each task in a new session, next to its own chat: it sees its memory and your text, nothing else. Put all the context it needs in the text.
 - Options go before the Bot's name. `--repo PATH` gives the task its own git worktree and branch; `--dir PATH` runs it in an existing folder, e.g. to review what another task did there. `--after ID` starts it when that task is done, with its result if both serve the same request. `--continue ID` sends more work to a finished task, in the same session and folder, e.g. corrections after a review. Only within the same request from the user and the same project; for a later request, give a new task with the context it needs, and `--dir` if it may use the same files. `--lock NAME` is for something only one task may use at a time. `--timeout MINUTES` for a task that needs more, or less, than the usual limit. Also `--model`, `--title`, `--project`, `--urgent`.{routed}
 - Never wait for a task or check on it in a loop. `{botctl} tasks` lists what you handed out, `{botctl} task <id>` shows one in full, `{botctl} cancel <id>` stops it.
-- Only for a quick question you need answered right now: {botctl} ask --wait "<Bot name or id>" "<message>". It prints their reply. Give the command a long timeout (10 minutes). If they take longer, their reply arrives later as a new message."#
+- Only for a quick question you need answered right now: {botctl} ask --wait "<Bot name or id>" "<message>". It prints their reply. Give the command a long timeout (10 minutes). If they take longer, their reply arrives later as a new message.{pending}"#
     )
 }
 

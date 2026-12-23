@@ -15,6 +15,8 @@ export function when(ts: number) {
 }
 
 export const hhmm = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+/** "Sat 26 Dec, 09:47". */
+export const dayTime = (ts: number) => new Date(ts).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 const durations = "DurationFormat" in Intl ? new (Intl as any).DurationFormat("en", { style: "narrow", secondsDisplay: "always" }) : null;

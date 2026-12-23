@@ -8700,3 +8700,235 @@ fn a_local_command_names_the_threads() {
     let shown = s.messages(&a);
     assert!(shown.iter().all(|m| m.get("threadTitle").is_none() && m.get("thread_title").is_none()));
 }
+
+/// ADR 0026: a Bot leaves something to the user, who does it, puts it off or drops it. "Do" runs once and closes no open question.
+#[test]
+fn what_is_left_for_the_user_is_done_once_and_only_by_them() {
+    let dir = new_dir();
+    std::fs::write(dir.join("stderr"), "").unwrap();
+    let mut s = Server::with(dir, &[("AUTH_PASSWORD", "pw")]);
+    let a = s.primary();
+    let far = (chrono::Local::now() + chrono::Duration::days(20)).format("%Y-%m-%d").to_string();
+    s.script(&a, &format!(r#"case "$PROMPT" in
+        *"look around"*) echo "$BOT_TOKEN" > "$FAKE_DIR/token"
+            botctl pending add "Renew the MARK key" > "$FAKE_DIR/one"; botctl pending add "renew  the mark KEY" > "$FAKE_DIR/again"
+            botctl pending add --until {far} "Clean the old copies" > "$FAKE_DIR/two"
+            botctl pending add "The router password is LEAK-hunter2" 2> "$FAKE_DIR/secret"; botctl pending add --help 2> "$FAKE_DIR/help"
+            botctl pending > "$FAKE_DIR/list"
+            say 'Pick\n```question\n{{\"title\":\"Which?\",\"options\":[\"A\",\"B\"]}}\n```';;
+        *) say ok;; esac"#));
+    let seen = updates(&s);
+    let ask = s.user(&a, "look around");
+    s.idle();
+    let bearer = format!("Bearer {}", s.read("token").trim());
+    assert_eq!((s.read("one").trim(), s.read("again").trim(), s.read("two").trim()), ("Added #1.", "It's there already: #1. Nothing was changed.", "Added #2."));
+    assert!(s.read("secret").contains("may hold a secret") && !s.read("secret").contains("LEAK"), "{}", s.read("secret"));
+    assert!(s.read("help").contains("Usage: botctl pending"));
+    let list = s.read("list");
+    assert!(list.contains("#1 waiting since ") && list.contains(&format!("#2 put off until {far}: Clean the old copies")), "{list}");
+    assert_eq!(seen.lock().unwrap().iter().filter(|e| **e == json!({ "type": "pending" })).count(), 2, "one for each change, and it says nothing");
+
+    // Who may read and do what. A Bot sees neither the user's requests nor what they approved.
+    let open = |s: &Server| page(s, "GET", "/api/pending", Value::Null).1;
+    let one = |s: &Server| open(s)["items"].as_array().unwrap().iter().find(|i| i["id"] == 1).unwrap().clone();
+    assert_eq!((&one(&s)["thread"], &one(&s)["about"], &open(&s)["grants"]), (&json!(ask), &json!({ "botId": a, "title": "look around" }), &json!([])));
+    let (code, text) = s.http_as("GET", "/api/pending", &bearer, Value::Null);
+    assert!(code == 200 && text.contains("MARK") && !text.contains("grants") && !text.contains("look around"), "{code} {text}");
+    assert_eq!(s.http_as("GET", "/api/pending", "", Value::Null).0, 401);
+    let patch = |auth: &str, body: Value| s.http_as("PATCH", "/api/pending/1", auth, body).0;
+    // From the page: with the version it shows.
+    let act = |s: &Server, mut body: Value| { body["seen"] = one(s)["updatedAt"].clone(); page(s, "PATCH", "/api/pending/1", body) };
+    for action in ["do", "drop", "reopen"] {
+        assert_eq!(patch(&bearer, json!({ "action": action })), 403, "{action}");
+        assert_eq!(patch(USER, json!({ "action": action })), 403, "{action}, not from our page");
+    }
+    assert_eq!(patch(&bearer, json!({ "action": "later", "until": "2020-01-01" })), 400);
+    assert_eq!(patch(&bearer, json!({ "action": "later", "until": far })), 200);
+    assert_eq!(s.http_as("POST", "/api/pending", &bearer, json!({ "from": a, "run": ask, "title": "Too late" })).0, 400, "that run ended");
+    assert_eq!(s.http_as("PATCH", "/api/pending/99", &bearer, json!({ "action": "done" })).0, 404);
+    assert_eq!(one(&s)["day"], json!(far));
+    // It stays put off after a restart, and comes back when its day comes.
+    s.restart("TERM");
+    assert_eq!(one(&s)["day"], json!(far));
+    rusqlite::Connection::open(s.dir.join("data/app.sqlite")).unwrap().execute("UPDATE pending SET until = 5 WHERE id = 1", []).unwrap();
+
+    // Two taps at the same moment, from two devices.
+    let cards = |s: &Server| s.json("GET", "/api/bots", Value::Null)[0]["pending"].as_array().map_or(0, Vec::len);
+    assert_eq!(cards(&s), 1, "the question is open");
+    let runs = s.runs(&a).len();
+    let seen = one(&s)["updatedAt"].clone();
+    let mut codes = std::thread::scope(|t| [0; 2].map(|_| t.spawn(|| page(&s, "PATCH", "/api/pending/1", json!({ "action": "do", "seen": seen })).0)).map(|h| h.join().unwrap()));
+    codes.sort();
+    assert_eq!(codes, [200, 409]);
+    s.idle();
+    let sent: Vec<_> = s.messages(&a).into_iter().filter(|m| m["role"] == "user" && m["text"] == "Do this now, from the pending list (#1): Renew the MARK key").collect();
+    assert_eq!((sent.len(), s.runs(&a).len() - runs), (1, 1), "one message, one run");
+    assert_eq!(sent[0]["thread"], sent[0]["id"], "a thread of its own");
+    assert_eq!(cards(&s), 1, "and the question is still open");
+    assert_eq!((&one(&s)["state"], &one(&s)["chat"]), (&json!("doing"), &json!({ "botId": a, "messageId": sent[0]["id"] })));
+    assert!(s.prompts(&a).last().unwrap().contains("pending list (#1)"));
+
+    // Killed: nothing runs again, and the Bot closes it.
+    s.restart("KILL");
+    s.idle();
+    assert_eq!(s.runs(&a).len() - runs, 1);
+    s.script(&a, r#"botctl pending done '#1' > "$FAKE_DIR/done"; botctl pending done 1 2> "$FAKE_DIR/twice"; say ok"#);
+    s.user(&a, "is it finished?");
+    s.idle();
+    assert_eq!(s.read("done").trim(), "Closed.");
+    assert!(s.read("twice").contains("HTTP 409"));
+    assert_eq!(act(&s, json!({ "action": "reopen" })).1["state"], "open");
+    assert_eq!(act(&s, json!({ "action": "drop" })).0, 200);
+    assert_eq!(one(&s)["state"], "dropped");
+    assert!(!s.read("stderr").contains("LEAK") && !s.read("stderr").contains("MARK"), "{}", s.read("stderr"));
+}
+
+/// Without a password nobody is identified: the page may act, a Bot's token still may not.
+#[test]
+fn without_a_password_the_page_still_works_the_pending_list() {
+    let s = Server::start();
+    let a = s.primary();
+    s.script(&a, r#"botctl pending add "Look at the plan" > /dev/null; say ok"#);
+    s.user(&a, "go");
+    s.idle();
+    assert_eq!(s.http_as("PATCH", "/api/pending/1", "Bearer x", json!({ "action": "drop" })).0, 403);
+    assert_eq!(page(&s, "PATCH", "/api/pending/1", json!({ "action": "drop" })).0, 400, "it doesn't say what it saw");
+    let seen = page(&s, "GET", "/api/pending", Value::Null).1["items"][0]["updatedAt"].clone();
+    assert_eq!(page(&s, "PATCH", "/api/pending/1", json!({ "action": "drop", "seen": seen })).0, 200);
+}
+
+/// Review B-1: what a Bot gets back when it changes an item says no more than its list.
+#[test]
+fn a_change_by_a_bot_does_not_give_it_the_users_request() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let a = s.primary();
+    s.script(&a, r#"echo "$BOT_TOKEN" > "$FAKE_DIR/token"; botctl pending add "Look at the plan" > /dev/null; say ok"#);
+    s.user(&a, "PRIVATE words");
+    s.idle();
+    let bearer = format!("Bearer {}", s.read("token").trim());
+    for body in [json!({ "action": "later", "until": "2099-01-01" }), json!({ "action": "done" })] {
+        let (code, text) = s.http_as("PATCH", "/api/pending/1", &bearer, body);
+        assert!(code == 200 && text.contains("Look at the plan") && !text.contains("PRIVATE") && !text.contains("about"), "{code} {text}");
+    }
+}
+
+/// Review B-1: a page that still shows the item as it was can't bring back what another one started, so it runs once.
+#[test]
+fn a_page_left_behind_cannot_start_a_pending_item_again() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let a = s.primary();
+    s.script(&a, r#"echo "$BOT_TOKEN" > "$FAKE_DIR/token"; botctl pending add "Ship it" --until 2099-01-01 > /dev/null; say ok"#);
+    s.user(&a, "go");
+    s.idle();
+    s.script(&a, "say ok");
+    let bearer = format!("Bearer {}", s.read("token").trim());
+    let item = || page(&s, "GET", "/api/pending", Value::Null).1["items"][0].clone();
+    let act = |action: &str, seen: &Value| page(&s, "PATCH", "/api/pending/1", json!({ "action": action, "until": "2099-02-02", "seen": seen }));
+    let old = item()["updatedAt"].clone();
+    let doing = act("do", &old);
+    assert_eq!(doing.0, 200);
+    for action in ["later", "drop", "reopen", "done", "do"] {
+        assert_eq!(act(action, &old).0, 409, "{action}, from the page left behind");
+    }
+    // Nor one that knows, but for "Back to to do" and "Done"; nor a Bot.
+    for action in ["later", "drop", "do"] {
+        assert_eq!(act(action, &doing.1["updatedAt"]).0, 409, "{action}, while it is being done");
+    }
+    assert_eq!(s.http_as("PATCH", "/api/pending/1", &bearer, json!({ "action": "later", "until": "2099-02-02" })).0, 409);
+    s.idle();
+    assert_eq!(item()["state"], "doing");
+    assert_eq!(s.messages(&a).iter().filter(|m| m["text"].as_str().is_some_and(|t| t.starts_with("Do this now"))).count(), 1);
+
+    // An Undo goes back from its own change only: put off, then done and reopened elsewhere, it is no longer that one.
+    let back = act("reopen", &doing.1["updatedAt"]).1;
+    let off = act("later", &back["updatedAt"]).1;
+    let now = act("reopen", &off["updatedAt"]).1;
+    let again = act("later", &now["updatedAt"]).1;
+    assert_eq!((act("reopen", &off["updatedAt"]).0, act("reopen", &again["updatedAt"]).0), (409, 200));
+}
+
+/// Review B-2: each answer is what that change wrote, also with a Bot's right behind it, so an Undo never takes back the Bot's.
+#[test]
+fn a_pending_change_answers_with_what_it_wrote_and_not_with_the_next_one() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let a = s.primary();
+    s.script(&a, r#"echo "$BOT_TOKEN" > "$FAKE_DIR/token"; botctl pending add "Ship it" --until 2099-01-01 > /dev/null; say ok"#);
+    s.user(&a, "go");
+    s.idle();
+    s.script(&a, "say ok");
+    let bearer = format!("Bearer {}", s.read("token").trim());
+    let item = || page(&s, "GET", "/api/pending", Value::Null).1["items"][0].clone();
+    // One login for all: with one each, the page would always come after the Bot.
+    let (cookie, origin) = (format!("Cookie: {}", s.cookie()), format!("Origin: http://127.0.0.1:{}", s.port));
+    let act = |action: &str, seen: &Value| {
+        let body = json!({ "action": action, "until": "2099-01-02", "seen": seen }).to_string();
+        let (code, _, text) = s.raw("PATCH", "/api/pending/1", &[PAGE[0], PAGE[1], PAGE[2], &origin, &cookie], &body);
+        (code, serde_json::from_str::<Value>(&text).unwrap_or(Value::Null))
+    };
+    let bot = |action: &str| s.http_as("PATCH", "/api/pending/1", &bearer, json!({ "action": action, "until": "2099-01-03" }));
+    // Until the Bot came right behind the page a few times: chance decides who is first.
+    let (mut overtaken, mut round) = (0, 0);
+    while round < 60 || (overtaken < 3 && round < 900) {
+        // What the page does, what its answer says, and what the Bot does meanwhile.
+        let (mine, state, day, theirs) = [("later", "open", json!("2099-01-02"), "later"), ("reopen", "open", Value::Null, "later"), ("do", "doing", Value::Null, "done")][round % 3].clone();
+        let old = item()["updatedAt"].clone();
+        let (page, bots) = std::thread::scope(|t| {
+            let page = t.spawn(|| act(mine, &old));
+            let bots: Vec<_> = (0..4).map(|_| t.spawn(|| bot(theirs))).collect();
+            (page.join().unwrap(), bots.into_iter().map(|b| b.join().unwrap()).collect::<Vec<_>>())
+        });
+        let bots: Vec<Value> = bots.iter().filter(|b| b.0 == 200).map(|b| serde_json::from_str(&b.1).unwrap()).collect();
+        for b in &bots {
+            assert!(b.get("about").is_none(), "round {round}: {b}");
+            assert_eq!(b["state"], if theirs == "done" { "done" } else { "open" }, "round {round}: a Bot's own state");
+            assert!(theirs == "done" || b["day"] == "2099-01-03", "round {round}: a Bot's own day: {b}");
+        }
+        let mut versions: Vec<i64> = bots.iter().map(|b| b["updatedAt"].as_i64().unwrap()).collect();
+        if page.0 == 200 {
+            assert_eq!((&page.1["state"], &page.1["day"]), (&json!(state), &day), "round {round}: {mine}, its own");
+            versions.push(page.1["updatedAt"].as_i64().unwrap());
+        }
+        let all = versions.len();
+        versions.sort();
+        versions.dedup();
+        assert_eq!(versions.len(), all, "round {round}: {mine}, a version for each change");
+        let now = item();
+        if page.0 == 200 && now["updatedAt"] != page.1["updatedAt"] {
+            overtaken += 1;
+            assert_eq!(act("reopen", &page.1["updatedAt"]).0, 409, "round {round}: Undo of {mine}, after the Bot's");
+            assert_eq!(item(), now, "round {round}: the Bot's change is still there");
+        }
+        if theirs == "done" {
+            assert_eq!(act("reopen", &now["updatedAt"]).0, 200);
+        }
+        round += 1;
+    }
+    // Whatever the timing above: the page's, then the Bot's, then the Undo.
+    let off = act("later", &item()["updatedAt"]).1;
+    assert_eq!((&off["day"], bot("later").0, act("reopen", &off["updatedAt"]).0), (&json!("2099-01-02"), 200, 409));
+    assert_eq!(item()["day"], "2099-01-03");
+    assert!(overtaken >= 3, "the race hardly happened: {overtaken} times");
+}
+
+/// What the user approved in advance is in the list for them alone, while it holds.
+#[test]
+fn the_pending_list_shows_what_was_approved_in_advance() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let a = s.primary();
+    s.script(&a, r#"echo "$BOT_TOKEN" > "$FAKE_DIR/token"; botctl approve --work "Push branch MARK" > /dev/null; say ok"#);
+    let ship = s.user(&a, "ship it");
+    let grants = || page(&s, "GET", "/api/pending", Value::Null).1["grants"].clone();
+    let card = || s.messages(&a).into_iter().find(|m| m["question"]["work"] == json!(true));
+    until("the card", || card().is_some());
+    assert_eq!(grants(), json!([]), "not yet");
+    let card = card().unwrap();
+    assert_eq!(answer_work(&s, &a, &card, 3).0, 202);
+    s.idle();
+    let g = &grants()[0];
+    assert_eq!((&g["id"], &g["botId"], &g["thread"], &g["title"]), (&card["id"], &json!(a), &json!(ship), &json!("Push branch MARK")));
+    assert!(g["until"].as_i64() > Some(0));
+    let bearer = format!("Bearer {}", s.read("token").trim());
+    assert!(!s.http_as("GET", "/api/pending", &bearer, Value::Null).1.contains("MARK"));
+    assert_eq!(s.http("POST", &format!("/api/messages/{}/withdraw", card["id"]), json!({})).0, 204);
+    assert_eq!(grants(), json!([]));
+}

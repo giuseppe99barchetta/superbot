@@ -67,6 +67,7 @@ function world({ n = 10, quiet = false, password = true, busy = false, many = 0,
       if (m?.[2] === "/messages") return json(r, !t ? [] : [{ id: 1, botId: t.bot, role: "bot", text: "First step done", question: null, error: false, fromBot: null, replyTo: t.id, progress: true, thread: 1, at: t.createdAt }]);
       if (m?.[2] === "/retry") { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { w.posts.push([u, b]); w.tasks.push({ ...t, id: 950 + w.tasks.filter((x) => x.id >= 950).length, status: "running", startedAt: NOW, finishedAt: null, text: JSON.parse(b).text ?? t.text }); const id = w.tasks.at(-1).id; setTimeout(() => json(r, { id }, 202), w.slowRetry); w.send({ type: "task", id, bot: t.bot, status: "running" }); }); return; } }
     if (u === "/api/day") return json(r, { runs: w.runs, cards: w.cards });
+    if (u === "/api/pending") return json(r, { items: w.pending ?? [], grants: [] });
     if (u === "/api/threads") return json(r, w.threads);
     if (u.endsWith("/messages") && q.method === "POST") { let b = ""; q.on("data", (d) => (b += d)).on("end", async () => { b = JSON.parse(b); w.posts.push([b.answer?.messageId, b.answer?.dismiss ? "dismiss" : b.answer?.option]); await wait(w.slow);
       const c = w.cards.find((x) => x.id === b.answer?.messageId);
@@ -376,6 +377,13 @@ GROUPS.project = async () => {
         ok(["run", "queued", "fail", "done"].every((k) => rows[k] === c[k]), `${when}, ${v || "all"}: each number is its rows`, JSON.stringify([rows, c])); await seg(p, "Map"); }
       const parts = sum([of.csv, of.bulk, of.none]); ok(same(parts, of[""]) && of.csv.run + of.bulk.run + of.none.run > 0, `${when}: the projects and none make the total, cost too`, JSON.stringify([parts, of[""]]));
       ok(new Set(["csv", "bulk", "none"].map((v) => JSON.stringify(of[v]))).size === 3, `${when}: and they differ`); await show(p, ""); } },
+  async () => { // what is pending: the number is the rows, in each project, and the parts make the total
+    const { p, w } = await open(projects()); const it = (id, thread) => ({ id, botId: "lead", title: `Left ${id}`, state: "open", until: null, day: null, thread, about: null, chat: null, createdAt: id, updatedAt: id });
+    w.pending = [it(1, 1), it(2, 4), it(3, 4), it(4, null)]; w.send({ type: "pending" }); await p.locator('.nums [data-k="todo"]').click(); await p.locator(".pd li").first().waitFor();
+    const n = {}; for (const v of ["", "csv", "bulk", "none"]) { await show(p, v); const b = p.locator('.nums [data-k="todo"] b'); n[v] = (await b.count()) ? +(await b.innerText()) : 0; ok(n[v] === await p.locator('.pd [data-group="todo"] li').count(), `pending, ${v || "all"}: the number is its rows`); }
+    ok(n[""] === 4 && n.csv + n.bulk + n.none === 4 && n.csv > 0 && n.none > 0, "pending: the projects and none make the total", JSON.stringify(n));
+    await show(p, "csv"); ok(new RegExp(`${4 - n.csv} to do in other projects`).test(await p.locator(".pd .br-other").innerText()), "pending: how many in the others"); await p.locator(".pd .br-other button").click(); await p.waitForTimeout(200);
+    ok(await p.locator('.pd [data-group="todo"] li').count() === 4 && await p.evaluate(() => document.activeElement.matches(".pd h2")), "pending: Show all, and the focus is on the list"); },
   async () => { // what isn't on show
     const { p, w } = await open(projects()); await shot(p, "project-all-1440"); await show(p, "csv"); await shot(p, "project-1440"); await a11y(p, "one project, dark");
     const node = (n) => p.locator(`.node:visible[aria-label^="${n}"]`), says = (n) => node(n).getAttribute("aria-label");

@@ -346,6 +346,7 @@ export type ServerEvent =
   | { type: "settings" }
   | { type: "session" }
   | { type: "projects" }
+  | { type: "pending" }
   | { type: "ping" } // every 30 s: the stream is alive
   | { type: "resync" };
 
@@ -438,3 +439,13 @@ export interface BackupReport {
   disk: { need: number; free: number };
   blockers: string[];
 }
+
+/** One thing left for the user (ADR 0026). `until` in the future: put off to `day` (YYYY-MM-DD on the server). `about`: the
+ *  request it came from, and the chat it was written in. `chat`: the message "Do" sent. */
+export interface PendingItem {
+  id: number; botId: string; title: string; state: "open" | "doing" | "done" | "dropped"; until: number | null; day: string | null;
+  thread: number | null; about: { botId: string; title: string } | null; chat: { botId: string; messageId: number } | null; createdAt: number; updatedAt: number;
+}
+/** An approval for a whole request that still holds. */
+export interface Grant { id: number; botId: string; thread: number; title: string; until: number }
+export type PendingAct = { action: "do" | "drop" | "done" | "reopen" } | { action: "later"; until: string };

@@ -590,8 +590,13 @@ fn insert_message(c: &Connection, m: &New) -> rusqlite::Result<Message> {
     get_message(c, c.last_insert_rowid())
 }
 
+/// A request of the user, queued, in a thread of its own.
+pub(crate) fn add_request(c: &Connection, bot: &str, text: &str) -> rusqlite::Result<Message> {
+    insert_message(c, &New { bot, role: "user", text, status: Some("queued"), ..Default::default() })
+}
+
 /// The thread of message `id`. If it's gone with its Bot but was a task, that of what the task came from.
-fn thread_of(c: &Connection, id: Option<i64>) -> rusqlite::Result<Option<i64>> {
+pub(crate) fn thread_of(c: &Connection, id: Option<i64>) -> rusqlite::Result<Option<i64>> {
     let mut up = id;
     while let Some(id) = up {
         let thread = c.prepare_cached("SELECT thread_id FROM messages WHERE id = ?")?.query_row([id], |r| r.get::<_, Option<i64>>(0)).optional()?.flatten();
@@ -1177,6 +1182,7 @@ impl Db {
         // Projects (ADR 0023). After the threads: the old copies bring theirs.
         c.execute_batch(crate::projects::TABLES)?;
         crate::projects::import_copies(&c)?;
+        c.execute_batch(crate::pending::TABLE)?;
         Ok(Db(Mutex::new(c)))
     }
 
@@ -2205,6 +2211,12 @@ impl Db {
         let c = self.c();
         let mut s = c.prepare(&format!("SELECT * FROM messages WHERE thread_id = ?2 AND {GRANT} ORDER BY id")).unwrap();
         s.query_map(params![at, thread], message_row).unwrap().filter_map(Result::ok).collect()
+    }
+
+    /// The same for every thread.
+    pub fn all_grants(&self, at: i64) -> rusqlite::Result<Vec<Message>> {
+        let c = self.c();
+        c.prepare(&format!("SELECT * FROM messages WHERE question IS NOT NULL AND {GRANT} ORDER BY id"))?.query_map([at], message_row)?.collect()
     }
 
     /// The user takes back an approval for a whole request. False: it isn't one that holds.

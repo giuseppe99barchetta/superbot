@@ -957,6 +957,24 @@ test("the Bridge shows one panel at a time, and a part of it with none", () => {
   s.decisions(); assert.deepEqual([s.view, s.part, s.wantDecisions], ["bridge", "decide", true]);
 });
 
+test("the pending list: read again on its update and after every change, and a refused one says so", async () => {
+  const s = new Store(), reads = () => calls.filter((c) => c === "GET /api/pending").length, item = { id: 4, state: "open", updatedAt: 1 };
+  routes["/api/pending"] = { items: [item] }; // no grants: not the user's
+  s.apply({ type: "pending" }); await s.read(async () => {}); const none = reads();
+  assert.equal(s.pending, null, "only while the Bridge shows");
+  s.view = "bridge"; s.apply({ type: "pending" }); await s.read(async () => {});
+  assert.deepEqual([reads() - none, s.pending], [1, { items: [item], grants: [] }]);
+  routes["/api/pending/4"] = refuse(409, "x");
+  assert.equal(await s.actPending(item as any, { action: "do" }), null);
+  assert.deepEqual([reads() - none, s.toasts.at(-1)!.text], [2, "It was already changed elsewhere."]);
+  routes["/api/pending/4"] = { ...item, state: "doing" };
+  assert.equal((await s.actPending(item as any, { action: "do" }))!.state, "doing");
+  assert.deepEqual(bodies.at(-1), { action: "do", seen: 1 }, "with the version it showed");
+  routes["/api/pending"] = {}; await s.loadPending();
+  assert.deepEqual([s.pending!.items.length, s.pendingFailed, s.stale], [1, true, false], "an odd answer keeps the last list");
+  delete routes["/api/pending"]; delete routes["/api/pending/4"];
+});
+
 test("the Bridge shows a project only while it is active", () => {
   const s = new Store(), p = (id: string, archivedAt: number | null = null) => ({ id, archivedAt }) as never, on = (v: string) => { s.onlyProject = v; return s.bridgeProject; };
   assert.deepEqual([on("a"), on("none")], ["", ""], "no menu, no filter");

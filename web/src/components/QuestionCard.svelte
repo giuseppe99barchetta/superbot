@@ -4,7 +4,7 @@
   import { tick } from "svelte";
   import type { Snippet } from "svelte";
   import { store } from "../lib/store.svelte.ts";
-  import { hhmm } from "../lib/format.ts";
+  import { dayTime, hhmm } from "../lib/format.ts";
   import { calm, move } from "../lib/motion.ts";
   import { askApprove, WORK } from "../lib/confirm.svelte.ts";
   import type { Bot, Question } from "../lib/types.ts";
@@ -46,8 +46,7 @@
     withdrawing = false;
     if (inside) card?.focus({ preventScroll: true }); // the button was off, and goes away with the live update
   }
-  const day = (ms: number) => new Date(ms).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-  const moment = (ms: number) => (new Date(ms).toDateString() === new Date().toDateString() ? `at ${hhmm(ms)}` : day(ms));
+  const moment = (ms: number) => (new Date(ms).toDateString() === new Date().toDateString() ? `at ${hhmm(ms)}` : dayTime(ms));
   const left = $derived(q.expiresAt ? Math.max(0, q.expiresAt - now) : 0);
   // Without the card's time (in its chat) the ring is full at 15 minutes or more.
   const share = $derived(q.expiresAt ? Math.min(1, left / (at ? Math.max(1, q.expiresAt - at) : 15 * 60_000)) : 1);
@@ -117,12 +116,12 @@
     </div>
   {:else if grant}
     {#if grant.state === "live"}
-      <p class="ask-result"><Icon name="check" /><span><b>Approved for the whole request</b> until {day(grant.until)}</span></p>
+      <p class="ask-result"><Icon name="check" /><span><b>Approved for the whole request</b> until {dayTime(grant.until)}</span></p>
       {#if store.password}<button type="button" class="btn-ghost" disabled={withdrawing || offline} title={offline ? "Offline: you can withdraw it when the connection is back" : "No Bot on this request can count on it any more"} onclick={withdraw}>Withdraw</button>{/if}
     {:else if grant.state === "withdrawn"}
       <p class="ask-result"><Icon name="close" /><span>Withdrawn {moment(q.revokedAt!)}. Steps already under way aren’t stopped.</span></p>
     {:else}
-      <p class="ask-result"><Icon name="clock" /><span>Approval ran out {day(grant.until)}.</span></p>
+      <p class="ask-result"><Icon name="clock" /><span>Approval ran out {dayTime(grant.until)}.</span></p>
     {/if}
   {:else if phase === "done"}
     <p class="ask-result"><Icon name="check" /><span>{sent != null && q.picked == null ? "Sending" : "You picked"} <b>{q.options[picked!] ?? ""}</b>{sent != null && q.picked == null ? "…" : ""}</span></p>
