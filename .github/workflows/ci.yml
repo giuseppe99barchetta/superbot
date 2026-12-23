@@ -1,0 +1,75 @@
+# Every push and pull request: web build, Rust tests, browser tests. A `v*` tag also publishes botd and botctl.
+name: ci
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Web build (type check, unit tests, bundle)
+        run: |
+          npm --prefix web ci --ignore-scripts
+          npm --prefix web run build
+      - name: Rust tests
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable test --locked
+      - name: Browser for the e2e tests
+        run: |
+          npm install --prefix "$RUNNER_TEMP/e2e" --ignore-scripts --no-audit --no-fund playwright@1.66.1 axe-core@4.14.1
+          "$RUNNER_TEMP/e2e/node_modules/.bin/playwright" install --with-deps chromium
+      - name: e2e tests
+        run: |
+          BOTD="$PWD/target/debug/botd" PW="$RUNNER_TEMP/e2e/node_modules/playwright/index.mjs" \
+            AXE="$RUNNER_TEMP/e2e/node_modules/axe-core/axe.min.js" .github/e2e.sh
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Web build
+        run: |
+          npm --prefix web ci --ignore-scripts
+          npm --prefix web run build
+      # Built in Debian 12 so the programs also start on older systems than the runner (glibc 2.36).
+      - name: Build botd and botctl
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src -e SUPERBOT_COMMIT="$GITHUB_SHA" \
+            rust:1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d \
+            cargo build --release --locked
+      - name: Package with checksum
+        run: |
+          name="superbot-$GITHUB_REF_NAME-x86_64-linux"
+          mkdir -p "$name" dist
+          cp target/release/botd target/release/botctl LICENSE "$name"/
+          tar -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+      # Not "latest": the desktop app looks for its updates in the latest release.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false --title "$GITHUB_REF_NAME" --generate-notes

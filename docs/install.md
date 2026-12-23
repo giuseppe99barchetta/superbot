@@ -53,6 +53,23 @@ SUPERBOT_COMMIT=$(git rev-parse HEAD) cargo build --release     # several minute
 
 This makes `target/release/botd` (the server) and `target/release/botctl` (the Bots' command). Keep them in the same folder.
 
+### Or download the programs
+
+Only if the [Releases page](https://github.com/giuseppe99barchetta/superbot/releases) has a `v...` release with a `superbot-<tag>-x86_64-linux.tar.gz` file (`desktop-v...` releases are the desktop app). It replaces the build above, so you need neither Node nor Rust. It needs glibc 2.36 or later (Debian 12, Ubuntu 24.04).
+
+```sh
+git clone --branch <tag> https://github.com/giuseppe99barchetta/superbot.git ~/superbot   # the settings example and scripts
+cd "$(mktemp -d)"
+url=https://github.com/giuseppe99barchetta/superbot/releases/download/<tag>
+curl --proto '=https' -fLO "$url/superbot-<tag>-x86_64-linux.tar.gz" -fLO "$url/superbot-<tag>-x86_64-linux.tar.gz.sha256"
+sha256sum -c superbot-<tag>-x86_64-linux.tar.gz.sha256      # must say OK
+mkdir -p ~/superbot/target/release
+tar -xzf superbot-<tag>-x86_64-linux.tar.gz --strip-components=1 -C ~/superbot/target/release
+cd ~/superbot
+```
+
+The checksum catches a broken download; it comes from the same place as the file, so it is no signature.
+
 ## 4. Configure
 
 ```sh
@@ -184,6 +201,8 @@ git pull --ff-only
 npm --prefix web ci --ignore-scripts && npm --prefix web run build
 SUPERBOT_COMMIT=$(git rev-parse HEAD) cargo build --release
 ```
+
+With downloaded programs, replace the `git pull`, `npm` and `cargo` lines with `git fetch --tags && git checkout <new-tag>` and the download commands of step 3, without the `git clone`.
 
 Then, as root, `systemctl restart superbot`. To go back, put the two `.prev` files in place and restart.
 
