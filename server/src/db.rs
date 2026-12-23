@@ -661,6 +661,14 @@ pub(crate) const OPEN_CARD: &str = "m.role = 'bot' AND m.question IS NOT NULL AN
       ELSE NOT EXISTS (SELECT 1 FROM messages u WHERE u.thread_id = m.thread_id AND u.id > m.id AND u.role = 'user' AND u.bot_id = m.bot_id)
         AND NOT EXISTS (SELECT 1 FROM telegram_in t CROSS JOIN messages u ON u.id = t.message_id WHERE t.message_id > m.id AND u.bot_id = m.bot_id) END";
 
+/// How long an approval for a whole request lasts. The web says it too (`WORK` in confirm.svelte.ts).
+pub const WORK_DAYS: i64 = 3;
+
+/// `question`, with the time as ?1: an approval for the whole request that still holds. An expired card has `picked` 0 too.
+pub(crate) const GRANT: &str = "CASE WHEN json_valid(question) THEN json_extract(question, '$.approval') = 1 AND json_extract(question, '$.work') = 1
+    AND json_extract(question, '$.picked') = 0 AND json_extract(question, '$.expired') IS NULL AND json_extract(question, '$.revokedAt') IS NULL
+    AND json_extract(question, '$.until') > ?1 ELSE 0 END";
+
 /// The message that carries a task to the Bot that does it.
 fn add_peer(c: &Connection, bot_id: &str, text: &str, from_bot: &str, thread: Option<i64>) -> rusqlite::Result<Message> {
     insert_message(c, &New { bot: bot_id, role: "peer", text, status: Some("queued"), from_bot: Some(from_bot), thread, ..Default::default() })
@@ -1429,7 +1437,7 @@ impl Db {
             .map(|(id, q, thread)| {
                 let q: Value = serde_json::from_str(&q).unwrap_or_default();
                 let mut v = serde_json::json!({ "id": id, "thread": thread, "title": q["title"], "options": q["options"] });
-                for k in ["approval", "handoff", "expiresAt"] {
+                for k in ["approval", "work", "handoff", "expiresAt"] {
                     if !q[k].is_null() {
                         v[k] = q[k].clone();
                     }
@@ -2176,6 +2184,9 @@ impl Db {
             Some(o) => {
                 q["picked"] = o.into();
                 q["answeredAt"] = at.into();
+                if q["work"] == true && o == 0 {
+                    q["until"] = (at + WORK_DAYS * 86_400_000).into();
+                }
             }
             None => {
                 q["options"] = serde_json::json!(["Expired, not approved"]);
@@ -2187,6 +2198,34 @@ impl Db {
         // Under the connection's lock, read and write are one step.
         c.execute("UPDATE messages SET question = ? WHERE id = ?", params![q.to_string(), id]).unwrap();
         Settle::Done(q)
+    }
+
+    /// What the user approved for the whole of this thread and still holds, the oldest first (ADR 0025).
+    pub fn grants(&self, thread: i64, at: i64) -> Vec<Message> {
+        let c = self.c();
+        let mut s = c.prepare(&format!("SELECT * FROM messages WHERE thread_id = ?2 AND {GRANT} ORDER BY id")).unwrap();
+        s.query_map(params![at, thread], message_row).unwrap().filter_map(Result::ok).collect()
+    }
+
+    /// The user takes back an approval for a whole request. False: it isn't one that holds.
+    pub fn withdraw(&self, id: i64, at: i64) -> bool {
+        let q = format!("UPDATE messages SET question = json_set(question, '$.revokedAt', ?1) WHERE id = ?2 AND {GRANT}");
+        self.c().execute(&q, params![at, id]).unwrap() > 0
+    }
+
+    /// Does this run answer the user, in the chat that got their request? A result counts if what it was asked for does.
+    /// Never a task, a routine or a webhook.
+    pub fn asked_by_user(&self, run: i64) -> bool {
+        let mut up = self.message(run);
+        while let Some(m) = up {
+            match m.role.as_str() {
+                "user" => return true,
+                // Only to an older one, so this ends whatever the data says.
+                "reply" => up = m.reply_to.and_then(|t| self.task(t)?.origin_id).filter(|o| *o < m.id).and_then(|o| self.message(o)),
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// The question of a Bot's choice or handoff card, never an approval. The error: no such card, or one already
@@ -2968,6 +3007,38 @@ mod tests {
         // A restart ends open cards, and only those.
         assert_eq!(db.expire_open_approvals(), [open]);
         assert!(db.expire_open_approvals().is_empty());
+    }
+
+    #[test]
+    fn only_a_yes_for_the_whole_request_that_still_holds_is_a_grant() {
+        let db = Db::open(&file("grants")).unwrap();
+        let (a, _) = two_bots(&db);
+        let ask = db.add_message(&a, "user", "ship it", None, false, None);
+        let day = 86_400_000;
+        let card = |work: bool, option: Option<u64>| {
+            let mut q = serde_json::json!({ "title": "Push main", "options": ["Approve", "Deny"], "approval": true, "expiresAt": 1000 });
+            if work {
+                q["work"] = true.into();
+            }
+            let id = db.add_bubble(&a, Some(ask.id), "", Some(&q), false).unwrap().id;
+            assert!(matches!(db.settle_approval(id, option, 500), Settle::Done(_)));
+            id
+        };
+        let live = |at: i64| db.grants(ask.thread, at).iter().map(|m| m.id).collect::<Vec<_>>();
+        let normal = card(false, Some(0));
+        let (denied, expired) = (card(true, Some(1)), card(true, None));
+        assert!(live(600).is_empty(), "a normal yes, a no, no answer");
+        let (one, two) = (card(true, Some(0)), card(true, Some(0)));
+        assert_eq!(live(600), [one, two]);
+        assert_eq!(live(500 + WORK_DAYS * day - 1), [one, two]);
+        assert!(live(500 + WORK_DAYS * day).is_empty(), "over");
+        assert!(db.grants(ask.thread + 1000, 600).is_empty(), "another thread");
+        for id in [normal, denied, expired, ask.id, 9999] {
+            assert!(!db.withdraw(id, 600), "nothing to withdraw");
+        }
+        assert!(db.withdraw(one, 600) && !db.withdraw(one, 601), "once");
+        assert_eq!(live(700), [two]);
+        assert_eq!(db.message(one).unwrap().question.unwrap()["revokedAt"], 600);
     }
 
     #[test]

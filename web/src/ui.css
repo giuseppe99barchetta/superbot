@@ -267,6 +267,8 @@ html[data-kb] .dock { padding-bottom: 4px; } /* the keyboard covers the home bar
   mask: radial-gradient(circle, transparent 4.6px, #000 5px); }
 .ask-q { margin: 0; font-size: var(--t-lg); font-weight: var(--w-med); line-height: var(--lh-ui); text-wrap: pretty; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ask-detail { padding: 10px 12px; border-radius: var(--r-sm); background: var(--bg-sunken); }
+.ask-scope { display: flex; gap: 8px; margin: 0; font-size: var(--t-sm); line-height: var(--lh-ui); } .ask-scope b { font-weight: var(--w-semi); }
+.ask-scope .ic { flex: none; width: 16px; height: 16px; margin-top: 2px; }
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; font-size: var(--t-sm); }
 .facts dt { color: var(--fg-dim); } .facts dd { margin: 0; }
 .ask-opts { display: flex; flex-wrap: wrap; gap: 8px; }

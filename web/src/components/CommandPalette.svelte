@@ -27,7 +27,7 @@
     view: (v) => move("view", () => v === "search" ? store.openSearch() : v === "decisions" ? store.decisions() : v === "tasks" ? store.bridge("tasks") : store.go(v)),
     settings: () => (store.settingsOpen = true),
     stop: (id) => store.stopRun(`chat-${id}`),
-    answer: async (b, id, k) => { const c = store.cards.find((x) => x.id === id); if (c && (k !== 0 || await askApprove(store.bot(b)?.name ?? "the Bot", c.title))) await store.answer(b, id, k); },
+    answer: async (b, id, k) => { const c = store.cards.find((x) => x.id === id); if (c && (k !== 0 || await askApprove(store.bot(b)?.name ?? "the Bot", c))) await store.answer(b, id, k); },
     task: (id) => move("view", () => store.openTask(id)),
     newBot: () => (store.newBotOpen = true),
     theme: () => move("theme", () => store.toggleTheme()),

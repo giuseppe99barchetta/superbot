@@ -671,10 +671,12 @@ pub fn prepare(p: &Path, data: &Path, source: &str) -> Result<(), &'static str> 
 }
 
 /// The jobs and messages of the backup's past never run again (they may have run since), and its
-/// Telegram messages are never sent again nor its updates handled again; old pauses are gone.
+/// Telegram messages are never sent again nor its updates handled again; old pauses are gone. An approval for a whole
+/// request ends: the user may have withdrawn it since.
 fn neutralize(c: &Connection) -> rusqlite::Result<()> {
     let t = c.unchecked_transaction()?;
     t.execute("UPDATE tasks SET status = 'cancelled', error = 'Cancelled by a restore.', finished_at = ? WHERE status IN ('queued', 'running')", [crate::db::now()])?;
+    t.execute(&format!("UPDATE messages SET question = json_set(question, '$.revokedAt', ?1) WHERE {}", crate::db::GRANT), [crate::db::now()])?;
     t.execute_batch(
         "UPDATE messages SET status = 'done' WHERE status IN ('queued', 'running');
          UPDATE telegram_out SET state = 'uncertain' WHERE state IN ('pending', 'sending');
@@ -1509,6 +1511,14 @@ pub(crate) mod tests {
     #[test]
     fn a_restore_applies_at_the_next_start() {
         let (d, bot, sbk) = with_backup("apply");
+        // An approval for a whole request, given before the backup: the user may have withdrawn it since.
+        drop(fs::remove_file(&sbk));
+        let c = Connection::open(d.join("app.sqlite")).unwrap();
+        let q = r#"{"title":"Push","options":["Approve","Deny"],"approval":true,"work":true,"picked":0,"until":99999999999999}"#;
+        c.execute("INSERT INTO messages (id, bot_id, role, text, question, thread_id, created_at) VALUES (99, ?1, 'bot', '', ?2, 99, 1), (98, ?1, 'bot', '', 'not json', 98, 1)", [&bot, q]).unwrap();
+        drop(c);
+        let sbk = d.join("backups").join(create(&d.join("app.sqlite"), &d, &d.join("backups"), "manual", true, ROOMY).unwrap().name);
+        assert_eq!(crate::db::Db::open(&d.join("app.sqlite")).unwrap().grants(99, 1).len(), 1);
         assert!(!apply_pending(&d), "no journal: nothing to do");
         assert!(!d.join("restore").exists());
         let want = hashes(&d, &["backups", "app.sqlite", format!("bots/{bot}/attachments/link.txt").as_str()]);
@@ -1531,6 +1541,7 @@ pub(crate) mod tests {
         assert_eq!(n(&db, "SELECT count(*) FROM push_subs"), 1);
         assert_eq!(n(&db, "SELECT count(*) FROM tasks WHERE status = 'cancelled' AND error = 'Cancelled by a restore.' AND finished_at > 0"), 2);
         assert_eq!(n(&db, "SELECT count(*) FROM messages WHERE status IN ('queued', 'running')"), 0);
+        assert!(crate::db::Db::open(&db).unwrap().grants(99, 1).is_empty(), "the approval didn't come back");
         assert_eq!(n(&db, "SELECT count(*) FROM telegram_out WHERE state = 'uncertain'"), 2);
         assert_eq!(n(&db, "SELECT count(*) FROM telegram_in WHERE done = 0"), 0);
         assert_eq!(n(&db, "SELECT count(*) FROM kv WHERE key LIKE 'pause:%'"), 0);

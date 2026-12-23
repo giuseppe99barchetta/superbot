@@ -57,12 +57,14 @@ export async function uploadAttachment(bot: string, file: File): Promise<{ path:
 }
 /** `answer` picks an option of a card, or drops it. `clientId` names the message: posted again, it makes no second one.
  *  `thread`: the request it goes on with; without, it opens a new one, in `project` if given. No answer in 20 s: it may have arrived. */
-export const sendMessage = (bot: string, text: string, answer?: { messageId: number } & ({ option: number } | { dismiss: true }), clientId?: string, thread?: number, project?: string) =>
+export const sendMessage = (bot: string, text: string, answer?: { messageId: number } & ({ option: number; /** How long a yes for a whole request lasts, as the user was told: without it the server refuses that yes. */ workDays?: number } | { dismiss: true }), clientId?: string, thread?: number, project?: string) =>
   api<unknown>("POST", `/api/bots/${q(bot)}/messages`, { text, answer, clientId, thread, project }, AbortSignal.timeout(20_000));
 /** Puts the turn a message is in, or with `all` its whole thread, in another thread of the chat (null: one of its own, ADR 0024).
  *  `closed`: the questions this closed. `undo`: the thread that takes it back, left out when one step can't. */
 export const moveTurn = (message: number, thread: number | null, all = false) =>
   api<{ thread: number; closed: number; undo?: { thread: number | null } }>("PUT", `/api/messages/${message}/thread`, { thread, all }, AbortSignal.timeout(15000));
+/** Takes back an approval for a whole request (ADR 0025). 409 if it is over already. */
+export const withdraw = (message: number) => api<void>("POST", `/api/messages/${message}/withdraw`, {}, AbortSignal.timeout(15000));
 // Projects (ADR 0023), the same on every device. `threads`: which project each decided request is in.
 export const getProjects = () => get<{ projects: Project[]; threads: Record<string, string> }>("/api/projects");
 export const createProject = (name: string) => api<Project>("POST", "/api/projects", { name }, AbortSignal.timeout(15000));

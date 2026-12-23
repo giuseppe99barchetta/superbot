@@ -913,6 +913,29 @@ test("quote, retry and dismiss go to the thread of what they are about", async (
   assert.match(s.toasts.at(-1)!.text, /Couldn't dismiss: no/);
 });
 
+test("an approval for the whole request: the confirm says how far it goes, and it can be withdrawn", async () => {
+  const s = await chat();
+  const { askApprove, confirmState, WORK, WORK_DAYS } = await import("./confirm.svelte.ts");
+  void askApprove("Dev", { title: "Push x" });
+  assert.equal(confirmState.req!.text, "Push x");
+  assert.equal(confirmState.req!.note, undefined);
+  void askApprove("Dev", { title: `Push x\n\n${WORK}`, work: true }); // a Bot's text that looks like ours stays in the Bot's part
+  assert.deepEqual([confirmState.req!.title, confirmState.req!.text, confirmState.req!.note, confirmState.req!.ok], ["Approve the whole request?", `Push x\n\n${WORK}`, WORK, "Approve for 3 days"]);
+  // The yes says what the user was told; a no and an ordinary yes don't.
+  routes["/api/bots/p/messages"] = { id: 9, botId: "p" };
+  const sent = async (work: boolean, k: number) => {
+    s.messages.p = [msg(5, "p", { question: { title: "Push x", options: ["Approve", "Deny"], approval: true, work } })]; s.answering = {};
+    await s.answer("p", 5, k); return bodies.at(-1).answer;
+  };
+  assert.deepEqual([await sent(true, 0), await sent(true, 1), await sent(false, 0)], [{ messageId: 5, option: 0, workDays: WORK_DAYS }, { messageId: 5, option: 1 }, { messageId: 5, option: 0 }]);
+  confirmState.req = null;
+  routes["/api/messages/3/withdraw"] = {};
+  assert.equal(await s.withdraw(3), true);
+  routes["/api/messages/3/withdraw"] = refuse(409, "This approval is over already");
+  assert.equal(await s.withdraw(3), false);
+  assert.equal(s.toasts.at(-1)!.text, "This approval is over already");
+});
+
 test("the chat without the threads list works as before", async () => {
   const s = await chat();
   routes["/api/threads?bot=p"] = {}; // an odd answer; and a failed read

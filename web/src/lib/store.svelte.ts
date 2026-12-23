@@ -8,6 +8,7 @@ import type { NoteDraft, NoteMode } from "./notes.ts";
 import { quote } from "./msg.ts";
 import { colors, ordered, stateOf, titleOf } from "./threads.ts";
 import { money, sumCost } from "./format.ts";
+import { WORK_DAYS } from "./confirm.svelte.ts";
 import { taskDraft } from "./taskdraft.svelte.ts";
 import { away } from "./away.svelte.ts";
 import { importNews, oldProjects, type Project, type Step } from "./workspace.ts";
@@ -991,7 +992,7 @@ export class Store {
     this.answering[messageId] = k;
     if (m?.question) m.question.picked = k;
     try {
-      await api.sendMessage(botId, card.options[k], { messageId, option: k });
+      await api.sendMessage(botId, card.options[k], { messageId, option: k, ...(card.work && k === 0 ? { workDays: WORK_DAYS } : {}) }); // askApprove said it
       return true;
     } catch (err) {
       delete this.answering[messageId];
@@ -1007,6 +1008,16 @@ export class Store {
     try { await api.sendMessage(botId, "", { messageId, dismiss: true }); return true; }
     catch (err) {
       this.toast(status(err) === 409 ? message(err) : `Couldn't dismiss: ${message(err)}`);
+      if (status(err) === 409) this.load();
+      return false;
+    }
+  }
+
+  /** Takes back an approval for a whole request; the card changes with the live update. */
+  async withdraw(messageId: number) {
+    try { await api.withdraw(messageId); return true; }
+    catch (err) {
+      this.toast(status(err) === 409 ? message(err) : `Couldn't withdraw: ${message(err)}`);
       if (status(err) === 409) this.load();
       return false;
     }

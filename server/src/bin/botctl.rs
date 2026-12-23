@@ -48,6 +48,9 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
   botctl handoff "<what you need>"                 Ask the user to take over your screen; waits for "Done"
   botctl screen <command> [args]                   Run a command on your screen (it starts the screen). agent-browser and agent-desktop do it by themselves
   botctl approve "<what you will do>"              Ask the user to approve an action (at most 300 characters); waits. Exit 0 only if approved
+  botctl approve --work "<all you will do>"        The same, once for the whole request: valid for 3 days for every Bot on it, only for what
+                                                   the text names (repository, branch, actions). Only from the chat that got the request
+  botctl approved                                  What the user approved in advance for the request you work on. Read it before you ask
   botctl bot create --name N [--harness claude|codex] [--model M] [--color #hex] [--shape S] [--job "text"]
                                                    Primary Bot only: create a Bot. Waits for the user's approval; at most 3 a day
   botctl update --check                            Running version, new commits on origin/main, update phase (JSON)
@@ -243,10 +246,20 @@ fn run(args: &[String]) -> Result<String, String> {
             let body = format!("{{\"from\":{},\"text\":{}{}}}", json_str(&bot), json_str(text), run_field());
             api("POST", "/api/handoff", Some(body))
         }
-        ["approve", text] => {
-            let body = format!("{{\"from\":{},\"text\":{}{}}}", json_str(&bot), json_str(text), run_field());
+        ["approve", rest @ ..] => {
+            // Never the help with exit 0: that would read as a yes.
+            let (text, work) = match rest {
+                ["--work", text] | [text, "--work"] if *text != "--work" => (text, ",\"work\":true"),
+                [text] if *text != "--work" => (text, ""),
+                _ => return Err("Usage: botctl approve [--work] \"<what you will do>\"".into()),
+            };
+            let body = format!("{{\"from\":{},\"text\":{}{work}{}}}", json_str(&bot), json_str(text), run_field());
             // Anything but a yes is a no.
             api("POST", "/api/approve", Some(body)).and_then(|a| if a == "Approved" { Ok(a) } else { Err(a) })
+        }
+        ["approved"] => {
+            let run = std::env::var("BOT_RUN").ok().and_then(|r| r.parse::<i64>().ok()).ok_or("Only while you work on a message or a task")?;
+            api("GET", &format!("/api/approved?from={}&run={run}", url(&bot)), None)
         }
         ["bot", "create", rest @ ..] => {
             if std::env::var_os("PRIMARY_BOT_TOKEN").is_none() {

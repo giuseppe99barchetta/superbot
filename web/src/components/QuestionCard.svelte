@@ -6,10 +6,11 @@
   import { store } from "../lib/store.svelte.ts";
   import { hhmm } from "../lib/format.ts";
   import { calm, move } from "../lib/motion.ts";
-  import { askApprove } from "../lib/confirm.svelte.ts";
+  import { askApprove, WORK } from "../lib/confirm.svelte.ts";
   import type { Bot, Question } from "../lib/types.ts";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
+  import WorkNote from "./WorkNote.svelte";
 
   let { botId, id, q, at, from, fresh = false, closed = false, pile }: { botId: string; id: number; q: Question; at?: number; from?: { bot: Bot; where: string }; fresh?: boolean; closed?: boolean;
     /** In the pile: `off` turns the answers off (not Later); `ready` is false right after the card came up; `send` posts instead of store.answer. */
@@ -29,6 +30,24 @@
     const t = setInterval(() => (now = Date.now()), 1000);
     return () => clearInterval(t);
   });
+  // An approval for the whole request, once given: until when, and the card says so when that passes.
+  const grant = $derived(phase === "done" && q.until ? { until: q.until, state: q.revokedAt ? "withdrawn" : q.until > now ? "live" : "over" } : null);
+  $effect(() => {
+    if (grant?.state !== "live") return;
+    const t = setTimeout(() => (now = Date.now()), grant.until - Date.now() + 100);
+    return () => clearTimeout(t);
+  });
+  let withdrawing = $state(false);
+  const offline = $derived(!store.online || store.stale);
+  async function withdraw() {
+    const inside = card?.contains(document.activeElement);
+    withdrawing = true;
+    await store.withdraw(id);
+    withdrawing = false;
+    if (inside) card?.focus({ preventScroll: true }); // the button was off, and goes away with the live update
+  }
+  const day = (ms: number) => new Date(ms).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const moment = (ms: number) => (new Date(ms).toDateString() === new Date().toDateString() ? `at ${hhmm(ms)}` : day(ms));
   const left = $derived(q.expiresAt ? Math.max(0, q.expiresAt - now) : 0);
   // Without the card's time (in its chat) the ring is full at 15 minutes or more.
   const share = $derived(q.expiresAt ? Math.min(1, left / (at ? Math.max(1, q.expiresAt - at) : 15 * 60_000)) : 1);
@@ -53,7 +72,7 @@
     // Approve (option 0) always asks first; Deny never does.
     if (q.approval && k === 0) {
       const inside = card?.contains(document.activeElement);
-      if (!(await askApprove(store.bot(botId)?.name ?? "the Bot", q.title))) return;
+      if (!(await askApprove(store.bot(botId)?.name ?? "the Bot", q))) return;
       if (inside) card?.focus({ preventScroll: true }); // the button was off meanwhile, so the dialog couldn't give the focus back
     }
     if (phase !== "wait") return; // expired or answered elsewhere while the dialog was open
@@ -85,6 +104,7 @@
     {/if}
   </header>
   <p class="ask-q" id="ask-{id}">{q.title}</p>
+  {#if q.work && phase === "wait"}<WorkNote text={WORK} />{/if}
   {@render pile?.facts()}
   {#if phase === "wait"}
     {#if q.handoff}<div class="row-btns"><button type="button" class="btn" onclick={() => { if (store.activeId !== botId) store.openChat(botId); store.openScreen(); }}><Icon name="monitor" /><span>Open screen</span></button></div>{/if}
@@ -95,6 +115,15 @@
       {#if pile}<button type="button" class="btn-ghost later" disabled={busy} aria-keyshortcuts="L" title="To the back of the pile, on this device; it still expires" onclick={() => pile.ready() && pile.later()}><span>Later</span><kbd aria-hidden="true">L</kbd></button>{/if}
       {#if !q.approval}<button type="button" class="btn-ghost" disabled={busy || pile?.off} title="No longer needed: close it without an answer" onclick={dismiss}><Icon name="close" /><span>Dismiss</span></button>{/if}
     </div>
+  {:else if grant}
+    {#if grant.state === "live"}
+      <p class="ask-result"><Icon name="check" /><span><b>Approved for the whole request</b> until {day(grant.until)}</span></p>
+      {#if store.password}<button type="button" class="btn-ghost" disabled={withdrawing || offline} title={offline ? "Offline: you can withdraw it when the connection is back" : "No Bot on this request can count on it any more"} onclick={withdraw}>Withdraw</button>{/if}
+    {:else if grant.state === "withdrawn"}
+      <p class="ask-result"><Icon name="close" /><span>Withdrawn {moment(q.revokedAt!)}. Steps already under way aren’t stopped.</span></p>
+    {:else}
+      <p class="ask-result"><Icon name="clock" /><span>Approval ran out {day(grant.until)}.</span></p>
+    {/if}
   {:else if phase === "done"}
     <p class="ask-result"><Icon name="check" /><span>{sent != null && q.picked == null ? "Sending" : "You picked"} <b>{q.options[picked!] ?? ""}</b>{sent != null && q.picked == null ? "…" : ""}</span></p>
   {:else if phase === "closed"}

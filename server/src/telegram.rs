@@ -822,12 +822,18 @@ async fn commands_loop(app: Arc<App>, tg: Tg) {
     }
 }
 
+/// An approval card as text. One tap answers it here, so it says when a yes covers more than one step.
+fn approval_text(who: &str, q: &Value) -> String {
+    let work = if q["work"] == json!(true) { format!("\n\nApproval for the whole request: every Bot on it, for {} days. Only what is written here.", crate::db::WORK_DAYS) } else { String::new() };
+    format!("Approval needed{who}: {}{work}", q["title"].as_str().unwrap_or(""))
+}
+
 /// /approvazioni: each pending approval, with the same buttons as when it arrived.
 fn approvals(app: &App) -> Reply {
     let mut cards = vec![];
     for b in app.db.bots() {
         for c in app.db.open_cards(&b.id, now()).into_iter().filter(|c| c["approval"] == json!(true)) {
-            let text = html::escape(&format!("Approval needed [{}]: {}", b.name, c["title"].as_str().unwrap_or("")));
+            let text = html::escape(&approval_text(&format!(" [{}]", b.name), &c));
             let btn = |i: usize, t: &str| json!({ "text": t, "callback_data": format!("approval:{}:{i}", c["id"]) });
             cards.push((text, Some(json!({ "inline_keyboard": [[btn(0, "Approve"), btn(1, "Deny")]] }))));
         }
@@ -1052,7 +1058,7 @@ fn outgoing(app: &App, m: &Message, request: Option<&Message>) -> Option<(String
     let card = q.map(|q| {
         let title = q["title"].as_str().unwrap_or("");
         if approval {
-            format!("Approval needed: {title}")
+            approval_text("", q)
         } else {
             let options = q["options"].as_array().into_iter().flatten().enumerate();
             let options: Vec<String> = options.map(|(i, o)| format!("{}. {}", i + 1, o.as_str().unwrap_or(""))).collect();
@@ -1392,6 +1398,14 @@ mod tests {
         assert_eq!(c.len(), 1);
         assert!(c[0].0.contains("Deploy?"));
         assert!(c[0].1.as_ref().unwrap().to_string().contains(&format!("approval:{}:0", m.id)));
+        // One tap says yes, so both places say how far it goes; a normal card doesn't.
+        let whole = |app: &App, m: &Message| outgoing(app, m, None).unwrap().0.contains("whole request: every Bot on it, for 3 days. Only what is written here.");
+        assert!(!whole(&app, &m) && !c[0].0.contains("whole request"));
+        let mut q = q.clone();
+        q["work"] = json!(true);
+        let m = app.db.add_message(&b.id, "bot", "", Some(&q), false, None);
+        let Reply::Cards(c) = approvals(&app) else { panic!("cards") };
+        assert!(whole(&app, &m) && c[1].0.contains("whole request: every Bot on it, for 3 days."));
     }
 
     #[test]

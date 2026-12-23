@@ -248,6 +248,7 @@ async fn main() {
         .route("/ask", post(ask))
         .route("/threads", get(list_threads))
         .route("/messages/{id}/thread", axum::routing::put(threads::move_turn))
+        .route("/messages/{id}/withdraw", post(withdraw))
         .route("/runs/{id}/notes", post(add_note))
         .route("/bots/{id}/notes", get(list_notes))
         .route("/day", get(show_day))
@@ -278,6 +279,7 @@ async fn main() {
         .route("/screen", post(screen_env))
         .route("/handoff", post(handoff))
         .route("/approve", post(approve))
+        .route("/approved", get(approved))
         .route("/version", get(version))
         .route("/update", get(update_state).post(update_start))
         .route("/update/ask", post(update_ask))
@@ -753,7 +755,7 @@ async fn primary_creates(app: &App, name: &str, fields: &str, run: Option<i64>, 
         None => "outside any run".into(),
     };
     let text = format!("{} asks, {origin}, to create a Bot: {fields}", primary.name);
-    match app.approve(&primary, caller, &text, app.cfg.ask_timeout).await {
+    match app.approve(&primary, caller, &text, false, app.cfg.ask_timeout).await {
         "Approved" => {}
         "Denied" => return Err(ApiError(StatusCode::FORBIDDEN, "The user denied it: no Bot created".into())),
         _ => return Err(ApiError(StatusCode::REQUEST_TIMEOUT, "The user didn't answer: no Bot created".into())),
@@ -904,6 +906,10 @@ fn card_closed(q: &Value) -> ApiError {
 
 async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Extension(User(user)): Extension<User>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
     need_bot(&app, &id)?;
+    // Going on with a request, or answering what it asks, speaks for the user: a Bot could slip work into what they approved (ADR 0025).
+    if !(v["thread"].is_null() && v["answer"].is_null()) && !user_view(user, &headers) {
+        return Err(forbidden());
+    }
     // First of all, so a refused message answers no card.
     let project = match &v["project"] {
         Value::Null => None,
@@ -919,9 +925,6 @@ async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Exten
     let mid = v["answer"]["messageId"].as_i64();
     // Dropping a card that is no longer needed: nothing is sent to the Bot, unless it's waiting on it right now.
     if v["answer"]["dismiss"] == json!(true) {
-        if !user_view(user, &headers) {
-            return Err(forbidden());
-        }
         let mid = mid.ok_or_else(|| bad("messageId is required"))?;
         match app.db.dismiss_question(&id, mid, db::now()) {
             Settle::Missing => return Err(bad("No such question or handoff card")),
@@ -934,11 +937,16 @@ async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Exten
         }
         return Ok((StatusCode::ACCEPTED, Json(json!(app.db.message(mid)))));
     }
-    if mid.and_then(|mid| app.db.message(mid)).and_then(|m| m.question).is_some_and(|q| q["approval"] == json!(true)) {
+    if let Some(q) = mid.and_then(|mid| app.db.message(mid)).and_then(|m| m.question).filter(|q| q["approval"] == json!(true)) {
         if !user {
             return Err(ApiError(StatusCode::FORBIDDEN, "Only the user, logged in with AUTH_PASSWORD, can answer an approval here. Without a password, answer in Telegram.".into()));
         }
         let option = v["answer"]["option"].as_u64().ok_or_else(|| bad("option is required"))?;
+        // A page left open since before these cards asks with the ordinary confirm: its yes doesn't know how far it goes.
+        if q["work"] == json!(true) && q["picked"].is_null() && option == 0 && v["answer"]["workDays"] != json!(db::WORK_DAYS) {
+            let why = format!("This approval is for the whole request: every Bot on it, for {} days. Reload the app to see that before you approve.", db::WORK_DAYS);
+            return Err(ApiError(StatusCode::CONFLICT, why));
+        }
         let msg = app.answer_approval(&id, mid.unwrap(), option).map_err(|e| ApiError(StatusCode::CONFLICT, e))?;
         return Ok((StatusCode::ACCEPTED, Json(json!(msg))));
     }
@@ -1506,7 +1514,37 @@ async fn approve(State(app): State<AppState>, Json(v): Json<Value>) -> Result<St
         return Err(bad("Too long to approve: say what you will do in at most 300 characters, and ask again"));
     }
     let caller = app.caller(&bot.id, v["run"].as_i64()).map_err(bad)?;
-    Ok(app.approve(&bot, caller, text, app.cfg.ask_timeout).await.into())
+    let work = v["work"] == json!(true);
+    if work && (v["run"].is_null() || caller.worker || !caller.run.is_some_and(|run| app.db.asked_by_user(run))) {
+        return Err(bad("Only the chat that got the user's request can ask for all of it. Ask for this one step, without --work"));
+    }
+    Ok(app.approve(&bot, caller, text, work, app.cfg.ask_timeout).await.into())
+}
+
+/// `botctl approved`: what the user approved in advance for the request this run works on, as they read it (ADR 0025).
+async fn approved(State(app): State<AppState>, Query(p): Query<HashMap<String, String>>) -> Result<String, ApiError> {
+    let run = p.get("run").and_then(|r| r.parse().ok()).ok_or_else(|| bad("Only while you work on a message or a task"))?;
+    app.caller(p.get("from").map_or("", String::as_str), Some(run)).map_err(bad)?;
+    let grants = app.db.message(run).map(|m| app.db.grants(m.thread, db::now())).unwrap_or_default();
+    if grants.is_empty() {
+        return Ok("Nothing approved in advance for this request.".into());
+    }
+    let day = |ms: &Value| chrono::DateTime::from_timestamp_millis(ms.as_i64().unwrap_or(0)).unwrap_or_default().with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string();
+    let line = |m: db::Message| {
+        let q = m.question.unwrap_or_default();
+        format!("#{}, approved {}, valid until {}:\n{}", m.id, day(&q["answeredAt"]), day(&q["until"]), q["title"].as_str().unwrap_or(""))
+    };
+    Ok(format!("The user approved, for this whole request and only what is written here:\n\n{}", grants.into_iter().map(line).collect::<Vec<_>>().join("\n\n")))
+}
+
+/// The user takes back an approval for a whole request. It stops no command that already runs.
+async fn withdraw(State(app): State<AppState>, Path(id): Path<i64>, Extension(user): Extension<User>) -> Result<StatusCode, ApiError> {
+    user_only(user)?;
+    if !app.db.withdraw(id, db::now()) {
+        return Err(ApiError(StatusCode::CONFLICT, "This approval is over already".into()));
+    }
+    app.push_card(id);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // Version and updates (deploy/update): the user starts one in the app; a Bot only through an approval card.
@@ -1592,7 +1630,7 @@ async fn update_ask(State(app): State<AppState>, Json(v): Json<Value>) -> Result
     let (plural, running) = (|n: i64| if n == 1 { "" } else { "s" }, app.db.running_tasks());
     let interrupted = if running > 0 { format!("; {running} task{} running now would be interrupted", plural(running)) } else { String::new() };
     let text = format!("Update SuperBot to {} ({count} new commit{}{interrupted})", &tip[..7], plural(count as i64));
-    let answer = app.approve(&bot, caller, &text, app.cfg.ask_timeout).await;
+    let answer = app.approve(&bot, caller, &text, false, app.cfg.ask_timeout).await;
     if answer != "Approved" {
         return Err(ApiError(StatusCode::CONFLICT, format!("{answer}: nothing armed.")));
     }

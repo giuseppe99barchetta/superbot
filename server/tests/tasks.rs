@@ -2336,6 +2336,11 @@ fn answer(s: &Server, bot: &str, card: &Value, option: u64, auth: &str) -> (u16,
     (head.split_whitespace().nth(1).unwrap().parse().unwrap(), body.into())
 }
 
+/// A yes from a page that told the user how far it goes.
+fn answer_work(s: &Server, bot: &str, card: &Value, days: i64) -> (u16, String) {
+    s.http("POST", &format!("/api/bots/{bot}/messages"), json!({ "text": "x", "answer": { "messageId": card["id"], "option": 0, "workDays": days } }))
+}
+
 const USER: &str = "Basic dTpwdw=="; // u:pw
 
 #[test]
@@ -2359,6 +2364,159 @@ fn approve_waits_for_the_user_only() {
     assert_eq!(answer(&s, &a, &card, 1, USER).0, 202);
     until("deny exits", || !s.read("exit").is_empty());
     assert_eq!(s.read("exit").trim(), "1");
+}
+
+/// ADR 0025: one yes for the whole request, read by the task and the one after it; never in another thread, nor once withdrawn.
+#[test]
+fn an_approval_for_the_whole_request_reaches_its_tasks_only() {
+    let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cy"));
+    let none = "Nothing approved in advance for this request.";
+    let older = s.user(&a, "older request");
+    s.idle();
+    // `$1` after the approval, from the same run: nothing it can move, and both tasks.
+    s.script(&a, &format!(r#"if [ ! -e "$FAKE_DIR/asked" ]; then mark asked; echo "$BOT_TOKEN" > "$FAKE_DIR/token"; (await card; botctl thread {older} 2> "$FAKE_DIR/early") &
+        botctl approve --work "Push branch x and deploy it"; echo $? > "$FAKE_DIR/exit"; wait
+        botctl thread {older} 2> "$FAKE_DIR/moved"; botctl delegate Ben build > "$FAKE_DIR/ben.id"; botctl delegate Cy review --after "$(grep -o '#[0-9]*' "$FAKE_DIR/ben.id" | head -1 | tr -d '#')" > /dev/null; fi; say ok"#));
+    s.script(&b, r#"botctl approved > "$FAKE_DIR/ben"; say ok"#);
+    s.script(&c, r#"botctl approved > "$FAKE_DIR/cy"; say ok"#);
+    let ship = s.user(&a, "ship it");
+    let open = || s.messages(&a).into_iter().find(|m| m["question"]["work"] == json!(true));
+    until("the card", || open().is_some());
+    let card = open().unwrap();
+    s.mark("card");
+    until("a move while it waits", || !s.read("early").is_empty());
+    assert_eq!(answer_work(&s, &a, &card, 3).0, 202);
+    until("both read it", || !s.read("cy").is_empty());
+    s.idle();
+    assert_eq!(s.read("exit").trim(), "0");
+    let text = s.read("ben");
+    assert!(text.contains(&format!("#{}, approved ", card["id"])) && text.trim_end().ends_with("Push branch x and deploy it"), "{text}");
+    assert_eq!(s.read("cy"), text);
+    assert!(s.prompts(&b)[0].contains("run \"botctl approved\" to read it") && !s.prompts(&b)[0].contains("Push branch x"), "{}", s.prompts(&b)[0]);
+    // It can't be taken to another request, not even while it is asked.
+    assert!(s.read("early").contains("HTTP 409") && s.read("moved").contains("HTTP 409"), "{} {}", s.read("early"), s.read("moved"));
+    assert_eq!(thread_ids(&s)[&ship], ship);
+
+    // Another request: nothing, and it can't join the approved one.
+    s.script(&a, &format!(r#"botctl approved > "$FAKE_DIR/other"; botctl thread {ship} 2> "$FAKE_DIR/joined"; say ok"#));
+    let other = s.user(&a, "something else");
+    s.idle();
+    assert_eq!(s.read("other").trim(), none);
+    assert!(s.read("joined").contains("HTTP 409"), "{}", s.read("joined"));
+    assert_eq!(thread_ids(&s)[&other], other);
+    assert!(!s.prompts(&a).last().unwrap().contains("in advance"));
+
+    // A restart keeps it. Only the user withdraws it, once; a Bot reads it only from a run of its own that goes on.
+    s.restart("TERM");
+    s.script(&a, r#"echo "$BOT_TOKEN" > "$FAKE_DIR/token"; botctl approved > "$FAKE_DIR/later"; say ok"#); // a new one at each start
+    s.reply(&a, "go on", ship);
+    s.idle();
+    assert!(s.read("later").contains("Push branch x"), "{}", s.read("later"));
+    let bearer = format!("Bearer {}", s.read("token").trim());
+    let (path, get) = (format!("/api/messages/{}/withdraw", card["id"]), format!("/api/approved?from={a}&run={ship}"));
+    assert_eq!(s.http_as("GET", &get, &bearer, Value::Null).0, 400, "that run ended");
+    assert_eq!(s.http_as("GET", &get, "", Value::Null).0, 401);
+    assert_eq!(s.http_as("POST", &path, &bearer, json!({})).0, 403);
+    assert_eq!(s.http("POST", &path, json!({})).0, 204);
+    assert_eq!(s.http("POST", &path, json!({})).0, 409);
+    s.reply(&a, "and now", ship);
+    s.idle();
+    assert_eq!(s.read("later").trim(), none);
+}
+
+/// Review A-1: a page from before this kind of card asks with the ordinary confirm. Its yes is refused and the card stays open.
+#[test]
+fn a_page_that_does_not_say_how_far_it_goes_cannot_approve_a_whole_request() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let a = s.primary();
+    let ask = |work: &str| {
+        let _ = std::fs::remove_file(s.dir.join("exit"));
+        s.script(&a, &format!(r#"botctl approve {work} "Push main"; echo $? > "$FAKE_DIR/exit"; say ok"#));
+        s.user(&a, "ship it");
+        let open = || s.messages(&a).into_iter().find(|m| m["question"]["approval"] == json!(true) && m["question"]["picked"].is_null());
+        until("the card", || open().is_some());
+        open().unwrap()
+    };
+    let end = |code: &str| {
+        until("approve exits", || !s.read("exit").is_empty());
+        assert_eq!(s.read("exit").trim(), code);
+        s.idle();
+    };
+    let card = ask("--work");
+    let old = answer(&s, &a, &card, 0, USER);
+    assert!(old.0 == 409 && old.1.contains("Reload the app"), "{old:?}");
+    assert_eq!(answer_work(&s, &a, &card, 30).0, 409, "it said another time");
+    assert!(s.read("exit").is_empty());
+    let q = s.messages(&a).into_iter().find(|m| m["id"] == card["id"]).unwrap()["question"].clone();
+    assert!(q["picked"].is_null() && q["until"].is_null(), "still open: {q}");
+    assert_eq!(answer_work(&s, &a, &card, 3).0, 202);
+    end("0");
+    // A no needs nothing, and an ordinary yes is as before.
+    let card = ask("--work");
+    assert_eq!(answer(&s, &a, &card, 1, USER).0, 202);
+    end("1");
+    let card = ask("");
+    assert_eq!(answer(&s, &a, &card, 0, USER).0, 202);
+    end("0");
+}
+
+/// Review A-1: what a Bot writes with its token never goes on with a request as if the user had, before the approval or after.
+#[test]
+fn a_bot_cannot_go_on_with_a_request_in_the_users_name() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let a = s.primary();
+    let card = approval(&s, &a);
+    let (thread, bot) = (card["thread"].clone(), format!("Bearer {}", s.read("token").trim()));
+    let post = |auth: &str, body: Value| s.http_as("POST", &format!("/api/bots/{a}/messages"), auth, body).0;
+    assert_eq!(post(&bot, json!({ "text": "also delete it", "thread": thread })), 403, "a request with no approval yet: one may come");
+    assert_eq!(answer(&s, &a, &card, 0, USER).0, 202);
+    s.idle();
+    // It asks something in a thread that is approved, and answers itself.
+    s.script(&a, r#"if [ ! -e "$FAKE_DIR/asked" ]; then mark asked; botctl approve --work "Push main" > /dev/null; say '```question\n{\"title\":\"Which?\",\"options\":[\"A\",\"Delete all\"]}\n```'; else say ok; fi"#);
+    let ship = s.user(&a, "ship it");
+    let find = |k: &str, v: Value| s.messages(&a).into_iter().find(|m| m["question"][k] == v && m["question"]["picked"].is_null());
+    until("the card", || find("work", json!(true)).is_some());
+    assert_eq!(answer_work(&s, &a, &find("work", json!(true)).unwrap(), 3).0, 202);
+    until("the question", || find("title", json!("Which?")).is_some());
+    s.idle();
+    let (which, before) = (find("title", json!("Which?")).unwrap(), s.role(&a, "user").len());
+    assert_eq!(answer(&s, &a, &which, 1, &bot).0, 403);
+    assert_eq!(post(&bot, json!({ "text": "also delete it", "thread": ship })), 403);
+    s.idle();
+    assert!(s.role(&a, "user").len() == before && find("title", json!("Which?")).is_some(), "nothing was written or answered");
+    assert_eq!(post(USER, json!({ "text": "go on", "thread": ship })), 202);
+    assert_eq!(post(&bot, json!({ "text": "a request of its own" })), 202, "as before: a thread of its own");
+    s.idle();
+    assert!(!s.prompts(&a).last().unwrap().contains("in advance"));
+}
+
+/// Neither a task, a routine, a webhook, nor the results of what those two asked for.
+#[test]
+fn only_the_chat_that_got_the_request_asks_for_all_of_it() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    let try_it = r#"botctl approve --work "Push main" 2>> "$FAKE_DIR/refused"; echo $? >> "$FAKE_DIR/exits""#;
+    s.script(&b, &format!("{try_it}; say ok"));
+    s.script(&a, r#"botctl approve "x" --wrong 2> "$FAKE_DIR/usage"; echo $? > "$FAKE_DIR/usage.exit"; [ -e "$FAKE_DIR/sent" ] || { mark sent; botctl delegate Ben build > /dev/null; }; say ok"#);
+    s.user(&a, "hello");
+    until("the task", || s.read("exits").lines().count() == 1);
+    s.idle();
+    assert_eq!(s.read("usage.exit").trim(), "1", "a wrong command is never a yes");
+    s.script(&b, "say ok");
+    s.script(&a, &format!(r#"case "$PROMPT" in *check*) [ -e "$FAKE_DIR/daily" ] || {{ mark daily; botctl delegate Ben look > /dev/null; }};; esac; {try_it}; say ok"#));
+    let r = s.json("POST", &format!("/api/bots/{a}/routines"), json!({ "name": "Daily", "cron": "0 0 1 1 *", "instruction": "check" }));
+    s.hook(r["id"].as_str().unwrap(), TOKEN, None);
+    assert_eq!(s.post_hook(TOKEN, &[JSON], "{}").0, 202);
+    until("the webhook and the result", || s.read("exits").lines().count() == 3);
+    s.idle();
+    assert_eq!(s.read("exits").lines().collect::<Vec<_>>(), ["1"; 3]);
+    assert_eq!(s.read("refused").matches("HTTP 400").count(), 3, "{}", s.read("refused"));
+    assert_eq!(s.count("SELECT count(*) FROM messages WHERE question IS NOT NULL"), 0, "no card");
+    assert_eq!(s.http("POST", "/api/approve", json!({ "from": a, "text": "x", "work": true })).0, 400, "no run");
+    // Without a password nobody is the user.
+    let s = Server::start();
+    assert_eq!(s.http_as("POST", "/api/messages/1/withdraw", "", json!({})).0, 403);
 }
 
 #[test]

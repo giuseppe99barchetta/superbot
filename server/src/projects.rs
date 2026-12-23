@@ -87,7 +87,7 @@ fn given<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<
 #[derive(Debug)]
 pub enum Fail {
     Bad(&'static str),
-    /// Its name or folder is another active project's.
+    /// Its name or folder is another active project's, or a thread has an approval of its own.
     Taken(String),
     /// Someone changed it first: the project as it is now.
     Stale(Value),

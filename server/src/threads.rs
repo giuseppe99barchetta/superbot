@@ -129,6 +129,11 @@ impl Db {
         if by_bot && (!is_new(&m) || to.is_none() || recent(&tx, &m, to)?.is_empty()) {
             return Err(Fail::Bad("Only a new request can join a thread, one of those listed with it"));
         }
+        // Neither side may have an approval for the whole request, given or still asked: it would cover the other one's work too.
+        let held = format!("SELECT 1 FROM messages WHERE thread_id IN (?2, ?3) AND ({} OR CASE WHEN json_valid(question) THEN json_extract(question, '$.work') = 1 AND json_extract(question, '$.picked') IS NULL ELSE 0 END)", db::GRANT);
+        if by_bot && tx.prepare(&held)?.exists(params![db::now(), from, to])? {
+            return Err(Fail::Taken("The user approved something for one of these requests only: leave this one where it is".into()));
+        }
         // A page not updated yet: what it calls a thread is now part of a larger one.
         if all && id != from {
             return Err(Fail::Bad("That thread has joined another one since: look again"));
@@ -229,6 +234,7 @@ pub async fn move_turn(State(app): State<AppState>, Path(id): Path<i64>, Extensi
     let m = app.db.move_turn(id, to, by_user && v["all"] == true, !by_user).map_err(|e| match e {
         Fail::Missing => crate::not_found("Message"),
         Fail::Bad(why) => crate::bad(why),
+        Fail::Taken(why) => ApiError(axum::http::StatusCode::CONFLICT, why),
         _ => ApiError(axum::http::StatusCode::INTERNAL_SERVER_ERROR, "Couldn't save".into()),
     })?;
     if !m.map.is_empty() {
