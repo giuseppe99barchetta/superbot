@@ -1,7 +1,7 @@
 //! Claude Code CLI: `claude -p --output-format stream-json`.
 //! The message goes on stdin and the system prompt in a file, so neither shows in `ps`. With notes (ADR 0021) stdin takes JSON lines and stays open. Resumes with `--resume <session id>`. The system prompt is recorded when the session starts, not applied on resume.
 
-use super::{describe, new_uuid, num, read_capped, run_limited, str_of, tool_list, CONFIG_MAX, INSTRUCTIONS_DIR, Adapter, AgentEvent, Launch, ModelOption, RunInput, Turn, UsageDetail};
+use super::{describe, new_uuid, num, read_capped, run_limited, str_of, tool_list, CONFIG_MAX, INSTRUCTIONS_DIR, Adapter, AgentEvent, Launch, ModelOption, RunInput, Retry, Turn, UsageDetail};
 use crate::NoSecrets;
 use serde_json::{json, Value};
 
@@ -12,6 +12,8 @@ const MAX_TURNS: usize = 2000;
 pub struct Claude {
     id: String,
     saw_turn: bool,
+    /// The API refused the last call and no answer came since.
+    retrying: bool,
     /// What the stream showed so far, kept apart from `result`: a run that is killed never sends one.
     seen: UsageDetail,
     /// How many of `seen.turns` a `result` has counted. One process may send several: a note, or a command it left in the background, starts another turn.
@@ -108,6 +110,10 @@ impl Adapter for Claude {
     fn on_event(&mut self, e: &Value, out: &mut Vec<AgentEvent>) {
         // A sub-agent's calls and Claude Code's own synthetic messages are not the main thread: they stay out of its calls.
         let counted = e["parent_tool_use_id"].is_null() && str_of(&e["message"], "model") != "<synthetic>";
+        if self.retrying && matches!(str_of(e, "type"), "stream_event" | "assistant" | "result") {
+            self.retrying = false;
+            out.push(AgentEvent::Retrying(None));
+        }
         match str_of(e, "type") {
             "stream_event" => {
                 let ev = &e["event"];
@@ -193,7 +199,13 @@ impl Adapter for Claude {
                     }
                 }
             }
-            "system" if matches!(str_of(e, "subtype"), "init" | "api_retry") => {}
+            "system" if str_of(e, "subtype") == "init" => {}
+            // Only its numbers: the error stays out.
+            "system" if str_of(e, "subtype") == "api_retry" => {
+                self.retrying = true;
+                let n = |k: &str| e[k].as_u64();
+                out.push(AgentEvent::Retrying(Some(Retry { attempt: n("attempt"), max: n("max_retries"), wait_ms: n("retry_delay_ms") })));
+            }
             "system" if str_of(e, "subtype") == "compact_boundary" => {
                 self.seen.compactions += 1;
                 out.push(AgentEvent::Activity);
@@ -336,6 +348,20 @@ mod tests {
             c.on_event(&serde_json::from_str(l).unwrap(), &mut out);
         }
         out
+    }
+
+    /// The fields as the docs of `claude -p --output-format stream-json` give them. The error never leaves the adapter.
+    #[test]
+    fn an_api_retry_is_told_until_the_model_answers() {
+        const RETRY: &str = r#"{"type":"system","subtype":"api_retry","attempt":2,"max_retries":10,"retry_delay_ms":8123,"error_status":529,"error":"overloaded","session_id":"x","uuid":"u"}"#;
+        let told = |lines: &[&str]| -> Vec<Option<Retry>> {
+            feed(&mut Claude::default(), lines).into_iter().filter_map(|e| if let AgentEvent::Retrying(r) = e { Some(r) } else { None }).collect()
+        };
+        let two = Some(Retry { attempt: Some(2), max: Some(10), wait_ms: Some(8123) });
+        assert_eq!(told(&[RETRY, RETRY, r#"{"type":"rate_limit_event"}"#, START1, THINK1]), [two.clone(), two.clone(), None], "it ends once, with the answer");
+        assert_eq!(told(&[RETRY, r#"{"type":"result","is_error":true,"result":"overloaded"}"#]), [two, None], "or with the last error");
+        assert_eq!(told(&[r#"{"type":"system","subtype":"api_retry","attempt":"x","retry_delay_ms":-1}"#]), [Some(Retry::default())]);
+        assert!(told(&[START1, THINK1]).is_empty());
     }
 
     type Usage = (u64, u64, u64, Option<f64>);

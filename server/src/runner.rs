@@ -2,7 +2,7 @@
 //! Tasks from other Bots run next to it as workers, each in its own session. Builds the system
 //! prompt (identity, rules, memory), streams harness events to the web app, and saves replies.
 
-use crate::adapters::{self, AbortReason, AgentEvent, RunInput, UsageDetail};
+use crate::adapters::{self, AbortReason, AgentEvent, Retry, RunInput, UsageDetail};
 use crate::load::{self, Load, Work};
 use crate::system::Meter;
 use crate::db::{now, reply_text, Bot, BotPatch, Db, Message, Note, Options, Route, Settle, Task, UsageRun};
@@ -73,6 +73,8 @@ struct Run {
     /// One per message: stays the same if the harness has to start twice.
     abort: watch::Sender<AbortReason>,
     status: String,
+    /// The harness waits to call the model again, until then (ms).
+    retry_at: Option<i64>,
     /// When it started, in ms.
     since: i64,
     /// When it last did something, in ms.
@@ -109,7 +111,7 @@ struct Inbox {
 impl Run {
     fn new(message: i64, screen: bool, steers: bool) -> Run {
         let key = crate::random_hex(16);
-        Run { message, screen, key, abort: watch::channel(None).0, status: "Thinking".into(), since: now(), active_at: now(), draft: String::new(), draft_sent_at: 0, draft_shown: false, inbox: steers.then(Inbox::default), told: false, offered: Vec::new(), ended: false }
+        Run { message, screen, key, abort: watch::channel(None).0, status: "Thinking".into(), retry_at: None, since: now(), active_at: now(), draft: String::new(), draft_sent_at: 0, draft_shown: false, inbox: steers.then(Inbox::default), told: false, offered: Vec::new(), ended: false }
     }
 
     /// For a harness that starts: the notes that came before it, then those to come.
@@ -374,7 +376,21 @@ impl App {
         self.waiters.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// What the web app sees for a Bot.
+    /// What the user's own pages see: `bot_view` and when the user last looked at the chat, which is never told to a Bot.
+    pub fn user_view(&self, b: &Bot) -> Value {
+        self.user_view_in(&self.state(), b)
+    }
+
+    fn user_view_in(&self, st: &State, b: &Bot) -> Value {
+        let mut v = self.bot_view_in(st, b);
+        // Without a password nobody is identified: whoever listens may be a Bot.
+        if crate::PASSWORD.get().is_some_and(|p| !p.is_empty()) {
+            v["seenAt"] = json!(self.db.kv(&format!("seen:{}", b.id)));
+        }
+        v
+    }
+
+    /// What anyone sees for a Bot, other Bots too.
     pub fn bot_view(&self, b: &Bot) -> Value {
         self.bot_view_in(&self.state(), b)
     }
@@ -407,6 +423,7 @@ impl App {
             v["working"] = json!(true);
             v["run"] = json!(run.message);
             v["status"] = json!(run.status);
+            v["retryAt"] = json!(run.retry_at);
             v["draft"] = json!(run.draft);
             v["thread"] = json!(self.db.message(run.message).map(|m| m.thread));
         }
@@ -446,7 +463,7 @@ impl App {
     pub fn push_bot(&self, id: &str) {
         let st = self.state();
         if let Some(b) = self.db.bot(id) {
-            self.send(json!({ "type": "bot", "bot": self.bot_view_in(&st, &b) }));
+            self.send(json!({ "type": "bot", "bot": self.user_view_in(&st, &b) }));
         }
     }
 
@@ -515,7 +532,7 @@ impl App {
     pub fn push_message(&self, m: &Message) {
         let Some(m) = self.db.in_chat(m.id) else { return };
         let st = self.state();
-        let bot = self.db.bot(&m.bot_id).map(|b| self.bot_view_in(&st, &b));
+        let bot = self.db.bot(&m.bot_id).map(|b| self.user_view_in(&st, &b));
         self.send(json!({ "type": "message", "message": m, "bot": bot }));
     }
 
@@ -1048,6 +1065,16 @@ impl App {
                     self.with_run(msg.id, |r| (r.status, r.active_at, r.told) = (status.clone(), now(), true));
                     if dir.is_none() {
                         self.send(json!({ "type": "status", "botId": id, "working": true, "status": status }));
+                    } else {
+                        self.push_task(msg.id);
+                    }
+                }
+                AgentEvent::Retrying(r) => {
+                    let at = r.as_ref().and_then(|r| r.wait_ms).map(|ms| now().saturating_add_unsigned(ms));
+                    let status = r.map_or("Thinking".into(), |r| retry_label(&r));
+                    self.with_run(msg.id, |r| (r.status, r.retry_at) = (status.clone(), at));
+                    if dir.is_none() {
+                        self.send(json!({ "type": "status", "botId": id, "working": true, "status": status, "retryAt": at }));
                     } else {
                         self.push_task(msg.id);
                     }
@@ -2806,6 +2833,15 @@ fn tail(s: &str, n: usize) -> String {
     match s.char_indices().rev().nth(n.saturating_sub(1)) {
         Some((i, _)) if i > 0 => format!("…{}", &s[i..]),
         _ => s.to_string(),
+    }
+}
+
+/// "Retry 2 of 10". The pages add how long until then.
+fn retry_label(r: &Retry) -> String {
+    match (r.attempt, r.max) {
+        (Some(n), Some(max)) => format!("Retry {n} of {max}"),
+        (Some(n), None) => format!("Retry {n}"),
+        _ => "Retrying".into(),
     }
 }
 

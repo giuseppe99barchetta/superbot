@@ -6,10 +6,11 @@ export function when(ts: number) {
   const d = new Date(ts);
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const day = new Date(d); day.setHours(0, 0, 0, 0);
-  const diff = (+today - +day) / 86400000;
+  const diff = Math.round((+today - +day) / 86400000); // a day of a clock change has 23 or 25 hours
   const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   if (diff === 0) return `Today ${time}`;
   if (diff === 1) return `Yesterday ${time}`;
+  if (diff === -1) return `Tomorrow ${time}`;
   return `${d.toLocaleDateString([], { month: "short", day: "numeric" })} ${time}`;
 }
 

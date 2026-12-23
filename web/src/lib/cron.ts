@@ -1,0 +1,65 @@
+// A routine's schedule and last run in plain words.
+import type { Routine } from "./types.ts";
+import { duration, when } from "./format.ts";
+
+const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const clock = (h: number, m: number) => new Date(2026, 0, 1, h, m).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const and = (xs: string[]) => new Intl.ListFormat("en").format(xs);
+/** "1,3" or "1-5" as numbers, in order; null for anything else. */
+function numbers(field: string): number[] | null {
+  const out = new Set<number>();
+  for (const part of field.split(",")) {
+    const [, a, b = a] = /^(\d+)(?:-(\d+))?$/.exec(part) ?? [];
+    if (a === undefined) return null;
+    for (let n = +a; n <= +b; n++) out.add(n);
+  }
+  return [...out].sort((x, y) => x - y);
+}
+/** "Every day", "Weekdays", "Every Monday and Friday", "On day 1 of the month"; null when it takes more words than it saves. */
+function days(dom: string, mon: string, dow: string): string | null {
+  if (mon !== "*") return null;
+  if (dow === "*") return dom === "*" ? "Every day" : /^\d+$/.test(dom) ? `On day ${+dom} of the month` : null;
+  const list = dom === "*" ? numbers(dow) : null;
+  if (!list) return null;
+  const set = [...new Set(list.map((d) => d % 7))].sort((x, y) => x - y), key = set.join();
+  if (set.length === 7) return "Every day";
+  return key === "1,2,3,4,5" ? "Weekdays" : key === "0,6" ? "Weekends" : `Every ${and(set.map((d) => DAYS[d]))}`;
+}
+
+/** The common schedules in words, in the server's time; null for the others: the cron itself says it better. */
+export function cronWords(cron: string): string | null {
+  const [min, hour, dom, mon, dow, more] = cron.trim().split(/\s+/);
+  if (!dow || more) return null;
+  const day = days(dom, mon, dow);
+  if (!day) return null;
+  const on = (every: string) => (day === "Every day" ? every : `${day}, ${every.toLowerCase()}`);
+  // A step that doesn't divide the hour or the day starts over: it isn't "every n".
+  const step = (field: string, of: number) => { const n = field === "*" ? 1 : Number(/^\*\/(\d+)$/.exec(field)?.[1]); return n >= 1 && of % n === 0 ? n : null; };
+  const m = /^\d+$/.test(min) ? +min : null, everyMin = step(min, 60), everyHour = step(hour, 24), hours = numbers(hour);
+  if (everyMin && hour === "*") return on(everyMin === 1 ? "Every minute" : everyMin === 60 ? "Every hour" : `Every ${everyMin} minutes`);
+  if (m === null) return null;
+  if (everyHour && everyHour < 24) return on(`${everyHour === 1 ? "Every hour" : `Every ${everyHour} hours`}${m ? ` at :${String(m).padStart(2, "0")}` : ""}`);
+  return hours && hours.length <= 4 ? `${day} at ${and(hours.map((h) => clock(h, m)))}` : null;
+}
+
+/** The next run is at another hour here than the schedule says: the server is in another time zone. */
+export function otherZone(r: Routine): boolean {
+  const [m, h] = r.cron.trim().split(/\s+/);
+  const d = r.next_run_at == null ? null : new Date(r.next_run_at);
+  return !!d && /^\d+$/.test(m) && !!numbers(h) && !(d.getMinutes() === +m && numbers(h)!.includes(d.getHours()));
+}
+
+/** How the last run went, in a word; "" when nothing recorded tells. */
+const ENDED: Record<string, string> = { queued: "waiting", running: "running now", done: "done", failed: "failed", stopped: "stopped", interrupted: "interrupted" };
+/** The last run. Without one on record: when the schedule last came, which starts nothing if the routine has a condition. */
+export function lastRun(r: Routine): { text: string; failed: boolean } | null {
+  if (r.last_run) {
+    const how = ENDED[r.last_run.status];
+    return { text: `last ${when(r.last_run.at)}${how ? `: ${how}` : ""}`, failed: r.last_run.status === "failed" };
+  }
+  return r.last_run_at && (r.condition ?? "always") === "always" ? { text: `last ${when(r.last_run_at)}`, failed: false } : null;
+}
+export const nextRun = (r: Routine) => (!r.enabled ? "paused" : r.next_run_at ? `next ${when(r.next_run_at)}` : r.next_run_at === null ? "no run in the next year" : null);
+
+/** What follows "Retry 2 of 10" while the harness waits to try again: " in 8s". */
+export const retryIn = (at: number | null | undefined, now: number) => (at && at > now ? ` in ${duration(Math.ceil((at - now) / 1000) * 1000)}` : "");

@@ -23,6 +23,9 @@ export function retryTarget(list: Message[] | undefined, working: boolean): { id
   return null;
 }
 
+/** What came since the user's last visit, oldest first: where a chat with something unread opens. */
+export const newSince = (list: Message[], seenAt: number) => list.filter((m) => m.at > seenAt && m.role !== "user" && !m.progress);
+
 /** The progress line of task #N in the chat: a spinner only while the task is open; a still icon once it ended;
  *  a neutral one when the task is unknown (old, archived, not loaded yet), never a spinner. */
 export function progressLine(status: TaskStatus | undefined): { spin: boolean; icon: "check" | "close" | "info"; text: string } {

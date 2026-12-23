@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { progressLine, quote, retryTarget } from "./msg.ts";
+import { newSince, progressLine, quote, retryTarget } from "./msg.ts";
 import type { Message } from "./types.ts";
 
 const m = (id: number, role: Message["role"], text = "t", error = false): Message =>
@@ -36,4 +36,10 @@ test("progressLine: spinner only for open tasks, still icon otherwise, never a s
   assert.deepEqual(progressLine("done"), { spin: false, icon: "check", text: "done" });
   for (const s of ["failed", "cancelled", "interrupted"] as const) assert.deepEqual(progressLine(s), { spin: false, icon: "close", text: s });
   assert.deepEqual(progressLine(undefined), { spin: false, icon: "info", text: "progress" });
+});
+
+test("newSince: what the user hasn't seen, without their own words and the progress lines", () => {
+  const list = [m(1, "bot"), m(2, "user"), m(3, "routine"), { ...m(4, "bot"), progress: true }, m(5, "bot")];
+  assert.deepEqual(newSince(list, 1).map((x) => x.id), [3, 5]);
+  assert.deepEqual(newSince(list, 5), []);
 });

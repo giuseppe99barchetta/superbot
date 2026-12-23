@@ -206,7 +206,7 @@ pub async fn routine_preview(
     if q.cron.len() > 200 {
         return Err(bad("Schedule is too long"));
     }
-    let runs = tokio::task::spawn_blocking(move || crate::cron::next_runs(&q.cron))
+    let runs = tokio::task::spawn_blocking(move || crate::cron::next_runs(&q.cron, 3))
         .await
         .map_err(|_| {
             ApiError(

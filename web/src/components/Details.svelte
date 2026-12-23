@@ -4,6 +4,7 @@
   import { onMount } from "svelte";
   import { store, groupTasks, activity } from "../lib/store.svelte.ts";
   import { HARNESS_NAMES, WAITS_WHY, costText, duration, modelName, money, tokens, when } from "../lib/format.ts";
+  import { cronWords, lastRun, nextRun, otherZone, retryIn } from "../lib/cron.ts";
   import { md } from "../lib/md.ts";
   import type { Task } from "../lib/types.ts";
   import Avatar from "./Avatar.svelte";
@@ -115,7 +116,7 @@
           </div>
         {/if}
         {#each pause as [h, until] (h)}
-          <p class="notice" role="status"><Icon name="clock" /><span><b>{HARNESS_NAMES[h] ?? h} is paused</b> until {when(until).replace(/^Today /, "")} (limit reached). Its tasks wait.</span></p>
+          <p class="notice" role="status"><Icon name="clock" /><span><b>{HARNESS_NAMES[h] ?? h} is paused</b> until {when(until).replace(/^Today /, "").replace(/^T/, "t")} (limit reached). Its tasks wait.</span></p>
         {/each}
 
         {#if store.tasksFailed}
@@ -128,7 +129,7 @@
             <section>
               <h3 id="d-now">Now <span class="num">{n}</span></h3>
               <ul class="task-list" aria-labelledby="d-now">
-                {#if b.working}{@render runRow("chat-" + b.id, "Conversation", b.status || "Working", true)}{/if}
+                {#if b.working}{@render runRow("chat-" + b.id, "Conversation", (b.status || "Working") + retryIn(b.retryAt, now), true)}{/if}
                 {#each g.active as t (t.id)}{@render taskRow(t)}{/each}
               </ul>
             </section>
@@ -162,7 +163,9 @@
             <ul class="task-list" aria-labelledby="d-routines">
               {#each store.details.routines as r (r.id)}
                 {@const sw = store.switching[r.id]}
-                <li><Icon name="routine" /><button class="t-main routine-edit" type="button" onclick={() => routineEditor?.open(b.id, r)}><b>{r.name}</b><span><code>{r.cron}</code>{r.last_run_at ? ` · last ${when(r.last_run_at)}` : ""}</span></button>
+                {@const words = cronWords(r.cron)}
+                {@const last = lastRun(r)}
+                <li><Icon name="routine" /><button class="t-main routine-edit" type="button" onclick={() => routineEditor?.open(b.id, r)}><b>{r.name}</b><span class="routine-when" title={r.cron}>{#if words}{words}{otherZone(r) ? " (server time)" : ""}{:else}<code>{r.cron}</code>{/if}{#if nextRun(r)}{" · "}{nextRun(r)}{/if}{#if last}{" · "}<span class:bad={last.failed}>{last.text}</span>{/if}</span></button>
                   <input type="checkbox" role="switch" checked={sw ? sw.to : r.enabled} aria-label="{r.name}{sw ? ': checking…' : ''}" title={sw ? "Checking…" : r.enabled ? "Pause" : "Resume"}
                     aria-disabled={!!sw} class:unknown={!!sw} onclick={(e) => { e.preventDefault(); if (!sw) store.switchRoutine(r.id); }} /></li>
               {/each}
@@ -251,6 +254,8 @@
 
 <style>
   .routine-edit { text-align: left; }
+  .routine-edit .routine-when { white-space: normal; }
+  .routine-when .bad { color: var(--fail-ink); }
   .routine-edit:hover b { text-decoration: underline; }
   .favorite[aria-pressed="true"] :global(svg) { fill: currentColor; }
 </style>

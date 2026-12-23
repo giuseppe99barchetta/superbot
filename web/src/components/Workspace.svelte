@@ -1,6 +1,7 @@
 <script lang="ts">
   import { store } from "../lib/store.svelte.ts";
   import { getRoutines } from "../lib/api.ts";
+  import { cronWords, otherZone } from "../lib/cron.ts";
   import { plural } from "../lib/format.ts";
   import type { Routine } from "../lib/types.ts";
   import type { Resource } from "../lib/workspace.ts";
@@ -69,7 +70,7 @@
           <button class="btn" onclick={()=>editor.open(bot,undefined,true)}><Icon name="chart"/> Schedule report</button>
         </div>
         {#each routines ?? [] as r (r.id)}
-          <button class="line" onclick={()=>editor.open(bot,r)}><Icon name="routine"/><strong>{r.name}</strong>{r.cron} · {r.condition==="idle"?"When idle":r.condition==="clear"?"No pending questions":"Every run"} · {r.enabled?"On":"Paused"}</button>
+          <button class="line" onclick={()=>editor.open(bot,r)}><Icon name="routine"/><strong>{r.name}</strong><span title={r.cron}>{cronWords(r.cron) ?? r.cron}{otherZone(r) ? " (server time)" : ""}</span> · {r.condition==="idle"?"When idle":r.condition==="clear"?"No pending questions":"Every run"} · {r.enabled?"On":"Paused"}</button>
         {:else}{#if routines}<p>No scheduled workflows for this Bot.</p>{/if}{/each}
         {#if project}
           <div class="tools"><select aria-label="Workflow project" value={project.id} onchange={e=>{store.lastProject=e.currentTarget.value;}}>{#each store.openProjects as p (p.id)}<option value={p.id}>{p.name}</option>{/each}</select></div>

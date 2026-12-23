@@ -56,8 +56,8 @@ fn matches_schedule([min, hour, dom, mon, dow]: &[Vec<bool>; 5], unrestricted_da
     min[t.minute() as usize] && hour[t.hour() as usize] && mon[t.month() as usize] && day_ok
 }
 
-/// The next three matching minutes within a year, using the scheduler's own local timezone.
-pub fn next_runs(expr: &str) -> Result<Vec<i64>, String> {
+/// The next `n` matching minutes within a year, using the scheduler's own local timezone.
+pub fn next_runs(expr: &str, n: usize) -> Result<Vec<i64>, String> {
     let schedule = parse(expr)?;
     let f: Vec<&str> = expr.split_whitespace().collect();
     let unrestricted = f[2] == "*" || f[4] == "*";
@@ -65,7 +65,7 @@ pub fn next_runs(expr: &str) -> Result<Vec<i64>, String> {
     let mut t = chrono::DateTime::from_timestamp(now.timestamp().div_euclid(60) * 60 + 60, 0).unwrap().with_timezone(&Local);
     let until = t + chrono::Duration::days(366);
     let mut runs = Vec::new();
-    while t < until && runs.len() < 3 {
+    while t < until && runs.len() < n {
         if matches_schedule(&schedule, unrestricted, &t) {
             runs.push(t.timestamp_millis());
         }
@@ -126,33 +126,46 @@ fn run_due(app: &Arc<App>, prune: bool) {
             continue;
         }
         app.db.routine_ran(&r.id, now.timestamp_millis());
-        let ready = match r.condition.as_str() {
-            "always" => true,
-            "idle" => app.bot_idle(&r.bot_id),
-            "clear" => app.db.open_cards(&r.bot_id, now.timestamp_millis()).is_empty(),
-            _ => false,
-        };
-        if !ready { continue; }
-        if r.instruction == "/superbot usage-report" {
-            let text = report(app, &r.bot_id, now.timestamp_millis());
-            let msg = app.db.add_message(&r.bot_id, "routine", &r.name, None, false, Some("done"));
-            app.db.add_run(&r.id, "cron", msg.id);
-            app.push_message(&msg);
-            app.say(&r.bot_id, msg.id, &text, false);
-            continue;
-        }
-        let text = format!("{}: {}", r.name, r.instruction);
-        let msg = app.db.add_message(&r.bot_id, "routine", &text, None, false, Some("queued"));
+        fire(app, &r, &now);
+        app.push_routine(&r.bot_id, &r.id); // even if it was skipped: its next run is another one now
+    }
+}
+
+/// A routine whose time has come: runs it, unless its condition says to skip this one.
+fn fire(app: &Arc<App>, r: &crate::db::Routine, now: &chrono::DateTime<Local>) {
+    let ready = match r.condition.as_str() {
+        "always" => true,
+        "idle" => app.bot_idle(&r.bot_id),
+        "clear" => app.db.open_cards(&r.bot_id, now.timestamp_millis()).is_empty(),
+        _ => false,
+    };
+    if !ready { return; }
+    if r.instruction == "/superbot usage-report" {
+        let text = report(app, &r.bot_id, now.timestamp_millis());
+        let msg = app.db.add_message(&r.bot_id, "routine", &r.name, None, false, Some("done"));
         app.db.add_run(&r.id, "cron", msg.id);
         app.push_message(&msg);
-        app.enqueue(msg);
+        app.say(&r.bot_id, msg.id, &text, false);
+        return;
     }
+    let text = format!("{}: {}", r.name, r.instruction);
+    let msg = app.db.add_message(&r.bot_id, "routine", &text, None, false, Some("queued"));
+    app.db.add_run(&r.id, "cron", msg.id);
+    app.push_message(&msg);
+    app.enqueue(msg);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn next_runs_gives_as_many_as_asked() {
+        let one = next_runs("0 9 * * *", 1).unwrap();
+        assert_eq!((one.len(), &next_runs("0 9 * * *", 3).unwrap()[..1]), (1, &one[..]));
+        assert!(one[0] > crate::db::now() && next_runs("0 0 30 2 *", 1).unwrap().is_empty());
+    }
 
     #[test]
     fn cron() {

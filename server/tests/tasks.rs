@@ -5861,6 +5861,93 @@ impl Server {
 const TOKEN: &str = "SECRET-MARKER-token-0123456789abcdef";
 const JSON: (&str, &str) = ("Content-Type", "application/json");
 
+/// The list says when a routine runs next and how the last run went, not only that it ended.
+#[test]
+fn routines_tell_the_next_run_and_the_last_outcome() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let a = s.primary();
+    let r = s.routine(&a);
+    let list = || s.json("GET", &format!("/api/bots/{a}/routines"), Value::Null)[0].clone();
+    let first = list();
+    assert!(first["next_run_at"].as_i64().unwrap() > db_now() && first["last_run"].is_null(), "{first}");
+    let test = || {
+        assert_eq!(s.http("POST", &format!("/api/routines/{r}/test"), json!({})).0, 202);
+        s.idle();
+        list()["last_run"]["status"].clone()
+    };
+    assert_eq!(test(), "done");
+    s.script(&a, "echo SECRET-MARKER >&2; exit 1");
+    assert_eq!(test(), "failed");
+    assert!(!list().to_string().contains("SECRET-MARKER"));
+    s.http("PATCH", &format!("/api/routines/{r}"), json!({ "enabled": false }));
+    assert!(list()["next_run_at"].is_null(), "paused");
+}
+
+/// When the user last looked at a chat is theirs: their page and live stream have it, a Bot never does.
+#[test]
+fn only_the_user_sees_their_last_visit() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let bearer = bot_auth(&s);
+    let a = s.primary();
+    let seen = updates(&s);
+    assert_eq!(s.http("POST", &format!("/api/bots/{a}/read"), Value::Null).0, 200);
+    let mine = s.json("GET", "/api/state", Value::Null)["bots"][0]["seenAt"].as_i64().unwrap();
+    until("the live update", || seen.lock().unwrap().iter().any(|e| e["type"] == "bot" && e["bot"]["seenAt"] == mine));
+    for path in ["/api/state", "/api/bots"] {
+        let (code, text) = s.http_as("GET", path, &bearer, Value::Null);
+        assert!(code == 200 && text.contains(&a) && !text.contains("seenAt") && !text.contains(&mine.to_string()), "{path}: {code} {text}");
+    }
+    assert_eq!(s.http_as("GET", "/api/events", &bearer, Value::Null).0, 403);
+}
+
+/// An open page reads the routines again when one's time comes, even if nothing runs: its next run is another one.
+#[test]
+fn a_routine_whose_time_came_is_told_even_if_skipped() {
+    let s = Server::start();
+    let a = s.bot("Ann");
+    s.script(&a, "mark started; await go; say ok");
+    s.user(&a, "busy");
+    s.await_mark("started");
+    let add = |condition: &str, what: &str| s.json("POST", &format!("/api/bots/{a}/routines"), json!({ "name": "R", "cron": "* * * * *", "condition": condition, "instruction": what }))["id"].clone();
+    let ids = [add("idle", "check"), add("always", "/superbot usage-report")];
+    let seen = updates(&s); // after the ones about creating them
+    until_for(30, "both routines", || ids.iter().all(|id| seen.lock().unwrap().iter().any(|e| e["type"] == "routine" && e["id"] == *id)));
+    let list = s.json("GET", &format!("/api/bots/{a}/routines"), Value::Null);
+    assert!(list[0]["last_run_at"].is_i64() && list[0]["last_run"].is_null(), "skipped: {list}");
+    assert_eq!(list[1]["last_run"]["status"], "done");
+    s.mark("go");
+}
+
+/// The pages and the task see which try it is; the error itself stays out, and it is over with the answer.
+#[test]
+fn a_retry_of_the_harness_shows_while_it_waits() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    bot_auth(&s);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    let script = r#"echo '{"type":"system","subtype":"api_retry","attempt":2,"max_retries":10,"retry_delay_ms":60000,"error":"SECRET-MARKER"}'; mark "at-$BOT_ID"; await "go-$BOT_ID"
+echo '{"type":"stream_event","event":{"type":"message_start","message":{}}}'; mark "on-$BOT_ID"; await "end-$BOT_ID"; say ok"#;
+    s.script(&a, script);
+    s.script(&b, script);
+    let seen = updates(&s);
+    let view = || s.json("GET", "/api/state", Value::Null)["bots"].as_array().unwrap().iter().find(|x| x["id"] == json!(a)).unwrap().clone();
+    let phase = |id: i64| s.json("GET", &format!("/api/tasks?bot={b}"), Value::Null).as_array().unwrap().iter().find(|t| t["id"] == id).unwrap()["phase"].clone();
+    let id = task_id(&s.ok(&a, &["delegate", "Ben", "one"]));
+    s.json("POST", &format!("/api/bots/{a}/messages"), json!({ "text": "hi" }));
+    s.await_mark(&format!("at-{a}"));
+    s.await_mark(&format!("at-{b}"));
+    until("the retry", || view()["status"] == "Retry 2 of 10" && phase(id) == "Retry 2 of 10");
+    let left = view()["retryAt"].as_i64().unwrap() - db_now();
+    assert!((1..=60_000).contains(&left), "{left}");
+    s.mark(&format!("go-{a}"));
+    s.mark(&format!("go-{b}"));
+    until("the answer", || view()["status"] == "Thinking" && view()["retryAt"].is_null() && phase(id) == "Thinking");
+    s.mark(&format!("end-{a}"));
+    s.mark(&format!("end-{b}"));
+    s.idle();
+    let events = json!(*seen.lock().unwrap()).to_string();
+    assert!(events.contains("Retry 2 of 10") && !events.contains("SECRET-MARKER"), "{events}");
+}
+
 /// AC1, AC9 (payload, token), AC12 in the real prompt, AC13.
 #[test]
 fn a_webhook_starts_its_routine_with_the_payload_fenced() {

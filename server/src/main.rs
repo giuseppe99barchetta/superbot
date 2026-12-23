@@ -561,8 +561,8 @@ async fn events(State(app): State<AppState>, Extension(User(user)): Extension<Us
 
 // Bots
 
-async fn state(State(app): State<AppState>) -> Json<Value> {
-    let bots: Vec<Value> = app.db.bots().iter().map(|b| app.bot_view(b)).collect();
+async fn state(State(app): State<AppState>, Extension(User(user)): Extension<User>) -> Json<Value> {
+    let bots: Vec<Value> = app.db.bots().iter().map(|b| if user { app.user_view(b) } else { app.bot_view(b) }).collect();
     Json(json!({
         "me": { "name": env("USER_NAME", "You") },
         "harnesses": adapters::installed(),
@@ -1604,7 +1604,17 @@ async fn update_ask(State(app): State<AppState>, Json(v): Json<Value>) -> Result
 
 async fn list_routines(State(app): State<AppState>, Path(id): Path<String>) -> Res {
     need_bot(&app, &id)?;
-    Ok(Json(json!(app.db.routines(Some(&id)))))
+    // Off the async threads: a schedule that comes once a year takes a while to look for.
+    let list = tokio::task::spawn_blocking(move || {
+        let view = |r: db::Routine| {
+            let mut v = json!(r);
+            v["next_run_at"] = json!(r.enabled.then(|| cron::next_runs(&r.cron, 1).ok()?.first().copied()).flatten());
+            v["last_run"] = json!(app.db.routine_runs(&r.id, 1).first().map(|l| json!({ "at": l["at"], "status": l["status"] })));
+            v
+        };
+        app.db.routines(Some(&id)).into_iter().map(view).collect::<Vec<_>>()
+    });
+    Ok(Json(json!(list.await.map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't read the routines".into()))?)))
 }
 
 fn routine_condition(v: &Value) -> Res<Option<&str>> {

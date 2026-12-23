@@ -487,9 +487,12 @@ export class Store {
       case "status": {
         const b = this.bot(e.botId);
         if (b && b.working !== e.working && this.view === "bridge") this.refresh(this.fetchDay); // its chat run started or ended
-        if (b) Object.assign(b, { working: e.working, status: e.status, active: e.active ?? b.active, thread: e.working ? e.thread ?? b.thread : undefined, run: e.working ? e.run ?? b.run : undefined });
+        if (b) Object.assign(b, { working: e.working, status: e.status, retryAt: e.retryAt, active: e.active ?? b.active, thread: e.working ? e.thread ?? b.thread : undefined, run: e.working ? e.run ?? b.run : undefined });
         if (!e.working) delete this.drafts[e.botId];
-        if ("active" in e) delete this.stops[`chat-${e.botId}`]; // that run is over: this is the next one, or none
+        if ("active" in e) { // that run is over: this is the next one, or none
+          delete this.stops[`chat-${e.botId}`];
+          if (e.botId === this.details.bot) this.refresh(this.fetchRoutines); // it may have been a routine's
+        }
         break;
       }
       case "harness_paused":
@@ -531,7 +534,7 @@ export class Store {
 
   upsertBot(b: Bot) {
     const i = this.bots.findIndex((x) => x.id === b.id);
-    if (i >= 0) this.bots[i] = { ...this.bots[i], ...b, attention: b.attention, thread: b.thread, run: b.run }; // left out by the server when nothing waits, or it is idle
+    if (i >= 0) this.bots[i] = { ...this.bots[i], ...b, attention: b.attention, thread: b.thread, run: b.run, retryAt: b.retryAt }; // left out by the server when nothing waits, or it is idle
     else this.bots.push(b);
   }
 

@@ -24,12 +24,14 @@ export interface Bot {
   primary: boolean;
   hidden: boolean;
   unread: boolean;
+  seenAt?: number | null; // the user's last visit; an older server leaves it out
   preview: string;
   working: boolean; // its chat runs
   active: number; // chat + tasks running
   attention?: "wait" | "err"; // a card waits for the user, or the last answer was an error
   pending: PendingCard[];
   status?: string; // while working
+  retryAt?: number | null; // while its harness waits to call the model again: until when
   draft?: string; // while working
   thread?: number | null; // while working: the thread its chat answers in
   run?: number; // while working: the message its chat works on
@@ -233,6 +235,10 @@ export interface Routine {
   instruction: string;
   enabled: boolean;
   last_run_at: number | null;
+  /** Only in a Bot's list. null: paused, or not within a year. */
+  next_run_at?: number | null;
+  /** The last run on record, webhooks and tests too. "unknown", "gone": how it went isn't. */
+  last_run?: { at: number; status: string } | null;
   created_at: number;
 }
 
@@ -324,7 +330,7 @@ export type ServerEvent =
   | { type: "bot"; bot: Bot }
   | { type: "botDeleted"; botId: string }
   | { type: "draft"; botId: string; text: string }
-  | { type: "status"; botId: string; working: boolean; status?: string; active?: number; thread?: number; run?: number }
+  | { type: "status"; botId: string; working: boolean; status?: string; retryAt?: number | null; active?: number; thread?: number; run?: number }
   | { type: "harness_paused"; harness: string; until: number | null }
   | { type: "task"; id: number; bot: string; status: TaskStatus; thread?: number }
   | { type: "taskDraft"; id: number; bot: string; text: string }

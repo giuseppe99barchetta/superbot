@@ -35,6 +35,9 @@ pub enum AgentEvent {
     Error(String),
     /// The harness got past its earlier errors, e.g. by retrying: they no longer count.
     Recovered,
+    /// The model's service refused a call and the harness will try again: which try of how many, and in how many ms.
+    /// None: the model answers again. Not activity: nothing ran.
+    Retrying(Option<Retry>),
     /// How much of a usage window is used, as the harness reports it with a run. `utilization` is 0 to 1, `resets_at` seconds.
     RateLimit { window: String, utilization: f64, resets_at: i64, status: String },
     /// The harness compacted the conversation. Claude Code then records the system prompt of this run as its new one.
@@ -49,6 +52,14 @@ pub enum AgentEvent {
     /// It gave its answer, and goes on only for a note it hasn't read yet. `stuck`: there was one, and it stays silent.
     /// Whoever holds the other end of `RunInput::notes` drops it when no more come: the harness then ends.
     Answered { stuck: bool },
+}
+
+/// What a harness doesn't tell is None.
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct Retry {
+    pub attempt: Option<u64>,
+    pub max: Option<u64>,
+    pub wait_ms: Option<u64>,
 }
 
 /// What only some harnesses tell about a run's usage. None or empty means unknown, never a guess.

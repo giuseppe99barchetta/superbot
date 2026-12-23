@@ -2764,16 +2764,21 @@ impl Db {
         self.c().query_row(q, [message], row).optional().ok().flatten()
     }
 
-    /// A routine's last runs, newest first, never their payload. Status from the message.
+    /// A routine's last runs, newest first, never their payload. A chat message ends "done" however its run went: how it
+    /// went is in the usage, or, for a run that never got to have any, in its last bubble. "unknown": nothing tells.
     pub fn routine_runs(&self, routine: &str, limit: i64) -> Vec<Value> {
         let c = self.c();
-        let q = "SELECT r.id, r.origin, r.webhook_id, coalesce(m.status, 'gone'), m.error, r.at, r.bytes, r.signed, r.delivery
+        let q = "SELECT r.id, r.origin, r.webhook_id, CASE WHEN m.status = 'done' THEN coalesce(
+                    (SELECT CASE WHEN end_reason = 'done' THEN 'done' WHEN end_reason IN ('stopped', 'note') THEN 'stopped' WHEN end_reason = 'shutdown' THEN 'interrupted' ELSE 'failed' END
+                       FROM usage WHERE msg_id = m.id AND end_reason IS NOT NULL ORDER BY id DESC LIMIT 1),
+                    (SELECT CASE WHEN NOT error THEN 'done' WHEN text = 'Stopped.' THEN 'stopped' ELSE 'failed' END
+                       FROM messages WHERE bot_id = m.bot_id AND id > m.id AND reply_to = m.id AND role = 'bot' ORDER BY id DESC LIMIT 1),
+                    'unknown') ELSE coalesce(m.status, 'gone') END, r.at, r.bytes, r.signed, r.delivery
                  FROM routine_runs r LEFT JOIN messages m ON m.id = r.message_id WHERE r.routine_id = ? ORDER BY r.id DESC LIMIT ?";
         let mut s = c.prepare(q).unwrap();
         let row = |r: &Row| {
-            let status = if r.get::<_, Option<bool>>(4)?.unwrap_or(false) { "failed".into() } else { r.get::<_, String>(3)? };
-            Ok(json!({ "id": r.get::<_, i64>(0)?, "origin": r.get::<_, String>(1)?, "webhookId": r.get::<_, Option<String>>(2)?, "status": status,
-                "at": r.get::<_, i64>(5)?, "bytes": r.get::<_, i64>(6)?, "signed": r.get::<_, bool>(7)?, "delivery": r.get::<_, Option<String>>(8)? }))
+            Ok(json!({ "id": r.get::<_, i64>(0)?, "origin": r.get::<_, String>(1)?, "webhookId": r.get::<_, Option<String>>(2)?, "status": r.get::<_, String>(3)?,
+                "at": r.get::<_, i64>(4)?, "bytes": r.get::<_, i64>(5)?, "signed": r.get::<_, bool>(6)?, "delivery": r.get::<_, Option<String>>(7)? }))
         };
         s.query_map(params![routine, limit], row).unwrap().filter_map(Result::ok).collect()
     }
@@ -3586,6 +3591,43 @@ mod tests {
         assert_eq!((items[0]["status"].as_str(), items[0]["title"].clone()), (Some("done"), "f".into()), "newest first");
         assert_eq!((a["approvalsExpired"].clone(), a["errors"].clone(), a["newMessages"].clone(), a["costUsd"].clone()), (1.into(), 1.into(), 3.into(), 0.25.into()));
         assert!(db.away(&ben, now() + 60_000).is_none(), "nothing after");
+    }
+
+    /// Only what is on record: a chat message is "done" however its run went.
+    #[test]
+    fn a_routine_run_tells_how_it_went() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        let (_, ben) = two_bots(&db);
+        let r = db.add_routine(&ben, "n", "0 9 * * *", "i", "always").id;
+        let run = |status: &str, ends: &[&str], bubble: Option<(&str, bool)>| {
+            let m = db.add_message(&ben, "routine", "n: i", None, false, Some(status)).id;
+            db.add_run(&r, "cron", m);
+            for end in ends {
+                db.add_usage(&UsageRun { bot_id: &ben, msg_id: m, harness: "claude", end, status: "complete", ..Default::default() });
+            }
+            if let Some((text, error)) = bubble {
+                db.add_bubble(&ben, Some(m), text, None, error);
+            }
+            db.routine_runs(&r, 1)[0]["status"].as_str().unwrap().to_string()
+        };
+        for (want, status, ends, bubble) in [
+            ("queued", "queued", &[][..], None),
+            ("running", "running", &[], None),
+            ("done", "done", &["done"], Some(("hi", false))),
+            ("done", "done", &["lost_session", "done"], Some(("hi", false))),
+            ("done", "done", &[], Some(("report", false))), // the built-in one has no usage
+            ("failed", "done", &["error"], Some(("no credit", true))),
+            ("failed", "done", &["timeout"], None),
+            ("failed", "done", &["limit"], None),
+            ("failed", "done", &[], Some(("no such program", true))),
+            ("stopped", "done", &["stopped"], Some(("Stopped.", true))),
+            ("stopped", "done", &[], Some(("Stopped.", true))),
+            ("interrupted", "done", &["shutdown"], Some(("A server restart", true))),
+            ("unknown", "done", &[], None), // dropped from the queue
+        ] {
+            assert_eq!(run(status, ends, bubble), want, "{status} {ends:?} {bubble:?}");
+        }
+        assert_eq!(db.routine_runs(&r, 100).len(), 13);
     }
 
     #[test]

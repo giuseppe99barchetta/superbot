@@ -7,9 +7,10 @@
   import { store, botState } from "../lib/store.svelte.ts";
   import { md } from "../lib/md.ts";
   import { isRef, linkRefs } from "../lib/recall.ts";
-  import { progressLine, retryTarget } from "../lib/msg.ts";
+  import { newSince, progressLine, retryTarget } from "../lib/msg.ts";
   import { away as awayState, awayLines } from "../lib/away.svelte.ts";
   import { HARNESS_NAMES, modelName } from "../lib/format.ts";
+  import { retryIn } from "../lib/cron.ts";
   import { ICONS } from "../lib/icons.ts";
   import type { Message } from "../lib/types.ts";
   import Avatar from "./Avatar.svelte";
@@ -100,6 +101,10 @@
   }
   const st = $derived(b ? botState(b) : "");
   const draft = $derived(b?.working ? store.drafts[b.id] : undefined);
+  // The seconds to the next try tick only while there are some.
+  let now = $state(Date.now());
+  $effect(() => { if (!b?.retryAt) return; now = Date.now(); const t = setInterval(() => (now = Date.now()), 1000); return () => clearInterval(t); });
+  const wait = $derived(retryIn(b?.retryAt, now));
   const tasks = $derived(b ? b.active - (b.working ? 1 : 0) : 0); // runs besides the chat: its workers
   const stop = $derived(b ? store.stops[`chat-${b.id}`] : undefined);
 
@@ -142,8 +147,27 @@
   $effect.pre(() => { if (b && list && knownFor !== b.id) { known = new Set(list.map((m) => m.id)); knownFor = b.id; foldAll = folded(untrack(() => list)); openSteps = {}; } });
   $effect(() => { if (store.phone && store.pane === "list") knownFor = null; }); // the phone's list covers the chat: coming back opens it again
   const fresh = (m: Message) => knownFor === b?.id && !known.has(m.id);
-  let stick = true;
   const viewKey = $derived(`${bid}:${only ?? ""}:${!!store.onlyList}`);
+  // What you haven't read is read from its start: the chat goes there when it opens, or if it came while you didn't see the chat.
+  let unseen: { bot: string; at: number } | null = null, looking = Date.now();
+  const covered = $derived(store.phone && store.pane === "list");
+  $effect.pre(() => {
+    const at = b?.unread ? b.seenAt : null;
+    if (b && at != null) unseen = { bot: b.id, at };
+    else if (unseen?.bot !== bid || covered || shownFor === viewKey) unseen = null; // else read a moment before it shows
+  });
+  /** How far down the first unread message is, a little under the top; null: nothing to go to. */
+  function unreadTop(opening: boolean) {
+    if (!scroller || !shown || only !== null || unseen?.bot !== bid || store.target?.bot === bid) return null;
+    for (const m of newSince(shown, unseen!.at)) {
+      const row = scroller.querySelector(`[data-mid="${m.id}"]`) ?? scroller.querySelector(`#ask-${m.id}`)?.closest("article");
+      if (!row) continue;
+      if (!opening && !covered && !document.hidden && m.at >= looking) return null; // it came under your eyes
+      return scroller.scrollTop + (row.closest("details:not([open])") ?? row).getBoundingClientRect().top - scroller.getBoundingClientRect().top - 48;
+    }
+    return null;
+  }
+  let stick = true;
   $effect.pre(() => {
     void [shown?.length, draft, b?.working, tasks, grouped]; // what grows the thread
     stick = atBottom() || shownFor !== viewKey;
@@ -151,11 +175,13 @@
   $effect(() => {
     void [shown?.length, draft, b?.working, tasks, grouped];
     if (!scroller || !list) return;
+    const unread = stick || covered ? untrack(() => unreadTop(shownFor !== viewKey)) : null;
     if (shownFor !== viewKey && only === null && place?.bot === bid) { // everything again: back where you were
       scroller.scrollTop = place!.top;
       if (document.activeElement === document.body) (main?.querySelector<HTMLElement>(`[data-k="${place!.k ?? "all"}"]`) ?? main?.querySelector<HTMLElement>('[data-k="all"]'))?.focus({ preventScroll: true });
       place = null;
     } else if (shownFor !== viewKey && (only === "routines" || untrack(() => current?.st) === "done")) scroller.scrollTop = 0; // a closed thread is read from its start
+    else if (unread !== null) scroller.scrollTop = unread;
     else if (stick) scroller.scrollTop = scroller.scrollHeight;
     shownFor = viewKey;
     away = !atBottom();
@@ -410,7 +436,7 @@
 {#snippet writing()}
   <div class="msg bot live fresh">
     <div class="msg-meta"><Avatar bot={b!} size={24} state="" label={false} /><span class="msg-name">{b!.name}</span>
-      <span class="tool"><Icon name="bolt" /><span>{b!.status || "Working"}</span></span></div>
+      <span class="tool"><Icon name="bolt" /><span>{b!.status || "Working"}{wait}</span></span></div>
     <div class="msg-body prose">
       {#if draft}{@html withCaret(rich(draft))}{:else}<span class="typing" aria-hidden="true"><i></i><i></i><i></i></span>{/if}
     </div>
@@ -421,6 +447,7 @@
 {/snippet}
 
 <svelte:window onclick={toggleActions} onkeydown={closeMenus} />
+<svelte:document onvisibilitychange={() => { if (!document.hidden) looking = Date.now(); }} />
 
 <main class="main chat" id="main" bind:this={main} ondragover={drag} ondrop={drop}
   ondragleave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) dragging = false; }}>
@@ -434,7 +461,7 @@
           <span class="chat-name">{b.name}</span>
           <span class="chat-status" data-st={st}>
             {#if !store.online || store.stale}As of {store.syncedAt ? hhmm(store.syncedAt) : "—"} · {/if}
-            {#if st === "work"}<span class="live-dot" aria-hidden="true"></span>{b.active > 1 ? `${b.active} workers · ` : ""}{b.working ? `${b.status || "Working"}…` : "Working on a task…"}
+            {#if st === "work"}<span class="live-dot" aria-hidden="true"></span>{b.active > 1 ? `${b.active} workers · ` : ""}{b.working ? `${b.status || "Working"}${wait}…` : "Working on a task…"}
             {:else if st === "wait"}Waiting for you{:else if st === "err"}Last answer failed{:else}Idle{/if}
           </span>
         </span>
