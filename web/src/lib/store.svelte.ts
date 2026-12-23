@@ -351,7 +351,7 @@ export class Store {
   sending = $state<Record<string, Sending>>({}); // botId -> the message on its way, or why it didn't go
   uploading = $state<Record<string, boolean>>({});
   answering = $state<Record<number, number>>({}); // card message id -> option sent from here
-  toasts = $state<{ id: number; text: string; action?: ToastAction }[]>([]);
+  toasts = $state<{ id: number; text: string; action?: ToastAction; slot?: string }[]>([]);
 
   // ---- Threads (ADR 0020) ----
   threads = $state<Record<string, Thread[]>>({}); // botId -> the user's requests that show in its chat, last active first
@@ -1128,7 +1128,11 @@ export class Store {
     try { await api.deleteBot(id); this.closePanel(); } catch (err) { this.toast(message(err)); }
   }
 
-  toast(text: string, action?: ToastAction) { this.toasts.push({ id: ++this.#toastId, text, action }); }
+  /** With a `slot`, it takes the place of the one there: a run of small changes doesn't pile up over the page. */
+  toast(text: string, action?: ToastAction, slot?: string) {
+    if (slot) this.toasts = this.toasts.filter((t) => t.slot !== slot);
+    this.toasts.push({ id: ++this.#toastId, text, action, slot });
+  }
   openSettings(section = "general") { this.settingsSection = section; this.settingsList = false; this.settingsOpen = true; }
 
   /** Says once per new origin/main tip that an update is there. The server fetches at most once an hour. */
@@ -1289,7 +1293,7 @@ export class Store {
   async actPending(p: PendingItem, act: PendingAct) {
     let done: PendingItem | null = null;
     try { done = await api.actPending(p, act); }
-    catch (err) { this.toast(status(err) === 409 ? "It was already changed elsewhere." : `Couldn't change it: ${message(err)}`); }
+    catch (err) { this.toast(status(err) === 409 ? "It was already changed elsewhere." : `Couldn't change it: ${message(err)}`, undefined, "pending"); }
     await this.loadPending();
     return done;
   }

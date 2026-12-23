@@ -8932,3 +8932,236 @@ fn the_pending_list_shows_what_was_approved_in_advance() {
     assert_eq!(s.http("POST", &format!("/api/messages/{}/withdraw", card["id"]), json!({})).0, 204);
     assert_eq!(grants(), json!([]));
 }
+
+/// A server with a password whose primary Bot writes its token, run, run key and prompt for the test.
+fn secret_server() -> (Server, String) {
+    let dir = new_dir();
+    std::fs::write(dir.join("stderr"), "").unwrap();
+    let s = Server::with(dir, &[("AUTH_PASSWORD", "pw")]);
+    let a = s.primary();
+    (s, a)
+}
+
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    path.symlink_metadata().unwrap().permissions().mode() & 0o777
+}
+
+/// ADR 0027: the value goes to its file and to the command that needs it, and nowhere else.
+#[test]
+fn a_secret_is_only_in_its_file_and_in_the_command_that_uses_it() {
+    const MARK: &str = "Zq7-marker/value+93";
+    let (s, a) = secret_server();
+    let mut live = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    write!(live, "GET /api/events HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nAuthorization: {USER}\r\n\r\n", s.port).unwrap();
+    let put = |body: Value| s.http("PUT", "/api/secrets/TMDB_KEY", body);
+    assert_eq!(put(json!({ "value": MARK, "bots": [a] })), (204, String::new()));
+    let file = s.dir.join("data/secrets/TMDB_KEY.superbot-secret");
+    assert_eq!((mode(file.parent().unwrap()), mode(&file)), (0o700, 0o600));
+
+    let list = s.http("GET", "/api/secrets", Value::Null).1;
+    let v: Value = serde_json::from_str(&list).unwrap();
+    assert!(!list.contains(MARK) && v[0]["name"] == "TMDB_KEY" && v[0]["bots"] == json!([a]) && v[0]["savedAt"].is_i64(), "{list}");
+    assert_eq!(put(json!({ "value": "other-value", "bots": [a] })).0, 409);
+    assert!(std::fs::read_to_string(&file).unwrap().contains(MARK), "a refused save changes nothing");
+
+    // Its command gets it, with stdin; what it prints doesn't show it; the exit code is the command's.
+    s.script(&a, r#"printf 'typed\n' | botctl secret run TMDB_KEY -- sh -c 'read L; [ "$L" = typed ] && printf "%s" "$TMDB_KEY" | sha256sum > "$FAKE_DIR/sum"; echo "out $TMDB_KEY"; printf "err $TMDB_KEY" >&2; exit 7' > "$FAKE_DIR/out" 2> "$FAKE_DIR/err"
+        echo $? > "$FAKE_DIR/code"; botctl secret run TMDB_KEY -- sh -c 'kill -TERM $$'; echo $? >> "$FAKE_DIR/code"
+        botctl secret run TMDB_KEY -- no-such-program 2> "$FAKE_DIR/none"; echo $? >> "$FAKE_DIR/code"; say ok"#);
+    s.user(&a, "Secret saved: TMDB_KEY (use it with botctl secret run)");
+    s.idle();
+    let sum = Command::new("sh").args(["-c", "printf %s \"$1\" | sha256sum", "-", MARK]).output().unwrap();
+    assert_eq!(s.read("sum").trim(), stdout(&sum), "the command had the value");
+    assert_eq!((s.read("out").as_str(), s.read("err").as_str(), s.read("code").as_str()), ("out [TMDB_KEY]\n", "err [TMDB_KEY]", "7\n143\n1\n"));
+    assert!(s.read("none").contains("Can't run no-such-program"), "{}", s.read("none"));
+    assert!(s.read("args").contains("botctl secret run NAME"), "its instructions say how");
+    assert!(s.read("stderr").contains("secrets: TMDB_KEY used by"), "who used it is on record");
+
+    let backup = s.http("POST", "/api/backups", Value::Null);
+    assert!((200..300).contains(&backup.0), "{backup:?}");
+    until("the backup", || std::fs::read_dir(s.dir.join("data/backups")).unwrap().flatten().any(|e| e.path().extension().is_some_and(|x| x == "sbk")));
+    // Every file under the test's folder, database, WAL, index, logs, prompts and backup: only its own has it.
+    let found = Command::new("grep").args(["-rlF", "--", MARK]).arg(&s.dir).output().unwrap();
+    assert_eq!(stdout(&found), file.display().to_string());
+    live.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    let mut seen = Vec::new();
+    let _ = live.read_to_end(&mut seen);
+    let seen = String::from_utf8_lossy(&seen);
+    assert!(seen.contains("Secret saved: TMDB_KEY") && !seen.contains(MARK), "live events: only the name");
+    // Nor do the files of the app show the folder.
+    assert_ne!(s.http("GET", &format!("/api/bots/{a}/files?area=attachments&path=../../secrets/TMDB_KEY.superbot-secret"), Value::Null).0, 200);
+}
+
+#[test]
+fn only_the_users_pages_and_the_chosen_bots_run_get_at_a_secret() {
+    let (s, a) = secret_server();
+    let b = s.bot("Ben");
+    let keep = r#"printf '%s %s %s' "$BOT_TOKEN" "$BOT_RUN" "$BOT_RUN_KEY" > "$FAKE_DIR/run-$BOT_ID"; echo "$BOT_TOKEN" > "$FAKE_DIR/token"; mark "on-$BOT_ID"; await "go-$BOT_ID"; say ok"#;
+    for bot in [&a, &b] {
+        s.script(bot, keep);
+        s.user(bot, "work");
+        s.await_mark(&format!("on-{bot}"));
+    }
+    let run = |bot: &str| s.read(&format!("run-{bot}")).split(' ').map(String::from).collect::<Vec<_>>();
+    let ((ra, rb), bearer) = ((run(&a), run(&b)), format!("Bearer {}", s.read("token").trim()));
+    assert!(ra[2].len() >= 32 && ra[2] != rb[2], "each run has a key of its own");
+    let one = json!({ "value": "value-one-1", "bots": [a, a] });
+    for (method, path) in [("GET", "/api/secrets"), ("PUT", "/api/secrets/KEY_A"), ("DELETE", "/api/secrets/KEY_A")] {
+        assert_eq!(s.http_as(method, path, &bearer, one.clone()).0, 403, "{method} with the Bots' token");
+        assert_eq!(s.http_as(method, path, "", one.clone()).0, 401, "{method} without login");
+    }
+    assert_eq!(s.http("PUT", "/api/secrets/KEY_A", one).0, 204);
+    assert_eq!(s.http("PUT", "/api/secrets/KEY_B", json!({ "value": "value-two-2", "bots": [b] })).0, 204);
+
+    let ask = |name: &str, from: &str, run: &str, key: &str| s.http_as("POST", &format!("/api/secrets/{name}/use"), &bearer, json!({ "from": from, "run": run.parse::<i64>().unwrap(), "key": key }));
+    assert_eq!(ask("KEY_A", &a, &ra[1], &ra[2]), (200, "value-one-1".into()));
+    let (code, text) = ask("KEY_B", &a, &ra[1], &ra[2]);
+    assert!(code == 403 && text.contains("It can use: KEY_A") && !text.contains("KEY_B") && !text.contains("value"), "{code} {text}");
+    for (what, name, from, run, key) in [
+        ("another Bot's key", "KEY_A", &a, &ra[1], &rb[2]),
+        ("no key", "KEY_A", &a, &ra[1], &String::new()),
+        ("in the name of another", "KEY_A", &a, &rb[1], &rb[2]),
+        ("its own run, not chosen", "KEY_A", &b, &rb[1], &rb[2]),
+        ("a path", "..%2Fsecrets%2FKEY_A", &a, &ra[1], &ra[2]),
+    ] {
+        let (code, text) = ask(name, from, run, key);
+        assert!(code == 403 && !text.contains("value-"), "{what}: {code} {text}");
+    }
+    s.mark(&format!("go-{a}"));
+    s.mark(&format!("go-{b}"));
+    s.idle();
+    assert_eq!(ask("KEY_A", &a, &ra[1], &ra[2]).0, 403, "the run has ended");
+
+    assert_eq!(s.http("DELETE", "/api/secrets/KEY_A", Value::Null).0, 204);
+    assert_eq!(s.http("DELETE", "/api/secrets/KEY_A", Value::Null).0, 404);
+    assert_eq!(s.json("GET", "/api/secrets", Value::Null).as_array().unwrap().len(), 1);
+
+    let open = Server::start();
+    for (method, path) in [("GET", "/api/secrets"), ("PUT", "/api/secrets/KEY_A"), ("DELETE", "/api/secrets/KEY_A")] {
+        assert_eq!(open.http_as(method, path, "", json!({ "value": "value-x-1", "bots": [open.primary()] })).0, 403, "{method} without AUTH_PASSWORD");
+    }
+}
+
+#[test]
+fn a_refused_secret_is_not_repeated_and_the_one_before_stays() {
+    let (mut s, a) = secret_server();
+    let raw = |s: &Server, body: &str| {
+        let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+        write!(c, "PUT /api/secrets/KEY_A HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nAuthorization: {USER}\r\nContent-Length: {}\r\n\r\n{body}", s.port, body.len()).unwrap();
+        let mut res = String::new();
+        c.read_to_string(&mut res).unwrap();
+        res
+    };
+    assert_eq!(s.http("PUT", "/api/secrets/KEY_A", json!({ "value": "first-value", "bots": [a] })).0, 204);
+    let long = "MARKER".repeat(700);
+    for body in [
+        json!({ "value": "MARKER\nMARKER", "bots": [a], "replace": true }).to_string(),
+        json!({ "value": long, "bots": [a], "replace": true }).to_string(),
+        json!({ "value": ["MARKER"], "bots": [a], "replace": true }).to_string(),
+        json!({ "value": "MARKER-VALUE", "bots": [], "replace": true }).to_string(),
+        json!({ "value": "MARKER-VALUE", "bots": ["nobody"], "replace": true }).to_string(),
+        "{\"value\":\"MARKER\",\"bots\"".into(),
+        "MARKER".into(),
+    ] {
+        let res = raw(&s, &body);
+        assert!(res.starts_with("HTTP/1.0 4") && !res.contains("MARKER"), "{res}");
+    }
+    for name in ["PATH", "LD_PRELOAD", "BOT_TOKEN", "lower", "A", "A.B"] {
+        assert_eq!(s.http("PUT", &format!("/api/secrets/{name}"), json!({ "value": "good-value", "bots": [a] })).0, 400, "{name}");
+    }
+    // The disk refuses the write: the save fails, and what was there is still there, after a restart too.
+    let dir = s.dir.join("data/secrets");
+    let chmod = |mode: &str| assert!(Command::new("chmod").arg(mode).arg(&dir).status().unwrap().success());
+    chmod("500");
+    let (code, text) = s.http("PUT", "/api/secrets/KEY_A", json!({ "value": "MARKER-VALUE", "bots": [a], "replace": true }));
+    assert!(code == 500 && !text.contains("MARKER"), "{code} {text}");
+    chmod("700");
+    assert!(!s.read("stderr").contains("MARKER"));
+    s.restart("TERM");
+    s.script(&a, r#"botctl secret run KEY_A -- sh -c '[ "$KEY_A" = first-value ] && echo same' > "$FAKE_DIR/out"; say ok"#);
+    s.user(&a, "go");
+    s.idle();
+    assert_eq!(s.read("out"), "same\n");
+    assert_eq!(s.http("PUT", "/api/secrets/KEY_A", json!({ "value": "second-value", "bots": [a], "replace": true })).0, 204);
+    assert!(std::fs::read_to_string(dir.join("KEY_A.superbot-secret")).unwrap().contains("second-value"));
+}
+
+/// Where the app would show it, it isn't kept: botd starts, and says no.
+#[test]
+fn secrets_are_off_in_a_folder_the_app_shows() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("SECRETS_DIR", "not/absolute")]);
+    assert_eq!(s.http("PUT", "/api/secrets/KEY_A", json!({ "value": "v", "bots": [s.primary()] })).0, 503);
+}
+
+/// Review C-1: a folder with someone else's files in it. Whatever is asked, they and the folder stay as they were.
+#[test]
+fn files_that_are_not_secrets_are_never_listed_changed_or_deleted() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    for (perm, on) in [(0o755, false), (0o700, true)] {
+        let dir = new_dir();
+        let shared = dir.join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        let files = ["README", "KEY_A", "KEY_B.superbot-secret", ".tmp-0123456789abcdef", ".superbot-secret-0123456789abcdef", "notes.txt",
+            // With our first line too: copies someone made of what a crash left.
+            ".superbot-secret-backup", ".superbot-secret-0011223344556677.bak", ".superbot-secret-", ".superbot-secret-001122334455667", ".superbot-secret-00112233445566778",
+            ".superbot-secret-001122334455667g", ".superbot-secret-00112233445566AA", "x.superbot-secret-0011223344556677", ".superbot-secret-0011223344556677~"];
+        for (i, f) in files.iter().enumerate() {
+            let ours = if i > 5 { "superbot-secret 1\n" } else { "" };
+            std::fs::write(shared.join(f), format!(r#"{ours}{{"bots":["x"],"value":"not one of ours"}}"#)).unwrap();
+            std::fs::set_permissions(shared.join(f), PermissionsExt::from_mode(0o644)).unwrap();
+        }
+        std::fs::set_permissions(&shared, PermissionsExt::from_mode(perm)).unwrap();
+        let look = || files.map(|f| {
+            let m = shared.join(f).symlink_metadata().ok();
+            (f, std::fs::read_to_string(shared.join(f)).ok(), m.map(|m| (m.mode(), m.ino(), m.mtime_nsec())))
+        });
+        let before = look();
+        let path: &'static str = shared.display().to_string().leak();
+        let mut s = Server::with(dir, &[("AUTH_PASSWORD", "pw"), ("SECRETS_DIR", path)]);
+        let a = s.primary();
+        let list = |s: &Server| s.http("GET", "/api/secrets", Value::Null);
+        assert_eq!(list(&s), if on { (200, "[]".into()) } else { (503, list(&s).1) });
+        for name in ["README", "KEY_A", "KEY_B"] {
+            assert_eq!(s.http("DELETE", &format!("/api/secrets/{name}"), Value::Null).0, if on { 404 } else { 503 }, "{name}");
+        }
+        for replace in [true, false] {
+            let (code, text) = s.http("PUT", "/api/secrets/KEY_B", json!({ "value": "a-fake-value", "bots": [a], "replace": replace }));
+            assert_eq!(code, if on { 409 } else { 503 }, "{text}");
+        }
+        assert_eq!(look(), before, "{perm:o}");
+        if on {
+            // Its own live next to them, also with a name that is theirs.
+            for value in ["a-fake-value", "another-fake-value"] {
+                assert_eq!(s.http("PUT", "/api/secrets/README", json!({ "value": value, "bots": [a], "replace": true })).0, 204);
+            }
+            s.restart("TERM");
+            let v: Value = serde_json::from_str(&list(&s).1).unwrap();
+            assert!(v.as_array().unwrap().len() == 1 && v[0]["name"] == "README", "{v}");
+            assert_eq!(s.http("DELETE", "/api/secrets/README", Value::Null).0, 204);
+        }
+        assert_eq!((look(), shared.symlink_metadata().unwrap().mode() & 0o777), (before, perm));
+        assert_eq!(std::fs::read_dir(&shared).unwrap().count(), files.len());
+    }
+}
+
+/// Reviews C-1 and C-2: a short value is taken, and kept out of the index as a word of its own; a longer number that has it inside is ordinary text.
+#[test]
+fn a_short_secret_is_saved_and_stays_out_of_the_index() {
+    let (mut s, a) = secret_server();
+    let note = |bot: &str, text: &str| std::fs::write(s.dir.join("data/bots").join(bot).join("MEMORY.md"), format!("# Notes\n\n{text}\n")).unwrap();
+    let b = s.bot("Ben");
+    for (name, value) in [("DOOR_PIN", "135790"), ("ONE_KEY", "q")] {
+        assert_eq!(s.http("PUT", &format!("/api/secrets/{name}"), json!({ "value": value, "bots": [a] })).0, 204, "{name}");
+    }
+    note(&a, "Pelican door opens with 135790.");
+    note(&b, "Toucan order 91357902 is quick");
+    s.script(&a, r#"botctl secret run DOOR_PIN -- sh -c 'echo "pin $DOOR_PIN"' > "$FAKE_DIR/out"; say ok"#);
+    s.user(&a, "go");
+    s.idle();
+    assert_eq!(s.read("out"), "pin [DOOR_PIN]\n");
+    s.restart("TERM");
+    let found = |q: &str| s.http("GET", &format!("/api/recall?q={q}"), Value::Null).1;
+    until("the index", || found("toucan").contains("91357902") && s.json("GET", "/api/recall/status", Value::Null)["indexing"] == false);
+    assert!(!found("pelican").contains("135790."), "{}", found("pelican"));
+}

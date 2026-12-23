@@ -21,6 +21,7 @@ mod stats;
 mod system;
 mod runner;
 mod screen;
+mod secrets;
 mod router;
 mod settings;
 mod telegram;
@@ -162,6 +163,8 @@ async fn main() {
     // Tasks are kept apart by the real path of their folders.
     std::fs::create_dir_all(workspace.join("tasks")).expect("create WORKSPACE_DIR");
     let workspace = workspace.canonicalize().expect("resolve WORKSPACE_DIR");
+    let secrets_dir = std::env::var("SECRETS_DIR").ok().filter(|d| !d.is_empty()).map_or_else(|| data_dir.join("secrets"), PathBuf::from);
+    secrets::init(secrets_dir, &[workspace.clone(), data_dir.join("bots")]);
     let db = Db::open(&data_dir.join("app.sqlite")).expect("open database");
 
     let screens = screen::Screens::from_env(data_dir.join("screens"));
@@ -281,6 +284,9 @@ async fn main() {
         .route("/handoff", post(handoff))
         .route("/pending", get(pending::list).post(pending::add))
         .route("/pending/{id}", patch(pending::act))
+        .route("/secrets", get(secrets::list))
+        .route("/secrets/{name}", axum::routing::put(secrets::put).delete(secrets::delete))
+        .route("/secrets/{name}/use", post(secrets::give))
         .route("/approve", post(approve))
         .route("/approved", get(approved))
         .route("/version", get(version))

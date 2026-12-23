@@ -11,7 +11,7 @@ const json = (r, v) => r.writeHead(200, { "content-type": "application/json" }).
 const srv = http.createServer((q, r) => {
   const u = q.url.split("?")[0];
   if (u === "/api/events") { r.writeHead(200, { "content-type": "text/event-stream" }); r.write(":\n\n"); return; }
-  if (u === "/api/session") return json(r, { password: false, ok: true });
+  if (u === "/api/session") return json(r, { password: true, ok: true });
   if (u === "/api/state") return json(r, { me: { name: "G" }, harnesses: ["claude"], defaultHarness: "claude", bots: [bot], paused: {} });
   if (u === "/api/bots/b1/messages") return json(r, thread);
   if (u.endsWith("/models")) return json(r, models);

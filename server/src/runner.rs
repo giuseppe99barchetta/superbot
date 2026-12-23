@@ -85,7 +85,7 @@ struct Run {
     draft_shown: bool,
     /// Uses the Bot's screen and browser. One run at a time does; the others get a browser of their own.
     screen: bool,
-    /// Proves to the server that a screen request comes from this run: given to its commands only.
+    /// Proves to the server that a request for the screen or a secret comes from this run: given to its commands only.
     key: String,
     /// Its harness reads notes while it works. None = it doesn't, or `live_notes` was off when it began.
     inbox: Option<Inbox>,
@@ -935,6 +935,7 @@ impl App {
                 ("BOT_RUN".to_string(), msg.id.to_string()),
                 ("BOT_API".to_string(), self.cfg.api_url.clone()),
                 ("BOT_TOKEN".to_string(), self.cfg.bot_token.clone()),
+                ("BOT_RUN_KEY".to_string(), self.with_run(msg.id, |r| r.key.clone())),
             ]);
             if bot.primary {
                 env.insert("PRIMARY_BOT_TOKEN".into(), self.cfg.primary_token.clone());
@@ -2406,10 +2407,20 @@ impl App {
 
     /// Does this run of this Bot hold the Bot's screen, and does `key` prove the request is its own?
     pub fn owns_screen(&self, bot_id: &str, run: i64, key: &str) -> bool {
+        self.own_run(bot_id, run, key) == Some(true)
+    }
+
+    /// Is this a run at work of this Bot, and does `key` prove the request is its own?
+    pub fn owns_run(&self, bot_id: &str, run: i64, key: &str) -> bool {
+        self.own_run(bot_id, run, key).is_some()
+    }
+
+    /// Some if the run is this Bot's and `key` is its key: does it hold the screen?
+    fn own_run(&self, bot_id: &str, run: i64, key: &str) -> Option<bool> {
         let st = self.state();
         let chat = st.chats.get(bot_id).and_then(|c| c.run.as_ref()).filter(|r| r.message == run);
         let run = st.workers.get(&run).filter(|w| w.bot == bot_id).map(|w| &w.run).or(chat);
-        run.is_some_and(|r| r.screen && crate::same(r.key.as_bytes(), key.as_bytes()))
+        run.filter(|r| crate::same(r.key.as_bytes(), key.as_bytes())).map(|r| r.screen)
     }
 
     /// Can the user take over the screen of this run? Without screens the card alone is still useful.
@@ -2702,6 +2713,7 @@ impl App {
             false => String::new(),
         };
         let limits = profile.as_ref().map(profile::note).unwrap_or_default();
+        let secrets = crate::secrets::prompt(&botctl);
         let ws = dir.unwrap_or(&self.cfg.workspace).display().to_string();
         let outbox = self.cfg.workspace.join("outbox").display().to_string();
         let (mem_path, user_path) = (self.memory_file(&bot.id).display().to_string(), self.user_file().display().to_string());
@@ -2722,7 +2734,7 @@ They talk to you in a chat app, like messaging a coworker. Finish work end to en
 ## Your computer
 - You run on a Linux computer shared with the user's other Bots. Your working folder is {ws}.
 - Files, browser sign-ins, and credentials on it are shared by all Bots. Keep durable work in clear project folders.
-{limits}
+{secrets}{limits}
 ## Memory
 - Your memory file: {mem_path}. It holds your job, the user's rules and preferences for you, and a short dated log of important work.
 - Shared facts about the user, used by every Bot: {user_path}. Name, time zone, and similar.
@@ -2763,7 +2775,7 @@ Current time: {now}."#
             parts: vec![
                 part("identity", format!("{name}|{user}|{primary}")),
                 // Full path: some harnesses run commands in a login shell that resets PATH.
-                part("rules", format!("{botctl}|{update}|{task}|{bots}|{ws}|{mem_path}|{user_path}|{limits}{recall}")),
+                part("rules", format!("{botctl}|{update}|{task}|{bots}|{ws}|{mem_path}|{user_path}|{limits}{recall}{secrets}")),
                 part("screen", screen),
                 part("others", others),
                 part("memory", mem),

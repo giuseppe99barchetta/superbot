@@ -48,7 +48,7 @@ pub struct Conf {
     pub roots: Vec<Root>,
     pub ext: Vec<String>,
     pub synonyms: Vec<Vec<String>>,
-    /// Exact values that drop a chunk: AUTH_PASSWORD and the Bots' tokens.
+    /// Exact values that drop a chunk: AUTH_PASSWORD, the Bots' tokens and the saved secrets, as they were at start.
     pub secrets: Vec<String>,
     pub scan_secs: u64,
     /// RECALL=off: no index file, search runs on the chats only.
@@ -721,10 +721,17 @@ pub fn chunk(text: &str, name: &str) -> (Vec<Chunk>, bool) {
 
 // Secrets
 
+/// Is `v` in the text, and not inside a longer word or number?
+fn has_word(text: &str, v: &str) -> bool {
+    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    let (first, last) = (word(v.chars().next()), word(v.chars().next_back()));
+    !v.is_empty() && text.char_indices().any(|(i, _)| text[i..].strip_prefix(v).is_some_and(|after| !(first && word(text[..i].chars().next_back()) || last && word(after.chars().next()))))
+}
+
 /// Does the text hold something that looks like a secret? The whole chunk goes then: a word says a secret is
 /// there, not where it ends. A second guard after the path rules, not a guarantee.
 pub fn has_secret(text: &str, exact: &[String]) -> bool {
-    if exact.iter().any(|v| v.len() >= 8 && text.contains(v.as_str())) {
+    if exact.iter().any(|v| if v.len() >= 8 { text.contains(v.as_str()) } else { has_word(text, v) }) {
         return true;
     }
     if text.contains("PRIVATE KEY-----") || (text.contains("-----BEGIN") && text.contains("PRIVATE KEY")) {
@@ -1474,7 +1481,8 @@ pub(crate) fn secret_values(app: &crate::runner::App) -> Vec<String> {
         let text = std::fs::read_to_string(f).unwrap_or_default();
         v.extend(text.lines().filter_map(|l| l.split_once('=')).map(|(_, x)| x.trim().trim_matches(['"', '\'']).to_string()));
     }
-    v.retain(|s| !s.is_empty());
+    v.retain(|s| s.len() >= 8); // these may be ordinary words, like "true" in the bridge's file
+    v.extend(crate::secrets::values()); // the user said these are secrets: short ones count too, as whole words
     v
 }
 

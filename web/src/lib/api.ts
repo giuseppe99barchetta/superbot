@@ -1,6 +1,7 @@
 // The server's HTTP API, typed. Errors throw with the server's message and `status`; none when no answer came.
 import type { RouterView, Away, BackupItem, BackupList, BackupReport, Bot, Day, Grant, Health, Limits, LoadView, Message, Model, Note, PendingAct, PendingItem, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Thread, Tools, UpdateState, UsageRow, VersionView, Stats } from "./types.ts";
 import type { Imported, Project, Step } from "./workspace.ts";
+import type { Secret } from "./secrets.ts";
 import type { RecallOpen, RecallResult, RecallStatus } from "./recall.ts";
 
 // The login cookie counts on writes only with this header (botd's CSRF check): another site can't send it.
@@ -69,6 +70,10 @@ export const getPending = () => get<{ items: PendingItem[]; grants?: Grant[] }>(
 /** 409: it isn't as `p` any more. */
 export const actPending = (p: PendingItem, act: PendingAct) => api<PendingItem>("PATCH", `/api/pending/${p.id}`, { ...act, seen: p.updatedAt }, AbortSignal.timeout(15000));
 export const withdraw = (message: number) => api<void>("POST", `/api/messages/${message}/withdraw`, {}, AbortSignal.timeout(15000));
+// Keys for the Bots (ADR 0027): only the names come back. 409: the name is taken and `replace` is false.
+export const getSecrets = () => get<Secret[]>("/api/secrets");
+export const putSecret = (name: string, body: { value: string; bots: string[]; replace: boolean }) => api<void>("PUT", `/api/secrets/${q(name)}`, body, AbortSignal.timeout(15000));
+export const deleteSecret = (name: string) => api<void>("DELETE", `/api/secrets/${q(name)}`, undefined, AbortSignal.timeout(15000));
 // Projects (ADR 0023), the same on every device. `threads`: which project each decided request is in.
 export const getProjects = () => get<{ projects: Project[]; threads: Record<string, string> }>("/api/projects");
 export const createProject = (name: string) => api<Project>("POST", "/api/projects", { name }, AbortSignal.timeout(15000));

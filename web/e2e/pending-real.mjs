@@ -56,7 +56,9 @@ async function scene([w, h], scheme) {
     check(roomy ? !(await p.locator(".br-time:visible, .br-lanes:visible, .stage:visible").count()) && await p.locator(".br-decide:visible").count() === 1 : (await where()).startsWith("H2:To do"), "the list opens in its place", await where());
     check(await same("at first") === 3 && await sect("off").locator("li").count() === 1 && await sect("held").locator("li").count() === 1, "three to do, one put off, one approved");
     const t = row(LONG); check(await t.locator(".pd-t p").first().evaluate((e) => e.innerText.length === 300 && e.scrollWidth <= e.clientWidth && getComputedStyle(e).textOverflow !== "ellipsis"), "300 characters without a space, whole");
-    check(/For: seed the list/.test(await row("Renew").innerText()), "says the request it came from", await row("Renew").innerText());
+    check(/For:\s*seed the list/.test(await row("Renew").innerText()), "says the request it came from", await row("Renew").innerText());
+    const from = await row("Renew").locator(".pd-for").evaluate((e) => { const [a, b] = e.children, t = b.firstChild, was = t.data; t.data = "A request with a long title, ".repeat(4); const x = a.getBoundingClientRect(), y = b.getBoundingClientRect(); const r = { gap: y.left - x.right, line: y.top < x.bottom && x.top < y.bottom, h: y.height, fits: y.right <= e.getBoundingClientRect().right + 1, cut: b.scrollWidth > b.clientWidth }; t.data = was; return r; });
+    check(from.gap <= 6 && from.line && from.fits && (w > 1000 || from.cut) && (!touch || from.h >= 44), "a long title stays on the line of its For", JSON.stringify(from));
     await side("list"); await axe("list"); await p.screenshot({ path: `${S}/B-list-${n}.png` });
     if (touch) { const small = await p.locator(".pd button:visible").evaluateAll((l) => l.filter((b) => b.getBoundingClientRect().height < 44).map((b) => b.innerText)); check(!small.length, "44 px", small.join()); }
 
@@ -92,18 +94,19 @@ async function scene([w, h], scheme) {
     const old = await W.get("/api/pending"), q = await c.newPage(); q.setDefaultTimeout(8000); await q.route("**/api/pending", (r) => r.fulfill({ json: old }));
     await q.goto(W.url); await q.locator(".nav-item", { hasText: "Bridge" }).first().click(); await q.locator('.nums [data-k="todo"]').click(); const behind = q.locator('.pd [data-group="todo"] li', { hasText: "One more thing" }); await behind.waitFor();
     await row("One more thing").getByRole("button", { name: "Do", exact: true }).click(); await sect("doing").getByText("One more thing").waitFor();
-    const refused = async (k) => { const said = q.locator(".toast", { hasText: "already changed elsewhere" }); for (let i = 0; i < 100 && (await said.count()) < k; i++) await wait(50); return (await said.count()) === k; };
-    await behind.getByRole("button", { name: "Later" }).click(); await q.locator("#pd-later").getByRole("button", { name: "Tomorrow" }).click(); check(await refused(1), "a page left behind can't put it off");
-    await press(behind.getByRole("button", { name: "Drop" }), q); check(await refused(2), "nor drop it"); await press(behind.getByRole("button", { name: "Do", exact: true }), q); check(await refused(3), "nor start it again");
+    const refused = async () => { const said = q.locator(".toast", { hasText: "already changed elsewhere" }); await said.waitFor(); const one = await said.count() === 1; await said.getByRole("button", { name: "Close message" }).click(); await said.waitFor({ state: "detached" }); return one; };
+    await behind.getByRole("button", { name: "Later" }).click(); await q.locator("#pd-later").getByRole("button", { name: "Tomorrow" }).click(); check(await refused(), "a page left behind can't put it off");
+    await press(behind.getByRole("button", { name: "Drop" }), q); check(await refused(), "nor drop it"); await press(behind.getByRole("button", { name: "Do", exact: true }), q); check(await refused(), "nor start it again");
     const it = (await W.items()).find((i) => i.title === "One more thing"); check(it.state === "doing" && (await W.get(`/api/bots/${W.bot}/messages`)).filter((m) => m.text.startsWith(`Do this now, from the pending list (#${it.id})`)).length === 1, "still being done, one message"); await q.close();
     await sect("doing").getByRole("button", { name: "Done" }).click(); await sect("doing").waitFor({ state: "detached" });
 
+    check(await p.locator(".toast").count() <= 1, "one message at a time, however many changes", (await p.locator(".toast").allInnerTexts()).join(" | "));
     // Offline: the list stays, nothing can be pressed.
     await c.setOffline(true); await p.getByText("Offline. You can act when").waitFor(); const drop = row("Choose the new").getByRole("button", { name: "Drop" }); check(await drop.getAttribute("aria-disabled") === "true", "offline: off"); await press(drop); await axe("offline");
     await c.setOffline(false); await p.waitForFunction(() => !document.querySelector('.pd [aria-disabled="true"]'), null, { timeout: 20000 }); check((await W.items()).find((i) => i.title.startsWith("Choose")).state === "open", "and it did nothing");
 
     // Withdraw, then the closed ones.
-    await press(sect("held").getByRole("button", { name: "Withdraw" })); await sect("held").waitFor({ state: "detached" }); check((await where()) !== "body", "withdrawn by keyboard", await where());
+    await press(sect("held").getByRole("button", { name: "Withdraw" })); await sect("held").waitFor({ state: "detached" }); check((await where()) !== "body", "withdrawn by keyboard", await where()); check(await toast("Steps already under way aren’t stopped").isVisible() && await p.locator(".toast").count() === 1, "and it says so"); await p.screenshot({ path: `${S}/B-withdrawn-${n}.png` });
     await press(sect("closed").locator("summary")); await sect("closed").getByText("Renew").waitFor(); await side("closed"); await axe("closed"); await sect("closed").scrollIntoViewIfNeeded(); await p.screenshot({ path: `${S}/B-closed-${n}.png` });
     await press(sect("closed").locator("li", { hasText: "Renew" }).getByRole("button", { name: "Reopen" })); await sect("todo").getByText("Renew").waitFor(); check((await where()) !== "body", "reopened", await where());
 

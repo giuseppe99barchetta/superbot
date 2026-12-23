@@ -66,7 +66,7 @@
   .mp span { white-space: nowrap; }
   .mp-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .e-short { display: none; }
-  @container composer-bar (max-width: 330px) { .chip .e-full { display: none; } .chip .e-short { display: inline; } }
+  @container composer-bar (max-width: 370px) { .chip .e-full { display: none; } .chip .e-short { display: inline; } }
   .mp :global(.ic) { flex: none; width: 14px; height: 14px; margin-left: 6px; }
   .mp:hover:not(:disabled) { background: var(--bg-hover); }
   .mp:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -84,6 +84,7 @@
   .mp-seg { display: flex; flex-wrap: wrap; margin: 0 4px 4px; }
   .mp-seg button { flex: 1 1 auto; min-height: 36px; }
   .mp-seg button[aria-pressed="true"] { background: var(--bg-raised); color: var(--fg); box-shadow: var(--edge), var(--lift); }
+  @media (max-width: 374px) { .mp.chip :global(.ic) { margin-left: 2px; } }
   @media (max-width: 720px) {
     .mp { min-height: 44px; font-size: 16px; }
     .mp.chip { min-height: 40px; font-size: 14px; }

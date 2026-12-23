@@ -638,3 +638,16 @@ fn removals_follow_the_scan_counter_not_the_clock() {
     let pass: String = t.w.query_row("SELECT v FROM meta WHERE k = 'pass'", [], |r| r.get(0)).unwrap();
     assert_eq!(pass, "40");
 }
+
+/// Review C-2: under 8 bytes a saved value counts only as a word of its own.
+#[test]
+fn a_short_value_counts_only_as_a_whole_word() {
+    let exact: Vec<String> = ["135790", "ab", "1-1", "!x9", "è"].map(String::from).into();
+    for s in ["135790", "the PIN is 135790.", "pin:135790,", "(135790)", "PIN_135790", "a\n135790\nb", "91357902 then 135790", "say ab now", "21-1-1", "foo!x9", "il caffè è"] {
+        assert!(has_secret(s, &exact), "{s}");
+    }
+    for s in ["order 91357902", "1357901", "x135790", "135790è", "about a cab", "Ab", "21-1", "!x99", "caffè", ""] {
+        assert!(!has_secret(s, &exact), "{s}");
+    }
+    assert!(has_secret("xx12345678xx", &["12345678".into()]), "from 8 on, anywhere");
+}

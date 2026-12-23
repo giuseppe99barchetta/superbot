@@ -56,6 +56,10 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
                                                    Leave something to the user, or put it off to that day. They see it on the Bridge
   botctl pending later <id> <YYYY-MM-DD>           Put it off
   botctl pending done <id>                         It's finished
+  botctl secret run <NAME> [<NAME>...] -- <command> [args]
+                                                   Run a command with keys the user saved for you in its environment, e.g.
+                                                   botctl secret run TMDB_KEY -- sh -c 'curl -H "Authorization: Bearer $TMDB_KEY" ...'
+                                                   (single quotes). Its output shows [TMDB_KEY] in the key's place
   botctl bot create --name N [--harness claude|codex] [--model M] [--color #hex] [--shape S] [--job "text"]
                                                    Primary Bot only: create a Bot. Waits for the user's approval; at most 3 a day
   botctl update --check                            Running version, new commits on origin/main, update phase (JSON)
@@ -458,6 +462,70 @@ fn exec(program: &str, args: &[String], on_screen: bool) -> String {
     }
 }
 
+/// Copies `from` to `to` with each secret's value replaced by [NAME]. A value may come split over reads: only what may still
+/// become one is held back, so a prompt without a newline shows at once. It sees the exact value, not a changed one (base64, two lines).
+fn redact(mut from: impl Read, mut to: impl Write, secrets: &[(String, String)]) -> std::io::Result<()> {
+    let mut secrets: Vec<(&[u8], String)> = secrets.iter().filter(|(_, v)| !v.is_empty()).map(|(n, v)| (v.as_bytes(), format!("[{n}]"))).collect();
+    secrets.sort_by_key(|(v, _)| std::cmp::Reverse(v.len())); // one may start like another: the longest counts
+    let (mut held, mut buf) = (Vec::new(), [0u8; 16 * 1024]);
+    loop {
+        let n = match from.read(&mut buf) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            r => r?,
+        };
+        held.extend_from_slice(&buf[..n]);
+        let (mut out, mut i) = (Vec::with_capacity(held.len()), 0);
+        while i < held.len() {
+            let rest = &held[i..];
+            if n > 0 && secrets.iter().any(|(v, _)| v.len() > rest.len() && v.starts_with(rest)) {
+                break;
+            }
+            match secrets.iter().find(|(v, _)| rest.starts_with(v)) {
+                Some((v, name)) => {
+                    out.extend_from_slice(name.as_bytes());
+                    i += v.len();
+                }
+                None => {
+                    out.push(held[i]);
+                    i += 1;
+                }
+            }
+        }
+        held.drain(..i);
+        to.write_all(&out)?;
+        to.flush()?;
+        if n == 0 {
+            return Ok(());
+        }
+    }
+}
+
+/// `secret run NAME... -- command`: the command's exit code (128 + the signal that ended it, as in a shell).
+fn secret_run(args: &[String]) -> Result<i32, String> {
+    use std::os::unix::process::ExitStatusExt;
+    let usage = "Usage: botctl secret run <NAME> [<NAME>...] -- <command> [args]";
+    let at = args.iter().position(|a| a == "--").ok_or(usage)?;
+    let (names, command) = (&args[..at], &args[at + 1..]);
+    let (false, Some((program, rest))) = (names.is_empty(), command.split_first()) else { return Err(usage.into()) };
+    let var = |k: &str| json_str(&std::env::var(k).unwrap_or_default());
+    let mut secrets = Vec::new();
+    for name in names {
+        let body = format!("{{\"from\":{},\"key\":{}{}}}", var("BOT_ID"), var("BOT_RUN_KEY"), run_field());
+        secrets.push((name.clone(), api("POST", &format!("/api/secrets/{}/use", url(name)), Some(body))?));
+    }
+    let piped = std::process::Stdio::piped;
+    let child = std::process::Command::new(program).args(rest).envs(secrets.iter().cloned()).stdout(piped()).stderr(piped()).spawn();
+    let mut child = child.map_err(|e| format!("Can't run {program}: {e}"))?;
+    let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    std::thread::scope(|s| {
+        // One that can't be written any more closes: the command hears of it as from any pipe.
+        s.spawn(|| redact(out, std::io::stdout(), &secrets));
+        s.spawn(|| redact(err, std::io::stderr(), &secrets));
+    });
+    let end = child.wait().map_err(|e| e.to_string())?;
+    Ok(end.code().unwrap_or_else(|| 128 + end.signal().unwrap_or(0)))
+}
+
 fn main() {
     let mut args: Vec<String> = std::env::args().collect();
     // As agent-browser or agent-desktop (a link to botctl): on the run's screen when it holds one.
@@ -470,6 +538,15 @@ fn main() {
     if args.get(1).is_some_and(|a| a == "screen") && args.len() > 2 {
         eprintln!("Error: {}", exec(&args[2], &args[3..], true));
         std::process::exit(1);
+    }
+    if args.len() > 3 && args[1] == "secret" && args[2] == "run" {
+        match secret_run(&args[3..]) {
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                eprintln!("Error: {e}");
+                std::process::exit(1);
+            }
+        }
     }
     let args: Vec<String> = args.drain(1..).collect();
     match run(&args) {
@@ -516,6 +593,37 @@ mod tests {
         for bad in ["", "h", "0h", "-1d", "1w", "1.5h", "99999999999999999d"] {
             assert_eq!(ago(bad), None, "{bad}");
         }
+    }
+
+    /// Gives its pieces one read at a time.
+    struct Pieces(Vec<Vec<u8>>);
+    impl Read for Pieces {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.is_empty() {
+                return Ok(0);
+            }
+            let p = self.0.remove(0);
+            buf[..p.len()].copy_from_slice(&p);
+            Ok(p.len())
+        }
+    }
+
+    #[test]
+    fn a_secret_never_shows_in_the_output() {
+        let secrets = [("A_KEY".to_string(), "s3cret".to_string()), ("LONG_KEY".into(), "s3cret-and-more".into()), ("E_KEY".into(), "caffè".into())];
+        let run = |pieces: &[&[u8]]| {
+            let mut out = Vec::new();
+            redact(Pieces(pieces.iter().map(|p| p.to_vec()).collect()), &mut out, &secrets).unwrap();
+            out
+        };
+        let whole = b"a s3cret, s3cret-and-more\ns3s3cret s3cre \xff\xfe caff\xc3\xa8 caff\xc3 s3cret";
+        let want = b"a [A_KEY], [LONG_KEY]\ns3[A_KEY] s3cre \xff\xfe [E_KEY] caff\xc3 [A_KEY]";
+        assert_eq!(run(&[whole]), want);
+        for cut in 1..whole.len() {
+            assert_eq!(run(&[&whole[..cut], &whole[cut..]]), want, "cut at {cut}");
+        }
+        assert_eq!(run(&whole.chunks(1).collect::<Vec<_>>()), want);
+        assert_eq!(run(&[b"no newline, half: s3cre"]), b"no newline, half: s3cre");
     }
 
     #[test]

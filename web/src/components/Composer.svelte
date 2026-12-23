@@ -8,6 +8,8 @@
   import type { Prompt } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
   import ModelPicker from "./ModelPicker.svelte";
+  import SecretDialog from "./SecretDialog.svelte";
+  import { tell } from "../lib/secrets.ts";
   import ProjectPick from "./ProjectPick.svelte";
   import ThreadMenu from "./ThreadMenu.svelte";
 
@@ -31,6 +33,10 @@
     await store.attachFiles(id, files);
     if (b?.id === id) area?.focus();
   }
+
+  let secret = $state<SecretDialog>(), secretFor = "";
+  /** Only the name goes in the draft, and only for a Bot that can use it. Nothing is sent. */
+  const saved = (name: string, bots: string[]) => { if (bots.includes(secretFor)) store.setDraft(secretFor, tell(store.draftOf(secretFor), name)); };
 
   function paste(e: ClipboardEvent) {
     const files = pastedFiles(e.clipboardData);
@@ -154,12 +160,14 @@
       <input type="file" multiple hidden bind:this={picker} onchange={attach} />
       {#if !busy && !held}<Voice />{/if}
       <button type="button" class="btn-icon" title="Attach files" aria-label="Attach files" disabled={busy || held || uploading} onclick={() => picker?.click()}><Icon name="attach" /></button>
+      {#if store.password && b}<button type="button" class="btn-icon" title="Save a secret" aria-label="Save a secret" aria-haspopup="dialog" disabled={busy || held} onclick={() => { secretFor = b.id; secret?.open({ bot: b.id }); }}><Icon name="key" /></button>{/if}
       {#if uploading}<span class="fine" role="status">Uploading…</span>{/if}
       {#if b}{#key b.id}<ModelPicker bot={b} idp="cmp" chip />{/key}{/if}
       <span class="composer-hint hide-narrow"><kbd>Enter</kbd> send · <kbd>Shift</kbd> <kbd>Enter</kbd> new line</span>
       <button type="submit" class="send" aria-label="Send" disabled={busy || held || uploading || !store.input.trim()}><Icon name="up" /></button>
     </div>
   </form>
+  {#if store.password}<SecretDialog bind:this={secret} onsaved={saved} />{/if}
 </div>
 
 <style>

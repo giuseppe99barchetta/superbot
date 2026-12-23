@@ -51,12 +51,12 @@
   const undo = (p: PendingItem, a: PendingAct) => ({ label: "Undo", run: () => void act(p, a) });
   async function start(p: PendingItem) {
     const chat = (await act(p, { action: "do" }))?.chat;
-    if (chat) store.toast(`Sent to ${store.bot(chat.botId)?.name ?? "the Bot"}`, { label: "Open chat", run: () => open(chat.botId, chat.messageId) });
+    if (chat) store.toast(`Sent to ${store.bot(chat.botId)?.name ?? "the Bot"}`, { label: "Open chat", run: () => open(chat.botId, chat.messageId) }, "pending");
   }
-  async function drop(p: PendingItem) { const now = await act(p, { action: "drop" }); if (now) store.toast("Dropped", undo(now, { action: "reopen" })); }
+  async function drop(p: PendingItem) { const now = await act(p, { action: "drop" }); if (now) store.toast("Dropped", undo(now, { action: "reopen" }), "pending"); }
   async function plain(p: PendingItem, action: "done" | "reopen", what: string) { if (await act(p, { action })) say(what); }
   const open = (bot: string, message: number) => move("view", () => store.openChat(bot, message));
-  const withdraw = (x: Grant) => once(`g${x.id}`, async () => { if (await store.withdraw(x.id)) { say("Withdrawn"); await store.loadPending(); } });
+  const withdraw = (x: Grant) => once(`g${x.id}`, async () => { if (await store.withdraw(x.id)) { store.toast("Withdrawn. Steps already under way aren’t stopped.", undefined, "pending"); await store.loadPending(); } });
 
   // ---- Later: one menu for every row ----
   let menu = $state<HTMLElement>(), at = $state<{ p: PendingItem; btn: HTMLElement } | null>(null), picked = $state("");
@@ -72,7 +72,7 @@
     if (!p || !day) return;
     const back: PendingAct = p.until !== null && p.until > now && p.day ? { action: "later", until: p.day } : { action: "reopen" };
     const off = await act(p, { action: "later", until: day });
-    if (off) store.toast(`Put off until ${dayName(day)}`, undo(off, back));
+    if (off) store.toast(`Put off until ${dayName(day)}`, undo(off, back), "pending");
   }
 </script>
 
@@ -81,7 +81,7 @@
   <li data-row={key} tabindex="-1" aria-busy={busy.includes(key)}>
     {#if b}<Avatar bot={b} size={28} state="" label={false} />{:else}<span class="tl-ic"><Icon name="tasks" /></span>{/if}
     <div class="pd-t"><p>{title}</p>
-      <p class="pd-m">{meta}{#if about}{" · For: "}<button type="button" class="link" onclick={() => { const c = store.requests[about.id]; if (c) move("view", () => store.openThread(about.id)); else open(about.botId, about.id); }}>{about.title}</button>{/if}</p>
+      <p class="pd-m">{meta}</p>{#if about}<p class="pd-m pd-for"><span>For:</span><button type="button" class="link" title={about.title} onclick={() => { const c = store.requests[about.id]; if (c) move("view", () => store.openThread(about.id)); else open(about.botId, about.id); }}>{about.title}</button></p>{/if}
       <div class="pd-b">{@render buttons()}</div></div>
   </li>
 {/snippet}
