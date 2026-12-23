@@ -1211,6 +1211,15 @@ export class Store {
     this.switching[id].answered = true;
     if (this.panel === "details") this.loadRoutines(); // never repeats the write
   }
+  starting = $state<Record<string, boolean>>({}); // skipped runs being started
+  /** "Run now" on a skipped run. The server starts it once, however many times this is asked. */
+  async runSkipped(id: string) {
+    if (this.starting[id]) return;
+    this.starting[id] = true;
+    try { await api.runSkipped(id); } catch (err) { this.toast(message(err)); }
+    if (this.panel === "details") await this.loadRoutines();
+    delete this.starting[id];
+  }
 
   fetchTasks = async () => {
     const id = this.details.bot;

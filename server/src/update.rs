@@ -38,13 +38,17 @@ enum Job {
     /// Nothing started since botd started: the phase comes from deploy.py's run.json.
     Idle,
     Preparing(String),
-    Failed(String, &'static str),
+    Failed(String, String),
     UpToDate(String),
     /// deploy.sh exited 0: run.json now says how it goes, if it is about this commit.
     Armed(String),
 }
 
 static UPDATER: OnceLock<Option<Updater>> = OnceLock::new();
+
+/// Logs kept, the last one included, and how many of its lines the app shows.
+const LOGS: usize = 5;
+const LOG_LINES: usize = 40;
 
 const BUSY_PHASES: [&str; 4] = ["preparing", "armed", "installing", "rolling_back"];
 
@@ -79,7 +83,10 @@ fn from_run(run: &Value) -> &'static str {
     match run["phase"].as_str().unwrap_or("") {
         "" => "idle",
         "wait" | "prepared" => "armed",
-        "finishing" | "done" if run.get("why").is_some() => "rolled_back",
+        // Went back, and checked. Older deploy.py: no `failed`, and `why` for any rollback.
+        "finishing" | "done" if run["rolled_back"] == true || (run.get("failed").is_none() && run.get("why").is_some()) => "rolled_back",
+        // Cancelled, stopped, or a rollback that didn't finish.
+        "finishing" | "done" if run["failed"] == true => "failed",
         "finishing" | "done" => "done",
         p if p.starts_with("rb") => "rolling_back",
         _ => "installing",
@@ -89,6 +96,100 @@ fn from_run(run: &Value) -> &'static str {
 /// run.json is about `sha`: deploy.py writes the commit as 7 characters.
 fn about(run: &Value, sha: &str) -> bool {
     run["commit"].as_str().is_some_and(|c| is_sha(c, 7) && sha.starts_with(c))
+}
+
+/// The part of prepare.sh that `log` got to, in words: the steps of `progress`.
+fn step(log: &str) -> &'static str {
+    match progress(log, usize::MAX) {
+        97 => "arming the new version",
+        60.. => "the tests",
+        20.. => "the server build",
+        5.. => "the web build",
+        _ => "the first checks",
+    }
+}
+
+/// A line with a header that logs someone in, however it is written: `Cookie: a=b`, `"authorization": "Basic x"`, or just
+/// `Bearer x`. Some(true): its value goes on in the next line.
+fn login_header(line: &str) -> Option<bool> {
+    const SCHEMES: [&str; 4] = ["basic", "bearer", "digest", "negotiate"];
+    let lower = line.to_ascii_lowercase();
+    let mut found = None;
+    for name in ["authorization", "cookie"] {
+        for (i, _) in lower.match_indices(name) {
+            let rest = lower[i + name.len()..].trim_start_matches(|c: char| c.is_whitespace() || "s\"'\\])".contains(c));
+            // Not a path of the code, like `login::cookie::test`.
+            if rest.starts_with([':', '=', ',']) && !rest.starts_with("::") {
+                let v = rest[1..].trim_matches(|c: char| c.is_whitespace() || "\"'[{(>|".contains(c));
+                found = Some(found == Some(true) || v.is_empty() || v.ends_with([';', '\\']) || SCHEMES.contains(&v));
+            }
+        }
+    }
+    let words: Vec<&str> = line.split(|c: char| c.is_whitespace() || "\"'`,:".contains(c)).filter(|w| !w.is_empty()).collect();
+    let token = |w: &str| w.len() >= 8 && w.contains(|c: char| c.is_ascii_digit() || c.is_ascii_uppercase() || c == '=');
+    found.or_else(|| words.windows(2).any(|w| SCHEMES.contains(&w[0].to_ascii_lowercase().as_str()) && token(w[1])).then_some(false))
+}
+
+/// Which lines of `text` may hold a secret.
+fn secret_lines(text: &str, secrets: &[String]) -> Vec<bool> {
+    use crate::recall::has_secret;
+    let lines: Vec<&str> = text.lines().collect();
+    let mut hide = vec![false; lines.len()];
+    // The values we know, in the whole text and without its spaces: one may be on several lines.
+    let (mut flat, mut from) = (String::new(), Vec::new()); // for each byte: its line and its place in `text`
+    let mut n = 0;
+    for (at, c) in text.char_indices() {
+        if !c.is_whitespace() {
+            flat.push(c);
+            from.extend((at..at + c.len_utf8()).map(|at| (n, at)));
+        }
+        n += usize::from(c == '\n');
+    }
+    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    for value in secrets {
+        let v: String = value.split_whitespace().collect();
+        let (first, last) = (word(v.chars().next()), word(v.chars().next_back()));
+        // Not match_indices: it skips one that begins inside another.
+        for (at, _) in flat.char_indices().filter(|(at, _)| !v.is_empty() && flat[*at..].starts_with(&v)) {
+            let ((l1, start), (l2, end)) = (from[at], from[at + v.len() - 1]);
+            let (before, found, after) = (&text[..start], &text[start..=end], &text[end + 1..]);
+            // Like has_secret: from 8 bytes on anywhere, under that as whole words. The spaces of a value count if they are there.
+            if v.len() >= 8
+                || (value.trim().len() >= 8 && found.split_whitespace().eq(value.split_whitespace()))
+                || !(first && word(before.chars().next_back()) || last && word(after.chars().next()))
+            {
+                hide[l1..=l2].fill(true);
+            }
+        }
+    }
+    let (mut key, mut before) = (false, false);
+    let mut header = None; // its indent, and whether its value is still to come
+    for (i, l) in lines.iter().enumerate() {
+        key |= l.contains("-----BEGIN"); // a key or certificate: to its end, or to the end of the log
+        let alone = has_secret(l, secrets);
+        // With the line before too: a value may be on the line after its name.
+        if !alone && !before && i > 0 && has_secret(&lines[i - 1..=i].join("\n"), secrets) {
+            (hide[i - 1], hide[i]) = (true, true);
+        }
+        let indent = l.len() - l.trim_start().len();
+        let goes_on = header.is_some_and(|(at, open)| open || (indent > at && indent < l.len()));
+        header = match (login_header(l), header) {
+            (Some(open), _) => Some((indent, open)),
+            (None, Some((at, open))) if goes_on => Some((at, open && indent == l.len())),
+            _ => None,
+        };
+        hide[i] |= key || alone || header.is_some();
+        key &= !l.contains("-----END");
+        before = alone;
+    }
+    hide
+}
+
+/// The end of a log for the app: the last `LOG_LINES` lines, without those that may hold a secret.
+fn tail(log: &str, secrets: &[String]) -> String {
+    let hide = secret_lines(log, secrets);
+    let line = |(l, h): (&str, bool)| if h { "[hidden: it may hold a secret]".into() } else { l.chars().take(500).collect::<String>() };
+    log.lines().zip(hide.iter().copied()).skip(hide.len().saturating_sub(LOG_LINES)).map(line).collect::<Vec<_>>().join("\n")
 }
 
 /// How far prepare.sh is, 0-100, from what update.log shows so far: rough, by step (fetch, web build, cargo build
@@ -118,7 +219,7 @@ fn view(job: &Job, run: &Value) -> Value {
         Job::Failed(c, why) => json!({ "phase": "failed", "commit": c, "error": why }),
         Job::UpToDate(c) => json!({ "phase": "up_to_date", "commit": c }),
         // Another deploy going on (armed from the terminal) is shown as it is.
-        Job::Armed(c) if !about(run, c) && !BUSY_PHASES.contains(&from_run(run)) => json!({ "phase": "failed", "commit": c, "error": "deploy.sh did not arm it: see update.log in the update state folder" }),
+        Job::Armed(c) if !about(run, c) && !BUSY_PHASES.contains(&from_run(run)) => json!({ "phase": "failed", "commit": c, "error": "deploy.sh did not arm it" }),
         Job::Armed(_) | Job::Idle => json!({ "phase": from_run(run), "commit": run["commit"] }),
     }
 }
@@ -179,6 +280,26 @@ impl Updater {
         v
     }
 
+    /// Adds why it failed: `error` is what deploy.py said when it closed, `log` the end of the log when botd's own part failed.
+    pub fn add_reason(&self, v: &mut Value, secrets: &[String]) {
+        if v["phase"] == "failed" && v["error"].is_string() {
+            use std::io::{Read, Seek, SeekFrom};
+            let mut log = Vec::new();
+            if let Ok(mut f) = std::fs::File::open(self.state.join("update.log")) {
+                // The end is enough, and a key cut in two here is far above the lines shown.
+                let _ = f.seek(SeekFrom::End(-(256 << 10))); // shorter than that: it stays at the start
+                let _ = f.read_to_end(&mut log);
+            }
+            v["log"] = json!(tail(&String::from_utf8_lossy(&log), secrets));
+        } else if v["phase"] == "failed" || v["phase"] == "rolled_back" {
+            let run = self.run_json();
+            let why = run["message"].as_str().unwrap_or_default();
+            if !why.is_empty() && !secret_lines(why, secrets).contains(&true) {
+                v["error"] = json!(why.trim_start_matches("SuperBot: "));
+            }
+        }
+    }
+
     /// An update is being prepared, armed, installed or rolled back, or deploy.py holds its lock.
     pub fn deploying(&self) -> bool {
         // run.json on its own too: when replacing an armed deploy fails, the older one is still armed.
@@ -208,7 +329,7 @@ impl Updater {
         let sha = sha.to_string();
         tokio::spawn(async move {
             let job = self.run(&sha).await;
-            eprintln!("update {sha}: {}", match &job { Job::Armed(_) => "armed", Job::UpToDate(_) => "already up to date", Job::Failed(_, why) => why, _ => "" });
+            eprintln!("update {sha}: {}", match &job { Job::Armed(_) => "armed", Job::UpToDate(_) => "already up to date", Job::Failed(_, why) => why.as_str(), _ => "" });
             *self.job.lock().unwrap() = job;
             // The next check sees the new state of origin/main.
             *self.check.lock().await = None;
@@ -217,14 +338,21 @@ impl Updater {
     }
 
     async fn run(&self, sha: &str) -> Job {
-        let failed = |why| Job::Failed(sha.into(), why);
+        let failed = |why: String| Job::Failed(sha.into(), why);
         let path = self.state.join("update.log");
         use std::os::unix::fs::OpenOptionsExt;
-        // A fresh log per update, only for this user: unlink whatever is there (a link is removed, never followed),
-        // then create it exclusively. Output goes to this one file, never to a pipe a leftover test process could keep open.
+        // A fresh log per update, only for this user; the ones before become update.log.1, .2 and so on. A link in its place
+        // is removed, never followed, then the log is created exclusively. Output goes to this one file, never to a pipe a leftover test process could keep open.
+        let old = |n: usize| self.state.join(format!("update.log.{n}"));
+        for n in (1..LOGS - 1).rev() {
+            let _ = std::fs::rename(old(n), old(n + 1));
+        }
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+            let _ = std::fs::rename(&path, old(1));
+        }
         let _ = std::fs::remove_file(&path);
         let Ok(log) = std::fs::OpenOptions::new().create_new(true).append(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&path) else {
-            return failed("Couldn't write update.log in the update state folder");
+            return failed("couldn't write update.log in the update state folder".into());
         };
         let ok = |script: &str, args: &[&str]| {
             let child = log.try_clone().and_then(|f| Ok((f.try_clone()?, f))).and_then(|(g, f)| {
@@ -237,14 +365,15 @@ impl Updater {
                 }
             }
         };
+        let read = || String::from_utf8_lossy(&std::fs::read(&path).unwrap_or_default()).into_owned();
         if !ok("prepare.sh", &["--expect", sha]).await {
-            return failed("Preparing failed: see update.log in the update state folder");
+            return failed(format!("it failed during {}, nothing was installed", step(&read())));
         }
-        if std::fs::read_to_string(&path).unwrap_or_default().lines().any(|l| l.starts_with("already up to date")) {
+        if read().lines().any(|l| l.starts_with("already up to date")) {
             return Job::UpToDate(sha.into());
         }
         if !ok("deploy.sh", &[]).await {
-            return failed("Arming failed: see update.log in the update state folder");
+            return failed("it failed while arming the new version, nothing was installed".into());
         }
         Job::Armed(sha.into())
     }
@@ -275,7 +404,11 @@ mod tests {
         assert_eq!(p(json!({ "phase": "rb", "why": "x" })), "rolling_back");
         assert_eq!(p(json!({ "phase": "rb-signaled", "why": "x" })), "rolling_back");
         assert_eq!(p(json!({ "phase": "done" })), "done");
-        assert_eq!(p(json!({ "phase": "done", "why": "verifica fallita" })), "rolled_back");
+        assert_eq!(p(json!({ "phase": "done", "why": "checks failed", "failed": true, "rolled_back": true })), "rolled_back");
+        assert_eq!(p(json!({ "phase": "done", "why": "checks failed", "failed": true })), "failed", "the rollback was blocked");
+        assert_eq!(p(json!({ "phase": "done", "why": "checks failed" })), "rolled_back", "an older deploy.py");
+        assert_eq!(p(json!({ "phase": "finishing", "failed": true })), "failed");
+        assert_eq!(p(json!({ "phase": "done", "failed": false })), "done");
     }
 
     #[test]
@@ -285,6 +418,7 @@ mod tests {
         assert_eq!(p(json!({ "phase": "wait", "commit": &sha[..7] })), "armed");
         assert_eq!(p(json!({ "phase": "done", "commit": &sha[..7] })), "done");
         assert_eq!(p(json!({ "phase": "wait", "commit": "fffffff" })), "armed", "another one, armed from the terminal");
+        assert_eq!(p(json!({ "phase": "done", "commit": &sha[..7], "failed": true, "message": "cancelled" })), "failed", "closed without installing");
         for run in [Value::Null, json!({ "phase": "done", "commit": "fffffff" }), json!({ "phase": "done", "commit": "" })] {
             assert_eq!(p(run), "failed");
         }
@@ -300,6 +434,78 @@ mod tests {
         assert_eq!(progress("   Compiling a\n    Finished `release` profile\n   Compiling a\ntest result: ok\n", 0), 67);
         assert_eq!(progress(&("Finished `release`\n".to_owned() + &"test result: ok\n".repeat(9)), 0), 95);
         assert_eq!(progress("Finished `release`\nready: 3 new commits\n", 0), 97);
+    }
+
+    #[test]
+    fn a_failure_names_its_step() {
+        assert_eq!(step(""), "the first checks");
+        assert_eq!(step("Preparing worktree\nerror TS2322\n"), "the web build");
+        assert_eq!(step("built in 2s\n   Compiling a v1\nerror[E0308]\n"), "the server build");
+        assert_eq!(step("Finished `release`\ntest result: FAILED\n"), "the tests");
+        assert_eq!(step("Finished `release`\nready: 3 new commits\n"), "arming the new version");
+    }
+
+    #[test]
+    fn the_end_of_the_log_has_no_secrets() {
+        let t = |log: &str| tail(log, &["hunter2hunter2".into()]);
+        const H: &str = "[hidden: it may hold a secret]";
+        assert_eq!(t("a\ntest result: FAILED\n"), "a\ntest result: FAILED");
+        assert_eq!(t("a\nit is hunter2hunter2\nb"), format!("a\n{H}\nb"), "a value we know");
+        assert_eq!(t("a\nGITHUB_TOKEN=abcdefgh12345\nb"), format!("a\n{H}\nb"));
+        assert_eq!(t("a\npassword:\n  abcdefgh12345\nb"), format!("a\n{H}\n{H}\nb"), "on the next line");
+        assert_eq!(t("a\n-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----\nb"), format!("a\n{H}\n{H}\n{H}\nb"));
+        assert_eq!(t(&format!("-----BEGIN PRIVATE KEY-----\n{}", "MIIB\n".repeat(60))), [H; LOG_LINES].join("\n"), "it began above the lines shown");
+        let long = (0..99).map(|i| format!("line {i}\n")).collect::<String>() + &"è".repeat(900);
+        assert_eq!((t(&long).lines().count(), t(&long).lines().last().unwrap().chars().count()), (LOG_LINES, 500));
+    }
+
+    #[test]
+    fn the_log_shows_no_login_header_or_known_value() {
+        const H: &str = "[hidden: it may hold a secret]";
+        let known = ["first-part\nsecond\nlast-part".to_string(), "abcdefghijklmnop".into()];
+        let t = |log: &str| tail(log, &known);
+        for l in ["Authorization: Basic dTpw", "> proxy-authorization: basic dTpw", "Cookie: session=abc", "set-cookie: s=1; HttpOnly",
+            r#"{"headers":{"Authorization":"Digest x"}}"#, r#"{\"cookie\":\"s=1\"}"#, "('Cookie', 's=1')", r#"h["Cookie"] = "s=1""#, "Cookies: {'s': '1'}", "sent Basic dXNlcjpwYXNz to it"] {
+            assert_eq!(t(&format!("a\n{l}\nb")), format!("a\n{H}\nb"), "{l}");
+            assert!(secret_lines(&format!("SuperBot: check failed ({l})."), &known).contains(&true), "the reason of deploy.py too: {l}");
+        }
+        for l in ["test login::cookie::is_strict ... FAILED", "test cookie_is_strict ... ok", "authorization failed", "basic checks passed", "Compiling cookie v0.18.1"] {
+            assert_eq!(t(l), l);
+        }
+        // The value on the next lines.
+        for l in ["Cookie:\ns=1", "Authorization: Basic\ndTpw", "Cookie: a=1;\nb=2", "Cookie: a=1\n  b=2", "\"cookie\": [\n  \"s=1\""] {
+            assert_eq!(t(&format!("a\n{l}\nb")), format!("a\n{H}\n{H}\nb"), "{l}");
+        }
+        // A value we know, over three lines: as it is, indented, or one line cut by the terminal.
+        for l in ["first-part\nsecond\nlast-part", "  first-part\r\n  second\r\n  last-part", "abcde\nfghij\nklmnop"] {
+            assert_eq!(t(&format!("a\n{l}\nb")), format!("a\n{H}\n{H}\n{H}\nb"), "{l}");
+            assert!(secret_lines(l, &known).contains(&true));
+        }
+        // It began above the lines shown.
+        let rest = "x\n".repeat(LOG_LINES - 1);
+        for l in ["first-part\nsecond\nlast-part", "Cookie: a=1\n  b=2", "Cookie:\ns=1"] {
+            assert_eq!(t(&format!("{l}\n{rest}")), format!("{H}\n{}", rest.trim_end()), "{l}");
+        }
+    }
+
+    /// Of any length, cut anywhere. Under 8 bytes only as whole words, like `has_secret`.
+    #[test]
+    fn a_known_value_of_any_length_is_found_across_lines() {
+        const H: &str = "[hidden: it may hold a secret]";
+        let rest = "-\n".repeat(LOG_LINES - 1);
+        for (value, cut) in [
+            ("abc1234", "ab\nc1\n234"), ("ab cd ef", "ab\ncd\nef"), ("ab cd ef", "xab\ncd\nefx"), ("ab cd e", "ab\ncd\ne"), ("abc", "a\nb\nc"),
+            ("éàè", "é\n  à\r\n  è"), ("abcd1234", "xab\ncd\n1234x"), ("abcde1234", "ab\ncde\n1234"), ("a-b", "set a\n-\nb."),
+        ] {
+            let known = [value.to_string()];
+            let n = cut.lines().count();
+            assert_eq!(tail(&format!("-\n{cut}\n-"), &known), format!("-\n{}-", format!("{H}\n").repeat(n)), "{value} in {cut:?}");
+            assert_eq!(tail(&format!("{cut}\n{rest}"), &known), format!("{H}\n{}", rest.trim_end()), "{value}: begins above the lines shown");
+        }
+        assert_eq!(tail("ab1\nab1\nab1\na", &["ab1ab1a".into()]), format!("ab1\n{H}\n{H}\n{H}"), "it begins inside one that is no whole word");
+        for (value, log) in [("abc1234", "xab\nc1\n234"), ("abc1234", "ab\nc1\n2345"), ("ab cd e", "ab\ncd\nef"), ("x", "ax\nxb"), ("  ", "a\nb"), ("", "a\nb")] {
+            assert_eq!(tail(log, &[value.to_string()]), log, "{value:?}: part of other words");
+        }
     }
 
     #[test]

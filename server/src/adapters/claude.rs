@@ -94,7 +94,9 @@ impl Adapter for Claude {
             a.push("--disable-slash-commands".into());
         }
         let stdin = if input.notes.is_some() { line(&input.prompt, None) } else { input.prompt.clone() };
-        Launch { args: a, stdin: Some(stdin), file: Some((file, input.system.clone())) }
+        // The variable, not `--autocompact`: it is the one that wins over the user's own settings and environment.
+        let env = input.compact_at.map(|n| ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", n.to_string())).into_iter().collect();
+        Launch { args: a, stdin: Some(stdin), file: Some((file, input.system.clone())), env }
     }
 
     fn steers(&self) -> bool {
@@ -469,7 +471,7 @@ mod tests {
     fn a_profile_limits_tools_mcp_and_skills() {
         let input = |profile, connectors| RunInput {
             prompt: "go".into(), system: String::new(), session_id: None, cwd: ".".into(), model: None, effort: None, profile, connectors,
-            env: Default::default(), state_dir: ".".into(), notes: None,
+            env: Default::default(), state_dir: ".".into(), notes: None, compact_at: None,
         };
         let args = |p| Claude::default().launch(&input(p, true), &mut Vec::new()).args.join(" ");
         assert!(!args(None).contains("--tools") && !args(None).contains("--strict-mcp-config"));

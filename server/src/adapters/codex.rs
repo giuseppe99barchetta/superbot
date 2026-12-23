@@ -51,12 +51,15 @@ impl Adapter for Codex {
         if let Some(e) = &input.effort {
             a.extend(["-c".into(), format!("model_reasoning_effort={}", Value::String(e.clone()))]);
         }
+        if let Some(n) = input.compact_at {
+            a.extend(["-c".into(), format!("model_auto_compact_token_limit={n}")]);
+        }
         a.push("--".into());
         if let Some(id) = &input.session_id {
             a.push(id.clone());
         }
         a.push("-".into()); // the message is on stdin
-        Launch { args: a, stdin: Some(input.prompt.clone()), file: None }
+        Launch { args: a, stdin: Some(input.prompt.clone()), ..Default::default() }
     }
 
     fn on_event(&mut self, e: &Value, out: &mut Vec<AgentEvent>) {

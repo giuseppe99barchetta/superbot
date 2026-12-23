@@ -184,6 +184,6 @@ echo "{\"commit\": \"$(git -C "$H/src" rev-parse --short HEAD)\"}" > "$H/state/i
 check "prepare.sh run from inside SRC: exit 0, SRC still clean" '[ "$(rc)" = 0 ] && [ -z "$(git -C $H/src status --porcelain)" ]'
 echo "Review 1, small: deploy.py refuses a folder that would break the cron line"
 mk i1; mkdir -p "$T/a b"; cp "$HERE/deploy.py" "$HERE/deploy.sh" "$T/a b/"; "$T/a b/deploy.sh" --dry-run > "$H/out" 2>&1; echo $? > "$H/rc"
-check "deploy.sh in a folder with a space: exit != 0 before any check" '[ "$(rc)" != 0 ] && grep -q "percorso assoluto semplice" $H/out'
+check "deploy.sh in a folder with a space: exit != 0 before any check" '[ "$(rc)" != 0 ] && grep -q "simple absolute path" $H/out'
 check "real crontab identical after all cases" '[ "$(command crontab -l 2>/dev/null | md5sum)" = "$CRON0" ]'
 [ $fail = 0 ] && echo "ALL OK" || { echo "FAILED"; exit 1; }

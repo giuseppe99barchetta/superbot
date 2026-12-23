@@ -13,6 +13,7 @@
   const reportCommand = "/superbot usage-report";
   let report = $state(false);
   let condition = $state<Routine["condition"]>("always");
+  let catchUp = $state(false);
   let name = $state(""), instruction = $state(""), cron = $state("0 9 * * *");
   let frequency = $state("daily"), time = $state("09:00"), weekday = $state("1");
   let error = $state(""), previewError = $state(""), busy = $state(false), checking = $state(false);
@@ -40,7 +41,7 @@
   });
 
   export async function open(id: string, routine?: Routine, usageReport=false) {
-    condition = routine?.condition ?? "always";
+    condition = routine?.condition ?? "always"; catchUp = routine?.catch_up ?? false;
     botId = id; editing = routine?.id; name = routine?.name ?? ""; instruction = routine?.instruction ?? "";
     report = usageReport || instruction===reportCommand;
     if (report) { instruction=reportCommand; name ||= "Daily usage report"; }
@@ -53,7 +54,7 @@
     if (busy || checking || previewError || !name.trim() || !instruction.trim()) return;
     busy = true; error = "";
     try {
-      const body = { name: name.trim(), instruction: instruction.trim(), cron: expression, condition };
+      const body = { name: name.trim(), instruction: instruction.trim(), cron: expression, condition, catch_up: catchUp };
       if (editing) await patchRoutine(editing, body);
       else await createRoutine(botId, body);
       onchanged(); dialog?.close();
@@ -100,6 +101,10 @@
         </select>
       </label>
       {#if condition !== "always"}<small>Skipped runs wait until the next scheduled time.</small>{/if}
+      <div class="field-switch">
+        <label for="routine-catch"><b>Catch up after downtime</b><span>If the server was off at the scheduled time, run once when it is back, within 6 hours. Off: the run is marked skipped, and you can start it yourself.</span></label>
+        <input type="checkbox" role="switch" id="routine-catch" bind:checked={catchUp} />
+      </div>
       {#if report}<p>3 · Send a 24-hour task, token and cost report to this chat. No AI run needed. Enable browser notifications in Settings for background alerts.</p>
       {:else}<label class="dlg-field"><b>3 · Instructions</b><textarea bind:value={instruction} required rows="5" maxlength="100000" placeholder="What should the Bot do?"></textarea></label>{/if}
       {#if editing && !report}<Webhooks routineId={editing} />{/if}

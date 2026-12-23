@@ -3232,7 +3232,7 @@ fn settings_are_for_the_logged_in_user_only() {
 fn a_saved_setting_wins_over_the_env_until_removed() {
     let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("MAX_WORKERS", "5")]);
     let v = s.json("GET", "/api/settings", Value::Null);
-    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("context_profiles"), json!("prompt_updates"), json!("live_notes"), json!("push_approval"), json!("push_reply"), json!("push_failed"), json!("push_done"), json!("backup_hours"), json!("backup_keep"), json!("backup_attachments")]);
+    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("context_profiles"), json!("prompt_updates"), json!("live_notes"), json!("push_approval"), json!("push_reply"), json!("push_failed"), json!("push_done"), json!("backup_hours"), json!("backup_keep"), json!("backup_attachments"), json!("compact_tokens")]);
     assert_eq!(setting(&s, "session_days"), json!({ "key": "session_days", "value": 30, "source": "default", "default": 30, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "session_idle_days"), json!({ "key": "session_idle_days", "value": 7, "source": "default", "default": 7, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "max_workers"), json!({ "key": "max_workers", "value": 5, "source": "env", "default": 5, "min": 0, "max": 6, "type": "int" }));
@@ -4076,6 +4076,46 @@ fn a_failed_preparation_arms_nothing() {
     assert!(log.contains("tests failed"), "{log}");
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(std::fs::metadata(s.dir.join("state/update.log")).unwrap().permissions().mode() & 0o777, 0o600);
+
+    // The user reads why in the app; a Bot's token gets no log.
+    let v = s.json("GET", "/api/update", Value::Null);
+    assert_eq!((v["error"].as_str(), v["log"].as_str()), (Some("it failed during the first checks, nothing was installed"), Some("tests failed")), "{v}");
+    assert_eq!(s.json("GET", "/api/version", Value::Null)["state"], v);
+    let bot = bot_auth(&s);
+    for path in ["/api/update", "/api/version"] {
+        let (code, body) = s.http_as("GET", path, &bot, Value::Null);
+        assert!(code == 200 && body.contains("\"failed\"") && !body.contains("tests failed"), "{body}");
+    }
+    // Four more tries, then two: the last five logs stay, all private.
+    let logs = || { let mut l: Vec<_> = std::fs::read_dir(s.dir.join("state")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n.starts_with("update.log")).collect(); l.sort(); l };
+    std::fs::write(s.dir.join("state/update.log"), "the first try\n").unwrap();
+    for n in 1..=6 {
+        assert_eq!(s.http("POST", "/api/update", json!({ "expect": tip })).0, 202);
+        until("failed again", || s.json("GET", "/api/update", Value::Null)["phase"] == json!("failed"));
+        if n == 4 {
+            assert_eq!(std::fs::read_to_string(s.dir.join("state/update.log.4")).unwrap(), "the first try\n");
+        }
+    }
+    assert_eq!(logs(), ["update.log", "update.log.1", "update.log.2", "update.log.3", "update.log.4"]);
+    assert!(!std::fs::read_to_string(s.dir.join("state/update.log.4")).unwrap().contains("the first try"));
+
+    // deploy.py closed one without installing it, or went back: its reason, for the user only.
+    std::fs::remove_file(s.dir.join("prepare-fail")).unwrap();
+    assert_eq!(s.http("POST", "/api/update", json!({ "expect": tip })).0, 202);
+    until("armed", || s.json("GET", "/api/update", Value::Null)["phase"] == json!("armed"));
+    for (run, phase, why) in [
+        (json!({ "failed": true, "message": "SuperBot: deploy cancelled: files changed." }), "failed", json!("deploy cancelled: files changed.")),
+        (json!({ "failed": true, "why": "x", "rolled_back": true, "message": "SuperBot: x. Rolled back." }), "rolled_back", json!("x. Rolled back.")),
+        (json!({ "failed": true, "why": "x", "message": "SuperBot: x. ROLLBACK BLOCKED: Cookie: session=abc" }), "failed", Value::Null),
+        (json!({ "failed": true, "message": "SuperBot: password=abcdefgh1234" }), "failed", Value::Null),
+    ] {
+        let mut run = run;
+        (run["phase"], run["commit"]) = (json!("done"), json!(tip[..7]));
+        std::fs::write(s.dir.join("state/run.json"), run.to_string()).unwrap();
+        let v = s.json("GET", "/api/update", Value::Null);
+        assert_eq!((v["phase"].as_str(), &v["error"], &v["log"]), (Some(phase), &why, &Value::Null), "{v}");
+        assert!(!s.http_as("GET", "/api/update", &bot, Value::Null).1.contains("error"));
+    }
 }
 
 #[test]
@@ -5202,6 +5242,107 @@ fn workspace_files_memory_and_workflows() {
     assert_eq!(s.json("PATCH", &route, json!({"condition":"clear"}))["condition"], "clear");
 }
 
+/// `minutes` ago, as a daily cron.
+fn cron_ago(minutes: i64) -> String {
+    (chrono::Local::now() - chrono::Duration::minutes(minutes)).format("%-M %-H * * *").to_string()
+}
+
+/// botd was off for a day: every routine due meanwhile is noted once; only one that asks for it, and is not late, runs by itself, once.
+#[test]
+fn routines_missed_while_off() {
+    let mut s = Server::start();
+    let a = s.primary();
+    let add = |name: &str, cron: String, more: Value| {
+        let mut b = json!({ "name": name, "cron": cron, "instruction": "check" });
+        b.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        s.json("POST", &format!("/api/bots/{a}/routines"), b)["id"].as_str().unwrap().to_string()
+    };
+    let off = add("Off", cron_ago(60), json!({}));
+    let on = add("On", cron_ago(60), json!({ "catch_up": true }));
+    let late = add("Late", cron_ago(8 * 60), json!({ "catch_up": true }));
+    let paused = add("Paused", cron_ago(60), json!({ "catch_up": true }));
+    let next = add("Next", cron_ago(-120), json!({ "catch_up": true }));
+    let [raced, unticked] = ["Raced", "Unticked"].map(|n| add(n, cron_ago(60), json!({ "catch_up": true })));
+    let every = add("Every", "* * * * *".into(), json!({ "catch_up": true, "condition": "clear" }));
+    s.json("PATCH", &format!("/api/routines/{paused}"), json!({ "enabled": false }));
+    assert_eq!(s.http("PATCH", &format!("/api/routines/{off}"), json!({ "catch_up": "yes" })).0, 400);
+    let list = s.json("GET", &format!("/api/bots/{a}/routines"), Value::Null);
+    assert_eq!(list.as_array().unwrap().iter().map(|r| r["catch_up"] == true).collect::<Vec<_>>(), [false, true, true, true, true, true, true, true]);
+    assert_eq!(s.http("POST", &format!("/api/routines/{off}/run"), Value::Null).0, 409, "nothing was skipped");
+    s.idle();
+    s.stop("TERM");
+    // Off since a time after "Next" of yesterday.
+    let min = db_now() / 60_000;
+    let db = rusqlite::Connection::open(s.dir.join("data/app.sqlite")).unwrap();
+    db.execute_batch(&format!("INSERT OR REPLACE INTO kv (key, value) VALUES ('cron_minute', {}); UPDATE routines SET last_run_at = NULL; DELETE FROM routine_runs;", min - 20 * 60)).unwrap();
+    // Between noting the skipped runs and starting them, "Run now" takes one and the user unticks another.
+    db.execute_batch(&format!(
+        "CREATE TRIGGER raced AFTER INSERT ON routine_runs WHEN NEW.origin = 'skipped' AND NEW.routine_id = '{raced}'
+           BEGIN INSERT INTO routine_runs (routine_id, origin, at) VALUES (NEW.routine_id, 'cron', NEW.at); END;
+         CREATE TRIGGER unticked AFTER INSERT ON routine_runs WHEN NEW.origin = 'skipped' AND NEW.routine_id = '{unticked}'
+           BEGIN UPDATE routines SET catch_up = 0 WHERE id = NEW.routine_id; END;")).unwrap();
+    drop(db);
+    s.start_again();
+    let origins = |s: &Server, r: &str| {
+        let l = s.json("GET", &format!("/api/routines/{r}/runs"), Value::Null);
+        l.as_array().unwrap().iter().map(|x| x["origin"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    until("the check", || origins(&s, &every).iter().any(|o| o == "cron")); // the last one it looks at
+    assert_eq!(origins(&s, &on), ["cron", "skipped"]);
+    assert_eq!(s.http("POST", &format!("/api/routines/{on}/run"), Value::Null).0, 409, "it caught up by itself");
+    assert_eq!(origins(&s, &raced), ["cron", "skipped"], "only the one started by hand");
+    assert_eq!(origins(&s, &unticked), ["skipped"]);
+    assert_eq!(origins(&s, &off), ["skipped"]);
+    assert_eq!(origins(&s, &late), ["skipped"], "too late to run by itself");
+    assert_eq!(origins(&s, &paused), [""; 0]);
+    assert_eq!(origins(&s, &next), [""; 0], "not due meanwhile");
+    assert_eq!(origins(&s, &every).iter().filter(|o| *o == "cron").count(), 1, "due now: it only runs as usual");
+    let last = |s: &Server, r: &str| s.json("GET", &format!("/api/bots/{a}/routines"), Value::Null).as_array().unwrap().iter().find(|x| x["id"] == json!(r)).unwrap()["last_run"].clone();
+    assert_eq!(last(&s, &off)["status"], "skipped");
+    let at = last(&s, &off)["at"].as_i64().unwrap() / 60_000;
+    assert!((min - 61..=min - 58).contains(&at), "when it should have run: {} minutes ago", min - at);
+
+    // Again at once: nothing twice.
+    s.idle();
+    let runs = "SELECT count(*) FROM routine_runs WHERE routine_id != ?";
+    let before: i64 = s.db().query_row(runs, [&every], |r| r.get(0)).unwrap();
+    s.stop("KILL");
+    let seen = s.count("SELECT value FROM kv WHERE key = 'cron_minute'");
+    let db = rusqlite::Connection::open(s.dir.join("data/app.sqlite")).unwrap();
+    db.execute("UPDATE kv SET value = value - 1 WHERE key = 'cron_minute'", []).unwrap(); // as if it died before noting this minute
+    drop(db);
+    s.start_again();
+    until("the next check", || s.count("SELECT value FROM kv WHERE key = 'cron_minute'") >= seen);
+    assert_eq!(s.db().query_row(runs, [&every], |r| r.get::<_, i64>(0)).unwrap(), before);
+
+    // Run now: once, as the schedule would.
+    let run = format!("/api/routines/{off}/run");
+    assert_eq!(s.http("POST", &run, Value::Null).0, 202);
+    assert_eq!(s.http("POST", &run, Value::Null).0, 409, "pressed twice");
+    s.idle();
+    assert_eq!(origins(&s, &off), ["cron", "skipped"]);
+    assert_eq!(last(&s, &off)["status"], "done");
+    assert!(s.runs(&a).iter().any(|r| r.starts_with("(Scheduled routine) Off")), "{:?}", s.runs(&a));
+    s.json("PATCH", &format!("/api/routines/{late}"), json!({ "enabled": false }));
+    assert_eq!(s.http("POST", &format!("/api/routines/{late}/run"), Value::Null).0, 409, "paused");
+}
+
+/// The size at which a conversation is summed up: not set, nothing changes; set, the harness gets it.
+#[test]
+fn compaction_is_the_harness_s_until_the_user_sets_it() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let a = s.primary();
+    s.script(&a, r#"echo "${CLAUDE_CODE_AUTO_COMPACT_WINDOW-unset}" >> "$FAKE_DIR/window"; say ok"#);
+    let get = || s.json("GET", "/api/settings", Value::Null)["settings"].as_array().unwrap().iter().find(|x| x["key"] == "compact_tokens").unwrap().clone();
+    assert_eq!((get()["value"].as_i64(), get()["source"].as_str()), (Some(0), Some("default")));
+    for set in [Value::Null, json!(200_000), Value::Null] {
+        assert_eq!(s.http("PUT", "/api/settings", json!({ "compact_tokens": set })).0, 200);
+        s.user(&a, "go");
+        s.idle();
+    }
+    assert_eq!(s.read("window"), "unset\n200000\nunset\n");
+}
+
 /// The palette's search (/api/search): the user only, every group, hostile input answered, nothing from outside the chats.
 #[test]
 fn the_palette_search_is_the_users_and_never_breaks() {
@@ -5324,7 +5465,7 @@ fn a_context_profile_limits_what_claude_loads_and_tells_the_bot() {
     assert!(chat.contains("--tools Bash,Read,WebFetch,WebSearch --strict-mcp-config --disable-slash-commands"), "{chat}");
     // The Bot's session already has its first instructions: the limit reaches it as an update, like any rule.
     assert!(s.raw_runs(&b)[1].contains("Your tools are limited to: Bash, Read, WebFetch, WebSearch"), "{}", s.raw_runs(&b)[1]);
-    assert_eq!(s.json("PUT", "/api/settings", json!({ "context_profiles": false }))["settings"].as_array().unwrap().len(), 17);
+    assert_eq!(s.json("PUT", "/api/settings", json!({ "context_profiles": false }))["settings"].as_array().unwrap().len(), 18);
     assert!(!run("three").contains("--tools"));
     assert_eq!(s.json("PATCH", &format!("/api/bots/{b}"), json!({ "profile": "full" }))["profile"], Value::Null);
 }

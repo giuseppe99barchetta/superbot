@@ -6,7 +6,7 @@ Swaps a new `botd`/`botctl` in a running install without root: waits until no Bo
 
 Copy `update.conf.example` to `~/.config/superbot/update.conf` and fill in the placeholders. `deploy.py` reads only that file; `prepare.sh` reads it through `deploy.py`'s parser. `STATE` must be a folder of its own (no symlink, not containing the install, the data, `SRC` or `HOME`, not inside `SRC` or inside another deploy state folder) and `NEW_DIR` must be exactly `STATE/new`. `BRIDGE_SKIP` defaults to `1` (Telegram is native in `botd`).
 
-It needs `python3` 3.11+, `cron`, and a systemd service with `Restart=always`. `NOTIFY` is a command of yours that gets the message as its only argument and must exit 0, or the deploy never closes: use `/usr/bin/true` if you don't want messages. The messages of `deploy.py` are in Italian.
+It needs `python3` 3.11+, `cron`, and a systemd service with `Restart=always`. `NOTIFY` is a command of yours that gets the message as its only argument and must exit 0, or the deploy never closes: use `/usr/bin/true` if you don't want messages.
 
 `prepare.sh` builds offline: when an update brings new Rust crates it stops with "no matching package" or "failed to download". Run `cargo fetch --locked` once in a checkout of that commit, then try again.
 
@@ -36,7 +36,7 @@ If the cron line disappears (crontab replaced), run `deploy.sh` again: it puts t
 
 ## From the app (botd)
 
-Set `UPDATE_DIR` in botd's `.env` to this folder (absolute path); botd reads `STATE` and `SRC` from the same `update.conf`. Settings → Updates shows the running commit, the new commits on `origin/main` (checked at most once an hour) and an Update button, also while an older commit is armed and waiting (the new one replaces it); `botctl update` asks the user with an approval card first. Either way botd runs `prepare.sh --expect <the sha shown>`, then `deploy.sh`, and shows the phase (`GET /api/update`). Output goes to `STATE/update.log`. The build runs inside the service's cgroup: a restart of the service while it prepares stops it, and nothing is armed.
+Set `UPDATE_DIR` in botd's `.env` to this folder (absolute path); botd reads `STATE` and `SRC` from the same `update.conf`. Settings → Updates shows the running commit, the new commits on `origin/main` (checked at most once an hour) and an Update button, also while an older commit is armed and waiting (the new one replaces it); `botctl update` asks the user with an approval card first. Either way botd runs `prepare.sh --expect <the sha shown>`, then `deploy.sh`, and shows the phase (`GET /api/update`). Output goes to `STATE/update.log` (the four before: `update.log.1` to `.4`); when it fails, Settings → Updates shows the step and the last lines, without those that may hold a secret. The build runs inside the service's cgroup: a restart of the service while it prepares stops it, and nothing is armed.
 
 ## Queue
 

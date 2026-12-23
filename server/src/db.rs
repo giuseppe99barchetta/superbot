@@ -353,6 +353,8 @@ pub struct Routine {
     pub enabled: bool,
     pub last_run_at: Option<i64>,
     pub created_at: i64,
+    /// Missed while the server was off: runs once when it is back, if that is within `cron::CATCH_UP`.
+    pub catch_up: bool,
 }
 
 #[derive(Default)]
@@ -464,6 +466,7 @@ fn routine_row(r: &Row) -> rusqlite::Result<Routine> {
         enabled: r.get("enabled")?,
         last_run_at: r.get("last_run_at")?,
         created_at: r.get("created_at")?,
+        catch_up: r.get("catch_up")?,
     })
 }
 
@@ -492,6 +495,14 @@ pub struct NewRun<'a> {
     pub content_type: Option<&'a str>,
     pub event: Option<&'a str>,
     pub payload: &'a str,
+}
+
+/// Why a routine starts: its time has come, or it takes the run that was skipped, asked by the user or by itself.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Start {
+    Due,
+    RunNow,
+    CatchUp,
 }
 
 #[derive(Debug)]
@@ -965,6 +976,9 @@ impl Db {
         )?;
         // Added after the first release; fails harmlessly if it already exists.
         let _ = c.execute("ALTER TABLE routines ADD COLUMN run_condition TEXT NOT NULL DEFAULT 'always'", []);
+        // Off for the routines that were there, and for one an older version makes.
+        let _ = c.execute("ALTER TABLE routines ADD COLUMN catch_up INTEGER NOT NULL DEFAULT 0", []);
+        c.prepare("SELECT catch_up FROM routines LIMIT 0")?;
         let _ = c.execute("ALTER TABLE messages ADD COLUMN from_bot TEXT", []);
         let _ = c.execute("ALTER TABLE bots ADD COLUMN effort TEXT", []);
         let _ = c.execute("ALTER TABLE bots ADD COLUMN profile TEXT", []);
@@ -1479,6 +1493,7 @@ impl Db {
         s.query_map(params![task, limit], message_row).unwrap().filter_map(Result::ok).collect()
     }
 
+    #[cfg(test)]
     pub fn add_message(&self, bot_id: &str, role: &str, text: &str, question: Option<&Value>, error: bool, status: Option<&str>) -> Message {
         insert_message(&self.c(), &New { bot: bot_id, role, text, question, error, status, ..Default::default() }).unwrap()
     }
@@ -2759,6 +2774,10 @@ impl Db {
         if let Some(v) = condition { set("run_condition", &v) }
     }
 
+    pub fn set_catch_up(&self, id: &str, on: bool) {
+        self.c().execute("UPDATE routines SET catch_up = ? WHERE id = ?", params![on, id]).unwrap();
+    }
+
     pub fn routine_ran(&self, id: &str, at: i64) {
         self.c().execute("UPDATE routines SET last_run_at = ? WHERE id = ?", params![at, id]).unwrap();
     }
@@ -2767,12 +2786,32 @@ impl Db {
         self.c().execute("DELETE FROM routines WHERE id = ?", [id]).unwrap();
     }
 
-    /// Notes a run of a routine that is already a message (cron). Its history only: a failure changes nothing.
-    pub fn add_run(&self, routine: &str, origin: &str, message: i64) {
-        let _ = self.c().execute(
-            "INSERT INTO routine_runs (routine_id, origin, message_id, at) VALUES (?, ?, ?, ?)",
-            params![routine, origin, message, now()],
-        );
+    /// A scheduled run: its message and its line in the history, together. For a skipped one, whoever comes first takes it:
+    /// the routine and its last line are read again here, not from the caller's copy. None: there was nothing to run.
+    pub fn start_run(&self, r: &Routine, text: &str, status: &str, start: Start) -> Option<Message> {
+        let mut c = self.c();
+        let t = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
+        let waits = "SELECT 1 FROM routines WHERE id = ?1 AND enabled AND (catch_up OR ?2)
+            AND (SELECT origin FROM routine_runs WHERE routine_id = ?1 ORDER BY id DESC LIMIT 1) = 'skipped'";
+        if start != Start::Due && !t.prepare(waits).unwrap().exists(params![r.id, start == Start::RunNow]).unwrap() {
+            return None;
+        }
+        let msg = insert_message(&t, &New { bot: &r.bot_id, role: "routine", text, status: Some(status), ..Default::default() }).unwrap();
+        t.execute("INSERT INTO routine_runs (routine_id, origin, message_id, at) VALUES (?, 'cron', ?, ?)", params![r.id, msg.id, now()]).unwrap();
+        t.commit().unwrap();
+        Some(msg)
+    }
+
+    /// The runs (routine, time in ms) that came while the server was off, and up to which minute that has been looked at:
+    /// together, so none is noted twice.
+    pub fn skip_runs(&self, missed: &[(&str, i64)], minute: i64) {
+        let mut c = self.c();
+        let t = c.transaction().unwrap();
+        for (routine, at) in missed {
+            t.execute("INSERT INTO routine_runs (routine_id, origin, at) VALUES (?, 'skipped', ?)", params![routine, at]).unwrap();
+        }
+        t.execute("INSERT INTO kv (key, value) VALUES ('cron_minute', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [minute]).unwrap();
+        t.commit().unwrap();
     }
 
     /// A webhook or test run, decided in one transaction: a repeated delivery id gives the first run, then the
@@ -2838,7 +2877,7 @@ impl Db {
     /// went is in the usage, or, for a run that never got to have any, in its last bubble. "unknown": nothing tells.
     pub fn routine_runs(&self, routine: &str, limit: i64) -> Vec<Value> {
         let c = self.c();
-        let q = "SELECT r.id, r.origin, r.webhook_id, CASE WHEN m.status = 'done' THEN coalesce(
+        let q = "SELECT r.id, r.origin, r.webhook_id, CASE WHEN r.origin = 'skipped' THEN 'skipped' WHEN m.status = 'done' THEN coalesce(
                     (SELECT CASE WHEN end_reason = 'done' THEN 'done' WHEN end_reason IN ('stopped', 'note') THEN 'stopped' WHEN end_reason = 'shutdown' THEN 'interrupted' ELSE 'failed' END
                        FROM usage WHERE msg_id = m.id AND end_reason IS NOT NULL ORDER BY id DESC LIMIT 1),
                     (SELECT CASE WHEN NOT error THEN 'done' WHEN text = 'Stopped.' THEN 'stopped' ELSE 'failed' END
@@ -3703,7 +3742,7 @@ mod tests {
         let r = db.add_routine(&ben, "n", "0 9 * * *", "i", "always").id;
         let run = |status: &str, ends: &[&str], bubble: Option<(&str, bool)>| {
             let m = db.add_message(&ben, "routine", "n: i", None, false, Some(status)).id;
-            db.add_run(&r, "cron", m);
+            db.c().execute("INSERT INTO routine_runs (routine_id, origin, message_id, at) VALUES (?, 'cron', ?, 1)", params![r, m]).unwrap();
             for end in ends {
                 db.add_usage(&UsageRun { bot_id: &ben, msg_id: m, harness: "claude", end, status: "complete", ..Default::default() });
             }
@@ -3892,6 +3931,59 @@ mod tests {
         let db = Db::open(&path).unwrap();
         println!("200k: open with rebuild {:.0} ms, search p95 {:.2} ms", t.elapsed().as_secs_f64() * 1000.0, p95(&db));
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// From older versions: their routines don't catch up, the next start keeps the choice, and the version before still adds routines.
+    #[test]
+    fn no_routine_that_was_there_catches_up() {
+        let path = std::env::temp_dir().join(format!("botd-catch-up-{}.sqlite", std::process::id()));
+        for schema in [include_str!("../tests/old_schema.sql"), include_str!("../tests/release_schema.sql")] {
+            let _ = std::fs::remove_file(&path);
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(schema).unwrap();
+            c.execute("INSERT INTO bots (id, name, color, shape, harness, created_at) VALUES ('b', 'B', '', '', 'claude', 1)", []).unwrap();
+            let add = "INSERT INTO routines (id, bot_id, name, cron, instruction, created_at) VALUES (?, 'b', 'Same', 'not a cron', 'i', 1)";
+            c.execute(add, ["was"]).unwrap();
+            c.execute(add, ["on"]).unwrap();
+            drop(c);
+            let db = Db::open(&path).unwrap();
+            assert!(db.routines(Some("b")).iter().all(|r| !r.catch_up));
+            db.set_catch_up("on", true);
+            db.c().execute(add, ["by-the-old-version"]).unwrap();
+            drop(db);
+            let db = Db::open(&path).unwrap();
+            assert_eq!(["was", "on", "by-the-old-version"].map(|id| db.routine(id).unwrap().catch_up), [false, true, false]);
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// "Run now" and the catch-up take the same skipped run: one of them, in either order.
+    #[test]
+    fn a_skipped_run_starts_once() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        db.c().execute("INSERT INTO bots (id, name, color, shape, harness, created_at) VALUES ('b', 'B', '', '', 'claude', 1)", []).unwrap();
+        // `r` is the copy cron read before noting the skipped run.
+        let skipped = || {
+            let id = db.add_routine("b", "n", "0 8 * * *", "i", "always").id;
+            db.set_catch_up(&id, true);
+            let r = db.routine(&id).unwrap();
+            db.skip_runs(&[(&id, 1)], 1);
+            r
+        };
+        let start = |r: &Routine, how| db.start_run(r, "t", "queued", how).is_some();
+        let r = skipped();
+        assert_eq!([Start::RunNow, Start::CatchUp, Start::RunNow].map(|s| start(&r, s)), [true, false, false]);
+        let r = skipped();
+        assert_eq!([Start::CatchUp, Start::RunNow, Start::CatchUp].map(|s| start(&r, s)), [true, false, false]);
+        assert_eq!([Start::Due, Start::Due].map(|s| start(&r, s)), [true, true], "the ordinary ones don't depend on it");
+        let r = skipped();
+        db.set_catch_up(&r.id, false);
+        assert_eq!([Start::CatchUp, Start::RunNow].map(|s| start(&r, s)), [false, true], "unticked meanwhile: only by hand");
+        let r = skipped();
+        db.c().execute("UPDATE routines SET enabled = 0 WHERE id = ?", [&r.id]).unwrap();
+        assert_eq!([Start::CatchUp, Start::RunNow].map(|s| start(&r, s)), [false, false], "paused meanwhile");
+        let messages: i64 = db.c().query_row("SELECT count(*) FROM messages", [], |r| r.get(0)).unwrap();
+        assert_eq!(messages, 5);
     }
 
     /// From the last release: its Bots keep their connectors, new ones have none, the next start changes nothing,

@@ -53,6 +53,7 @@ export function otherZone(r: Routine): boolean {
 const ENDED: Record<string, string> = { queued: "waiting", running: "running now", done: "done", failed: "failed", stopped: "stopped", interrupted: "interrupted" };
 /** The last run. Without one on record: when the schedule last came, which starts nothing if the routine has a condition. */
 export function lastRun(r: Routine): { text: string; failed: boolean } | null {
+  if (r.last_run?.status === "skipped") return { text: `skipped ${when(r.last_run.at)}`, failed: true };
   if (r.last_run) {
     const how = ENDED[r.last_run.status];
     return { text: `last ${when(r.last_run.at)}${how ? `: ${how}` : ""}`, failed: r.last_run.status === "failed" };

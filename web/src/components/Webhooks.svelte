@@ -93,7 +93,7 @@
 
   <div class="wh-runs"><b>Latest runs</b>
     {#if runs.length}
-      <ul>{#each runs.slice(0, 10) as r (r.id)}<li><span class="wh-badge">{r.origin}</span> {when(r.at)} <span class="wh-run-st" class:bad={r.status === "failed"}>{r.status}</span></li>{/each}</ul>
+      <ul>{#each runs.slice(0, 10) as r (r.id)}<li><span class="wh-badge">{r.origin}</span> {when(r.at)} <span class="wh-run-st" class:bad={r.status === "failed"}>{r.origin === "skipped" ? "server off" : r.status}</span></li>{/each}</ul>
     {:else}<p class="dlg-hint">No runs yet.</p>{/if}
   </div>
 </section>

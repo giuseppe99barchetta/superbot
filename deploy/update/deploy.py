@@ -34,7 +34,7 @@ class Stop(Exception):
 def load_conf():
     c, home = {}, os.environ.get("HOME", "")
     if not SAFE.match(home):
-        die("HOME non valida")
+        die("HOME is not valid")
     for line in open(os.path.join(home, ".config/superbot/update.conf")):
         line = line.split("#", 1)[0].strip()
         if line:
@@ -43,19 +43,19 @@ def load_conf():
     need = "SERVICE SYSTEMCTL CRONTAB BIN_DIR ENV_FILE DB URL NEW_DIR BRIDGE BRIDGE_LOCK BRIDGE_STATE STATE NOTIFY WAIT_MAX_MIN VERIFY_SEC TAG".split()
     missing = [k for k in need if k not in c]
     if missing:
-        die(f"update.conf: mancano {missing}")
+        die(f"update.conf: missing {missing}")
     for k in "SYSTEMCTL CRONTAB BIN_DIR ENV_FILE DB NEW_DIR BRIDGE BRIDGE_LOCK BRIDGE_STATE STATE NOTIFY".split():
         if not SAFE.match(c[k]):
-            die(f"update.conf: {k} deve essere un percorso assoluto semplice")
+            die(f"update.conf: {k} must be a simple absolute path")
     if not re.match(r"^[a-z0-9@._-]+\.service$", c["SERVICE"]) or not re.match(r"^http://127\.0\.0\.1:\d+$", c["URL"]) or not re.match(r"^[a-z0-9-]+$", c["TAG"]):
-        die("update.conf: SERVICE, URL o TAG non validi")
+        die("update.conf: SERVICE, URL or TAG is not valid")
     c["WAIT_MAX_MIN"], c["VERIFY_SEC"] = int(c["WAIT_MAX_MIN"]), int(c["VERIFY_SEC"])
     c["HOME"] = home
     c.setdefault("BRIDGE_SKIP", "1")  # il bridge Telegram non esiste più: botd è nativo
     if c.get("BRIDGE_SKIP", "0") not in ("0", "1"):
-        die("update.conf: BRIDGE_SKIP deve essere 0 o 1")
+        die("update.conf: BRIDGE_SKIP must be 0 or 1")
     if c.get("BRIDGE_REPLACE", "0") not in ("0", "1") or c.get("BRIDGE_SKIP") == c.get("BRIDGE_REPLACE") == "1":
-        die("update.conf: BRIDGE_REPLACE deve essere 0 o 1, e non insieme a BRIDGE_SKIP=1")
+        die("update.conf: BRIDGE_REPLACE must be 0 or 1, and not together with BRIDGE_SKIP=1")
     return c
 
 
@@ -89,10 +89,10 @@ def manifest():
     for k, h in new.items():
         f = os.path.join(C["NEW_DIR"], "superbot-telegram" if k == "bridge" else k)
         if not h or not re.fullmatch(r"[0-9a-f]{64}", h) or sha(f) != h or not os.access(f, os.X_OK):
-            die(f"artefatto {k} non valido o diverso da SHA256SUMS")
+            die(f"artifact {k} is not valid or differs from SHA256SUMS")
     commit = open(os.path.join(C["NEW_DIR"], "COMMIT")).read().strip()
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
-        die("COMMIT non valido")
+        die("COMMIT is not valid")
     return new, commit[:7]
 
 
@@ -190,7 +190,7 @@ def state():
     open_msgs = q("SELECT count(*) FROM messages WHERE status IN ('queued', 'running')")[0][0]
     primary = [b["id"] for b in bots if b.get("primary")]
     return {"bots": len(bots), "primary": primary[0] if len(primary) == 1 else None, "idle": not busy and not open_msgs,
-            "why": f"{busy} Bot al lavoro, {open_msgs} messaggi aperti"}
+            "why": f"{busy} Bots at work, {open_msgs} open messages"}
 
 
 def queued():
@@ -202,23 +202,23 @@ def queued():
 def check(pid, exe, s, new):
     """Il servizio risponde come deve: None se sì, altrimenti il motivo."""
     if http("/healthz", auth=False)[0] != 200:
-        return "healthz non risponde"
+        return "healthz does not answer"
     p = proc(pid)
     if not p or p["exe"] != exe:
-        return "versione in esecuzione diversa da quella attesa"
+        return "the running version is not the expected one"
     if password() and http("/api/bots", auth=False)[0] != 401:
-        return "senza login l'API non risponde 401"
+        return "without a login the API does not answer 401"
     now = state()
     if (now["bots"], now["primary"]) != (s["bots"], s["primary"]):
-        return f"Bot {now['bots']} (attesi {s['bots']}) o principale diverso"
+        return f"{now['bots']} Bots (expected {s['bots']}) or another primary"
     if new:
         code, body = http("/api/state")
         if code != 200 or not all("active" in b for b in json.loads(body)["bots"]) or http(f"/api/tasks?bot={s['primary']}")[0] != 200:
-            return "API nuove assenti"
+            return "the new APIs are missing"
         if REPLACE and not telegram_on(pid):
-            return "il lettore Telegram di botd non è attivo (non tiene il lock del bridge o non ha importato il suo stato)"
+            return "botd's Telegram reader is not active (it does not hold the bridge's lock or has not imported its state)"
     if main_pid() != pid:
-        return "MainPID cambiato durante la verifica"
+        return "MainPID changed during the checks"
     return None
 
 
@@ -232,7 +232,7 @@ def ident(pid, s):
     for k in ("new", "prev"):
         if p["exe"] == s["inv"]["botd"][k]:
             return p, k
-    raise Stop("in esecuzione un botd estraneo all'inventario")
+    raise Stop("the running botd is not one of this deploy's")
 
 
 def ready(pid, p):
@@ -278,19 +278,19 @@ def cron_read():
         return r.stdout
     if "no crontab" in r.stderr.lower():
         return ""
-    raise RuntimeError("crontab non leggibile")  # mai scrivere partendo da una lettura fallita
+    raise RuntimeError("crontab not readable")  # mai scrivere partendo da una lettura fallita
 
 
 def cron_write(before, after):
     if cron_read() != before:
-        raise RuntimeError("crontab cambiato nel frattempo")
+        raise RuntimeError("crontab changed meanwhile")
     tmp = os.path.join(C["STATE"], "crontab.new")
     with open(tmp, "w") as f:
         f.write(after)
     subprocess.run([C["CRONTAB"], tmp], check=True, capture_output=True, timeout=10)
     os.remove(tmp)
     if cron_read() != after:
-        raise RuntimeError("crontab diverso da quello scritto")
+        raise RuntimeError("crontab differs from what was written")
 
 
 def cron_has(text=None):
@@ -340,10 +340,10 @@ def drop_bridge_cron():
         os.replace(out + ".tmp", out)
         runs = set(bridge_runs(before))
         cron_write(before, "".join(l + "\n" for l in before.splitlines() if l not in runs))
-        log(f"riga di cron del bridge tolta; copia del crontab in {out}")
+        log(f"bridge cron line removed; copy of the crontab in {out}")
         return ""
     except (OSError, RuntimeError, subprocess.SubprocessError) as e:
-        log(f"riga di cron del bridge NON tolta: {type(e).__name__}: {e}")
+        log(f"bridge cron line NOT removed: {type(e).__name__}: {e}")
         return f"{type(e).__name__}: {e}"
 
 
@@ -353,17 +353,18 @@ def restore_bridge_cron(s):
     missing = [l for l in s.get("bridge_cron", []) if l not in before.splitlines()]
     if missing:
         cron_write(before, before + ("\n" if before and not before.endswith("\n") else "") + "".join(l + "\n" for l in missing))
-        log("righe di cron del bridge rimesse")
+        log("bridge cron lines put back")
 
 
-def finish(s, msg):
+def finish(s, msg, ok=False):
     """Notifica, poi "done", poi toglie la riga di cron: un arresto in qualunque punto lascia uno stato che il giro dopo
     o un nuovo lancio completano. superbot-notify non ha deduplica: un arresto tra invio e salvataggio la ripete."""
     s.update(phase="finishing", message=msg)
+    s.setdefault("failed", not ok)  # for the app: closed without installing; a repeat keeps the first answer
     save(s)
     if not s.get("notified"):
         r = subprocess.run([C["NOTIFY"], msg], capture_output=True, timeout=30)
-        log(f"notifica: {msg} ({'inviata' if r.returncode == 0 else 'NON inviata, riprovo'})")
+        log(f"notice: {msg} ({'sent' if r.returncode == 0 else 'NOT sent, trying again'})")
         if r.returncode:
             return
     s.update(notified=True, phase="done")
@@ -375,8 +376,8 @@ def on_disk(s):
     d = disk()
     for k in ("prev", "new"):
         if d == {x: s["inv"][x][k] for x in s["inv"]}:
-            return "versione precedente" if k == "prev" else "versione nuova"
-    return "misti"
+            return "previous version" if k == "prev" else "new version"
+    return "mixed"
 
 
 # ——— Passi ———
@@ -387,18 +388,18 @@ def put(src, dst, want):
     shutil.copyfile(src, tmp)
     os.chmod(tmp, 0o755)
     if sha(tmp) != want:
-        raise RuntimeError(f"copia di {os.path.basename(dst)} diversa dall'atteso")
+        raise RuntimeError(f"the copy of {os.path.basename(dst)} is not as expected")
     os.replace(tmp, dst)
 
 
 def prepare(s):
     """Tutto ciò che è lento, prima del momento critico: backup, .prev, .new."""
-    log("preparo: backup del DB, copie .prev e .new")
+    log("preparing: database backup, .prev and .new copies")
     size = lambda f: os.path.getsize(f) if os.path.exists(f) else 0
     need = size(C["DB"]) + size(C["DB"] + "-wal") + 3 * sum(size(os.path.join(C["NEW_DIR"], k)) for k in BINS) + (200 << 20)
     for d in (C["STATE"], C["BIN_DIR"]):  # dopo un'attesa lunga il disco può essersi riempito: mai finirlo sotto a botd
         if shutil.disk_usage(d).free < need:
-            raise RuntimeError(f"spazio su disco insufficiente in {d}: servono {need >> 20} MB")
+            raise RuntimeError(f"not enough disk space in {d}: {need >> 20} MB needed")
     out = os.path.join(C["STATE"], f"app-{time.strftime('%Y%m%d-%H%M%S')}-pre-deploy.sqlite")
     src = sqlite3.connect(f"file:{C['DB']}?mode=ro", uri=True, timeout=5)
     old = os.umask(0o077)
@@ -406,7 +407,7 @@ def prepare(s):
     try:
         src.backup(dst)
         if dst.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-            raise RuntimeError("backup del DB non integro")
+            raise RuntimeError("the database backup is damaged")
     except BaseException:
         os.remove(out)  # niente copie a metà: a ogni ritentativo ne resterebbe una
         raise
@@ -415,12 +416,12 @@ def prepare(s):
     for k in PARTS:  # .prev si cambia solo nello scambio: fino ad allora serve al rollback del deploy già installato
         shutil.copy2(path(k), path(k) + ".prev.staged")
         if sha(path(k) + ".prev.staged") != s["inv"][k]["prev"]:
-            raise RuntimeError(f"copia di {k} diversa dall'inventario")
+            raise RuntimeError(f"the copy of {k} differs from the inventory")
     for k in BINS:
         shutil.copyfile(os.path.join(C["NEW_DIR"], k), path(k) + ".staged")
         os.chmod(path(k) + ".staged", 0o755)
         if sha(path(k) + ".staged") != s["inv"][k]["new"]:
-            raise RuntimeError(f"{k} preparato diverso dall'atteso")
+            raise RuntimeError(f"the prepared {k} is not as expected")
     stale = s.get("backup")
     s.update(phase="prepared", backup=os.path.basename(out), prepared_at=time.time())
     save(s)
@@ -434,7 +435,7 @@ def prune():
         for f in sorted(f for f in os.listdir(C["STATE"]) if re.fullmatch(r"app-\d{8}-\d{6}-pre-deploy\.sqlite", f))[:-5]:
             drop(os.path.join(C["STATE"], f))
     except OSError as e:
-        log(f"copie vecchie del DB non tolte: {type(e).__name__}")
+        log(f"old database copies not removed: {type(e).__name__}")
 
 
 def drop(p):
@@ -456,7 +457,7 @@ def revert(s):
             os.replace(path(k) + ".prev.old", path(k) + ".prev")
     s["phase"] = "wait"
     save(s)
-    log("file vecchi rimessi, si ricomincia dalla preparazione")
+    log("old files put back, starting again from the preparation")
 
 
 def swap_and_kill(s):
@@ -491,7 +492,7 @@ def swap_and_kill(s):
             revert(s)
             return False
         signal.pidfd_send_signal(fd, signal.SIGKILL)
-        log(f"SIGKILL al MainPID {pid} (via pidfd)")
+        log(f"SIGKILL to MainPID {pid} (through pidfd)")
         return True
     finally:
         os.close(fd)
@@ -505,13 +506,13 @@ def wait_new(s, exe, new):
         if p and (pid != s.get("old_pid") or p["start"] != s.get("old_start")):
             err = check(pid, exe, s, new)
             if not err:
-                log(f"verifica ok (PID {pid})")
+                log(f"checks passed (PID {pid})")
                 return True
             s["last_error"] = err
         else:
-            s["last_error"] = "in attesa del riavvio"
+            s["last_error"] = "waiting for the restart"
         if time.time() - s["killed_at"] > C["VERIFY_SEC"]:
-            log(f"verifica scaduta: {s['last_error']}")
+            log(f"checks timed out: {s['last_error']}")
             return False
         time.sleep(2)
 
@@ -532,8 +533,8 @@ def rb_swap(s):
         pid = main_pid()
         if not pid:  # nessun processo (il nuovo va in crash, o l'unità è ferma): non c'è lavoro che possa partire ora
             if queued():
-                finish(s, f"SuperBot: {s['why']}. ROLLBACK BLOCCATO: {queued()} incarichi in coda che la versione precedente "
-                          "eseguirebbe nella conversazione, e il server nuovo non risponde per annullarli. Serve un intervento (deploy/update/README.md, 'Queue').")
+                finish(s, f"SuperBot: {s['why']}. ROLLBACK BLOCKED: {queued()} queued tasks that the previous version "
+                          "would run in the conversation, and the new server does not answer to cancel them. Needs you (deploy/update/README.md, 'Queue').")
                 return False
             s["phase"] = "rb-swapping"
             save(s)
@@ -541,7 +542,7 @@ def rb_swap(s):
                 os.replace(path(k) + ".rbstaged", path(k))
             s.update(phase="rb-signaled", old_pid=0, old_start=None, killed_at=time.time())
             save(s)
-            log("nessun processo: file precedenti rimessi, systemd avvierà la versione precedente")
+            log("no process: previous files put back, systemd will start the previous version")
             return True
         r = ident(pid, s)  # Stop se l'eseguibile è estraneo
         if r and r[1] == "prev":  # systemd ha già rialzato la versione precedente
@@ -549,11 +550,11 @@ def rb_swap(s):
             s.update(phase="rb-signaled", old_pid=0, old_start=None, killed_at=time.time())
             save(s)
             return True
-        st = state() if r else {"idle": None, "why": "MainPID non verificabile"}
+        st = state() if r else {"idle": None, "why": "MainPID cannot be verified"}
         if st["idle"] is None:
             if time.time() > deadline:
-                finish(s, f"SuperBot: {s['why']}. ROLLBACK BLOCCATO: la versione nuova non risponde ({st['why']}). Non la fermo e non cambio "
-                          "i file senza poter dimostrare che è inattiva. Serve un intervento (deploy/update/README.md, 'Service stuck').")
+                finish(s, f"SuperBot: {s['why']}. ROLLBACK BLOCKED: the new version does not answer ({st['why']}). It is not stopped and no file "
+                          "changes without proof that it is idle. Needs you (deploy/update/README.md, 'Service stuck').")
                 return False
             time.sleep(2)
             continue
@@ -564,7 +565,7 @@ def rb_swap(s):
         if st["idle"] is False or queued():
             s["last_error"] = st["why"]
             save(s)
-            log(f"rollback: attendo, {st['why']}, {queued()} in coda")
+            log(f"rollback: waiting, {st['why']}, {queued()} queued")
             return False
         fd = os.pidfd_open(pid)
         try:
@@ -581,10 +582,10 @@ def rb_swap(s):
                 set_bins(s, "new")
                 s["phase"] = "rb"
                 save(s)
-                log("lavoro partito durante il passaggio: file nuovi rimessi, riprovo")
+                log("work started during the swap: new files put back, trying again")
                 return False
             signal.pidfd_send_signal(fd, signal.SIGKILL)
-            log(f"SIGKILL al MainPID {pid} (via pidfd)")
+            log(f"SIGKILL to MainPID {pid} (through pidfd)")
             return True
         finally:
             os.close(fd)
@@ -614,13 +615,13 @@ def rollback_step(s):
         save(s)
     if s["phase"] == "rb":
         if time.time() - s["rb_since"] > 60 * C["WAIT_MAX_MIN"]:
-            return finish(s, f"SuperBot: {why}. Rollback non fatto in {C['WAIT_MAX_MIN']} minuti ({s.get('last_error', '')}): "
-                             f"resta la versione nuova, file su disco: {on_disk(s)}.")
+            return finish(s, f"SuperBot: {why}. Rollback not done in {C['WAIT_MAX_MIN']} minutes ({s.get('last_error', '')}): "
+                             f"the new version stays, files on disk: {on_disk(s)}.")
         for k in PARTS:
             if sha(path(k) + ".prev") != s["inv"][k]["prev"]:
-                return finish(s, f"SuperBot: {why}. ROLLBACK BLOCCATO: la copia di sicurezza di {k} manca o non corrisponde.")
+                return finish(s, f"SuperBot: {why}. ROLLBACK BLOCKED: the safety copy of {k} is missing or does not match.")
         if not bridge_lock_matches(cron_read()):
-            return finish(s, f"SuperBot: {why}. ROLLBACK BLOCCATO: la riga di cron del bridge non usa più il suo lock.")
+            return finish(s, f"SuperBot: {why}. ROLLBACK BLOCKED: the bridge cron line no longer uses its lock.")
         if not rb_swap(s):
             return
     if s["phase"] == "rb-signaled":
@@ -630,27 +631,28 @@ def rollback_step(s):
             set_bins(s, "new")  # interrotto tra il salvataggio e il segnale: il processo nuovo non è mai stato fermato
             s["phase"] = "rb"
             save(s)
-            return log("segnale mai partito: file nuovi rimessi, riprovo")
+            return log("signal never sent: new files put back, trying again")
         if not wait_new(s, s["inv"]["botd"]["prev"], False):
             put_bridge(s, "prev")  # su disco tutta la versione precedente: quella che un riavvio a mano avvierà
-            return finish(s, f"SuperBot: {why}. ROLLBACK NON RIUSCITO ({s.get('last_error', '')}). Su disco c'è la versione precedente. "
-                             "Serve: sudo systemctl restart superbot.service" + DUP)
+            return finish(s, f"SuperBot: {why}. ROLLBACK FAILED ({s.get('last_error', '')}). The previous version is on disk. "
+                             "Run: sudo systemctl restart superbot.service" + DUP)
         s["phase"] = "rb-bridge"
         save(s)
     if s["phase"] == "rb-bridge":
         put_bridge(s, "prev")
         pid = main_pid()
         r = ident(pid, s) if pid else None
-        err = "MainPID non verificabile" if not r or r[1] != "prev" else check(pid, s["inv"]["botd"]["prev"], s, False)
+        err = "MainPID cannot be verified" if not r or r[1] != "prev" else check(pid, s["inv"]["botd"]["prev"], s, False)
         if err or disk() != {k: s["inv"][k]["prev"] for k in s["inv"]} or queued():
-            return finish(s, f"SuperBot: {why}. ROLLBACK NON RIUSCITO al controllo finale ({err or 'file o coda'}). Serve un controllo.")
+            return finish(s, f"SuperBot: {why}. ROLLBACK FAILED at the final check ({err or 'files or queue'}). Please check.")
         if os.path.exists(INST):
             os.remove(INST)
-        return finish(s, f"SuperBot: {why}. Rollback fatto: gira la versione precedente, file e coda verificati." + DUP)
+        s["rolled_back"] = True  # for the app: only here is the previous version known to run
+        return finish(s, f"SuperBot: {why}. Rolled back: the previous version is running, files and queue checked." + DUP)
 
 
-DUP = (" Il bridge Telegram riparte dalla sua riga di cron entro un minuto: l'ultimo lotto di messaggi Telegram può arrivare due volte; "
-       "le risposte che botd non aveva ancora inviato restano nel DB (deploy/update/README.md, 'Back to the bridge')."
+DUP = (" The Telegram bridge starts again from its cron line within a minute: the last batch of Telegram messages may arrive twice; "
+       "the answers botd had not sent yet stay in the database (deploy/update/README.md, 'Back to the bridge')."
        if REPLACE else "")
 
 
@@ -667,16 +669,16 @@ PREPARED_MAX = 600  # secondi: oltre, backup e copie si rifanno prima di install
 
 def attend(s, why):
     """Ancora in attesa. Un deploy non scade: superato WAIT_MAX_MIN si avvisa una volta sola e si continua ad aspettare."""
-    log(f"attendo: {why}")
+    log(f"waiting: {why}")
     if s["phase"] not in ("wait", "prepared") or s.get("late_told") or time.time() - s["started"] <= 60 * C["WAIT_MAX_MIN"]:
         return
     s["late_told"] = True
     save(s)  # prima dell'invio: un arresto a metà perde l'avviso, non lo ripete
     try:
-        sent = notify(f"SuperBot: il deploy di {s['commit']} aspetta da più di {C['WAIT_MAX_MIN']} minuti ({why}). Resta armato e si installa "
-                      "alla prima finestra libera. Non lo ripeto.")
+        sent = notify(f"SuperBot: the deploy of {s['commit']} has waited more than {C['WAIT_MAX_MIN']} minutes ({why}). It stays armed and installs "
+                      "as soon as it can. This notice comes only once.")
     except (OSError, subprocess.SubprocessError) as e:  # esito incerto: l'avviso non deve fermare il deploy
-        return log(f"avviso di attesa: {type(e).__name__}")
+        return log(f"waiting notice: {type(e).__name__}")
     if not sent:  # di sicuro non inviato: si riprova al giro dopo
         s["late_told"] = False
         save(s)
@@ -687,9 +689,9 @@ def withdraw():
     Prima la riga di cron: se il crontab non si scrive, il deploy resta armato com'era."""
     s = load()
     if not s or s["phase"] not in ("wait", "prepared"):
-        die("nessun deploy in attesa da ritirare")
+        die("no waiting deploy to withdraw")
     if any(l.endswith(f"# {C['TAG']}") and l != LINE for l in cron_read().splitlines()):
-        die(f"nel crontab c'è una riga # {C['TAG']} di un'altra cartella: non ritiro il deploy, va controllata a mano")
+        die(f"the crontab has a # {C['TAG']} line of another folder: deploy not withdrawn, check it by hand")
     cron_del()
     os.remove(RUN)
     for k in PARTS:
@@ -697,7 +699,7 @@ def withdraw():
         drop(path(k) + ".prev.staged")
     if s.get("backup"):
         drop(os.path.join(C["STATE"], s["backup"]))
-    log(f"deploy di {s['commit']} in attesa ritirato: versione installata e copie .prev invariate, file preparati e backup di questo deploy tolti")
+    log(f"waiting deploy of {s['commit']} withdrawn: installed version and .prev copies unchanged, its prepared files and backup removed")
 
 
 def deploy_step(s):
@@ -711,9 +713,9 @@ def deploy_step(s):
         elif not r and pid and os.path.exists(f"/proc/{pid}"):  # vivo ma non ancora identificabile: potrebbe essere già il nuovo
             s["swap_tries"] = s.get("swap_tries", 0) + 1
             save(s)
-            log(f"deploy interrotto nello scambio: MainPID {pid} non verificabile, riprovo al giro dopo ({s['swap_tries']})")
+            log(f"deploy interrupted during the swap: MainPID {pid} cannot be verified, trying again next time ({s['swap_tries']})")
             if s["swap_tries"] >= BRIDGE_TRIES and not s.get("swap_told") and notify(
-                    f"SuperBot: deploy in pausa a metà: il processo del servizio non è verificabile. File su disco: {on_disk(s)}. Riprovo ogni minuto; serve un controllo."):
+                    f"SuperBot: deploy paused halfway: the service's process cannot be verified. Files on disk: {on_disk(s)}. Trying again every minute; please check."):
                 s["swap_told"] = True
                 save(s)
             return
@@ -724,17 +726,17 @@ def deploy_step(s):
         if st["idle"] is not True:
             return attend(s, st["why"])
         if not st["primary"]:
-            return attend(s, "non c'è un solo Bot principale")
+            return attend(s, "there is not exactly one primary Bot")
         if not bridge_lock_matches(cron_read()):
-            return finish(s, "SuperBot: deploy annullato: la riga di cron del bridge non usa più il suo lock. Nulla è cambiato.")
+            return finish(s, "SuperBot: deploy cancelled: the bridge cron line no longer uses its lock. Nothing changed.")
         if disk() != {k: s["inv"][k]["prev"] for k in s["inv"]}:
-            return finish(s, "SuperBot: deploy annullato: i file installati sono cambiati durante l'attesa. Nessun segnale, non li ho toccati. Serve un controllo.")
+            return finish(s, "SuperBot: deploy cancelled: the installed files changed during the wait. No signal sent, files untouched. Please check.")
         s.update(bots=st["bots"], primary=st["primary"])  # Bot creati o tolti durante l'attesa: la verifica confronta con adesso
         if s["phase"] == "wait" or time.time() - s.get("prepared_at", 0) > PREPARED_MAX:
             prepare(s)
         # HOOK:before-swap
         if not swap_and_kill(s):
-            return attend(s, "non è il momento, riprovo al giro dopo")
+            return attend(s, "not the right moment, trying again next time")
         # HOOK:after-kill
     if s["phase"] == "signaled":
         if REPLACE:
@@ -743,9 +745,9 @@ def deploy_step(s):
         p = proc(pid) if pid else None
         if s["old_pid"] and p and pid == s["old_pid"] and p["start"] == s["old_start"] and time.time() - s["killed_at"] > 15:
             revert(s)  # interrotto tra il salvataggio e il segnale: il vecchio processo non è mai stato fermato
-            return log("segnale mai partito: riprovo al giro dopo")
+            return log("signal never sent: trying again next time")
         if not wait_new(s, s["inv"]["botd"]["new"], True):
-            return to_rollback(s, "la nuova versione non ha superato i controlli")
+            return to_rollback(s, f"the new version did not pass the checks ({s['last_error']})")
         s["phase"] = "bridge"
         save(s)
     if s["phase"] == "bridge":
@@ -753,13 +755,13 @@ def deploy_step(s):
             put_bridge(s, "new")
         except (OSError, RuntimeError) as e:
             log(f"bridge: {type(e).__name__}: {e}")
-            return to_rollback(s, "il bridge nuovo non si installa")
+            return to_rollback(s, "the new bridge cannot be installed")
         # HOOK:after-bridge
         pid = main_pid()  # controllo finale, anche quando il passo riprende da qui
         r = ident(pid, s) if pid else None
-        err = "MainPID non verificabile" if not r or r[1] != "new" else check(pid, s["inv"]["botd"]["new"], s, True)
+        err = "MainPID cannot be verified" if not r or r[1] != "new" else check(pid, s["inv"]["botd"]["new"], s, True)
         if err or disk() != {k: s["inv"][k]["new"] for k in s["inv"]}:
-            return to_rollback(s, f"controllo finale fallito ({err or 'file installati diversi'})")
+            return to_rollback(s, f"final check failed ({err or 'installed files differ'})")
         tmp = INST + ".tmp"
         with open(tmp, "w") as f:
             json.dump({"inv": s["inv"], "commit": s["commit"], "bridge_cron": s.get("bridge_cron", [])}, f)
@@ -771,9 +773,9 @@ def deploy_step(s):
         prune()
         if REPLACE:  # solo a verifica riuscita; se fallisce il deploy resta valido: botd tiene il lock, il bridge non parte
             err = drop_bridge_cron()
-            return finish(s, f"SuperBot aggiornato a {s['commit']}: servizio attivo, {s['bots']} Bot, login ok, Telegram ora in botd. Backup del DB fatto." +
-                          (f" ATTENZIONE: riga di cron del bridge non tolta ({err}): toglierla a mano (deploy/update/README.md)." if err else " Riga di cron del bridge tolta."))
-        return finish(s, f"SuperBot aggiornato a {s['commit']}: servizio attivo, {s['bots']} Bot, login ok, " + ("bridge Telegram invariato" if SKIP_BRIDGE else "bridge Telegram nuovo") + ". Backup del DB fatto.")
+            return finish(s, f"SuperBot updated to {s['commit']}: service up, {s['bots']} Bots, login ok, Telegram now in botd. Database backed up." +
+                          (f" WARNING: bridge cron line not removed ({err}): remove it by hand (deploy/update/README.md)." if err else " Bridge cron line removed."), ok=True)
+        return finish(s, f"SuperBot updated to {s['commit']}: service up, {s['bots']} Bots, login ok, " + ("Telegram bridge unchanged" if SKIP_BRIDGE else "new Telegram bridge") + ". Database backed up.", ok=True)
     if s["phase"].startswith("rb"):
         return rollback_step(s)
 
@@ -849,7 +851,7 @@ def stop_bridge():
         return -1, None  # lo tiene botd nuovo: il bridge non può partire
     h = bridge_holder()
     if not h:
-        return None, "il lock del bridge è tenuto da un processo estraneo (o senza il flock della riga di cron)"
+        return None, "the bridge's lock is held by another process (or without the flock of its cron line)"
     if bridge_busy():
         return None, None
     pid = h[0][0]
@@ -859,21 +861,21 @@ def stop_bridge():
         return lock(C["BRIDGE_LOCK"], 5), None  # già uscito
     try:
         if bridge_holder() != h:  # la coppia è cambiata dopo pidfd_open
-            return None, "i titolari del lock del bridge sono cambiati"
+            return None, "the holders of the bridge's lock changed"
         t0 = time.perf_counter()
         if bridge_busy():  # rilettura subito prima del segnale
             return None, None
         signal.pidfd_send_signal(pfd, signal.SIGTERM)
-        log(f"bridge Telegram: SIGTERM al PID {pid} (via pidfd), {1000 * (time.perf_counter() - t0):.2f} ms dalla rilettura dello stato")
+        log(f"Telegram bridge: SIGTERM to PID {pid} (through pidfd), {1000 * (time.perf_counter() - t0):.2f} ms after reading its state again")
     finally:
         os.close(pfd)
     fd = lock(C["BRIDGE_LOCK"], 30)
-    return (fd, None) if fd is not None else (None, "il bridge non si è fermato entro 30 s")
+    return (fd, None) if fd is not None else (None, "the bridge did not stop within 30 s")
 
 
 def notify(msg):
     r = subprocess.run([C["NOTIFY"], msg], capture_output=True, timeout=30)
-    log(f"notifica: {msg} ({'inviata' if r.returncode == 0 else 'NON inviata'})")
+    log(f"notice: {msg} ({'sent' if r.returncode == 0 else 'NOT sent'})")
     return r.returncode == 0
 
 
@@ -896,16 +898,16 @@ def step():
     bl, err = stop_bridge()  # un solo fd per tutto il passo: il bridge resta fermo
     BL = bl
     if bl is None and err is None:
-        return attend(s, "il bridge Telegram ha messaggi in corso")
+        return attend(s, "the Telegram bridge has messages in progress")
     if bl is None:
         s["bridge_tries"] = s.get("bridge_tries", 0) + 1
         save(s)
-        log(f"{err}, riprovo al giro dopo ({s['bridge_tries']})")
+        log(f"{err}, trying again next time ({s['bridge_tries']})")
         if s["bridge_tries"] >= BRIDGE_TRIES:
-            if s["phase"] in ("wait", "prepared", "rb") and on_disk(s) == ("versione precedente" if s["phase"] != "rb" else "versione nuova"):
+            if s["phase"] in ("wait", "prepared", "rb") and on_disk(s) == ("previous version" if s["phase"] != "rb" else "new version"):
                 what = "rollback" if s["phase"] == "rb" else "deploy"
-                return finish(s, f"SuperBot: {what} annullato: {err} ({BRIDGE_TRIES} tentativi). Nessun segnale oltre; nulla è cambiato. Serve un controllo.")
-            if not s.get("bridge_told") and notify(f"SuperBot: deploy in pausa a metà (fase {s['phase']}): {err}. Riprovo ogni minuto; serve un controllo."):
+                return finish(s, f"SuperBot: {what} cancelled: {err} ({BRIDGE_TRIES} tries). No other signal sent; nothing changed. Please check.")
+            if not s.get("bridge_told") and notify(f"SuperBot: deploy paused halfway (phase {s['phase']}): {err}. Trying again every minute; please check."):
                 s["bridge_told"] = True
                 save(s)
         return
@@ -916,89 +918,89 @@ def step():
         return deploy_step(s)
     except Stop as e:
         what = "rollback" if s["phase"].startswith("rb") else "deploy"
-        return finish(s, f"SuperBot: {what} fermato: {e}. Nessun segnale inviato; file su disco: {on_disk(s)}. Serve un controllo (deploy/update/README.md).")
+        return finish(s, f"SuperBot: {what} stopped: {e}. No signal sent; files on disk: {on_disk(s)}. Please check (deploy/update/README.md).")
 
 
 def arm(kind, dry):
     if not SAFE.match(HERE):  # HERE va nella riga di cron senza virgolette
-        die(f"la cartella di deploy.sh deve essere un percorso assoluto semplice: {HERE}")
+        die(f"the folder of deploy.sh must be a simple absolute path: {HERE}")
     if not dry:
         os.makedirs(C["STATE"], mode=0o700, exist_ok=True)
         if lock(os.path.join(C["STATE"], "deploy.lock"), 30) is None:
-            die("un altro passo di deploy è in corso")
+            die("another deploy step is running")
     old = load()
     if old and old["phase"] != "done":  # prima il lavoro pendente, poi un lavoro nuovo
         if dry:
-            return log(f"c'è un lavoro pendente (fase {old['phase']}): il lancio lo riprenderebbe, non ne arma un altro")
+            return log(f"a job is pending (phase {old['phase']}): this would resume it, not arm another one")
         if not cron_has():
             cron_add()
-            return log(f"lavoro interrotto trovato (fase {old['phase']}): riarmato, riprende da dove era. Rilancia quando è concluso.")
-        return log(f"un lavoro è già armato (fase {old['phase']})")
+            return log(f"interrupted job found (phase {old['phase']}): armed again, it goes on from where it was. Run this again when it is done.")
+        return log(f"a job is already armed (phase {old['phase']})")
     if old and not dry and cron_has():
         cron_del()  # "done" con la riga rimasta (arresto dopo il salvataggio)
     new, commit = manifest()
     d = disk()
     if None in d.values():
-        die("manca uno dei file installati")
+        die("one of the installed files is missing")
     pid = main_pid()
     p = proc(pid) if pid else None
     if not p or not p["exe"]:
-        die("il servizio non ha un MainPID leggibile")
+        die("the service has no readable MainPID")
     if p["cgroup"] != systemctl("ControlGroup"):
-        die("il MainPID non è nel cgroup del servizio")
+        die("MainPID is not in the service's cgroup")
     if not bridge_lock_matches(cron_read()):
-        die("una riga di cron del bridge non usa BRIDGE_LOCK: tenerlo non fermerebbe il bridge")
+        die("a bridge cron line does not use BRIDGE_LOCK: holding it would not stop the bridge")
     if REPLACE:  # solo presenza, mai i valori
         tg = password("TELEGRAM_ENV_FILE")
         if not password() or not tg or not SAFE.match(tg) or not os.path.isfile(tg) or not all(password(k, tg) for k in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID")):
-            die("Telegram in botd: servono AUTH_PASSWORD e TELEGRAM_ENV_FILE in .env, e un file token con TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID")
-        log(f"Telegram: .env ha AUTH_PASSWORD e TELEGRAM_ENV_FILE, il file token esiste con le due chiavi; bridge {'con lavoro in corso, si aspetterà' if bridge_busy() else 'a code vuote'}")
+            die("Telegram in botd needs AUTH_PASSWORD and TELEGRAM_ENV_FILE in .env, and a token file with TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID")
+        log(f"Telegram: .env has AUTH_PASSWORD and TELEGRAM_ENV_FILE, the token file exists with both keys; bridge {'at work, the deploy will wait' if bridge_busy() else 'with empty queues'}")
     st = state()
     if st["bots"] is None or not st["primary"]:
-        die(f"servizio non verificabile ({st['why']}) o non c'è un solo principale")
-    log(f"servizio: MainPID {pid}, in esecuzione {p['exe'][:12]}, {st['bots']} Bot, {st['why']}")
+        die(f"the service cannot be verified ({st['why']}) or there is not exactly one primary Bot")
+    log(f"service: MainPID {pid}, running {p['exe'][:12]}, {st['bots']} Bots, {st['why']}")
     if kind == "deploy":
         inv = {k: {"prev": d[k], "new": new[k]} for k in d}
         if d == new and p["exe"] == new["botd"]:
-            return log("già installato e in esecuzione: niente da fare")
+            return log("already installed and running: nothing to do")
         # un file uguale al nuovo conta come "non cambia" (es. botctl identico tra le versioni); botd cambia sempre
         # e si scambia per primo, quindi botd già nuovo con altri file vecchi è stato misto.
         # shortcut: altro file già nuovo con botd vecchio non si distingue da "identico" senza gli hash della versione precedente
         if d["botd"] != p["exe"] or d["botd"] == new["botd"]:
-            die("stato misto (file nuovi e vecchi, o binario su disco diverso da quello in esecuzione): serve un controllo, non armo")
+            die("mixed state (new and old files, or the binary on disk is not the one running): please check, not armed")
         extra = {"phase": "wait", "bridge_cron": bridge_runs(cron_read()) if REPLACE else []}
     else:
         try:
             inst = json.load(open(INST))
         except FileNotFoundError:
-            die("nessun deploy concluso da cui tornare indietro")
+            die("no finished deploy to go back from")
         inv, commit = inst["inv"], inst["commit"]
         if d != {k: inv[k]["new"] for k in inv} or p["exe"] != inv["botd"]["new"]:
-            die("file o processo non sono quelli del deploy concluso: serve un controllo, non armo")
+            die("files or process are not those of the finished deploy: please check, not armed")
         for k in inv:
             if sha(path(k) + ".prev") != inv[k]["prev"]:
-                die(f"{k}.prev manca o non corrisponde all'inventario: rollback impossibile da qui")
-        extra = {"phase": "rb", "why": "rollback chiesto a mano", "rb_since": time.time(), "bridge_cron": inst.get("bridge_cron", [])}
+                die(f"{k}.prev is missing or does not match the inventory: cannot roll back from here")
+        extra = {"phase": "rb", "why": "rollback asked by hand", "rb_since": time.time(), "bridge_cron": inst.get("bridge_cron", [])}
     if dry:
-        log("DRY-RUN, nulla è stato modificato. Farei:")
+        log("DRY-RUN, nothing was changed. It would:")
         log(f"  crontab: + {LINE}")
-        log(f"  ogni minuto, finché nessun Bot lavora ({'senza scadenza, un avviso dopo' if kind == 'deploy' else 'max'} {C['WAIT_MAX_MIN']} min): " +
-            ("backup del DB, .prev, .staged; poi controllo di MainPID/eseguibile/cgroup/inattività, mv e SIGKILL via pidfd"
-             if kind == "deploy" else "annullo la coda; a server nuovo inattivo rimetto botd/botctl precedenti e SIGKILL via pidfd; il bridge dopo la verifica"))
-        log(f"  verifica entro {C['VERIFY_SEC']} s; esito con {os.path.basename(C['NOTIFY'])}")
+        log(f"  every minute, until no Bot works ({'no deadline, a notice after' if kind == 'deploy' else 'at most'} {C['WAIT_MAX_MIN']} min): " +
+            ("database backup, .prev, .staged; then check MainPID/executable/cgroup/idleness, mv and SIGKILL through pidfd"
+             if kind == "deploy" else "cancel the queue; once the new server is idle put back the previous botd/botctl and SIGKILL through pidfd; the bridge after the checks"))
+        log(f"  check within {C['VERIFY_SEC']} s; result through {os.path.basename(C['NOTIFY'])}")
         if REPLACE and kind == "deploy":
-            log(f"  bridge: SIGTERM solo a code vuote; verifica anche che botd tenga il suo lock; poi tolgo dal crontab {len(bridge_runs(cron_read()))} riga/e del bridge (non stampate)")
+            log(f"  bridge: SIGTERM only with empty queues; also check that botd holds its lock; then remove {len(bridge_runs(cron_read()))} bridge line(s) from the crontab (not printed)")
         return
     s = {"kind": kind, "started": time.time(), "bots": st["bots"], "primary": st["primary"], "inv": inv, "commit": commit, **extra}
     save(s)
     cron_add()
-    log(f"armato ({kind}): cron lo esegue entro un minuto, fuori dal servizio. Log: {LOG}")
+    log(f"armed ({kind}): cron runs it within a minute, outside the service. Log: {LOG}")
 
 
 if __name__ == "__main__":
     a = sys.argv[1:]
     if set(a) - {"--dry-run", "--cron", "--rollback"} or ("--cron" in a and len(a) > 1):
-        die("uso: deploy.sh [--dry-run] | --cron ; rollback.sh [--dry-run]", 2)
+        die("usage: deploy.sh [--dry-run] | --cron ; rollback.sh [--dry-run]", 2)
     if "--cron" in a:
         os.makedirs(C["STATE"], mode=0o700, exist_ok=True)
         if lock(os.path.join(C["STATE"], "deploy.lock"), 0) is not None:
@@ -1009,13 +1011,13 @@ if __name__ == "__main__":
                     s["errors"] = 0
                     save(s)
             except Exception as e:  # mai un ritentativo infinito e muto: dopo 5 errori di fila si notifica e ci si ferma
-                log(f"errore: {type(e).__name__}: {e}")
+                log(f"error: {type(e).__name__}: {e}")
                 s = load()
                 if s and s["phase"] not in ("done", "finishing"):
                     s["errors"] = s.get("errors", 0) + 1
                     save(s)
                     if s["errors"] >= 5:
-                        finish(s, f"SuperBot: deploy fermo per un errore ripetuto ({type(e).__name__}: {e}); file su disco: {on_disk(s)}. Serve un controllo.")
+                        finish(s, f"SuperBot: deploy stopped by a repeated error ({type(e).__name__}: {e}); files on disk: {on_disk(s)}. Please check.")
                 sys.exit(1)
     else:
         arm("rollback" if "--rollback" in a else "deploy", "--dry-run" in a)

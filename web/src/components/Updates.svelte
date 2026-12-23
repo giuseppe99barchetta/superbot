@@ -25,7 +25,7 @@
     done: "Updated",
     rolling_back: "The new version didn't pass the checks: going back to the previous one…",
     rolled_back: "The update didn't pass the checks and was rolled back.",
-    failed: "The update stopped, nothing was installed",
+    failed: "The update stopped",
     up_to_date: "Already up to date.",
   };
 
@@ -86,8 +86,18 @@
   {/if}
   <p class={st?.phase === "failed" || st?.phase === "rolled_back" || startError ? "field-err" : "saved"} role="status" aria-live="polite">
     {#if startError}{startError}
+    {:else if st?.phase === "rolled_back" && st.error}Not updated: {st.error}
     {:else if st && st.phase !== "idle"}{PHASE[st.phase]}{#if st.phase === "done" && st.commit} to <code>{short(st.commit)}</code>{/if}{#if st.phase === "failed" && st.error}: {st.error}{/if}{/if}
   </p>
+  {#if st?.phase === "failed" && st.log}
+    <!-- Opens at the end: that is where the error is. -->
+    <details class="up-log" ontoggle={(e) => { const p = e.currentTarget.querySelector("pre")!; p.scrollTop = p.scrollHeight; }}>
+      <summary>Last lines of the log</summary>
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <pre tabindex="0" role="region" aria-label="Last lines of the update log">{st.log}</pre>
+      <p class="fine">The logs of the last 5 updates are in the update state folder on the server.</p>
+    </details>
+  {/if}
   {#if u?.checked_at}<p class="fine">{`Checked at ${new Date(u.checked_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}; at most once an hour.`}</p>{/if}
 {/if}
 
@@ -116,6 +126,10 @@
   .up-prog progress::-webkit-progress-value { background: var(--signal); transition: width .4s; }
   .up-prog progress::-moz-progress-bar { background: var(--signal); }
   .up-prog span { width: 3rem; text-align: right; font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
+  .up-log { margin: 8px 0; font-size: var(--t-sm); }
+  .up-log summary { width: fit-content; padding: 6px 0; cursor: pointer; color: var(--fg-dim); }
+  .up-log pre { max-height: 40dvh; margin: 4px 0; padding: 10px; overflow: auto; background: var(--bg-sunken); border-radius: var(--r-sm); font-family: var(--mono); font-size: var(--t-xs); }
+  .up-log pre:focus-visible { outline: 2px solid var(--focus); }
   .up-act { display: flex; margin: 12px 0 6px; }
   .up-go { background: var(--fg); color: var(--bg); box-shadow: none; }
   .up-go :global(.ic) { color: currentColor; }

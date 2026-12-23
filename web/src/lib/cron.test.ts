@@ -29,6 +29,7 @@ test("lastRun: the outcome only when it is on record", () => {
   const at = Date.now() - 1000;
   assert.deepEqual(lastRun(r({ last_run: { at, status: "done" } })), { text: `last ${when(at)}: done`, failed: false });
   assert.deepEqual(lastRun(r({ last_run: { at, status: "failed" } })), { text: `last ${when(at)}: failed`, failed: true });
+  assert.deepEqual(lastRun(r({ last_run: { at, status: "skipped" } })), { text: `skipped ${when(at)}`, failed: true });
   for (const status of ["unknown", "gone"]) assert.equal(lastRun(r({ last_run: { at, status } }))!.text, `last ${when(at)}`);
   assert.equal(lastRun(r({ last_run_at: at }))!.text, `last ${when(at)}`, "an older server, or an old run");
   assert.equal(lastRun(r({ last_run_at: at, condition: "idle" })), null, "it may have been skipped");

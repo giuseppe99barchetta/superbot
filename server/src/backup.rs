@@ -672,7 +672,7 @@ pub fn prepare(p: &Path, data: &Path, source: &str) -> Result<(), &'static str> 
 
 /// The jobs and messages of the backup's past never run again (they may have run since), and its
 /// Telegram messages are never sent again nor its updates handled again; old pauses are gone. An approval for a whole
-/// request ends: the user may have withdrawn it since.
+/// request ends: the user may have withdrawn it since. The routines since then may have run: none counts as missed.
 fn neutralize(c: &Connection) -> rusqlite::Result<()> {
     let t = c.unchecked_transaction()?;
     t.execute("UPDATE tasks SET status = 'cancelled', error = 'Cancelled by a restore.', finished_at = ? WHERE status IN ('queued', 'running')", [crate::db::now()])?;
@@ -682,7 +682,7 @@ fn neutralize(c: &Connection) -> rusqlite::Result<()> {
          UPDATE telegram_out SET state = 'uncertain' WHERE state IN ('pending', 'sending');
          UPDATE telegram_in SET done = 1 WHERE done = 0;
          UPDATE notes SET state = 'missed' WHERE state = 'sent' AND next_id IS NULL;
-         DELETE FROM kv WHERE key LIKE 'pause:%';",
+         DELETE FROM kv WHERE key LIKE 'pause:%' OR key = 'cron_minute';",
     )?;
     t.commit()
 }
@@ -1429,7 +1429,7 @@ pub(crate) mod tests {
              INSERT INTO tasks (id, bot_id, asker_id, status, created_at) VALUES (100, '{bot}', 'user', 'queued', 1), (101, '{bot}', '{bot}', 'running', 1);
              INSERT INTO telegram_out (source, part, text, state) VALUES (100, 0, 'a', 'pending'), (100, 1, 'b', 'sending'), (100, 2, 'c', 'sent');
              INSERT INTO telegram_in (update_id, body, done) VALUES (7, '{{}}', 0), (8, '{{}}', 1);
-             INSERT INTO kv (key, value) VALUES ('pause:claude', 99999999999999), ('tg_cursor', 9);"
+             INSERT INTO kv (key, value) VALUES ('pause:claude', 99999999999999), ('tg_cursor', 9), ('cron_minute', 5);"
         ))
         .unwrap();
         drop(c);
@@ -1544,7 +1544,7 @@ pub(crate) mod tests {
         assert!(crate::db::Db::open(&db).unwrap().grants(99, 1).is_empty(), "the approval didn't come back");
         assert_eq!(n(&db, "SELECT count(*) FROM telegram_out WHERE state = 'uncertain'"), 2);
         assert_eq!(n(&db, "SELECT count(*) FROM telegram_in WHERE done = 0"), 0);
-        assert_eq!(n(&db, "SELECT count(*) FROM kv WHERE key LIKE 'pause:%'"), 0);
+        assert_eq!(n(&db, "SELECT count(*) FROM kv WHERE key LIKE 'pause:%' OR key = 'cron_minute'"), 0);
         assert_eq!(n(&db, "SELECT value FROM kv WHERE key = 'tg_cursor'"), 9);
         assert_eq!(n(&db, "SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'searchable'"), 1, "search works");
         assert_eq!(n(&db, "SELECT count(*) FROM sqlite_master WHERE name LIKE 'sbk%'"), 0);

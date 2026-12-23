@@ -244,6 +244,8 @@ export interface Routine {
   next_run_at?: number | null;
   /** The last run on record, webhooks and tests too. "unknown", "gone": how it went isn't. */
   last_run?: { at: number; status: string } | null;
+  /** Missed while the server was off: it runs once when the server is back, if not late. */
+  catch_up?: boolean;
   created_at: number;
 }
 
@@ -356,7 +358,10 @@ export type ServerEvent =
 export interface UpdateState {
   phase: "idle" | "preparing" | "failed" | "up_to_date" | "armed" | "installing" | "done" | "rolling_back" | "rolled_back";
   commit: string | null;
+  /** Why it failed or went back. */
   error?: string;
+  /** Failed while preparing: the end of its log, for the user only. */
+  log?: string;
   /** While preparing: how far the build and tests are, 0-100, rough. */
   progress?: number;
 }

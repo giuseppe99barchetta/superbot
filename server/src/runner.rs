@@ -998,6 +998,7 @@ impl App {
                 profile,
                 connectors: bot.connectors,
                 env,
+                compact_at: Some(settings::get(&self.db, "compact_tokens")).filter(|n| *n > 0),
                 state_dir: self.bot_dir(&bot.id),
                 notes: None,
             };
@@ -1200,7 +1201,7 @@ impl App {
         let (model, effort, _) = prev.and_then(|id| self.db.last_run(id)).unwrap_or_default();
         let run = RunInput {
             prompt: "/compact".into(), system: input.system.clone(), session_id: input.session_id.clone(), cwd: input.cwd.clone(),
-            model: model.or(input.model.clone()), effort: effort.or(input.effort.clone()), profile: None, connectors: input.connectors, env: input.env.clone(), state_dir: input.state_dir.clone(), notes: None,
+            model: model.or(input.model.clone()), effort: effort.or(input.effort.clone()), profile: None, connectors: input.connectors, env: input.env.clone(), compact_at: input.compact_at, state_dir: input.state_dir.clone(), notes: None,
         };
         let (model, effort) = (run.model.clone(), run.effort.clone());
         let (started, mut used, mut cost, mut detail, mut failed, mut compacted, mut heard) = (std::time::Instant::now(), [0u64; 3], None::<f64>, None::<Box<UsageDetail>>, false, false, false);
@@ -3092,7 +3093,8 @@ mod tests {
         assert_eq!(r("You've hit your limit \u{b7} resets 9pm"), at(2026, 12, 17, 21, 0));
         assert_eq!(r("limit reached, try again at 20:05"), at(2026, 12, 17, 20, 5));
         assert_eq!(r("You've hit your usage limit. Try again at Dec 19th, 2026 3:15 PM."), at(2026, 12, 19, 15, 15));
-        assert_eq!(r("Claude AI usage limit reached|1797532800"), 1_797_532_800_000);
+        let eight = at(2026, 12, 17, 20, 0); // from local time: a fixed one is in the past in some time zones
+        assert_eq!(r(&format!("Claude AI usage limit reached|{}", eight / 1000)), eight);
         assert_eq!(r("Quota exceeded."), now.timestamp_millis() + 30 * 60_000);
         assert_eq!(r("try again at soon"), now.timestamp_millis() + 30 * 60_000);
         let week = now.timestamp_millis() + 7 * 24 * 3_600_000;

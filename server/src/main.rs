@@ -243,6 +243,7 @@ async fn main() {
         .route("/routines/preview", get(frontend::routine_preview))
         .route("/routines/{id}/webhooks", get(list_webhooks).post(create_webhook))
         .route("/routines/{id}/test", post(test_routine))
+        .route("/routines/{id}/run", post(run_skipped))
         .route("/routines/{id}/runs", get(routine_runs))
         .route("/webhooks/{id}", axum::routing::delete(delete_webhook))
         .route("/webhooks/{id}/rotate", post(rotate_webhook))
@@ -1600,17 +1601,26 @@ fn updater() -> Result<&'static update::Updater, ApiError> {
 
 /// `{commit, update: {available, tip, count, commits, checked_at, error?} | null, state: {phase, ...} | null, running}`;
 /// `running` is the number of tasks an update's restart would interrupt.
-async fn version(State(app): State<AppState>) -> Json<Value> {
+async fn version(State(app): State<AppState>, Extension(User(user)): Extension<User>) -> Json<Value> {
     let up = update::get();
     let check = match up {
         Some(u) => Some(u.check().await),
         None => None,
     };
-    Json(json!({ "commit": update::commit(), "update": check, "state": up.map(|u| u.state()), "running": app.db.running_tasks() }))
+    Json(json!({ "commit": update::commit(), "update": check, "state": up.map(|u| update_view(&app, u, user)), "running": app.db.running_tasks() }))
 }
 
-async fn update_state() -> Res {
-    Ok(Json(updater()?.state()))
+async fn update_state(State(app): State<AppState>, Extension(User(user)): Extension<User>) -> Res {
+    Ok(Json(update_view(&app, updater()?, user)))
+}
+
+/// The phase; for the user also why it failed: the log may hold paths, so it isn't for a Bot's token.
+fn update_view(app: &App, up: &update::Updater, user: bool) -> Value {
+    let mut v = up.state();
+    if user {
+        up.add_reason(&mut v, &recall::secret_values(app));
+    }
+    v
 }
 
 /// `{expect: <full sha of origin/main the user saw>}`. Only the user: a Bot goes through `botctl update`.
@@ -1681,6 +1691,10 @@ fn routine_condition(v: &Value) -> Res<Option<&str>> {
     }
 }
 
+fn routine_catch_up(v: &Value) -> Res<Option<bool>> {
+    v.get("catch_up").map(|c| c.as_bool().ok_or_else(|| bad("catch_up must be true or false"))).transpose()
+}
+
 async fn create_routine(State(app): State<AppState>, Path(id): Path<String>, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
     need_bot(&app, &id)?;
     let field = |k: &str| v[k].as_str().map(str::trim).filter(|s| !s.is_empty());
@@ -1688,9 +1702,13 @@ async fn create_routine(State(app): State<AppState>, Path(id): Path<String>, Jso
         return Err(bad("name, cron, and instruction are required"));
     };
     cron::parse(cron_expr).map_err(bad)?;
-    let routine = app.db.add_routine(&id, name, cron_expr, instruction, routine_condition(&v)?.unwrap_or("always"));
+    let (condition, catch_up) = (routine_condition(&v)?, routine_catch_up(&v)?);
+    let routine = app.db.add_routine(&id, name, cron_expr, instruction, condition.unwrap_or("always"));
+    if let Some(on) = catch_up {
+        app.db.set_catch_up(&routine.id, on);
+    }
     app.push_routine(&id, &routine.id);
-    Ok((StatusCode::CREATED, Json(json!(routine))))
+    Ok((StatusCode::CREATED, Json(json!(app.db.routine(&routine.id)))))
 }
 
 async fn update_routine(State(app): State<AppState>, Path(id): Path<String>, Json(v): Json<Value>) -> Res {
@@ -1704,9 +1722,26 @@ async fn update_routine(State(app): State<AppState>, Path(id): Path<String>, Jso
     if let Some(c) = cron_expr {
         cron::parse(c).map_err(bad)?;
     }
-    app.db.update_routine(&id, name, cron_expr, instruction, v["enabled"].as_bool(), routine_condition(&v)?);
+    let (condition, catch_up) = (routine_condition(&v)?, routine_catch_up(&v)?);
+    app.db.update_routine(&id, name, cron_expr, instruction, v["enabled"].as_bool(), condition);
+    if let Some(on) = catch_up {
+        app.db.set_catch_up(&id, on);
+    }
     app.push_routine(&bot_id, &id);
     Ok(Json(json!(app.db.routine(&id))))
+}
+
+/// "Run now" on a run skipped while the server was off: as the schedule would have, once, whatever its condition.
+async fn run_skipped(State(app): State<AppState>, Path(id): Path<String>) -> Res<(StatusCode, Json<Value>)> {
+    let r = app.db.routine(&id).ok_or_else(|| not_found("Routine"))?;
+    if !r.enabled {
+        return Err(ApiError(StatusCode::CONFLICT, "Routine paused".into()));
+    }
+    if !cron::run(&app, &r, db::Start::RunNow) {
+        return Err(ApiError(StatusCode::CONFLICT, "No skipped run to start: it ran already".into()));
+    }
+    app.push_routine(&r.bot_id, &id);
+    Ok((StatusCode::ACCEPTED, Json(json!({ "ok": true }))))
 }
 
 async fn delete_routine(State(app): State<AppState>, Path(id): Path<String>) -> Res {

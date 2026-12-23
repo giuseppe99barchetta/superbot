@@ -74,10 +74,11 @@
   $effect(() => { void store.settingsRev; if (store.settingsOpen) loadServer(); }); // opened, or changed in another tab
   const setting = (k: string) => server?.settings.find((s) => s.key === k);
 
+  const shownValue = (s: Setting) => (s.value < s.min ? "" : String(s.value)); // below the minimum: not set
   async function save(s: Setting, value: number | boolean | null, input?: HTMLInputElement) {
     if (typeof value === "number" && (!Number.isInteger(value) || value < s.min || value > s.max)) {
       status[s.key] = { text: `Use a whole number from ${s.min} to ${s.max}.` };
-      if (input) input.value = String(s.value);
+      if (input) input.value = shownValue(s);
       return;
     }
     status[s.key] = { ok: true, text: "Saving…" };
@@ -86,7 +87,7 @@
       status[s.key] = { ok: true, text: "Saved" };
     } catch (err) {
       status[s.key] = { text: err instanceof Error ? err.message : String(err) };
-      if (input) input.type === "checkbox" ? (input.checked = !!s.value) : (input.value = String(s.value));
+      if (input) input.type === "checkbox" ? (input.checked = !!s.value) : (input.value = shownValue(s));
     }
   }
   const WORKERS: [string, string, string][] = [
@@ -270,6 +271,7 @@
       </ul>
       <p class="fine">Context profile (Claude Code only): what a Bot loads on every call. Full is everything. The others give it fewer built-in tools and no MCP servers, so each call re-reads less; Coordinator and Chat also drop skills. A Bot can't use what its profile leaves out: it says so and stops. Applies from its next message.</p>
       <p class="fine">Connectors (Claude Code and Codex): the apps linked to your AI account, like email, calendar or home. Off, the Bot can't use them in chats, tasks or routines; on Claude Code that leaves out every other MCP server too. New Bots start with them off, and only you can turn them on.</p>
+      {@render serverPart(compaction)}
     </section>
 
     <section id="set-secrets" class="set-sec" hidden={!store.password || !shown("secrets")} aria-label="Secrets">
@@ -418,6 +420,16 @@
 {#snippet workers()}
   {@render steps(WORKERS)}
   <p class="fine">Nothing running is ever stopped: new tasks wait until there is room. One task can always run.</p>
+{/snippet}
+
+{#snippet compaction()}
+  {@const s = setting("compact_tokens")}
+  {#if s}<div class="field-step">
+    <label for="set-compaction"><b>Compact long conversations at</b><span>Tokens in a conversation before the harness sums it up and goes on from the summary. Lower: each call re-reads less, but details can get lost. Empty: the harness decides. All Bots on Claude Code and Codex, from their next message.</span><span class="range">{s.min.toLocaleString("en")}–{s.max.toLocaleString("en")}{s.source === "db" ? " · saved here" : ""}</span>{@render note(s)}</label>
+    {#if s.source === "db"}<button type="button" class="btn-ghost sm" aria-label="Clear: the harness decides" onclick={() => save(s, null)}>Clear</button>{/if}
+    <input id="set-compaction" class="input compact-n" type="number" inputmode="numeric" min={s.min} max={s.max} step="1" placeholder="Automatic" value={shownValue(s)}
+      onchange={(e) => { const el = e.currentTarget; save(s, el.value || el.validity.badInput ? el.valueAsNumber : null, el); }} />
+  </div>{/if}
 {/snippet}
 
 {#snippet sessions()}

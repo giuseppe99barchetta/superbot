@@ -25,7 +25,7 @@ const fn flag(key: &'static str, default: i64) -> Setting {
     Setting { key, env: None, default, min: 0, max: 1, bool: true }
 }
 
-pub const ALL: [Setting; 17] = [
+pub const ALL: [Setting; 18] = [
     // 0 = automatic: only the machine's room counts (load.rs). A number is a cap on top of it.
     int0("max_workers", "MAX_WORKERS", 0, 6),
     int0("max_workers_per_bot", "MAX_WORKERS_PER_BOT", 0, 4),
@@ -51,6 +51,8 @@ pub const ALL: [Setting; 17] = [
     int0("backup_hours", "BACKUP_HOURS", 24, 168),
     int("backup_keep", "BACKUP_KEEP", 7, 90),
     flag("backup_attachments", 0),
+    // Tokens in a conversation at which the harness sums it up by itself. 0, below the minimum, is "not set": the harness decides.
+    Setting { key: "compact_tokens", env: None, default: 0, min: 100_000, max: 1_000_000, bool: false },
 ];
 
 fn find(key: &str) -> Option<&'static Setting> {
@@ -112,7 +114,11 @@ mod tests {
     #[test]
     fn parse_takes_all_or_nothing() {
         assert_eq!(parse(&json!({ "max_workers": 4, "telegram_approvals": false, "max_workers_per_bot": null })).unwrap().len(), 3);
+        assert_eq!(parse(&json!({ "compact_tokens": 100_000 })).unwrap(), [("compact_tokens", Some(100_000))]);
         for (body, key) in [
+            (json!({ "compact_tokens": 0 }), "compact_tokens"),
+            (json!({ "compact_tokens": 99_999 }), "compact_tokens"),
+            (json!({ "compact_tokens": 1_000_001 }), "compact_tokens"),
             (json!({ "max_workers": -1 }), "max_workers"),
             (json!({ "max_workers": 7 }), "max_workers"),
             (json!({ "max_workers": 2.5 }), "max_workers"),

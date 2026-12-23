@@ -166,6 +166,7 @@
                 {@const words = cronWords(r.cron)}
                 {@const last = lastRun(r)}
                 <li><Icon name="routine" /><button class="t-main routine-edit" type="button" onclick={() => routineEditor?.open(b.id, r)}><b>{r.name}</b><span class="routine-when" title={r.cron}>{#if words}{words}{otherZone(r) ? " (server time)" : ""}{:else}<code>{r.cron}</code>{/if}{#if nextRun(r)}{" · "}{nextRun(r)}{/if}{#if last}{" · "}<span class:bad={last.failed}>{last.text}</span>{/if}</span></button>
+                  {#if r.enabled && r.last_run?.status === "skipped"}<button type="button" class="btn-ghost sm run-now" aria-label="Run now: {r.name}" disabled={store.starting[r.id]} onclick={() => store.runSkipped(r.id)}><Icon name="play" /><span>Run now</span></button>{/if}
                   <input type="checkbox" role="switch" checked={sw ? sw.to : r.enabled} aria-label="{r.name}{sw ? ': checking…' : ''}" title={sw ? "Checking…" : r.enabled ? "Pause" : "Resume"}
                     aria-disabled={!!sw} class:unknown={!!sw} onclick={(e) => { e.preventDefault(); if (!sw) store.switchRoutine(r.id); }} /></li>
               {/each}
@@ -255,6 +256,7 @@
 <style>
   .routine-edit { text-align: left; }
   .routine-edit .routine-when { white-space: normal; }
+  @media (pointer: coarse) { .run-now { min-height: var(--tap); } }
   .routine-when .bad { color: var(--fail-ink); }
   .routine-edit:hover b { text-decoration: underline; }
   .favorite[aria-pressed="true"] :global(svg) { fill: currentColor; }

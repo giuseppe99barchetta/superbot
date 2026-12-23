@@ -156,17 +156,19 @@ def waits(i, ok):
     write(f"{i.T}/offline", ""); i.step()
     ok(i.notes() == [] and i.armed() and i.state()["phase"] == "wait", "notice not delivered: still armed")
     os.remove(f"{i.T}/offline"); pid = i.pid(); i.step(3)
-    ok(len(i.notes()) == 1 and "Resta armato" in i.notes()[0], "one notice in three steps")
+    ok(len(i.notes()) == 1 and "It stays armed" in i.notes()[0], "one notice in three steps")
     ok(i.armed() and i.state()["phase"] == "wait" and i.pid() == pid and sha(f"{i.T}/bin/botd") == i.old and not i.backups(), "Bot at work: no signal, no file changed")
     write(f"{i.T}/cron", "0 4 * * * other\n"); i.run("deploy.sh")
     ok(i.armed() and i.state()["started"] < time.time() - 3600, "cron line lost: deploy.sh puts it back on the same deploy")
     os.kill(pid, signal.SIGKILL); i.up(pid); i.step()  # a reboot: new process, state from disk
     ok(i.armed() and len(i.notes()) == 1, "service restarted: still waiting, no second notice")
     i.bots(False, 3); i.step()  # free, and a Bot was created meanwhile
-    ok(i.running() == i.new and "aggiornato a aaaaaaa" in i.notes()[-1] and len(i.notes()) == 2, "free: installed and verified, also with one more Bot")
+    ok(i.running() == i.new and "updated to aaaaaaa" in i.notes()[-1] and len(i.notes()) == 2, "free: installed and verified, also with one more Bot")
+    ok(i.state()["failed"] is False, "and noted as a success")
     ok(open(f"{i.T}/cron").read() == "0 4 * * * other\n" and len(i.backups()) == 1, "only its cron line removed, one backup")
     i.bots(True, 3); i.run("rollback.sh"); i.state(rb_since=time.time() - 3 * 3600); i.step()
-    ok(not i.armed() and "Rollback non fatto" in i.notes()[-1] and i.running() == i.new, "a rollback still gives up at the limit")
+    ok(not i.armed() and "Rollback not done" in i.notes()[-1] and i.running() == i.new, "a rollback still gives up at the limit")
+    ok(i.state()["failed"] is True and "rolled_back" not in i.state(), "and is not noted as rolled back")
 
 
 def uncertain(i, ok):
@@ -188,14 +190,15 @@ def stale(i, ok):
 def changed(i, ok):
     """Installed files changed during the wait"""
     i.arm_late(); pid = i.pid(); write(f"{i.T}/bin/botctl", "mine"); i.bots(False); i.step()
-    ok(not i.armed() and i.pid() == pid and open(f"{i.T}/bin/botctl").read() == "mine" and "annullato" in i.notes()[-1], "cancelled with a notice: no signal, files untouched")
+    ok(not i.armed() and i.pid() == pid and open(f"{i.T}/bin/botctl").read() == "mine" and "cancelled" in i.notes()[-1], "cancelled with a notice: no signal, files untouched")
+    ok(i.state()["failed"] is True, "and noted as failed, for the app")
 
 
 def full(i, ok):
     """Disk filled up during the wait"""
     i.arm_late(); i.bots(False); pid = i.pid()
     rc = i.run("", patch="deploy.shutil.disk_usage = lambda d: shutil._ntuple_diskusage(1, 1, 0)")
-    ok(rc != 0 and "spazio su disco" in i.out and not i.backups() and i.pid() == pid and i.armed(), "no backup started, no signal, still armed")
+    ok(rc != 0 and "disk space" in i.out and not i.backups() and i.pid() == pid and i.armed(), "no backup started, no signal, still armed")
     i.step()
     ok(i.running() == i.new, "space back: installed")
 
@@ -217,9 +220,9 @@ def interrupted(i, ok):
     for _ in range(6):
         i.run("", patch="deploy.ident = lambda *a: None")
     ok(i.state()["phase"] == "swapping" and sha(f"{i.T}/bin/botd") == i.new, "live process not identifiable: files not put back")
-    ok(len(i.notes()) == n + 1 and "a metà" in i.notes()[-1], "one notice in six steps")
+    ok(len(i.notes()) == n + 1 and "halfway" in i.notes()[-1], "one notice in six steps")
     i.step()
-    ok(i.running() == i.new and "aggiornato" in i.notes()[-1] and not i.armed(), "identifiable again: installed and verified")
+    ok(i.running() == i.new and "updated" in i.notes()[-1] and not i.armed(), "identifiable again: installed and verified")
 
 
 def dead(i, ok):
@@ -254,7 +257,8 @@ def prepared(i, ok):
     i.run("deploy.sh"); i.step()
     ok(i.running() == i.new and sha(f"{i.T}/bin/botd.prev") == i.old and not leftovers(i), "then installed: .prev is the version before")
     i.run("rollback.sh"); i.step()
-    ok(i.running() == i.old and "Rollback fatto" in i.notes()[-1], "and the rollback works")
+    ok(i.running() == i.old and "Rolled back" in i.notes()[-1], "and the rollback works")
+    ok(i.state()["rolled_back"] is True, "and is noted as such")
 
 
 def copies(i, ok):

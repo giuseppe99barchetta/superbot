@@ -106,6 +106,8 @@ pub struct RunInput {
     /// The connectors of the user's AI account. Without them Claude Code loads no MCP server at all.
     pub connectors: bool,
     pub env: HashMap<String, String>,
+    /// Tokens in the conversation at which the harness compacts it (`compact_tokens`). None: as the harness does by itself.
+    pub compact_at: Option<i64>,
     /// A private folder for this Bot's harness files.
     pub state_dir: PathBuf,
     /// Lines for a harness that reads notes while it works (`Adapter::steers`): its stdin stays open until the sender is gone.
@@ -120,6 +122,8 @@ pub struct Launch {
     pub stdin: Option<String>,
     /// A private file that `args` names: where, and its text. Gone when the run ends.
     pub file: Option<(PathBuf, String)>,
+    /// Variables of the harness's own, on top of `RunInput::env`.
+    pub env: Vec<(&'static str, String)>,
 }
 
 /// Where a Bot's instructions are while a run needs them, in its `state_dir`.
@@ -420,7 +424,7 @@ pub async fn run(
         return; // stopped before it began
     }
     let mut out = Vec::new();
-    let Launch { args, stdin, file } = adapter.launch(&input, &mut out);
+    let Launch { args, stdin, file, env } = adapter.launch(&input, &mut out);
     out.drain(..).for_each(&mut emit);
     let _file = match file.map(|(path, text)| PrivateFile::new(path, &text)).transpose() {
         Ok(f) => f,
@@ -432,6 +436,7 @@ pub async fn run(
         .args(&args)
         .current_dir(&input.cwd)
         .envs(&input.env)
+        .envs(env)
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -691,6 +696,7 @@ mod tests {
             env: HashMap::from([("CODEX_HOME".to_string(), home.display().to_string())]),
             state_dir: home.clone(),
             notes: None,
+            compact_at: None,
         };
         let mut codex = get("codex").unwrap();
         codex.launch(&input(Some("01a283a4-53ad-7391-ae66-8081678542a8")), &mut Vec::new());
@@ -706,6 +712,8 @@ mod tests {
         // Connectors off: also when a thread goes on.
         let args = codex.launch(&RunInput { connectors: false, ..input(Some("t")) }, &mut Vec::new()).args.join(" ");
         assert!(args.starts_with("exec resume ") && args.ends_with(" --disable apps -- t -"), "{args}");
+        let args = codex.launch(&RunInput { compact_at: Some(150_000), ..input(None) }, &mut Vec::new()).args.join(" ");
+        assert!(args.ends_with(" -c model_auto_compact_token_limit=150000 -- -"), "{args}");
     }
 
     // The Reviewer's cases (03-review-C1.md): base (100,50,10) in the session file, then the run's totals.
@@ -733,6 +741,7 @@ mod tests {
             env: HashMap::from([("CODEX_HOME".to_string(), home.display().to_string())]),
             state_dir: home.clone(),
             notes: None,
+            compact_at: None,
         };
         let mut codex = get("codex").unwrap();
         codex.launch(&input, &mut Vec::new());
@@ -898,7 +907,7 @@ for a; do [ "$last" = --append-system-prompt-file ] && { cat "$a" > system; stat
         RunInput {
             prompt: prompt.into(), system: "SECRET-system\nline two".into(), session_id: session.map(String::from), cwd: dir.into(),
             model: Some("m1".into()), effort: Some("high".into()), profile: None, connectors: true,
-            env: HashMap::from([("PATH".into(), path), ("CODEX_HOME".into(), dir.display().to_string())]), state_dir: dir.join("bot"), notes: None,
+            env: HashMap::from([("PATH".into(), path), ("CODEX_HOME".into(), dir.display().to_string())]), state_dir: dir.join("bot"), notes: None, compact_at: None,
         }
     }
 

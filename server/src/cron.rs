@@ -2,6 +2,7 @@
 //! Supports *, numbers, lists (1,2), ranges (1-5), and steps (*/15, 1-10/2).
 //! Uses the server's local time (set TZ).
 
+use crate::db::Start;
 use crate::runner::App;
 use chrono::{Datelike, Local, Timelike};
 use std::sync::Arc;
@@ -121,38 +122,74 @@ fn run_due(app: &Arc<App>, prune: bool) {
     }
     let now = Local::now();
     let minute = now.timestamp() / 60;
-    for r in app.db.routines(None) {
+    let routines = app.db.routines(None);
+    let seen = app.db.kv("cron_minute");
+    if let Some(from) = seen.filter(|m| *m < minute - 1) {
+        catch_up(app, &routines, from, &now);
+    }
+    for r in routines {
         if !r.enabled || r.last_run_at.is_some_and(|t| t / 60_000 == minute) || !matches(&r.cron, &now) {
             continue;
         }
         app.db.routine_ran(&r.id, now.timestamp_millis());
-        fire(app, &r, &now);
+        fire(app, &r, &now, Start::Due);
         app.push_routine(&r.bot_id, &r.id); // even if it was skipped: its next run is another one now
+    }
+    if seen != Some(minute) {
+        app.db.skip_runs(&[], minute);
     }
 }
 
-/// A routine whose time has come: runs it, unless its condition says to skip this one.
-fn fire(app: &Arc<App>, r: &crate::db::Routine, now: &chrono::DateTime<Local>) {
+/// How long after its time a missed run still starts by itself.
+const CATCH_UP: i64 = 6 * 60;
+
+/// The last minute after `from` and before `now` (minutes) when `r` should have run and didn't: the server was off.
+fn missed(r: &crate::db::Routine, from: i64, now: i64) -> Option<i64> {
+    let schedule = parse(&r.cron).ok().filter(|_| r.enabled)?;
+    let f: Vec<&str> = r.cron.split_whitespace().collect();
+    // Not what it ran under a version that doesn't note its minutes. A year at most, like `next_runs`.
+    let from = from.max(r.last_run_at.unwrap_or(0) / 60_000).max(now - 366 * 24 * 60);
+    let at = |m: &i64| chrono::DateTime::from_timestamp(m * 60, 0).is_some_and(|t| matches_schedule(&schedule, f[2] == "*" || f[4] == "*", &t.with_timezone(&Local)));
+    (from + 1..now).rev().find(at)
+}
+
+/// The minutes nobody looked at since the last check: each routine that was due is noted as skipped, once. One with
+/// `catch_up` also runs, once, unless it is late or due right now anyway.
+fn catch_up(app: &Arc<App>, routines: &[crate::db::Routine], from: i64, now: &chrono::DateTime<Local>) {
+    let minute = now.timestamp() / 60;
+    let late: Vec<_> = routines.iter().filter_map(|r| Some((r, missed(r, from, minute)?))).collect();
+    app.db.skip_runs(&late.iter().map(|(r, m)| (r.id.as_str(), m * 60_000)).collect::<Vec<_>>(), minute - 1);
+    for (r, m) in late {
+        if minute - m <= CATCH_UP && !matches(&r.cron, now) && fire(app, r, now, Start::CatchUp) {
+            app.db.routine_ran(&r.id, now.timestamp_millis());
+        }
+        app.push_routine(&r.bot_id, &r.id);
+    }
+}
+
+/// Runs a routine, unless its condition says to skip this one. True if it started.
+fn fire(app: &Arc<App>, r: &crate::db::Routine, now: &chrono::DateTime<Local>, start: Start) -> bool {
     let ready = match r.condition.as_str() {
         "always" => true,
         "idle" => app.bot_idle(&r.bot_id),
         "clear" => app.db.open_cards(&r.bot_id, now.timestamp_millis()).is_empty(),
         _ => false,
     };
-    if !ready { return; }
-    if r.instruction == "/superbot usage-report" {
-        let text = report(app, &r.bot_id, now.timestamp_millis());
-        let msg = app.db.add_message(&r.bot_id, "routine", &r.name, None, false, Some("done"));
-        app.db.add_run(&r.id, "cron", msg.id);
-        app.push_message(&msg);
-        app.say(&r.bot_id, msg.id, &text, false);
-        return;
-    }
-    let text = format!("{}: {}", r.name, r.instruction);
-    let msg = app.db.add_message(&r.bot_id, "routine", &text, None, false, Some("queued"));
-    app.db.add_run(&r.id, "cron", msg.id);
+    ready && run(app, r, start)
+}
+
+/// Starts a routine as its schedule does. False: the skipped run it was for is gone (see `Db::start_run`).
+pub fn run(app: &Arc<App>, r: &crate::db::Routine, start: Start) -> bool {
+    let is_report = r.instruction == "/superbot usage-report";
+    let (text, status) = if is_report { (r.name.clone(), "done") } else { (format!("{}: {}", r.name, r.instruction), "queued") };
+    let Some(msg) = app.db.start_run(r, &text, status, start) else { return false };
     app.push_message(&msg);
-    app.enqueue(msg);
+    if is_report {
+        app.say(&r.bot_id, msg.id, &report(app, &r.bot_id, crate::db::now()), false);
+    } else {
+        app.enqueue(msg);
+    }
+    true
 }
 
 #[cfg(test)]
@@ -165,6 +202,24 @@ mod tests {
         let one = next_runs("0 9 * * *", 1).unwrap();
         assert_eq!((one.len(), &next_runs("0 9 * * *", 3).unwrap()[..1]), (1, &one[..]));
         assert!(one[0] > crate::db::now() && next_runs("0 0 30 2 *", 1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn missed_is_the_last_time_nobody_looked() {
+        let at = |d, h, mi| Local.with_ymd_and_hms(2026, 11, d, h, mi, 0).unwrap().timestamp() / 60;
+        let r = |cron: &str, enabled, ran: Option<i64>| crate::db::Routine {
+            condition: "always".into(), id: "r".into(), bot_id: "b".into(), name: "n".into(), cron: cron.into(), instruction: "i".into(),
+            enabled, last_run_at: ran.map(|m| m * 60_000 + 7), created_at: 0, catch_up: false,
+        };
+        let (off, on) = (at(14, 7, 0), at(16, 9, 0));
+        let daily = r("30 8 * * *", true, None);
+        assert_eq!(missed(&daily, off, on), Some(at(16, 8, 30)), "the last of three");
+        assert_eq!(missed(&daily, at(16, 8, 30), on), None, "that minute was looked at");
+        assert_eq!(missed(&daily, off, at(14, 8, 30)), None, "due now: it runs as usual");
+        assert_eq!(missed(&r("30 8 * * *", true, Some(at(16, 8, 30))), off, on), None, "it ran, under a version that doesn't note its minutes");
+        assert_eq!(missed(&r("30 8 * * *", false, None), off, on), None, "paused");
+        assert_eq!(missed(&r("bad", true, None), off, on), None);
+        assert_eq!(missed(&r("0 7 1 1 *", true, None), 0, on), Some(Local.with_ymd_and_hms(2026, 1, 1, 7, 0, 0).unwrap().timestamp() / 60), "a clock that was wrong: a year at most");
     }
 
     #[test]
