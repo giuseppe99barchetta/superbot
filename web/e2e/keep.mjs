@@ -104,6 +104,7 @@ for (const [W, H, phone] of [[1280, 800, false], [390, 844, true], [320, 568, tr
     const editor = p.locator("dialog.dlg[open]").first(); await editor.waitFor(); await p.waitForTimeout(300);
     ok(await reach(x), `${W} a notice over the routine editor`);
     ok(await reach(editor.getByRole("button", { name: "Close", exact: true })), `${W} the editor's Close stays free`);
+    if (W === 320) ok(await editor.evaluate((e) => e.scrollWidth <= e.clientWidth), `${W} the routine editor doesn't overflow sideways`, await editor.evaluate((e) => `${e.scrollWidth} in ${e.clientWidth}`));
     await editor.locator("footer").getByRole("button", { name: "Delete" }).click(); await p.locator("dialog.dlg-confirm[open]").waitFor(); await p.waitForTimeout(300);
     ok(await reach(x), `${W} and over the confirm on top of it`);
     for (const name of ["Cancel", "Delete routine"]) ok(await reach(p.locator("dialog.dlg-confirm[open]").getByRole("button", { name })), `${W} the confirm's ${name} stays free`);

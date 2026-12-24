@@ -120,7 +120,7 @@
 </dialog>
 
 <style>
-  .dlg-field select { min-height: 40px; padding: 8px 32px 8px 8px; border: 1px solid var(--line-strong); background-color: var(--bg-raised); border-radius: var(--r-sm); }
+  .dlg-field select { min-width: 0; min-height: 40px; padding: 8px 32px 8px 8px; border: 1px solid var(--line-strong); background-color: var(--bg-raised); border-radius: var(--r-sm); }
   .schedule-preview { padding: 10px 12px; background: var(--bg-sunken); border-radius: var(--r-sm); font-size: var(--t-sm); }
   .schedule-preview p, .schedule-preview ul { margin: 6px 0 0; color: var(--fg-dim); }
   .schedule-preview ul { padding-left: 18px; }
