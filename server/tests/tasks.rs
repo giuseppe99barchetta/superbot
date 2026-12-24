@@ -3187,7 +3187,8 @@ fn usage_is_recorded_per_run_and_shown() {
 /// Runs one message so the Bot's token shows up in `token`, and returns it as a header.
 fn bot_auth(s: &Server) -> String {
     let a = s.primary();
-    s.script(&a, r#"echo "$BOT_TOKEN" > "$FAKE_DIR/token"; say ok"#);
+    // Renamed into place: every later run of this Bot writes it again, while a test may be reading it.
+    s.script(&a, r#"echo "$BOT_TOKEN" > "$FAKE_DIR/token.new"; mv "$FAKE_DIR/token.new" "$FAKE_DIR/token"; say ok"#);
     s.user(&a, "token");
     s.idle();
     format!("Bearer {}", s.read("token").trim())
