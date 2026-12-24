@@ -602,12 +602,13 @@ html.has-titlebar .login { min-height: 0; }
 
 /* ---------- Phone: views as a row of tabs (the Bot list is the point of this screen) ---------- */
 @media (max-width: 720px) {
-  .side-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 4px 8px 8px; }
+  .side-nav { grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 4px; padding: 4px 8px 8px; }
   .side-nav .nav-item { position: relative; flex-direction: column; justify-content: flex-start; gap: 4px; min-height: 60px; padding: 10px 2px 6px;
     font-size: var(--t-xs); line-height: var(--lh-tight); text-align: center; }
   .side-nav .count { position: absolute; top: 4px; left: calc(50% + 6px); margin: 0; min-width: 18px; height: 18px; padding: 0 5px; }
   .side-nav .nav-meta { position: absolute; top: 3px; left: calc(50% + 5px); margin: 0; width: 14px; height: 14px; padding: 3px; box-sizing: border-box; overflow: hidden; color: transparent; } /* the dot stays; the words are still read */
 }
+@media (max-width: 359.98px) { .side-nav { gap: 0; padding-inline: 4px; } .side-nav .nav-item { padding-inline: 0; } } /* four tabs, each label on one line */
 
 /* ---------- Touch screens (iPhone, iPad): no focus zoom, 44px targets ---------- */
 @media (pointer: coarse) {

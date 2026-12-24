@@ -1,5 +1,5 @@
 // The Office (ADR 0030): mock API + SSE over the built app, an invented team. Needs `npm run build`; Playwright via env PW, axe-core via env AXE (optional). Screenshots to $SHOTS.
-// Run: node e2e/office.mjs [states|looks|small|relay|live|calm|lost|leak|quiet60|names|asks|trades|reach|card|phone|touch|fill|cpu ...]   (none = all; cpu goes last, alone)
+// Run: node e2e/office.mjs [states|looks|small|relay|live|calm|lost|leak|quiet60|names|asks|trades|reach|card|phone|touch|fill|menu|cpu ...]   (none = all; cpu goes last, alone)
 // To look at it yourself: node e2e/office.mjs serve   (one address for each scenario, until Ctrl+C)
 import http from "node:http"; import fs from "node:fs"; import path from "node:path"; import { execFileSync } from "node:child_process";
 const args = process.argv.slice(2), dist = new URL("../dist/", import.meta.url).pathname, shots = process.env.SHOTS ?? "shots";
@@ -246,6 +246,12 @@ G.fill = () => each([[1280, 800, "day", "light"], [1440, 900, "day", "dark"], [1
     await p.setViewportSize({ width: 1600, height: 1000 }); await wait(300); const r = await look(); ok(r.s < v.s && full(r), "a smaller window: it fits again", r); await p.keyboard.press("Tab"); await bot(p, "dev").focus(); await p.keyboard.press("0"); const a = (await look()).s; await p.keyboard.press("+"); const b = (await look()).s; ok(Number.isInteger(b) && b > a * 1.1, "+ goes to a whole size, and it shows", [a, b]);
     await p.setViewportSize({ width: 1920, height: 1080 }); await wait(300); ok((await look()).s === b, "zoomed by hand: a new window size leaves it alone"); await p.keyboard.press("0"); await p.keyboard.press("-"); ok((await look()).s === 2, "- too", (await look()).s); await tool(p, "Whole office"); ok(full(await look()), "Whole office fills it again"); }
   await end(); });
+/** The views are one row of tabs on a phone, with the Office and without. */
+G.menu = () => each([320, 360, 390, 720].flatMap((w) => [[w, true], [w, false]]), async ([width, on]) => {
+  const w = await world("day").listen(), c = await br.newContext({ viewport: { width, height: 700 }, isMobile: true, hasTouch: true }), p = await c.newPage(); w.office = on; await p.goto(w.url); await p.locator(".side-nav .count").waitFor(); await p.evaluate(() => document.fonts.ready);
+  const l = await p.$$eval(".side-nav .nav-item", (l) => l.map((e) => { const r = e.getBoundingClientRect(), t = [...e.children].find((x) => x.matches("span:not(.count, .nav-meta)")), g = document.createRange(); g.selectNodeContents(t); const q = g.getBoundingClientRect(); return { top: r.top, w: r.width, h: r.height, lines: g.getClientRects().length, inside: q.left >= r.left && q.right <= r.right }; })), n = `${width}, Office ${on ? "on" : "off"}`;
+  ok(l.length === (on ? 4 : 3) && new Set(l.map((x) => x.top)).size === 1, `${n}: one row`, l); ok(l.every((x) => x.w >= 44 && x.h >= 44 && x.lines === 1 && x.inside), `${n}: 44 px, each label whole on one line`, l); ok(!(await wide(p)), `${n}: no sideways scroll`);
+  ok(await p.evaluate(() => { const [a, b, t] = [".count", ".nav-meta", ".nav-item"].map((q) => document.querySelector(`.side-nav ${q}`).getBoundingClientRect()); return b.right <= a.left && a.right <= t.right && b.left >= t.left; }), `${n}: the dot and the number side by side, inside their tab`); await shot(p, `menu-${width}-${on ? "on" : "off"}`); await c.close(); w.stop(); });
 /** AC10. Alone, after the others: a busy machine would falsify it. */
 async function cpu() {
   const used = (root) => { const ps = execFileSync("ps", ["-eo", "pid,ppid"]).toString().trim().split("\n").slice(1).map((l) => l.trim().split(/\s+/).map(Number)), set = new Set([root]); for (let g = true; g; ) { g = false; for (const [p, pp] of ps) if (set.has(pp) && !set.has(p)) { set.add(p); g = true; } } let t = 0; for (const p of set) try { const s = fs.readFileSync(`/proc/${p}/stat`, "utf8").split(") ")[1].split(" "); t += +s[11] + +s[12]; } catch {} return t / 100; };
