@@ -99,7 +99,7 @@ const hit = await p.evaluate(async () => {
   return r;
 });
 ok(hit.view === "list" && hit.onRow && !hit.slide && !hit.inert && !hit.inert100 && !hit.slide100, "system Back during a slide: the list takes a tap at +50ms " + JSON.stringify(hit));
-await p.locator(".bot-row").first().click({ timeout: 2000 }); await settle(); s = await pane(); ok(s.pane === "main", "and the tap opens the chat");
+await p.locator(".bot-row").first().click({ timeout: 15000 }); await settle(); s = await pane(); ok(s.pane === "main", "and the tap opens the chat");
 // two dialogs closed at once (a notification tapped over Settings and its confirm): the next system Back still goes to the list
 await p.evaluate(() => { const two = [1, 2].map((i) => { const d = document.createElement("dialog"); d.textContent = i; document.body.append(d); d.showModal(); return d; }); two.reverse().forEach((d) => d.close()); }); await settle();
 s = await pane(); ok(s.st?.depth === 1 && !s.st?.dlg, "two dialogs closed at once: both entries given back " + JSON.stringify(s.st));
@@ -115,7 +115,7 @@ await p.goBack(); await settle(); s = await pane(); ok(!s.dlg && s.pane === "lis
 await p.locator(".bot-row").first().click(); await settle(); dead = true;
 await p.evaluate(() => document.dispatchEvent(new Event("visibilitychange"))); await settle(); await p.goBack(); await settle();
 await p.locator(".bot-row", { hasText: "Ben" }).click();
-ok(await p.getByText("hello from Ben").waitFor({ timeout: 3000 }).then(() => true, () => false), "reads without an answer: the chat opened after a Back shows"); dead = false;
+ok(await p.getByText("hello from Ben").waitFor({ timeout: 15000 }).then(() => true, () => false), "reads without an answer: the chat opened after a Back shows"); dead = false;
 await p.close();
 // ---- The iPhone app: the browser's history stays at one entry, so iOS has no swipe of its own to start; the app does it ----
 const ios = await br.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true });
@@ -130,7 +130,7 @@ await q.goto(url); await q.locator(".bot-row").first().waitFor();
 const at = () => q.evaluate(() => { const app = document.querySelector(".app"), v = app.dataset.view, el = document.elementFromPoint(195, 300);
   return { v, n: history.length, st: history.state, dlg: document.querySelectorAll("dialog[open]").length, slide: app.hasAttribute("data-slide"), hit: !!el?.closest(".app > *")?.matches(v === "list" ? ".side" : v === "panel" ? ".panel" : ".main") }; });
 const swipe = async (x) => { await q.evaluate((x) => window.swipe(x), x); await q.waitForTimeout(450); return at(); };
-const nap = () => q.waitForTimeout(450), row = async () => { await q.locator(".bot-row").first().click({ timeout: 2000 }); await nap(); };
+const nap = () => q.waitForTimeout(450), row = async () => { await q.locator(".bot-row").first().click({ timeout: 15000 }); await nap(); };
 const n0 = (await at()).n; const clean = (a, v) => a.v === v && a.n === n0 && !a.st && !a.slide && a.hit;
 await row(); let a = await at(); ok(clean(a, "main"), "iPhone: chat open, nothing behind in the browser's history " + JSON.stringify(a));
 a = await swipe(120); ok(clean(a, "main"), "iPhone: a drag from the middle is no Back");

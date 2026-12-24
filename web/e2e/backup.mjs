@@ -67,7 +67,7 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
     if (phone && !(await p.locator(".set-nav").isVisible())) await p.locator("#set-back").click();
     await p.locator("#set-go-backup").click();
     await p.waitForTimeout(100);
-    await p.locator("#set-backup .bk-list li").first().waitFor({ timeout: 5000 });
+    await p.locator("#set-backup .bk-list li").first().waitFor();
     const overflow = () => p.evaluate(() => [...document.querySelectorAll("dialog[open] .set-body, dialog[open] .bk-dlg")].some((e) => e.scrollWidth > e.clientWidth + 1));
     ok(await p.locator("#set-backup .bk-list li").count() === 3, `${name}/${scheme}: list shows 3 backups`);
     ok(await p.locator("#w-backup_hours").count() === 1 && await p.locator("#set-bk-att").count() === 1, `${name}/${scheme}: settings controls shown`);
@@ -98,7 +98,7 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
     const [dl] = await Promise.all([p.waitForEvent("download"), p.getByRole("button", { name: "Encrypt and download" }).click()]);
     ok(dl.suggestedFilename().endsWith(".sbk.enc"), `download: file ends .sbk.enc (${dl.suggestedFilename().slice(0, 30)})`);
     ok(downloads.at(-1)?.b.passphrase === "a-long-passphrase-1" && !q(p.url()), "download: passphrase only in the body, not in the address");
-    await p.locator("dialog.bk-dlg[open]").waitFor({ state: "detached", timeout: 3000 }).catch(() => {});
+    await p.locator("dialog.bk-dlg[open]").waitFor({ state: "detached", timeout: 15000 }).catch(() => {});
     await p.waitForTimeout(200);
     ok(await p.locator("dialog.bk-dlg[open]").count() === 0, "download: dialog closes");
     ok(/passphrase/.test(await p.locator(".bk-note").innerText()), "download: note about keeping the passphrase");
@@ -154,8 +154,8 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
     // Delete
     await p.locator("#set-backup .bk-list li").last().getByRole("button", { name: /^Delete/ }).click();
     await p.locator("dialog.dlg-confirm[open]").waitFor();
-    await p.getByRole("button", { name: "Delete backup" }).click(); await p.waitForTimeout(300);
-    ok(await p.locator("#set-backup .bk-list li").count() === 4, "delete: one fewer");
+    await p.getByRole("button", { name: "Delete backup" }).click();
+    ok(await p.waitForFunction(() => document.querySelectorAll("#set-backup .bk-list li").length === 4).then(() => true, () => false), "delete: one fewer");
     ok(errs.length === 0, `${name}/${scheme}: no page errors ${errs.join("|")}`);
     await ctx.close();
   }

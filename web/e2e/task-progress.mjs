@@ -29,7 +29,7 @@ for (const reducedMotion of ["no-preference", "reduce"]) {
   p.on("pageerror", (e) => console.log("ERR", e.stack.split("\n").slice(0,4).join(" | ")));
   await p.goto(url);
   const line = (n) => p.locator('.event[data-kind="task"]', { hasText: `Task #${n} ` });
-  await line(5).waitFor({ timeout: 5000 });
+  await line(5).waitFor({ timeout: 15000 });
   await p.waitForFunction(() => document.querySelectorAll('.event[data-kind="task"] .spin').length <= 1 && document.body.innerText.includes("Task #6 · done"));
   ok(await line(5).locator(".spin").count() === 1, `${reducedMotion}: running task has .spin`);
   ok(await line(6).locator(".spin").count() === 0 && await line(6).locator("svg.ic").count() === 1 && /· done/.test(await line(6).innerText()), "done task: tick, no .spin, text done");

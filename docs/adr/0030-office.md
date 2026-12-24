@@ -8,8 +8,9 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
 
 ## Decision
 
-- **A view of the web app**, "Office", next to the Bridge. No new service, route, table or dependency (one column, below); no model call. It is a setting, off by default, and needs `AUTH_PASSWORD` to be turned on.
+- **A view of the web app**, "Office", next to the Bridge. No new service, route or dependency (one column and one table, below); no model call. It is a setting, off by default, and needs `AUTH_PASSWORD` to be turned on.
 - **botd tells one word about each run** (`server/src/activity.rs`): the adapters say when a tool starts and when it ends, a table turns the tool and its command into a word like `testing`. The command itself never leaves the server that way. An unknown command is "at the terminal", never "coding"; one that writes only documents (`.md`, `.txt`, `.csv`, `.log` and the like, by the ending of the name) is "writing".
+- **The words are kept for 30 days** in the table `activity` (run, Bot, word, time): a row at a run's start, one at each new word, and `end`. Nothing reads it yet: it is there for a replay of the day. A run cut off by a crash has no `end`; the notice of the next start has the time.
 - **Only the development room codes**: elsewhere, changing files of any kind is called by the room's trade (server "configuring", homelab "automating", creative "designing", all others "writing"). The page decides it (`craft` in `lib/office.ts`); the server's word stays the same.
 - **Everything else was there already**: states, tasks, cards, limits. `lib/office.ts` turns them into one state for each Bot, first match wins: offline, needs you, at work, limit, failed, done, idle. It is a pure function, with tests.
 - **A passage of work is shown once, and only if it happened while you were looking.** After a lost connection or a page that slept, people are simply where they are now.

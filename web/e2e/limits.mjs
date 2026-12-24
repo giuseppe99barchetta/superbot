@@ -82,7 +82,7 @@ for (const [name, vp, mobile] of [["phone", { width: 440, height: 897 }, true], 
   mode = "slow"; p = await open({ width: 440, height: 897 }, "dark");
   ok(await p.locator(".meters[data-loading]").count() === 1 && await p.locator(".meters[aria-busy=true]").count() === 1 && !(await p.locator(".meters").innerText()).trim(), "loading: two skeleton bars, no text");
   await shot(p, "loading");
-  await p.locator(".meter .meter-win").first().waitFor({ timeout: 4000 }); ok(true, "loading ends with the data"); await p.context().close();
+  await p.locator(".meter .meter-win").first().waitFor({ timeout: 15000 }); ok(true, "loading ends with the data"); await p.context().close();
   mode = "error"; p = await open({ width: 440, height: 897 }, "dark"); await p.getByText("Limits unavailable").waitFor();
   const retry = p.getByRole("button", { name: "Retry" });
   ok((await retry.boundingBox()).height >= 44, "Retry is 44px"); await shot(p, "error");

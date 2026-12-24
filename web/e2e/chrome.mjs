@@ -23,6 +23,8 @@ const srv = http.createServer((q, r) => {
 const url = `http://127.0.0.1:${srv.address().port}/`;
 let fails = 0; const ok = (c, m) => { console.log(c ? "ok  " : "FAIL", m); if (!c) fails++; };
 const br = await chromium.launch();
+// Things are measured where they stop, not on the way there: the animations end first, however long it takes here (a spinner never does).
+const still = (p) => p.evaluate(() => Promise.all(document.getAnimations().filter((a) => a.effect.getComputedTiming().endTime !== Infinity).map((a) => a.finished.catch(() => {}))));
 const state = (p) => p.evaluate(async () => { // body background, active theme-color, background of the visible pane (as rgb)
   const c = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
   const rgb = (v) => { c.fillStyle = "#000"; c.fillStyle = v; c.fillRect(0, 0, 1, 1); return [...c.getImageData(0, 0, 1, 1).data.slice(0, 3)].map((n) => n.toString(16).padStart(2, "0")).join(""); };
@@ -83,6 +85,7 @@ for (const scheme of ["dark", "light"]) {
   await (await ctx.newCDPSession(p)).send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 59, bottom: 34, left: 0, right: 0 } });
   await p.goto(url); await p.locator(".bot-row").first().waitFor(); await p.waitForTimeout(150);
   const check = async (tag) => {
+    await still(p);
     const g = await p.evaluate(() => {
       // the open sheet (rounded: subpixel from its open animation), or the body; the status bar covers layout y 0..59
       const box = [...document.querySelectorAll("dialog[open]")].pop() ?? document.body, r = box.getBoundingClientRect();
@@ -107,7 +110,7 @@ for (const scheme of ["dark", "light"]) {
   await p.keyboard.press("Escape"); await p.waitForTimeout(300);
   await p.getByRole("button", { name: "New Bot" }).click(); await p.waitForTimeout(300); await scrollAll(); await check("New Bot sheet");
   await p.keyboard.press("Escape"); await p.waitForTimeout(300);
-  await p.evaluate(() => { const d = document.querySelector("dialog.dlg"); d.showModal(); }); await p.waitForTimeout(200); await scrollAll(); await check("dlg sheet");
+  await p.evaluate(() => { [...document.querySelectorAll("dialog.dlg:not(.dlg-confirm)")].find((d) => !d.parentElement.closest("dialog")).showModal(); }); await p.waitForTimeout(200); await scrollAll(); await check("dlg sheet");
   if (process.env.OUT) await p.screenshot({ path: path.join(process.env.OUT, `iphone-${scheme}-dlg.png`) });
   await ctx.close();
 }
@@ -125,10 +128,10 @@ for (const [H, kb] of [[897, false], [897, true], [956, false], [956, true]]) {
   const p = await ctx.newPage(); const tag = `PWA 440x${H}`;
   await (await ctx.newCDPSession(p)).send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 59, bottom: 34, left: 0, right: 0 } });
   await p.goto(url); await p.locator(".bot-row").first().waitFor(); await p.waitForTimeout(150);
-  const b = () => p.evaluate(() => { const lvh = document.createElement("div"); lvh.style.cssText = "position:fixed;height:100lvh"; document.body.append(lvh);
+  const b = () => still(p).then(() => p.evaluate(() => { const lvh = document.createElement("div"); lvh.style.cssText = "position:fixed;height:100lvh"; document.body.append(lvh);
     const r = { body: document.body.getBoundingClientRect().bottom, ih: innerHeight, lvh: lvh.getBoundingClientRect().height, scroll: document.documentElement.scrollHeight - innerHeight, kb: document.documentElement.hasAttribute("data-kb"),
       dock: document.querySelector(".dock")?.getBoundingClientRect().bottom, comp: document.querySelector(".composer")?.getBoundingClientRect().bottom };
-    lvh.remove(); return r; });
+    lvh.remove(); return r; }));
   const roots = () => p.evaluate(() => [document.documentElement, document.body].map((e) => e.getAttribute("style") ?? "").join(" | "));
   if (!kb) {
     const g = await b(); ok(g.body === Math.max(g.ih, g.lvh) && g.scroll === 0, `${tag} home: body bottom ${g.body} (innerHeight ${g.ih}, lvh ${g.lvh}), page scroll ${g.scroll}`);
@@ -137,8 +140,8 @@ for (const [H, kb] of [[897, false], [897, true], [956, false], [956, true]]) {
     await p.locator(".bot-row").nth(3).click(); await p.waitForTimeout(450);
     const d = await b(); ok(d.dock === d.ih && d.ih - d.comp === 34, `${tag} chat: dock bottom ${d.dock}, composer ${d.ih - d.comp}px above the bottom edge`);
     await p.getByRole("button", { name: "Back to Bots" }).click(); await p.waitForTimeout(450);
-    await p.getByRole("button", { name: "Settings" }).click(); await p.waitForTimeout(300);
-    const s = await p.evaluate(() => [Math.round(document.querySelector("dialog.dialog[open]").getBoundingClientRect().bottom), innerHeight]); // subpixel from the open animation
+    await p.getByRole("button", { name: "Settings" }).click(); await p.waitForTimeout(300); await still(p);
+    const s = await p.evaluate(() => [Math.round(document.querySelector("dialog.dialog[open]").getBoundingClientRect().bottom), innerHeight]);
     ok(s[0] === s[1], `${tag} Settings: sheet bottom ${s[0]} of ${s[1]}`);
   } else { // keyboard: the layout viewport shrinks to 479 (real iPhone numbers) with the composer focused
     await p.locator(".bot-row").nth(3).click(); await p.waitForTimeout(450);

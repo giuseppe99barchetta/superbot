@@ -318,7 +318,7 @@ pub struct Options {
     pub escalate: bool,
     /// With `continue`: why the last attempt failed (router v2 signal code).
     pub signal: Option<String>,
-    /// Already decided (a retry, or a continue the Bot asked for): stored with the task, in its transaction.
+    /// Already decided (a retry, or a continue the Bot asked for or on another harness): stored with the task, in its transaction.
     #[serde(skip)]
     pub route: Option<Route>,
     /// Router v2 fallback: set by the server only, never by the asker.
@@ -1058,6 +1058,12 @@ impl Db {
             -- What each session of a harness that fixes its system prompt was last told, as a hash per part (see prompt.rs).
             CREATE TABLE IF NOT EXISTS session_prompt (session_id TEXT PRIMARY KEY, hashes TEXT NOT NULL, time_ms INTEGER NOT NULL, updated_at INTEGER NOT NULL);",
         )?;
+        // What each run did and when (ms): a row at its start, one when the word of activity.rs changes, and "end".
+        // `run_id` is its message, or its task. No "end" if botd was killed: then the notice of the next start says it.
+        c.execute_batch(
+            "CREATE TABLE IF NOT EXISTS activity (run_id INTEGER NOT NULL, bot_id TEXT NOT NULL, does TEXT NOT NULL, at INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS activity_time ON activity(at);",
+        )?;
         // The id the browser gives a message, so a repeated post makes no second one. Its own table: a rollback ignores it.
         c.execute_batch(
             "CREATE TABLE IF NOT EXISTS client_ids (bot_id TEXT NOT NULL, client_id TEXT NOT NULL,
@@ -1714,8 +1720,8 @@ impl Db {
                 add_signal(&tx, m.id, code, Some(&text.chars().take(300).collect::<String>()), "asker")?;
             }
         }
-        // It carries the user's notes on the task it continues: what waits for that work waits for this one now.
-        if let (Some(old), false) = (o.continues, o.notes.is_empty()) {
+        // The server makes it go on (the user's notes, a stronger model, the other harness): what waits for that work waits for this one now.
+        if let Some(old) = o.continues.filter(|_| o.route.is_some() || !o.notes.is_empty()) {
             tx.execute("UPDATE tasks SET after_id = ?1 WHERE after_id = ?2 AND status = 'queued' AND id != ?1", [m.id, old])?;
             carry_notes(&tx, &o.notes, m.id)?;
         }
@@ -2442,6 +2448,17 @@ impl Db {
     /// Forgets sessions not used since `before` (ms): one that comes back is sent what it may have missed, once.
     pub fn prune_prompt_seen(&self, before: i64) {
         self.c().execute("DELETE FROM session_prompt WHERE updated_at < ?", [before]).unwrap();
+    }
+
+    /// Keeps what a run does from `at` (ms) on. History only: a failed write must not stop the run.
+    pub fn add_activity(&self, run: i64, bot: &str, does: &'static str, at: i64) {
+        if let Err(e) = self.c().execute("INSERT INTO activity (run_id, bot_id, does, at) VALUES (?, ?, ?, ?)", params![run, bot, does, at]) {
+            eprintln!("runner: the activity of run {run} wasn't kept: {e}");
+        }
+    }
+
+    pub fn prune_activity(&self, before: i64) {
+        self.c().execute("DELETE FROM activity WHERE at < ?", [before]).unwrap();
     }
 
     /// Drops the per-call rows older than `before` (ms). The run rows stay.
@@ -4010,6 +4027,30 @@ mod tests {
         assert_eq!([Start::CatchUp, Start::RunNow].map(|s| start(&r, s)), [false, false], "paused meanwhile");
         let messages: i64 = db.c().query_row("SELECT count(*) FROM messages", [], |r| r.get(0)).unwrap();
         assert_eq!(messages, 5);
+    }
+
+    /// An older database gets the table empty, a second start keeps what is in it, and only what is past its time goes.
+    #[test]
+    fn an_older_database_gets_the_activity_history() {
+        let path = std::env::temp_dir().join(format!("botd-activity-{}.sqlite", std::process::id()));
+        for schema in [include_str!("../tests/old_schema.sql"), include_str!("../tests/release_schema.sql")] {
+            let _ = std::fs::remove_file(&path);
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(schema).unwrap();
+            c.execute("INSERT INTO bots (id, name, color, shape, harness, created_at) VALUES ('b', 'B', '', '', 'claude', 1)", []).unwrap();
+            c.execute("INSERT INTO messages (id, bot_id, role, text, created_at) VALUES (7, 'b', 'user', 'hi', 1)", []).unwrap();
+            drop(c);
+            let n = |db: &Db, sql: &str| db.c().query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+            let db = Db::open(&path).unwrap();
+            assert_eq!(n(&db, "SELECT count(*) FROM activity"), 0);
+            db.add_activity(7, "b", "thinking", 100);
+            db.add_activity(7, "b", "end", 200);
+            drop(db);
+            let db = Db::open(&path).unwrap();
+            db.prune_activity(200);
+            assert_eq!((n(&db, "SELECT count(*) FROM activity"), n(&db, "SELECT at FROM activity"), n(&db, "SELECT count(*) FROM messages WHERE id = 7")), (1, 200, 1));
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 
     /// An update never turns night work on, and the version before still adds tasks.

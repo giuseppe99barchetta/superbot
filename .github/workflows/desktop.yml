@@ -23,6 +23,13 @@ jobs:
         shell: bash
         run: |
           test "${GITHUB_REF_NAME#desktop-v}" = "$(sed -n 's/^  "version": "\(.*\)",/\1/p' desktop/app/tauri.conf.json)"
+      # The version's section of desktop/CHANGELOG.md: the text of the release and of latest.json.
+      - name: Release notes
+        id: notes
+        shell: bash
+        run: |
+          notes="$(bash desktop/release-notes.sh "${GITHUB_REF_NAME#desktop-v}")"
+          printf 'body<<END_OF_NOTES\n%s\nEND_OF_NOTES\n' "$notes" >> "$GITHUB_OUTPUT"
       # A commit of master, as its README asks: those of the `stable` branch get garbage-collected.
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
         with:
@@ -61,4 +68,5 @@ jobs:
           tauriScript: tauri
           tagName: ${{ github.ref_name }}
           releaseName: "SuperBot desktop ${{ github.ref_name }}"
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false

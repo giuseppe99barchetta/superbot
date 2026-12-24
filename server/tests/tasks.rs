@@ -20,6 +20,7 @@ echo "start $BOT_RUN $BOT_ID $SESSION $PWD" >> "$FAKE_DIR/log"
 trap 'echo "end $BOT_RUN" >> "$FAKE_DIR/log"' EXIT
 say() { printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$1"; }
 mark() { : > "$FAKE_DIR/$1"; }
+keep_token() { echo "$BOT_TOKEN" > "$FAKE_DIR/token.$$"; mv "$FAKE_DIR/token.$$" "$FAKE_DIR/token"; } # in one step: a test or another run may be at it
 await() { n=0; while [ ! -e "$FAKE_DIR/$1" ] && [ $n -lt 1000 ]; do sleep 0.02; n=$((n+1)); done; }
 echo $$ >> "$FAKE_DIR/pids"
 if [ -e "$FAKE_DIR/$BOT_ID.sh" ]; then . "$FAKE_DIR/$BOT_ID.sh"; else say ok; fi
@@ -2319,7 +2320,7 @@ fn without_telegram_no_curl_runs() {
 
 /// Starts `botctl approve` the way a Bot does, from its run, and returns its card.
 fn approval(s: &Server, bot: &str) -> Value {
-    s.script(bot, r#"echo "$BOT_TOKEN" > "$FAKE_DIR/token"; botctl approve "Delete the old backups"; echo $? > "$FAKE_DIR/exit"; say finished"#);
+    s.script(bot, r#"keep_token; botctl approve "Delete the old backups"; echo $? > "$FAKE_DIR/exit"; say finished"#);
     s.user(bot, "clean up");
     let open = || s.messages(bot).into_iter().find(|m| m["question"]["approval"] == json!(true) && m["question"]["picked"].is_null());
     until("the card", || open().is_some());
@@ -2375,7 +2376,7 @@ fn an_approval_for_the_whole_request_reaches_its_tasks_only() {
     let older = s.user(&a, "older request");
     s.idle();
     // `$1` after the approval, from the same run: nothing it can move, and both tasks.
-    s.script(&a, &format!(r#"if [ ! -e "$FAKE_DIR/asked" ]; then mark asked; echo "$BOT_TOKEN" > "$FAKE_DIR/token"; (await card; botctl thread {older} 2> "$FAKE_DIR/early") &
+    s.script(&a, &format!(r#"if [ ! -e "$FAKE_DIR/asked" ]; then mark asked; keep_token; (await card; botctl thread {older} 2> "$FAKE_DIR/early") &
         botctl approve --work "Push branch x and deploy it"; echo $? > "$FAKE_DIR/exit"; wait
         botctl thread {older} 2> "$FAKE_DIR/moved"; botctl delegate Ben build > "$FAKE_DIR/ben.id"; botctl delegate Cy review --after "$(grep -o '#[0-9]*' "$FAKE_DIR/ben.id" | head -1 | tr -d '#')" > /dev/null; fi; say ok"#));
     s.script(&b, r#"botctl approved > "$FAKE_DIR/ben"; say ok"#);
@@ -2409,7 +2410,7 @@ fn an_approval_for_the_whole_request_reaches_its_tasks_only() {
 
     // A restart keeps it. Only the user withdraws it, once; a Bot reads it only from a run of its own that goes on.
     s.restart("TERM");
-    s.script(&a, r#"echo "$BOT_TOKEN" > "$FAKE_DIR/token"; botctl approved > "$FAKE_DIR/later"; say ok"#); // a new one at each start
+    s.script(&a, r#"keep_token; botctl approved > "$FAKE_DIR/later"; say ok"#); // a new one at each start
     s.reply(&a, "go on", ship);
     s.idle();
     assert!(s.read("later").contains("Push branch x"), "{}", s.read("later"));
@@ -3187,8 +3188,7 @@ fn usage_is_recorded_per_run_and_shown() {
 /// Runs one message so the Bot's token shows up in `token`, and returns it as a header.
 fn bot_auth(s: &Server) -> String {
     let a = s.primary();
-    // Renamed into place: every later run of this Bot writes it again, while a test may be reading it.
-    s.script(&a, r#"echo "$BOT_TOKEN" > "$FAKE_DIR/token.new"; mv "$FAKE_DIR/token.new" "$FAKE_DIR/token"; say ok"#);
+    s.script(&a, r#"keep_token; say ok"#);
     s.user(&a, "token");
     s.idle();
     format!("Bearer {}", s.read("token").trim())
@@ -4000,7 +4000,7 @@ fn version_without_updates_configured() {
 fn only_the_user_starts_an_update() {
     let (s, tip) = update_server(&[("AUTH_PASSWORD", "pw")]);
     let a = s.primary();
-    s.script(&a, r#"echo "$BOT_TOKEN" > "$FAKE_DIR/token"; say ok"#);
+    s.script(&a, r#"keep_token; say ok"#);
     s.user(&a, "token");
     s.idle();
     let v = s.json("GET", "/api/version", Value::Null);
@@ -4140,7 +4140,7 @@ fn update_log_never_follows_a_link() {
 
 /// `botctl update` from a Bot's run; returns its card.
 fn update_card(s: &Server, bot: &str) -> Value {
-    s.script(bot, r#"echo "$BOT_TOKEN" > "$FAKE_DIR/token"; botctl update > "$FAKE_DIR/out" 2>&1; echo $? > "$FAKE_DIR/exit"; say finished"#);
+    s.script(bot, r#"keep_token; botctl update > "$FAKE_DIR/out" 2>&1; echo $? > "$FAKE_DIR/exit"; say finished"#);
     s.user(bot, "update yourself");
     let open = || s.messages(bot).into_iter().find(|m| m["question"]["approval"] == json!(true) && m["question"]["picked"].is_null());
     until("the card", || open().is_some());
@@ -5505,7 +5505,7 @@ fn connectors_are_off_for_new_bots_and_only_the_user_turns_them_on() {
     s.idle();
     assert!(last(&ben).contains("--strict-mcp-config"));
     let a = s.primary();
-    s.script(&a, r#"case "$PROMPT" in *token) echo "$BOT_TOKEN" > "$FAKE_DIR/token";; esac; case "$PROMPT" in *hand) botctl delegate Ben "do it";; esac; say ok"#);
+    s.script(&a, r#"case "$PROMPT" in *token) keep_token;; esac; case "$PROMPT" in *hand) botctl delegate Ben "do it";; esac; say ok"#);
     let runs = s.read("args").lines().filter(|l| l.starts_with(&ben)).count();
     s.user(&a, "hand");
     until("the task", || s.read("args").lines().filter(|l| l.starts_with(&ben)).count() > runs);
@@ -8714,6 +8714,75 @@ fn a_note_goes_up_with_an_escalation() {
     assert_eq!(s.notes(&b), [sent("after", "sent", true)]);
 }
 
+/// What a run does is kept: its start, each new word and its end, for a chat and a task, and no word of the command.
+#[test]
+fn what_each_run_does_is_kept() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    let tool = |id: &str, cmd: &str| format!(r#"echo '{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"{id}","name":"Bash","input":{{"command":"{cmd}"}}}}]}}}}'; echo '{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"{id}","content":"x"}}]}}}}'"#);
+    let run = format!("{}; {}; say ok", tool("1", "cargo test MARK"), tool("2", "ls"));
+    s.script(&a, &run);
+    s.script(&b, &run);
+    let chat = s.user(&a, "hi");
+    let task = s.delegate(&a, &["Ben", "work"]);
+    s.delivered_later(&a, task);
+    s.idle();
+    for (run, bot) in [(chat, &a), (task, &b)] {
+        let db = s.db();
+        let mut q = db.prepare("SELECT does, at, bot_id FROM activity WHERE run_id = ? ORDER BY rowid").unwrap();
+        let rows: Vec<(String, i64, String)> = q.query_map([run], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect();
+        assert_eq!(rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["thinking", "testing", "thinking", "reading", "thinking", "end"]);
+        assert!(rows.is_sorted_by_key(|r| r.1) && rows.iter().all(|r| r.2 == *bot && r.1 > db_now() - 60_000), "{rows:?}");
+    }
+}
+
+/// A task that goes up to a stronger model hasn't given its result yet: what waits for it waits for the one that goes on.
+#[test]
+fn what_waits_for_an_escalated_task_waits_for_the_one_that_goes_on() {
+    let s = Server::start();
+    let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cat"));
+    s.router(&routing(r#""Ben""#));
+    s.script(&b, r#"case "$PROMPT" in *"previous attempt"*) await finish; say finished;; *) await go; botctl escalate "too hard" > /dev/null; say half;; esac"#);
+    let one = s.delegate(&a, &["Ben", "Write the changelog"]);
+    let two = s.delegate(&a, &["--after", &one.to_string(), "Cat", "check"]);
+    let three = s.delegate(&a, &["--after", &two.to_string(), "Cat", "publish"]);
+    s.mark("go");
+    let up = s.delivered_later(&a, one);
+    let next = continues(&s, one)[0];
+    assert!(up.contains(&format!("- Task #{next} (Ben)")) && !up.contains(&format!("#{two}")), "{up}");
+    assert_eq!((s.task(two).0, s.task(three).0, s.runs(&c).len()), ("queued".into(), "queued".into(), 0));
+    s.mark("finish");
+    s.delivered_later(&a, three);
+    s.idle();
+    let runs = s.runs(&c);
+    assert!(runs[0].contains(&format!("Result of task #{next}, which this one waited for: finished")) && !runs[0].contains("half"), "{runs:?}");
+    assert_eq!((runs.len(), s.task(two).0, s.task(three).0), (2, "done".into(), "done".into()));
+}
+
+/// The same at a usage limit met halfway, when the work goes on on the other harness: nothing that waits is cancelled.
+#[test]
+fn what_waits_for_a_task_that_changes_harness_waits_for_the_one_that_goes_on() {
+    let s = Server::with(dir_with_codex(), &[]);
+    let (a, d, c) = (s.primary(), s.bot("Dan"), s.bot_on("Cat", "pi")); // not on Claude, which then rests for 5 hours
+    s.router(&routing_v2(r#""Dan""#).replacen("[fallback]\nenabled = false", "[fallback]\nenabled = true\n[fallback.harnesses]\nclaude = [\"codex\"]", 1));
+    s.calm();
+    let tool = r#"printf '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}\n'"#;
+    let long = claude_limit(r#"Claude AI usage limit reached|'$(($(date +%s) + 18000))'"#);
+    let codex = r#"echo '{"type":"thread.started","thread_id":"cx-1"}'; echo '{"type":"item.completed","item":{"type":"agent_message","text":"on codex"}}'; echo '{"type":"turn.completed"}'"#;
+    s.script(&d, &format!(r#"case "$0" in *codex) {codex};; *) await go; {tool}; {long};; esac"#));
+    let one = s.delegate(&a, &["Dan", "Write the docs"]);
+    let two = s.delegate(&a, &["--after", &one.to_string(), "Cat", "check"]);
+    s.script(&c, r#"echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"checked"}]}}'"#);
+    s.mark("go");
+    let failed = s.delivered_later(&a, one);
+    let next = continues(&s, one)[0];
+    assert!(failed.contains(&format!("it goes on as task #{next} on codex")) && !failed.contains("Cancelled"), "{failed}");
+    s.delivered_later(&a, two);
+    assert_eq!((s.task(one).0, s.task(next).0, s.task(two).0), ("failed".into(), "done".into(), "done".into()));
+    let prompt = s.runs(&c).pop().unwrap();
+    assert!(prompt.contains(&format!("Result of task #{next}, which this one waited for: on codex")), "{prompt}");
+}
+
 #[test]
 fn notes_that_wait_in_the_chats_queue_count_too() {
     let s = Server::start();
@@ -8909,7 +8978,7 @@ fn what_is_left_for_the_user_is_done_once_and_only_by_them() {
     let a = s.primary();
     let far = (chrono::Local::now() + chrono::Duration::days(20)).format("%Y-%m-%d").to_string();
     s.script(&a, &format!(r#"case "$PROMPT" in
-        *"look around"*) echo "$BOT_TOKEN" > "$FAKE_DIR/token"
+        *"look around"*) keep_token
             botctl pending add "Renew the MARK key" > "$FAKE_DIR/one"; botctl pending add "renew  the mark KEY" > "$FAKE_DIR/again"
             botctl pending add --until {far} "Clean the old copies" > "$FAKE_DIR/two"
             botctl pending add "The router password is LEAK-hunter2" 2> "$FAKE_DIR/secret"; botctl pending add --help 2> "$FAKE_DIR/help"
@@ -9001,7 +9070,7 @@ fn without_a_password_the_page_still_works_the_pending_list() {
 fn a_change_by_a_bot_does_not_give_it_the_users_request() {
     let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
     let a = s.primary();
-    s.script(&a, r#"echo "$BOT_TOKEN" > "$FAKE_DIR/token"; botctl pending add "Look at the plan" > /dev/null; say ok"#);
+    s.script(&a, r#"keep_token; botctl pending add "Look at the plan" > /dev/null; say ok"#);
     s.user(&a, "PRIVATE words");
     s.idle();
     let bearer = format!("Bearer {}", s.read("token").trim());
@@ -9016,7 +9085,7 @@ fn a_change_by_a_bot_does_not_give_it_the_users_request() {
 fn a_page_left_behind_cannot_start_a_pending_item_again() {
     let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
     let a = s.primary();
-    s.script(&a, r#"echo "$BOT_TOKEN" > "$FAKE_DIR/token"; botctl pending add "Ship it" --until 2099-01-01 > /dev/null; say ok"#);
+    s.script(&a, r#"keep_token; botctl pending add "Ship it" --until 2099-01-01 > /dev/null; say ok"#);
     s.user(&a, "go");
     s.idle();
     s.script(&a, "say ok");
@@ -9051,7 +9120,7 @@ fn a_page_left_behind_cannot_start_a_pending_item_again() {
 fn a_pending_change_answers_with_what_it_wrote_and_not_with_the_next_one() {
     let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
     let a = s.primary();
-    s.script(&a, r#"echo "$BOT_TOKEN" > "$FAKE_DIR/token"; botctl pending add "Ship it" --until 2099-01-01 > /dev/null; say ok"#);
+    s.script(&a, r#"keep_token; botctl pending add "Ship it" --until 2099-01-01 > /dev/null; say ok"#);
     s.user(&a, "go");
     s.idle();
     s.script(&a, "say ok");
@@ -9114,7 +9183,7 @@ fn a_pending_change_answers_with_what_it_wrote_and_not_with_the_next_one() {
 fn the_pending_list_shows_what_was_approved_in_advance() {
     let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
     let a = s.primary();
-    s.script(&a, r#"echo "$BOT_TOKEN" > "$FAKE_DIR/token"; botctl approve --work "Push branch MARK" > /dev/null; say ok"#);
+    s.script(&a, r#"keep_token; botctl approve --work "Push branch MARK" > /dev/null; say ok"#);
     let ship = s.user(&a, "ship it");
     let grants = || page(&s, "GET", "/api/pending", Value::Null).1["grants"].clone();
     let card = || s.messages(&a).into_iter().find(|m| m["question"]["work"] == json!(true));
@@ -9196,7 +9265,7 @@ fn a_secret_is_only_in_its_file_and_in_the_command_that_uses_it() {
 fn only_the_users_pages_and_the_chosen_bots_run_get_at_a_secret() {
     let (s, a) = secret_server();
     let b = s.bot("Ben");
-    let keep = r#"printf '%s %s %s' "$BOT_TOKEN" "$BOT_RUN" "$BOT_RUN_KEY" > "$FAKE_DIR/run-$BOT_ID"; echo "$BOT_TOKEN" > "$FAKE_DIR/token"; mark "on-$BOT_ID"; await "go-$BOT_ID"; say ok"#;
+    let keep = r#"printf '%s %s %s' "$BOT_TOKEN" "$BOT_RUN" "$BOT_RUN_KEY" > "$FAKE_DIR/run-$BOT_ID"; keep_token; mark "on-$BOT_ID"; await "go-$BOT_ID"; say ok"#;
     for bot in [&a, &b] {
         s.script(bot, keep);
         s.user(bot, "work");
@@ -9371,7 +9440,7 @@ fn a_bot_asks_for_a_secret_and_gets_it_once_the_user_saves_it() {
     const MARK: &str = "Zq8-asked-value-71";
     let (s, a) = secret_server();
     let b = s.bot("Ben");
-    s.script(&a, r#"echo "$BOT_TOKEN" > "$FAKE_DIR/token"; botctl secret ask TMDB_KEY "To look up films" > "$FAKE_DIR/ask" 2>&1
+    s.script(&a, r#"keep_token; botctl secret ask TMDB_KEY "To look up films" > "$FAKE_DIR/ask" 2>&1
         botctl secret run TMDB_KEY -- sh -c 'echo "got $TMDB_KEY"' > "$FAKE_DIR/out" 2>&1; say ok"#);
     let card = || { until("the card", || !attention(&s, &a).0.is_empty()); attention(&s, &a).0.pop().unwrap() };
     let answer = |card: &Value, option: u8| s.http("POST", &format!("/api/bots/{a}/messages"), json!({ "answer": { "messageId": card["id"], "option": option } })).0;

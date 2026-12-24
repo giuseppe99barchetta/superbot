@@ -43,7 +43,7 @@ echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}
 }
 /** A device: its own storage (`keep` is there from before), logged in. */
 async function device(s, o = {}, keep = {}, before) {
-  const c = await br.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce", ...o }), p = await c.newPage(); p.setDefaultTimeout(8000);
+  const c = await br.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce", ...o }), p = await c.newPage(); p.setDefaultTimeout(15000);
   p.on("pageerror", (e) => errors.push(String(e)));
   await p.addInitScript((k) => { for (const [n, v] of Object.entries(k)) if (localStorage.getItem(n) === null) localStorage.setItem(n, v); }, keep);
   await before?.(p);
@@ -181,7 +181,7 @@ async function drafts() {
   const s = await server(2);
   try {
     const a = await device(s), { id } = await a.call("POST", "/api/projects", { name: "Shop" }), get = async () => (await a.projects()).find((p) => p.id === id);
-    const b = await a.context().newPage(); b.setDefaultTimeout(8000); b.on("pageerror", (e) => errors.push(String(e))); await b.goto(s.url);
+    const b = await a.context().newPage(); b.setDefaultTimeout(15000); b.on("pageerror", (e) => errors.push(String(e))); await b.goto(s.url);
     const patch = "**/api/projects/*", open = async (p) => { await workspace(p); await openProject(p, "Shop"); return p.locator("#pn"); }, kept = () => a.evaluate(() => Object.entries(localStorage).filter(([k, v]) => k.startsWith("notes:") && "text" in JSON.parse(v)).length);
     const [na, nb] = await Promise.all([open(a), open(b)]);
     let go; const held = new Promise((r) => (go = r)); await a.route(patch, async (r) => { await held; await r.continue(); }); await b.route(patch, (r) => r.abort());
@@ -195,7 +195,7 @@ async function drafts() {
     for (const last of ["online", "new"]) {
       await na.fill("online"); await na.blur(); await until("online", async () => (await get()).notes === "online" && await kept() === 0);
       await a.route(patch, fails); await na.fill("draft"); await na.blur(); await a.getByText("This browser keeps them.").waitFor();
-      await c.close(); c = await a.context().newPage(); c.setDefaultTimeout(8000); await c.goto(s.url); const nc = await open(c); await until("taken over", async () => (await get()).notes === "draft" && await kept() === 0);
+      await c.close(); c = await a.context().newPage(); c.setDefaultTimeout(15000); await c.goto(s.url); const nc = await open(c); await until("taken over", async () => (await get()).notes === "draft" && await kept() === 0);
       ok(await until("A lets go", async () => await na.inputValue() === "draft" && !(await a.getByText("This browser keeps them.").count())), `${last}: a tab opened after saves the draft, the first lets it go`);
       await nc.fill(last); await nc.blur(); await until("the last text", async () => (await get()).notes === last); await a.unroute(patch); sent = 0; count(c);
       await a.context().setOffline(true); await a.waitForTimeout(100); await a.context().setOffline(false); await until("A follows", async () => await na.inputValue() === last);

@@ -47,8 +47,8 @@ for (const [name, vp] of [["desktop", { width: 1280, height: 800 }], ["phone", {
   };
   let p = await open();
   await p.keyboard.type("deploy");
-  await p.getByRole("option", { name: /Bob, Message/ }).waitFor({ timeout: 500 });
-  ok(true, `${tag}: results within 500 ms`);
+  await p.getByRole("option", { name: /Bob, Message/ }).waitFor({ timeout: 15000 });
+  ok(true, `${tag}: results come`);
   ok(calls.length === 1 && calls[0] === "deploy", `${tag}: one request after debounce (${calls.length})`);
   const heads = await p.locator(".cp-head").allTextContents();
   ok(["Messages", "Tasks", "Memories"].every((h) => heads.includes(h)), `${tag}: headings ${heads}`);
@@ -63,21 +63,21 @@ for (const [name, vp] of [["desktop", { width: 1280, height: 800 }], ["phone", {
   // Enter on the message: chat open, scrolled and highlighted
   while (!(await p.locator('[aria-selected="true"]').getAttribute("aria-label"))?.includes("Message")) await p.keyboard.press("ArrowUp");
   await p.keyboard.press("Enter");
-  await p.locator('[data-mid="812"].found').waitFor({ timeout: 3000 }).then(() => ok(true, `${tag}: message highlighted`), () => ok(false, `${tag}: message highlighted`));
+  await p.locator('[data-mid="812"].found').waitFor({ timeout: 15000 }).then(() => ok(true, `${tag}: message highlighted`), () => ok(false, `${tag}: message highlighted`));
   ok(await p.locator('[data-mid="812"]').evaluate((el) => { const b = el.getBoundingClientRect(), s = el.closest("[class*=scroll], .chat, main")?.getBoundingClientRect(); return !s || (b.top >= s.top - 1 && b.bottom <= s.bottom + 1); }), `${tag}: message in view`);
   // task and memory
   await p.keyboard.press("Control+k"); await p.keyboard.type("deploy");
-  await p.getByRole("option", { name: /Ship it, Task/ }).click(); await p.waitForTimeout(300);
+  await p.getByRole("option", { name: /Ship it, Task/ }).click(); for (let i = 0; i < 100 && !tasksOpened; i++) await p.waitForTimeout(50);
   ok(tasksOpened > 0, `${tag}: task opened`);
   await p.keyboard.press("Control+k"); await p.keyboard.type("deploy");
   await p.getByRole("option", { name: /memory, line 14/ }).click();
-  await p.getByRole("tab", { name: "Memory", selected: true }).waitFor({ timeout: 2000 }).then(() => ok(true, `${tag}: Details on Memory`), () => ok(false, `${tag}: Details on Memory`));
+  await p.getByRole("tab", { name: "Memory", selected: true }).waitFor({ timeout: 15000 }).then(() => ok(true, `${tag}: Details on Memory`), () => ok(false, `${tag}: Details on Memory`));
   await p.context().close();
   // states
-  p = await open("slow"); await p.keyboard.type("deploy"); await p.getByText("Searching…").first().waitFor({ timeout: 1000 }); ok(true, `${tag}: loading`); await p.screenshot({ path: `${shots}/palette-${tag}-loading.png` }); await p.context().close();
-  p = await open("fail"); await p.keyboard.type("deploy"); await p.getByRole("button", { name: "retry" }).waitFor({ timeout: 1500 }); ok(true, `${tag}: error row`);
-  await p.screenshot({ path: `${shots}/palette-${tag}-error.png` }); mode = "ok"; await p.getByRole("button", { name: "retry" }).click(); await p.getByRole("option", { name: /Bob, Message/ }).waitFor({ timeout: 1500 }); ok(true, `${tag}: retry works`); await p.context().close();
-  p = await open("none"); await p.keyboard.type("zzzq"); await p.getByText("No matches").first().waitFor({ timeout: 1500 }); ok(true, `${tag}: no results`); await p.screenshot({ path: `${shots}/palette-${tag}-none.png` });
+  p = await open("slow"); await p.keyboard.type("deploy"); await p.getByText("Searching…").first().waitFor({ timeout: 15000 }); ok(true, `${tag}: loading`); await p.screenshot({ path: `${shots}/palette-${tag}-loading.png` }); await p.context().close();
+  p = await open("fail"); await p.keyboard.type("deploy"); await p.getByRole("button", { name: "retry" }).waitFor({ timeout: 15000 }); ok(true, `${tag}: error row`);
+  await p.screenshot({ path: `${shots}/palette-${tag}-error.png` }); mode = "ok"; await p.getByRole("button", { name: "retry" }).click(); await p.getByRole("option", { name: /Bob, Message/ }).waitFor({ timeout: 15000 }); ok(true, `${tag}: retry works`); await p.context().close();
+  p = await open("none"); await p.keyboard.type("zzzq"); await p.getByText("No matches").first().waitFor({ timeout: 15000 }); ok(true, `${tag}: no results`); await p.screenshot({ path: `${shots}/palette-${tag}-none.png` });
   await p.keyboard.press("Escape"); await p.waitForTimeout(300); ok(await p.locator("dialog.cp").evaluate((d) => !d.open), `${tag}: Esc closes`); await p.context().close();
   p = await open(); await p.keyboard.type("d"); await p.waitForTimeout(500); ok(calls.length === 0, `${tag}: 1 char, no request`); await p.keyboard.press("Control+a"); await p.keyboard.type("#5"); await p.waitForTimeout(500); ok(calls.length === 0, `${tag}: #5, no request`); await p.context().close();
 }

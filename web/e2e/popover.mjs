@@ -25,7 +25,8 @@ let fails = 0; const ok = (c, m) => { console.log(c ? "ok  " : "FAIL", m); if (!
 const br = await chromium.launch();
 // The popover must sit next to its pill: above it when there is room, else below, always inside the viewport.
 async function check(p, label, open, pill, phone) {
-  await open(); await p.locator(`${pill} ~ .mp-pop:popover-open`).waitFor(); await p.waitForTimeout(400); // past the enter animation
+  await open(); await p.locator(`${pill} ~ .mp-pop:popover-open`).waitFor(); await p.waitForTimeout(400);
+  await p.locator(`${pill} ~ .mp-pop`).evaluate((e) => Promise.all(e.getAnimations().map((a) => a.finished.catch(() => {})))); // past the enter animation, however long it takes here
   const m = await p.evaluate((pill) => { const b = document.querySelector(pill).getBoundingClientRect(), r = document.querySelector(pill + " ~ .mp-pop").getBoundingClientRect();
     return { b, r, w: innerWidth, h: innerHeight }; }, pill);
   const { b, r, w, h } = m;

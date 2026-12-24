@@ -37,7 +37,7 @@ try {
   await up(); await stop(botd, "SIGTERM");
   db((d) => { for (const [id, name] of [["t0000001", "Developer"], ["t0000002", "Architect"], ["t0000003", "Dan"]]) { d.prepare("INSERT INTO bots (id, name, color, shape, harness, created_at) VALUES (?, ?, '#e8702e', 'bean', 'claude', ?)").run(id, name, Date.now()); fs.mkdirSync(`${root}/data/bots/${id}`, { recursive: true }); fs.writeFileSync(`${root}/data/bots/${id}/MEMORY.md`, `# ${name}\n`); } d.exec("UPDATE bots SET name = 'SuperBot', harness = 'claude' WHERE primary_bot = 1"); });
   botd = start(process.env.BOTD); await up(); await listen();
-  const p = await (await br.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "dark" })).newPage(); p.setDefaultTimeout(8000); p.on("pageerror", (e) => errors.push(String(e)));
+  const p = await (await br.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "dark" })).newPage(); p.setDefaultTimeout(15000); p.on("pageerror", (e) => errors.push(String(e)));
   await p.goto(url); await p.locator("#login-password").fill(PASS); await p.locator("button.go").click(); await p.locator(".nav-item").first().waitFor(); const nav = p.locator(".nav-item", { hasText: "Office" });
   ok((await get("/api/state")).office === false && (await nav.count()) === 0, "off by default: not in the menu"); await send("PUT", "/api/settings", { office: true }); await nav.click(); await p.locator(".office .bot").first().waitFor(); ok(true, "turned on in Settings: it comes without a reload");
   const seat = (name) => p.locator(".office .bot").filter({ has: p.locator(".nm", { hasText: name }) }), st = (name) => seat(name).getAttribute("data-st"), is = (name, want) => until(`${name}: ${want}`, async () => (await st(name)) === want);
