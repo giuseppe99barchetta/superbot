@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { at, jobs } from "./bridge.ts";
 import { botState } from "./store.svelte.ts";
-import { bubble, called, deptOf, heard, HOLD, links, passage, places, seating, STATES, statusOf, wake, word, type Data, type Status } from "./office.ts";
+import { bubble, called, craft, deptOf, heard, HOLD, inFull, links, passage, places, seating, STATES, statusOf, wake, word, type Data, type Status } from "./office.ts";
 import { sign } from "./officeart.ts";
 import type { Seat, Place } from "./officemap.ts";
 import type { Bot, Day, Task } from "./types.ts";
@@ -21,6 +21,13 @@ test("a word of the server becomes a state; an unknown one is never coding", () 
   assert.equal(word("reading", "review"), "reviewing"); assert.equal(word("testing", "review"), "testing");
   assert.equal(word("thinking", "architecture"), "planning"); assert.equal(word("coding", "architecture"), "coding"); assert.equal(word("writing", "review"), "writing");
 });
+test("only a developer codes: the others do the work of their room, on code and on documents", () => {
+  const says = (o: Partial<Bot>, does: string) => { const b = bot({ active: 1, ...o }), d = data([b], [task()], { doing: { 1: doing(does) } }), s = statusOf(b, d); assert.equal(bubble(s, d), inFull(s, d)); return bubble(s, d); };
+  assert.deepEqual(["coding", "writing"].map((w) => says({ name: "Developer" }, w)), ["Coding", "Writing"]);
+  for (const [o, want] of [[{ name: "SysAdmin" }, "Configuring"], [{ name: "Smart Home" }, "Automating"], [{ name: "Designer" }, "Designing"], [{ name: "Research" }, "Writing"], [{ name: "Assistant" }, "Writing"], [{ name: "Zork" }, "Writing"], [{ name: "Developer", primary: true }, "Writing"]] as [Partial<Bot>, string][])
+    assert.deepEqual(["coding", "writing", "testing", "reading"].map((w) => says(o, w)), [want, want, "Testing", "Reading"], o.name);
+  assert.equal(craft("reviewing", "server"), "reviewing");
+});
 test("a person's name goes with what the Bot is, never in its place", () => {
   assert.equal(called({ name: "Developer", person: "Ada" }), "Ada · Developer"); assert.equal(called({ name: "Developer", person: null }), "Developer");
   assert.equal(deptOf(bot({ name: "Developer", person: "Sales Sandy" })), "development", "the room comes from the Bot's own name");
@@ -30,7 +37,7 @@ test("each state at work has its sign", () => {
 });
 test("the states, in their order", () => {
   assert.equal(st(bot()).st, "idle", "no data: idle, never an activity");
-  const busy = bot({ active: 1 }), run = { doing: { 1: doing("coding") } };
+  const busy = bot({ name: "Developer", active: 1 }), run = { doing: { 1: doing("coding") } };
   assert.equal(st(busy, [task()], run).st, "coding");
   assert.equal(st(busy, [task()]).st, "thinking", "at work, nothing told yet");
   assert.equal(st(bot({ harness: "gone", active: 1 }), [task()], run).st, "offline");

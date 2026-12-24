@@ -211,6 +211,7 @@
   .nm > * { display: block; overflow: hidden; text-overflow: ellipsis; text-align: center; } .nm b { font-weight: var(--w-bold); } .nm b + span { font-weight: var(--w-reg); }
   /* Where people are close to each other the first name is enough, and where there is no room for two lines it stands alone: the card says it all. */
   .of-stage:global([data-small]) .more, li:global([data-spot]) .more, .of-stage:global([data-tiny]) .nm b + span, .of-stage:global([data-small]) li:global([data-spot]) .nm b + span { display: none; }
+  .of-stage:global([data-small]) .nm b, li:global([data-spot]) .nm b { max-width: 7ch; margin-inline: auto; } /* no wider than the next chair is far */
   .bot:is([data-st="idle"], [data-st="offline"]) .nm { font-weight: var(--w-reg); color: var(--chalk); background: color-mix(in srgb, var(--ink) 65%, transparent); }
   .bot[aria-expanded="true"] .nm { color: var(--ink); background: var(--paper); box-shadow: 0 0 0 2px var(--ink); font-weight: var(--w-bold); }
   li:global([data-up]) .nm { top: auto; bottom: calc(100% + 1px); }

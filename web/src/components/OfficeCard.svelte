@@ -4,7 +4,7 @@
   // reason of a failure.
   import type { Attachment } from "svelte/attachments";
   import { store, EVERYONE } from "../lib/store.svelte.ts";
-  import { getUsage } from "../lib/api.ts";
+  import { getUsage, patchBot } from "../lib/api.ts";
   import { move } from "../lib/motion.ts";
   import { duration, HARNESS_NAMES, hhmm, modelName, shortly, tokens } from "../lib/format.ts";
   import { midnight } from "../lib/today.ts";
@@ -29,7 +29,7 @@
   // A task with no title shows its number: its text is the prompt, and that stays out of here.
   const title = (j: Job) => (j.task === null ? "In its chat" : task(j.task)?.title || `Task #${j.task}`);
   const known = (x: string | null | undefined) => bots.find((v) => v.id === x);
-  const job = $derived(s?.job), shown = $derived(job ?? (s?.st === "error" || s?.st === "completed" ? s.last : undefined)), mine = $derived(task(shown?.task));
+  const job = $derived(s?.job), shown = $derived(job ?? (s?.st === "completed" || (s?.st === "error" && s.last?.st === "fail") ? s.last : undefined)), mine = $derived(task(shown?.task));
   const from = $derived(known(shown?.from)), helps = $derived([...new Set(d.now.running.filter((j) => j.from === id).map((j) => j.bot))].flatMap((x) => known(x) ?? []));
   const next = $derived(job?.task != null ? d.now.queued.find((j) => j.after === job.task) : undefined), past = $derived(d.now.ended.filter((j) => j.bot === id).slice(0, 5));
   const project = $derived(store.projectName(store.projectOf(shown?.thread)) ?? mine?.project);
@@ -49,10 +49,15 @@
 
   // ---- Its name in the Office: the Bot's own name, which the others call it by, stays ----
   const current = $derived(b?.person ?? "");
-  let nick = $state(""), busy = false; // busy: one change at a time; the buttons stay enabled, or they would lose the focus
-  $effect(() => { nick = current; });
+  let nick = $state(""), refused = $state(""), busy = false; // busy: one change at a time; the buttons stay enabled, or they would lose the focus
+  $effect(() => { nick = current; refused = ""; });
   const taken = () => store.bots.flatMap((x) => x.person || []);
-  async function rename(name: string) { if (busy || name === current) return; busy = true; await store.patchBot({ person: name || null }, id); busy = false; }
+  async function rename(name: string) {
+    if (busy || name === current) return;
+    busy = true; refused = "";
+    try { await patchBot(id, { person: name || null }); } catch (e) { refused = e instanceof Error ? e.message : String(e); } // said by the field: a message of the app would cover the card, or be covered in full screen
+    busy = false;
+  }
   /** A name for each Bot that has none, one at a time: the server refuses two the same. */
   async function nameAll() {
     if (busy) return;
@@ -71,10 +76,10 @@
 <section class="of-card" aria-labelledby="card-t">
   {#if id === EVERYONE}
     <header><div><h2 id="card-t" tabindex="-1">Everyone</h2></div>{@render close()}</header>
+    {#if bots.some((x) => !x.person)}<div class="body"><p class="dim">Your Bots can have a person's name in here. Elsewhere nothing changes.</p><div><button type="button" class="btn" onclick={nameAll}>Give everyone a name</button></div></div>{/if}
     <ul class="all">
       {#each bots as x (x.id)}<li><button type="button" data-st={st[x.id].st} onclick={() => store.openCard(x.id)}><canvas width="32" height="32" aria-hidden="true" {@attach face(x)}></canvas><span><b>{called(x)}</b><small>{inFull(st[x.id], d)}</small></span>{@render mark(st[x.id].st)}</button></li>{/each}
     </ul>
-    {#if bots.some((x) => !x.person)}<div class="body"><p class="dim">Your Bots can have a person's name in here. Elsewhere nothing changes.</p><div><button type="button" class="btn" onclick={nameAll}>Give everyone a name</button></div></div>{/if}
   {:else if b}
     <header><canvas width="32" height="32" aria-hidden="true" {@attach face(b)}></canvas><div><h2 id="card-t" tabindex="-1">{called(b)}</h2><p>{ROOMS[deptOf(b)].name}</p></div>{@render close()}</header>
     <div class="body">
@@ -99,9 +104,10 @@
         {#if past.length}<ul>{#each past as j (j.key)}<li><time>{hhmm(j.end!)}</time><span>{title(j)}</span><span class="r">{j.st === "fail" ? "failed" : j.st === "stop" ? "stopped" : j.start ? duration(j.end! - j.start).replace(/ \d+s$/, "") : ""}</span></li>{/each}</ul>{:else}<p class="dim">Nothing finished.</p>{/if}</div>
       <form class="nick" onsubmit={(e) => { e.preventDefault(); void rename(nick.trim()); }}>
         <label for="of-nick">Name in the Office</label>
-        <input class="input" id="of-nick" maxlength="40" autocomplete="off" placeholder="None" bind:value={nick} />
+        <input class="input" id="of-nick" maxlength="40" autocomplete="off" placeholder="None" aria-invalid={!!refused} aria-describedby="of-nick-h" bind:value={nick} oninput={() => { refused = ""; }} />
         <button type="button" class="btn-icon" aria-label="Another name" title="Another name" onclick={() => rename(newName(taken()))}><Icon name="retry" /></button>
         <button type="submit" class="btn">Save</button>
+        <p class={refused ? "bad" : "dim"} id="of-nick-h" aria-live="polite">{refused || "Leave it empty for no name."}</p>
       </form>
       <div><button type="button" class="btn" onclick={() => move("view", () => store.openChat(b.id))}>Open chat</button></div>
     </div>
@@ -121,13 +127,13 @@
   .now { color: var(--st, var(--fg)); } .all :is(small, .sign) { color: var(--st, var(--fg-dim)); }
   .msg { display: grid; gap: 8px; justify-items: start; padding: 10px 12px; border-radius: var(--r-sm); background: var(--attn-soft); font-size: var(--t-sm); overflow-wrap: anywhere; } .err { background: var(--fail-soft); }
   dl { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 7px 12px; font-size: var(--t-sm); } dt, .dim, .past :is(time, .r) { color: var(--fg-dim); } dd { margin: 0; overflow-wrap: anywhere; }
-  .nick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } .nick label { flex: 1 0 100%; font-size: var(--t-sm); font-weight: var(--w-semi); } .nick .input { flex: 1; min-width: 0; }
+  .nick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } .nick label { flex: 1 0 100%; font-size: var(--t-sm); font-weight: var(--w-semi); } .nick .input { flex: 1; min-width: 0; } .nick .input[aria-invalid="true"] { border-color: var(--fail-ink); } .nick p { flex: 1 0 100%; margin: 0; overflow-wrap: anywhere; } .bad { font-size: var(--t-sm); color: var(--fail-ink); }
   dl + dl, .nick, .past { padding-top: 14px; border-top: 1px solid var(--line); }
   h3 { margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); } ul { list-style: none; margin: 0; padding: 0; } .dim { margin: 0; font-size: var(--t-sm); }
   .past ul { display: grid; gap: 6px; font-size: var(--t-sm); } .past li { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 8px; overflow-wrap: anywhere; }
   .lnk { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-strong); text-align: left; }
   .all { padding: 0 8px 12px; } .all button { width: 100%; display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 52px; padding: 4px 10px 4px 6px; border-radius: var(--r-sm); text-align: left; }
-  .all button:hover { background: var(--bg-hover); } .all span { display: grid; } .all b { font-weight: var(--w-semi); } small { font-size: var(--t-sm); }
+  .all button:hover { background: var(--bg-hover); } .all span { display: grid; min-width: 0; } .all b { font-weight: var(--w-semi); overflow-wrap: anywhere; } small { font-size: var(--t-sm); }
   @container stage (max-width: 620px) and (min-height: 420px) { .of-card { top: auto; left: 0; right: 0; bottom: 0; width: 100%; max-height: 62%; border-radius: var(--r-lg) var(--r-lg) 0 0; padding-bottom: env(safe-area-inset-bottom); } }
   @media (max-width: 720px) { .nick .input { font-size: 16px; } } /* no zoom on iOS focus */
   @media (pointer: coarse) { :is(.btn, .nick .input) { min-height: var(--tap); } .lnk { min-height: var(--tap); display: inline-flex; align-items: center; margin-block: -12px; } }

@@ -6,7 +6,7 @@ import { deptOf, places, resting, seating, type Link, type State, type Status } 
 import type { Bot } from "./types.ts";
 
 export const POSE: Record<State, [Arms, Eyes]> = {
-  planning: ["up", "up"], thinking: ["rest", "up"], reading: ["rest", "scan"], coding: ["type", ""], writing: ["type", ""], testing: ["rest", "scan"], reviewing: ["hold", "scan"], delegating: ["up", "joy"], waiting_agent: ["rest", "up"], waiting_user: ["up", "wait"],
+  planning: ["up", "up"], thinking: ["rest", "up"], reading: ["rest", "scan"], coding: ["type", ""], writing: ["type", ""], configuring: ["type", ""], automating: ["type", ""], designing: ["type", ""], testing: ["rest", "scan"], reviewing: ["hold", "scan"], delegating: ["up", "joy"], waiting_agent: ["rest", "up"], waiting_user: ["up", "wait"],
   limited: ["slump", "sleep"], error: ["slump", "err"], completed: ["up", "joy"], offline: ["slump", ""], terminal: ["type", ""], tool: ["hold", ""], idle: ["rest", "sleep"],
 };
 const LAMP: Record<Light, string> = { day: "", dusk: "#6d6796", night: "#3a4478" }; // "": no lamp needed
@@ -230,7 +230,7 @@ export class Camera {
   fit() {
     const W = this.box.clientWidth, H = this.box.clientHeight, { width, height } = this.stage.el, d = devicePixelRatio || 1, tall = this.stage.map.kind === "tall", across = (W / (width - 2 * EDGE)) * d, whole = Math.floor(across);
     this.#cover = null; this.k = Math.max(this.range[0], tall ? (whole / d < 1.3 ? Math.round(across) : whole) : Math.max(Math.ceil(1.5 * d), Math.floor(Math.min(W / (width - 36), (H - 12) / (height - 36)) * d)));
-    this.x = tall ? Math.max((W - width * this.s) / 2, -EDGE * this.s) : (W - width * this.s) / 2; this.y = 12; this.put(); this.onzoom();
+    this.x = tall ? Math.max((W - width * this.s) / 2, -EDGE * this.s) : (W - width * this.s) / 2; this.y = tall ? 12 : Math.max(H - height * this.s, -EDGE * this.s); this.put(); this.onzoom();
   }
   uncover() { if (this.#cover) { this.#cover = null; this.put(true); } }
   /** Moves as little as it takes to show a Bot beside the card. */

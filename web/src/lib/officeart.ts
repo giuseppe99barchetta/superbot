@@ -122,12 +122,15 @@ function wear(r: Paint, gear: string, { top, face, lead, off }: { top: number; f
 export function screen(kind: string, f: number): Pic {
   const s = f % 8;
   return cached(`scr-${kind}-${kind === "off" ? 0 : s}`, () => { const c = canvas(20, 14), g = c.getContext("2d")!, r: Paint = (x, y, w, h, v) => { g.fillStyle = v; g.fillRect(x, y, w, h); };
-    const bg = ({ off: "#262430", error: "#4a1620", waiting_user: "#4a3210", limited: "#2a2734", terminal: "#0d0c12", reading: "#e9eef2", writing: "#f6f0df", completed: "#12364a" } as Record<string, string>)[kind] ?? "#10283a";
+    const bg = ({ off: "#262430", error: "#4a1620", waiting_user: "#4a3210", limited: "#2a2734", terminal: "#0d0c12", reading: "#e9eef2", writing: "#f6f0df", designing: "#f4eefb", completed: "#12364a" } as Record<string, string>)[kind] ?? "#10283a";
     r(1, 0, 18, 14, bg); r(0, 1, 20, 12, bg);
     const cy = "#7fe3f2", wh = "#f3fbff", am = "#ffc55c", pk = "#ff8fb4", gr = "#5f7f95";
     if (kind === "coding") { const L: [number, number, string][] = [[2, 7, pk], [4, 9, cy], [4, 5, wh], [6, 8, am], [4, 10, cy]]; L.forEach(([x, w, c2], i) => { const n = i === s >> 1 || (s >> 1 > 4 && i === 4) ? (s % 2 ? w : w >> 1) : i < s >> 1 || s === 7 ? w : 0; r(x, 2 + i * 2, n, 1, c2); if (n > 6) r(x + 2, 2 + i * 2, 1, 1, bg); }); if (s % 2) r(15, 11, 2, 1, wh); }
     else if (kind === "reading") for (let i = 0; i < 6; i++) { const k = (i + (s >> 1)) % 5; r(3, 1 + i * 2, k === 0 ? 7 : 11 + (k % 3), 1, k === 0 ? "#2f4a66" : "#9db0c0"); }
     else if (kind === "writing") { r(3, 1, 6, 1, "#8c6a52"); for (let i = 0; i < 4; i++) { const full = 13 - (i % 3) * 2, n = i < s >> 1 ? full : i === s >> 1 ? (s % 2 ? full : full >> 1) : 0; r(3, 4 + i * 2, n, 1, "#6a6577"); if (i === s >> 1) r(3 + n, 3 + i * 2, 1, 2, "#d9745c"); } }
+    else if (kind === "configuring") for (let i = 0; i < 3; i++) { r(3, 3 + i * 4, 14, 1, gr); r(4 + Math.abs(((s + i * 3) % 8) - 4) * 2, 2 + i * 4, 3, 3, [cy, am, pk][i]); }
+    else if (kind === "automating") { r(2, 5, 4, 4, am); r(6, 7, 3, 1, gr); r(9, 3, 1, 9, gr); for (let i = 0; i < 3; i++) { r(10, 3 + i * 4, 3, 1, gr); r(13, 2 + i * 4, 4, 3, s >> 1 > i ? cy : "#2c4a5e"); } }
+    else if (kind === "designing") { const x = 8 + (s >> 1); r(3, 2, 6, 6, "#e0709a"); r(x, 5, 7, 6, "#5b8def"); for (const [a, b] of [[-1, 4], [7, 4], [-1, 11], [7, 11]]) r(x + a, b, 1, 1, "#2b2838"); r(3, 10, 3, 2, "#e9a23b"); }
     else if (kind === "testing") for (let i = 0; i < 12; i++) { const x = 3 + (i % 4) * 4, y = 2 + ((i / 4) | 0) * 4, on = i <= s * 1.6; r(x, y, 2, 2, on ? cy : "#2c4a5e"); }
     else if (kind === "reviewing") { for (let i = 0; i < 5; i++) { r(2, 2 + i * 2, 6 - (i % 3), 1, i === 1 || i === 2 ? pk : gr); r(11, 2 + i * 2, 5 + (i % 3), 1, i === 1 || i === 3 ? cy : gr); } r(9, 1, 1, 12, "#2c4a5e"); r(1, 1 + ((s >> 1) + 1) * 2, 18, 1, "#ffffff"); }
     else if (kind === "planning") { for (let i = 0; i < 3; i++) r(2 + i * 6, 1, 4, 1, gr); r(2, 3, 4, 3, am); r(2, 7, 4, 3, pk); r(s < 4 ? 8 : 14, 3, 4, 3, cy); r(8, 7, 4, 3, s < 4 ? "#1d4257" : am); }
@@ -149,6 +152,9 @@ const SIGNS: Record<string, string[]> = {
   reading: [".........", "XXX...XXX", "X..X.X..X", "X...X...X", "X...X...X", "X...X...X", "XXX.X.XXX", "...XXX...", "........."],
   coding: [".........", "..X...X..", ".X.....X.", "X...X...X", "X...X...X", ".X.X...X.", "..XX..X..", ".........", "........."],
   writing: ["......XX.", ".....XXXX", "....XXXXX", "...XXXXX.", "..XXXXX..", ".XXXXX...", ".XXXX....", "XXXX.....", "XX......."],
+  configuring: [".XXX.....", "XXXXXXXXX", ".XXX.....", ".....XXX.", "XXXXXXXXX", ".....XXX.", "..XXX....", "XXXXXXXXX", "..XXX...."],
+  automating: ["....XXX..", "...XXX...", "..XXX....", ".XXXXXX..", "...XXX...", "..XXX....", "..XX.....", ".XX......", ".X......."],
+  designing: ["XXX...XXX", "X.XXXXX.X", "XXX...XXX", ".X.....X.", ".X.....X.", ".X.....X.", "XXX...XXX", "X.XXXXX.X", "XXX...XXX"],
   testing: ["..XXXXX..", "...X.X...", "...X.X...", "...X.X...", "..X...X..", ".X.....X.", "X.XXXXX.X", "X.XXXXX.X", ".XXXXXXX."],
   reviewing: [".XXXX....", "X....X...", "X....X...", "X....X...", "X....X...", ".XXXXX...", ".....XX..", "......XX.", ".......XX"],
   delegating: ["XX.......", "XXXX.....", ".XXXXX...", ".X..XXXX.", ".XXXXXXXX", ".X..XXXX.", ".XXXXX...", "XXXX.....", "XX......."],

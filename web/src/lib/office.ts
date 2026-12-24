@@ -7,7 +7,7 @@ import { hhmm } from "./format.ts";
 
 /** [on the bubble, in the card] */
 export const STATES = {
-  idle: ["", "Idle"], planning: ["Planning", "Planning"], thinking: ["Thinking", "Thinking"], reading: ["Reading", "Reading"], coding: ["Coding", "Coding"], writing: ["Writing", "Writing"], testing: ["Testing", "Testing"],
+  idle: ["", "Idle"], planning: ["Planning", "Planning"], thinking: ["Thinking", "Thinking"], reading: ["Reading", "Reading"], coding: ["Coding", "Coding"], writing: ["Writing", "Writing"], configuring: ["Configuring", "Configuring"], automating: ["Automating", "Automating"], designing: ["Designing", "Designing"], testing: ["Testing", "Testing"],
   reviewing: ["Reviewing", "Reviewing"], delegating: ["Delegating", "Handing over work"], waiting_agent: ["Waiting", "Waiting for a Bot"], waiting_user: ["Needs you", "Needs you"],
   limited: ["Limit", "Out of usage"], error: ["Failed", "Last job failed"], completed: ["Done", "Just finished"], offline: ["Offline", "Offline"], terminal: ["Terminal", "At the terminal"], tool: ["Using a tool", "Using a tool"],
 } as const;
@@ -29,12 +29,16 @@ export function heard(old: Doing | undefined, e: { does: string; since: number }
   return { does: e.does, since: e.since, seen: t, was: blink ? { does: old.does, since: old.since, until: old.seen + HOLD } : undefined };
 }
 
-/** One word of the server and the kind of the task: the only two things that decide. The kind never hides coding or testing. */
+/** One word of the server and the kind of the task. The kind never hides coding or testing. */
 export function word(does: string, kind?: string | null): State {
   if (kind === "review" && ["thinking", "reading", "browsing", "terminal"].includes(does)) return "reviewing";
   if ((kind === "planning" || kind === "architecture") && does === "thinking") return "planning";
   return does === "browsing" ? "reading" : Object.hasOwn(STATES, does) ? (does as State) : "terminal";
 }
+
+/** Only developers code. Who changes files elsewhere, code or documents, does the work of its room. */
+const CRAFT: Partial<Record<RoomId, State>> = { server: "configuring", homelab: "automating", creative: "designing" };
+export const craft = (st: State, room: RoomId): State => (room === "development" || (st !== "coding" && st !== "writing") ? st : CRAFT[room] ?? "writing");
 
 /** First match wins: offline, you, work, limit, error, done, idle. The same order as botState, so the Office never says otherwise. */
 export function statusOf(b: Bot, d: Data): Status {
@@ -46,7 +50,7 @@ export function statusOf(b: Bot, d: Data): Status {
   if (b.working || b.active > 0) {
     if (d.tasks.some((k) => k.asker === b.id && k.bot !== b.id && k.createdAt > t - SEND_FOR)) return is("delegating", null);
     const own = run?.doing ?? (b.working ? d.doing[b.run ?? 0] : undefined), now = own?.was && t < own.was.until ? own.was : own;
-    const st = word(now?.does ?? "thinking", d.tasks.find((k) => k.id === job?.task)?.kind);
+    const st = craft(word(now?.does ?? "thinking", d.tasks.find((k) => k.id === job?.task)?.kind), deptOf(b));
     if (st !== "waiting_agent") return is(st, now?.since ?? job?.start ?? null);
     const asked = d.tasks.filter((k) => k.asker === b.id && k.bot !== b.id && (k.status === "running" || k.status === "queued")), of = asked.filter((k) => k.nested && k.origin === job?.task), one = of.length ? of : asked;
     return is(st, now?.since ?? null, one.length === 1 ? { on: one[0].bot } : {}); // more than one: which one isn't known
