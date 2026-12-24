@@ -44,7 +44,13 @@ impl Index {
         std::fs::create_dir_all(&at).ok()?;
         let me = Index(at);
         std::fs::copy(String::from_utf8_lossy(&own).trim_end(), me.path()).ok()?;
+        let new = git(dir, &me.path(), &["ls-files", "--others", "--exclude-standard", "-z"])?;
         git(dir, &me.path(), &["add", "--intent-to-add", "--ignore-errors", "--", "."])?;
+        // Not a repository inside this one: with no commit in it, git 2.56 takes it all the same, then can't tell any change.
+        let inner: Vec<&str> = new.split('\0').filter_map(|p| p.strip_suffix('/')).collect();
+        if !inner.is_empty() {
+            git(dir, &me.path(), &[&["update-index", "--force-remove", "--"][..], &inner].concat())?;
+        }
         Some(me)
     }
 
@@ -109,8 +115,9 @@ fn secret_file(path: &str) -> bool {
         || ["credentials", "secrets"].contains(&stem) && ["", "json", "yml", "yaml", "toml", "ini", "txt"].contains(&ext)
 }
 
-/// `git diff --raw --numstat -z`: `{path, status, add, del}`, the counts null when git calls it binary.
-fn files(out: &str) -> Vec<Value> {
+/// `git diff --raw --numstat -z`: `{path, status, add, del}`, the counts null when git calls it binary. None: it gave up
+/// before the counts, which is no "nothing changed".
+fn files(out: &str) -> Option<Vec<Value>> {
     let (mut status, mut list) = (HashMap::new(), Vec::new());
     let mut parts = out.split('\0').filter(|p| !p.is_empty());
     while let Some(p) = parts.next() {
@@ -122,14 +129,14 @@ fn files(out: &str) -> Vec<Value> {
             list.push(json!({ "path": path, "status": status.get(path).unwrap_or(&"M"), "add": n(add), "del": n(del) }));
         }
     }
-    list
+    (status.is_empty() || !list.is_empty()).then_some(list)
 }
 
 fn list(dir: &FsPath, index: &FsPath) -> Option<Value> {
     let base = base(dir, index)?;
     let out = git(dir, index, &[&DIFF[..], &["--raw", "--numstat", "-z", &base, "--"]].concat())?;
-    let mut all = files(&out);
-    // What `add` couldn't take, like a repository inside this one: named, so nothing new goes unsaid.
+    let mut all = files(&out)?;
+    // What isn't in the index, like a repository inside this one: named, so nothing new goes unsaid.
     let left = git(dir, index, &["ls-files", "--others", "--exclude-standard", "-z"])?;
     all.extend(left.split('\0').filter(|p| !p.is_empty()).map(|p| json!({ "path": p, "status": "A", "add": null, "del": null })));
     let sum = |k: &str| all.iter().filter_map(|f| f[k].as_u64()).sum::<u64>();
@@ -229,7 +236,7 @@ pub async fn file(State(app): State<AppState>, Path(id): Path<i64>, Extension(us
             return Ok(json!({ "why": "secret" }));
         }
         // This file and no other: a folder would bring all of its own, secret ones too.
-        let found = files(&git(dir, index, &[&DIFF[..], &["--raw", "--numstat", "-z", &base, "--", &path]].concat()).ok_or_else(slow)?);
+        let found = git(dir, index, &[&DIFF[..], &["--raw", "--numstat", "-z", &base, "--", &path]].concat()).and_then(|o| files(&o)).ok_or_else(slow)?;
         let [f] = &found[..] else { return Err(not_found("Change")) };
         if f["path"] != path {
             return Err(not_found("Change"));
@@ -292,9 +299,10 @@ mod tests {
     fn shows_what_was_done_in_the_folder_committed_or_not() {
         let root = world("all");
         assert_eq!(seen(&root).0["count"], 0);
-        sh(&root, "cd wt; echo four >> a.txt; git commit -qam 'Merge only a fast-forward (start)'; git rm -q gone.txt; echo n > 'new file.txt'; echo l > x.log; mkdir in; cd in; git init -q");
+        sh(&root, "cd wt; echo four >> a.txt; git commit -qam 'Merge only a fast-forward (start)'; git rm -q gone.txt; echo n > 'new file.txt'; echo l > x.log; git init -q in; git init -q own; cd own; echo f > f; git add f; git commit -qm f");
         let (v, names) = seen(&root);
-        assert_eq!(names, ["Ma.txt", "Dgone.txt", "Anew file.txt", "Ain/"]);
+        assert_eq!(names, ["Ma.txt", "Dgone.txt", "Anew file.txt", "Ain/", "Aown/"]);
+        assert!(files(":100644 100644 d00491f 1191247 M\0a.txt\0").is_none());
         assert_eq!((&v["commits"], &v["uncommitted"], &v["add"], &v["del"], &v["branch"]), (&json!(1), &json!(true), &json!(2), &json!(1), &json!("task/1")));
         // Looking leaves no trace.
         sh(&root, "cd wt; [ \"$(git status --porcelain -- 'new file.txt')\" = '?? \"new file.txt\"' ]");
