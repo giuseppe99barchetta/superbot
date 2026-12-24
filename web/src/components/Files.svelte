@@ -5,21 +5,32 @@
   import { downloadText } from "../lib/download.ts";
   import Icon from "./Icon.svelte";
   import { ask } from "../lib/confirm.svelte.ts";
+  import { fileDraft } from "../lib/drafts.svelte.ts";
   let {bot}: {bot:string} = $props();
   type Entry = {name:string;folder:boolean;size:number;modified:number};
   let area = $state("workspace"), path = $state(""), filter = $state(""), refresh = $state(0);
   let entries = $state<Entry[]>([]), error = $state(""), loading = $state(false);
   let image = $state(""), source = $state(false), binary = $state(false);
   const artifact = $derived(store.artifact);
-  let editing = $state(false), copy = $state("");
-  const content = $derived(editing ? copy : artifact?.text ?? "");
-  const dirty = $derived(editing && copy !== artifact?.text);
   const file = $derived(store.file);
+  // The edited copy lives outside this view, per file (or per block of a chat), so leaving doesn't lose it.
+  const key = $derived(file ? fileUrl(file) : artifact ? artifact.name+"\n"+artifact.text : "");
+  let opened = $state(false);
+  const draft = $derived(fileDraft[key]);
+  const editing = $derived(opened || draft !== undefined);
+  const copy = $derived(draft ?? artifact?.text ?? "");
+  const content = $derived(editing ? copy : artifact?.text ?? "");
+  const dirty = $derived(draft !== undefined && draft !== artifact?.text);
+  function edit(value: string) {
+    opened = true;
+    if (value === artifact!.text) delete fileDraft[key];
+    else fileDraft[key] = value;
+  }
   const name = $derived(artifact?.name ?? file?.path.split("/").at(-1) ?? "");
   const ext = $derived(name.split(".").at(-1)?.toLowerCase() || "");
   const project = $derived(store.current);
   const blocks = $derived((store.messages[bot] ?? []).filter(m => m.role === "bot").flatMap(codeBlocks).reverse());
-  function close() { store.file = null; store.artifact = null; source = false; editing=false; copy=""; }
+  function close() { store.file = null; store.artifact = null; source = false; opened = false; }
   function show(item: Resource) { close(); store.file = item; }
   function folder(next: string) { close(); path = next; filter = ""; }
   function bookmark(item: Resource) {
@@ -73,11 +84,12 @@
     {#if artifact}
       <button class="btn" onclick={async () => {
         if (dirty && !await ask({ title: "Discard the edited copy?", text: "Your changes to this copy are lost.", ok: "Discard changes", danger: true })) return;
-        copy=artifact!.text; editing=!editing; source=false;
+        const open = !editing;
+        delete fileDraft[key]; opened = open; source = false;
       }}>{editing?"Close editor":"Edit copy"}</button>
       {#if editing}
         <button class="btn primary" onclick={()=>downloadText(name,copy)}>Download copy</button>
-        <button class="btn" disabled={!dirty} onclick={()=>copy=artifact!.text}>Reset</button>
+        <button class="btn" disabled={!dirty} onclick={()=>edit(artifact!.text)}>Reset</button>
       {:else if html || markdown}<button class="btn" onclick={() => source = !source}>{source ? "Preview" : "Source"}</button>{/if}
     {/if}
     {#if file}
@@ -88,9 +100,9 @@
   {#if image}<img src={image} alt={name} />
   {:else if binary}<p>Download to view binary files or text larger than 1 MB.</p>
   {:else if artifact}
-    {#if editing}<p>Temporary copy · Download your edits before leaving this view.</p>{/if}
+    {#if editing}<p>Temporary copy · Kept until you close or reload this page. Download it to keep it.</p>{/if}
     <div class:split={editing && (html || markdown)}>
-      {#if editing}<textarea aria-label="Artifact source" spellcheck="false" bind:value={copy}></textarea>{/if}
+      {#if editing}<textarea aria-label="Artifact source" spellcheck="false" value={copy} oninput={(e) => edit(e.currentTarget.value)}></textarea>{/if}
       {#if html && !source}<iframe sandbox="" title="Static HTML preview" srcdoc={policy+content}></iframe>
       {:else if markdown && !source}<div class="prose">{@html md(content)}</div>
       {:else if !editing}<pre><code>{content}</code></pre>{/if}

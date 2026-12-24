@@ -95,6 +95,15 @@ for (const [name, vp, mobile] of [["phone", { width: 440, height: 897 }, true], 
     ok(await sec.getByRole("button", { name: "Add webhook" }).count() === 0 && /At most 5/.test(await sec.innerText()), `${tag}: no Add at 5`);
     // keyboard: Enter in the label never saves the routine
     ok(!sent.some(([m, u]) => m === "PATCH"), `${tag}: nothing saved the routine`);
+    // Delete asks first, in the app's own dialog
+    const title = dlg.getByRole("textbox", { name: "Name" }); await title.fill("Renamed, not saved");
+    const del = dlg.locator("footer").getByRole("button", { name: "Delete" }), confirm = p.locator("dialog.dlg-confirm[open]");
+    await del.dblclick(); await confirm.waitFor({ timeout: 3000 }).catch(() => {});
+    ok(await confirm.count() === 1 && !sent.some(([m, u]) => m === "DELETE" && u === "/api/routines/r1"), `${tag}: a double click on Delete deletes nothing`);
+    await p.keyboard.press("Escape"); ok(await confirm.count() === 0 && await title.inputValue() === "Renamed, not saved", `${tag}: Esc goes back to the editor, fields intact`);
+    await del.click(); await confirm.getByRole("button", { name: "Cancel" }).click(); ok(await title.inputValue() === "Renamed, not saved", `${tag}: Cancel too`);
+    await del.click(); await confirm.getByRole("button", { name: "Delete routine" }).click(); await p.locator("dialog.dlg[open]").first().waitFor({ state: "detached" });
+    ok(sent.some(([m, u]) => m === "DELETE" && u === "/api/routines/r1"), `${tag}: deleted after the confirm`);
     ok(errs.length === 0, `${tag}: no page errors ${errs.join("|")}`);
     await ctx.close();
   }
