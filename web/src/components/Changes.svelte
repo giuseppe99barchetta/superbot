@@ -23,21 +23,25 @@
   const WHY = { secret: "Not shown: this file is made to hold secrets.", binary: "Not text.", big: "Too big to show here." };
   const STATUS: Record<string, string> = { A: "New", D: "Deleted", M: "Changed" };
 
+  let turn = 0; // only the last reading counts
   async function load() {
-    all = "loading"; patches = {};
-    try { all = await api.getChanges(id); } catch (e) { all = e instanceof Error ? e.message : String(e); }
+    const me = ++turn; let got: typeof all;
+    keep(); all = "loading"; patches = {};
+    try { got = await api.getChanges(id); } catch (e) { got = e instanceof Error ? e.message : String(e); }
+    if (me === turn) all = got;
   }
   async function open(path: string) {
     if (patches[path] && patches[path] !== "failed") return;
-    patches[path] = "loading";
-    try { patches[path] = await api.getPatch(id, path); } catch { patches[path] = "failed"; }
+    const to = patches; // a new reading has its own
+    to[path] = "loading";
+    try { to[path] = await api.getPatch(id, path); } catch { to[path] = "failed"; }
   }
   // It ended: what was read while it worked is old.
   $effect(() => { void ended; untrack(load); });
 
   const is = (path: string, l: ChangeLine) => editing?.path === path && editing.line === l;
   async function edit(path: string, line: ChangeLine) {
-    if (editing && draft.trim()) save(); // another line picked: what was written stays
+    keep();
     draft = comments.find((c) => same(c, path, line))?.text ?? "";
     editing = { path, line };
     await tick(); area?.focus();
@@ -48,6 +52,8 @@
     lineComments[id] = draft.trim() ? [...rest, { path, ...at(line), code: line.text ?? "", text: draft.trim() }] : rest;
     shut();
   }
+  /** The editor goes away on its own (another line, a new reading, its file closed): what was written stays. */
+  function keep() { if (editing) { if (draft.trim()) save(); else shut(); } }
   function shut() {
     const from = area?.closest("li")?.querySelector<HTMLElement>(".ch-n");
     editing = null; draft = "";
@@ -89,7 +95,7 @@
   {:else}
     <p class="ch-sum">{#if all.count}<span class="num">{plural(all.count, "file")}</span> · <span class="num"><b>+{all.add}</b> <b>−{all.del}</b></span>{:else}No changes{/if}{all.commits ? ` · ${plural(all.commits, "commit")}` : ""}{all.uncommitted ? " · not all committed" : ""} · <code>{all.branch}</code></p>
     {#each all.files as f (f.path)}{@const p = patches[f.path]}
-      <details ontoggle={(e) => { if (e.currentTarget.open) open(f.path); }}>
+      <details ontoggle={(e) => { if (e.currentTarget.open) open(f.path); else if (editing?.path === f.path) keep(); }}>
         <summary><span class="ch-p">{f.path}</span>{#if f.status !== "M"}<span class="tag">{STATUS[f.status] ?? "Changed"}</span>{/if}<span class="num ch-c">{f.add === null ? "" : `+${f.add} −${f.del}`}</span></summary>
         {#if !p || p === "loading"}<div class="skeleton" role="status" aria-label="Loading"></div>
         {:else if p === "failed"}<p class="dim">Couldn't load it. <button type="button" class="link" onclick={() => open(f.path)}>Try again</button></p>

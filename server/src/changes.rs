@@ -29,7 +29,7 @@ pub fn folder(app: &AppState, id: i64) -> Option<PathBuf> {
 /// repository runs, and a path is only ever a path.
 fn git(dir: &FsPath, index: &FsPath, args: &[&str]) -> Option<String> {
     let mut c = Command::new("git");
-    c.arg("-C").arg(dir).args(["--no-optional-locks", "--literal-pathspecs", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]);
+    c.arg("-C").arg(dir).args(["--no-optional-locks", "--literal-pathspecs", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "diff.suppressBlankEmpty=false"]);
     c.args(args).env("GIT_INDEX_FILE", index).no_secrets();
     adapters::run_limited(c, Duration::from_secs(10)).map(|o| String::from_utf8_lossy(&o).into_owned())
 }
@@ -62,7 +62,8 @@ impl Drop for Index {
 /// Did this line of HEAD's log only move it to a commit that was there already?
 fn moved(why: &str) -> bool {
     let w = why.to_ascii_lowercase();
-    w.is_empty() || ["checkout:", "reset:", "branch:"].iter().any(|p| w.starts_with(p)) || ["fast-forward", "(start)", "(finish)", "(abort)"].iter().any(|p| w.contains(p))
+    let (what, how) = w.split_once(": ").unwrap_or((&w, "")); // after a commit: its title, which may say anything
+    ["", "checkout", "reset", "branch"].contains(&what) || ["(start)", "(finish)", "(abort)"].iter().any(|p| what.ends_with(p)) || how == "fast-forward"
 }
 
 /// The commit the work in the folder starts from: back from HEAD, over the commits made there, to the first that wasn't.
@@ -227,13 +228,16 @@ pub async fn file(State(app): State<AppState>, Path(id): Path<i64>, Extension(us
         if secret_file(&path) {
             return Ok(json!({ "why": "secret" }));
         }
-        let Some(patch) = git(dir, index, &[&DIFF[..], &[&base, "--", &path]].concat()) else { return Ok(json!({ "why": "big" })) };
-        if patch.is_empty() {
+        // This file and no other: a folder would bring all of its own, secret ones too.
+        let found = files(&git(dir, index, &[&DIFF[..], &["--raw", "--numstat", "-z", &base, "--", &path]].concat()).ok_or_else(slow)?);
+        let [f] = &found[..] else { return Err(not_found("Change")) };
+        if f["path"] != path {
             return Err(not_found("Change"));
         }
-        if patch.lines().take_while(|l| !l.starts_with("@@ ")).any(|l| l.starts_with("Binary files ")) {
+        if f["add"].is_null() {
             return Ok(json!({ "why": "binary" }));
         }
+        let Some(patch) = git(dir, index, &[&DIFF[..], &[&base, "--", &path]].concat()) else { return Ok(json!({ "why": "big" })) };
         Ok(lines(&patch, &secrets))
     })
     .await
@@ -244,7 +248,10 @@ pub async fn fix(State(app): State<AppState>, Path(id): Path<i64>, Extension(use
     user_only(user)?;
     let text = v["text"].as_str().map(str::trim).filter(|t| (1..=20_000).contains(&t.chars().count())).ok_or_else(|| bad("text must be 1 to 20000 characters"))?;
     app.db.task(id).ok_or_else(|| not_found("Task"))?;
-    folder(&app, id).ok_or_else(|| bad("This task has no repository of its own"))?;
+    let dir = folder(&app, id).ok_or_else(|| bad("This task has no repository of its own"))?;
+    if !dir.join(".git").exists() {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Its folder is gone".into())); // the Bot would start in an empty one
+    }
     let last = app.db.task(app.db.chain_last(id)).ok_or_else(|| not_found("Task"))?;
     if last.finished_at.is_none() {
         return Err(ApiError(StatusCode::CONFLICT, format!("Task #{} is still working on this", last.id)));
@@ -285,7 +292,7 @@ mod tests {
     fn shows_what_was_done_in_the_folder_committed_or_not() {
         let root = world("all");
         assert_eq!(seen(&root).0["count"], 0);
-        sh(&root, "cd wt; echo four >> a.txt; git commit -qam mine; git rm -q gone.txt; echo n > 'new file.txt'; echo l > x.log; mkdir in; cd in; git init -q");
+        sh(&root, "cd wt; echo four >> a.txt; git commit -qam 'Merge only a fast-forward (start)'; git rm -q gone.txt; echo n > 'new file.txt'; echo l > x.log; mkdir in; cd in; git init -q");
         let (v, names) = seen(&root);
         assert_eq!(names, ["Ma.txt", "Dgone.txt", "Anew file.txt", "Ain/"]);
         assert_eq!((&v["commits"], &v["uncommitted"], &v["add"], &v["del"], &v["branch"]), (&json!(1), &json!(true), &json!(2), &json!(1), &json!("task/1")));

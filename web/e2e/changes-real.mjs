@@ -64,6 +64,11 @@ async function scene([w, h], scheme) {
     await (touch ? onCode("line 9") : line("line 9").locator("button").click()); await box.fill("Why is it gone?"); await press(ch.getByRole("button", { name: "Add comment" }));
     await ch.getByText("2 comments").waitFor(); check(await fits(), "still no sideways scroll");
 
+    // Read again in the middle of a comment: it stays, and Fix can be pressed.
+    await (touch ? onCode("line 3") : line("line 3").locator("button").click()); await box.fill("half a comm"); await press(ch.getByRole("button", { name: "Read the changes again" }));
+    await ch.getByText("3 comments").waitFor(); check(await ch.getByRole("button", { name: "Fix", exact: true }).isEnabled(), "read again: what was being written stays");
+    await press(file("list.txt").locator("summary")); await (touch ? onCode("line 3") : line("line 3").locator("button").click()); await box.fill(""); await press(ch.getByRole("button", { name: "Remove comment" })); await ch.getByText("2 comments").waitFor();
+
     // They outlive the card, and one can be taken back.
     await press(p.getByRole("button", { name: "Close task" })); await ch.waitFor({ state: "detached" });
     if (touch) await press(p.locator(".view-head .seg button:visible", { hasText: "Tasks" })); await press(p.locator(":is(.tl-row1, .log button):visible", { hasText: "Say more in the list" }).first());

@@ -4636,7 +4636,7 @@ fn the_user_reads_the_changes_of_a_task_and_sends_comments_back() {
     let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
     let bearer = bot_auth(&s);
     let (a, b, repo) = (s.primary(), s.bot("Ben"), s.repo("shop"));
-    s.script(&b, r#"case "$PROMPT" in *"goes in b"*) mark "at-$BOT_RUN"; await "go-$BOT_RUN"; echo fixed > b.txt;; *) echo "hello" > a.txt; echo "API_TOKEN=abcdef123456" > .env; echo "token = 'marker-abcdef-1'" >> a.txt;; esac; say did"#);
+    s.script(&b, r#"case "$PROMPT" in *"goes in b"*) mark "at-$BOT_RUN"; await "go-$BOT_RUN"; echo fixed > b.txt;; *) echo "hello" > a.txt; echo "API_TOKEN=abcdef123456" > .env; echo "token = 'marker-abcdef-1'" >> a.txt; mkdir -p in; echo "NAME=plain" > in/.env;; esac; say did"#);
     let id = s.delegate(&a, &["--repo", &repo, "--title", "Shop", "Ben", "make a"]);
     s.delivered(&a, id);
     let get = |path: &str, auth: &str| s.http_as("GET", &format!("/api/tasks/{path}"), auth, Value::Null);
@@ -4653,11 +4653,11 @@ fn the_user_reads_the_changes_of_a_task_and_sends_comments_back() {
 
     let v = of(get(&format!("{id}/changes"), USER));
     let names = |v: &Value| v["files"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-    assert_eq!((names(&v), &v["branch"], &v["uncommitted"]), (vec![".env".to_string(), "a.txt".into()], &json!(format!("task/{id}")), &json!(true)));
+    assert_eq!((names(&v), &v["branch"], &v["uncommitted"]), (vec![".env".to_string(), "a.txt".into(), "in/.env".into()], &json!(format!("task/{id}")), &json!(true)));
     let (_, body) = get(&format!("{id}/changes/file?path=a.txt"), USER);
     assert!(body.contains("hello") && body.contains("\"hidden\":true") && !body.contains("marker-abcdef"), "{body}");
     assert_eq!(of(get(&format!("{id}/changes/file?path=.env"), USER)), json!({ "why": "secret" }));
-    for (path, code) in [("nope", 404), ("../../../../etc/passwd", 404), ("", 400)] {
+    for (path, code) in [("nope", 404), ("in", 404), (".", 404), ("../../../../etc/passwd", 404), ("", 400)] {
         assert_eq!(get(&format!("{id}/changes/file?path={path}"), USER).0, code, "{path}");
     }
 
@@ -4679,7 +4679,7 @@ fn the_user_reads_the_changes_of_a_task_and_sends_comments_back() {
     assert!(new["text"].as_str().unwrap().contains("isn't an approval"));
     // Both show the folder as it is now, and more comments on the first go on from the last.
     for t in [id, next] {
-        assert_eq!(names(&of(get(&format!("{t}/changes"), USER))), [".env", "a.txt", "b.txt"]);
+        assert_eq!(names(&of(get(&format!("{t}/changes"), USER))), [".env", "a.txt", "b.txt", "in/.env"]);
     }
     let third = of(fix(id, USER, json!({ "text": "and rename it" })))["id"].as_i64().unwrap();
     s.delivered(&a, third);
@@ -4695,6 +4695,7 @@ fn the_user_reads_the_changes_of_a_task_and_sends_comments_back() {
     std::fs::remove_dir_all(dir).unwrap();
     let (code, body) = get(&format!("{id}/changes"), USER);
     assert!(code == 404 && body.contains("folder is gone"), "{body}");
+    assert_eq!(fix(id, USER, json!({ "text": "x" })).0, 404);
     assert_eq!(get("999999/changes", USER).0, 404);
 }
 
