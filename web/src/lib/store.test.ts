@@ -1304,3 +1304,22 @@ test("a task's result that gets no answer ends in 'failed', with its Try again",
   try { const read = s.loadResult(9); assert.equal(s.results[9], "loading"); over.abort(); await Promise.race([read, new Promise((r) => later(r, 50))]); assert.equal(s.results[9], "failed"); }
   finally { AbortSignal.timeout = real; globalThis.fetch = fetched; }
 });
+
+test("the Office: what a run does comes from the stream, and a task's change is heard once, whoever tells it first", async () => {
+  const s = fresh(), job = (status: string) => ({ id: 7, bot: "b", asker: "p", status, createdAt: 1, startedAt: 1, finishedAt: null });
+  routes["/api/state"] = { ...state([bot("p", { primary: true }), bot("b")]), office: true };
+  Object.assign(routes, { "/api/tasks?all=1&since=": [job("queued")], "/api/day?since=": { runs: [], cards: [] } });
+  await s.load(); s.connect(); s.go("office"); await s.loadOffice(); await flush();
+  assert.equal(s.office, true); s.moved = [];
+  routes["/api/tasks?all=1&since="] = [job("running")];
+  await s.fetchBoard(); // the read is faster than the update
+  FakeES.all[0].send({ type: "task", id: 7, bot: "b", status: "running" }); FakeES.all[0].send({ type: "task", id: 7, bot: "b", status: "running" });
+  assert.deepEqual(s.moved, [{ id: 7, status: "running" }]);
+  FakeES.all[0].send({ type: "activity", bot: "b", run: 7, task: true, does: "testing", since: 5 });
+  await flush(); // updates wait for the reads they cross
+  assert.deepEqual([s.doing[7].does, s.doing[7].since], ["testing", 5]);
+  FakeES.all[0].send({ type: "task", id: 7, bot: "b", status: "done" });
+  await flush();
+  assert.equal(s.doing[7], undefined, "over: nothing is left of it");
+  await flush();
+});

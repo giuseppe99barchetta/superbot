@@ -136,6 +136,9 @@
       {#if store.running}<span class="nav-meta"><span class="live-dot" aria-hidden="true"></span>{store.running} running</span>{/if}
       {#if store.cards.length}<span class="count attn">{store.cards.length}<span class="sr-only"> waiting for you</span></span>{/if}
     </button>
+    {#if store.office}<button type="button" class="nav-item" title="Office" aria-current={store.view === "office" ? "page" : undefined} onclick={() => move("view", () => store.go("office"))}>
+      <Icon name="office" /><span>Office</span>
+    </button>{/if}
     <button type="button" class="nav-item" title="Search chats · Alt+2" aria-keyshortcuts="Alt+2" aria-current={store.view === "search" ? "page" : undefined} onclick={() => move("view", () => store.openSearch())}>
       <Icon name="search" /><span>Search chats</span>
     </button>

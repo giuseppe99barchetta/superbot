@@ -1,0 +1,263 @@
+// The only file of the Office (ADR 0030) that touches the canvas and time. It draws the whole office at 1:1; pan and zoom are CSS, so moving the view draws nothing.
+// Frames per second: 30 while somebody walks or a drone flies, 8 while somebody works, 2 with everybody idle, 0 when hidden, asleep, offline or saving power.
+import { cached, canvas, drone, FEET, folder, furn, person, screen, type Arms, type Eyes, type Face, type Paint, type Pic, type Pose } from "./officeart.ts";
+import { build, EDGE, paintBuilding, paintWindow, route, windowsOf, type Building, type Kind, type Light, type Place, type Seat } from "./officemap.ts";
+import { deptOf, places, resting, seating, type Link, type State, type Status } from "./office.ts";
+import type { Bot } from "./types.ts";
+
+export const POSE: Record<State, [Arms, Eyes]> = {
+  planning: ["up", "up"], thinking: ["rest", "up"], reading: ["rest", "scan"], coding: ["type", ""], testing: ["rest", "scan"], reviewing: ["hold", "scan"], delegating: ["up", "joy"], waiting_agent: ["rest", "up"], waiting_user: ["up", "wait"],
+  limited: ["slump", "sleep"], error: ["slump", "err"], completed: ["up", "joy"], offline: ["slump", ""], terminal: ["type", ""], tool: ["hold", ""], idle: ["rest", "sleep"],
+};
+const LAMP: Record<Light, string> = { day: "", dusk: "#6d6796", night: "#3a4478" }; // "": no lamp needed
+const SPEED = 84; // px a second, on foot
+type Put = (img: Pic, x: number, y: number) => void;
+
+/** A pool of light in flat steps, so it stays pixel art. */
+const pool = (rx: number, ry: number, color: string) => cached(`pool-${rx}-${ry}-${color}`, () => {
+  const c = canvas(2 * rx, 2 * ry), g = c.getContext("2d")!;
+  g.globalCompositeOperation = "lighter"; g.fillStyle = color;
+  for (const k of [1, 0.86, 0.72, 0.58, 0.44, 0.3]) for (let h = Math.round(ry * k) - 1, y = -h; y <= h; y++) { const w = Math.round(Math.round(rx * k) * Math.sqrt(1 - (y * y) / (h * h))); if (w) g.fillRect(rx - w, ry + y, 2 * w, 1); }
+  return c;
+});
+/** A dot of a line, with a dark edge: it must show on every floor. */
+const dot = (r: Paint, x: number, y: number, n: number, c: string) => { r(x - 1, y, n + 2, n, "#1b182455"); r(x, y - 1, n, n + 2, "#1b182455"); r(x, y, n, n, c); };
+
+export interface Walker { b: Bot; at: Place; x: number; y: number; band: number; path: [number, number][] | null; face?: Face; i: number; spr?: Pic; top: number }
+interface Flight { a: Walker; b: Walker; color: string; t: number }
+export interface Scene { bots: Bot[]; st: Record<string, Status>; wires: Link[]; /** The Bot on Night Shift. */ night: string | null; light: Light; t: number }
+
+export class Stage {
+  map!: Building;
+  who = new Map<string, Walker>();
+  frames = 0;
+  #g: CanvasRenderingContext2D; #s: Scene | null = null; #seat: Record<string, Seat> = {}; #at: Record<string, Place> = {}; #flights: Flight[] = [];
+  #shade!: Pic; #back = { key: "", img: null as Pic | null }; #t0 = performance.now(); #last = 0; #timer: ReturnType<typeof setTimeout> | undefined; #raf = 0; #key = "";
+  /** Only when something changes: no loop, nobody walks. */ calm = false;
+  /** Not live: it stays as it is. */ still = false;
+  /** Nobody can see it. */ #asleep = false;
+  set asleep(v: boolean) { if (v !== this.#asleep) { this.#asleep = v; this.kick(); } }
+  links = false; pick: string | null = null;
+
+  constructor(public el: HTMLCanvasElement, private onmove: () => void) { this.#g = el.getContext("2d")!; document.addEventListener("visibilitychange", this.kick); }
+  destroy() { document.removeEventListener("visibilitychange", this.kick); this.#stop(); this.#s = null; }
+  layout(kind: Kind) {
+    this.map = build(kind); this.el.width = this.map.w + 2 * EDGE; this.el.height = this.map.h + EDGE + 22;
+    this.#shade = canvas(this.el.width, this.el.height); this.who.clear(); this.#flights = []; this.#at = {}; this.#key = "";
+  }
+  /** New data. `live`: it happened while you watch, so people walk; otherwise they are already there. */
+  set(s: Scene, live: boolean) {
+    this.#s = s; this.#seat = seating(s.bots, this.map.seats); this.#at = places(s.bots, s.st, this.#seat, this.map.spots, this.#at, s.t);
+    const walk = live && !this.calm && !this.#asleep && !document.hidden;
+    if (!live) this.#flights = [];
+    for (const id of this.who.keys()) if (!s.bots.some((b) => b.id === id)) this.who.delete(id);
+    s.bots.forEach((b, i) => {
+      const to = this.#at[b.id], w = this.who.get(b.id);
+      if (!w) return void this.who.set(b.id, { b, at: to, x: to.x, y: to.y, band: to.band, path: null, i, top: 0 });
+      w.b = b;
+      if (!walk && w.path) Object.assign(w, { path: null, x: to.x, y: to.y });
+      if (w.at === to) return;
+      Object.assign(w, walk ? { path: route(this.map, w.path ? { x: w.x, y: w.y, band: w.band } : w.at, to) } : { x: to.x, y: to.y }, { at: to, band: to.band });
+    });
+    const key = JSON.stringify([s.light, s.night, s.wires, this.calm, this.links, this.pick, s.bots.map((b) => [b.id, b.name, b.color, b.shape, b.primary, s.st[b.id].st, s.st[b.id].on, this.#at[b.id].x, this.#at[b.id].y])]);
+    if (key !== this.#key) { this.#key = key; this.kick(); }
+    this.onmove();
+  }
+  /** The courier takes a folder from one Bot to another, in the colour of who sends it. */
+  fly(from: string, to: string) {
+    const a = this.who.get(from), b = this.who.get(to);
+    if (this.calm || this.still || this.#asleep || document.hidden || !a || !b) return;
+    this.#flights.push({ a, b, color: a.b.color, t: 0 }); this.kick();
+  }
+  get fps() {
+    if (document.hidden || this.#asleep || this.still || this.calm || !this.#s) return 0;
+    if (this.#flights.length || [...this.who.values()].some((w) => w.path)) return 30;
+    return this.#s.bots.some((b) => !resting(this.#s!.st[b.id].st)) ? 8 : 2;
+  }
+  #stop() { clearTimeout(this.#timer); cancelAnimationFrame(this.#raf); }
+  /** Draws now, then goes on only as long as something moves. */
+  kick = () => { this.#stop(); if (document.hidden || this.#asleep) return; this.#last = performance.now(); this.#draw(0); this.#next(); };
+  #next() {
+    const f = this.fps;
+    if (f) this.#timer = setTimeout(() => (this.#raf = requestAnimationFrame(() => { const t = performance.now(), dt = Math.min(0.1, (t - this.#last) / 1000); this.#last = t; this.#draw(dt); this.#next(); })), 1000 / f - 4);
+  }
+
+  #move(dt: number) {
+    let moved = false;
+    for (const w of this.who.values()) if (w.path) {
+      moved = true;
+      for (let go = SPEED * dt; go > 0 && w.path.length; ) {
+        const [x, y] = w.path[0], dx = x - w.x, dy = y - w.y, far = Math.hypot(dx, dy);
+        if (far > 0.5) w.face = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? "left" : "right") : dy < 0 ? "back" : "front";
+        if (far <= go) { w.x = x; w.y = y; go -= far; w.path.shift(); } else { w.x += (dx / far) * go; w.y += (dy / far) * go; go = 0; }
+      }
+      if (!w.path.length) w.path = null;
+    }
+    this.#flights = this.#flights.filter((f) => (f.t += dt / 2) < 1);
+    if (moved) this.onmove();
+  }
+  #st = (w: Walker) => this.#s!.st[w.b.id].st;
+  /** What a Bot looks like now. */
+  #pose(w: Walker, beat: number) {
+    const s = this.#st(w), o: Pose = { gear: deptOf(w.b), lead: w.b.primary, off: s === "offline" };
+    w.top = w.y;
+    if (w.path) return void (w.spr = person(w.b, { ...o, face: w.face, step: beat % 4 }));
+    const [arms, eyes] = POSE[s], spot = w.at, slow = (beat + w.i * 3) >> 1;
+    Object.assign(o, { face: spot.face, arms, eyes, beat: arms === "up" ? (slow >> 1) % 2 : slow % 2 });
+    if (s === "idle") Object.assign(o, { beat: 0, eyes: spot.mug || spot.face === "back" ? "happy" : "sleep" }, spot.mug && { arms: "mug", beat: (slow >> 3) % 4 === 0 ? 1 : 0 });
+    if (s === "thinking" || s === "limited" || s === "error") o.beat = 0;
+    if (s === "completed" && slow % 4 === 0) w.top -= 1;
+    w.spr = person(w.b, o);
+  }
+  #draw(dt: number) {
+    const s = this.#s, g = this.#g, { map } = this;
+    if (!s || !map) return;
+    this.frames++; this.#move(dt);
+    const beat = this.calm ? 3 : Math.floor((performance.now() - this.#t0) / 125), key = `${map.kind}-${s.light}`, dark = LAMP[s.light], walkers = [...this.who.values()];
+    if (this.#back.key !== key) this.#back = { key, img: paintBuilding(map, s.light) };
+    const r: Paint = (x, y, w, h, c) => { g.fillStyle = c; g.fillRect(Math.round(x), Math.round(y), w, h); }, put: Put = (img, x, y) => g.drawImage(img, Math.round(x), Math.round(y));
+    g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, this.el.width, this.el.height); g.drawImage(this.#back.img!, 0, 0); g.translate(EDGE, EDGE);
+    const owner = new Map(Object.entries(this.#seat).map(([id, seat]) => [seat, this.who.get(id)!])), lit: [Seat, Walker, State][] = [], all: { y: number; f: () => void }[] = [];
+    for (const t of map.things) all.push({ y: t.y, f: () => { r(t.x + 2, t.y - 1, t.w - 4, 2, "#1b182430"); put(furn(t.name), t.x, t.y - t.h); if (t.seat) this.#desk(t.seat, owner.get(t.seat), lit, beat, put, r); } });
+    for (const seat of map.seats) { const w = owner.get(seat); if (!w || w.at !== seat || w.path) all.push({ y: seat.y - 1, f: () => put(furn("chair"), seat.x - 9, seat.y - 19) }); }
+    for (const w of walkers) { this.#pose(w, beat); all.push({ y: w.y + (w.at.z && !w.path ? 6 : 0), f: () => { if (w.path || !w.at.desk) r(w.x - 8, w.y - 1, 16, 3, "#1b182440"); put(w.spr!, w.x - 16, w.top - FEET); } }); }
+    all.sort((a, b) => a.y - b.y).forEach((x) => x.f());
+    if (dark) this.#night(owner, dark);
+    for (const w of windowsOf(map)) paintWindow(r, w, s.light, true);
+    // the windows glow, so what stands in front of them is put back, in the dark
+    if (dark) for (const t of map.things) if (t.y - t.h < 26 && !t.seat) put(this.#dim(t.name, dark), t.x, t.y - t.h);
+    if (s.light === "night") this.#moon(r);
+    for (const [seat, w, st] of lit) put(screen(st, beat + w.i), seat.desk + 23, seat.top - 13);
+    // the screen lights the face, and only the face: a larger box would cut headphones and hair in two
+    if (dark) for (const w of walkers) if (!resting(this.#st(w)) && w.face !== "back") { const y = Math.round(w.top) - FEET; g.drawImage(w.spr!, 10, 16, 12, 9, Math.round(w.x) - 6, y + 16, 12, 9); }
+    for (const w of walkers) this.#air(w, beat, r);
+    this.#lines(beat, r);
+    for (const f of this.#flights) this.#drone(f, beat, put, r);
+  }
+  #dim(name: string, dark: string) {
+    return cached(`dim-${name}-${dark}`, () => {
+      const f = furn(name), c = canvas(f.width, f.height), g = c.getContext("2d")!;
+      g.drawImage(f, 0, 0); g.globalCompositeOperation = "multiply"; g.fillStyle = dark; g.fillRect(0, 0, c.width, c.height); g.globalCompositeOperation = "destination-in"; g.drawImage(f, 0, 0);
+      return c;
+    });
+  }
+  /** The desk of a Bot: its colour, its screen, the folders on it. A dark screen is a Bot that isn't working here. */
+  #desk(s: Seat, w: Walker | undefined, lit: [Seat, Walker, State][], beat: number, put: Put, r: Paint) {
+    r(s.desk + 22, s.top - 14, 22, 16, "#3b3540"); r(s.desk + 31, s.top + 2, 4, 2, "#3b3540"); put(screen("off", 0), s.desk + 23, s.top - 13);
+    if (!w) return;
+    const st = this.#st(w), here = w.at === s && !w.path;
+    if (here && !resting(st)) lit.push([s, w, st]);
+    r(s.desk + 3, s.top + 11, 38, 3, st === "offline" ? "#8d8899" : w.b.color); r(s.desk + 3, s.top + 13, 38, 1, "#1b182433");
+    const mine = this.#s!.wires.filter((l) => l.to === w.b.id && !this.#flights.some((f) => f.b === w && f.a.b.id === l.from)); // on the desk only once the drone has landed
+    mine.slice(0, 3).forEach((l, i) => put(folder(l.next ? "#cfcad6" : this.who.get(l.from)!.b.color, l.next), s.desk + 29 - i * 3, s.top + 1 - i * 2));
+    if (st === "waiting_user" && here) { r(s.desk + 1, s.top - 4, 5, 5, "#8c5a1c"); r(s.desk + 2, s.top - 5, 3, 5, beat % 8 < 5 ? "#ffc55c" : "#c98a2c"); }
+  }
+  /** Small things in the air. Idle: grey z, no sign. The others belong to a real state. */
+  #air(w: Walker, beat: number, r: Paint) {
+    if (w.path) return;
+    const s = this.#st(w), x = Math.round(w.x), y = Math.round(w.y), b = (beat + w.i * 5) % 24;
+    const z = (px: number, py: number, n: number, c: string) => { r(px, py, n, 1, c); for (let i = 1; i < n - 1; i++) r(px + n - 1 - i, py + i, 1, 1, c); r(px, py + n - 1, n, 1, c); };
+    if (s === "idle" && !w.at.mug && w.at.face !== "back") { const k = b >> 3; z(x + 9, y - 33 - k, 3, "#8d8899"); if (k) z(x + 13, y - 38 - k, 4, "#aaa5b5"); }
+    if (s === "completed") for (let i = 0; i < 6; i++) { const k = (b + i * 4) % 12; r(x - 14 + i * 5, y - 40 + k, 2, 2, ["#ffc55c", "#7fe3f2", "#ff8fb4"][i % 3]); }
+    if (s === "error") for (let i = 0; i < 3; i++) { const k = (b + i * 8) % 24; r(x - 4 + i * 3 + (k >> 3), y - 36 - (k >> 1), 3 + (k >> 3), 3, k > 16 ? "#8d889966" : "#6a6577"); }
+    if (s === "limited") { r(x - 18, y - 6, 8, 1, "#2b2838"); r(x - 19, y - 11, 3, 5, "#f4f1f7"); r(x - 18, y - 9, 1, 2, "#ffc55c"); }
+    if (s === "testing") { r(x - 14, y - 16, 5, 1, "#dff6fb"); r(x - 13, y - 15, 3, 3, "#dff6fb"); r(x - 15, y - 12, 7, 5, "#dff6fb"); r(x - 14, y - 11 + (beat % 4 > 1 ? 1 : 0), 5, 3, "#7fd0ff"); }
+    if (s === "reviewing") { const k = beat % 8 < 4 ? 0 : 1; r(x + 3 + k, y - 20, 7, 1, "#2b2838"); r(x + 2 + k, y - 19, 1, 5, "#2b2838"); r(x + 10 + k, y - 19, 1, 5, "#2b2838"); r(x + 3 + k, y - 14, 7, 1, "#2b2838"); r(x + 3 + k, y - 19, 7, 5, "#bfefff88"); r(x + 9 + k, y - 13, 2, 4, "#8c6a52"); }
+    if (s === "planning") { r(x + 6, y - 21, 1, 1, "#2b2838"); r(x + 7, y - 24, 2, 4, "#ffc55c"); }
+    if (s === "reading") { r(x - 13, y - 14, 10, 7, "#fffdf7"); r(x - 8, y - 14, 1, 7, "#b9b4c2"); for (let i = 0; i < 2; i++) { r(x - 12, y - 12 + i * 2, 3, 1, "#9db0c0"); r(x - 6, y - 12 + i * 2, 2, 1, "#9db0c0"); } }
+  }
+  #night(owner: Map<Seat, Walker>, dark: string) {
+    const g = this.#shade.getContext("2d")!, { map } = this, moon = this.#s!.light === "night";
+    g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = "source-over"; g.fillStyle = dark; g.fillRect(0, 0, this.#shade.width, this.#shade.height); g.translate(EDGE, EDGE); g.globalCompositeOperation = "lighter";
+    const busy = new Set([...this.who.values()].filter((w) => !w.path && !resting(this.#st(w))).map((w) => w.at.room));
+    if (moon) for (const w of windowsOf(map)) { g.fillStyle = "#1c2748"; for (let i = 0; i < 60; i++) g.fillRect(Math.round(w.x + 2 + i * 0.55), w.floor + i, w.w - 4, 1); }
+    else for (const q of map.rooms) if (busy.has(q.id)) { g.fillStyle = "#352a1c"; g.fillRect(q.X + 3, q.Y, q.W - 6, q.H); } // its ceiling light is on: somebody works in it
+    for (const [s, w] of owner) {
+      const st = this.#st(w), special: Partial<Record<State, string>> = { error: "#260d0d", waiting_user: "#241b08", limited: "#0c0c0c" };
+      if (w.at === s && !w.path && !resting(st)) g.drawImage(pool(44, 34, special[st] ?? (moon ? "#221c13" : "#101517")), s.x - 32, s.top - 34);
+    }
+    const m = this.#g;
+    m.setTransform(1, 0, 0, 1, 0, 0); m.globalCompositeOperation = "multiply"; m.drawImage(this.#shade, 0, 0); m.globalCompositeOperation = "destination-in"; m.drawImage(this.#back.img!, 0, 0); m.globalCompositeOperation = "source-over"; m.translate(EDGE, EDGE);
+  }
+  /** Night Shift has its own sign, a neon moon in the room of the Bot on duty: an evening never looks like night work. */
+  #moon(r: Paint) {
+    const s = this.#seat[this.#s!.night ?? ""];
+    if (!s) return;
+    const x = s.x - 6, y = this.map.rooms.find((q) => q.id === s.room)!.Y + 9;
+    for (const [a, b, w] of [[4, 0, 4], [2, 1, 4], [1, 2, 4], [0, 3, 4], [0, 4, 4], [0, 5, 4], [0, 6, 4], [1, 7, 4], [2, 8, 5], [4, 9, 6]]) r(x + a, y + b, w, 1, "#ffe9a8");
+    r(x + 10, y + 2, 1, 3, "#7fe3f2"); r(x + 9, y + 3, 3, 1, "#7fe3f2");
+  }
+  /** Lines between Bots: those of the one you picked, or all when asked, or only of who waits for another. */
+  #lines(beat: number, r: Paint) {
+    for (const l of this.#s!.wires) {
+      const from = this.#s!.st[l.from], a = this.who.get(l.from)!, b = this.who.get(l.to)!;
+      if (this.pick ? l.from !== this.pick && l.to !== this.pick : !this.links && !(from.st === "waiting_agent" && from.on === l.to && !l.next)) continue;
+      const ax = a.x, ay = a.y - 9, bx = b.x, by = b.y - 9, far = Math.hypot(bx - ax, by - ay), n = Math.floor(far / 7), run = this.calm || l.next ? 0 : (beat % 7) / 7;
+      if (far >= 30) for (let i = 2; i < n - 1; i++) { const k = (i + run) / n; dot(r, ax + (bx - ax) * k, ay + (by - ay) * k - Math.sin(k * Math.PI) * Math.min(26, far / 6), l.next ? 1 : 2, l.next ? "#6a6577" : a.b.color); }
+    }
+  }
+  #drone(f: Flight, beat: number, put: Put, r: Paint) {
+    const e = f.t < 0.5 ? 2 * f.t * f.t : 1 - (2 - 2 * f.t) ** 2 / 2, x = f.a.x + (f.b.x - f.a.x) * e, y0 = f.a.y + (f.b.y - f.a.y) * e, y = y0 - 34 - Math.sin(f.t * Math.PI) * 26;
+    r(x - 7, y0 - 1, 14, 3, "#1b182455"); put(folder(f.color, false), x - 6, y + 9); r(x - 4, y + 8, 1, 3, "#6a6577"); r(x + 4, y + 8, 1, 3, "#6a6577"); put(drone(beat % 2), x - 12, y - 2);
+  }
+}
+
+/** The view over the drawing: whole device pixels per pixel of it, or the squares would come out uneven. */
+export class Camera {
+  k = 0; x = 0; y = 0;
+  /** Past its edge, so that the card doesn't cover the Bot it is about. */
+  #cover: { x: number; y: number } | null = null;
+  constructor(private box: HTMLElement, private world: HTMLElement, private stage: Stage, private onzoom: () => void) {}
+  get s() { return this.k / (devicePixelRatio || 1); }
+  get range(): [number, number] { const d = devicePixelRatio || 1; return [Math.max(1, Math.round(d)), Math.round(5 * d)]; }
+  put(ease = false) {
+    const { s, box } = this, W = box.clientWidth, H = box.clientHeight, w = this.stage.el.width * s, h = this.stage.el.height * s, pad = 72, d = devicePixelRatio || 1; // pad: the tools
+    const one = (v: number, V: number, z: number, end: number) => (z + end <= V ? (V - z - end) / 2 : Math.min(12, Math.max(V - z - end, v))), whole = (v: number) => Math.round(v * d) / d;
+    if (this.#cover) { this.x = this.#cover.x; this.y = Math.max(this.#cover.y, H - h - pad - H * 0.6); } else { this.x = one(this.x, W, w, 0); this.y = one(this.y, H, h, pad); }
+    this.world.classList.toggle("is-eased", ease && !this.stage.calm);
+    for (const [k, v] of Object.entries({ "--s": s, "--w": this.stage.el.width, "--h": this.stage.el.height })) this.world.style.setProperty(k, String(v));
+    this.world.style.transform = `translate(${whole(this.x)}px, ${whole(this.y)}px)`;
+  }
+  zoom(by: number, cx = this.box.clientWidth / 2, cy = this.box.clientHeight / 2) {
+    const [a, b] = this.range, n = Math.min(b, Math.max(a, this.k + by)), f = n / this.k;
+    if (n === this.k) return;
+    this.#cover = null; this.x = cx - (cx - this.x) * f; this.y = cy - (cy - this.y) * f; this.k = n; this.put(); this.onzoom();
+  }
+  pan(dx: number, dy: number, ease = false) { this.#cover = null; this.x += dx; this.y += dy; this.put(ease); }
+  /** The whole office; on a phone its whole width. */
+  fit() {
+    const W = this.box.clientWidth, H = this.box.clientHeight, { width, height } = this.stage.el, d = devicePixelRatio || 1, tall = this.stage.map.kind === "tall";
+    this.#cover = null; this.k = Math.max(this.range[0], Math.round(tall ? (W / width) * d : (Math.min(W / width, (H + 40) / height) + 0.1) * d - 0.35));
+    this.x = (W - width * this.s) / 2; this.y = 12; this.put(); this.onzoom();
+  }
+  uncover() { if (this.#cover) { this.#cover = null; this.put(true); } }
+  /** Moves as little as it takes to show a Bot beside the card. */
+  look(id: string) {
+    const w = this.stage.who.get(id), W = this.box.clientWidth, H = this.box.clientHeight, phone = W <= 620;
+    if (!w) return;
+    const near = (v: number, a: number, b: number) => (v < a ? a - v : v > b ? b - v : 0);
+    const mx = near(this.x + (w.at.x + EDGE) * this.s, 70, (phone ? W : W - 354) - 90), my = near(this.y + (w.at.y + EDGE - 14) * this.s, 90, (phone ? H * 0.38 : H) - 60);
+    if (!mx && !my) return;
+    this.#cover = { x: this.x + mx, y: this.y + my }; this.put(true);
+  }
+  /** One finger or the mouse moves it, two fingers or the wheel zoom it. True from `moved()`: that was no click. */
+  listen(signal: AbortSignal, skip: string) {
+    const { box } = this, ptr = new Map<number, PointerEvent>(), at = (e: { clientX: number; clientY: number }): [number, number] => { const o = box.getBoundingClientRect(); return [e.clientX - o.left, e.clientY - o.top]; };
+    const apart = () => { const [a, b] = [...ptr.values()]; return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); };
+    let gap = 0, moved = 0, wheel = 0;
+    box.addEventListener("pointerdown", (e) => { if ((e.target as Element).closest(skip) || (e.pointerType === "mouse" && e.button)) return; if (!ptr.size) moved = 0; ptr.set(e.pointerId, e); if (ptr.size === 2) gap = apart(); }, { signal });
+    addEventListener("pointermove", (e) => {
+      const p = ptr.get(e.pointerId);
+      if (!p) return;
+      const dx = e.clientX - p.clientX, dy = e.clientY - p.clientY;
+      ptr.set(e.pointerId, e); moved += Math.abs(dx) + Math.abs(dy);
+      if (ptr.size === 2) {
+        const [a, b] = [...ptr.values()], g = apart(), step = 1 + 1 / this.k;
+        if (g > gap * step || g < gap / step) { this.zoom(g > gap ? 1 : -1, ...at({ clientX: (a.clientX + b.clientX) / 2, clientY: (a.clientY + b.clientY) / 2 })); gap = g; }
+      } else if (moved > 5) { box.classList.add("is-drag"); this.pan(dx, dy); }
+    }, { signal });
+    for (const n of ["pointerup", "pointercancel"] as const) addEventListener(n, (e) => { ptr.delete(e.pointerId); box.classList.remove("is-drag"); }, { signal });
+    box.addEventListener("wheel", (e) => { if ((e.target as Element).closest(skip)) return; e.preventDefault(); wheel += e.deltaY; if (Math.abs(wheel) < 60) return; this.zoom(wheel < 0 ? 1 : -1, ...at(e)); wheel = 0; }, { signal, passive: false });
+    return { moved: () => moved > 5 };
+  }
+}

@@ -1,0 +1,106 @@
+<script lang="ts">
+  // The Office's card (ADR 0030): one Bot, or everyone as a list. Read only: its buttons open other views. It never shows what a Bot is
+  // writing, a command, a prompt or a path: only titles, times, numbers and the reason of a failure.
+  import type { Attachment } from "svelte/attachments";
+  import { store, EVERYONE } from "../lib/store.svelte.ts";
+  import { getUsage } from "../lib/api.ts";
+  import { move } from "../lib/motion.ts";
+  import { duration, HARNESS_NAMES, hhmm, modelName, shortly, tokens } from "../lib/format.ts";
+  import { midnight } from "../lib/today.ts";
+  import { deptOf, inFull, type View } from "../lib/office.ts";
+  import { person, sign } from "../lib/officeart.ts";
+  import { ROOMS } from "../lib/officemap.ts";
+  import { POSE } from "../lib/officestage.ts";
+  import type { Job } from "../lib/bridge.ts";
+  import type { Bot, UsageRow } from "../lib/types.ts";
+  import Icon from "./Icon.svelte";
+
+  let { id, view }: { id: string; view: View } = $props();
+  const { d, bots, st } = $derived(view);
+  const face = (b: Bot): Attachment<HTMLCanvasElement> => (c) => {
+    const s = st[b.id].st, g = c.getContext("2d")!;
+    g.clearRect(0, 0, 32, 32); g.drawImage(person(b, { gear: deptOf(b), lead: b.primary, eyes: POSE[s][1], off: s === "offline" }), 0, -4);
+  };
+
+  const b = $derived(bots.find((x) => x.id === id)), s = $derived(st[id]);
+  const task = (n: number | null | undefined) => d.tasks.find((k) => k.id === n);
+  // A task with no title shows its number: its text is the prompt, and that stays out of here.
+  const title = (j: Job) => (j.task === null ? "In its chat" : task(j.task)?.title || `Task #${j.task}`);
+  const known = (x: string | null | undefined) => bots.find((v) => v.id === x);
+  const job = $derived(s?.job), mine = $derived(task(job?.task));
+  const from = $derived(known(job?.from)), helps = $derived([...new Set(d.now.running.filter((j) => j.from === id).map((j) => j.bot))].flatMap((x) => known(x) ?? []));
+  const next = $derived(job?.task != null ? d.now.queued.find((j) => j.after === job.task) : undefined), past = $derived(d.now.ended.filter((j) => j.bot === id).slice(0, 5));
+  const project = $derived(store.projectName(store.projectOf(job?.thread)) ?? mine?.project);
+  const harness = $derived(mine?.route?.harness ?? mine?.harness ?? b?.harness ?? ""), model = $derived(mine?.route?.model ?? mine?.model ?? b?.model);
+  const active = $derived(job ? d.doing[job.task ?? b?.run ?? 0]?.since ?? job.start : s?.last?.end);
+
+  let usage = $state<UsageRow[] | null>(null);
+  $effect(() => { // again when a job ends: only then its tokens are known
+    void s?.last?.key;
+    if (id === EVERYONE) return;
+    let old = false;
+    getUsage(midnight(Date.now()), id).then((r) => { if (!old && Array.isArray(r)) usage = r; }, () => {}); // only a hint: "—"
+    return () => { old = true; };
+  });
+  const used = $derived(usage?.length ? usage.reduce((n, u) => n + u.input + u.output, 0) : null), ctx = $derived(usage?.find((u) => u.harness === b?.harness)?.ctxLast);
+</script>
+
+{#snippet mark(k: string)}{#if k !== "idle"}<svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(k)} /></svg>{/if}{/snippet}
+{#snippet to(x: Bot)}<button type="button" class="lnk" onclick={() => store.openCard(x.id)}>{x.name}</button>{/snippet}
+{#snippet close()}<button type="button" class="btn-icon" aria-label="Close" onclick={() => store.closeSide()}><Icon name="close" /></button>{/snippet}
+
+<section class="of-card" aria-labelledby="card-t">
+  {#if id === EVERYONE}
+    <header><div><h2 id="card-t" tabindex="-1">Everyone</h2></div>{@render close()}</header>
+    <ul class="all">
+      {#each bots as x (x.id)}<li><button type="button" data-st={st[x.id].st} onclick={() => store.openCard(x.id)}><canvas width="32" height="32" aria-hidden="true" {@attach face(x)}></canvas><span><b>{x.name}</b><small>{inFull(st[x.id], d)}</small></span>{@render mark(st[x.id].st)}</button></li>{/each}
+    </ul>
+  {:else if b}
+    <header><canvas width="32" height="32" aria-hidden="true" {@attach face(b)}></canvas><div><h2 id="card-t" tabindex="-1">{b.name}</h2><p>{ROOMS[deptOf(b)].name}</p></div>{@render close()}</header>
+    <div class="body">
+      <p class="now" data-st={s.st}>{@render mark(s.st)}{inFull(s, d)}{#if s.since}<span class="num">{shortly(d.t - s.since)}</span>{/if}</p>
+      {#if b.pending?.length}<div class="msg">{#each b.pending as c (c.id)}<span>{c.title}</span>{/each}<button type="button" class="btn" onclick={() => move("view", () => store.decisions())}>Answer in Bridge</button></div>{/if}
+      {#if s.error}<p class="msg err">{s.error}</p>{/if}
+      <dl>
+        <dt>Task</dt><dd>{#if !job}—{:else if job.task === null}In its chat{:else}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(job.task!))}>{title(job)}</button>{/if}{#if s.more}{" "}<span class="dim">and {s.more} more</span>{/if}</dd>
+        <dt>Project</dt><dd>{project ?? "—"}</dd>
+        <dt>Time</dt><dd>{job?.start ? shortly(d.t - job.start) : "—"}</dd>
+        {#if from}<dt>From</dt><dd>{@render to(from)}</dd>{/if}
+        {#if helps.length}<dt>With</dt><dd>{#each helps as x, i (x.id)}{i ? ", " : ""}{@render to(x)}{/each}</dd>{/if}
+        {#if next}{@const x = known(next.bot)}<dt>Next</dt><dd>{#if x}{@render to(x)}: {/if}{title(next)}</dd>{/if}
+      </dl>
+      <dl>
+        <dt>Runs on</dt><dd>{HARNESS_NAMES[harness] ?? harness}, {model ? modelName(model) : "its default model"}</dd>
+        <dt>Tokens</dt><dd>{used === null ? (job ? "Known when it ends" : "—") : `${tokens(used)} today${job ? ", this job when it ends" : ""}`}</dd>
+        <dt>Context</dt><dd>{ctx ? `${tokens(ctx)} at the last call` : "—"}</dd>
+        <dt>Last activity</dt><dd>{active ? hhmm(active) : "—"}</dd>
+      </dl>
+      <div class="past"><h3>Last 24 hours</h3>
+        {#if past.length}<ul>{#each past as j (j.key)}<li><time>{hhmm(j.end!)}</time><span>{title(j)}</span><span class="r">{j.st === "fail" ? "failed" : j.st === "stop" ? "stopped" : j.start ? duration(j.end! - j.start).replace(/ \d+s$/, "") : ""}</span></li>{/each}</ul>{:else}<p class="dim">Nothing finished.</p>{/if}</div>
+      <div><button type="button" class="btn" onclick={() => move("view", () => store.openChat(b.id))}>Open chat</button></div>
+    </div>
+  {/if}
+</section>
+
+<style>
+  .of-card { position: absolute; top: 14px; right: 14px; width: min(340px, calc(100% - 28px)); max-height: calc(100% - 28px); overflow: auto; overscroll-behavior: contain; border-radius: var(--r-lg); background: var(--bg-raised); box-shadow: var(--float); cursor: default; user-select: text; -webkit-user-select: text; touch-action: pan-y; scrollbar-width: thin; animation: card-in var(--motion-enter) var(--motion-ease-out); }
+  @keyframes card-in { from { opacity: 0; transform: translateY(var(--motion-shift)); } }
+  header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 10px; padding: 14px 10px 10px 16px; background: var(--bg-raised); }
+  canvas { width: 40px; height: 40px; image-rendering: pixelated; flex: none; } header canvas { width: 48px; height: 48px; border-radius: var(--r-sm); background: var(--bg-sunken); }
+  header div { flex: 1; min-width: 0; } h2 { margin: 0; font-size: var(--t-lg); font-weight: var(--w-bold); line-height: 1.2; overflow-wrap: anywhere; } h2:focus { outline: none; } header p { margin: 2px 0 0; font-size: var(--t-sm); color: var(--fg-dim); }
+  .body { display: grid; gap: 14px; padding: 2px 16px 18px; } .body > * { margin: 0; }
+  .sign { width: 15px; height: 15px; fill: currentColor; flex: none; }
+  .now { display: flex; align-items: center; gap: 8px; font-weight: var(--w-semi); } .now .sign { width: 18px; height: 18px; } .now .num { margin-left: auto; font-weight: var(--w-reg); color: var(--fg-dim); font-size: var(--t-sm); }
+  :is(.now, .all button)[data-st="waiting_user"] { --st: var(--attn-ink); } :is(.now, .all button)[data-st="error"] { --st: var(--fail-ink); }
+  .now { color: var(--st, var(--fg)); } .all :is(small, .sign) { color: var(--st, var(--fg-dim)); }
+  .msg { display: grid; gap: 8px; justify-items: start; padding: 10px 12px; border-radius: var(--r-sm); background: var(--attn-soft); font-size: var(--t-sm); overflow-wrap: anywhere; } .err { background: var(--fail-soft); }
+  dl { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 7px 12px; font-size: var(--t-sm); } dt, .dim, .past :is(time, .r) { color: var(--fg-dim); } dd { margin: 0; overflow-wrap: anywhere; }
+  dl + dl, .past { padding-top: 14px; border-top: 1px solid var(--line); }
+  h3 { margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); } ul { list-style: none; margin: 0; padding: 0; } .dim { margin: 0; font-size: var(--t-sm); }
+  .past ul { display: grid; gap: 6px; font-size: var(--t-sm); } .past li { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 8px; overflow-wrap: anywhere; }
+  .lnk { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-strong); text-align: left; }
+  .all { padding: 0 8px 12px; } .all button { width: 100%; display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 52px; padding: 4px 10px 4px 6px; border-radius: var(--r-sm); text-align: left; }
+  .all button:hover { background: var(--bg-hover); } .all span { display: grid; } .all b { font-weight: var(--w-semi); } small { font-size: var(--t-sm); }
+  @container stage (max-width: 620px) { .of-card { top: auto; left: 0; right: 0; bottom: 0; width: 100%; max-height: 62%; border-radius: var(--r-lg) var(--r-lg) 0 0; padding-bottom: env(safe-area-inset-bottom); } }
+  @media (pointer: coarse) { .btn { min-height: var(--tap); } .lnk { min-height: var(--tap); display: inline-flex; align-items: center; margin-block: -12px; } }
+</style>

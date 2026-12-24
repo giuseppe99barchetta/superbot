@@ -16,7 +16,9 @@ export interface Ctx {
   chat(id: string, mid?: number): unknown;
   /** The Bot's panel, on its Memory tab. */
   memory(botId: string): unknown;
-  view(v: "chat" | "decisions" | "tasks" | "bridge" | "search" | "workspace"): unknown;
+  view(v: "chat" | "decisions" | "tasks" | "bridge" | "office" | "search" | "workspace"): unknown;
+  /** The Office is on. */
+  office?: boolean;
   settings(): unknown;
   stop(botId: string): unknown;
   answer(botId: string, id: number, option: number): unknown;
@@ -59,6 +61,7 @@ export function items(c: Ctx): Item[] {
     { id: "v:bridge", group: "Views", label: "Bridge", match: "Bridge Team map day", run: () => c.view("bridge") }, { id: "v:search", group: "Views", label: "Search chats", run: () => c.view("search") },
     { id: "v:workspace", group: "Views", label: "Workspace", run: () => c.view("workspace") },
     { id: "v:tasks", group: "Views", label: "Bridge: tasks", match: "Tasks Bridge", run: () => c.view("tasks") }, { id: "v:settings", group: "Views", label: "Settings", run: () => c.settings() });
+  if (c.office) out.push({ id: "v:office", group: "Views", label: "Office", run: () => c.view("office") });
   const name = (id: string) => c.bots.find((b) => b.id === id)?.name ?? "Bot";
   for (const b of c.bots) if (b.working || b.active > 0) out.push({ id: `stop:${b.id}`, group: "Actions", label: `Stop ${b.name}`, run: () => c.stop(b.id) });
   for (const k of c.cards) if (k.approval) {

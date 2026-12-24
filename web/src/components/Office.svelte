@@ -1,0 +1,212 @@
+<script lang="ts">
+  // The Office (ADR 0030): every Bot as a person at its desk, doing what it really does now. Read only: a button here moves the view or
+  // opens another one. What each Bot does is a pure function of the store's data (lib/office.ts); the drawing is lib/officestage.ts.
+  import { tick, untrack } from "svelte";
+  import { MediaQuery } from "svelte/reactivity";
+  import { store, botState, EVERYONE } from "../lib/store.svelte.ts";
+  import { at, jobs, merge } from "../lib/bridge.ts";
+  import { bubble, deptOf, links, passage, statusOf, wake, type Data, type Status, type View } from "../lib/office.ts";
+  import { sign } from "../lib/officeart.ts";
+  import { EDGE, ROOMS, type Building } from "../lib/officemap.ts";
+  import { Camera, Stage } from "../lib/officestage.ts";
+  import { hhmm, shortly } from "../lib/format.ts";
+  import Icon from "./Icon.svelte";
+  import OfficeCard from "./OfficeCard.svelte";
+
+  // ---- What there is to show ----
+  let ready = $state(false), clock = $state(0);
+  const refresh = () => (clock = Date.now());
+  const load = () => store.loadOffice().then(() => { ready = true; });
+  $effect(() => { untrack(load); });
+  const offline = $derived(!store.online || store.stale);
+  // From the moment something may have been missed (no connection, or the page slept) until the next full load, the office stays as it was
+  // last seen: what happened meanwhile is not acted out, people are simply where they are now.
+  let gap = $state<number | null>(null);
+  $effect(() => { if (offline) gap ??= Date.now(); else if (gap !== null && (store.syncedAt ?? 0) >= gap) gap = null; });
+  const frozen = $derived(!ready || gap !== null);
+
+  const bots = $derived([...store.bots.filter((b) => b.primary), ...store.bots.filter((b) => !b.primary && !b.hidden)]);
+  const now = $derived.by(() => { void clock; const t = Date.now(); return at({ bots: store.bots, jobs: jobs(store.board ?? [], store.day?.runs ?? []), cards: merge(store.day?.cards ?? [], store.cards, t) }, null, t - 864e5, botState); });
+  const live = $derived.by((): View => {
+    void clock;
+    const d: Data = { bots: store.bots, tasks: store.board ?? [], now, doing: store.doing, harnesses: store.harnesses, paused: store.paused, t: Date.now() }, n = store.night?.now, on = n?.state === "working" || n?.state === "testing", job = d.tasks.find((k) => k.id === n?.taskId);
+    return { d, bots, st: Object.fromEntries(bots.map((b) => [b.id, statusOf(b, d)])), wires: links(now, d.tasks, bots), night: on ? { bot: job?.bot ?? null, title: job?.title || (n!.jobId ? `Job #${n!.jobId}` : "") } : null };
+  });
+  let view = $state.raw<View | null>(null);
+  $effect(() => { const v = live; if (!frozen) view = v; });
+  $effect(() => { const timer = setTimeout(refresh, view ? wake(view.d, view.st) : 15_000); return () => clearTimeout(timer); });
+
+  // ---- The stage ----
+  let main = $state<HTMLElement>(), box = $state<HTMLElement>(), world = $state<HTMLElement>(), cv = $state<HTMLCanvasElement>();
+  let stage: Stage | undefined, cam: Camera | undefined;
+  let map = $state.raw<Building | null>(null), zoom = $state([1, 1, 2]); // now, least, most
+  let lines = $state(false), saving = $state(false), full = $state(false), said = $state("");
+  const dark = new MediaQuery("prefers-color-scheme: dark"), less = new MediaQuery("prefers-reduced-motion: reduce");
+  const still = $derived(less.current || !store.motion), calm = $derived(still || saving);
+  const light = $derived(view?.night ? "night" : store.scheme === "dark" || (store.scheme === "light dark" && dark.current) ? "dusk" : "day");
+  const li: Record<string, HTMLLIElement> = {};
+  /** Names and bubbles follow the people: written by hand, 30 times a second while somebody walks. */
+  function place() {
+    if (!box || !cam) return;
+    const small = cam.s < 1.7;
+    box.toggleAttribute("data-small", small);
+    for (const w of stage?.who.values() ?? []) {
+      const el = li[w.b.id], down = !!w.path || !w.at.desk;
+      if (!el) continue;
+      for (const [k, v] of [["--x", w.x + EDGE], ["--y", w.y + EDGE], ["--drop", down ? 1 + (small && !w.path ? w.at.low ?? 0 : 0) : 14]] as const) el.style.setProperty(k, String(v));
+      el.toggleAttribute("data-walk", !!w.path); el.toggleAttribute("data-up", !!w.at.up && !w.path);
+    }
+  }
+  $effect(() => {
+    const s = (stage = new Stage(cv!, place)), c = (cam = new Camera(box!, world!, s, () => { zoom = [c.k, ...c.range]; place(); })), off = new AbortController(), { signal } = off;
+    const drag = c.listen(signal, ".of-card, .of-tools");
+    box!.addEventListener("click", (e) => {
+      const on = e.target as Element;
+      if (drag.moved() || !on.isConnected) return;
+      const bot = on.closest<HTMLElement>("li[data-id]");
+      if (bot) store.openCard(bot.dataset.id!); else if (!on.closest(".of-card, .of-tools, .of-note") && store.peek) store.closeSide();
+    }, { signal });
+    world!.addEventListener("focusin", (e) => { const el = e.target as Element; if (el.matches(":focus-visible")) { box!.scrollTo(0, 0); c.look(el.closest<HTMLElement>("li")!.dataset.id!); } }, { signal });
+    const size = new ResizeObserver(() => {
+      if (!box!.clientWidth) return;
+      const kind = box!.clientWidth < 700 ? "tall" : "wide";
+      if (map?.kind === kind) { c.put(); return place(); }
+      s.layout(kind); fresh = true; map = s.map; c.fit();
+    });
+    size.observe(box!);
+    return () => { off.abort(); size.disconnect(); s.destroy(); stage = cam = undefined; };
+  });
+  $effect(() => { if (stage) stage.asleep = store.phone && store.pane !== "main"; });
+  let fresh = true; // nobody is in place yet: no walking in
+  let board: unknown; // the tasks last shown
+  $effect(() => {
+    if (frozen) fresh = true;
+    if (!stage || !map) return;
+    Object.assign(stage, { still: frozen, calm, links: lines, pick: store.peek });
+    if (!view) return;
+    stage.set({ bots: view.bots, st: view.st, wires: view.wires, night: view.night?.bot ?? null, light, t: view.d.t }, !fresh);
+    // A passage is shown once, and only if it happened while you were looking.
+    if (frozen) store.moved = [];
+    else if (view.d.tasks !== board) for (const s of store.moved.splice(0)) { const way = fresh ? null : passage(s, view.d.tasks); if (way) stage.fly(...way); }
+    if (!frozen) { board = view.d.tasks; fresh = false; }
+  });
+
+  // ---- The card ----
+  let was: string | null = null;
+  $effect(() => {
+    const id = store.peek, old = was;
+    was = id;
+    if (id === old) return;
+    void tick().then(() => {
+      if (id) { document.getElementById("card-t")?.focus({ preventScroll: true }); if (id !== EVERYONE) cam?.look(id); else cam?.uncover(); return; }
+      cam?.uncover();
+      if (document.activeElement === document.body) (li[old!]?.querySelector("button") ?? document.getElementById("of-all"))?.focus({ preventScroll: true });
+    });
+  });
+  const need = $derived(view?.bots.filter((b) => view!.st[b.id].st === "waiting_user") ?? []);
+
+  function keydown(e: KeyboardEvent) {
+    if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || (e.target as Element).closest?.("input, select, textarea") || document.querySelector("dialog[open]")) return;
+    const by = ({ ArrowLeft: [60, 0], ArrowRight: [-60, 0], ArrowUp: [0, 60], ArrowDown: [0, -60] } as Record<string, [number, number]>)[e.key];
+    if (e.key === "Escape") { if (store.peek) store.closeSide(); else if (full && !document.fullscreenElement) full = false; }
+    else if (by) { if (box?.contains(e.target as Node) && !(e.target as Element).closest(".of-card, .of-tools")) { e.preventDefault(); cam?.pan(...by, true); } }
+    else if (e.key === "+" || e.key === "=") cam?.zoom(1);
+    else if (e.key === "-") cam?.zoom(-1);
+    else if (e.key === "0") cam?.fit();
+  }
+  /** Where there is no Fullscreen API (iPhone) the view covers the window. */
+  async function fullscreen() {
+    if (document.fullscreenElement) return void document.exitFullscreen();
+    if (full) { full = false; return; }
+    try { await main!.requestFullscreen(); } catch { full = true; }
+  }
+  const age = (s: Status) => (s.since && s.st !== "idle" ? `, ${shortly(view!.d.t - s.since)}` : "");
+</script>
+
+<svelte:window onkeydown={keydown} />
+<svelte:document onvisibilitychange={() => { if (document.hidden) return; gap ??= Date.now(); refresh(); }} onfullscreenchange={() => { full = !!document.fullscreenElement; }} />
+
+<main class="main office" class:is-full={full} id="main" bind:this={main}>
+  <header class="of-head">
+    <button type="button" class="btn-icon only-phone" aria-label="Back" onclick={() => store.back()}><Icon name="back" /></button>
+    <h1>Office</h1>
+    {#if view?.night}<p class="of-shift"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M5 0h4v1H7v1H6v1H5v5h1v1h1v1h5v1h-1v1H4v-1H3v-1H2V9H1V4h1V3h1V2h1V1h1z" /></svg><b>Night Shift</b><span>{view.night.title}</span></p>{/if}
+    {#if need.length}<button type="button" class="btn of-need" onclick={() => store.openCard(need[0].id)}><span class="dot" aria-hidden="true"></span>{need.length} need{need.length === 1 ? "s" : ""} you</button>{/if}
+  </header>
+  <div class="of-stage" class:is-lost={offline} bind:this={box}>
+    <div class="of-world" bind:this={world}>
+      <canvas bind:this={cv} aria-hidden="true"></canvas>
+      <div aria-hidden="true">{#each map?.rooms ?? [] as r (r.id)}<span class="of-sign" style:--x={r.X + EDGE + (r.X ? 3 : 0)} style:--y={r.Y + EDGE}>{r.name}</span>{/each}</div>
+      <ul aria-label="Bots in the office">
+        {#each view?.bots ?? [] as b (b.id)}{@const s = view!.st[b.id]}{@const word = bubble(s, view!.d)}
+          <li data-id={b.id} {@attach (el) => { li[b.id] = el; untrack(place); return () => { delete li[b.id]; }; }}>
+            <button type="button" class="bot" data-st={s.st} aria-expanded={store.peek === b.id} aria-label="{b.name}, {word || "Idle"}{s.more && word ? ` +${s.more}` : ""}{age(s)}. {ROOMS[deptOf(b)].name}">
+              <span class="nm">{b.name}</span>
+              <span class="bub-wrap">{#if word}<span class="bub"><svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(s.st)} /></svg><b>{word}{#if s.more}{" "}<span class="num">+{s.more}</span>{/if}</b></span>{/if}</span>
+            </button>
+          </li>{/each}
+      </ul>
+    </div>
+    <div role="status">
+      {#if offline && view}<p class="of-note"><Icon name="off" />Not connected. This is the office at {hhmm(gap ?? view.d.t)}.</p>
+      {:else if ready && store.boardFailed}<p class="of-note">The tasks couldn't be read.<button type="button" class="btn" onclick={load}>Try again</button></p>
+      {:else if !view}<p class="of-note">Opening the office</p>
+      {:else if !view.bots.length}<p class="of-note">No Bots here yet.</p>{/if}
+    </div>
+    <div class="of-tools" role="group" aria-label="View">
+      <button type="button" class="btn-icon" id="of-all" aria-label="Everyone" title="Everyone" aria-expanded={store.peek === EVERYONE} onclick={() => (store.peek === EVERYONE ? store.closeSide() : store.openCard(EVERYONE))}><Icon name="users" /></button>
+      <hr />
+      <button type="button" class="btn-icon wide" aria-label="Zoom out" title="Zoom out" disabled={zoom[0] <= zoom[1]} onclick={() => cam?.zoom(-1)}><Icon name="minus" /></button>
+      <button type="button" class="btn-icon wide" aria-label="Zoom in" title="Zoom in" disabled={zoom[0] >= zoom[2]} onclick={() => cam?.zoom(1)}><Icon name="plus" /></button>
+      <button type="button" class="btn-icon" aria-label="Whole office" title="Whole office" onclick={() => cam?.fit()}><Icon name="fit" /></button>
+      <hr />
+      <button type="button" class="btn-icon" aria-label="Lines between Bots" title="Lines between Bots" aria-pressed={lines} onclick={() => (lines = !lines)}><Icon name="links" /></button>
+      <button type="button" class="btn-icon" aria-label="Low power" title={still ? "Low power: animations are off on this device" : "Low power"} aria-pressed={calm} disabled={still} onclick={() => { saving = !saving; said = saving ? "Low power on: the office moves only when something changes" : "Low power off"; }}><Icon name="battery" /></button>
+      <button type="button" class="btn-icon" aria-label="Full screen" title="Full screen" aria-pressed={full} onclick={fullscreen}><Icon name="full" /></button>
+    </div>
+    {#if store.peek && view && (store.peek === EVERYONE || view.st[store.peek])}{#key store.peek}<OfficeCard id={store.peek} {view} />{/key}{/if}
+  </div>
+  <p class="sr-only" role="status">{said}</p>
+</main>
+
+<style>
+  /* Names, bubbles and signs lie on the drawing, not on the theme: their colours are fixed (DESIGN.md, 8). */
+  .office { --ink: #1b1824; --paper: #fffdf8; --wall: #383444; --chalk: #f1eef6; --amber: #ffc55c; --red: #a8272f; --ash: #d9d5df; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+  .office.is-full:not(:fullscreen) { position: fixed; inset: 0; z-index: 50; padding-top: env(safe-area-inset-top); }
+  .of-head { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 8px 12px 8px 24px; }
+  .of-head h1 { margin: 0; font-size: var(--t-2xl); font-weight: var(--w-bold); letter-spacing: -.02em; line-height: var(--lh-tight); }
+  .of-shift { margin: 0; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: var(--t-sm); color: var(--fg-dim); }
+  .of-shift svg { flex: none; width: 16px; height: 16px; fill: var(--fg); } .of-shift b { white-space: nowrap; } .of-shift span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .of-need { margin-left: auto; white-space: nowrap; } .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--attn); }
+  .of-stage { position: relative; overflow: hidden; min-height: 0; touch-action: none; cursor: grab; container: stage / size; background: var(--bg-side); border-top: 1px solid var(--line); user-select: none; -webkit-user-select: none; }
+  .of-stage:global(.is-drag) { cursor: grabbing; }
+  .of-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
+  .of-world:global(.is-eased) { transition: transform var(--motion-panel) var(--motion-ease-out); }
+  canvas { display: block; width: calc(var(--w, 0) * var(--s, 1) * 1px); height: calc(var(--h, 0) * var(--s, 1) * 1px); image-rendering: pixelated; }
+  .is-lost canvas { filter: grayscale(.9) opacity(.55); }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li, .of-sign { position: absolute; left: 0; top: 0; transform: translate(calc(var(--x, 0) * var(--s, 1) * 1px), calc(var(--y, 0) * var(--s, 1) * 1px)); }
+  li { width: 0; height: 0; }
+  li:has(button:is(:hover, :focus-visible, [aria-expanded="true"])) { z-index: 3; }
+  /* The button covers the person; the bubble and the name hang from it. The words are text in the app's font, never pixels. */
+  .bot { position: absolute; left: 0; bottom: calc(var(--s, 1) * -2px); translate: -50% 0; width: max(44px, calc(var(--s, 1) * 30px)); height: max(44px, calc(var(--s, 1) * 36px)); border-radius: var(--r-xs); cursor: pointer; }
+  .bot:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; box-shadow: 0 0 0 5px var(--paper); }
+  .nm { position: absolute; left: 50%; top: calc(100% + var(--drop, 0) * var(--s, 1) * 1px); translate: -50% 0; padding: 1px 6px; border-radius: 4px; font-size: var(--t-xs); font-weight: var(--w-semi); line-height: 16px; white-space: nowrap; color: var(--paper); background: color-mix(in srgb, var(--ink) 85%, transparent); }
+  .bot:is([data-st="idle"], [data-st="offline"]) .nm { font-weight: var(--w-reg); color: var(--chalk); background: color-mix(in srgb, var(--ink) 65%, transparent); }
+  .bot[aria-expanded="true"] .nm { color: var(--ink); background: var(--paper); box-shadow: 0 0 0 2px var(--ink); font-weight: var(--w-bold); }
+  li:global([data-up]) .nm { top: auto; bottom: calc(100% + 1px); }
+  .bub-wrap { position: absolute; left: 0; right: 0; top: 0; height: 0; filter: drop-shadow(0 1px 0 color-mix(in srgb, var(--ink) 50%, transparent)); }
+  .bub { --bb: var(--paper); --bi: var(--ink); position: absolute; left: 50%; bottom: 0; translate: -50% 0; display: flex; align-items: center; gap: 5px; height: 26px; padding: 0 7px 4px; font-size: var(--t-xs); font-weight: var(--w-semi); white-space: nowrap; color: var(--bi); background: var(--bb);
+    clip-path: polygon(3px 0, calc(100% - 3px) 0, calc(100% - 3px) 3px, 100% 3px, 100% calc(100% - 7px), calc(100% - 3px) calc(100% - 7px), calc(100% - 3px) calc(100% - 4px), calc(50% + 4px) calc(100% - 4px), calc(50% + 4px) 100%, 50% 100%, 50% calc(100% - 4px), 3px calc(100% - 4px), 3px calc(100% - 7px), 0 calc(100% - 7px), 0 3px, 3px 3px); }
+  .bub b { font-weight: inherit; } .sign { width: 13.5px; height: 13.5px; fill: currentColor; flex: none; }
+  .bot[data-st="waiting_user"] .bub { --bb: var(--amber); } .bot[data-st="error"] .bub { --bb: var(--red); --bi: var(--paper); } .bot:is([data-st="offline"], [data-st="limited"]) .bub { --bb: var(--ash); }
+  .of-stage:global([data-small]) .bot:not([data-st="waiting_user"], [data-st="error"], [aria-expanded="true"]) .bub b { display: none; }
+  .of-stage:global([data-small]) .bub { padding-inline: 6px; } li:global([data-walk]) .bub { visibility: hidden; }
+  .of-sign { padding: 1px 7px; border-radius: 0 0 5px 0; font-size: var(--t-xs); font-weight: var(--w-med); line-height: 16px; white-space: nowrap; color: var(--chalk); background: var(--wall); }
+  .of-tools { position: absolute; left: 50%; bottom: max(14px, env(safe-area-inset-bottom)); translate: -50% 0; display: flex; gap: 2px; padding: 4px; border-radius: var(--r-md); background: var(--bg-raised); box-shadow: var(--float); cursor: default; }
+  hr { width: 1px; margin: 6px 3px; border: 0; background: var(--line); } .of-tools .btn-icon:disabled { opacity: .4; cursor: default; }
+  .of-note { position: absolute; top: 14px; left: 50%; translate: -50% 0; margin: 0; display: flex; align-items: center; gap: 8px; width: max-content; max-width: calc(100% - 28px); padding: 9px 14px; border-radius: var(--r-sm); background: var(--bg-raised); box-shadow: var(--float); font-size: var(--t-sm); font-weight: var(--w-med); }
+  @container stage (max-width: 620px) { .wide { display: none; } }
+  @media (max-width: 720px) { .of-head { gap: 8px; padding: 4px 12px 4px 4px; } .of-head h1 { font-size: var(--t-xl); } .of-shift span { display: none; } }
+  @media (forced-colors: active) { .bub { clip-path: none; border: 1px solid; } .nm, .of-sign { border: 1px solid; } }
+</style>

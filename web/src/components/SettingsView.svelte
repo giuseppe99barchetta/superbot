@@ -228,6 +228,7 @@
         <label for="set-motion"><b>Animations</b><span>Bots move while they work. Off also when your system asks for less motion.</span></label>
         <input type="checkbox" role="switch" id="set-motion" checked={store.motion} onchange={(e) => store.setMotion(e.currentTarget.checked)} />
       </div>
+      {#if store.password}{@render serverPart(office)}{/if}
       {#if !store.phone}
         <details class="shortcuts">
           <summary>Keyboard shortcuts</summary>
@@ -420,6 +421,14 @@
       <span>{server!.telegram.on ? "Answer from your phone when the browser is closed. Off: only for requests sent from Telegram." : "Telegram is not set up on this server."}</span>
       {@render note(s)}</label>
     <input type="checkbox" role="switch" id="set-tg" checked={!!s.value} disabled={!server!.telegram.on} onchange={(e) => save(s, e.currentTarget.checked, e.currentTarget)} />
+  </div>{/if}
+{/snippet}
+
+{#snippet office()}
+  {@const s = setting("office")}
+  {#if s}<div class="field-switch">
+    <label for="set-office"><b>Office</b><span>Your Bots as people in a small office, doing what they really do now. In the menu of every device. It only shows, and uses no tokens.</span>{@render note(s)}</label>
+    <input type="checkbox" role="switch" id="set-office" checked={!!s.value} onchange={(e) => save(s, e.currentTarget.checked, e.currentTarget)} />
   </div>{/if}
 {/snippet}
 

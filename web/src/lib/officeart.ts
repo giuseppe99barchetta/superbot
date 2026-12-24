@@ -1,0 +1,195 @@
+// All the pictures of the Office (ADR 0030), drawn by this code: original, no image files, nobody real. World pixels, one cell = 16.
+// Its colours are the drawing's own, not the interface's: they don't come from tokens.css.
+// `sprite` paints on a small grid, adds the outline by itself and gives a canvas. Everything is cached by key.
+export type Paint = (x: number, y: number, w: number, h: number, c: string) => void;
+export type Look = { id: string; color: string; shape: string };
+export type Face = "front" | "back" | "left" | "right";
+export type Arms = "rest" | "type" | "up" | "hold" | "mug" | "slump";
+export type Eyes = "" | "sleep" | "up" | "scan" | "joy" | "happy" | "err" | "wait";
+export interface Pose { arms?: Arms; beat?: number; step?: number; face?: Face; eyes?: Eyes; gear?: string; lead?: boolean; off?: boolean }
+export type Pic = HTMLCanvasElement;
+const hex = (c: string) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+export const mix = (a: string, b: string, t: number) => { const [x, y] = [hex(a), hex(b)]; return "#" + x.map((v, i) => Math.round(v + (y[i] - v) * t).toString(16).padStart(2, "0")).join(""); };
+export const canvas = (w: number, h: number): Pic => Object.assign(document.createElement("canvas"), { width: w, height: h });
+export const INK = "#1b1824";
+const CACHE = new Map<string, Pic>();
+export const cached = (key: string, make: () => Pic): Pic => { let s = CACHE.get(key); if (!s) CACHE.set(key, (s = make())); return s; };
+
+function sprite(w: number, h: number, paint: (r: Paint) => void, outline = INK): Pic {
+  const px: (string | null)[] = new Array(w * h).fill(null), at = (x: number, y: number) => (x < 0 || y < 0 || x >= w || y >= h ? null : px[y * w + x]);
+  paint((x, y, rw, rh, c) => { for (let j = y; j < y + rh; j++) for (let i = x; i < x + rw; i++) if (i >= 0 && j >= 0 && i < w && j < h) px[j * w + i] = c; });
+  const out = canvas(w, h), g = out.getContext("2d")!;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const c = at(x, y) ?? (outline && (at(x - 1, y) || at(x + 1, y) || at(x, y - 1) || at(x, y + 1)) ? outline : null);
+    if (c) { g.fillStyle = c; g.fillRect(x, y, 1, 1); }
+  }
+  return out;
+}
+/** Rows of text to pixels: one letter per colour. */
+const grid = (r: Paint, rows: string[], x: number, y: number, pal: Record<string, string>) => rows.forEach((row, j) => [...row].forEach((ch, i) => pal[ch] && r(x + i, y + j, 1, 1, pal[ch])));
+
+// ---------- People. Invented: nobody real, and nothing about a person is read from the role ----------
+// The avatar's shape picks the haircut and the clothes, the Bot's colour is on the clothes, the id picks skin and hair colour. Same Bot, same person, always.
+// Hair is drawn in rows from `y`, 18 px wide from x = 7: h hair, l light, d dark. back: boxes behind the body. cap: the row where a hat or headphones sit.
+interface Cut { top: string; y: number; rows: string[]; long?: number; cap?: number; back?: [number, number, number, number][]; bald?: boolean; beard?: boolean; glasses?: boolean }
+export const CUTS: Record<string, Cut> = {
+  waddle: { top: "sweater", y: 9, long: 24, rows: [".....hhhhhhhh.....", "...hhllllhhhhhh...", "..hhlllhhhhhhhhh..", "..hllhhhhhhhhhhh..", ".hhhhhhhhhhhhhhhd.", ".hhhhhhhhhhhhhhhd.", ".hhhhhhhhhhhhhhhd.", ".hhdhhdhhdhhdhhhd.", ".hhd..........hhd.", ".hh............hd.", ".hh............hd.", ".hh............hd.", ".hh............hd.", ".hh............hd.", ".hhh..........hhd.", "..hh..........hd.."] },
+  drop: { top: "jacket", y: 8, rows: ["......hhhhhhh.....", "....hhlllhhhhhh...", "...hhlllhhhhhhhh..", "..hhllhhhhhhhhhh..", "..hhhhhhhhhhhhhhh.", "..hhhhhhhhhhhhhhd.", "..hhhhhhhhhhd.hhd.", "..hhhhhhhd.....hd.", "..hhhd.........hd.", "..hd...........d.."] },
+  cloud: { top: "shirt", y: 5, cap: 7, long: 21, rows: [".....hhhhhhhh.....", "...hhhlhhhhhhhh...", "..hhllhhhlhhhhhh..", ".hhlhhhhhhhhlhhhh.", ".hhhhhlhhhhhhhhhd.", "hhlhhhhhhhlhhhhhhd", "hhhhhhhhhhhhhhhhhd", "hhhhlhhhhhhhhlhhhd", "hhhhhhhhhhhhhhhhhd", "hhhhhhhhhhhhhhhhdd", "hhhhdhhdhhdhhdhhhd", "hhhd..........dhhd", "hhh............hhd", "hhh............hhd", ".hh............hd.", ".hh............hd.", "..h............d.."] },
+  bean: { top: "sweater", y: 9, cap: 10, bald: true, beard: true, rows: [] },
+  onigiri: { top: "shirt", y: 4, rows: ["......hhhhhh......", ".....hhllhhhh.....", ".....hlhhhhhd.....", "......hhhhhd......", ".......dddd.......", ".....hhhhhhhh.....", "...hhhllhhhhhhh...", "..hhhllhhhhhhhhh..", "..hhhhhhhhhhhhhh..", "..hhhhhhhhhhhhhh..", "..hhhhhd..dhhhhh..", "..hhhd......dhhh..", "..hhd........dhd..", "..hd..........hd..", "..h............d.."] },
+  peanut: { top: "jacket", y: 7, cap: 6, glasses: true, rows: ["...hhhhhhhhhhhh...", "..hhllllhhhhhhhh..", "..hllhhhhhhhhhhd..", "..hhhhhhhhhhhhhd..", "..hhhhhhhhhhhhhd..", "..hhhhhhhhhhhhhd..", "..hhhhhhhhhhhhhd..", "..dhhhhhhhhhhhdd..", "..dd..........dd..", "..d............d.."] },
+  pebble: { top: "hoodie", y: 8, back: [[23, 9, 4, 4], [24, 11, 5, 10], [25, 20, 3, 5]], rows: [".....hhhhhhhh.....", "...hhhllhhhhhhh...", "..hhhllhhhhhhhhh..", "..hhllhhhhhhhhhh..", "..hhhhhhhhhhhhhh..", "..hhhhhhhhhhhhhh..", "..hhhhhhhhhhdhhh..", "..hhhhhhhd...dhh..", "..hhhhd.......hd..", "..hhd.........hd..", "..hd...........d..", "..h..............."] },
+  square: { top: "hoodie", y: 9, beard: true, rows: [".....hhhhhhhh.....", "...hhllhhhhhhhh...", "..hhllhhhhhhhhhh..", "..hhhhhhhhhhhhhd..", "..hhhhhhhhhhhhhd..", "..hhdhhdhhdhhdhd..", "..hd..........hd..", "..h............d.."] },
+  jelly: { top: "jacket", y: 8, long: 26, back: [[8, 15, 16, 16], [9, 31, 14, 1]], rows: [".....hhhhhhhh.....", "...hhhhhddhhhhh...", "..hhllhhdhhhlhhh..", ".hhllhhhdhhhhlhhh.", ".hhlhhhhdhhhhhhhd.", ".hhhhhhd..dhhhhhd.", ".hhhhhd....dhhhhd.", ".hhhhd......dhhhd.", ".hhhd........dhhd.", ".hhd..........dhd.", ".hh............hd.", ".hh............hd.", ".hh............hd.", ".hh............hd.", ".hh............hd.", ".hhh..........hhd.", ".hhh..........hhd.", ".hhh..........hhd.", ".hh............hd."] },
+  gem: { top: "shirt", y: 7, glasses: true, rows: [".......hhhhhhh....", "....hhhhllhhhhh...", "...hhhllhhhhhhhh..", "..hhhllhhhhhhhhhh.", "..hhllhhhhhhhhhhh.", "..hhhhhhhhhhhhhhd.", "..hhhdhhhhhdhhhhd.", "..hhd.dhhd..dhhhd.", "..hd...........hd.", "..hd...........hd.", "..h............d.."] },
+  gear: { top: "hoodie", y: 7, rows: ["....hh.hhh.hh.....", "...hhhhhlhhhhhh...", "..hhlhhhhhlhhhhh..", ".hhhhhhhhhhhhhhhh.", ".hhlhhhlhhhhlhhhd.", ".hhhhhhhhhhhhhhhd.", "..hhhhhdhhhhdhhh..", ".hhhdhh.dhh.hhhhd.", ".hhd..........hhd.", "..hh..........hd..", "..hh..........hd..", "..h............d.."] },
+  heart: { top: "sweater", y: 9, back: [[4, 9, 5, 9], [3, 11, 7, 5], [23, 9, 5, 9], [22, 11, 7, 5]], rows: [".....hhhhhhhh.....", "...hhllhdhhhlhh...", "..hhllhhdhhhhlhh..", "..hhlhhhdhhhhhhh..", "..hhhhhhdhhhhhhd..", "..hhhhhhhhhhhhhd..", "..hhhhhhhhhhhhhd..", "..hhdhhd..dhhdhd..", "..hd..........hd..", "..h............d.."] },
+};
+const BEARD = ["..h............d..", "..hh..........hd..", "..hhh........hhd..", "..hhhhhhhhhhhhhd..", "..hhhhh....hhhhd..", "..hhhhhh..hhhhhd..", "...hhhhhhhhhhhd...", "....hhhhhhhhhd...."]; // from y 18, the mouth shows through
+// [skin, hair], chosen as pairs so the hair always stands out from the face
+const TONES = [["#f6cfae", "#7a4526"], ["#8f5a3a", "#2a2028"], ["#eab68c", "#33262c"], ["#f8d9c0", "#c9612f"], ["#b57b50", "#4a2c22"], ["#7a4e36", "#221a22"], ["#f3c7a0", "#e0b055"], ["#d79f70", "#5a3524"], ["#f0c0a0", "#a9a6b4"], ["#a56c45", "#1f1a24"], ["#fadcc6", "#4a3a5a"], ["#c98f62", "#8a3f2a"]];
+const toneOf = (id: string) => TONES[[...id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7) % TONES.length];
+const W = 32, H = 42;
+export const FEET = 40; // a person's sprite; the feet are at (16, FEET)
+/** pose: arms (rest, type, up, hold, mug, slump), step 0-3 for walking, face (front, back, left, right), eyes. gear: what the room gives them. */
+export function person(look: Look, { arms = "rest", beat = 0, step = -1, face = "front", eyes = "", gear = "", lead = false, off = false }: Pose): Pic {
+  return cached(["bot", look.id, look.color, look.shape, arms, beat, step, face, eyes, gear, lead, off].join(), () => {
+    const grey = (c: string) => (off ? mix(mix(c, "#808080", 0.85), INK, 0.25) : c), [skin, hair] = toneOf(look.id).map(grey), cut = CUTS[look.shape] ?? CUTS.waddle;
+    const base = grey(look.color), hi = mix(base, "#ffffff", 0.34), sh = mix(base, "#2a1f4a", 0.26), dk = mix(base, "#1b1230", 0.55), skin2 = mix(skin, "#7a2f3a", 0.24), white = grey("#f7f2ea"), eye = off ? "#2f2c38" : "#231a26";
+    const hairs = { h: hair, l: mix(hair, "#ffffff", 0.26), d: mix(hair, "#140d1c", 0.38) };
+    return sprite(W, H, (r) => {
+      const slump = arms === "slump" ? 2 : 0, bob = step >= 0 && step % 2 ? -1 : 0, o = slump + bob, s = face === "left" ? -2 : face === "right" ? 2 : 0, rear = face === "back", R: Paint = (x, y, w, h, c) => r(x, y + o, w, h, c);
+      if (!rear) (cut.back ?? []).forEach(([x, y, w, h]) => { R(x, y, w, h, hair); R(x + w - 1, y, 1, h, hairs.d); });
+      // legs and shoes
+      const l = step === 0 ? -1 : 0, q = step === 2 ? -1 : 0;
+      r(12, 34 + bob, 4, 5 + l - bob, dk); r(17, 34 + bob, 3, 5 + q - bob, dk); r(11, 38 + l, 4, 2, white); r(17, 38 + q, 4, 2, white);
+      // clothes
+      r(11, 26 + o, 10, 9 - slump, base); r(12, 27 + o, 1, 5, hi); r(19, 27 + o, 2, 8 - slump, sh); r(11, 34 + bob, 10, 1, sh); R(14, 25, 4, 2, skin2);
+      if (!rear) {
+        if (cut.top === "hoodie") { R(12, 26, 2, 2, sh); R(18, 26, 2, 2, sh); R(13, 27, 6, 1, sh); R(14, 28, 1, 3, white); R(17, 28, 1, 2, white); }
+        else if (cut.top === "shirt") { R(13, 26, 2, 2, hi); R(17, 26, 2, 2, hi); R(15, 28, 1, 6 - slump, sh); }
+        else if (cut.top === "jacket") { R(14, 26, 4, 8 - slump, white); R(13, 26, 1, 8 - slump, sh); R(18, 26, 1, 8 - slump, sh); }
+        else { R(13, 26, 6, 1, hi); R(11, 30, 10, 1, hi); R(11, 32, 10, 1, hi); }
+      }
+      // head
+      [4, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 4].forEach((n, j) => { const y = 11 + j, c = rear && !cut.bald && y <= (cut.long ?? 22) ? hair : skin; R(9 + n, y, 14 - 2 * n, 1, c); R(21 - n, y, 2, 1, c === hair ? hairs.d : skin2); });
+      if (!s) { R(8, 19, 1, 3, skin); R(23, 19, 1, 3, skin2); }
+      if (cut.bald) R(12, 12, 4, 1, mix(skin, "#ffffff", 0.45));
+      if (!rear) {
+        const two = (f: (x: number) => void) => { f(12 + s); f(18 + s); }, brow = (y: number) => two((x) => R(x - (x > 16 + s ? 0 : 1), y, 3, 1, mix(hairs.d, skin, 0.25))), lid = (y: number) => two((x) => { R(x - 1, y, 1, 1, eye); R(x, y + 1, 2, 1, eye); R(x + 2, y, 1, 1, eye); });
+        const open = (dx: number, dy: number) => two((x) => { R(x - 1, 18, 4, 3, "#fffaf2"); R(x + dx, 18 + dy, 2, 3, eye); R(x + dx, 18 + dy, 1, 1, "#ffffff"); }), mouth = (x: number, y: number, w: number, h: number, c = mix(skin, "#6a1f2c", 0.62)) => R(x + s, y, w, h, c);
+        if (!off) two((x) => R(x < 16 + s ? x - 1 : x + 1, 22, 2, 1, mix(skin, "#e8505a", 0.3)));
+        if (off || eyes === "sleep") { lid(19); mouth(15, 23, 2, 1); }
+        else if (eyes === "err") { brow(16); two((x) => { for (const [a, b] of [[-1, 18], [1, 18], [0, 19], [-1, 20], [1, 20]]) R(x + a, b, 1, 1, eye); }); mouth(14, 23, 4, 1); mouth(13, 24, 1, 1); mouth(18, 24, 1, 1); }
+        else if (eyes === "wait") { brow(15); two((x) => { R(x - 1, 17, 3, 4, "#ffffff"); R(x, 18, 2, 2, eye); }); mouth(15, 23, 2, 2); }
+        else if (eyes === "joy" || eyes === "happy") { two((x) => { R(x, 18, 2, 1, eye); R(x - 1, 19, 1, 1, eye); R(x + 2, 19, 1, 1, eye); }); mouth(14, 23, 4, 1); mouth(13, 22, 1, 1); mouth(18, 22, 1, 1); if (eyes === "joy") mouth(15, 24, 2, 1, "#c8485a"); }
+        else if (eyes === "up") { brow(15); open(1, -1); mouth(16, 23, 2, 1); }
+        else if (eyes === "scan") { brow(16); open(beat * 2 - 1, 0); mouth(15, 23, 2, 1); }
+        else { brow(16); open(0, 0); mouth(14, 23, 4, 1); mouth(13, 22, 1, 1); mouth(18, 22, 1, 1); }
+        if (cut.beard) grid(R, BEARD, 7 + s / 2, 18, hairs);
+        if (cut.glasses) { const g = grey("#3a3346"); two((x) => { R(x - 2, 17, 5, 1, g); R(x - 2, 21, 5, 1, g); R(x - 2, 17, 1, 5, g); R(x + 2, 17, 1, 5, g); }); R(15 + s, 18, 1, 1, g); }
+      }
+      grid(R, cut.rows, 7, cut.y, hairs);
+      // turned to one side: the hair closes over the far cheek
+      if (s && !cut.bald) { R(s > 0 ? 9 : 19, 14, 4, 7, hair); R(s > 0 ? 12 : 19, 16, 1, 5, hairs.d); }
+      if (s) R(s > 0 ? 11 : 20, 19, 2, 3, skin2);
+      if (rear) (cut.back ?? []).forEach(([x, y, w, h]) => R(x, y, w, h, hair));
+      wear(R, gear, { top: cut.cap ?? 8, face, lead, off });
+      // arms last: they pass in front of the body
+      const arm = (x: number, y: number, h: number) => { r(x, y, 2, h, sh); r(x, y + h, 2, 2, skin); }, ay = 27 + o;
+      if (arms === "type") { arm(9, ay + 1, 3 - beat); arm(21, ay + 1, 2 + beat); r(beat ? 11 : 12, 32, 2, 2, skin); r(beat ? 18 : 19, 32, 2, 2, skin); }
+      else if (arms === "up") { arm(9, ay, 4); r(21, ay, 2, 3, sh); r(23, ay - 5 - beat, 2, 7, sh); r(23, ay - 7 - beat, 2, 2, skin); }
+      else if (arms === "hold" || arms === "mug") { arm(9, ay, 4); r(21, ay, 2, 2, sh); r(20, ay + 1 - beat, 3, 2, skin); }
+      else { const w = step === 0 ? 1 : step === 2 ? -1 : 0; arm(9, ay, 4 + w); arm(21, ay, 4 - w); }
+      if (arms === "mug") { r(17, ay - beat * 2, 4, 4, "#f4efe6"); r(17, ay - beat * 2, 4, 1, "#7a4a35"); r(21, ay + 1 - beat * 2, 1, 2, "#f4efe6"); }
+    }, mix(base, "#120e1a", 0.8));
+  });
+}
+/** What tells the department: one thing to wear per room. Hair, face and colour tell who. */
+function wear(r: Paint, gear: string, { top, face, lead, off }: { top: number; face: Face; lead: boolean; off: boolean }) {
+  const c = (v: string) => (off ? "#6a6772" : v), front = face !== "back";
+  if (gear === "development") { r(11, top - 1, 10, 2, c("#dcd7e4")); r(9, top, 2, 2, c("#dcd7e4")); r(21, top, 2, 2, c("#dcd7e4")); r(7, top + 2, 2, 16 - top, c("#dcd7e4")); r(23, top + 2, 2, 16 - top, c("#f7f4fa")); r(6, 17, 3, 6, c("#f7f4fa")); r(23, 17, 3, 6, c("#f7f4fa")); r(6, 18, 1, 4, c("#3fa9c4")); r(25, 18, 1, 4, c("#3fa9c4")); }
+  if (gear === "creative") { r(8, top, 15, 4, c("#26222f")); r(10, top - 2, 11, 2, c("#3a3447")); r(8, top, 4, 1, c("#51495f")); r(9, top + 4, 13, 1, c("#e9b44c")); }
+  if (gear === "server") { r(8, top + 1, 16, 4, c("#f0b93a")); r(10, top - 1, 12, 2, c("#f0b93a")); r(12, top - 1, 4, 1, c("#ffe08a")); r(7, top + 5, 18, 1, c("#b57d1c")); }
+  if (gear === "homelab") { r(8, top + 4, 16, 1, c("#4b3a2d")); r(10, top + 2, 5, 4, c("#4b3a2d")); r(17, top + 2, 5, 4, c("#4b3a2d")); r(11, top + 3, 3, 2, c("#8fe0d0")); r(18, top + 3, 3, 2, c("#8fe0d0")); }
+  if (gear === "business" && front) { r(15, 26, 2, 2, c("#fff3dc")); r(15, 27, 2, 6, c("#2c3a66")); }
+  if (gear === "direction" && !lead && front) { r(12, 26, 3, 3, c("#c8385a")); r(17, 26, 3, 3, c("#c8385a")); r(15, 27, 2, 1, c("#8c1f3c")); }
+  if (lead) { r(10, 26, 12, 2, c("#c8385a")); r(9, 27, 2, 7, c("#c8385a")); r(21, 27, 2, 7, c("#c8385a")); if (front) { r(15, 27, 2, 3, c("#ffd35c")); r(14, 28, 4, 1, c("#ffd35c")); } }
+}
+
+// ---------- The glass screen of a desk: what is on it says what the Bot does. Dark = nobody works ----------
+export function screen(kind: string, f: number): Pic {
+  const s = f % 8;
+  return cached(`scr-${kind}-${kind === "off" ? 0 : s}`, () => { const c = canvas(20, 14), g = c.getContext("2d")!, r: Paint = (x, y, w, h, v) => { g.fillStyle = v; g.fillRect(x, y, w, h); };
+    const bg = ({ off: "#262430", error: "#4a1620", waiting_user: "#4a3210", limited: "#2a2734", terminal: "#0d0c12", reading: "#e9eef2", completed: "#12364a" } as Record<string, string>)[kind] ?? "#10283a";
+    r(1, 0, 18, 14, bg); r(0, 1, 20, 12, bg);
+    const cy = "#7fe3f2", wh = "#f3fbff", am = "#ffc55c", pk = "#ff8fb4", gr = "#5f7f95";
+    if (kind === "coding") { const L: [number, number, string][] = [[2, 7, pk], [4, 9, cy], [4, 5, wh], [6, 8, am], [4, 10, cy]]; L.forEach(([x, w, c2], i) => { const n = i === s >> 1 || (s >> 1 > 4 && i === 4) ? (s % 2 ? w : w >> 1) : i < s >> 1 || s === 7 ? w : 0; r(x, 2 + i * 2, n, 1, c2); if (n > 6) r(x + 2, 2 + i * 2, 1, 1, bg); }); if (s % 2) r(15, 11, 2, 1, wh); }
+    else if (kind === "reading") for (let i = 0; i < 6; i++) { const k = (i + (s >> 1)) % 5; r(3, 1 + i * 2, k === 0 ? 7 : 11 + (k % 3), 1, k === 0 ? "#2f4a66" : "#9db0c0"); }
+    else if (kind === "testing") for (let i = 0; i < 12; i++) { const x = 3 + (i % 4) * 4, y = 2 + ((i / 4) | 0) * 4, on = i <= s * 1.6; r(x, y, 2, 2, on ? cy : "#2c4a5e"); }
+    else if (kind === "reviewing") { for (let i = 0; i < 5; i++) { r(2, 2 + i * 2, 6 - (i % 3), 1, i === 1 || i === 2 ? pk : gr); r(11, 2 + i * 2, 5 + (i % 3), 1, i === 1 || i === 3 ? cy : gr); } r(9, 1, 1, 12, "#2c4a5e"); r(1, 1 + ((s >> 1) + 1) * 2, 18, 1, "#ffffff"); }
+    else if (kind === "planning") { for (let i = 0; i < 3; i++) r(2 + i * 6, 1, 4, 1, gr); r(2, 3, 4, 3, am); r(2, 7, 4, 3, pk); r(s < 4 ? 8 : 14, 3, 4, 3, cy); r(8, 7, 4, 3, s < 4 ? "#1d4257" : am); }
+    else if (kind === "thinking") for (let i = 0; i < 3; i++) r(4 + i * 5, 6, 2, 2, (s >> 1) % 4 === i ? wh : "#38586c");
+    else if (kind === "terminal") { r(2, 2, 9, 1, "#6b6878"); r(2, 4, 6, 1, "#6b6878"); r(2, 7, 1, 1, wh); r(3, 8, 1, 1, wh); r(2, 9, 1, 1, wh); if (s < 4) r(6, 9, 4, 1, wh); }
+    else if (kind === "waiting_user") { if (s < 5) { r(9, 2, 2, 6, am); r(9, 10, 2, 2, am); } }
+    else if (kind === "limited") { r(4, 4, 11, 6, "#8d88a0"); r(5, 5, 9, 4, bg); r(15, 6, 1, 2, "#8d88a0"); r(5, 5, 1 + (s >> 2) * 2, 4, am); }
+    else if (kind === "error") { for (let i = 0; i < 6; i++) { r(6 + i, 4 + i, 2, 1, "#ff9a8a"); r(12 - i, 4 + i, 2, 1, "#ff9a8a"); } }
+    else if (kind === "completed") { for (const [x, y] of [[5, 7], [6, 8], [7, 9], [8, 10], [9, 9], [10, 8], [11, 7], [12, 6], [13, 5], [14, 4]]) r(x, y - 1, 2, 2, wh); }
+    else if (kind === "delegating") { r(3 + (s >> 1), 6, 8, 2, wh); r(9 + (s >> 1), 4, 2, 6, wh); r(11 + (s >> 1), 5, 1, 4, wh); r(12 + (s >> 1), 6, 1, 2, wh); }
+    else if (kind === "waiting_agent") { r(6, 2, 8, 1, wh); r(6, 11, 8, 1, wh); r(7, 3, 6, 2, am); r(9, 5, 2, 4, am); r(7, 9, 6, 2, s < 4 ? am : gr); }
+    else if (kind === "off") { r(3, 2, 1, 3, "#3b3848"); r(4, 2, 1, 1, "#3b3848"); }
+    return c; });
+}
+// 9 x 9 signs of the bubbles, shown as SVG so they stay sharp next to the text.
+const SIGNS: Record<string, string[]> = {
+  planning: ["XXXXXXXXX", "X...X...X", "X.X.X.X.X", "X.X.X...X", "X...X...X", "X.X.X...X", "X.X.X...X", "X...X...X", "XXXXXXXXX"],
+  thinking: [".........", ".........", ".........", "XX.XX.XX.", "XX.XX.XX.", ".........", ".........", ".........", "........."],
+  reading: [".........", "XXX...XXX", "X..X.X..X", "X...X...X", "X...X...X", "X...X...X", "XXX.X.XXX", "...XXX...", "........."],
+  coding: [".........", "..X...X..", ".X.....X.", "X...X...X", "X...X...X", ".X.X...X.", "..XX..X..", ".........", "........."],
+  testing: ["..XXXXX..", "...X.X...", "...X.X...", "...X.X...", "..X...X..", ".X.....X.", "X.XXXXX.X", "X.XXXXX.X", ".XXXXXXX."],
+  reviewing: [".XXXX....", "X....X...", "X....X...", "X....X...", "X....X...", ".XXXXX...", ".....XX..", "......XX.", ".......XX"],
+  delegating: ["XX.......", "XXXX.....", ".XXXXX...", ".X..XXXX.", ".XXXXXXXX", ".X..XXXX.", ".XXXXX...", "XXXX.....", "XX......."],
+  waiting_agent: ["XXXXXXXXX", ".X.....X.", ".XXXXXXX.", "..XXXXX..", "...XXX...", "..X.X.X..", ".X..X..X.", ".X.XXX.X.", "XXXXXXXXX"],
+  waiting_user: ["...XXX...", "...XXX...", "...XXX...", "...XXX...", "...XXX...", "....X....", ".........", "...XXX...", "...XXX..."],
+  limited: [".........", "XXXXXXXX.", "X......X.", "X.X....XX", "X.X....XX", "X.X....XX", "X......X.", "XXXXXXXX.", "........."],
+  error: ["XX.....XX", "XXX...XXX", ".XXX.XXX.", "..XXXXX..", "...XXX...", "..XXXXX..", ".XXX.XXX.", "XXX...XXX", "XX.....XX"],
+  completed: [".........", "........X", ".......XX", "X.....XX.", "XX...XX..", ".XX.XX...", "..XXX....", "...X.....", "........."],
+  terminal: ["X........", "XX.......", ".XX......", "..XX.....", ".XX......", "XX.......", "X........", "....XXXXX", "....XXXXX"],
+  tool: ["..XX.XX..", "..X...X..", "..X...X..", "..XXXXX..", "...XXX...", "...XXX...", "...XXX...", "...XXX...", "...XXX..."],
+  offline: ["..XXX..X.", ".X....X..", "X....X..X", "X...X...X", "X..X....X", ".XX....X.", ".X....X..", "X..XXX...", "........."],
+};
+/** The path of a sign, for a 9 x 9 view box. */
+export const sign = (k: string) => (SIGNS[k] ?? []).flatMap((row, y) => [...row].map((c, x) => (c === "X" ? `M${x} ${y}h1v1h-1z` : ""))).join("");
+
+// ---------- Things that are not Bots: courier drone, folder, small effects ----------
+export const folder = (color: string, ghost: boolean) => cached(`folder-${color}-${ghost}`, () => sprite(13, 10, (r) => { if (ghost) { r(1, 2, 11, 7, "#cfcad6"); r(2, 3, 9, 5, "#8d8899"); } else { r(2, 1, 5, 2, mix(color, INK, 0.2)); r(1, 3, 11, 6, color); r(2, 2, 9, 2, "#ffffff"); r(1, 3, 11, 1, mix(color, "#ffffff", 0.4)); r(1, 8, 11, 1, mix(color, INK, 0.25)); } }, mix(color, INK, 0.75)));
+export const drone = (beat: number) => cached(`drone-${beat}`, () => sprite(24, 12, (r) => { r(7, 5, 10, 5, "#efece6"); r(7, 9, 10, 1, "#b9b4c2"); r(9, 6, 6, 3, "#14121c"); r(10, 7, 1, 1, "#7fe3f2"); r(13, 7, 1, 1, "#7fe3f2"); r(4, 5, 3, 1, "#6a6577"); r(17, 5, 3, 1, "#6a6577"); r(4, 3, 1, 2, "#6a6577"); r(19, 3, 1, 2, "#6a6577"); r(beat ? 1 : 3, 2, beat ? 7 : 3, 1, "#c9c4d4"); r(beat ? 16 : 18, 2, beat ? 7 : 3, 1, "#c9c4d4"); }));
+
+// ---------- Furniture ----------
+const LEAF = ["#3f7a5c", "#5a9b72", "#82bd8a"];
+const FURN: Record<string, () => Pic> = {
+  desk: () => sprite(44, 24, (r) => { r(1, 1, 42, 9, "#efe8dc"); r(1, 1, 42, 1, "#fffaf0"); r(1, 9, 42, 1, "#d3c9ba"); r(1, 10, 42, 5, "#b9ad9c"); r(3, 15, 3, 7, "#8d8274"); r(38, 15, 3, 7, "#8d8274"); r(6, 15, 32, 2, "#9a8e7f"); r(4, 3, 14, 4, "#d8d0c4"); for (let i = 0; i < 6; i++) r(5 + i * 2, 4, 1, 2, "#a79e92"); }, "#3b3540"),
+  chair: () => sprite(18, 20, (r) => { r(3, 1, 12, 11, "#4a4658"); r(4, 2, 10, 2, "#5f5a70"); r(8, 12, 2, 4, "#35323f"); r(4, 16, 10, 2, "#35323f"); }),
+  plant: () => sprite(20, 32, (r) => { const L = [[8, 1, 4, 9], [3, 5, 5, 6], [12, 4, 5, 7], [1, 11, 7, 5], [12, 11, 7, 5], [6, 8, 8, 13]]; L.forEach(([x, y, w, h], i) => { r(x, y, w, h, LEAF[i % 2]); r(x, y, Math.max(1, w >> 1), 2, LEAF[2]); }); r(9, 9, 1, 12, LEAF[0]); r(5, 21, 10, 9, "#e9e2d6"); r(5, 21, 10, 2, "#fffaf0"); r(12, 23, 3, 7, "#c5bbab"); }, "#25332e"),
+  cactus: () => sprite(14, 20, (r) => { r(5, 1, 4, 12, LEAF[1]); r(5, 1, 1, 12, LEAF[2]); r(1, 4, 3, 2, LEAF[1]); r(1, 3, 2, 4, LEAF[1]); r(9, 7, 4, 2, LEAF[0]); r(11, 4, 2, 4, LEAF[0]); r(3, 13, 8, 6, "#e0785a"); r(3, 13, 8, 1, "#f5a083"); }, "#25332e"),
+  rack: () => sprite(22, 44, (r) => { r(1, 1, 20, 42, "#343846"); r(1, 1, 20, 2, "#565c70"); for (let i = 0; i < 6; i++) { r(3, 5 + i * 6, 16, 4, "#1c1f2a"); r(4, 6 + i * 6, 7, 1, "#474d61"); r(4, 8 + i * 6, 7, 1, "#2b3040"); r(14, 6 + i * 6, 2, 1, i % 3 ? "#5fd4e6" : "#ffc55c"); r(17, 6 + i * 6, 1, 1, "#8e95ad"); } }),
+  shelf: () => sprite(36, 40, (r) => { r(1, 1, 34, 38, "#6d5a60"); r(1, 1, 34, 2, "#8c757b"); const c = ["#d9745c", "#e8c26a", "#6f9ec4", "#efe8dc", "#8f7ab8", "#5f9d8f"]; for (let j = 0; j < 3; j++) { r(3, 4 + j * 12, 30, 9, "#41343c"); let x = 4; for (let i = 0; x < 30; i++) { const w = 2 + ((i * 7 + j * 3) % 3), h = 6 + ((i * 5 + j) % 3); if ((i + j) % 6 === 5) { x += 3; continue; } r(x, 13 + j * 12 - h, w, h, c[(i + j * 2) % 6]); x += w; } } }),
+  cabinet: () => sprite(20, 28, (r) => { r(1, 1, 18, 26, "#8f98a8"); r(1, 1, 18, 2, "#b9c1cd"); for (let i = 0; i < 3; i++) { r(3, 5 + i * 7, 14, 5, "#78818f"); r(8, 7 + i * 7, 4, 1, "#d6dce4"); } }),
+  sofa: () => sprite(66, 26, (r) => { r(3, 1, 60, 12, "#33646e"); r(3, 1, 60, 2, "#4f8a94"); r(1, 7, 6, 16, "#3f7680"); r(59, 7, 6, 16, "#2c5660"); r(1, 7, 6, 2, "#5b9aa4"); r(59, 7, 6, 2, "#4f8a94"); for (let i = 0; i < 3; i++) { r(8 + i * 17, 12, 16, 7, "#4a838d"); r(8 + i * 17, 12, 16, 1, "#69a6b0"); } r(7, 19, 52, 4, "#2c5660"); r(10, 8, 8, 7, "#f0b93a"); r(10, 8, 8, 1, "#ffdc86"); }),
+  beanbag: () => sprite(26, 18, (r) => { r(6, 1, 14, 4, "#d86a55"); r(3, 4, 20, 6, "#d86a55"); r(1, 9, 24, 7, "#c25642"); r(6, 2, 7, 2, "#f0927d"); r(5, 8, 16, 3, "#a94533"); }),
+  bar: () => sprite(72, 40, (r) => { r(1, 14, 70, 8, "#efe8dc"); r(1, 14, 70, 1, "#fffaf0"); r(1, 22, 70, 16, "#4d5a70"); r(1, 22, 70, 2, "#35404f"); for (let i = 0; i < 5; i++) r(4 + i * 14, 26, 10, 9, "#5d6c85"); r(6, 2, 16, 14, "#2b2838"); r(7, 3, 14, 3, "#565069"); r(9, 9, 4, 1, "#d86a55"); r(11, 10, 1, 3, "#8d8899"); r(10, 13, 4, 3, "#f7f2ea"); r(28, 11, 4, 5, "#f7f2ea"); r(34, 11, 4, 5, "#e8c26a"); r(40, 11, 4, 5, "#7fb0c4"); r(52, 6, 12, 10, "#c9d3da"); r(54, 8, 8, 5, "#7c8c98"); }),
+  stool: () => sprite(12, 14, (r) => { r(1, 1, 10, 4, "#f0b93a"); r(1, 1, 10, 1, "#ffdc86"); r(3, 5, 1, 8, "#4a4658"); r(8, 5, 1, 8, "#4a4658"); }),
+  arcade: () => sprite(24, 42, (r) => { r(2, 1, 20, 40, "#5a4b8c"); r(2, 1, 20, 6, "#f0b93a"); r(5, 3, 14, 2, "#8c5a1c"); r(4, 9, 16, 12, "#14121c"); r(6, 11, 3, 2, "#3a3850"); r(12, 14, 5, 2, "#3a3850"); r(2, 22, 20, 5, "#7a69b0"); r(6, 23, 2, 2, "#ff8fb4"); r(13, 23, 2, 2, "#ffc55c"); r(17, 23, 2, 2, "#7fe3f2"); r(5, 30, 14, 9, "#463a70"); r(10, 33, 4, 3, "#2b2445"); }),
+  table: () => sprite(64, 36, (r) => { r(8, 1, 48, 24, "#e6ddd0"); r(3, 5, 58, 16, "#e6ddd0"); r(1, 9, 62, 9, "#e6ddd0"); r(10, 2, 44, 1, "#fffaf0"); r(1, 18, 62, 3, "#a4998a"); r(3, 21, 58, 3, "#a4998a"); r(8, 24, 48, 3, "#8b8073"); r(27, 27, 10, 7, "#5f5768"); r(24, 33, 16, 2, "#4a4454"); r(28, 9, 8, 6, "#3b3850"); r(29, 10, 6, 4, "#565069"); }),
+  seat: () => sprite(18, 18, (r) => { r(3, 1, 12, 8, "#5f6f9c"); r(3, 1, 12, 1, "#8494bf"); r(2, 9, 14, 4, "#4d5b85"); r(4, 13, 2, 4, "#35323f"); r(12, 13, 2, 4, "#35323f"); }),
+  easel: () => sprite(26, 40, (r) => { r(12, 1, 2, 36, "#8c6a52"); r(5, 28, 2, 11, "#8c6a52"); r(19, 28, 2, 11, "#8c6a52"); r(2, 5, 22, 22, "#fbf6ec"); r(4, 7, 18, 10, "#f3b69c"); r(4, 14, 18, 6, "#5f8fa8"); r(13, 9, 5, 5, "#fff1c9"); r(4, 19, 18, 5, "#33505f"); r(2, 27, 22, 2, "#6e503c"); }),
+  plotter: () => sprite(40, 26, (r) => { r(2, 1, 36, 11, "#d8d3dd"); r(2, 1, 36, 2, "#f4f1f7"); r(6, 6, 28, 3, "#5d586b"); r(9, 9, 22, 12, "#fffdf7"); r(11, 11, 8, 6, "#8b5cf6"); r(20, 13, 9, 2, "#f0b93a"); r(20, 16, 6, 2, "#5f8fa8"); r(4, 12, 3, 13, "#8d8899"); r(33, 12, 3, 13, "#8d8899"); }),
+  house: () => sprite(44, 40, (r) => { r(1, 24, 42, 5, "#efe8dc"); r(1, 28, 42, 3, "#a4998a"); r(4, 31, 3, 8, "#8d8274"); r(37, 31, 3, 8, "#8d8274"); r(9, 10, 26, 14, "#fff7e8"); for (let i = 0; i < 9; i++) r(8 + i, 9 - i, 28 - 2 * i, 1, "#d86a55"); r(13, 13, 5, 5, "#7fb0c4"); r(26, 13, 5, 5, "#7fb0c4"); r(19, 15, 6, 9, "#8c6a52"); r(28, 2, 3, 5, "#a94533"); }),
+  battery: () => sprite(20, 34, (r) => { r(1, 1, 18, 32, "#f4f1f7"); r(1, 1, 18, 2, "#ffffff"); r(16, 3, 3, 30, "#cbc5d4"); r(5, 7, 8, 12, "#dcd6e4"); r(9, 8, 3, 5, "#f0b93a"); r(7, 12, 3, 5, "#f0b93a"); r(5, 24, 8, 2, "#7fe3f2"); }),
+  lockers: () => sprite(48, 38, (r) => { r(1, 1, 46, 36, "#8d97a8"); r(1, 1, 46, 2, "#b9c1cd"); const c = ["#d9745c", "#e8c26a", "#6f9ec4", "#8f7ab8"]; c.forEach((v, i) => { r(3 + i * 11, 5, 9, 14, v); r(3 + i * 11, 21, 9, 14, mix(v, "#ffffff", 0.25)); r(10 + i * 11, 11, 1, 3, INK); r(10 + i * 11, 27, 1, 3, INK); }); }),
+  globe: () => sprite(20, 28, (r) => { r(5, 1, 10, 14, "#6f9ec4"); r(3, 4, 14, 8, "#6f9ec4"); r(6, 3, 5, 4, "#cfe0b0"); r(9, 8, 6, 4, "#cfe0b0"); r(9, 16, 2, 6, "#8c6a52"); r(4, 22, 12, 4, "#6e503c"); }),
+  lamp: () => sprite(18, 42, (r) => { r(3, 1, 12, 9, "#fff1c9"); r(3, 1, 12, 2, "#fffaf0"); r(2, 7, 14, 3, "#f3d99a"); r(8, 10, 2, 27, "#4a4658"); r(4, 37, 10, 3, "#4a4658"); }),
+  box: () => sprite(20, 18, (r) => { r(1, 3, 18, 14, "#c99d6c"); r(1, 3, 18, 3, "#e2bb8c"); r(8, 3, 4, 14, "#efe0c4"); }),
+};
+export const furn = (name: string) => cached(`f-${name}`, FURN[name]);

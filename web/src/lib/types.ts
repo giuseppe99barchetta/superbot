@@ -34,6 +34,8 @@ export interface Bot {
   attention?: "wait" | "err"; // a card waits for the user, or the last answer was an error
   pending: PendingCard[];
   status?: string; // while working
+  does?: string; // while working: what its chat run does, one word of server/src/activity.rs, and since when; an older server leaves both out
+  doesSince?: number;
   retryAt?: number | null; // while its harness waits to call the model again: until when
   draft?: string; // while working
   thread?: number | null; // while working: the thread its chat answers in
@@ -142,6 +144,8 @@ export interface Task {
   startedAt: number | null;
   finishedAt: number | null;
   phase: string | null; // what the run is doing
+  does?: string | null; // while running: the same in one word, see Bot.does
+  doesSince?: number | null;
   steers?: boolean; // while running: it still reads notes
   updatedAt: number;
   waitsFor?: number | null;
@@ -184,6 +188,7 @@ export interface UsageRow extends UsageTotals {
   botId: string;
   botName: string | null;
   harness: string;
+  ctxLast?: number | null; // tokens in the context at its last call, where the harness tells; an older server leaves it out
 }
 
 /** When a window would run out at its recent pace (server/src/forecast.rs). `from` (ms): since when the pace is measured. `left`: % unused at the reset. */
@@ -258,6 +263,7 @@ export interface StateResponse {
   defaultHarness: string;
   bots: Bot[];
   paused: Record<string, number>; // harness -> until (ms)
+  office?: boolean; // the Office is on (Settings); an older server leaves it out
 }
 
 /** GET /api/bots/{id}/away: what happened since the last visit; null when there is nothing to tell. */
@@ -341,6 +347,8 @@ export type ServerEvent =
   | { type: "botDeleted"; botId: string }
   | { type: "draft"; botId: string; text: string }
   | { type: "status"; botId: string; working: boolean; status?: string; retryAt?: number | null; active?: number; thread?: number; run?: number }
+  /** What a run does now, in one word: `run` is the message or the task it works on. */
+  | { type: "activity"; bot: string; run: number; task: boolean; does: string; since: number }
   | { type: "harness_paused"; harness: string; until: number | null }
   | { type: "task"; id: number; bot: string; status: TaskStatus; thread?: number }
   | { type: "taskDraft"; id: number; bot: string; text: string }

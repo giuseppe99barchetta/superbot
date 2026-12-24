@@ -19,7 +19,7 @@
   let saveFor = "";
 
   const ctx = $derived<Ctx>({
-    bots: store.bots, cards: store.cards, board: store.board,
+    bots: store.bots, cards: store.cards, board: store.board, office: store.office,
     // "Save message as prompt…": only with something written that is not itself a command
     save: store.activeId && store.input.trim() && !store.input.trimStart().startsWith("/") ? () => { saveFor = store.activeId!; saveDlg?.open({ text: store.input.trim() }); } : undefined,
     chat: (id, mid) => move(store.view === "chat" ? "bot" : "view", () => store.openChat(id, mid)),

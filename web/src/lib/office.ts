@@ -1,0 +1,115 @@
+// What each Bot does in the Office (ADR 0030), as plain functions of (data, time): no DOM, no timer, no LLM. Nothing is guessed: no data, no state.
+// Who works, and what came before, is the Bridge's own answer (bridge.ts); here it only gets a place and a pose.
+import type { Job, Now } from "./bridge.ts";
+import type { Bot, Task, TaskStatus } from "./types.ts";
+import type { Place, RoomId, Seat } from "./officemap.ts";
+import { hhmm } from "./format.ts";
+
+/** [on the bubble, in the card] */
+export const STATES = {
+  idle: ["", "Idle"], planning: ["Planning", "Planning"], thinking: ["Thinking", "Thinking"], reading: ["Reading", "Reading"], coding: ["Coding", "Coding"], testing: ["Testing", "Testing"],
+  reviewing: ["Reviewing", "Reviewing"], delegating: ["Delegating", "Handing over work"], waiting_agent: ["Waiting", "Waiting for a Bot"], waiting_user: ["Needs you", "Needs you"],
+  limited: ["Limit", "Out of usage"], error: ["Failed", "Last job failed"], completed: ["Done", "Just finished"], offline: ["Offline", "Offline"], terminal: ["Terminal", "At the terminal"], tool: ["Using a tool", "Using a tool"],
+} as const;
+export type State = keyof typeof STATES;
+/** At rest: no lamp, no bubble but "Offline". */
+export const resting = (st: State) => st === "idle" || st === "offline";
+
+/** What a run does, as the server last told. `was`: the word before, if it came and went too fast to be read. */
+export interface Doing { does: string; since: number; seen: number; was?: { does: string; since: number; until: number } }
+export interface Data { bots: Bot[]; tasks: Task[]; now: Now; doing: Record<number, Doing>; harnesses: string[]; paused: Record<string, number>; t: number }
+export interface View { d: Data; /** On show, the primary first. */ bots: Bot[]; st: Record<string, Status>; wires: Link[]; night: { bot: string | null; title: string } | null }
+export interface Status { st: State; since: number | null; /** What it works on; null: nothing, or not read yet. */ job: Job | null; last?: Job; /** Other runs at the same time. */ more: number; until?: number; on?: string; error?: string }
+
+export const HOLD = 900, DONE_FOR = 60_000, SEND_FOR = 2600, FAILED_FOR = 3_600_000, LOUNGE_AFTER = 600_000;
+
+/** The next word of a run. Most tools last less than a blink: such a word stays HOLD, or it would only flicker. */
+export function heard(old: Doing | undefined, e: { does: string; since: number }, t: number): Doing {
+  const blink = e.does === "thinking" && old && old.does !== "thinking" && t - old.seen < HOLD;
+  return { does: e.does, since: e.since, seen: t, was: blink ? { does: old.does, since: old.since, until: old.seen + HOLD } : undefined };
+}
+
+/** One word of the server and the kind of the task: the only two things that decide. The kind never hides coding or testing. */
+export function word(does: string, kind?: string | null): State {
+  if (kind === "review" && ["thinking", "reading", "browsing", "terminal"].includes(does)) return "reviewing";
+  if ((kind === "planning" || kind === "architecture") && does === "thinking") return "planning";
+  return does === "browsing" ? "reading" : Object.hasOwn(STATES, does) ? (does as State) : "terminal";
+}
+
+/** First match wins: offline, you, work, limit, error, done, idle. The same order as botState, so the Office never says otherwise. */
+export function statusOf(b: Bot, d: Data): Status {
+  const mine = d.now.bots[b.id], { t } = d, last = mine?.last;
+  const runs = (mine?.jobs ?? []).map((job) => ({ job, doing: d.doing[job.task ?? b.run ?? 0] })).sort((x, y) => (y.doing?.since ?? y.job.start ?? 0) - (x.doing?.since ?? x.job.start ?? 0));
+  const run = runs[0], job = run?.job ?? null, is = (st: State, since: number | null, o: Partial<Status> = {}): Status => ({ st, since, job, last, more: Math.max(0, b.active - 1), ...o });
+  if (!d.harnesses.includes(b.harness)) return is("offline", null);
+  if (b.attention === "wait") return is("waiting_user", d.now.open.find((c) => c.bot === b.id)?.at ?? null);
+  if (b.working || b.active > 0) {
+    if (d.tasks.some((k) => k.asker === b.id && k.bot !== b.id && k.createdAt > t - SEND_FOR)) return is("delegating", null);
+    const own = run?.doing ?? (b.working ? d.doing[b.run ?? 0] : undefined), now = own?.was && t < own.was.until ? own.was : own;
+    const st = word(now?.does ?? "thinking", d.tasks.find((k) => k.id === job?.task)?.kind);
+    if (st !== "waiting_agent") return is(st, now?.since ?? job?.start ?? null);
+    const asked = d.tasks.filter((k) => k.asker === b.id && k.bot !== b.id && (k.status === "running" || k.status === "queued")), of = asked.filter((k) => k.nested && k.origin === job?.task), one = of.length ? of : asked;
+    return is(st, now?.since ?? null, one.length === 1 ? { on: one[0].bot } : {}); // more than one: which one isn't known
+  }
+  if ((d.paused[b.harness] ?? 0) > t) return is("limited", null, { until: d.paused[b.harness] });
+  const fresh = (ms: number) => !!last && last.end! > t - ms, failed = last?.st === "fail";
+  if (b.attention === "err" || (failed && fresh(FAILED_FOR))) return is("error", failed ? last.end : null, { error: (failed && last.error?.split("\n")[0]) || undefined });
+  if (last?.st === "done" && fresh(DONE_FOR)) return is("completed", last.end);
+  return is("idle", job ? t : last?.end ?? null); // a job still there: it just ended, and the list is being read again
+}
+
+/** When time alone changes something next, in ms from now: a short word ends, "Just finished" too, or a minute passes. */
+export function wake(d: Data, st: Record<string, Status>): number {
+  const ends = [...Object.values(d.doing).map((x) => x.was?.until ?? 0), ...d.tasks.map((k) => k.createdAt + SEND_FOR), ...Object.values(st).map((s) => (s.st === "completed" ? s.since! + DONE_FOR : s.until ?? 0))];
+  return Math.min(15_000, ...ends.map((e) => e - d.t).filter((ms) => ms > 0));
+}
+
+const name = (d: Pick<Data, "bots">, id: string) => d.bots.find((b) => b.id === id)?.name ?? "a Bot";
+export const bubble = (s: Status, d: Pick<Data, "bots">) => (s.st === "limited" ? `Until ${hhmm(s.until!)}` : s.on ? `Waits for ${name(d, s.on)}` : STATES[s.st][0]);
+export const inFull = (s: Status, d: Pick<Data, "bots">) => (s.st === "limited" ? `Out of usage until ${hhmm(s.until!)}` : s.on ? `Waiting for ${name(d, s.on)}` : STATES[s.st][1]);
+
+// ---------- Rooms ----------
+// The department comes from the Bot's own name and the primary flag: no id, no private name. First match wins, no match is the open space.
+const DEPT: [RoomId, RegExp][] = [["development", /architect|develop|engineer|review|test|\bqa\b|code/i], ["creative", /design|creativ|brand|video|writer|copy/i], ["server", /admin|devops|infra|network|server/i],
+  ["homelab", /home|domo|casa|iot/i], ["business", /business|sales|research|market|financ|growth|analy/i], ["direction", /personal|assistant|secretar|chief/i]];
+export const deptOf = (b: Pick<Bot, "name" | "primary">): RoomId => (b.primary ? "direction" : DEPT.find(([, re]) => re.test(b.name))?.[0] ?? "open");
+const LINE = [/architect/i, /develop|engineer|code/i, /review|test/i]; // desks in the order work goes through them
+
+/** Whose desk is which. The room of its department, then the open space, then any free desk. */
+export function seating(bots: Bot[], seats: Seat[]): Record<string, Seat> {
+  const free = [...seats], out: Record<string, Seat> = {}, rank = (b: Bot) => (b.primary ? -1 : (LINE.findIndex((re) => re.test(b.name)) + 4) % 4);
+  const take = (b: Bot, ok: (s: Seat) => boolean) => { const i = free.findIndex(ok); if (i >= 0) out[b.id] = free.splice(i, 1)[0]; return i >= 0; };
+  const rest = [...bots].sort((a, b) => rank(a) - rank(b)).filter((b) => !take(b, (s) => s.room === deptOf(b)));
+  rest.filter((b) => !take(b, (s) => s.room === "open")).forEach((b) => take(b, () => true));
+  return out; // shortcut: over 17 Bots (20 on a phone) the last ones have no desk and stay in the lounge; more desks come with an editor
+}
+
+/** Where each Bot is. `was`: the place it had, kept while it is still right, so nobody changes chair for no reason. */
+export function places(bots: Bot[], st: Record<string, Status>, seat: Record<string, Seat>, spots: Place[], was: Record<string, Place>, t: number): Record<string, Place> {
+  const taken = new Set<Place>(), out: Record<string, Place> = {};
+  const wants = (b: Bot): RoomId | null => (st[b.id].st === "waiting_agent" ? "meeting" : !seat[b.id] || (st[b.id].st === "idle" && (st[b.id].since ?? 0) < t - LOUNGE_AFTER) ? "lounge" : null);
+  for (const b of bots) if (wants(b) && was[b.id]?.spot && was[b.id].room === wants(b)) { out[b.id] = was[b.id]; taken.add(was[b.id]); }
+  for (const b of bots) if (!out[b.id]) { const w = wants(b), s = w && spots.find((x) => x.room === w && !taken.has(x)); if (s) taken.add(s); out[b.id] = s || seat[b.id] || spots.at(-1)!; }
+  return out;
+}
+
+// ---------- Work that passes from one Bot to another ----------
+export interface Link { from: string; to: string; next: boolean }
+/** Who works for whom, and who is up next, among the Bots on show. */
+export function links(now: Now, tasks: Task[], bots: Bot[]): Link[] {
+  const by = new Map(tasks.map((k) => [k.id, k.bot])), shown = new Set(bots.map((b) => b.id));
+  return [...now.running.map((j) => ({ from: j.from, to: j.bot, next: false })), ...now.queued.map((j) => ({ from: by.get(j.after ?? 0), to: j.bot, next: true }))]
+    .filter((l): l is Link => !!l.from && l.from !== l.to && shown.has(l.from) && shown.has(l.to));
+}
+
+export interface Moved { id: number; status: TaskStatus }
+/** What a task's new status hands over, seen live: from whom to whom, in the colour of who sends it. null: nothing. */
+export function passage({ id, status }: Moved, tasks: Task[]): [from: string, to: string] | null {
+  const k = tasks.find((x) => x.id === id), of = (after: number | null) => (after === null ? undefined : tasks.filter((x) => x.id === after).at(-1)?.bot);
+  if (!k) return null;
+  // A correction comes back from who read the work it goes on from.
+  const back = k.continues === null || k.after !== null ? undefined : tasks.filter((x) => x.after === k.continues && x.finishedAt && x.bot !== k.bot).sort((a, b) => b.finishedAt! - a.finishedAt!)[0]?.bot;
+  const way: [string | undefined, string | undefined] = status === "running" ? [of(k.after) ?? back ?? k.asker, k.bot]
+    : status === "done" && !tasks.some((x) => x.after === id && x.status !== "cancelled") ? [k.bot, k.asker] : [undefined, undefined];
+  return way[0] && way[1] && way[0] !== way[1] ? [way[0], way[1]] : null;
+}

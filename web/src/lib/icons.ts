@@ -45,5 +45,10 @@ export const ICONS = {
   bridge: '<path d="M4 17a8 8 0 0 1 16 0"/><circle cx="12" cy="17" r="2"/><path d="M12 15V9"/>',
   play: '<path d="M8 5.5v13l10.5-6.5z"/>',
   pause: '<path d="M9 6v12M15 6v12"/>',
+  office: '<path d="M4 20V9l8-5 8 5v11z"/><path d="M9 20v-5h6v5M9 11h.01M15 11h.01"/>',
+  links: '<circle cx="6" cy="7" r="2.5"/><circle cx="18" cy="17" r="2.5"/><path d="M8.5 7H13a3 3 0 0 1 3 3v4.5"/>',
+  battery: '<rect x="3.5" y="8" width="14" height="8" rx="2"/><path d="M20.5 10.5v3M7 11v2"/>',
+  minus: '<path d="M5 12h14"/>',
+  fit: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M9 5v6H3.5M14 19v-5h6.5"/>',
 } as const;
 export type IconName = keyof typeof ICONS;

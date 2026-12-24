@@ -20,8 +20,9 @@ import { hist, nav, ownBack, watchSwipe } from "./nav.ts";
 import { navlog } from "./navlog.ts";
 import { target as refTarget } from "./recall.ts";
 import type { NightView } from "./night.ts";
+import { heard, type Doing, type Moved } from "./office.ts";
 
-export type View = "chat" | "bridge" | "search" | "workspace";
+export type View = "chat" | "bridge" | "office" | "search" | "workspace";
 /** The Bridge's part on show. Wide: map, tasks or pending; the decisions and the day are always there. Narrow: one of the
  *  four; what is pending is under the decisions. */
 export type Part = "map" | "decide" | "tasks" | "day" | "pending";
@@ -58,6 +59,9 @@ const pad = (n: number) => String(n).padStart(2, "0");
 /** A message's own id, so the server takes it once. getRandomValues, unlike randomUUID, works on plain http too. */
 export const newClientId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 
+/** The Office's card with all the Bots, in the place of one's id. */
+export const EVERYONE = "*";
+
 /** One signal per Bot: a card waiting for the user comes first; an error shows only once the Bot stopped. */
 export function botState(b: Bot): BotState {
   if (b.attention === "wait") return "wait";
@@ -92,6 +96,8 @@ export class Store {
   limitsState = $state<"loading" | "ok" | "error">("loading");
   night = $state<NightView | null>(null);
   nightFailed = $state("");
+  office = $state(false); // the Office is on: a setting of the server
+  doing = $state<Record<number, Doing>>({}); // run (message or task) -> what it does now
   settingsRev = $state(0); // +1 on every "settings" update: SettingsView reads again
 
   // ---- Login ----
@@ -398,6 +404,8 @@ export class Store {
   // Its right column shows one panel at a time over the decisions: a Bot (peek), a task (tasksSel) or today's usage.
   peek = $state<string | null>(null);
   usageOpen = $state(false);
+  // The Office (ADR 0030): tasks that changed status while it was on show, and its card: `peek`, a Bot or EVERYONE.
+  moved: Moved[] = [];
   part = $state<Part>("map");
   taskFilter = $state<{ st: "" | "run" | "queued" | "fail" | "done"; bot: string; week: boolean }>({ st: "", bot: "", week: false });
   onlyProject = $state(""); // the project chosen on the Bridge, or "none"; not saved
@@ -481,7 +489,7 @@ export class Store {
         if (m.role === "bot" && !m.error && !m.question && !m.progress && i < 0) this.lastSuccess[m.botId] = Date.now();
         if (list && i < 0 && m.botId === this.activeId && m.role !== "user" && !m.progress && !this.shows(m)) this.news[m.thread] = (this.news[m.thread] ?? 0) + 1;
         if (!m.progress) this.refresh(this.fetchThreads);
-        if (!m.progress && this.view === "bridge") this.refresh(this.fetchDay);
+        if (!m.progress && this.showsDay()) this.refresh(this.fetchDay);
         if (m.question?.work && this.view === "bridge") this.refresh(this.fetchPending); // approved for the whole request, or taken back
         if (e.bot) this.upsertBot(e.bot);
         if (m.botId === this.activeId) this.markRead();
@@ -497,7 +505,8 @@ export class Store {
       case "draft": this.drafts[e.botId] = e.text; break;
       case "status": {
         const b = this.bot(e.botId);
-        if (b && b.working !== e.working && this.view === "bridge") this.refresh(this.fetchDay); // its chat run started or ended
+        if (b && b.working !== e.working && this.showsDay()) this.refresh(this.fetchDay); // its chat run started or ended
+        if (b?.run && !e.working) delete this.doing[b.run];
         if (b) Object.assign(b, { working: e.working, status: e.status, retryAt: e.retryAt, active: e.active ?? b.active, thread: e.working ? e.thread ?? b.thread : undefined, run: e.working ? e.run ?? b.run : undefined });
         if (!e.working) delete this.drafts[e.botId];
         if ("active" in e) { // that run is over: this is the next one, or none
@@ -506,6 +515,7 @@ export class Store {
         }
         break;
       }
+      case "activity": this.doing[e.run] = heard(this.doing[e.run], e, Date.now()); break;
       case "harness_paused":
         if (e.until) this.paused[e.harness] = e.until;
         else delete this.paused[e.harness];
@@ -516,9 +526,9 @@ export class Store {
         break;
       case "taskDraft": taskDraft[e.id] = e.text; break; // "" (the answer is final) replaces too: a stale tail never comes back
       case "task":
-        this.taskStatus[e.id] = e.status;
+        if (this.#nowIs(e) && this.view === "office") this.refresh(this.fetchBoard); // the same status again is only a tool: `activity` tells that
         if (e.status === "done") this.lastSuccess[e.bot] = Date.now();
-        if (e.status !== "running" && e.status !== "queued") delete taskDraft[e.id];
+        if (e.status !== "running" && e.status !== "queued") { delete taskDraft[e.id]; delete this.doing[e.id]; }
         this.refresh(this.fetchThreads);
         if (e.bot === this.details.bot || this.allTasks()) this.refresh(this.fetchTasks);
         if (this.view === "bridge" || this.view === "workspace") this.refresh(this.fetchBoard);
@@ -535,7 +545,7 @@ export class Store {
         break;
       }
       case "budget": this.toast(`Budget alert: ${this.bot(e.botId)?.name ?? "A Bot"} used ${money(e.spentUsd)} of API-equivalent cost today, over its ${money(e.budgetUsd)} daily budget. A subscription is not billed this way.`); break;
-      case "settings": this.settingsRev++; if (this.showsNight()) this.refresh(this.fetchNight); break;
+      case "settings": this.settingsRev++; this.refresh(this.fetchOffice); if (this.showsNight()) this.refresh(this.fetchNight); break;
       case "night": if (this.showsNight()) this.refresh(this.fetchNight); break;
       case "projects": this.refresh(this.fetchProjects); break;
       case "pending": if (this.view === "bridge") this.refresh(this.fetchPending); break;
@@ -615,8 +625,9 @@ export class Store {
         const state = await api.getState();
         const ids = state.bots.map((b) => b.id).filter((id) => this.messages[id] || id === this.activeId);
         if (this.panel === "details" && state.bots.some((b) => b.id === this.details.bot)) { await this.fetchTasks(); await this.fetchRoutines(); }
-        if (this.view === "bridge" || this.view === "workspace") await this.fetchBoard();
-        if (this.view === "bridge") { await this.fetchDay(); await this.fetchPending(); }
+        if (this.showsDay() || this.view === "workspace") await this.fetchBoard();
+        if (this.showsDay()) await this.fetchDay();
+        if (this.view === "bridge") await this.fetchPending();
         if (this.showsNight()) await this.fetchNight();
         const [lists] = await Promise.all([Promise.all(ids.map((id) => api.getMessages(id))), this.fetchThreads(), this.fetchProjects(), this.fetchOnly().catch(() => {})]);
         this.me = state.me;
@@ -624,6 +635,8 @@ export class Store {
         this.defaultHarness = state.defaultHarness;
         this.bots = state.bots;
         this.paused = state.paused;
+        this.#setOffice(!!state.office);
+        for (const b of state.bots) if (b.run && b.does) this.doing[b.run] = heard(undefined, { does: b.does, since: b.doesSince ?? 0 }, 0);
         ids.forEach((id, i) => { this.messages[id] = lists[i]; delete this.stops[`chat-${id}`]; });
         for (const m of lists.flat()) if (m.question?.picked != null) delete this.answering[m.id];
         for (const b of state.bots) this.drafts[b.id] = b.draft;
@@ -666,7 +679,7 @@ export class Store {
   /** Phone: shows what the history entry says. True when the pane changed. */
   followHistory() {
     const { depth: level = 0, panel = null, view: saved, task = null, thread = null, peek = null, usage = false, project = null, tab = "Projects" } = hist.state ?? {};
-    const view = ["team", "inbox", "tasks"].includes(saved) ? "bridge" : saved; // an entry from before there was one Bridge
+    const view = ["team", "inbox", "tasks"].includes(saved) || (saved === "office" && !this.office) ? "bridge" : saved; // an entry from before there was one Bridge
     const was = this.pane;
     this.pane = PANES[level] ?? "panel";
     if (view) this.view = view;
@@ -692,15 +705,17 @@ export class Store {
   #closeOr(hide: () => void) { if (this.phone && depth() === 2) this.back(); else hide(); } // back(): it slides like the Back button
 
   /** The Bridge, with one panel open. On a phone it has one history entry, whichever panel it is: Back closes it. */
-  #openPanel(p: { peek?: string; task?: number; usage?: true }) {
-    if (this.view !== "bridge" || (this.phone && this.pane !== "main")) this.go("bridge");
+  #openPanel(p: { peek?: string; task?: number; usage?: true }, view: View = "bridge") {
+    if (this.view !== view || (this.phone && this.pane !== "main")) this.go(view);
     this.peek = p.peek ?? null; this.tasksSel = p.task ?? null; this.usageOpen = !!p.usage;
-    if (this.phone) nav.write(!this.#onPanel(), { depth: 1, panel: null, view: "bridge", ...p });
+    if (this.phone) nav.write(!this.#onPanel(), { depth: 1, panel: null, view, ...p });
   }
   #onPanel = () => { const s = hist.state; return s?.peek != null || s?.task != null || !!s?.usage; };
   /** Even a task that is not on the board: its detail is read. */
   openTask(id: number) { this.#openPanel({ task: id }); }
   openPeek(id: string) { this.#openPanel({ peek: id }); }
+  /** The Office's card: a Bot, or EVERYONE. */
+  openCard(id: string) { this.#openPanel({ peek: id }, "office"); }
   openUsage() { this.#openPanel({ usage: true }); }
   closeSide() {
     this.peek = null; this.tasksSel = null; this.usageOpen = false;
@@ -1239,7 +1254,7 @@ export class Store {
     const list = await api.getTasks(all ? null : id);
     if (this.details.bot !== id || this.allTasks() !== all) return; // another read follows
     this.tasks = Object.fromEntries(list.map((t) => [t.id, t]));
-    for (const t of list) this.taskStatus[t.id] = t.status;
+    for (const t of list) this.#nowIs(t);
     this.tasksFailed = false;
   };
   async loadTasks() {
@@ -1273,10 +1288,20 @@ export class Store {
 
   // =================== Tasks ===================
 
+  /** A task's status, from an update or a read: whichever comes first, the Office hears of the change once. True: it changed. */
+  #nowIs({ id, status }: Moved) {
+    if (this.taskStatus[id] === status) return false;
+    this.taskStatus[id] = status;
+    if (this.view === "office") this.moved.push({ id, status });
+    return true;
+  }
   fetchBoard = async () => {
     const list = await api.getTasks(null, Date.now() - 24 * 3_600_000);
     this.board = list;
-    for (const t of list) this.taskStatus[t.id] = t.status;
+    for (const t of list) {
+      this.#nowIs(t);
+      if (t.does && this.doing[t.id]?.since !== t.doesSince) this.doing[t.id] = heard(undefined, { does: t.does, since: t.doesSince ?? 0 }, 0);
+    }
     this.boardFailed = false;
   };
   async loadBoard() {
@@ -1309,7 +1334,9 @@ export class Store {
     } catch { this.pendingFailed = true; }
   };
   loadPending = () => this.read(this.fetchPending);
-  showsNight = () => this.view === "bridge" || (this.settingsOpen && this.settingsSection === "night");
+  /** The views made of the day: the chat runs and the cards. */
+  showsDay = () => this.view === "bridge" || this.view === "office";
+  showsNight = () => this.showsDay() || (this.settingsOpen && this.settingsSection === "night");
   /** Never fails: what was read stays. Without a password the server has no night work. */
   fetchNight = async () => {
     if (!this.password) return;
@@ -1321,6 +1348,13 @@ export class Store {
     } catch (err) { this.nightFailed = message(err); }
   };
   loadNight = () => this.read(this.fetchNight);
+  fetchOffice = async () => { this.#setOffice(!!(await api.getState()).office); };
+  #setOffice(on: boolean) {
+    this.office = on;
+    if (!on && this.view === "office") this.go("bridge"); // turned off elsewhere while it was on show
+  }
+  /** What the Office needs when it opens; after that the updates keep it. */
+  async loadOffice() { this.moved = []; await Promise.all([this.loadBoard(), this.loadDay(), this.loadNight()]); }
   /** Stops the job that runs and leaves night work off. */
   async stopNight() {
     try { await api.putSettings({ night_mode: 0 }); } catch (err) { this.toast(`Couldn't stop night work: ${message(err)}`); return false; }

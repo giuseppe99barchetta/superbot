@@ -1,0 +1,26 @@
+# 0030: The Office
+
+Date: 2026-12-24. Status: proposed (prototype). Off by default.
+
+## Context
+
+The Bridge says who works on what, in rows and lines. A picture says it at a glance, if it never lies: a Bot that "types" while it waits is worse than no picture. Ready-made pixel offices exist, but they bring a second server, their own idea of an agent, or art we can't ship.
+
+## Decision
+
+- **A view of the web app**, "Office", next to the Bridge. No new service, route, table or dependency; no model call. It is a setting, off by default, and needs `AUTH_PASSWORD` to be turned on.
+- **botd tells one word about each run** (`server/src/activity.rs`): the adapters say when a tool starts and when it ends, a table turns the tool and its command into a word like `testing`. The command itself never leaves the server that way. An unknown command is "at the terminal", never "coding".
+- **Everything else was there already**: states, tasks, cards, limits. `lib/office.ts` turns them into one state for each Bot, first match wins: offline, needs you, at work, limit, failed, done, idle. It is a pure function, with tests.
+- **A passage of work is shown once, and only if it happened while you were looking.** After a lost connection or a page that slept, people are simply where they are now.
+- **Canvas 2D, drawn from code**: people, furniture and rooms are ours, there is no image file. Words are HTML, so they can be read, zoomed and spoken. Pan and zoom are CSS transforms.
+- **It draws only when needed**: 30 frames a second while somebody walks, 8 while somebody works, 2 when all rest, none when hidden, closed, offline or in low power.
+- **Rooms come from the Bot's name and the primary flag**, so new or renamed Bots find a desk. No match: the open space.
+
+## Limits
+
+- A short tool stays on for 0.9 s, or it could not be read.
+- Whom a Bot waits for is named only when there is one possible answer.
+- A failed job shows for an hour, then the Bot rests. A retry of the model's API shows as work, not as a limit.
+- Tokens of a job are known when it ends. The context is known for Claude only, with no percentage: its size isn't.
+- 17 desks (20 on a phone). More Bots than that stay in the lounge.
+- With one harness that doesn't tell the end of a tool, its last word would stay until the next one.

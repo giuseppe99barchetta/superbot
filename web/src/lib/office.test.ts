@@ -1,0 +1,84 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { at, jobs } from "./bridge.ts";
+import { botState } from "./store.svelte.ts";
+import { bubble, deptOf, heard, HOLD, links, passage, places, seating, statusOf, wake, word, type Data, type Status } from "./office.ts";
+import type { Seat, Place } from "./officemap.ts";
+import type { Bot, Day, Task } from "./types.ts";
+
+const T = 1_800_000_000_000;
+const bot = (o: Partial<Bot> = {}) => ({ id: "a", name: "A", harness: "claude", active: 0, working: false, pending: [], primary: false, hidden: false, ...o }) as Bot;
+const task = (o: Partial<Task> = {}) => ({ id: 1, bot: "a", asker: "z", status: "running", createdAt: T - 60_000, startedAt: T - 50_000, finishedAt: null, after: null, continues: null, origin: null, nested: false, kind: null, error: null, title: "Job", text: "SECRET", thread: 1, ...o }) as Task;
+const data = (bots: Bot[], tasks: Task[] = [], o: Partial<Data> & { runs?: Day["runs"] } = {}): Data =>
+  ({ bots, tasks, now: at({ bots, jobs: jobs(tasks, o.runs ?? []), cards: [] }, null, T - 864e5, botState), doing: {}, harnesses: ["claude"], paused: {}, t: T, ...o });
+const st = (b: Bot, tasks: Task[] = [], o: Partial<Data> & { runs?: Day["runs"] } = {}) => statusOf(b, data([b], tasks, o));
+const doing = (does: string, since = T - 5000) => ({ does, since, seen: since });
+const done = (o: Partial<Task> = {}) => task({ status: "done", finishedAt: T - 5000, ...o });
+
+test("a word of the server becomes a state; an unknown one is never coding", () => {
+  assert.equal(word("browsing"), "reading"); assert.equal(word("something new"), "terminal"); assert.equal(word("toString"), "terminal");
+  assert.equal(word("reading", "review"), "reviewing"); assert.equal(word("testing", "review"), "testing");
+  assert.equal(word("thinking", "architecture"), "planning"); assert.equal(word("coding", "architecture"), "coding");
+});
+test("the states, in their order", () => {
+  assert.equal(st(bot()).st, "idle", "no data: idle, never an activity");
+  const busy = bot({ active: 1 }), run = { doing: { 1: doing("coding") } };
+  assert.equal(st(busy, [task()], run).st, "coding");
+  assert.equal(st(busy, [task()]).st, "thinking", "at work, nothing told yet");
+  assert.equal(st(bot({ harness: "gone", active: 1 }), [task()], run).st, "offline");
+  assert.equal(st(bot({ active: 1, attention: "wait" }), [task()], run).st, "waiting_user");
+  assert.equal(st(busy, [task()], { ...run, paused: { claude: T + 1 } }).st, "coding", "work beats a limit");
+  assert.deepEqual([st(bot(), [], { paused: { claude: T + 1 } }).st, st(bot(), [], { paused: { claude: T - 1 } }).st], ["limited", "idle"]);
+  assert.equal(st(busy, [task(), task({ id: 2, asker: "a", bot: "b", createdAt: T - 1000 })], run).st, "delegating");
+});
+test("how the last job ended shows for a while", () => {
+  assert.equal(st(bot(), [done()]).st, "completed"); assert.equal(st(bot(), [done({ finishedAt: T - 61_000 })]).st, "idle");
+  const failed = st(bot(), [done({ status: "interrupted", error: "Restarted\nline two" })]);
+  assert.deepEqual([failed.st, failed.error], ["error", "Restarted"]);
+  assert.equal(st(bot(), [done({ status: "failed", finishedAt: T - 2 * 3_600_000 })]).st, "idle");
+  assert.equal(st(bot({ attention: "err" })).st, "error"); assert.equal(st(bot(), [done({ status: "cancelled" })]).st, "idle");
+});
+test("with more runs, the one that changed last; the others are counted", () => {
+  const b = bot({ active: 2, working: true, run: 9 }), o = { runs: [{ bot: "a", from: T - 9000, to: null, costUsd: null, thread: 1, failed: false }], doing: { 1: doing("testing", T - 3000), 9: doing("reading", T - 1000) } };
+  assert.deepEqual([st(b, [task()], o).st, st(b, [task()], o).more], ["reading", 1]);
+  assert.equal(st(b, [task()], { ...o, doing: { ...o.doing, 1: doing("testing", T - 500) } }).st, "testing");
+});
+test("who it waits for is named only when it is certain", () => {
+  const a = bot({ active: 1 }), ben = bot({ id: "b", name: "Ben" }), cat = bot({ id: "c", name: "Cat" }), d = (...tasks: Task[]) => data([a, ben, cat], tasks, { doing: { 1: doing("waiting_agent") } });
+  const ask = (id: number, to: string, o = {}) => task({ id, asker: "a", bot: to, ...o });
+  const one = d(task(), ask(2, "b"));
+  assert.equal(bubble(statusOf(a, one), one), "Waits for Ben");
+  const two = d(task(), ask(2, "b"), ask(3, "c"));
+  assert.equal(bubble(statusOf(a, two), two), "Waiting");
+  assert.equal(statusOf(a, d(task(), ask(2, "b"), ask(3, "c", { nested: true, origin: 1 }))).on, "c");
+});
+test("a tool shorter than a blink stays readable, then goes", () => {
+  const read = heard(undefined, { does: "reading", since: T }, T), back = heard(read, { does: "thinking", since: T + 50 }, T + 50), b = bot({ active: 1 });
+  assert.equal(st(b, [task()], { doing: { 1: back }, t: T + 100 }).st, "reading"); assert.equal(st(b, [task()], { doing: { 1: back }, t: T + HOLD }).st, "thinking");
+  assert.equal(heard(read, { does: "coding", since: T + 50 }, T + 50).was, undefined); assert.equal(heard(read, { does: "thinking", since: T + 2000 }, T + 2000).was, undefined);
+  const d = data([b], [task()], { doing: { 1: back }, t: T + 100 });
+  assert.equal(wake(d, { a: statusOf(b, d) }), HOLD - 100);
+});
+test("rooms and desks come from the name; nobody is left out, nobody moves for no reason", () => {
+  assert.deepEqual([deptOf(bot({ name: "Zork" })), deptOf(bot({ name: "Domotica" })), deptOf(bot({ name: "Zork", primary: true }))], ["open", "homelab", "direction"]);
+  const seats = (["development", "development", "open"] as const).map((room, i) => ({ room, x: i, y: 0, band: 0, via: i, desk: 1, top: 1 }) as Seat), sofa = [0, 1, 2, 3].map((x) => ({ room: "lounge", spot: true, x, y: 0, band: 0, via: x }) as Place);
+  const team = ["Reviewer", "Architect", "Developer", "Zork"].map((name) => bot({ id: name, name })), seat = seating(team, seats);
+  assert.deepEqual([seat.Architect, seat.Developer, seat.Reviewer, seat.Zork], [seats[0], seats[1], undefined, seats[2]], "who belongs to the open space keeps its desk");
+  const idle = Object.fromEntries(team.map((b) => [b.id, { st: "idle", since: T - 1000 } as Status])), first = places(team, idle, seat, sofa, {}, T);
+  assert.deepEqual([first.Reviewer, first.Architect, first.Zork], [sofa[0], seats[0], seats[2]]);
+  const later = places(team, { ...idle, Architect: { ...idle.Architect, since: 0 } }, seat, sofa, first, T);
+  assert.deepEqual([later.Reviewer, later.Architect], [sofa[0], sofa[1]]);
+});
+test("work passes on: asked, next in line, back for a fix, and the answer", () => {
+  const spec = done({ id: 1, asker: "lead", bot: "arch" }), dev = task({ id: 2, asker: "lead", bot: "dev", after: 1 }), rev = task({ id: 3, asker: "lead", bot: "rev", after: 2, status: "queued" });
+  assert.deepEqual(passage({ id: 1, status: "running" }, [task({ id: 1, asker: "lead", bot: "arch" })]), ["lead", "arch"]);
+  assert.equal(passage({ id: 1, status: "done" }, [spec, dev]), null, "it goes on to the next one, not back");
+  assert.deepEqual(passage({ id: 2, status: "running" }, [spec, dev, rev]), ["arch", "dev"]);
+  assert.deepEqual(passage({ id: 3, status: "done" }, [done(rev)]), ["rev", "lead"]);
+  const fix = task({ id: 4, asker: "lead", bot: "dev", continues: 2 });
+  assert.deepEqual(passage({ id: 4, status: "running" }, [spec, dev, done({ id: 3, bot: "rev", after: 2 }), fix]), ["rev", "dev"]);
+  assert.equal(passage({ id: 5, status: "done" }, [done({ id: 5, asker: "a" })]), null); assert.equal(passage({ id: 9, status: "running" }, []), null); assert.equal(passage({ id: 1, status: "failed" }, [spec]), null);
+  const bots = ["lead", "dev", "rev"].map((id) => bot({ id })), all = [spec, dev, rev];
+  assert.deepEqual(links(data(bots, all).now, all, bots), [{ from: "lead", to: "dev", next: false }, { from: "dev", to: "rev", next: true }]);
+  assert.deepEqual(links(data(bots, all).now, all, bots.slice(1)), [{ from: "dev", to: "rev", next: true }], "not to or from a hidden Bot");
+});
