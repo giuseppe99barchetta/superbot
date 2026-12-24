@@ -10027,7 +10027,10 @@ fn a_person_name_is_the_users_and_only_for_show() {
         assert_eq!(set(&a, wrong.clone()), 400, "{wrong}");
     }
     assert_eq!(s.http_as("PATCH", &format!("/api/bots/{a}"), &bearer, json!({ "person": "Eve" })).0, 403, "a Bot can't");
-    assert!(!s.http_as("GET", "/api/bots", &bearer, Value::Null).1.contains("bobby"), "nor is it told");
+    for path in ["/api/bots", "/api/state"] {
+        assert!(s.http("GET", path, Value::Null).1.contains("bobby"), "{path}: the user's page has it");
+        assert!(!s.http_as("GET", path, &bearer, Value::Null).1.contains("bobby"), "{path}: a Bot isn't told");
+    }
     assert_eq!(set(&a, json!("")), 200);
     assert!(shown(&a)["person"].is_null());
 }

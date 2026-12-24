@@ -610,14 +610,7 @@ async fn list_models(Path(name): Path<String>) -> Res {
 }
 
 async fn list_bots(State(app): State<AppState>, Extension(User(user)): Extension<User>) -> Json<Value> {
-    let view = |b| {
-        let mut v = app.bot_view(b);
-        if !user {
-            v["person"].take(); // a Bot is asked by its own name: another one would only mislead
-        }
-        v
-    };
-    Json(app.db.bots().iter().map(view).collect())
+    Json(app.db.bots().iter().map(|b| if user { app.user_view(b) } else { app.bot_view(b) }).collect())
 }
 
 fn need_bot(app: &App, id: &str) -> Res<db::Bot> {
