@@ -35,7 +35,7 @@
   const next = $derived(job?.task != null ? d.now.queued.find((j) => j.after === job.task) : undefined), past = $derived(d.now.ended.filter((j) => j.bot === id).slice(0, 5));
   const project = $derived(store.projectName(store.projectOf(shown?.thread)) ?? mine?.project);
   const harness = $derived(mine?.route?.harness ?? mine?.harness ?? b?.harness ?? ""), model = $derived(mine?.route?.model ?? mine?.model ?? b?.model);
-  const active = $derived(job ? d.doing[job.task ?? b?.run ?? 0]?.since ?? job.start : s?.last?.end);
+  const active = $derived(job ? d.doing[job.run ?? b?.run ?? 0]?.since ?? job.start : s?.last?.end);
 
   let usage = $state<UsageRow[] | null>(null);
   const ended = $derived(s?.last?.key);

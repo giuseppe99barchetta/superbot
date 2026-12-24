@@ -102,7 +102,8 @@ struct Run {
     ended: bool,
     /// The harness session it works in, once it is known.
     session: Option<String>,
-    /// What that session had cost when this run began, if known: a copy of it starts from there.
+    /// What that session had cost when this run began, if known: a copy of it starts from there. A copy of a copy from 0:
+    /// Claude Code saves the total only when a run ends (2.1.354).
     base: Option<f64>,
     /// It answered, and only waits for commands it left in the background.
     parked: bool,
@@ -192,12 +193,11 @@ fn is_command(m: &Message) -> bool {
     m.role == "user" && m.text.starts_with('/')
 }
 
-/// Does the conversation's run make room for `next`, the first in its queue? At once if it only waits for a command it left
+/// Does the conversation's run make room for `next`, the first in its queue that may start? At once if it only waits for a command it left
 /// in the background; for the user, also while it works, once both the message and the run are `after` seconds old. 0: never.
-/// `later`: the message is a note left for the end of a run that goes on.
-fn makes_room(run: &Run, asides: usize, forks: bool, next: &Message, later: bool, after: i64, at: i64) -> bool {
+fn makes_room(run: &Run, asides: usize, forks: bool, next: &Message, after: i64, at: i64) -> bool {
     let old = |since: i64| at - since >= after * 1000;
-    after > 0 && forks && asides < MAX_ASIDES && !run.ended && run.abort.borrow().is_none() && !later && !is_command(next)
+    after > 0 && forks && asides < MAX_ASIDES && !run.ended && run.abort.borrow().is_none() && !is_command(next)
         && (run.parked || (next.role == "user" && old(next.created_at) && old(run.since)))
 }
 
@@ -735,10 +735,11 @@ impl App {
     fn step_aside(&self, bot_id: &str) -> bool {
         let mut st = self.state();
         let Some(s) = st.chats.get_mut(bot_id) else { return false };
-        let (Some(run), Some(next)) = (&s.run, s.queue.front()) else { return false };
+        // A note left for the end of this run holds up nobody else: `drain` too passes over it.
+        let (Some(run), Some(next)) = (&s.run, s.queue.iter().find(|m| !self.is_for_later(s, m))) else { return false };
         let forks = self.db.bot(bot_id).and_then(|b| adapters::get(&b.harness)).is_some_and(|a| a.forks());
         let after = settings::get(&self.db, "parallel_after");
-        if self.closing.load(Ordering::SeqCst) || !makes_room(run, s.asides.len(), forks, next, self.is_for_later(s, next), after, now()) {
+        if self.closing.load(Ordering::SeqCst) || !makes_room(run, s.asides.len(), forks, next, after, now()) {
             return false;
         }
         // What it says from here on is told to a later run, also after a restart: see `beside`.
@@ -1140,7 +1141,7 @@ impl App {
                 (None, None) => Some(0.0),
             };
             let copied = fork_to.as_ref().and_then(|_| self.db.prompt_seen(session.as_ref()?));
-            self.with_run(msg.id, |r| (r.session, r.base) = (session.clone().filter(|_| fork_to.is_none()), base));
+            self.with_run(msg.id, |r| (r.session, r.base) = if fork_to.is_some() { (None, Some(0.0)) } else { (session.clone(), base) });
             let mut env = HashMap::from([
                 ("BOT_ID".to_string(), bot.id.clone()),
                 ("BOT_RUN".to_string(), msg.id.to_string()),
@@ -3312,7 +3313,7 @@ fn git_state(dir: &Path) -> Option<i64> {
 }
 
 fn delegate_prompt(botctl: &str, primary: bool, routed: bool, v2: bool) -> String {
-    let free = if primary { " Delegate long work, so you stay free for the user. Don't sit through anything slow here (a build, tests, CI, a deploy): put it in the background or in a task, and end your turn." } else { "" };
+    let free = if primary { " Delegate long work, so you stay free for the user. Don't sit through anything slow here (a build, tests, CI): put it in the background or in a task, and end your turn." } else { "" };
     let pending = if primary {
         format!("\n- When something is left for the user to start, or is put off, add it: {botctl} pending add \"<what, in one line>\" [--until YYYY-MM-DD]. They see the list on the Bridge. Close it with {botctl} pending done <id> when it's finished.\n- Before you say how things stand or what is still open, read {botctl} pending.")
     } else {
@@ -3472,33 +3473,32 @@ mod tests {
         };
         let run = |since, parked| Run { since, parked, ..Run::new(1, false, true) };
         const AT: i64 = 100_000;
-        let ok = |r: &Run, asides, forks, m: &Message, later, after| makes_room(r, asides, forks, m, later, after, AT);
+        let ok = |r: &Run, asides, forks, m: &Message, after| makes_room(r, asides, forks, m, after, AT);
         let (user, reply, routine) = (msg("user", "hi", 0), msg("reply", "x", 0), msg("routine", "x", 0));
         let (works, waits) = (run(0, false), run(AT, true));
-        for (r, asides, forks, m, later, after, want, why) in [
-            (&works, 0, true, &user, false, 10, true, "the user, after a while"),
-            (&works, 0, true, &reply, false, 10, false, "a result waits for a run at work"),
-            (&works, 0, true, &routine, false, 10, false, "a routine too"),
-            (&works, 0, true, &msg("user", "hi", AT - 9_999), false, 10, false, "it has just come"),
-            (&run(AT - 9_999, false), 0, true, &user, false, 10, false, "the run has just begun"),
-            (&run(AT - 10_000, false), 0, true, &msg("user", "hi", AT - 10_000), false, 10, true, "right then"),
-            (&waits, 0, true, &msg("user", "hi", AT), false, 10, true, "it only waits: at once"),
-            (&waits, 0, true, &msg("reply", "x", AT), false, 10, true, "for anything"),
-            (&waits, 0, true, &msg("routine", "x", AT), false, 10, true, "for anything"),
-            (&waits, 1, true, &user, false, 10, true, "a second one"),
-            (&waits, 2, true, &user, false, 10, false, "two are enough"),
-            (&waits, 0, false, &user, false, 10, false, "a harness that makes no copies"),
-            (&waits, 0, true, &user, true, 10, false, "a note for its end"),
-            (&waits, 0, true, &msg("user", "/compact", 0), false, 10, false, "a command"),
-            (&waits, 0, true, &msg("reply", "/home is full", 0), false, 10, true, "only the user gives commands"),
-            (&waits, 0, true, &user, false, 0, false, "turned off"),
+        for (r, asides, forks, m, after, want, why) in [
+            (&works, 0, true, &user, 10, true, "the user, after a while"),
+            (&works, 0, true, &reply, 10, false, "a result waits for a run at work"),
+            (&works, 0, true, &routine, 10, false, "a routine too"),
+            (&works, 0, true, &msg("user", "hi", AT - 9_999), 10, false, "it has just come"),
+            (&run(AT - 9_999, false), 0, true, &user, 10, false, "the run has just begun"),
+            (&run(AT - 10_000, false), 0, true, &msg("user", "hi", AT - 10_000), 10, true, "right then"),
+            (&waits, 0, true, &msg("user", "hi", AT), 10, true, "it only waits: at once"),
+            (&waits, 0, true, &msg("reply", "x", AT), 10, true, "for anything"),
+            (&waits, 0, true, &msg("routine", "x", AT), 10, true, "for anything"),
+            (&waits, 1, true, &user, 10, true, "a second one"),
+            (&waits, 2, true, &user, 10, false, "two are enough"),
+            (&waits, 0, false, &user, 10, false, "a harness that makes no copies"),
+            (&waits, 0, true, &msg("user", "/compact", 0), 10, false, "a command"),
+            (&waits, 0, true, &msg("reply", "/home is full", 0), 10, true, "only the user gives commands"),
+            (&waits, 0, true, &user, 0, false, "turned off"),
         ] {
-            assert_eq!(ok(r, asides, forks, m, later, after), want, "{why}");
+            assert_eq!(ok(r, asides, forks, m, after), want, "{why}");
         }
         let over = Run { ended: true, ..run(0, true) };
         let stopping = run(0, true);
         stopping.stop("stopped");
-        assert!(!ok(&over, 0, true, &user, false, 10) && !ok(&stopping, 0, true, &user, false, 10));
+        assert!(!ok(&over, 0, true, &user, 10) && !ok(&stopping, 0, true, &user, 10));
     }
 
     /// AC15: every reader of the conversation's runs sees those that stepped aside, so the screen has one owner.

@@ -507,7 +507,7 @@ export class Store {
       case "draft": this.drafts[e.botId] = e.text; break;
       case "status": {
         const b = this.bot(e.botId);
-        if (b && b.working !== e.working && this.showsDay()) this.refresh(this.fetchDay); // its chat run started or ended
+        if (b && (b.working !== e.working || (e.run && e.run !== b.run)) && this.showsDay()) this.refresh(this.fetchDay); // its chat run started or ended
         if (b?.run && !e.working) delete this.doing[b.run];
         if (b && e.run && e.run !== b.run) delete this.drafts[b.id]; // the one before stepped aside: its text comes as messages
         if (b) Object.assign(b, { working: e.working, status: e.status, retryAt: e.retryAt, active: e.active ?? b.active, thread: e.working ? e.thread ?? b.thread : undefined, run: e.working ? e.run ?? b.run : undefined });
@@ -560,7 +560,7 @@ export class Store {
 
   upsertBot(b: Bot) {
     const i = this.bots.findIndex((x) => x.id === b.id);
-    for (const { run } of this.bots[i]?.aside ?? []) if (!b.aside?.some((x) => x.run === run)) { delete this.stops[run]; delete this.doing[run]; }
+    for (const { run } of this.bots[i]?.aside ?? []) if (!b.aside?.some((x) => x.run === run)) { delete this.stops[run]; delete this.doing[run]; if (this.showsDay()) this.refresh(this.fetchDay); }
     if (i >= 0) this.bots[i] = { ...this.bots[i], ...b, attention: b.attention, thread: b.thread, run: b.run, retryAt: b.retryAt }; // left out by the server when nothing waits, or it is idle
     else this.bots.push(b);
   }

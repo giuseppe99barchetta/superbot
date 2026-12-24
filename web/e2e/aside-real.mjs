@@ -37,6 +37,7 @@ const wide = async (p, what) => ok(await p.evaluate(() => document.documentEleme
 const shot = (p, n) => shots && p.screenshot({ path: `${shots}/${n}.png` });
 async function flow(name, o, long) {
   const p = await page(o), w = o.viewport.width, m = await bot(name), id = m.id;
+  const end = async () => { mark(`end-${second}`); await p.locator(".msg-body", { hasText: "Finished: Quick question" }).waitFor(); await p.locator(".msg.live").waitFor({ state: "detached" }); await p.context().close(); };
   if (w < 600) await p.locator(".bot-row, .row", { hasText: name }).first().tap(); else if (!m.primary) await p.locator(`.bot-row[aria-label*="${name}"], .row`, { hasText: name }).first().click();
   const first = await run(name, long), row = p.locator(".asides li");
   await p.locator(".msg.live", { hasText: `Writing about ${long}` }).waitFor(); ok(await row.count() === 0, `${w}: nothing aside yet`);
@@ -51,10 +52,18 @@ async function flow(name, o, long) {
   ok(await until("the note", async () => (await get(`/api/bots/${id}/notes`)).some((x) => x.run === first && x.text === "By month" && x.mode === "live")), `${w}: and still goes to the run aside`);
   mark(`say-${first}`); await p.getByText(`Halfway: ${long}`).waitFor();
   ok(await p.locator(".msg.live", { hasText: "Writing about Quick question" }).isVisible(), `${w}: the live draft stays while the other writes`);
+  if (w >= 600) { // the Bridge's panel: two runs of the chat, each with its own words and its own Stop
+    await p.locator(".nav-item", { hasText: "Bridge" }).click(); await p.locator(`.node:visible[aria-label^="${name}"]`).click();
+    const jobs = p.locator(".in-body .job"), other = jobs.filter({ has: p.getByRole("button", { name: `Stop : ${long}` }) }); await jobs.nth(1).waitFor();
+    ok(await jobs.count() === 2 && await p.locator(".in-body .tk-live").count() === 1 && await other.count() === 1 && await other.locator(".tk-live").count() === 0, "the panel: the live words are only the live run's", await p.locator(".in-body").innerText());
+    await shot(p, "aside-panel"); await other.getByRole("button", { name: /^Stop/ }).click(); await jobs.nth(1).waitFor({ state: "detached" });
+    const b = await bot(name); ok(b.run === second && b.working && b.aside.length === 0, "the panel's Stop ends only the run aside", JSON.stringify(b.aside));
+    await p.locator(".bot-row", { hasText: name }).first().click(); await p.locator(".msg.live").waitFor(); return end();
+  }
   const stop = row.getByRole("button", { name: `Stop ${long}` }); if (w < 600) ok((await stop.boundingBox()).height >= 44, "its Stop is a target of 44px", JSON.stringify(await stop.boundingBox()));
   await stop.focus(); await p.keyboard.press("Enter"); await row.waitFor({ state: "detached" });
   const now = await bot(name); ok(now.run === second && now.working && now.aside.length === 0, `${w}: its Stop ends only it`);
-  mark(`end-${second}`); await p.locator(".msg-body", { hasText: "Finished: Quick question" }).waitFor(); await p.locator(".msg.live").waitFor({ state: "detached" }); await p.context().close();
+  await end();
 }
 try {
   await until("botd", () => get("/api/bots").then((b) => b.length, () => false));

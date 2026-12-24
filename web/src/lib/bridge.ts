@@ -6,6 +6,7 @@ import { duration, money } from "./format.ts";
 
 export interface Job {
   key: string; task: number | null; // null: a run of the Bot's chat
+  run: number | null; // what a note or a Stop is for: the task, or the message the chat's run answers
   bot: string; from: string | null; title: string;
   queued: number; start: number | null; end: number | null; st: "queued" | "run" | "done" | "fail" | "stop";
   cost: number | null; after: number | null; thread: number | null; error: string | null; phase: string | null; review: boolean;
@@ -15,11 +16,11 @@ const ST = { queued: "queued", running: "run", done: "done", failed: "fail", int
 export function jobs(tasks: Task[], runs: Day["runs"]): Job[] {
   return [
     ...tasks.map((t): Job => ({
-      key: `t${t.id}`, task: t.id, bot: t.bot, from: t.asker === t.bot ? null : t.asker, title: t.title || t.text?.split("\n")[0] || `Task #${t.id}`,
+      key: `t${t.id}`, task: t.id, run: t.id, bot: t.bot, from: t.asker === t.bot ? null : t.asker, title: t.title || t.text?.split("\n")[0] || `Task #${t.id}`,
       queued: t.createdAt, start: t.startedAt, end: t.finishedAt, st: ST[t.status], cost: t.costUsd ?? null, after: t.after, thread: t.thread ?? null, error: t.error, phase: t.phase, review: t.kind === "review",
     })),
     ...runs.map((r): Job => ({
-      key: `c${r.bot}-${r.from}`, task: null, bot: r.bot, from: null, title: "In its chat",
+      key: `c${r.bot}-${r.from}`, task: null, run: r.run ?? null, bot: r.bot, from: null, title: "In its chat",
       queued: r.from, start: r.from, end: r.to, st: r.to === null ? "run" : r.failed ? "fail" : "done", cost: r.costUsd, after: null, thread: r.thread, error: null, phase: null, review: false,
     })),
   ].sort((a, b) => (a.start ?? a.queued) - (b.start ?? b.queued));

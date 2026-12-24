@@ -31,7 +31,7 @@
     return n;
   };
   const waits = $derived(count(store.cards.map((c) => c.thread)));
-  const runs = $derived(count([...(store.board ?? []).filter((t) => t.status === "running").map((t) => t.thread), ...store.bots.filter((b) => b.working).map((b) => b.thread)]));
+  const runs = $derived(count([...(store.board ?? []).filter((t) => t.status === "running").map((t) => t.thread), ...store.bots.flatMap((b) => [b.working ? b.thread : null, ...(b.aside ?? []).map((x) => x.thread)])]));
   const rows = $derived([...store.openProjects].sort((a, b) => (waits[b.id] ?? 0) - (waits[a.id] ?? 0) || (b.lastAt ?? b.createdAt) - (a.lastAt ?? a.createdAt)));
   const day = (t: number) => (t >= new Date().setHours(0, 0, 0, 0) ? hhmm(t) : new Date(t).toLocaleDateString([], { day: "numeric", month: "short" }));
   const base = (path: string) => path.split("/").at(-1)!;

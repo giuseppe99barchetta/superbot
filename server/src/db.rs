@@ -2804,9 +2804,12 @@ impl Db {
     /// The Telegram message that part `id` answers, if it's an answer's first part and could be taken for another's: the user
     /// wrote again after that message, or an earlier one still waits for its answer.
     pub fn tg_answers(&self, id: i64) -> Option<i64> {
-        let sql = "SELECT json_extract(i.body, '$.message.message_id') FROM telegram_out o JOIN messages m ON m.id = o.source JOIN telegram_in i ON i.message_id IN (m.reply_to, m.thread_id)
-            WHERE o.id = ? AND o.part = 0 AND EXISTS (SELECT 1 FROM telegram_in l JOIN messages x ON x.id = l.message_id WHERE x.id > i.message_id OR (x.id < i.message_id AND x.status IN ('queued', 'running'))) ORDER BY i.message_id = m.reply_to DESC LIMIT 1";
-        self.c().query_row(sql, [id], |r| r.get(0)).optional().unwrap_or_default().flatten()
+        let c = self.c();
+        let origin = c.query_row("SELECT m.reply_to FROM telegram_out o JOIN messages m ON m.id = o.source WHERE o.id = ? AND o.part = 0", [id], |r| r.get(0)).optional().unwrap_or_default().flatten();
+        // The request itself, also for a task's result. Never the thread: it may have been opened days ago.
+        let sql = "SELECT json_extract(i.body, '$.message.message_id') FROM telegram_in i WHERE i.message_id = ?
+            AND EXISTS (SELECT 1 FROM telegram_in l JOIN messages x ON x.id = l.message_id WHERE x.id > i.message_id OR (x.id < i.message_id AND x.status IN ('queued', 'running')))";
+        c.query_row(sql, [root(&c, origin)?], |r| r.get(0)).optional().unwrap_or_default().flatten()
     }
 
     /// Telegram couldn't parse the part's HTML: from now on it is this plain text.

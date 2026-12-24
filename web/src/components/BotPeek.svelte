@@ -20,7 +20,7 @@
   const next = (j: Job) => now.queued.find((q) => j.task !== null && q.after === j.task);
   const task = (j: Job) => store.board?.find((t) => t.id === j.task);
   // What you were writing to a run that ended meanwhile.
-  const unsent = $derived(Object.entries(store.noteDrafts).filter(([run, d]) => d.bot === bot.id && d.open && d.text.trim() && !whole.bots[bot.id].jobs.some((j) => (j.task ?? bot.run) === +run)).map(([run]) => +run));
+  const unsent = $derived(Object.entries(store.noteDrafts).filter(([run, d]) => d.bot === bot.id && d.open && d.text.trim() && !whole.bots[bot.id].jobs.some((j) => (j.run ?? bot.run) === +run)).map(([run]) => +run));
   const offline = $derived(!store.online || store.stale);
   // When a job ends the next one takes its place: a tap meant for the one before stops nothing.
   const hold = new Hold(), shown = $derived(`${bot.id}: ${s.jobs.map((j) => `${j.key},`).join("")}`);
@@ -55,11 +55,14 @@
   {#each s.jobs as j (j.key)}
     {@const th = j.thread ? store.requests[j.thread] : undefined}
     {@const then = next(j)}
-    {@const key = j.task === null ? `chat-${bot.id}` : `${j.task}`}
+    {@const run = j.run ?? bot.run}
+    {@const chat = j.task === null && run === bot.run}
+    {@const side = j.task === null ? bot.aside?.find((x) => x.run === run) : undefined}
+    {@const key = chat ? `chat-${bot.id}` : `${run}`}
     <section class="job">
       <h3>{#if j.task !== null}<button type="button" class="jt" onclick={() => store.openTask(j.task!)}>{j.title}<Icon name="right" /></button>{:else}{j.title}{/if}</h3>
-      <p class="dim">{live ? j.phase || (j.task === null ? bot.status : "") || "Working" : `As it was at ${hhmm(now.t!)}`}</p>
-      {#if live && j.task === null && store.drafts[bot.id]}<p class="tk-live">{store.drafts[bot.id]!.slice(-600)}</p>{/if}
+      <p class="dim">{live ? j.phase || (chat ? bot.status : side?.status) || "Working" : `As it was at ${hhmm(now.t!)}`}</p>
+      {#if live && chat && store.drafts[bot.id]}<p class="tk-live">{store.drafts[bot.id]!.slice(-600)}</p>{/if}
       <dl class="facts">
         <dt>Time</dt><dd class="num">{duration(clock - j.start!)}</dd>
         {#if live && j.cost}<dt>Cost</dt><dd class="num">{money(j.cost)}</dd>{/if}
@@ -69,8 +72,8 @@
         {#if j.task !== null}<dt>Task</dt><dd><button type="button" class="link" onclick={() => store.openTask(j.task!)}>#{j.task}</button></dd>{/if}
       </dl>
       {#if live}
-        {#if j.task ?? bot.run}{@const run = (j.task ?? bot.run)!}{#key run}<Notes {run} {bot} chat={j.task === null} running steers={(j.task === null ? bot.steers : task(j)?.steers) ?? false} nested={task(j)?.nested} thread={j.thread} />{/key}{/if}
-        <div class="row-btns"><button type="button" class="btn danger-quiet" aria-disabled={hold.on || store.stops[key] === true} disabled={offline} onclick={() => { if (!hold.on) store.stopRun(key); }}><Icon name="stop" /><span>{store.stops[key] === true ? "Stopping…" : "Stop"}</span><span class="sr-only">: {j.title}</span></button></div>
+        {#if run}{#key run}<Notes {run} {bot} chat={j.task === null} running steers={(j.task === null ? bot.steers : task(j)?.steers) ?? false} nested={task(j)?.nested} thread={j.thread} />{/key}{/if}
+        <div class="row-btns"><button type="button" class="btn danger-quiet" aria-disabled={hold.on || store.stops[key] === true} disabled={offline} onclick={() => { if (!hold.on) store.stopRun(key); }}><Icon name="stop" /><span>{store.stops[key] === true ? "Stopping…" : "Stop"}</span><span class="sr-only">: {side?.title || j.title}</span></button></div>
         {#if typeof store.stops[key] === "string"}<p class="dim" role="alert">Couldn't stop it: {store.stops[key]}</p>{/if}
       {/if}
     </section>

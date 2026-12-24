@@ -10278,6 +10278,26 @@ fn a_message_starts_beside_a_run_that_only_waits() {
     }
 }
 
+/// AC12: Claude Code starts a copy from the total its origin had saved, and a copy still at work has saved none.
+#[test]
+fn a_copy_of_a_copy_at_work_has_its_own_cost() {
+    let (s, a) = Server::parallel("60", r#"*hello) say hi; answer 0.5;; *"job one") bg; say one; answer 0.6; await end;; *"job two") bg; say two; answer 0.7; await end;; *"job three") say three; answer 0.1;;"#);
+    s.user(&a, "hello");
+    s.idle();
+    let one = s.user(&a, "job one");
+    until("one waits", || s.view(&a)["status"] == "Waiting for a background command");
+    let two = s.user(&a, "job two");
+    until("two waits too", || s.asides(&a) == [one] && s.view(&a)["status"] == "Waiting for a background command");
+    let three = s.user(&a, "job three");
+    until("the third", || s.said(&a, three) == ["three"]);
+    s.mark("end");
+    s.idle();
+    for (run, want) in [(one, 0.1), (two, 0.2), (three, 0.1)] {
+        let cost = s.db().query_row("SELECT cost_run FROM usage WHERE msg_id = ?", [run], |r| r.get::<_, Option<f64>>(0)).unwrap();
+        assert!(cost.is_some_and(|c| (c - want).abs() < 1e-9), "{run}: {cost:?}, not {want}");
+    }
+}
+
 /// AC2, AC8, AC9: it works on; it stays a run of the chat, with its own thread, and a cancel ends only it.
 #[test]
 fn a_message_starts_beside_a_run_at_work() {
@@ -10410,8 +10430,8 @@ fn only_so_much_goes_past_a_run() {
             let (s, a) = Server::parallel("1", run);
             let one = s.user(&a, "job one");
             s.await_mark(&format!("up-{one}"));
-            let hello = s.user(&a, "hello");
             let after = s.note(one, "after", "then this").1["next"].as_i64().unwrap();
+            let hello = s.user(&a, "hello"); // behind the note, which doesn't hold it up
             until("the message goes past", || s.said(&a, hello) == ["fine"]);
             std::thread::sleep(Duration::from_millis(1500));
             assert!(!s.started(after) && s.status(after) == "queued", "a note for the end of a run waits for it");
@@ -10528,7 +10548,7 @@ fn a_run_passes_the_users_words_to_one_aside() {
 fn telegram_answers_name_their_message_only_when_it_helps() {
     let s = telegram_with(new_dir(), &[("PARALLEL_AFTER", "1")]);
     let a = s.primary();
-    s.script(&a, r#"case "$PROMPT" in *slow) mark up; await go; say "slow answer";; *) say "quick answer";; esac"#);
+    s.script(&a, r#"case "$PROMPT" in *slow) mark up; await go; say "slow answer";; *alone) mark last; await end; say "quick answer";; *) say "quick answer";; esac"#);
     s.updates(json!([text_update(1, CHAT, "slow")]));
     s.await_mark("up");
     s.updates(json!([text_update(2, CHAT, "quick")]));
@@ -10541,6 +10561,10 @@ fn telegram_answers_name_their_message_only_when_it_helps() {
     assert_eq!((&sends[1]["text"], &sends[1]["reply_parameters"]), (&json!("slow answer"), &to(1)));
     s.idle();
     s.updates(json!([text_update(3, CHAT, "alone")]));
+    s.await_mark("last");
+    let asked = s.role(&a, "user");
+    s.json("PUT", &format!("/api/messages/{}/thread", asked[2]["id"]), json!({ "thread": asked[0]["id"] })); // nor when it goes on with an older one
+    s.mark("end");
     until("the last", || s.sent("sendMessage").len() == 3);
     assert_eq!(s.sent("sendMessage")[2], json!({ "chat_id": CHAT, "text": "quick answer", "parse_mode": "HTML" }));
 }

@@ -39,6 +39,10 @@ test("the job a card comes from: only when it can be just one, a task before the
   assert.equal(askedBy(22, run, day)?.task, 4);
   assert.equal(askedBy(23, run, day)?.key, `cc-${h(1)}`);
 });
+test("each run of a chat is its own: a note or a Stop goes to that one", () => {
+  const run = (id: number | null, from: number) => ({ bot: "b", run: id, from, to: null, costUsd: null, thread: 1, failed: false });
+  assert.deepEqual(jobs([task(4, "b", h(1), null)], [run(7, h(2)), run(9, h(3)), run(null, h(4))]).map((j) => [j.task, j.run]), [[4, 4], [null, 7], [null, 9], [null, null]]);
+});
 test("a card outlives its stopped task: the retry after it, and a task next to it, didn't ask", () => {
   const day = [card(20, "a", h(2))], old = task(1, "a", h(1), h(3), { status: "cancelled" });
   assert.equal(askedBy(20, jobs([old, task(9, "a", h(4), null)], []), day)?.task, 1);

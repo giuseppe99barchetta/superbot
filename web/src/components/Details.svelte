@@ -125,11 +125,12 @@
           <section><h3>Tasks</h3><p class="d-empty">Loading…</p></section>
         {:else}
           {@const n = everyone ? g.active.length : b.active}
-          {#if b.working || g.active.length}
+          {#if b.working || b.aside?.length || g.active.length}
             <section>
               <h3 id="d-now">Now <span class="num">{n}</span></h3>
               <ul class="task-list" aria-labelledby="d-now">
                 {#if b.working}{@render runRow("chat-" + b.id, "Conversation", (b.status || "Working") + retryIn(b.retryAt, now), true)}{/if}
+                {#each b.aside ?? [] as x (x.run)}{@render runRow(`${x.run}`, x.title || `#${x.run}`, x.status, true)}{/each}
                 {#each g.active as t (t.id)}{@render taskRow(t)}{/each}
               </ul>
             </section>
@@ -146,7 +147,7 @@
               <ul class="task-list" aria-labelledby="d-recent">{#each g.recent as t (t.id)}{@render taskRow(t)}{/each}</ul>
             </section>
           {/if}
-          {#if !b.working && !g.active.length && !g.queued.length && !g.recent.length}
+          {#if !b.working && !b.aside?.length && !g.active.length && !g.queued.length && !g.recent.length}
             <section><h3>Tasks</h3><p class="d-empty">No tasks yet. <button type="button" class="link" onclick={() => ask("Your job: ")}>Give it a job</button></p></section>
           {/if}
         {/if}

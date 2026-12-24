@@ -43,7 +43,7 @@ export const craft = (st: State, room: RoomId): State => (room === "development"
 /** First match wins: offline, you, work, limit, error, done, idle. The same order as botState, so the Office never says otherwise. */
 export function statusOf(b: Bot, d: Data): Status {
   const mine = d.now.bots[b.id], { t } = d, last = mine?.last;
-  const runs = (mine?.jobs ?? []).map((job) => ({ job, doing: d.doing[job.task ?? b.run ?? 0] })).sort((x, y) => (y.doing?.since ?? y.job.start ?? 0) - (x.doing?.since ?? x.job.start ?? 0));
+  const runs = (mine?.jobs ?? []).map((job) => ({ job, doing: d.doing[job.run ?? b.run ?? 0] })).sort((x, y) => (y.doing?.since ?? y.job.start ?? 0) - (x.doing?.since ?? x.job.start ?? 0));
   const run = runs[0], job = run?.job ?? null, is = (st: State, since: number | null, o: Partial<Status> = {}): Status => ({ st, since, job, last, more: Math.max(0, b.active - 1), ...o });
   if (!d.harnesses.includes(b.harness)) return is("offline", null);
   if (b.attention === "wait") return is("waiting_user", d.now.open.find((c) => c.bot === b.id)?.at ?? null);
