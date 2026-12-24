@@ -2,6 +2,7 @@
   // The Office's card (ADR 0030): one Bot, or everyone as a list. Its buttons open other views; the one thing it changes is
   // the person's name of a Bot. It never shows what a Bot is writing, a command, a prompt or a path: only titles, times, numbers and the
   // reason of a failure.
+  import { tick } from "svelte";
   import type { Attachment } from "svelte/attachments";
   import { store, EVERYONE } from "../lib/store.svelte.ts";
   import { getUsage, patchBot } from "../lib/api.ts";
@@ -60,7 +61,12 @@
     busy = true;
     for (let n: string | undefined = name; n !== undefined; n = queued, queued = undefined) {
       nick = n; refused = "";
-      try { await patchBot(bot, { person: n || null }); } catch (e) { refused = e instanceof Error ? e.message : String(e); } // said by the field: a message of the app would cover the card, or be covered in full screen
+      try {
+        await patchBot(bot, { person: n || null });
+        const x = store.bot(bot);
+        if (x) x.person = n || null; // known from here on: the server's news may come late, and would undo what the next one shows
+        await tick();
+      } catch (e) { refused = e instanceof Error ? e.message : String(e); } // said by the field: a message of the app would cover the card, or be covered in full screen
     }
     busy = false;
   }
