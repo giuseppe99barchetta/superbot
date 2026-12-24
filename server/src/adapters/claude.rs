@@ -263,6 +263,15 @@ impl Adapter for Claude {
         tool_list(&home.join(".claude/skills"), mcp)
     }
 
+    fn limits_age(&self) -> Option<i64> {
+        Some(15)
+    }
+
+    /// A key kept elsewhere (its own settings) makes `/usage` tell no percentages: then the limits are unknown.
+    fn paid(&self) -> Option<String> {
+        super::paid_key(&["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"])
+    }
+
     /// `claude -p /usage` uses no tokens. `timeout` stops its whole process group after 40 s.
     fn limits(&self) -> Option<Value> {
         let mut cmd = std::process::Command::new("claude");

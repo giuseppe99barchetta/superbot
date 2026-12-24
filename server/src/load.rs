@@ -260,6 +260,11 @@ impl Load {
         }
     }
 
+    /// Why not even the first task has room here, by this machine's numbers alone: `refusal` always lets that one start.
+    pub fn tight(&self, mine: &Work) -> Option<&'static str> {
+        decide(mine, &[], &self.reading())
+    }
+
     /// (available, total) bytes of the machine.
     pub fn mem(&self) -> Option<(u64, u64)> {
         crate::health::meminfo(&fs::read_to_string(self.proc.join("meminfo")).ok()?)

@@ -23,6 +23,7 @@
   import Backup from "./Backup.svelte";
   import Router from "./Router.svelte";
   import Secrets from "./Secrets.svelte";
+  import Night from "./Night.svelte";
   import RecallStatus from "./RecallStatus.svelte";
   import { debug } from "../lib/debug.svelte.ts";
   import { hist } from "../lib/nav.ts";
@@ -51,6 +52,7 @@
     ["general", "Appearance", "sliders", "Theme, accent, animations", "App"],
     ["bots", "Bots & models", "star", "Model, effort, context", "Bots"],
     ["secrets", "Secrets", "key", "Keys saved for your Bots", "Bots"],
+    ["night", "Night work", "clock", "Jobs for while you are away", "Bots"],
     ["limits", "Limits", "users", "Parallel work, daily budget", "Bots"],
     ["router", "Model router", "bolt", "Pick the model for each task", "Bots"],
     ["system", "System", "monitor", "Memory, CPU and who uses them", "Advanced & info"],
@@ -61,7 +63,7 @@
     ["updates", "Updates", "down", "This server's version", "Advanced & info"],
     ["diagnostics", "Diagnostics", "sliders", "Layout numbers and navigation log for a bug report", "Advanced & info"],
   ];
-  const SECTIONS = $derived(ALL_SECTIONS.filter(([k]) => (k !== "account" && k !== "stats" && k !== "backup" && k !== "router" && k !== "secrets") || store.password) // no password, no login to end
+  const SECTIONS = $derived(ALL_SECTIONS.filter(([k]) => (k !== "account" && k !== "stats" && k !== "backup" && k !== "router" && k !== "secrets" && k !== "night") || store.password) // no password, no login to end
     .filter(([k]) => k !== "system" || health.data?.system || store.settingsSection === "system")); // open already: a failed read of the health doesn't close it
   const GROUPS = $derived([...new Set(SECTIONS.map((x) => x[4]))].map((g) => [g, SECTIONS.filter((x) => x[4] === g)] as const));
   const shown = (s: string) => store.settingsSection === s;
@@ -288,6 +290,11 @@
       {#if store.password}<Secrets active={store.settingsOpen && shown("secrets")} />{/if}
     </section>
 
+    <section id="set-night" class="set-sec" hidden={!store.password || !shown("night")} aria-label="Night work">
+      {@render head("Night work", "Bots do the jobs you list here while you are away. Off until you turn it on")}
+      {#if store.password}{@render serverPart(night)}{/if}
+    </section>
+
     <section id="set-account" class="set-sec" hidden={!store.password || !shown("account")} aria-label="Account">
       {@render head("Account", "Sign-ins, saved on the server")}
       <div class="field-switch">
@@ -415,6 +422,8 @@
     <input type="checkbox" role="switch" id="set-tg" checked={!!s.value} disabled={!server!.telegram.on} onchange={(e) => save(s, e.currentTarget.checked, e.currentTarget)} />
   </div>{/if}
 {/snippet}
+
+{#snippet night()}<Night active={store.settingsOpen && shown("night")} {setting} {save} {note} {steps} />{/snippet}
 
 {#snippet backupSettings()}
   {@render steps(BACKUP)}

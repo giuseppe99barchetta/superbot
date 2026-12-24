@@ -118,7 +118,7 @@ fn project_row(r: &Row) -> rusqlite::Result<Project> {
     })
 }
 
-fn get(c: &Connection, id: &str) -> rusqlite::Result<Option<Project>> {
+pub fn get(c: &Connection, id: &str) -> rusqlite::Result<Option<Project>> {
     c.query_row("SELECT * FROM projects WHERE id = ?", [id], project_row).optional()
 }
 

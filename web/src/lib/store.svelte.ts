@@ -19,6 +19,7 @@ import * as push from "./push.ts";
 import { hist, nav, ownBack, watchSwipe } from "./nav.ts";
 import { navlog } from "./navlog.ts";
 import { target as refTarget } from "./recall.ts";
+import type { NightView } from "./night.ts";
 
 export type View = "chat" | "bridge" | "search" | "workspace";
 /** The Bridge's part on show. Wide: map, tasks or pending; the decisions and the day are always there. Narrow: one of the
@@ -89,6 +90,8 @@ export class Store {
   drafts = $state<Record<string, string | undefined>>({}); // botId -> streaming text
   limits = $state<Limits>({});
   limitsState = $state<"loading" | "ok" | "error">("loading");
+  night = $state<NightView | null>(null);
+  nightFailed = $state("");
   settingsRev = $state(0); // +1 on every "settings" update: SettingsView reads again
 
   // ---- Login ----
@@ -532,7 +535,8 @@ export class Store {
         break;
       }
       case "budget": this.toast(`Budget alert: ${this.bot(e.botId)?.name ?? "A Bot"} used ${money(e.spentUsd)} of API-equivalent cost today, over its ${money(e.budgetUsd)} daily budget. A subscription is not billed this way.`); break;
-      case "settings": this.settingsRev++; break;
+      case "settings": this.settingsRev++; if (this.showsNight()) this.refresh(this.fetchNight); break;
+      case "night": if (this.showsNight()) this.refresh(this.fetchNight); break;
       case "projects": this.refresh(this.fetchProjects); break;
       case "pending": if (this.view === "bridge") this.refresh(this.fetchPending); break;
       case "threads": this.#regroup(e.moved); break;
@@ -613,6 +617,7 @@ export class Store {
         if (this.panel === "details" && state.bots.some((b) => b.id === this.details.bot)) { await this.fetchTasks(); await this.fetchRoutines(); }
         if (this.view === "bridge" || this.view === "workspace") await this.fetchBoard();
         if (this.view === "bridge") { await this.fetchDay(); await this.fetchPending(); }
+        if (this.showsNight()) await this.fetchNight();
         const [lists] = await Promise.all([Promise.all(ids.map((id) => api.getMessages(id))), this.fetchThreads(), this.fetchProjects(), this.fetchOnly().catch(() => {})]);
         this.me = state.me;
         this.harnesses = state.harnesses;
@@ -1304,6 +1309,26 @@ export class Store {
     } catch { this.pendingFailed = true; }
   };
   loadPending = () => this.read(this.fetchPending);
+  showsNight = () => this.view === "bridge" || (this.settingsOpen && this.settingsSection === "night");
+  /** Never fails: what was read stays. Without a password the server has no night work. */
+  fetchNight = async () => {
+    if (!this.password) return;
+    try {
+      const n = await api.getNight();
+      if (!n?.now) throw new Error("It couldn't be read"); // e.g. a proxy's page
+      this.night = n;
+      this.nightFailed = "";
+    } catch (err) { this.nightFailed = message(err); }
+  };
+  loadNight = () => this.read(this.fetchNight);
+  /** Stops the job that runs and leaves night work off. */
+  async stopNight() {
+    try { await api.putSettings({ night_mode: 0 }); } catch (err) { this.toast(`Couldn't stop night work: ${message(err)}`); return false; }
+    this.settingsRev++;
+    await this.loadNight();
+    this.toast("Night work is off.");
+    return true;
+  }
   /** Changes one item, if it still is as `p`; the list is read again whatever happened. null: it didn't go. */
   async actPending(p: PendingItem, act: PendingAct) {
     let done: PendingItem | null = null;

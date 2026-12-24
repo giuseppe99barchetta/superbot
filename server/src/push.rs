@@ -207,6 +207,7 @@ fn note(ev: &Value, now: i64) -> Option<Note> {
             };
             Some(Note { k, chat, task: None, card, ttl, high })
         }
+        "task" if ev["night"] == true => None, // its report tells, in the morning
         "task" => {
             let k = match ev["status"].as_str()? {
                 "failed" | "interrupted" => "failed",
@@ -595,6 +596,7 @@ mod tests {
         assert_eq!((reply.k, reply.payload(), reply.high, reply.ttl), ("reply", r#"{"chat":"b1","k":"reply"}"#.into(), false, 3600));
         assert_eq!(note(&msg(json!({ "id": 13, "botId": "b1", "role": "bot", "text": "x", "error": true })), now).unwrap().k, "failed");
         let task = |status: &str| note(&json!({ "type": "task", "id": 42, "bot": "b1", "status": status }), now);
+        assert_eq!(note(&json!({ "type": "task", "id": 42, "bot": "b1", "status": "failed", "night": true }), now), None, "nobody is woken up at night");
         assert_eq!(task("failed").unwrap().payload(), r#"{"k":"failed","task":42}"#);
         assert_eq!(task("interrupted").unwrap().topic(), "failed-42");
         assert_eq!(task("done").unwrap().k, "done");

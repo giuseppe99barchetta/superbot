@@ -9,6 +9,7 @@ mod db;
 mod forecast;
 mod load;
 mod login;
+mod night;
 mod pending;
 mod health;
 mod gzip;
@@ -77,6 +78,11 @@ macro_rules! no_secrets {
     )*};
 }
 no_secrets!(std::process::Command, tokio::process::Command);
+
+/// Would a process botd starts find this variable set?
+pub fn inherited(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|v| !v.is_empty()) && !SECRETS.get().is_some_and(|s| s.iter().any(|k| k == name))
+}
 static WEB_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 const COLORS: [&str; 11] = ["#f5f5f5", "#9a6b3f", "#e5484d", "#e8702e", "#e9a23b", "#4cc06a", "#4fb5a5", "#3b82f6", "#8b5cf6", "#e64a9c", "#7a7a7a"];
@@ -274,6 +280,10 @@ async fn main() {
         .route("/load", get(show_load))
         .route("/load/explain", get(explain_load))
         .route("/settings", get(get_settings).put(put_settings))
+        .route("/night", get(night::show))
+        .route("/night/jobs", post(night::add))
+        .route("/night/jobs/{id}", axum::routing::delete(night::remove))
+        .route("/night/projects/{id}", axum::routing::put(night::allow))
         .route("/router", get(get_router).put(put_router))
         .route("/router/convert", post(convert_router))
         .route("/router/history/{id}/restore", post(restore_router))
@@ -330,6 +340,7 @@ async fn main() {
     backup::start(app.clone());
     recall::start(app.clone(), restored);
     cleanup::start(app.clone());
+    night::start(app.clone());
     if app.screens.is_some() {
         // agent-browser and agent-desktop in a Bot's PATH are botctl: it gets the screen, then runs the real tool.
         let shims = app.shims_dir();
@@ -1371,6 +1382,9 @@ async fn put_settings(State(app): State<AppState>, Extension(user): Extension<Us
     app.save_settings(&list).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't save: {e}")))?;
     for ((key, _), old) in list.iter().zip(before) {
         eprintln!("settings: {key} {old} -> {}", settings::get(&app.db, key));
+    }
+    if list.iter().any(|(k, _)| k.starts_with("night_")) {
+        night::WAKE.notify_one();
     }
     app.send(json!({ "type": "settings" }));
     Ok(settings_view(&app))

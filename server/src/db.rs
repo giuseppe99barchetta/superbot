@@ -152,6 +152,8 @@ pub struct Task {
     pub kind: Option<String>,
     /// `--escalate`: this continue goes one level up.
     pub escalate: bool,
+    /// The night job it does (night.rs). None = any other task.
+    pub night: Option<i64>,
     /// How the router picked its model: {level, model, effort, source, cap, step}. None before it starts, or not routed.
     pub route: Option<Value>,
 }
@@ -326,6 +328,9 @@ pub struct Options {
     /// With `continue`: the user's notes to that task, which this one carries. Set by the server only.
     #[serde(skip)]
     pub notes: Vec<i64>,
+    /// The night job it does: set by the server only.
+    #[serde(skip)]
+    pub night: Option<crate::night::Start>,
 }
 
 /// A task's outcome: what to tell the asker, the "reply" message if one was queued, those of
@@ -451,6 +456,7 @@ fn task_row(r: &Row) -> rusqlite::Result<Task> {
         cost_unverified_usd: r.get("cost_unverified_usd")?,
         kind: r.get("kind")?,
         escalate: r.get("escalate")?,
+        night: r.get("night")?,
         route: r.get::<_, Option<String>>("route")?.and_then(|j| serde_json::from_str(&j).ok()),
     })
 }
@@ -722,7 +728,7 @@ fn add_signal(c: &Connection, task: i64, code: &str, detail: Option<&str>, by: &
     Ok(())
 }
 
-fn tg_queue(c: &Connection, source: Option<i64>, parts: &[String], markup: Option<&str>) -> rusqlite::Result<()> {
+pub(crate) fn tg_queue(c: &Connection, source: Option<i64>, parts: &[String], markup: Option<&str>) -> rusqlite::Result<()> {
     for (i, text) in parts.iter().enumerate() {
         let m = markup.filter(|_| i + 1 == parts.len());
         // Every part is HTML now; rows from before have html = 0 and go as plain text.
@@ -732,7 +738,7 @@ fn tg_queue(c: &Connection, source: Option<i64>, parts: &[String], markup: Optio
 }
 
 /// A chat bubble of the Bot. If it shows in the chat, the user hasn't read it yet.
-fn add_bubble(c: &Connection, bot_id: &str, reply_to: Option<i64>, text: &str, question: Option<&Value>, error: bool) -> rusqlite::Result<Message> {
+pub(crate) fn add_bubble(c: &Connection, bot_id: &str, reply_to: Option<i64>, text: &str, question: Option<&Value>, error: bool) -> rusqlite::Result<Message> {
     let m = insert_message(c, &New { bot: bot_id, role: "bot", text, question, error, reply_to, thread: thread_of(c, reply_to)?, ..Default::default() })?;
     c.execute(&format!("UPDATE bots SET unread = 1 WHERE id = ? AND (SELECT {IN_CHAT} FROM messages WHERE id = ?)"), params![bot_id, m.id])?;
     Ok(m)
@@ -787,7 +793,8 @@ fn finish_task(c: &Connection, id: i64, status: &str, error: Option<&str>, reply
         text += if done { "\n\nNow it can start:" } else { "\n\nCancelled, because they were waiting for it:" };
         text += &list;
     }
-    let reply = if reply && !task.nested { add_reply(c, id, &text)? } else { None };
+    // A night job's end is read in its report: a message would start the asker, at night.
+    let reply = if reply && !task.nested && task.night.is_none() { add_reply(c, id, &text)? } else { None };
     Ok(Some((text, reply, others, waited)))
 }
 
@@ -917,6 +924,10 @@ const TOTALS: &str = "'runs', COUNT(*), 'input', SUM(u.input), 'output', SUM(u.o
 
 /// How long a message's client id is remembered.
 const CLIENT_ID_DAYS: i64 = 7;
+
+pub fn kv_in(c: &Connection, key: &str) -> rusqlite::Result<Option<i64>> {
+    c.query_row("SELECT value FROM kv WHERE key = ?", [key], |r| r.get(0)).optional()
+}
 
 impl Db {
     pub fn open(path: &std::path::Path) -> rusqlite::Result<Db> {
@@ -1127,7 +1138,7 @@ impl Db {
                 return Err(e);
             }
         }
-        for col in ["signal TEXT", "run_harness TEXT"] {
+        for col in ["signal TEXT", "run_harness TEXT", "night INTEGER"] {
             if let Err(e) = c.execute(&format!("ALTER TABLE tasks ADD COLUMN {col}"), [])
                 && !e.to_string().contains("duplicate column")
             {
@@ -1143,7 +1154,7 @@ impl Db {
               target TEXT NOT NULL, from_value TEXT, to_value TEXT, reason TEXT NOT NULL, stats TEXT NOT NULL, base_ver INTEGER, applied_ver INTEGER, decided_at INTEGER);",
         )?;
         c.prepare("SELECT policy_ver, reason, caps, signals, shadow_level, shadow_model, shadow_effort, shadow_source, shadow_reason, cand_level, ctx_mode, switched_from, budget, escalated FROM route_log LIMIT 0")?;
-        c.prepare("SELECT signal FROM tasks LIMIT 0")?;
+        c.prepare("SELECT signal, night FROM tasks LIMIT 0")?;
         if fresh {
             c.execute("INSERT OR IGNORE INTO kv (key, value) VALUES ('router:fresh', 1)", [])?;
         }
@@ -1204,6 +1215,7 @@ impl Db {
         c.execute_batch(crate::projects::TABLES)?;
         crate::projects::import_copies(&c)?;
         c.execute_batch(crate::pending::TABLE)?;
+        c.execute_batch(crate::night::TABLES)?;
         Ok(Db(Mutex::new(c)))
     }
 
@@ -1643,6 +1655,9 @@ impl Db {
         let own = format!("{}/", dirs.display()); // plus the id: the folder of a task that named none
         let same = params![to, from, text, origin, o.dir, o.repo, o.lock, o.model, o.after, o.continues, o.project, own];
         let same: Vec<(Message, Option<i64>)> = tx.prepare(open)?.query_map(same, |r| Ok((message_row(r)?, r.get("origin_id")?)))?.collect::<rusqlite::Result<_>>()?;
+        if let (Some(_), Some((m, _))) = (&o.night, same.first()) {
+            return Err(format!("Task #{} is doing exactly this", m.id).into()); // joined, the job would follow a task that isn't its own
+        }
         let mine = root(&tx, origin);
         if let Some((m, _)) = same.iter().find(|(_, o)| root(&tx, *o) == mine) {
             return Ok((m.clone(), false));
@@ -1666,12 +1681,15 @@ impl Db {
         let dir = o.dir.clone().unwrap_or_else(|| dirs.join(m.id.to_string()).to_string_lossy().into());
         // What a routine asks for can wait.
         let routine = request(&tx, origin).is_some_and(|m| m.role == "routine");
-        let priority = if o.urgent { 1 } else { -i64::from(routine) };
+        let priority = if o.urgent { 1 } else if o.night.is_some() { -2 } else { -i64::from(routine) };
         tx.execute(
             "INSERT INTO tasks (id, bot_id, asker_id, origin_id, status, title, project, dir, repo, lock, model, after_id, continues, priority, timeout_min, created_at, kind, escalate, run_harness)
               VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![m.id, to, from, origin, title(o.title.as_deref().unwrap_or(text)), o.project, dir, o.repo, o.lock, o.model, o.after, o.continues, priority, o.timeout, m.created_at, o.kind, o.escalate, o.run_harness],
         )?;
+        if let Some(n) = &o.night {
+            crate::night::started(&tx, n, m.id, m.created_at)?;
+        }
         crate::projects::join_by_folder(&tx, m.thread, m.id, o.repo.as_deref(), o.dir.as_deref(), dirs, m.created_at)?;
         if let Some(r) = &o.route {
             insert_route(&tx, m.id, to, r)?;
@@ -2537,7 +2555,7 @@ impl Db {
     // Telegram
 
     pub fn kv(&self, key: &str) -> Option<i64> {
-        self.c().query_row("SELECT value FROM kv WHERE key = ?", [key], |r| r.get(0)).optional().unwrap()
+        kv_in(&self.c(), key).unwrap()
     }
 
     pub fn set_kv(&self, key: &str, value: i64) {
@@ -3984,6 +4002,23 @@ mod tests {
         assert_eq!([Start::CatchUp, Start::RunNow].map(|s| start(&r, s)), [false, false], "paused meanwhile");
         let messages: i64 = db.c().query_row("SELECT count(*) FROM messages", [], |r| r.get(0)).unwrap();
         assert_eq!(messages, 5);
+    }
+
+    /// An update never turns night work on, and the version before still adds tasks.
+    #[test]
+    fn an_older_database_gets_night_work_turned_off() {
+        let path = std::env::temp_dir().join(format!("botd-night-{}.sqlite", std::process::id()));
+        for schema in [include_str!("../tests/old_schema.sql"), include_str!("../tests/release_schema.sql")] {
+            let _ = std::fs::remove_file(&path);
+            Connection::open(&path).unwrap().execute_batch(schema).unwrap();
+            for _ in 0..2 {
+                let db = Db::open(&path).unwrap();
+                let n = |sql: &str| db.c().query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+                assert_eq!(n("SELECT count(*) FROM kv WHERE key LIKE '%night%'"), 0);
+                assert_eq!(n("SELECT (SELECT count(*) FROM night_jobs) + (SELECT count(*) FROM night_log) + (SELECT count(*) FROM night_weeks) + (SELECT count(*) FROM tasks WHERE night IS NOT NULL)"), 0);
+            }
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 
     /// From the last release: its Bots keep their connectors, new ones have none, the next start changes nothing,

@@ -353,6 +353,7 @@ export type ServerEvent =
   | { type: "session" }
   | { type: "projects" }
   | { type: "pending" }
+  | { type: "night" }
   | { type: "ping" } // every 30 s: the stream is alive
   | { type: "resync" };
 

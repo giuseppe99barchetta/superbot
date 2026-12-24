@@ -3232,7 +3232,7 @@ fn settings_are_for_the_logged_in_user_only() {
 fn a_saved_setting_wins_over_the_env_until_removed() {
     let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("MAX_WORKERS", "5")]);
     let v = s.json("GET", "/api/settings", Value::Null);
-    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("context_profiles"), json!("prompt_updates"), json!("live_notes"), json!("push_approval"), json!("push_reply"), json!("push_failed"), json!("push_done"), json!("backup_hours"), json!("backup_keep"), json!("backup_attachments"), json!("compact_tokens")]);
+    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("context_profiles"), json!("prompt_updates"), json!("live_notes"), json!("push_approval"), json!("push_reply"), json!("push_failed"), json!("push_done"), json!("backup_hours"), json!("backup_keep"), json!("backup_attachments"), json!("compact_tokens"), json!("night_mode"), json!("night_from"), json!("night_to"), json!("night_reserve_5h"), json!("night_reserve_week"), json!("night_jobs"), json!("night_minutes"), json!("night_budget"), json!("night_commit"), json!("night_report")]);
     assert_eq!(setting(&s, "session_days"), json!({ "key": "session_days", "value": 30, "source": "default", "default": 30, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "session_idle_days"), json!({ "key": "session_idle_days", "value": 7, "source": "default", "default": 7, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "max_workers"), json!({ "key": "max_workers", "value": 5, "source": "env", "default": 5, "min": 0, "max": 6, "type": "int" }));
@@ -5465,7 +5465,7 @@ fn a_context_profile_limits_what_claude_loads_and_tells_the_bot() {
     assert!(chat.contains("--tools Bash,Read,WebFetch,WebSearch --strict-mcp-config --disable-slash-commands"), "{chat}");
     // The Bot's session already has its first instructions: the limit reaches it as an update, like any rule.
     assert!(s.raw_runs(&b)[1].contains("Your tools are limited to: Bash, Read, WebFetch, WebSearch"), "{}", s.raw_runs(&b)[1]);
-    assert_eq!(s.json("PUT", "/api/settings", json!({ "context_profiles": false }))["settings"].as_array().unwrap().len(), 18);
+    assert_eq!(s.json("PUT", "/api/settings", json!({ "context_profiles": false }))["settings"].as_array().unwrap().len(), 28);
     assert!(!run("three").contains("--tools"));
     assert_eq!(s.json("PATCH", &format!("/api/bots/{b}"), json!({ "profile": "full" }))["profile"], Value::Null);
 }
@@ -6079,7 +6079,7 @@ fn a_backup_restores_on_another_server() {
         .unwrap()
         .execute_batch("INSERT INTO telegram_out (source, part, text) VALUES (1, 0, 'never sent'); INSERT INTO telegram_in (update_id, body) VALUES (5, '{}');")
         .unwrap();
-    a.json("PUT", "/api/settings", json!({ "backup_attachments": true }));
+    a.json("PUT", "/api/settings", json!({ "backup_attachments": true, "night_mode": 2, "night_jobs": 5 }));
     let it = a.json("POST", "/api/backups", Value::Null)["item"].clone();
     let name = it["name"].as_str().unwrap();
     assert_eq!((it["kind"].as_str(), it["attachments"].as_bool()), (Some("manual"), Some(true)));
@@ -6142,6 +6142,7 @@ fn a_backup_restores_on_another_server() {
     assert_eq!(one("SELECT count(*) FROM telegram_in WHERE done = 0"), 0);
     assert_eq!(one("SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'searchable'"), 1);
     assert!(b.starts(&ada).is_empty(), "nothing of the backup ran again");
+    assert_eq!(["night_mode", "night_jobs"].map(|k| setting(&b, k)["value"].clone()), [json!(0), json!(5)], "night work never starts from a copy");
     until("the restored data indexed", || recall(&b, "remember") == 1);
     assert_eq!(recall(&b, "primamarker"), 0, "nothing of the index before the restore");
     assert!(b.read("stderr").contains("recall: rebuild (restored)"));
@@ -9418,4 +9419,590 @@ fn a_secret_saved_after_the_wait_reaches_the_bot_once() {
     open.user(&a, "go");
     open.idle();
     assert!(open.read("ask").contains("can't save secrets") && open.read("code").trim() == "1", "{}", open.read("ask"));
+}
+
+// Night work (server/src/night.rs)
+
+/// Answers `/usage` with the two numbers in the file `usage` (5 hours, week); without it, tells nothing.
+const NIGHT_CLAUDE: &str = r#"case "$*" in *"-p /usage"*) echo x >> "$FAKE_DIR/usage-runs"; [ -e "$FAKE_DIR/usage" ] || exit 1; read -r F W < "$FAKE_DIR/usage"
+printf '{"result":"Current session: %s%% used\\nCurrent week (all models): %s%% used"}\n' "$F" "$W"; exit 0;; esac
+"#;
+
+struct Night {
+    s: Server,
+    bot: String,
+    project: String,
+    repo: String,
+}
+
+/// A server where everything lets night work start, but it's still off: Bot Ned, a repository with one test, its project allowed.
+fn night_with(envs: &[(&'static str, &'static str)], telegram: bool) -> Night {
+    let dir = new_dir();
+    std::fs::write(dir.join("bin/claude"), FAKE_HARNESS.replacen('\n', &format!("\n{NIGHT_CLAUDE}"), 1)).unwrap();
+    let envs = [&[("AUTH_PASSWORD", "pw"), ("LIMITS_CACHE_SECS", "0")], envs].concat();
+    let s = if telegram { telegram_with(dir, &envs) } else { Server::with(dir, &envs) };
+    s.usage(10, 20);
+    let (bot, repo) = (s.bot("Ned"), s.repo("code"));
+    std::fs::create_dir(format!("{repo}/tests")).unwrap();
+    std::fs::write(format!("{repo}/tests/check.sh"), "test -e done.txt\n").unwrap();
+    std::fs::write(format!("{repo}/tests/other.sh"), "assert true\n").unwrap();
+    git_in(&repo, &["add", "-A"]);
+    git_in(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "tests"]);
+    let project = page(&s, "POST", "/api/projects", json!({ "name": "Code" })).1;
+    let id = project["id"].as_str().unwrap().to_string();
+    assert_eq!(page(&s, "PATCH", &format!("/api/projects/{id}"), json!({ "revision": project["revision"], "folder": repo })).0, 200);
+    s.json("PUT", &format!("/api/night/projects/{id}"), json!({ "allowed": true }));
+    let now = s.minute();
+    s.json("PUT", "/api/settings", json!({ "night_from": (now + 1380) % 1440, "night_to": (now + 300) % 1440 }));
+    Night { s, bot, project: id, repo }
+}
+
+fn night() -> Night {
+    night_with(&[], false)
+}
+
+fn git_in(dir: &str, args: &[&str]) -> String {
+    let o = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    stdout(&o)
+}
+
+impl Server {
+    fn usage(&self, five: i64, week: i64) {
+        std::fs::write(self.dir.join("usage.new"), format!("{five} {week}\n")).unwrap();
+        std::fs::rename(self.dir.join("usage.new"), self.dir.join("usage")).unwrap();
+    }
+
+    /// Minutes since midnight where botd runs: UTC, it has no TZ... unless the machine's says otherwise.
+    fn minute(&self) -> i64 {
+        let o = Command::new("date").arg("+%H %M").env_remove("TZ").output().unwrap();
+        let t: Vec<i64> = stdout(&o).split(' ').map(|n| n.parse().unwrap()).collect();
+        t[0] * 60 + t[1]
+    }
+
+    fn mode(&self, m: i64) {
+        self.json("PUT", "/api/settings", json!({ "night_mode": m }));
+    }
+
+    fn night(&self) -> Value {
+        self.json("GET", "/api/night", Value::Null)
+    }
+
+    fn night_log(&self, event: &str) -> Vec<Value> {
+        self.night()["log"].as_array().unwrap().iter().filter(|l| l["event"] == event).cloned().collect()
+    }
+
+    fn night_tasks(&self) -> i64 {
+        self.count("SELECT count(*) FROM tasks WHERE night IS NOT NULL")
+    }
+
+    /// The user's messages are from an hour ago.
+    fn quiet(&self) {
+        self.exec("UPDATE messages SET created_at = created_at - 3600000 WHERE role = 'user'", []);
+    }
+}
+
+impl Night {
+    fn job(&self, text: &str, test: &str) -> i64 {
+        self.s.json("POST", "/api/night/jobs", json!({ "projectId": self.project, "botId": self.bot, "text": text, "test": test }))["id"].as_i64().unwrap()
+    }
+
+    fn of(&self, id: i64) -> Value {
+        self.s.night()["jobs"].as_array().unwrap().iter().find(|j| j["id"] == id).cloned().unwrap_or(Value::Null)
+    }
+
+    #[track_caller]
+    fn becomes(&self, id: i64, state: &str) -> Value {
+        until_for(45, &format!("job {id} {state}"), || self.of(id)["state"] == state);
+        self.of(id)
+    }
+
+    /// Waits until it says this is why nothing starts.
+    #[track_caller]
+    fn held(&self, code: &str) {
+        let end = Instant::now() + Duration::from_secs(45);
+        while self.s.night()["now"]["why"]["code"] != code {
+            assert!(Instant::now() < end, "not held by {code}: {}", self.s.night());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// Does the sandbox work on this machine? Without it a job ends "to check", which has a test of its own words.
+fn boxes() -> bool {
+    let ok = Command::new("bwrap").args(["--unshare-all", "--ro-bind", "/", "/", "true"]).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    if !ok {
+        eprintln!("SKIPPED: bwrap doesn't work here");
+    }
+    ok
+}
+
+#[test]
+fn night_work_is_off_until_the_user_turns_it_on() {
+    let n = night();
+    let id = n.job("Do it", "");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!((setting(&n.s, "night_mode")["value"].clone(), n.s.night()["now"]["state"].clone(), n.of(id)["state"].clone()), (json!(0), json!("off"), json!("waiting")));
+    assert_eq!((n.s.night_tasks(), n.s.read("usage-runs").as_str(), n.s.night()["log"].clone()), (0, "", json!([])), "nothing ran, not even the reading of the limits");
+
+    // Observing: one line for what it would start, and no task.
+    n.s.mode(1);
+    until("a line", || n.s.night_log("would").len() == 1);
+    n.s.mode(1);
+    n.s.json("PUT", "/api/settings", json!({ "night_jobs": 2 }));
+    std::thread::sleep(Duration::from_secs(1));
+    let log = n.s.night_log("would");
+    assert_eq!((log.len(), &log[0]["jobId"], &log[0]["detail"], &log[0]["week"]), (1, &json!(id), &json!("Do it"), &json!(20.0)));
+    assert_eq!((n.s.night_tasks(), n.s.night()["now"]["state"].clone()), (0, json!("observing")));
+}
+
+#[test]
+fn a_night_job_is_tested_and_tells_nobody() {
+    if !boxes() {
+        return;
+    }
+    let n = night();
+    let token = bot_auth(&n.s);
+    n.s.quiet();
+    let primary = n.s.primary();
+    let before = (n.s.messages(&primary).len(), n.s.prompts(&primary).len());
+    n.s.bot("Ann");
+    let remote = n.s.folder("remote.git");
+    git_in(&remote, &["init", "-q", "--bare"]);
+    git_in(&n.repo, &["remote", "add", "origin", &remote]);
+    n.s.script(&n.bot, r#"echo hi > done.txt; echo true > tests/new.sh
+        git push origin HEAD:refs/heads/x 2> /dev/null; echo "push $?" >> "$FAKE_DIR/tried"
+        botctl delegate Ann x > /dev/null 2>&1; echo "delegate $?" >> "$FAKE_DIR/tried"
+        botctl ask --wait Ann x 2>&1 | grep -c "night work" >> "$FAKE_DIR/tried"; say made"#);
+    let seen = updates(&n.s);
+    let id = n.job("Fix the parser\nwith care", "sh tests/check.sh && echo passed");
+    n.s.mode(2);
+    let j = n.becomes(id, "completed");
+    let task = j["taskId"].as_i64().unwrap();
+    assert_eq!((&j["reason"], &j["branch"]), (&json!("Tests passed"), &json!(format!("task/{task}"))));
+    assert_eq!(n.s.read("tried"), "push 1\ndelegate 1\n1\n".replace("push 1", n.s.read("tried").lines().next().unwrap()));
+    assert!(!n.s.read("tried").starts_with("push 0") && git_in(&remote, &["branch", "-a"]).is_empty(), "nothing left the machine");
+    assert_eq!(n.s.count(&format!("SELECT priority FROM tasks WHERE id = {task}")), -2);
+    let dir = n.s.starts(&n.bot)[0].2.clone();
+    assert_eq!(git_in(&dir, &["rev-parse", "HEAD"]), git_in(&n.repo, &["rev-parse", "HEAD"]), "no commit");
+    assert_eq!(git_in(&dir, &["diff", "--cached", "--name-only"]), "", "nor a change to its index");
+    let p = &n.s.runs(&n.bot)[0];
+    for part in ["Fix the parser", "sh tests/check.sh", "Don't commit", "No push"] {
+        assert!(p.contains(part), "{part}: {p}");
+    }
+    assert!(n.s.night_log("completed")[0]["detail"].as_str().unwrap().contains("passed"));
+    // Nobody is called, nothing is pushed to a phone.
+    n.s.idle();
+    assert_eq!((n.s.messages(&primary).len(), n.s.prompts(&primary).len(), n.s.role(&primary, "reply").len()), (before.0, before.1, 0));
+    assert_eq!(n.s.json("GET", "/api/bots", Value::Null).as_array().unwrap().iter().filter(|b| b["unread"] == true && b["name"] != "Assistant").count(), 0);
+    let seen = seen.lock().unwrap();
+    assert!(seen.iter().filter(|e| e["type"] == "task" && e["id"] == task).all(|e| e["night"] == true));
+    assert!(seen.iter().filter(|e| e["type"] == "night").all(|e| e.as_object().unwrap().len() == 1), "says nothing of it");
+    // By day the same Bot gives work as before.
+    assert_eq!(n.s.http_as("GET", "/api/night", &token, Value::Null).0, 403);
+}
+
+#[test]
+fn what_a_night_job_left_decides_how_it_ends() {
+    if !boxes() {
+        return;
+    }
+    let n = night();
+    n.s.json("PUT", "/api/settings", json!({ "night_jobs": 10 }));
+    n.s.script(&n.bot, r#"case "$PROMPT" in
+        *red*) echo x > a.txt;;
+        *emptied*) touch done.txt; echo true > tests/other.sh;;
+        *commits*) touch done.txt; git add -A; git -c user.name=t -c user.email=t@t commit -qm x;;
+        *nothing*) ;;
+        *untested*) touch done.txt;;
+        *asleep*) touch done.txt;;
+        *fails*) printf '{"type":"result","is_error":true,"result":"broken"}\n'; exit 1;;
+        esac; say ok"#);
+    let cases = [
+        ("red", "sh tests/check.sh", "failed", "Tests failed"),
+        ("emptied", "sh tests/check.sh", "to_check", "Tests passed, but existing tests changed (tests/other.sh); checks were removed (tests/other.sh)"),
+        ("commits", "sh tests/check.sh", "to_check", "Tests passed, but it committed, which isn't allowed"),
+        ("nothing", "sh tests/check.sh", "to_check", "It changed no files"),
+        ("untested", "", "to_check", "It has no test command"),
+        ("fails", "true", "failed", "broken"),
+    ];
+    let ids: Vec<i64> = cases.iter().map(|(text, test, ..)| n.job(text, test)).collect();
+    n.s.mode(2);
+    for (id, (text, _, state, reason)) in ids.into_iter().zip(cases) {
+        assert_eq!(n.becomes(id, state)["reason"], reason, "{text}");
+    }
+    // One after the other, and with commits allowed the same work is fine.
+    assert!(n.s.overlaps().iter().all(|l| l.len() == 1));
+    n.s.json("PUT", "/api/settings", json!({ "night_commit": true }));
+    let id = n.job("commits", "sh tests/check.sh");
+    n.becomes(id, "completed");
+    assert!(n.s.runs(&n.bot).last().unwrap().contains("You may commit on this branch only"));
+}
+
+#[test]
+fn a_message_stops_night_work_at_once() {
+    let n = night();
+    n.s.script(&n.bot, r#"say begun; touch "done.txt"; mark "at-$BOT_RUN"; await never; say ok"#);
+    let id = n.job("Long", "");
+    n.s.mode(2);
+    let task = n.becomes(id, "running")["taskId"].as_i64().unwrap();
+    n.s.await_mark(&format!("at-{task}"));
+    assert_eq!(n.s.night()["now"]["state"], "working");
+    // A note would keep it going: it's refused.
+    assert_eq!(n.s.http("POST", &format!("/api/runs/{task}/notes"), json!({ "text": "hey", "mode": "after" })).0, 409);
+    let (at, primary) = (Instant::now(), n.s.primary());
+    n.s.user(&primary, "I'm awake");
+    until_for(10, "it stops", || n.s.task(task).0 == "cancelled");
+    assert!(at.elapsed() < Duration::from_secs(10));
+    let j = n.becomes(id, "waiting");
+    assert_eq!(j["reason"], "You wrote less than 30 minutes ago");
+    n.s.idle();
+    n.held("you");
+    assert_eq!(n.s.night_tasks(), 1);
+    // Half an hour later it goes on: same session, same folder. A second stop is the last.
+    n.s.quiet();
+    n.s.mode(2);
+    until_for(30, "the second start", || n.s.night_tasks() == 2);
+    let second = n.becomes(id, "running")["taskId"].as_i64().unwrap();
+    n.s.await_mark(&format!("at-{second}"));
+    let starts = n.s.starts(&n.bot);
+    assert_eq!((&starts[0].1, &starts[0].2), (&starts[1].1, &starts[1].2));
+    assert!(Path::new(&starts[1].2).join("done.txt").exists() && n.s.runs(&n.bot)[1].contains("Check what is already done first"));
+    n.s.mode(0);
+    assert_eq!(n.becomes(id, "stopped")["reason"], "Night work was turned off");
+    n.s.idle();
+    n.s.mode(2);
+    n.held("no_job");
+    assert_eq!(n.s.night_tasks(), 2);
+}
+
+#[test]
+fn a_telegram_message_stops_night_work_and_its_report_goes_there() {
+    if !boxes() {
+        return;
+    }
+    let n = night_with(&[], true);
+    n.s.script(&n.bot, r#"touch done.txt; say ok"#);
+    let id = n.job("Slow tests", "echo begun; sleep 600");
+    n.s.mode(2);
+    n.becomes(id, "testing");
+    until("the tests", || n.s.night()["now"]["state"] == "testing" && !stdout(&Command::new("pgrep").args(["-f", &format!("{}.*sleep 600", n.s.dir.display())]).output().unwrap()).is_empty());
+    n.s.updates(json!([text_update(1, CHAT, "hello")]));
+    let gone = || stdout(&Command::new("pgrep").args(["-f", &format!("{}.*sleep 600", n.s.dir.display())]).output().unwrap()).is_empty();
+    until_for(10, "the tests stop", gone);
+    n.s.idle();
+    n.held("you");
+    assert_eq!(n.of(id)["state"], "testing", "to be tested again");
+    // The night ends: one report, in the chat and on Telegram, without a run.
+    let primary = n.s.primary();
+    let (bubbles, runs) = (n.s.role(&primary, "bot").len(), n.s.prompts(&primary).len());
+    let now = n.s.minute();
+    n.s.json("PUT", "/api/settings", json!({ "night_report": true, "night_from": (now + 60) % 1440, "night_to": (now + 120) % 1440 }));
+    until("the report", || n.s.role(&primary, "bot").len() == bubbles + 1);
+    let text = n.s.role(&primary, "bot").pop().unwrap()["text"].as_str().unwrap().to_string();
+    assert!(text.starts_with("Night of ") && text.contains(": 1 job started") && text.contains("Slow tests · its tests are still to run") && text.contains("one Linux user"), "{text}");
+    until("Telegram", || n.s.sent("sendMessage").iter().any(|m| m["text"].as_str().unwrap().starts_with("Night of ")));
+    n.s.mode(2);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!((n.s.role(&primary, "bot").len(), n.s.prompts(&primary).len()), (bubbles + 1, runs), "once, and no model wrote it");
+}
+
+#[test]
+fn no_report_unless_asked_and_none_from_before() {
+    let n = night();
+    let id = n.job("Look", "");
+    n.s.mode(2);
+    n.becomes(id, "to_check");
+    let now = n.s.minute();
+    n.s.json("PUT", "/api/settings", json!({ "night_from": (now + 60) % 1440, "night_to": (now + 120) % 1440 }));
+    n.held("hours");
+    until("the night is over", || n.s.count("SELECT count(*) FROM kv WHERE key = 'night_reported'") == 1);
+    n.s.json("PUT", "/api/settings", json!({ "night_report": true }));
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(n.s.role(&n.s.primary(), "bot").len(), 0);
+}
+
+#[test]
+fn only_the_user_adds_and_allows_night_work() {
+    let n = night();
+    let bearer = bot_auth(&n.s);
+    let job = json!({ "projectId": n.project, "botId": n.bot, "text": "x", "test": "" });
+    let id = n.job("x", "");
+    let paths = [("GET", "/api/night".to_string(), Value::Null), ("POST", "/api/night/jobs".into(), job.clone()), ("DELETE", format!("/api/night/jobs/{id}"), Value::Null), ("PUT", format!("/api/night/projects/{}", n.project), json!({ "allowed": false })), ("PUT", "/api/settings".into(), json!({ "night_mode": 2 }))];
+    for (method, path, body) in &paths {
+        assert_eq!(n.s.http_as(method, path, &bearer, body.clone()).0, 403, "{method} {path}");
+        assert_eq!(n.s.http_as(method, path, "", body.clone()).0, 401, "{method} {path}");
+    }
+    let with = |k: &str, v: Value| {
+        let mut j = job.clone();
+        j[k] = v;
+        n.s.http("POST", "/api/night/jobs", j).0
+    };
+    assert_eq!([with("text", json!(" ")), with("text", json!("x".repeat(4001))), with("test", json!("a\nb")), with("test", json!("x".repeat(301)))], [400; 4]);
+    assert_eq!([with("botId", json!("nope")), with("projectId", json!("nope"))], [404; 2]);
+    let other = page(&n.s, "POST", "/api/projects", json!({ "name": "Bare" })).1["id"].as_str().unwrap().to_string();
+    assert_eq!((with("projectId", json!(other)), n.s.http("PUT", &format!("/api/night/projects/{other}"), json!({ "allowed": true })).0), (400, 400), "no repository");
+    let listed = n.s.night()["projects"].as_array().unwrap().iter().map(|p| (p["name"].clone(), p["allowed"].clone(), p["ok"].clone())).collect::<Vec<_>>();
+    assert!(listed.contains(&(json!("Bare"), json!(false), json!(false))) && listed.contains(&(json!("Code"), json!(true), json!(true))));
+    drop(n);
+    let open = Server::start();
+    assert_eq!(open.http("GET", "/api/night", Value::Null).0, 403, "without a password nobody is the user");
+}
+
+#[test]
+fn a_key_that_could_be_billed_keeps_the_night_off() {
+    std::thread::scope(|t| {
+        t.spawn(|| {
+            let n = night_with(&[("ANTHROPIC_API_KEY", "made-up")], false);
+            n.job("x", "");
+            n.s.mode(2);
+            n.held("paid");
+            assert_eq!(n.s.night_tasks(), 0);
+            let text = n.s.night()["now"]["why"]["text"].to_string();
+            assert!(text.contains("ANTHROPIC_API_KEY") && !text.contains("made-up"));
+        });
+        t.spawn(|| {
+            let n = night_with(&[("ANTHROPIC_API_KEY", "made-up"), ("CHILD_ENV_DENY", "ANTHROPIC_API_KEY")], false);
+            let id = n.job("x", "");
+            n.s.mode(2);
+            n.becomes(id, "to_check");
+        });
+    });
+}
+
+#[test]
+fn night_work_needs_known_limits_and_stops_at_the_reserve() {
+    let n = night();
+    std::fs::remove_file(n.s.dir.join("usage")).unwrap();
+    n.s.script(&n.bot, r#"mark "at-$BOT_RUN"; await never"#);
+    let id = n.job("x", "");
+    n.s.mode(2);
+    n.held("quota");
+    n.s.usage(76, 20);
+    n.held("reserve");
+    assert_eq!(n.s.night_tasks(), 0);
+    n.s.usage(10, 20);
+    let task = n.becomes(id, "running")["taskId"].as_i64().unwrap();
+    n.s.await_mark(&format!("at-{task}"));
+    // Tonight's 2% are gone while it works.
+    n.s.usage(12, 22);
+    assert_eq!(n.becomes(id, "waiting")["reason"], "Tonight's 2% of the week was used");
+    until("it ends", || n.s.task(task).0 == "cancelled");
+    n.held("budget");
+    // The week begins again: what was used tonight can't be told any more.
+    n.s.usage(12, 1);
+    std::thread::sleep(Duration::from_secs(16));
+    n.held("budget");
+    assert_eq!(n.s.night_tasks(), 1);
+}
+
+#[test]
+fn a_harness_at_its_limit_ends_the_job_there() {
+    let n = night();
+    n.s.router("version = 2\nenabled = true\nshadow_mode = false\nbots = [\"Ned\"]\n[fallback]\nenabled = true\nmin_wait_minutes = 1\nharnesses = [\"claude\", \"codex\"]\n");
+    n.s.script(&n.bot, &claude_limit(&quoted(CLAUDE_LIMIT)));
+    let id = n.job("x", "");
+    n.s.mode(2);
+    n.held("paused");
+    assert_eq!(n.becomes(id, "waiting")["reason"], "claude is at its limit");
+    assert_eq!((n.s.night_tasks(), n.s.starts(&n.bot).len()), (1, 1), "neither again, nor on the other harness");
+    assert_eq!(n.s.count("SELECT count(*) FROM tasks WHERE status IN ('queued', 'running')"), 0);
+}
+
+#[test]
+fn other_reasons_to_stop_a_night_job() {
+    let n = night();
+    n.s.json("PUT", "/api/settings", json!({ "night_jobs": 10 }));
+    n.s.script(&n.bot, r#"case "$PROMPT" in *day*) say ok;; *) mark "at-$BOT_RUN"; await never;; esac"#);
+    bot_auth(&n.s); // for `botctl`
+    n.s.quiet();
+    let ann = n.s.bot("Ann");
+    n.s.mode(2);
+    let run = |text: &str| {
+        let id = n.job(text, "");
+        let task = n.becomes(id, "running")["taskId"].as_i64().unwrap();
+        n.s.await_mark(&format!("at-{task}"));
+        (id, task)
+    };
+    let clear = |id: i64| n.s.json("DELETE", &format!("/api/night/jobs/{id}"), Value::Null);
+    // Work asked by day goes first.
+    let (id, _) = run("one");
+    n.s.script(&ann, "await never");
+    let day = n.s.delegate(&n.s.primary(), &[&ann, "day"]);
+    assert_eq!(n.becomes(id, "waiting")["reason"], "Other work was running or waiting");
+    n.held("work");
+    clear(id);
+    n.s.json("POST", &format!("/api/tasks/{day}/cancel"), json!({}));
+    // Its project is taken back.
+    let (id, _) = run("two");
+    n.s.json("PUT", &format!("/api/night/projects/{}", n.project), json!({ "allowed": false }));
+    assert_eq!(n.becomes(id, "waiting")["reason"], "Its project isn't allowed for night work");
+    clear(id);
+    n.s.json("PUT", &format!("/api/night/projects/{}", n.project), json!({ "allowed": true }));
+    // Cancelled by hand, and removed.
+    let (id, task) = run("three");
+    n.s.json("POST", &format!("/api/tasks/{task}/cancel"), json!({}));
+    assert_eq!(n.becomes(id, "stopped")["reason"], "Its task was cancelled by hand");
+    let (id, task) = run("four");
+    clear(id);
+    until("it stops", || n.s.task(task).0 == "cancelled");
+    assert!(Path::new(&n.s.starts(&n.bot).last().unwrap().2).exists(), "its folder stays");
+    // The hours end.
+    let (id, _) = run("five");
+    let now = n.s.minute();
+    n.s.json("PUT", "/api/settings", json!({ "night_from": (now + 60) % 1440, "night_to": (now + 120) % 1440 }));
+    assert_eq!(n.becomes(id, "waiting")["reason"], "Outside its hours");
+}
+
+#[test]
+fn a_killed_server_never_starts_a_night_job_twice_more() {
+    if !boxes() {
+        return;
+    }
+    let mut n = night();
+    n.s.script(&n.bot, r#"touch done.txt; mark "at-$BOT_RUN"; [ -e "$FAKE_DIR/quick" ] || await never; say ok"#);
+    let id = n.job("x", "[ -e done.txt ] && sleep 2");
+    n.s.mode(2);
+    let first = n.becomes(id, "running")["taskId"].as_i64().unwrap();
+    n.s.await_mark(&format!("at-{first}"));
+    n.s.stop("KILL");
+    // As if it had died before the harness started: a queued one never runs by itself.
+    n.s.exec("UPDATE tasks SET status = 'queued', started_at = NULL WHERE id = ?", [first]);
+    n.s.exec("UPDATE messages SET status = 'queued' WHERE id = ?", [first]);
+    n.s.mark("quick");
+    n.s.start_again();
+    until_for(30, "the second start", || n.s.night_tasks() == 2);
+    n.becomes(id, "testing");
+    n.s.restart("KILL");
+    assert_eq!(n.becomes(id, "completed")["reason"], "Tests passed");
+    assert_eq!((n.s.night_tasks(), n.s.starts(&n.bot).len(), n.s.night_log("started").len()), (2, 2, 2));
+    // Another one, killed twice: it isn't tried a third time.
+    std::fs::remove_file(n.s.dir.join("quick")).unwrap();
+    n.s.json("PUT", "/api/settings", json!({ "night_jobs": 10 }));
+    let id = n.job("y", "");
+    for i in 3..=4 {
+        until_for(30, "a start", || n.s.night_tasks() == i);
+        n.s.await_mark(&format!("at-{}", n.of(id)["taskId"]));
+        n.s.restart("KILL");
+    }
+    assert_eq!(n.becomes(id, "stopped")["reason"], "The server restarted");
+    n.held("no_job");
+    assert_eq!(n.s.night_tasks(), 4);
+}
+
+impl Night {
+    /// From now on `git` waits where its arguments match, until `held` returns: what happens during a slow one.
+    fn while_git(&self, args: &str, start: impl FnOnce(), held: impl FnOnce()) {
+        let _ = std::fs::remove_file(self.s.dir.join("git-at"));
+        self.s.mark("git-slow");
+        fake_bin(&self.s.dir, "git", &format!(r#"case "$*" in {args}) : > "$FAKE_DIR/git-at"; n=0; while [ -e "$FAKE_DIR/git-slow" ] && [ $n -lt 1000 ]; do sleep 0.02; n=$((n+1)); done;; esac; exec /usr/bin/git "$@""#));
+        start();
+        self.s.await_mark("git-at");
+        held();
+        std::fs::remove_file(self.s.dir.join("git-slow")).unwrap();
+    }
+
+    fn allow(&self, on: bool) {
+        self.s.json("PUT", &format!("/api/night/projects/{}", self.project), json!({ "allowed": on }));
+    }
+}
+
+/// The commit a job starts from is read with git, which may take long: what the user does meanwhile counts.
+#[test]
+fn a_stop_while_a_night_job_is_prepared_starts_nothing() {
+    const HEAD: &str = "*fsmonitor*'HEAD^{commit}'*"; // the loop's, not the pages'
+    let n = night();
+    n.s.script(&n.bot, r#"mark "at-$BOT_RUN"; await never"#);
+    let id = n.job("x", "");
+    let nothing = |what: &str| {
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!((n.s.night_tasks(), n.s.night_log("started").len(), n.of(id)["state"].clone(), n.of(id)["reason"].clone()), (0, 0, json!("waiting"), Value::Null), "{what}");
+    };
+    n.while_git(HEAD, || n.s.mode(2), || n.s.mode(0));
+    nothing("stopped");
+    n.while_git(HEAD, || n.s.mode(2), || n.s.mode(1));
+    nothing("only observing");
+    n.while_git(HEAD, || n.s.mode(2), || n.allow(false));
+    nothing("its project taken back");
+    n.held("project");
+    n.while_git(HEAD, || n.allow(true), || { n.s.user(&n.s.primary(), "I'm awake"); });
+    nothing("the user is there");
+    n.s.idle();
+    // The folder of the task takes long too: it exists by now, but the harness never starts.
+    n.while_git("*'worktree add'*", || { n.s.quiet(); n.s.mode(2) }, || { n.s.mode(0); n.becomes(id, "waiting"); });
+    n.s.idle();
+    assert_eq!((n.s.night_tasks(), n.s.starts(&n.bot).len()), (1, 0));
+    // None of those counted: it still starts.
+    n.s.mode(2);
+    let task = n.becomes(id, "running")["taskId"].as_i64().unwrap();
+    n.s.await_mark(&format!("at-{task}"));
+}
+
+#[test]
+fn a_project_taken_back_is_not_tested() {
+    if !boxes() {
+        return;
+    }
+    let n = night();
+    n.s.json("PUT", "/api/settings", json!({ "night_jobs": 10 }));
+    n.s.script(&n.bot, "touch done.txt; say ok");
+    let sleeps = || !stdout(&Command::new("pgrep").args(["-f", &format!("{}.*sleep 7", n.s.dir.display())]).output().unwrap()).is_empty();
+    let id = n.job("first", "sleep 7 && sh tests/check.sh");
+    let (code, other) = page(&n.s, "POST", "/api/projects", json!({ "name": "Other" }));
+    assert_eq!(code, 200, "{other}");
+    let (other_id, repo) = (other["id"].as_str().unwrap(), n.s.repo("other"));
+    assert_eq!(page(&n.s, "PATCH", &format!("/api/projects/{other_id}"), json!({ "revision": other["revision"], "folder": repo })).0, 200);
+    n.s.json("PUT", &format!("/api/night/projects/{other_id}"), json!({ "allowed": true }));
+    let why = "Its project isn't allowed for night work";
+    // While they run.
+    n.s.mode(2);
+    n.becomes(id, "testing");
+    until("the tests", sleeps);
+    n.allow(false);
+    until_for(5, "the tests stop", || !sleeps());
+    n.held("project");
+    assert_eq!((n.of(id)["state"].clone(), n.of(id)["reason"].clone()), (json!("testing"), json!(why)));
+    // Nor when night work is turned on again, and another project's job isn't held up.
+    n.s.mode(0);
+    n.s.mode(2);
+    let free = n.s.json("POST", "/api/night/jobs", json!({ "projectId": other_id, "botId": n.bot, "text": "second", "test": "test -e done.txt" }))["id"].as_i64().unwrap();
+    n.becomes(free, "completed");
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!sleeps() && n.of(id)["state"] == "testing");
+    assert_eq!(n.s.night_log("stopped").iter().filter(|l| l["jobId"] == id).map(|l| l["detail"].clone()).collect::<Vec<_>>(), [json!(why)], "said once");
+    // Taken back while the copy is made: the command never begins.
+    n.while_git("*checkout-index*", || n.allow(true), || n.allow(false));
+    for _ in 0..30 {
+        assert!(!sleeps(), "the command began");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Allowed again, it's tested.
+    n.allow(true);
+    let j = n.becomes(id, "completed");
+    assert_eq!(j["reason"], "Tests passed");
+}
+
+/// The week goes 2, 0, 2 in one night: after it began again nothing more starts, also after a restart.
+#[test]
+fn a_week_that_began_again_holds_the_whole_night() {
+    let mut n = night();
+    n.s.json("PUT", "/api/settings", json!({ "night_jobs": 10, "night_budget": 5 }));
+    n.s.usage(10, 2);
+    let id = n.job("first", "");
+    n.s.mode(2);
+    n.becomes(id, "to_check");
+    n.s.mode(1);
+    n.job("second", "");
+    n.s.usage(10, 0);
+    n.held("budget");
+    assert_eq!(n.s.night()["now"]["why"]["text"], "Its week started again during the night");
+    n.s.usage(10, 2);
+    until_for(40, "a new reading", || n.s.night()["quota"]["claude"]["week"] == 2.0);
+    n.held("budget");
+    n.s.mode(2);
+    std::thread::sleep(Duration::from_secs(1));
+    n.s.restart("TERM");
+    until_for(40, "a reading after the restart", || n.s.night()["quota"]["claude"]["week"] == 2.0);
+    n.held("budget");
+    assert_eq!((n.s.night_tasks(), n.s.night_log("started").len()), (1, 1));
 }

@@ -1,7 +1,7 @@
 //! Server settings the user changes in the app. Saved in the `kv` table as `set:<key>`; a saved
 //! value wins over the environment, which wins over the default. Only these keys exist.
 
-use crate::db::Db;
+use crate::db::{self, Db};
 use serde_json::{json, Value};
 
 pub struct Setting {
@@ -25,7 +25,11 @@ const fn flag(key: &'static str, default: i64) -> Setting {
     Setting { key, env: None, default, min: 0, max: 1, bool: true }
 }
 
-pub const ALL: [Setting; 18] = [
+const fn saved(key: &'static str, default: i64, min: i64, max: i64) -> Setting {
+    Setting { key, env: None, default, min, max, bool: false }
+}
+
+pub const ALL: [Setting; 28] = [
     // 0 = automatic: only the machine's room counts (load.rs). A number is a cap on top of it.
     int0("max_workers", "MAX_WORKERS", 0, 6),
     int0("max_workers_per_bot", "MAX_WORKERS_PER_BOT", 0, 4),
@@ -53,6 +57,20 @@ pub const ALL: [Setting; 18] = [
     flag("backup_attachments", 0),
     // Tokens in a conversation at which the harness sums it up by itself. 0, below the minimum, is "not set": the harness decides.
     Setting { key: "compact_tokens", env: None, default: 0, min: 100_000, max: 1_000_000, bool: false },
+    // Night work (night.rs): 0 off, 1 only says what it would do, 2 works. Never on by itself.
+    saved("night_mode", 0, 0, 2),
+    // From when to when, in minutes since local midnight; it may pass midnight.
+    saved("night_from", 180, 0, 1439),
+    saved("night_to", 480, 0, 1439),
+    // What it leaves of each usage window, in %. At least 10: near the end extra usage could begin.
+    saved("night_reserve_5h", 25, 10, 90),
+    saved("night_reserve_week", 40, 10, 90),
+    // For one night: starts, and points of the week. For one job: minutes.
+    saved("night_jobs", 3, 1, 10),
+    saved("night_minutes", 30, 5, 120),
+    saved("night_budget", 2, 1, 20),
+    flag("night_commit", 0),
+    flag("night_report", 0),
 ];
 
 fn find(key: &str) -> Option<&'static Setting> {
@@ -68,13 +86,22 @@ fn base(s: &Setting) -> (i64, &'static str) {
 }
 
 fn current(db: &Db, s: &Setting) -> (i64, &'static str) {
+    in_force(s, db.kv(&format!("set:{}", s.key)))
+}
+
+fn in_force(s: &Setting, saved: Option<i64>) -> (i64, &'static str) {
     // One out of range (a database changed by hand) counts as not saved.
-    db.kv(&format!("set:{}", s.key)).filter(|v| (s.min..=s.max).contains(v)).map(|v| (v, "db")).unwrap_or_else(|| base(s))
+    saved.filter(|v| (s.min..=s.max).contains(v)).map(|v| (v, "db")).unwrap_or_else(|| base(s))
 }
 
 /// The value in force. Panics on a key that isn't listed: a typo in our own code.
 pub fn get(db: &Db, key: &str) -> i64 {
     current(db, find(key).expect("listed setting")).0
+}
+
+/// The same, for who already holds the database: in a transaction.
+pub fn get_in(c: &rusqlite::Connection, key: &str) -> rusqlite::Result<i64> {
+    Ok(in_force(find(key).expect("listed setting"), db::kv_in(c, &format!("set:{key}"))?).0)
 }
 
 /// Every setting with its value, where it comes from, and what removing the saved value goes back to.

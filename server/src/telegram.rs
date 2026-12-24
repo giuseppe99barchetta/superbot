@@ -120,8 +120,13 @@ fn log(what: &str) {
 /// A notice of botd's own to the user's chat, as plain text; nothing when Telegram is off.
 pub fn notice(db: &crate::db::Db, text: &str) {
     if ON.load(Ordering::Relaxed) {
-        db.tg_notice(&html::split(&html::escape(text)));
+        db.tg_notice(&parts(text));
     }
+}
+
+/// A plain text as messages of Telegram's size, for `db::tg_queue`.
+pub fn parts(text: &str) -> Vec<String> {
+    html::split(&html::escape(text))
 }
 
 /// Starts the module if it's configured. Says why in the log if it's configured badly.
@@ -854,8 +859,12 @@ fn stop_card() -> Reply {
     )])
 }
 
-/// The confirmed /stop: cancels every open task, as `botctl cancel` does, and switches the routines off.
+/// The confirmed /stop: cancels every open task, as `botctl cancel` does, and switches the routines and night work off.
 fn stop_all(app: &Arc<App>) -> String {
+    if crate::settings::get(&app.db, "night_mode") != 0 && app.save_settings(&[("night_mode", Some(0))]).is_ok() {
+        crate::night::WAKE.notify_one(); // or it would start the next job
+        app.send(json!({ "type": "settings" }));
+    }
     let open: Vec<_> = app.db.all_tasks(None).into_iter().filter(|t| t.finished_at.is_none()).collect();
     let stopped = open.iter().filter(|t| app.cancel(t.id).is_ok()).count();
     let mut routines = 0;

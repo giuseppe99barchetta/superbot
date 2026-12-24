@@ -139,6 +139,15 @@ impl Adapter for Codex {
         last_limits(&home()?, crate::db::now())
     }
 
+    /// It's written only while Codex works.
+    fn limits_age(&self) -> Option<i64> {
+        Some(120)
+    }
+
+    fn paid(&self) -> Option<String> {
+        super::paid_key(&["OPENAI_API_KEY", "CODEX_API_KEY"]).or_else(|| paid(&home().unwrap_or_default()))
+    }
+
     /// Skills in $CODEX_HOME/skills, MCP servers from config.toml.
     fn tools(&self) -> Value {
         let home = home().unwrap_or_default();
@@ -199,17 +208,38 @@ fn session_files(home: &Path) -> impl Iterator<Item = PathBuf> {
     list(true)(root).flat_map(list(true)).flat_map(list(true)).flat_map(list(false))
 }
 
-/// The usage windows in the last line with `rate_limits` of the newest of the last 20 session files
-/// that has one. Codex writes them only while it works, so `seen_at` says how old they are.
+/// Does this login pay by use? With a ChatGPT login `OPENAI_API_KEY` in auth.json is null, and the last `rate_limits` tell
+/// whether the account has credits. What can't be read counts as a yes.
+fn paid(home: &Path) -> Option<String> {
+    let auth: Option<Value> = read_capped(&home.join("auth.json"), CONFIG_MAX, false, None).and_then(|t| serde_json::from_slice(&t).ok());
+    let Some(auth) = auth.filter(Value::is_object) else { return Some("can't read its login".into()) };
+    if !auth["OPENAI_API_KEY"].is_null() {
+        return Some("it's logged in with an API key".into());
+    }
+    let credits = last_line(home).map(|(_, l)| l["payload"]["rate_limits"]["credits"].clone()).unwrap_or_default();
+    match (credits["has_credits"].as_bool(), credits["unlimited"].as_bool()) {
+        (Some(false), Some(false)) => None,
+        (None, _) | (_, None) => Some("can't tell whether the account has credits".into()),
+        _ => Some("the account has credits, which it could spend".into()),
+    }
+}
+
+/// The usage windows in that line. Codex writes them only while it works, so `seen_at` says how old they are.
 fn last_limits(home: &Path, now: i64) -> Option<Value> {
+    let (mtime, line) = last_line(home)?;
+    windows(&line, mtime, now)
+}
+
+/// The last line with `rate_limits` of the newest of the last 20 session files that has one, and the file's time.
+fn last_line(home: &Path) -> Option<(i64, Value)> {
     let mut files: Vec<(std::time::SystemTime, PathBuf)> = session_files(home).filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f))).collect();
     files.sort_by_key(|f| std::cmp::Reverse(f.0));
     files.into_iter().take(20).find_map(|(mtime, f)| {
         let bytes = read_capped(&f, SESSION_TAIL, true, Some(&home.join("sessions")))?;
         let line = bytes.split(|b| *b == b'\n').rev().filter_map(|l| serde_json::from_slice::<Value>(l).ok()).find(|v| v["payload"]["rate_limits"].is_object())?;
         let mtime = mtime.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-        Some(windows(&line, mtime, now))
-    })?
+        Some((mtime, line))
+    })
 }
 
 /// The 5-hour and weekly windows of one line, by their length. One already reset is left out:
@@ -268,6 +298,27 @@ mod tests {
         // A reset time too big for milliseconds is left out, not wrapped around.
         let huge: Value = serde_json::from_str(&LINE.replace("1797617593", &i64::MAX.to_string())).unwrap();
         assert_eq!(windows(&huge, 1, 0).unwrap()["five_hour"], Value::Null);
+    }
+
+    #[test]
+    fn a_login_that_may_pay_by_use() {
+        let home = std::env::temp_dir().join(format!("codex-paid-{}", std::process::id()));
+        let day = home.join("sessions/2026/12/18");
+        std::fs::create_dir_all(&day).unwrap();
+        let ask = |auth: &str, credits: &str| {
+            std::fs::write(home.join("auth.json"), auth).unwrap();
+            std::fs::write(day.join("rollout-a.jsonl"), LINE.replace(r#"{"has_credits":false}"#, credits)).unwrap();
+            paid(&home)
+        };
+        let (plan, none) = (r#"{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{}}"#, r#"{"has_credits":false,"unlimited":false,"balance":"0"}"#);
+        assert_eq!(ask(plan, none), None);
+        assert!(ask(r#"{"OPENAI_API_KEY":"made-up"}"#, none).unwrap().contains("API key"));
+        assert!(ask("", none).is_some(), "no login to read");
+        for c in [r#"{"has_credits":true,"unlimited":false}"#, r#"{"has_credits":false,"unlimited":true}"#, r#"{"has_credits":false}"#, "null"] {
+            assert!(ask(plan, c).is_some(), "{c}");
+        }
+        std::fs::remove_dir_all(&home).unwrap();
+        assert!(paid(&home).is_some());
     }
 
     #[test]

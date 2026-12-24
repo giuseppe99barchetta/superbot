@@ -191,6 +191,14 @@ pub trait Adapter: Send {
     fn limits(&self) -> Option<Value> {
         None
     }
+    /// For how many minutes `limits` tells enough to work alone at night. None: never.
+    fn limits_age(&self) -> Option<i64> {
+        None
+    }
+    /// Why its work might be charged on top of a subscription, or None if it looks covered: night work starts only then. Blocking.
+    fn paid(&self) -> Option<String> {
+        Some("can't tell that it runs on a plan".into())
+    }
     /// Skills and MCP servers set up for this harness on this server: `{skills: [{name, description}],
     /// mcp: [{name, kind: url|command}]}`. Never their config values. Blocking.
     fn tools(&self) -> Value {
@@ -309,10 +317,12 @@ fn cached_limits(name: &str, read: impl FnOnce() -> Option<Value>) -> Option<Val
     type Cache = HashMap<String, (Option<Instant>, Option<Value>, bool)>;
     static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
     let lock = || CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    // LIMITS_CACHE_SECS is for the tests.
+    let keep = Duration::from_secs(std::env::var("LIMITS_CACHE_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(300));
     {
         let mut cache = lock();
         let entry = cache.get_or_insert_default().entry(name.into()).or_default();
-        if entry.2 || entry.0.is_some_and(|at| at.elapsed() < Duration::from_secs(300)) {
+        if entry.2 || entry.0.is_some_and(|at| at.elapsed() < keep) {
             return entry.1.clone();
         }
         entry.2 = true;
@@ -380,6 +390,11 @@ pub fn output(bin: &str, args: &[&str]) -> String {
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default()
+}
+
+/// The first of these variables that its processes would inherit, as a reason for `Adapter::paid`.
+fn paid_key(names: &[&str]) -> Option<String> {
+    names.iter().find(|n| crate::inherited(n)).map(|n| format!("{n} is set: add it to CHILD_ENV_DENY"))
 }
 
 /// To add a harness: write one adapter file and list it here.

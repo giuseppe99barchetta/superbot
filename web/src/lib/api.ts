@@ -2,6 +2,7 @@
 import type { RouterView, Away, BackupItem, BackupList, BackupReport, Bot, Day, Grant, Health, Limits, LoadView, Message, Model, Note, PendingAct, PendingItem, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Thread, Tools, UpdateState, UsageRow, VersionView, Stats } from "./types.ts";
 import type { Imported, Project, Step } from "./workspace.ts";
 import type { Secret } from "./secrets.ts";
+import type { NightView } from "./night.ts";
 import type { RecallOpen, RecallResult, RecallStatus } from "./recall.ts";
 
 // The login cookie counts on writes only with this header (botd's CSRF check): another site can't send it.
@@ -178,6 +179,12 @@ export const convertRouter = () => api<{ text: string; warnings: string[] }>("PO
 export const restoreRouter = (id: number) => api<RouterView>("POST", `/api/router/history/${id}/restore`);
 export const decideProposal = (id: number, action: "approve" | "reject") => api<{ message: string }>("POST", `/api/router/proposals/${id}`, { action });
 export const allowBudget = (root: number, extra_usd: number) => api("POST", `/api/tasks/${root}/budget`, { extra_usd });
+
+// Night work (user only).
+export const getNight = () => get<NightView>("/api/night");
+export const addNightJob = (job: { projectId: string; botId: string; text: string; test: string }) => api<unknown>("POST", "/api/night/jobs", job);
+export const removeNightJob = (id: number) => api("DELETE", `/api/night/jobs/${id}`);
+export const allowNight = (project: string, allowed: boolean) => api("PUT", `/api/night/projects/${q(project)}`, { allowed });
 
 // Backups (user only). A passphrase only ever goes in a JSON body, never in the address.
 export const getBackups = () => get<BackupList>("/api/backups");

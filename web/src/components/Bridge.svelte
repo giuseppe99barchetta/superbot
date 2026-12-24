@@ -18,6 +18,7 @@
   import DecisionPile from "./DecisionPile.svelte";
   import PendingList from "./PendingList.svelte";
   import Icon from "./Icon.svelte";
+  import NightLine from "./NightLine.svelte";
   import TaskList from "./TaskList.svelte";
   import TaskPeek from "./TaskPeek.svelte";
   import TeamView from "./TeamView.svelte";
@@ -171,7 +172,7 @@
 <main class="main view bridge" id="main" data-tab={tab} data-live={live} data-panel={panel} bind:clientWidth={width}>
   <header class="view-head">
     <button type="button" class="btn-icon only-phone" aria-label="Back" onclick={() => store.back()}><Icon name="back" /></button>
-    <div class="hd"><h1>Bridge</h1>
+    <div class="hd"><h1 id="br-title" tabindex="-1">Bridge</h1>
       {#if loaded}
         <div class="nums" role="group" aria-label={live ? "Now" : `At ${hhmm(t!)}`}>
           {#each nums as [k, n, word] (k)}{#if n || k === "run" || on(k)}<button type="button" data-k={k} aria-pressed={k === "wait" ? undefined : on(k)} onclick={() => pick(k)}><b class="num">{n}</b> {word}</button>{/if}{/each}
@@ -196,6 +197,7 @@
   {#each Object.entries(store.paused) as [h, until] (h)}
     <p class="notice br-paused" role="status"><Icon name="clock" /><span><b>{HARNESS_NAMES[h] ?? h} is paused</b> until {hhmm(until)}: the plan's limit is reached. Its tasks wait.</span></p>
   {/each}
+  <NightLine stopped={() => document.getElementById("br-title")?.focus()} />
   <div class="br-body" data-wide={wide}>
     <section class="br-map" aria-label={tab === "tasks" ? "Tasks" : tab === "pending" ? "Pending" : "Map"}>
       {#if tab === "tasks"}<TaskList {now} all={everyJob} {mine} clock={cursor} />{:else if tab === "pending"}<div class="pd-wide">{@render left()}</div>{:else}

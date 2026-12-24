@@ -9,6 +9,7 @@
     if (r && dialog && !dialog.open) { dialog.returnValue = ""; dialog.showModal(); dialog.scrollTop = 0; } // a long text starts at its first line, though the focus is on Cancel below it
   });
   function closed() {
+    if (dialog?.open) return; // the event comes late: another ask is on show by now, and it answered the one before
     const req = confirmState.req;
     confirmState.req = null;
     req?.done(dialog?.returnValue === "ok");

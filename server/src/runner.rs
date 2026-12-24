@@ -523,7 +523,11 @@ impl App {
     pub(crate) fn push_task(&self, id: i64) {
         let _st = self.state();
         if let Some(t) = self.db.task(id) {
-            self.send(json!({ "type": "task", "id": id, "bot": t.bot_id, "status": t.status, "thread": t.thread }));
+            let mut v = json!({ "type": "task", "id": id, "bot": t.bot_id, "status": t.status, "thread": t.thread });
+            if t.night.is_some() {
+                v["night"] = json!(true);
+            }
+            self.send(v);
         }
     }
 
@@ -535,6 +539,9 @@ impl App {
 
     /// Shows a message in the chat, if it belongs there.
     pub fn push_message(&self, m: &Message) {
+        if m.role == "user" {
+            crate::night::WAKE.notify_one(); // night work stops for the user
+        }
         let Some(m) = self.db.in_chat(m.id) else { return };
         let st = self.state();
         let bot = self.db.bot(&m.bot_id).map(|b| self.user_view_in(&st, &b));
@@ -869,6 +876,7 @@ impl App {
             return self.fail(&bot.id, msg.id, "failed", format!("Unknown harness \"{}\".", bot.harness));
         };
         self.init_bot_files(&bot);
+        let night = task.as_ref().is_some_and(|t| t.night.is_some());
         let from = || msg.from_bot.as_deref().and_then(|id| self.db.bot(id)).map(|b| format!("{} (id {})", b.name, b.id)).unwrap_or("another Bot".into());
         let route = match task.as_ref().map(|t| self.route(&bot, t, &msg.text)) {
             Some(Err(why)) => return self.fail(&bot.id, msg.id, "failed", why), // over the chain's hard budget: nothing ran
@@ -937,6 +945,9 @@ impl App {
                 ("BOT_TOKEN".to_string(), self.cfg.bot_token.clone()),
                 ("BOT_RUN_KEY".to_string(), self.with_run(msg.id, |r| r.key.clone())),
             ]);
+            if night {
+                env.insert("GIT_ALLOW_PROTOCOL".into(), "none".into()); // no push, fetch or clone, whatever the remote
+            }
             if bot.primary {
                 env.insert("PRIMARY_BOT_TOKEN".into(), self.cfg.primary_token.clone());
             }
@@ -1320,6 +1331,9 @@ impl App {
     /// Queues a task. If the same one is still open, its outcome goes where it was going:
     /// then the second value says where, and `waiter` is dropped.
     fn add_task(self: &Arc<Self>, from: &Bot, caller: Caller, to: &Bot, text: &str, o: &Options, waiter: Option<oneshot::Sender<String>>) -> Result<(i64, Option<String>), String> {
+        if caller.worker && caller.run.and_then(|id| self.db.task(id)).is_some_and(|t| t.night.is_some()) {
+            return Err("This is night work: it can't give work to other Bots. Finish with what you have.".into());
+        }
         // Held until the waiter is in, so the task can't end in between. See `finish_task`.
         let mut waiters = self.waiters();
         let (msg, new) = {
@@ -1393,6 +1407,19 @@ impl App {
         self.chain_blocked(t.id)?;
         let o = self.check(&from, caller, &to, o)?;
         Ok(self.add_task(&from, caller, &to, &text, &o, None)?.0)
+    }
+
+    /// A night job as a task (night.rs): in a worktree of its own, or going on in the one of `prev`. Pinned to its Bot's
+    /// harness, so the router never moves it to one whose usage nobody checked.
+    pub fn start_night(self: &Arc<Self>, to: &Bot, text: &str, folder: &str, prev: Option<i64>, minutes: i64, start: crate::night::Start) -> Result<i64, String> {
+        let from = self.db.bots().into_iter().find(|b| b.primary).ok_or("There's no primary Bot")?;
+        let caller = Caller { run: None, worker: false };
+        let o = Options {
+            title: Some(start.title.clone()), repo: prev.is_none().then(|| folder.to_string()), continues: prev,
+            timeout: Some(minutes.min(self.cfg.max_task_timeout)), run_harness: Some(to.harness.clone()), night: Some(start), ..Default::default()
+        };
+        let o = self.check(&from, caller, to, o)?;
+        Ok(self.add_task(&from, caller, to, text, &o, None)?.0)
     }
 
     /// Checks the options of a new task and fills in what follows from them.
@@ -2073,6 +2100,9 @@ impl App {
     /// same session and folder, after it. Only a task that ended well: nothing is redone blindly. What happened is
     /// the task's last line, so its asker reads it in the result. True if it goes on, with the user's `notes`.
     fn escalate_done(self: &Arc<Self>, id: i64, bot_id: &str, notes: &[Note]) -> bool {
+        if self.db.task(id).is_some_and(|t| t.night.is_some()) {
+            return false; // it would go on outside the night's rules
+        }
         let Some(r) = self.db.route(id) else { return false };
         let Some(reason) = r.ask_up.clone() else { return false };
         let go = || -> Result<String, String> {
@@ -2152,6 +2182,9 @@ impl App {
             return if n.text == text { Ok(n) } else { Err((422, "This clientId was already used for another note".into())) };
         }
         let msg = self.db.message(id).ok_or_else(late)?;
+        if self.db.task(id).is_some_and(|t| t.night.is_some()) {
+            return Err((409, "Write in the chat instead: that stops the night job".into()));
+        }
         let task = st.workers.contains_key(&id);
         let run = st.run(id).filter(|r| !r.ended && r.abort.borrow().is_none_or(|why| why == NOTE)).ok_or_else(late)?;
         if self.db.waiting_notes(id) >= MAX_NOTES {
@@ -2175,6 +2208,7 @@ impl App {
                 inbox.unread.push((uuid, n.id, line));
             }
             self.push_note(&n, &n.state);
+            crate::night::WAKE.notify_one();
             return Ok(n);
         }
         if task && self.db.task(id).is_some_and(|t| t.nested) {
@@ -2193,6 +2227,7 @@ impl App {
             self.push_message(&m);
         }
         self.push_note(&n, &n.state);
+        crate::night::WAKE.notify_one();
         Ok(n)
     }
 
@@ -2349,8 +2384,9 @@ impl App {
             }
             let _one = self.git.lock().await; // git locks the repository, and fails if it's taken
             let branch = format!("task/{id}");
+            let base = task.night.and_then(|n| self.db.night_base(n)); // what its changes are compared with
             let mut git = tokio::process::Command::new("git");
-            git.no_secrets().args(["-C", &repo, "worktree", "add", "-b", &branch]).arg(dir).stdin(std::process::Stdio::null());
+            git.no_secrets().args(["-C", &repo, "worktree", "add", "-b", &branch]).arg(dir).args(base).stdin(std::process::Stdio::null());
             let out = git.output().await.map_err(|e| failed(dir, &e))?;
             return if out.status.success() { Ok(()) } else { Err(failed(dir, &String::from_utf8_lossy(&out.stderr).trim())) };
         }
@@ -2555,6 +2591,7 @@ impl App {
             self.push_message(&m);
             self.enqueue(m);
         }
+        crate::night::WAKE.notify_one();
         true
     }
 
@@ -2674,6 +2711,10 @@ impl App {
         }
         for id in self.db.lost_tasks() {
             self.db.finish_task(id, "failed", Some(DELETED), true, false, false).unwrap();
+        }
+        // Night work never starts from the queue: only its loop knows whether it may (night.rs).
+        for t in self.db.ready().iter().filter(|t| t.night.is_some()) {
+            self.db.finish_task(t.id, "interrupted", Some("A server restart came before it started."), false, false, false).unwrap();
         }
         for m in self.db.pending().iter().filter(|m| m.status.as_deref() == Some("running")) {
             let notice = match (m.role.as_str(), m.reply_to) {
