@@ -74,6 +74,12 @@ export const called = (b: Pick<Bot, "name" | "person">) => (b.person ? `${b.pers
 export const bubble = (s: Status, d: Pick<Data, "bots">) => (s.st === "limited" ? `Until ${hhmm(s.until!)}` : s.on ? `Waits for ${name(d, s.on)}` : STATES[s.st][0]);
 export const inFull = (s: Status, d: Pick<Data, "bots">) => (s.st === "limited" ? `Out of usage until ${hhmm(s.until!)}` : s.on ? `Waiting for ${name(d, s.on)}` : STATES[s.st][1]);
 
+/** The run of a job at work that a note can go to; null: this Bot can't take one now, so what you write is a message. */
+export function noteRun(b: Pick<Bot, "run" | "steers">, j: Job, tasks: Task[]): number | null {
+  const k = tasks.find((x) => x.id === j.task);
+  return (j.task === null ? b.steers : k?.steers) || !k?.nested ? j.run ?? b.run ?? null : null;
+}
+
 // ---------- Rooms ----------
 // The department comes from the Bot's own name and the primary flag: no id, no private name. First match wins, no match is the open space.
 const DEPT: [RoomId, RegExp][] = [["development", /architect|develop|engineer|review|test|\bqa\b|code/i], ["creative", /design|creativ|brand|video|writer|copy/i], ["server", /admin|devops|infra|network|server/i],

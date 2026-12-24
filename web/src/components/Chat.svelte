@@ -3,7 +3,7 @@
   import { tick, onDestroy, untrack } from "svelte";
   import { attachments, branchContext, codeBlocks, parseAttachments, userText } from "../lib/workspace.ts";
   import Attachments from "./Attachments.svelte";
-  import { messageContext } from "../lib/api.ts";
+  import { messageContext, screenOn } from "../lib/api.ts";
   import { store, botState } from "../lib/store.svelte.ts";
   import { md } from "../lib/md.ts";
   import { isRef, linkRefs } from "../lib/recall.ts";
@@ -83,6 +83,17 @@
   const pins = $derived(store.pins.filter(p => p.bot === b?.id));
   let loading = $state(false);
   let dragging = $state(false);
+  // On a phone the header has Screen only when there is something on it, in the place of the star (Details has it too): asked when the chat opens and when a run starts or ends.
+  let lit = $state(false);
+  const working = $derived(!!b?.working), here = $derived(store.phone && store.chatVisible());
+  $effect(() => {
+    void working;
+    if (!here || !bid) return;
+    let old = false;
+    screenOn(bid).then((on) => { if (!old) lit = on; });
+    return () => { old = true; };
+  });
+  $effect(() => { void bid; lit = false; });
   function drag(e: DragEvent) {
     if (!e.dataTransfer?.types.includes("Files")) return;
     e.preventDefault();
@@ -92,12 +103,7 @@
     if (!e.dataTransfer?.types.includes("Files")) return;
     e.preventDefault();
     dragging = false;
-    if (!b) return;
-    if (store.uploading[b.id] || ["busy", "unsure"].includes(store.sending[b.id]?.state ?? "")) {
-      store.toast("Finish the current upload or send before adding files.");
-      return;
-    }
-    store.attachFiles(b.id, Array.from(e.dataTransfer.files));
+    if (b) store.attachFiles(b.id, Array.from(e.dataTransfer.files));
   }
   const st = $derived(b ? botState(b) : "");
   const draft = $derived(b?.working ? store.drafts[b.id] : undefined);
@@ -469,11 +475,12 @@
       <span class="chat-tools">
         {#if !b.primary}
           {@const favorite = store.favorites.includes(b.id)}
-          <button class="btn-icon chat-pin" aria-label={favorite ? "Unpin chat" : "Pin chat"} title={favorite ? "Remove from favorites" : "Pin chat to favorites"} aria-pressed={favorite} onclick={() => store.toggleFavorite(b!.id)}><Icon name="star" /></button>
+          <button class="btn-icon chat-pin" class:hide-narrow={lit} aria-label={favorite ? "Unpin chat" : "Pin chat"} title={favorite ? "Remove from favorites" : "Pin chat to favorites"} aria-pressed={favorite} onclick={() => store.toggleFavorite(b!.id)}><Icon name="star" /></button>
         {/if}
         <button type="button" class="btn-icon" aria-label="Search this chat" title="Search this chat" onclick={() => move("view", () => store.openSearch(b!.id))}><Icon name="search" /></button>
         <span class="chip-quiet hide-narrow">{HARNESS_NAMES[b.harness] ?? b.harness}{b.model ? ` · ${modelName(b.model)}` : ""}{b.effort ? ` · ${b.effort}` : ""}</span>
         <button type="button" class="btn-ghost hide-narrow" aria-pressed={store.panel === "screen"} onclick={() => move("panel", () => store.toggleScreen())}><Icon name="monitor" /><span>Screen</span></button>
+        {#if lit}<button type="button" class="btn-icon only-phone" aria-label="Screen" title="Screen" aria-pressed={store.panel === "screen"} onclick={() => move("panel", () => store.toggleScreen())}><Icon name="monitor" /></button>{/if}
         <button type="button" class="btn-icon" aria-label="Details" title="Details" aria-pressed={store.panel === "details"} onclick={() => move("panel", () => store.toggleDetails())}><Icon name="panel" /></button>
       </span>
     </header>

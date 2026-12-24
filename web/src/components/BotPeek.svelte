@@ -10,6 +10,8 @@
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
   import Notes from "./Notes.svelte";
+  import RunActs from "./RunActs.svelte";
+  import ScreenShot from "./ScreenShot.svelte";
 
   let { bot, now, whole, away, clock, onanswer }: { bot: Bot; now: Now; /** The same with every project, and if it is busy only there. */ whole: Now; away: boolean; clock: number; onanswer: (id: number) => void } = $props();
   const s = $derived(now.bots[bot.id]);
@@ -18,18 +20,12 @@
   const WORD = { "": "Idle", work: "Working", wait: "Needs you", err: "Failed" };
   const END = { done: "done", fail: "failed", stop: "stopped", run: "", queued: "" };
   const next = (j: Job) => now.queued.find((q) => j.task !== null && q.after === j.task);
-  const task = (j: Job) => store.board?.find((t) => t.id === j.task);
   // What you were writing to a run that ended meanwhile.
-  const unsent = $derived(Object.entries(store.noteDrafts).filter(([run, d]) => d.bot === bot.id && d.open && d.text.trim() && !whole.bots[bot.id].jobs.some((j) => (j.run ?? bot.run) === +run)).map(([run]) => +run));
-  const offline = $derived(!store.online || store.stale);
+  const unsent = $derived(store.unsentNotes(bot, whole.bots[bot.id].jobs));
   // When a job ends the next one takes its place: a tap meant for the one before stops nothing.
   const hold = new Hold(), shown = $derived(`${bot.id}: ${s.jobs.map((j) => `${j.key},`).join("")}`);
   let was = "";
   $effect(() => { if (was.startsWith(`${bot.id}:`) && !shown.startsWith(was)) untrack(() => hold.start()); was = shown; });
-
-  let version = $state(Date.now()), seen = $state(false);
-  $effect(() => { const timer = setInterval(() => { if (!document.hidden) version = Date.now(); }, 15_000); return () => clearInterval(timer); });
-  $effect(() => { void bot.id; seen = false; });
 
   let title = $state<HTMLElement>();
   $effect(() => focusBack(".node"));
@@ -42,13 +38,7 @@
   <button type="button" class="btn-ghost" onclick={() => move("view", () => store.openChat(bot.id))}>Open chat</button>
 </header>
 <div class="in-body">
-  {#if live}
-    <div class="scr-wrap">
-      <img class="scr" class:off={!seen} src="/api/bots/{encodeURIComponent(bot.id)}/screen/preview?v={version}" alt="{bot.name}'s screen" onload={() => (seen = true)} onerror={() => (seen = false)} />
-      {#if !seen}<p class="scr-off"><Icon name="monitor" /><span>Screen is off</span></p>{/if}
-      <button type="button" class="btn" onclick={() => move("view", () => { store.openChat(bot.id); store.openScreen(); })}><Icon name="full" /><span>{seen ? "Watch live" : "Open screen"}</span></button>
-    </div>
-  {/if}
+  {#if live}<ScreenShot {bot} />{/if}
   {#if s.ask}
     <p class="notice"><Icon name="bell" /><span>{s.ask.title}</span>{#if live}<button type="button" class="btn" onclick={() => onanswer(s.ask!.id)}>Answer</button>{/if}</p>
   {/if}
@@ -58,7 +48,6 @@
     {@const run = j.run ?? bot.run}
     {@const chat = j.task === null && run === bot.run}
     {@const side = j.task === null ? bot.aside?.find((x) => x.run === run) : undefined}
-    {@const key = chat ? `chat-${bot.id}` : `${run}`}
     <section class="job">
       <h3>{#if j.task !== null}<button type="button" class="jt" onclick={() => store.openTask(j.task!)}>{j.title}<Icon name="right" /></button>{:else}{j.title}{/if}</h3>
       <p class="dim">{live ? j.phase || (chat ? bot.status : side?.status) || "Working" : `As it was at ${hhmm(now.t!)}`}</p>
@@ -71,11 +60,7 @@
         {#if then}<dt>Then</dt><dd><button type="button" class="link" onclick={() => store.openPeek(then.bot)}>{store.bot(then.bot)?.name}</button>: {then.title}</dd>{/if}
         {#if j.task !== null}<dt>Task</dt><dd><button type="button" class="link" onclick={() => store.openTask(j.task!)}>#{j.task}</button></dd>{/if}
       </dl>
-      {#if live}
-        {#if run}{#key run}<Notes {run} {bot} chat={j.task === null} running steers={(j.task === null ? bot.steers : task(j)?.steers) ?? false} nested={task(j)?.nested} thread={j.thread} />{/key}{/if}
-        <div class="row-btns"><button type="button" class="btn danger-quiet" aria-disabled={hold.on || store.stops[key] === true} disabled={offline} onclick={() => { if (!hold.on) store.stopRun(key); }}><Icon name="stop" /><span>{store.stops[key] === true ? "Stopping…" : "Stop"}</span><span class="sr-only">: {side?.title || j.title}</span></button></div>
-        {#if typeof store.stops[key] === "string"}<p class="dim" role="alert">Couldn't stop it: {store.stops[key]}</p>{/if}
-      {/if}
+      {#if live}<RunActs {j} {bot} title={j.title} hold={hold.on} />{/if}
     </section>
   {:else}
     {#if away}<p class="dim">Busy in another project.</p>{/if}

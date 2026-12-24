@@ -5,6 +5,7 @@ import type { BotPatch } from "./api.ts";
 import type { Bot, Day, Grant, PendingAct, PendingItem, TaskStatus, Limits, Message, Note, PendingCard, Routine, ServerEvent, Task, TaskDetail, Thread } from "./types.ts";
 import { move, settle } from "./motion.ts";
 import type { NoteDraft, NoteMode } from "./notes.ts";
+import type { Job } from "./bridge.ts";
 import { quote } from "./msg.ts";
 import { colors, ordered, stateOf, titleOf } from "./threads.ts";
 import { money, sumCost } from "./format.ts";
@@ -919,9 +920,10 @@ export class Store {
     if (id && this.sending[id]?.state !== "busy" && this.enterHeld !== id) this.inputs[id] = e.newValue ?? "";
   };
 
-  /** Uploaded files are references in the Bot's own draft, including across view changes. */
-  async attachFiles(id: string, files: File[]) {
-    if (!this.bot(id) || this.uploading[id] || this.sending[id]?.state === "busy" || this.sending[id]?.state === "unsure" || !files.length) return;
+  /** Uploaded files are references in the Bot's own draft, or in the note to `run`, including across view changes. */
+  async attachFiles(id: string, files: File[], run?: number) {
+    if (!this.bot(id) || !files.length) return;
+    if (this.uploading[id] || (run === undefined ? ["busy", "unsure"].includes(this.sending[id]?.state ?? "") : this.noteDrafts[run]?.busy)) return this.toast("Finish the current upload or send before adding files.");
     this.uploading[id] = true;
     try {
       for (const file of files) {
@@ -929,8 +931,10 @@ export class Store {
         try {
           const saved = await api.uploadAttachment(id, file);
           if (!this.bot(id)) return;
-          const draft = this.draftOf(id);
-          this.setDraft(id, `${draft}${draft ? "\n\n" : ""}Attachment: ${file.name.replace(/[\r\n]/g, " ")}\nFile path: ${saved.path}\n`);
+          const draft = run === undefined ? this.draftOf(id) : this.noteDrafts[run]?.text ?? "";
+          const text = `${draft}${draft ? "\n\n" : ""}Attachment: ${file.name.replace(/[\r\n]/g, " ")}\nFile path: ${saved.path}\n`;
+          if (run === undefined) this.setDraft(id, text);
+          else { this.openNote(run, id, true); this.noteDrafts[run].text = text; this.noteEdited(run); }
         } catch (e) { this.toast(message(e)); }
       }
     } finally { delete this.uploading[id]; }
@@ -1104,7 +1108,7 @@ export class Store {
   /** True when the server has it. Else the text stays, and says why; after no answer the next try can't make a second note. */
   async sendNote(run: number, bot: string, mode: NoteMode) {
     const d = this.noteDrafts[run];
-    if (!d || d.busy || !d.text.trim()) return false;
+    if (!d || d.busy || this.uploading[bot] || !d.text.trim()) return false;
     d.busy = true;
     delete d.error;
     d.clientId ??= newClientId();
@@ -1125,6 +1129,8 @@ export class Store {
   }
   /** Did this run step aside in the Bot's chat, and goes on (ADR 0032)? */
   aside = (b: Bot, run: number) => !!b.aside?.some((x) => x.run === run);
+  /** What you were writing to runs of a Bot that ended meanwhile; `jobs`: those still at work. */
+  unsentNotes = (bot: Bot, jobs: Job[]) => Object.entries(this.noteDrafts).filter(([run, d]) => d.bot === bot.id && d.open && d.text.trim() && !jobs.some((j) => (j.run ?? bot.run) === +run)).map(([run]) => +run);
   /** Is this run still at work, as far as this page knows? */
   runs = (run: number) => this.bots.some((b) => b.run === run || this.aside(b, run)) || this.taskStatus[run] === "running";
   /** Its text goes to the Bot's chat, to be sent as any message. What is already written there stays. */

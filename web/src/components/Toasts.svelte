@@ -7,19 +7,19 @@
   import Icon from "./Icon.svelte";
 
   let home: HTMLDivElement, region: HTMLDivElement;
-  // A modal dialog makes the rest of the page inert and covers it: the same live region moves into the one on top,
+  // A modal dialog makes the rest of the page inert and covers it, and so does full screen (the Office): the same live region moves into the one on top,
   // as a popover so no dialog clips it (MWG persistent-top-layer-ui), and comes home when the last one closes.
   $effect(() => {
     const shown = [...document.querySelectorAll("dialog[open]")]; // in the order they opened
     const place = (raise: boolean) => {
-      const top = shown.filter((d) => d.isConnected && d.matches(":modal")).at(-1), to = top ?? home;
+      const top = shown.filter((d) => d.isConnected && d.matches(":modal")).at(-1), over = top ?? document.fullscreenElement, to = over ?? home;
       if (!raise && region.parentNode === to) return;
       // moveBefore keeps the node's state; it needs both ends in the page, and Safari has none yet
       if (region.isConnected && "moveBefore" in to) (to as Element & { moveBefore(n: Node, c: null): void }).moveBefore(region, null);
       else to.append(region);
       if (region.matches("[popover]:popover-open")) region.hidePopover(); // shown again, it goes above the newest dialog
-      region.popover = top ? "manual" : null;
-      if (top) region.showPopover();
+      region.popover = over ? "manual" : null;
+      if (over) region.showPopover();
     };
     const seen = new MutationObserver((changes) => {
       let raise = false;
@@ -34,7 +34,9 @@
     });
     seen.observe(document.body, { subtree: true, childList: true, attributeFilter: ["open"] });
     place(true);
-    return () => seen.disconnect();
+    const full = () => place(true);
+    document.addEventListener("fullscreenchange", full);
+    return () => { seen.disconnect(); document.removeEventListener("fullscreenchange", full); };
   });
 </script>
 

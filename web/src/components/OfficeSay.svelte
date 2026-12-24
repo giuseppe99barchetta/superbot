@@ -1,0 +1,61 @@
+<script lang="ts">
+  // The Office's line to a Bot at rest: the draft of its chat, sent as the chat sends it (store.send). It says where the text goes before you send.
+  import { store } from "../lib/store.svelte.ts";
+  import type { Bot } from "../lib/types.ts";
+  import Icon from "./Icon.svelte";
+
+  let { bot, hold, sent }: { bot: Bot; /** What is asked just changed, and with it where the text goes. */ hold: boolean; sent: () => void } = $props();
+  const uid = $props.id();
+  let picker = $state<HTMLInputElement>(), area = $state<HTMLTextAreaElement>();
+  const out = $derived(store.sending[bot.id]), text = $derived(store.draftOf(bot.id)), uploading = $derived(!!store.uploading[bot.id]);
+  const busy = $derived(out?.state === "busy"), unsure = $derived(out?.state === "unsure" && out.text === text.trim()), offline = $derived(!store.online || store.stale);
+  // An open question takes the text as its answer, unless the draft already has a thread of its own.
+  const question = $derived(bot.pending.filter((c) => !c.approval && !c.handoff && c.thread != null).at(-1));
+  const to = $derived(unsure ? out!.thread ?? null : store.toOf(bot.id) ?? question?.thread ?? null);
+  const project = $derived(to === null ? store.projectName(unsure ? out!.project : store.toProjectOf(bot.id)) : undefined);
+  const off = $derived(busy || unsure || uploading || offline);
+
+  async function submit(e: SubmitEvent) {
+    e.preventDefault();
+    if (off || hold || !text.trim()) return;
+    store.setTo(bot.id, to);
+    if (await store.send(bot.id, text.trim())) sent();
+  }
+  // As in the chat: Enter sends, Shift+Enter adds a line, never while an IME is composing. MWG ime-safe-enter-submit.
+  function keydown(e: KeyboardEvent) {
+    if (e.key !== "Enter" || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+    e.preventDefault();
+    if (!e.repeat && !e.isComposing && e.keyCode !== 229) area?.form?.requestSubmit();
+  }
+  async function attach(e: Event) {
+    const input = e.currentTarget as HTMLInputElement, files = Array.from(input.files ?? []);
+    input.value = "";
+    await store.attachFiles(bot.id, files);
+    area?.focus();
+  }
+</script>
+
+<form onsubmit={submit}>
+  {#if out?.error}
+    <p class="send-error" role="alert"><Icon name="off" /><span>{out.error}</span>
+      {#if out.state !== "toolong"}<button type="button" class="btn-ghost sm" disabled={offline} onclick={async () => { if (await store.resend(bot.id)) sent(); }}><Icon name="retry" /><span>{unsure ? "Send again" : "Retry"}</span></button>{/if}</p>
+  {/if}
+  <div class="say">
+    <textarea bind:this={area} rows="1" autocomplete="off" enterkeyhint="send" aria-label={question && to === question.thread ? `Answer ${bot.name} in your own words` : `Message ${bot.name}`} aria-describedby="{uid}-to" placeholder={question && to === question.thread ? "Or answer in your own words" : `Tell ${bot.name} something`}
+      readonly={busy} value={text} oninput={(e) => store.setDraft(bot.id, e.currentTarget.value)} onkeydown={keydown}></textarea>
+    <input type="file" multiple hidden bind:this={picker} onchange={attach} />
+    <button type="button" class="btn-icon" aria-label="Attach files" title="Attach files" disabled={off} onclick={() => picker?.click()}><Icon name="attach" /></button>
+    <button type="submit" class="send" aria-label="Send" disabled={off || !text.trim()}><Icon name="up" /></button>
+  </div>
+  <p class="dest" id="{uid}-to" role="status">{#if uploading}Uploading…{:else if busy}Sending…{:else if question && to === question.thread}Answers “{question.title}”{:else if to !== null}Goes on in {store.requests[to] ? `“${store.requests[to].title}”` : "an earlier thread"}{:else}A new thread in its chat{project ? `, in ${project}` : ""}{/if}</p>
+</form>
+
+<style>
+  form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; } .send-error { margin: 0; }
+  .say { display: flex; align-items: end; gap: 6px; }
+  textarea { flex: 1; min-width: 0; min-height: 40px; max-height: calc(4 * 1.5em + 18px); field-sizing: content; resize: none; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--bg); line-height: 1.5; overflow-wrap: anywhere; }
+  .send { flex: none; margin: 0; width: 40px; height: 40px; border-radius: var(--r-sm); } .send:disabled, .btn-icon:disabled { opacity: .4; cursor: default; transform: none; }
+  .dest { margin: 0; font-size: var(--t-xs); color: var(--fg-dim); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+  @media (max-width: 720px) { textarea { font-size: 16px; } } /* no zoom on iOS focus */
+  @media (pointer: coarse) { textarea { min-height: var(--tap); } .send { width: var(--tap); height: var(--tap); } }
+</style>

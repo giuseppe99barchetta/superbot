@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Developer A: a question, an approval, a handoff or a request for a secret from a Bot. In its chat, and (with `pile`) on the Bridge.
+  // Developer A: a question, an approval, a handoff or a request for a secret from a Bot. In its chat, and (with `pile`) on the Bridge and in the Office.
   // The answer goes through store.answer: shown at once, put back with a toast if it couldn't be sent, never sent twice.
   import { tick } from "svelte";
   import type { Snippet } from "svelte";
@@ -13,8 +13,8 @@
   import WorkNote from "./WorkNote.svelte";
 
   let { botId, id, q, at, from, fresh = false, closed = false, pile }: { botId: string; id: number; q: Question; at?: number; from?: { bot: Bot; where: string }; fresh?: boolean; closed?: boolean;
-    /** In the pile: `off` turns the answers off (not Later); `ready` is false right after the card came up; `send` posts instead of store.answer. */
-    pile?: { off: boolean; ready: () => boolean; later: () => void; send: (k: number) => void; dismiss: () => void; facts: Snippet } } = $props();
+    /** Where cards come and go under the finger: `off` turns the answers off (not Later); `ready` is false right after the card came up; `send` posts instead of store.answer. `later` and `facts`: only in the pile. */
+    pile?: { off: boolean; ready: () => boolean; later?: () => void; send: (k: number) => void; dismiss: () => void; facts?: Snippet } } = $props();
 
   const sent = $derived(store.answering[id]);
   const picked = $derived(q.picked ?? sent ?? null);
@@ -88,7 +88,7 @@
   // A to F pick an option while the focus is inside the card (never a bare key elsewhere).
   function keydown(e: KeyboardEvent) {
     if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || e.repeat || phase !== "wait") return; // a key held down answers one card, not the next ones too
-    if (pile && e.key.toLowerCase() === "l") { e.preventDefault(); if (pile.ready()) pile.later(); return; }
+    if (pile?.later && e.key.toLowerCase() === "l") { e.preventDefault(); if (pile.ready()) pile.later(); return; }
     const k = KEYS.indexOf(e.key.toUpperCase());
     if (e.key.length === 1 && k >= 0 && k < q.options.length) { e.preventDefault(); pick(k); }
   }
@@ -105,14 +105,14 @@
   </header>
   <p class="ask-q" id="ask-{id}">{q.title}</p>
   {#if q.work && phase === "wait"}<WorkNote text={WORK} />{/if}
-  {@render pile?.facts()}
+  {@render pile?.facts?.()}
   {#if phase === "wait"}
-    {#if q.handoff && !q.secret}<div class="row-btns"><button type="button" class="btn" onclick={() => { if (store.activeId !== botId) store.openChat(botId); store.openScreen(); }}><Icon name="monitor" /><span>Open screen</span></button></div>{/if}
+    {#if q.handoff && !q.secret}<div class="row-btns"><button type="button" class="btn" onclick={() => { if (store.activeId !== botId || store.view !== "chat") store.openChat(botId); store.openScreen(); }}><Icon name="monitor" /><span>Open screen</span></button></div>{/if}
     <div class="ask-opts" role="group" aria-label="Answer" aria-busy={busy}>
       {#each q.options as o, k (k)}
         <button type="button" class="opt" class:primary={(q.approval || q.secret) && k === 0} aria-haspopup={q.secret && k === 0 ? "dialog" : undefined} aria-keyshortcuts={KEYS[k]} disabled={busy || pile?.off} onclick={() => pick(k)}><kbd aria-hidden="true">{KEYS[k]}</kbd><span>{q.secret && k === 0 ? `Enter ${q.secret}` : o}</span></button>
       {/each}
-      {#if pile}<button type="button" class="btn-ghost later" disabled={busy} aria-keyshortcuts="L" title="To the back of the pile, on this device; it still expires" onclick={() => pile.ready() && pile.later()}><span>Later</span><kbd aria-hidden="true">L</kbd></button>{/if}
+      {#if pile?.later}<button type="button" class="btn-ghost later" disabled={busy} aria-keyshortcuts="L" title="To the back of the pile, on this device; it still expires" onclick={() => pile.ready() && pile.later?.()}><span>Later</span><kbd aria-hidden="true">L</kbd></button>{/if}
       {#if !q.approval}<button type="button" class="btn-ghost" disabled={busy || pile?.off} title="No longer needed: close it without an answer" onclick={dismiss}><Icon name="close" /><span>Dismiss</span></button>{/if}
     </div>
   {:else if grant}

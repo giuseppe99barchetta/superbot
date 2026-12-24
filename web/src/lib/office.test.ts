@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { at, jobs } from "./bridge.ts";
 import { botState } from "./store.svelte.ts";
-import { bubble, called, craft, deptOf, heard, HOLD, inFull, links, passage, places, seating, STATES, statusOf, wake, word, type Data, type Status } from "./office.ts";
+import { bubble, called, craft, deptOf, heard, HOLD, inFull, links, noteRun, passage, places, seating, STATES, statusOf, wake, word, type Data, type Status } from "./office.ts";
 import { sign } from "./officeart.ts";
 import type { Seat, Place } from "./officemap.ts";
 import type { Bot, Day, Task } from "./types.ts";
@@ -96,4 +96,10 @@ test("work passes on: asked, next in line, back for a fix, and the answer", () =
   const bots = ["lead", "dev", "rev"].map((id) => bot({ id })), all = [spec, dev, rev];
   assert.deepEqual(links(data(bots, all).now, all, bots), [{ from: "lead", to: "dev", next: false }, { from: "dev", to: "rev", next: true }]);
   assert.deepEqual(links(data(bots, all).now, all, bots.slice(1)), [{ from: "dev", to: "rev", next: true }], "not to or from a hidden Bot");
+});
+test("a note goes to a run at work; a Bot that can't read one while another job waits for it gets a message", () => {
+  const run = (t: Partial<Task>) => { const d = data([bot({ active: 1 })], [task(t)]); return noteRun(bot(), d.now.bots.a.jobs[0], d.tasks); };
+  assert.equal(run({}), 1); assert.equal(run({ nested: true }), null); assert.equal(run({ nested: true, steers: true }), 1);
+  const chat = { ...data([bot({ active: 1 })], [task()]).now.bots.a.jobs[0], task: null, run: null };
+  assert.equal(noteRun(bot({ run: 7 }), chat, []), 7); assert.equal(noteRun(bot({ run: 7 }), { ...chat, run: 5 }, []), 5, "one that stepped aside keeps its own"); assert.equal(noteRun(bot(), chat, []), null);
 });

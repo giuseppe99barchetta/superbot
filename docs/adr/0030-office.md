@@ -1,6 +1,6 @@
 # 0030: The Office
 
-Date: 2026-12-24. Status: proposed (prototype). Off by default.
+Date: 2026-12-24, amended 2026-12-25 (no longer read-only). Status: proposed (prototype). Off by default.
 
 ## Context
 
@@ -17,10 +17,18 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
 - **Canvas 2D, drawn from code**: people, furniture and rooms are ours, there is no image file. Words are HTML, so they can be read, zoomed and spoken. Pan and zoom are CSS transforms.
 - **It draws only when needed**: 30 frames a second while somebody walks, 8 while somebody works, 2 when all rest, none when hidden, closed, offline or in low power.
 - **Rooms come from the Bot's name and the primary flag**, so new or renamed Bots find a desk. No match: the open space.
-- **A Bot can have a person's name, in here only** ("Ada · Developer"): `bots.person`, a column an older version ignores. The Bot's own `name` stays what the others, the memory and the tasks use, and a Bot's token neither changes `person` nor reads it. The user types it in the card or takes one at random from a list in the page (`lib/names.ts`); nobody gets one unasked. It is the only thing the Office changes.
+- **A Bot can have a person's name, in here only** ("Ada · Developer"): `bots.person`, a column an older version ignores. The Bot's own `name` stays what the others, the memory and the tasks use, and a Bot's token neither changes `person` nor reads it. The user types it in the card or takes one at random from a list in the page (`lib/names.ts`); nobody gets one unasked.
+- **You act from the card, never from the drawing** (2026-12-25: until then the Office was read-only and sent you to the Bridge). In a Bot's card you answer what it asks, write to it, attach a file, stop its run and see its screen. No new route and no second set of rules: the questions are `QuestionCard`, the notes and Stop are the Bridge's (`RunActs`), a message is the draft of the Bot's chat, sent by `store.send`.
+  - **A tap on a person only opens the card.** Approve is a button and always asks first, with the whole text, as everywhere. For 0.4 s after the card opens, or after a question or a job comes or goes, its answers, Send and Stop do nothing: the second tap of a double tap lands on nothing.
+  - **What you write goes where the card says before you send it**: to a Bot at work a note to that run, each of its runs with its own; to a Bot at rest a message, which answers its open question if there is one. A Bot that can't take a note while another job waits for it gets a message too.
+  - **A file only waits in the draft or the note**, from the button or dropped on a person. Sending is always a gesture of its own.
+  - **The screen is in the card and nowhere else**: it can show private things, so never in the scene. It is read every 15 s while the card is open; one that is off stays off until you press "Open screen".
+  - The Bridge stays complete: the Office is never the only way to do something.
 
 ## Limits
 
+- Typing while a job ends closes the note under your fingers: the words stay in the card, to be sent as a message from the chat.
+- With the keyboard open on a phone the card takes the whole stage. Tried in Chromium with a shorter window, not on a real iPhone.
 - On a small screen the names are cut to the first one, and where two lines don't fit the role is only in the card.
 - A short tool stays on for 0.9 s, or it could not be read.
 - Whom a Bot waits for is named only when there is one possible answer.

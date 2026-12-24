@@ -36,7 +36,6 @@
     const files = pastedFiles(e.clipboardData);
     if (!files.length || !b) return;
     e.preventDefault();
-    if (uploading || busy || held) return void store.toast("Finish the current upload or send before adding files.");
     store.attachFiles(b.id, files);
   }
 

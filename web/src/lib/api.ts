@@ -133,6 +133,8 @@ export const getTools = (harness: string) => get<Tools>(`/api/tools?harness=${q(
 export const getSettings = () => get<SettingsView>("/api/settings");
 /** `{key: value}`, null removes the saved value. */
 export const putSettings = (body: Record<string, number | boolean | null>) => api<SettingsView>("PUT", "/api/settings", body);
+/** Is its screen on? Asking never turns it on. */
+export const screenOn = (bot: string) => fetch(`/api/bots/${q(bot)}/screen/preview`).then((r) => r.ok && !!r.headers.get("content-type")?.startsWith("image/"), () => false);
 export const getScreen = (bot: string) => api<{ url: string }>("GET", `/api/bots/${q(bot)}/screen`);
 /** The server may fetch origin/main first (at most once an hour): no short timeout. */
 export const getVersion = () => api<VersionView>("GET", "/api/version");

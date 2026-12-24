@@ -1,11 +1,11 @@
 <script lang="ts">
-  // The Office (ADR 0030): every Bot as a person at its desk, doing what it really does now. Read only: a button here moves the view or
-  // opens another one. What each Bot does is a pure function of the store's data (lib/office.ts); the drawing is lib/officestage.ts.
+  // The Office (ADR 0030): every Bot as a person at its desk, doing what it really does now. A tap on a person only opens its card:
+  // what acts on a Bot is a button in there. What each Bot does is a pure function of the store's data (lib/office.ts); the drawing is lib/officestage.ts.
   import { tick, untrack } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
   import { store, botState, EVERYONE } from "../lib/store.svelte.ts";
   import { at, jobs, merge } from "../lib/bridge.ts";
-  import { bubble, deptOf, links, passage, statusOf, wake, type Data, type Status, type View } from "../lib/office.ts";
+  import { bubble, deptOf, links, noteRun, passage, statusOf, wake, type Data, type Status, type View } from "../lib/office.ts";
   import { sign } from "../lib/officeart.ts";
   import { EDGE, ROOMS, type Building, type Seat } from "../lib/officemap.ts";
   import { Camera, Stage } from "../lib/officestage.ts";
@@ -115,6 +115,26 @@
   });
   const need = $derived(view?.bots.filter((b) => view!.st[b.id].st === "waiting_user") ?? []);
 
+  // ---- A file dropped on a person, or on its card: it waits in what you are writing to that Bot, nothing is sent ----
+  let over = $state<string | null>(null);
+  const under = (e: DragEvent) => { const on = e.target as Element, id = on.closest<HTMLElement>("li[data-id]")?.dataset.id ?? (on.closest(".of-card") ? store.peek : null); return offline || id === EVERYONE ? null : id; };
+  function dragover(e: DragEvent) {
+    if (!e.dataTransfer?.types.includes("Files")) return;
+    e.preventDefault(); // elsewhere too, or the browser would open the file
+    over = under(e);
+    e.dataTransfer.dropEffect = over ? "copy" : "none";
+  }
+  function drop(e: DragEvent) {
+    if (!e.dataTransfer?.types.includes("Files")) return;
+    e.preventDefault();
+    const b = store.bot(under(e));
+    over = null;
+    if (!b || !view) return;
+    const files = Array.from(e.dataTransfer.files), run = view.d.now.bots[b.id].jobs.map((j) => noteRun(b, j, view!.d.tasks)).find((x) => x !== null);
+    if (store.peek !== b.id) store.openCard(b.id);
+    void store.attachFiles(b.id, files, run ?? undefined);
+  }
+
   function keydown(e: KeyboardEvent) {
     if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || (e.target as Element).closest?.("input, select, textarea") || document.querySelector("dialog[open]")) return;
     const by = ({ ArrowLeft: [60, 0], ArrowRight: [-60, 0], ArrowUp: [0, 60], ArrowDown: [0, -60] } as Record<string, [number, number]>)[e.key];
@@ -151,7 +171,8 @@
 <svelte:window onkeydown={keydown} />
 <svelte:document onvisibilitychange={() => { if (document.hidden) return; gap ??= Date.now(); refresh(); }} onfullscreenchange={() => { full = !!document.fullscreenElement; }} />
 
-<main class="main office" class:is-full={full} id="main" bind:this={main}>
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions: the card has a button for files -->
+<main class="main office" class:is-full={full} id="main" bind:this={main} ondragover={dragover} ondrop={drop} ondragleave={() => (over = null)}>
   <header class="of-head">
     <button type="button" class="btn-icon only-phone" aria-label="Back" onclick={() => store.back()}><Icon name="back" /></button>
     <h1>Office</h1>
@@ -165,7 +186,7 @@
       <div aria-hidden="true">{#each map?.rooms ?? [] as r (r.id)}<span class="of-sign" data-room={r.id} style:--x={r.X + EDGE + (r.X ? 3 : 0)} style:--y={r.Y + EDGE}>{r.name}</span>{/each}</div>
       <ul aria-label="Bots in the office">
         {#each (map && view?.bots) || [] as b (b.id)}{@const s = view!.st[b.id]}{@const word = bubble(s, view!.d)}
-          <li data-id={b.id} {@attach (el) => { li[b.id] = el; untrack(place); return () => { delete li[b.id]; }; }}>
+          <li data-id={b.id} class:is-over={over === b.id} {@attach (el) => { li[b.id] = el; untrack(place); return () => { delete li[b.id]; }; }}>
             <button type="button" class="bot" data-st={s.st} aria-expanded={store.peek === b.id}>
               <span class="nm">{#if b.person}{@const [first, ...more] = b.person.split(" ")}<b>{first}{#if more.length}<span class="more">{" "}{more.join(" ")}</span>{/if}</b>{/if}<span>{b.name}<span class="sr-only">, </span></span></span>
               <span class="bub-wrap">{#if word}<span class="bub"><svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(s.st)} /></svg><b>{word}{#if s.more}{" "}<span class="num">+{s.more}</span>{/if}</b></span>{/if}</span>
@@ -210,6 +231,7 @@
   /* The button covers the person; the bubble and the name hang from it. The words are text in the app's font, never pixels. */
   .bot { position: absolute; left: 0; bottom: calc(var(--s, 1) * -2px); translate: -50% 0; width: max(44px, calc(var(--s, 1) * 30px)); height: max(44px, calc(var(--s, 1) * 36px)); border-radius: var(--r-xs); cursor: pointer; }
   .bot:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; box-shadow: 0 0 0 5px var(--paper); }
+  .is-over .bot { outline: 3px dashed var(--paper); box-shadow: 0 0 0 3px var(--ink); background: color-mix(in srgb, var(--paper) 25%, transparent); }
   .nm { position: absolute; left: 50%; top: calc(100% + var(--drop, 0) * var(--s, 1) * 1px); translate: -50% 0; padding: 1px 6px; border-radius: 4px; font-size: var(--t-xs); font-weight: var(--w-semi); line-height: 16px; white-space: nowrap; max-width: 14ch; color: var(--paper); background: color-mix(in srgb, var(--ink) 85%, transparent); }
   .nm > * { display: block; overflow: hidden; text-overflow: ellipsis; text-align: center; } .nm b { font-weight: var(--w-bold); } .nm b + span { font-weight: var(--w-reg); }
   /* Where people are close to each other the first name is enough, and where there is no room for two lines it stands alone: the card says it all. */

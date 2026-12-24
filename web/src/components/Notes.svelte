@@ -5,6 +5,8 @@
   import { ask } from "../lib/confirm.svelte.ts";
   import { move } from "../lib/motion.ts";
   import { MAX_NOTE, noteState, type NoteMode } from "../lib/notes.ts";
+  import { parseAttachments } from "../lib/workspace.ts";
+  import Attachments from "./Attachments.svelte";
   import type { Bot } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
 
@@ -17,7 +19,8 @@
   const late = $derived(!!d?.late || (!running && !!d?.open && !!d.text.trim()));
   const offline = $derived(!store.online || store.stale);
   let later = $state<"after" | "restart">("after");
-  let area = $state<HTMLTextAreaElement>();
+  let area = $state<HTMLTextAreaElement>(), picker = $state<HTMLInputElement>();
+  const uploading = $derived(!!store.uploading[bot.id]);
   let opener = $state<HTMLButtonElement>();
   $effect(() => { store.wantNotes(bot.id); });
 
@@ -30,6 +33,12 @@
     const mode: NoteMode = live ? "live" : later, to = run, who = bot.id; // the props follow the open panel, the question below doesn't
     if (mode === "restart" && !(await ask({ title: `Stop ${bot.name} and start again?`, text: "What it is doing right now is cut off. It then goes on from there, with your note.", ok: "Stop and restart", danger: true }))) return;
     if (await store.sendNote(to, who, mode)) opener?.focus();
+  }
+  async function attach(e: Event) {
+    const input = e.currentTarget as HTMLInputElement, files = Array.from(input.files ?? []);
+    input.value = "";
+    await store.attachFiles(bot.id, files, run);
+    area?.focus();
   }
   function keydown(e: KeyboardEvent) {
     if (e.key === "Escape" && !e.isComposing) { e.preventDefault(); e.stopPropagation(); show(false); return; }
@@ -44,9 +53,9 @@
 <div class="notes">
   {#if list.length}
     <ul aria-label="Your notes to this run">
-      {#each list as n (n.id)}
+      {#each list as n (n.id)}{@const u = parseAttachments(n.text, bot.id)}
         <li data-st={n.state}>
-          <p class="n-text">{n.text}</p>
+          {#if u.items.length}<Attachments items={u.items} />{/if}{#if u.text}<p class="n-text">{u.text}</p>{/if}
           <p class="n-st"><Icon name={n.state === "read" ? "check" : n.state === "missed" ? "off" : "clock"} /><span>{noteState(n, running)}{#if n.next !== null && n.state !== "missed"}{" "}<button type="button" class="link" onclick={() => move("view", () => store.openTask(n.next!))}>#{n.next}</button>{/if}</span>
             {#if n.state === "missed"}<button type="button" class="link" onclick={() => store.noteToMessage(bot.id, n.text, thread)}>Write it as a message</button>{/if}</p>
         </li>
@@ -73,8 +82,10 @@
         {#if d.error}<p class="t-error" role="alert">{d.error}</p>{/if}
         <div class="row-btns">
           {#if late}<button type="button" class="btn" disabled={d.busy} onclick={() => store.noteToMessage(bot.id, d.text, thread, run)}>Write it as a message</button>
-          {:else}<button type="submit" class="btn n-send" disabled={!d.text.trim() || d.busy || offline}>{d.busy ? "Sending…" : live ? "Send note" : later === "after" ? "Leave note" : "Stop and restart…"}</button>{/if}
+          {:else}<button type="submit" class="btn n-send" disabled={!d.text.trim() || d.busy || uploading || offline}>{d.busy ? "Sending…" : live ? "Send note" : later === "after" ? "Leave note" : "Stop and restart…"}</button>{/if}
           <button type="button" class="btn-ghost" onclick={() => show(false)}>Close</button>
+          {#if !late}<input type="file" multiple hidden bind:this={picker} onchange={attach} /><button type="button" class="btn-icon n-att" aria-label="Attach files" title="Attach files" disabled={d.busy || uploading || offline} onclick={() => picker?.click()}><Icon name="attach" /></button>{/if}
+          {#if uploading}<span class="fine" role="status">Uploading…</span>{/if}
         </div>
       </form>
     {:else}
@@ -85,7 +96,7 @@
 {/if}
 
 <style>
-  .notes { display: grid; gap: 8px; min-width: 0; }
+  .notes, form { grid-template-columns: minmax(0, 1fr); } .notes { display: grid; gap: 8px; min-width: 0; }
   p, ul, fieldset { margin: 0; padding: 0; }
   ul { list-style: none; display: grid; gap: 8px; }
   li { padding: 8px 12px; border-left: 2px solid var(--line-strong); font-size: var(--t-sm); min-width: 0; }
@@ -96,10 +107,10 @@
   li[data-st="missed"] .n-st > span { color: var(--fail-ink); }
   form { display: grid; gap: 8px; padding: 12px; border-radius: var(--r-md); background: var(--bg-sunken); }
   form > label { font-size: var(--t-sm); font-weight: var(--w-med); }
-  textarea { width: 100%; min-height: 4.2em; max-height: 30vh; field-sizing: content; resize: vertical; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--bg); }
+  textarea { width: 100%; min-height: 4.2em; max-height: 30vh; field-sizing: content; resize: vertical; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--bg); overflow-wrap: anywhere; }
   fieldset { border: 0; display: grid; gap: 2px; font-size: var(--t-sm); }
   fieldset label { display: flex; align-items: center; gap: 8px; min-height: 28px; }
   .n-send { background: var(--signal); color: var(--on-signal); } .n-send:disabled { opacity: .5; }
-  .n-open { justify-self: start; }
+  .n-open { justify-self: start; } .n-att:disabled { opacity: .4; }
   @media (pointer: coarse) { fieldset label, .n-open, .n-st .link { min-height: var(--tap); } }
 </style>

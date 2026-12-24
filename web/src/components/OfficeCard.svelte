@@ -1,8 +1,8 @@
 <script lang="ts">
-  // The Office's card (ADR 0030): one Bot, or everyone as a list. Its buttons open other views; the one thing it changes is
-  // the person's name of a Bot. It never shows what a Bot is writing, a command, a prompt or a path: only titles, times, numbers and the
-  // reason of a failure.
-  import { tick } from "svelte";
+  // The Office's card (ADR 0030): one Bot, or everyone as a list. Here you answer it, write to it, stop it and see its screen, with the
+  // same parts and rules as the chat and the Bridge. Its own words never show what a Bot is writing, a command, a prompt or a path:
+  // only titles, times, numbers and the reason of a failure. The screen shows what it shows, so it is in here and never in the scene.
+  import { tick, untrack } from "svelte";
   import type { Attachment } from "svelte/attachments";
   import { store, EVERYONE } from "../lib/store.svelte.ts";
   import { getUsage, patchBot } from "../lib/api.ts";
@@ -10,13 +10,19 @@
   import { duration, HARNESS_NAMES, hhmm, modelName, shortly, tokens } from "../lib/format.ts";
   import { midnight } from "../lib/today.ts";
   import { newName } from "../lib/names.ts";
-  import { called, deptOf, inFull, type View } from "../lib/office.ts";
+  import { Hold } from "../lib/hold.svelte.ts";
+  import { called, deptOf, inFull, noteRun, type View } from "../lib/office.ts";
   import { person, sign } from "../lib/officeart.ts";
   import { ROOMS } from "../lib/officemap.ts";
   import { POSE } from "../lib/officestage.ts";
   import type { Job } from "../lib/bridge.ts";
   import type { Bot, UsageRow } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
+  import Notes from "./Notes.svelte";
+  import OfficeSay from "./OfficeSay.svelte";
+  import QuestionCard from "./QuestionCard.svelte";
+  import RunActs from "./RunActs.svelte";
+  import ScreenShot from "./ScreenShot.svelte";
 
   let { id, view }: { id: string; view: View } = $props();
   const { d, bots, st } = $derived(view);
@@ -36,6 +42,25 @@
   const project = $derived(store.projectName(store.projectOf(shown?.thread)) ?? mine?.project);
   const harness = $derived(mine?.route?.harness ?? mine?.harness ?? b?.harness ?? ""), model = $derived(mine?.route?.model ?? mine?.model ?? b?.model);
   const active = $derived(job ? d.doing[job.run ?? b?.run ?? 0]?.since ?? job.start : s?.last?.end);
+
+  // ---- What you can do ----
+  const cards = $derived(b?.pending ?? []), jobs = $derived(d.now.bots[id]?.jobs ?? []), offline = $derived(!store.online || store.stale);
+  const unsent = $derived(b ? store.unsentNotes(b, jobs) : []);
+  // Buttons come under the finger when the card opens, a question comes or goes, a job starts or ends. A tap meant for what was
+  // there before (the second of a double tap on the person) does nothing; a focus that was on what went away goes to the title.
+  const hold = new Hold(), acts = $derived([...cards.map((c) => c.id), ...jobs.map((j) => j.key)].join());
+  let doing = $state<HTMLElement>(), said = $state("");
+  let inside = false; // the last focus was in there: a button that is off, or gone, has already lost it
+  $effect.pre(() => {
+    void acts;
+    untrack(() => {
+      hold.start();
+      if (inside) void tick().then(() => { if (document.activeElement === document.body) document.getElementById("card-t")?.focus({ preventScroll: true }); });
+    });
+  });
+  /** The keyboard came up and the card got shorter: what you are writing in stays in sight. */
+  function keep() { const on = document.activeElement; if (doing?.contains(on)) (on!.closest("form") ?? on)!.scrollIntoView({ block: "nearest" }); }
+  async function answer(c: { id: number; options: string[] }, k: number) { if (await store.answer(id, c.id, k)) said = `${b?.name ?? "The Bot"} got your answer: ${c.options[k]}`; }
 
   let usage = $state<UsageRow[] | null>(null);
   const ended = $derived(s?.last?.key);
@@ -85,6 +110,9 @@
 {#snippet to(x: Bot)}<button type="button" class="lnk" onclick={() => store.openCard(x.id)}>{x.name}</button>{/snippet}
 {#snippet close()}<button type="button" class="btn-icon" aria-label="Close" onclick={() => store.closeSide()}><Icon name="close" /></button>{/snippet}
 
+<svelte:window onresize={keep} />
+<svelte:document onfocusin={(e) => { inside = !!doing?.contains(e.target as Node); }} />
+
 <section class="of-card" aria-labelledby="card-t">
   {#if id === EVERYONE}
     <header><div><h2 id="card-t" tabindex="-1">Everyone</h2></div>{@render close()}</header>
@@ -96,8 +124,19 @@
     <header><canvas width="32" height="32" aria-hidden="true" {@attach face(b)}></canvas><div><h2 id="card-t" tabindex="-1">{called(b)}</h2><p>{ROOMS[deptOf(b)].name}</p></div>{@render close()}</header>
     <div class="body">
       <p class="now" data-st={s.st}>{@render mark(s.st)}{inFull(s, d)}{#if s.since}<span class="num">{shortly(d.t - s.since)}</span>{/if}</p>
-      {#if b.pending?.length}<div class="msg">{#each b.pending as c (c.id)}<span>{c.title}</span>{/each}<button type="button" class="btn" onclick={() => move("view", () => store.decisions())}>Answer in Bridge</button></div>{/if}
       {#if s.error}<p class="msg err">{s.error}</p>{/if}
+      <div class="acts" bind:this={doing}>
+        {#each cards as c (c.id)}<QuestionCard botId={id} id={c.id} q={c} at={d.now.open.find((x) => x.id === c.id)?.at}
+          pile={{ off: offline || (!!c.approval && !store.password), ready: () => !hold.on, send: (k) => answer(c, k), dismiss: () => store.dismissCard(id, c.id) }} />{/each}
+        {#each jobs as j (j.key)}
+          {#if jobs.length > 1}<h3>{(j.task === null && b.aside?.find((x) => x.run === j.run)?.title) || title(j)}</h3>{/if}
+          <RunActs {j} bot={b} title={title(j)} hold={hold.on} />
+        {/each}
+        {#each unsent as run (run)}<Notes {run} bot={b} running={store.aside(b, run)} steers={store.aside(b, run) && !!b.steers} />{/each}
+        {#if !jobs.some((j) => noteRun(b, j, d.tasks) !== null)}<OfficeSay bot={b} hold={hold.on} sent={() => { said = `Sent to ${b.name}`; }} />{/if}
+        <p class="sr-only" role="status">{said}</p>
+      </div>
+      <ScreenShot bot={b} />
       <dl>
         <dt>Task</dt><dd>{#if !shown}—{:else if shown.task === null}In its chat{:else}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(shown.task!))}>{title(shown)}</button>{/if}{#if s.more}{" "}<span class="dim">and {s.more} more</span>{/if}</dd>
         <dt>Project</dt><dd>{project ?? "—"}</dd>
@@ -132,12 +171,13 @@
   header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 10px; padding: 14px 10px 10px 16px; background: var(--bg-raised); }
   canvas { width: 40px; height: 40px; image-rendering: pixelated; flex: none; } header canvas { width: 48px; height: 48px; border-radius: var(--r-sm); background: var(--bg-sunken); }
   header div { flex: 1; min-width: 0; } h2 { margin: 0; font-size: var(--t-lg); font-weight: var(--w-bold); line-height: 1.2; overflow-wrap: anywhere; } h2:focus { outline: none; } header p { margin: 2px 0 0; font-size: var(--t-sm); color: var(--fg-dim); }
-  .body { display: grid; gap: 14px; padding: 2px 16px 18px; } .body > * { margin: 0; }
+  .body, .acts { display: grid; grid-template-columns: minmax(0, 1fr); } .body { gap: 14px; padding: 2px 16px 18px; } .body > * { margin: 0; }
   .sign { width: 15px; height: 15px; fill: currentColor; flex: none; }
   .now { display: flex; align-items: center; gap: 8px; font-weight: var(--w-semi); } .now .sign { width: 18px; height: 18px; } .now .num { margin-left: auto; font-weight: var(--w-reg); color: var(--fg-dim); font-size: var(--t-sm); }
   :is(.now, .all button)[data-st="waiting_user"] { --st: var(--attn-ink); } :is(.now, .all button)[data-st="error"] { --st: var(--fail-ink); }
   .now { color: var(--st, var(--fg)); } .all :is(small, .sign) { color: var(--st, var(--fg-dim)); }
   .msg { display: grid; gap: 8px; justify-items: start; padding: 10px 12px; border-radius: var(--r-sm); background: var(--attn-soft); font-size: var(--t-sm); overflow-wrap: anywhere; } .err { background: var(--fail-soft); }
+  .acts { gap: 10px; } .acts h3 { margin: 4px 0 0; overflow-wrap: anywhere; } .acts :global(.ask) { margin: 0; padding: 14px; } .acts :global(.ask-opts .opt) { flex: 1 1 auto; } .acts :global(.btn-ghost:disabled), .acts :global(:is(.btn, .opt):disabled) { opacity: .45; cursor: default; }
   dl { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 7px 12px; font-size: var(--t-sm); } dt, .dim, .past :is(time, .r) { color: var(--fg-dim); } dd { margin: 0; overflow-wrap: anywhere; }
   .nick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } .nick label { flex: 1 0 100%; font-size: var(--t-sm); font-weight: var(--w-semi); } .nick .input { flex: 1; min-width: 0; } .nick .input[aria-invalid="true"] { border-color: var(--fail-ink); } .nick p { flex: 1 0 100%; margin: 0; overflow-wrap: anywhere; } .bad { font-size: var(--t-sm); color: var(--fail-ink); }
   dl + dl, .nick, .past { padding-top: 14px; border-top: 1px solid var(--line); }
@@ -147,6 +187,8 @@
   .all { padding: 0 8px 12px; } .all button { width: 100%; display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 52px; padding: 4px 10px 4px 6px; border-radius: var(--r-sm); text-align: left; }
   .all button:hover { background: var(--bg-hover); } .all span { display: grid; min-width: 0; } .all b { font-weight: var(--w-semi); overflow-wrap: anywhere; } small { font-size: var(--t-sm); }
   @container stage (max-width: 620px) and (min-height: 420px) { .of-card { top: auto; left: 0; right: 0; bottom: 0; width: 100%; max-height: 62%; border-radius: var(--r-lg) var(--r-lg) 0 0; padding-bottom: env(safe-area-inset-bottom); } }
+  /* A keyboard is open, or the phone lies on its side: the card takes what is left. */
+  @container stage (max-width: 620px) and (max-height: 419.98px) { .of-card { inset: 0; width: 100%; max-height: 100%; border-radius: 0; animation: none; } }
   @media (max-width: 720px) { .nick .input { font-size: 16px; } } /* no zoom on iOS focus */
-  @media (pointer: coarse) { :is(.btn, .nick .input) { min-height: var(--tap); } .lnk { min-height: var(--tap); display: inline-flex; align-items: center; margin-block: -12px; } }
+  @media (pointer: coarse) { .acts :global(kbd) { display: none; } :is(.btn, .nick .input) { min-height: var(--tap); } .lnk { min-height: var(--tap); display: inline-flex; align-items: center; margin-block: -12px; } }
 </style>
