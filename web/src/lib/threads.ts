@@ -7,10 +7,10 @@ export const WORD = { wait: "Needs you", work: "Working", next: "Up next", done:
 export type ThreadState = keyof typeof WORD;
 
 /** "Up next": nothing works on it, and the chat it was opened in is busy with another one, so its message waits for its turn. */
-export function stateOf(t: Thread, owner: Pick<Bot, "working" | "thread"> | undefined): ThreadState {
+export function stateOf(t: Thread, owner: Pick<Bot, "working" | "thread" | "aside"> | undefined): ThreadState {
   if (t.state === "waits") return "wait";
   if (t.state === "closed") return "done";
-  return !t.openTasks && owner?.working && owner.thread != null && owner.thread !== t.id ? "next" : "work";
+  return !t.openTasks && !owner?.aside?.some((x) => x.thread === t.id) && owner?.working && owner.thread != null && owner.thread !== t.id ? "next" : "work";
 }
 
 const RANK: Record<ThreadState, number> = { wait: 0, work: 1, next: 1, done: 2 };

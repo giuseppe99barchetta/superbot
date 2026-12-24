@@ -264,6 +264,7 @@ async fn main() {
         .route("/messages/{id}/thread", axum::routing::put(threads::move_turn))
         .route("/messages/{id}/withdraw", post(withdraw))
         .route("/runs/{id}/notes", post(add_note))
+        .route("/runs/{id}/pass", post(pass_on))
         .route("/bots/{id}/notes", get(list_notes))
         .route("/day", get(show_day))
         .route("/tasks", get(list_tasks))
@@ -939,7 +940,7 @@ async fn show_day(State(app): State<AppState>, Extension(User(user)): Extension<
     live.retain(|r| r["from"].as_i64() <= Some(until));
     let read = |e: rusqlite::Error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't read: {e}"));
     let mut runs = app.db.chat_runs(since, until).map_err(read)?;
-    live.retain(|l| !runs.iter().any(|r| r["bot"] == l["bot"] && r["to"].as_i64() >= Some(now)));
+    live.retain(|l| !runs.iter().any(|r| r["run"] == l["run"] && r["to"].as_i64() >= Some(now)));
     // At most 1000 in all, and the ones going on are always there.
     let over = (runs.len() + live.len()).saturating_sub(1000).min(runs.len());
     runs.drain(..over);
@@ -1059,6 +1060,17 @@ async fn add_note(State(app): State<AppState>, Path(id): Path<i64>, Extension(Us
     let mode = v["mode"].as_str().filter(|m| ["live", "after", "restart"].contains(m)).ok_or_else(|| bad("mode must be live, after or restart"))?;
     let n = app.note(id, text, mode, client_id(&v)?).map_err(|(code, why)| ApiError(StatusCode::from_u16(code).unwrap(), why))?;
     Ok((StatusCode::CREATED, Json(json!(n))))
+}
+
+/// `botctl pass <id>`: a Bot gives the user's message it is answering to its run `id` that stepped aside, as a note:
+/// `{from, run, key}`. The words are the stored ones: a Bot can't write a note of its own.
+async fn pass_on(State(app): State<AppState>, Path(id): Path<i64>, Json(v): Json<Value>) -> Result<String, ApiError> {
+    let (bot, run) = (v["from"].as_str().unwrap_or_default(), v["run"].as_i64().unwrap_or(0));
+    if !app.owns_run(bot, run, v["key"].as_str().unwrap_or_default()) {
+        return Err(forbidden());
+    }
+    app.pass(bot, id, run).map_err(|(code, why)| ApiError(StatusCode::from_u16(code).unwrap(), why))?;
+    Ok(format!("Run #{id} gets the user's message, word for word."))
 }
 
 /// The last 100 notes to a Bot's runs. The user's words: never for a Bot.
@@ -1411,9 +1423,16 @@ async fn put_settings(State(app): State<AppState>, Extension(user): Extension<Us
     Ok(settings_view(&app))
 }
 
-async fn cancel_task(State(app): State<AppState>, Path(id): Path<i64>, body: Option<Json<Value>>) -> Res {
-    let task = app.db.task(id).ok_or_else(|| not_found("Task"))?;
-    if body.is_some_and(|Json(v)| v["from"].as_str().is_some_and(|from| from != task.asker_id)) {
+/// Also a chat's run that stepped aside: by its Bot, or by the user.
+async fn cancel_task(State(app): State<AppState>, Path(id): Path<i64>, Extension(User(user)): Extension<User>, headers: header::HeaderMap, body: Option<Json<Value>>) -> Res {
+    let from = body.as_ref().and_then(|Json(v)| v["from"].as_str());
+    let Some(task) = app.db.task(id) else {
+        if from.is_none() && !user_view(user, &headers) {
+            return Err(forbidden());
+        }
+        return if app.cancel_aside(id, from) { Ok(Json(json!({ "ok": true, "aside": true }))) } else { Err(not_found("Task")) };
+    };
+    if from.is_some_and(|from| from != task.asker_id) {
         return Err(bad("Only the Bot that asked for this task can cancel it"));
     }
     app.cancel(id).map_err(bad)?;

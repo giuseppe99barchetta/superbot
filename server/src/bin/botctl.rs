@@ -34,7 +34,9 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
   botctl tasks                                     List the tasks you handed out
   botctl tasks --all                               List every Bot's open tasks and the last 50 finished, one line each
   botctl task <id>                                 Show one task with its full result
-  botctl cancel <id>                               Cancel a task you handed out
+  botctl cancel <id>                               Cancel a task you handed out, or a run of yours that goes on beside this one
+  botctl pass <id>                                 Give the user's message you are answering, word for word, to a run of yours
+                                                   that goes on beside this one
   botctl usage [--since 24h]                       Tokens used per Bot and harness (since: 30m, 24h, 7d)
   botctl escalate [--signal complexity_limit] "<why>"
                                                    Inside a routed task: ask for a stronger model, then finish your turn
@@ -229,7 +231,15 @@ fn run(args: &[String]) -> Result<String, String> {
         ["task", id] => api("GET", &format!("/api/tasks/{}", id.trim_start_matches('#')), None),
         ["cancel", id] => {
             let (id, body) = (id.trim_start_matches('#'), format!("{{\"from\":{}}}", json_str(&bot)));
-            api("POST", &format!("/api/tasks/{id}/cancel"), Some(body)).map(|_| format!("Cancelling task #{id}. Its outcome arrives as a new message."))
+            api("POST", &format!("/api/tasks/{id}/cancel"), Some(body)).map(|out| match out.contains("\"aside\"") {
+                true => format!("Stopping your run #{id}."),
+                false => format!("Cancelling task #{id}. Its outcome arrives as a new message."),
+            })
+        }
+        ["pass", id] => {
+            let id = id.trim_start_matches('#').parse::<i64>().map_err(|_| "Usage: botctl pass <id>")?;
+            let key = std::env::var("BOT_RUN_KEY").unwrap_or_default();
+            api("POST", &format!("/api/runs/{id}/pass"), Some(format!("{{\"from\":{},\"key\":{}{}}}", json_str(&bot), json_str(&key), run_field())))
         }
         ["usage"] => usage("24h"),
         ["usage", "--since", since] => usage(since),

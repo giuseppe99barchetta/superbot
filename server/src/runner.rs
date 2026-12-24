@@ -1,4 +1,5 @@
-//! Runs Bots. Each has one conversation, which handles one message at a time, the user's first.
+//! Runs Bots. Each has one conversation, which handles one message at a time, the user's first. A run that holds up the
+//! next message steps aside and ends by itself (ADR 0032).
 //! Tasks from other Bots run next to it as workers, each in its own session. Builds the system
 //! prompt (identity, rules, memory), streams harness events to the web app, and saves replies.
 
@@ -99,6 +100,14 @@ struct Run {
     offered: Vec<i64>,
     /// It takes no more notes of any kind.
     ended: bool,
+    /// The harness session it works in, once it is known.
+    session: Option<String>,
+    /// What that session had cost when this run began, if known: a copy of it starts from there.
+    base: Option<f64>,
+    /// It answered, and only waits for commands it left in the background.
+    parked: bool,
+    /// It stepped aside: it's in `Chat::asides`, and the conversation goes on without it.
+    aside: bool,
 }
 
 /// The user's notes on their way to a harness at work.
@@ -115,7 +124,7 @@ struct Inbox {
 impl Run {
     fn new(message: i64, screen: bool, steers: bool) -> Run {
         let key = crate::random_hex(16);
-        Run { message, screen, key, abort: watch::channel(None).0, status: "Thinking".into(), does: "thinking", does_since: now(), tools: 0, retry_at: None, since: now(), active_at: now(), draft: String::new(), draft_sent_at: 0, draft_shown: false, inbox: steers.then(Inbox::default), told: false, offered: Vec::new(), ended: false }
+        Run { message, screen, key, abort: watch::channel(None).0, status: "Thinking".into(), does: "thinking", does_since: now(), tools: 0, retry_at: None, since: now(), active_at: now(), draft: String::new(), draft_sent_at: 0, draft_shown: false, inbox: steers.then(Inbox::default), told: false, offered: Vec::new(), ended: false, session: None, base: None, parked: false, aside: false }
     }
 
     /// For a harness that starts: the notes that came before it, then those to come.
@@ -144,6 +153,10 @@ impl Run {
 /// How a message ended: a task status and, unless "done", why.
 type End = (&'static str, Option<String>);
 
+/// How many runs of a conversation may go on beside the one at work.
+const MAX_ASIDES: usize = 2;
+const PARKED: &str = "Waiting for a background command";
+const HIDDEN: &str = "not shown: it may hold a secret";
 const DELETED: &str = "The Bot was deleted.";
 /// Why a run stops for a note with mode "restart".
 const NOTE: &str = "note";
@@ -164,6 +177,28 @@ struct Chat {
     queue: VecDeque<Message>,
     draining: bool,
     run: Option<Run>,
+    /// Runs that stepped aside and go on by themselves (ADR 0032).
+    asides: Vec<Run>,
+}
+
+impl Chat {
+    fn runs(&self) -> impl Iterator<Item = &Run> {
+        self.run.iter().chain(&self.asides)
+    }
+}
+
+/// A command of the harness: only as the first thing it reads.
+fn is_command(m: &Message) -> bool {
+    m.role == "user" && m.text.starts_with('/')
+}
+
+/// Does the conversation's run make room for `next`, the first in its queue? At once if it only waits for a command it left
+/// in the background; for the user, also while it works, once both the message and the run are `after` seconds old. 0: never.
+/// `later`: the message is a note left for the end of a run that goes on.
+fn makes_room(run: &Run, asides: usize, forks: bool, next: &Message, later: bool, after: i64, at: i64) -> bool {
+    let old = |since: i64| at - since >= after * 1000;
+    after > 0 && forks && asides < MAX_ASIDES && !run.ended && run.abort.borrow().is_none() && !later && !is_command(next)
+        && (run.parked || (next.role == "user" && old(next.created_at) && old(run.since)))
 }
 
 /// A task at work: the Bot's identity and memory, in a session of its own.
@@ -247,11 +282,11 @@ impl State {
         if let Some(w) = self.workers.get_mut(&message) {
             return Some(&mut w.run);
         }
-        self.chats.values_mut().filter_map(|c| c.run.as_mut()).find(|r| r.message == message)
+        self.chats.values_mut().flat_map(|c| c.run.iter_mut().chain(&mut c.asides)).find(|r| r.message == message)
     }
 
     fn uses_screen(&self, bot_id: &str) -> bool {
-        self.chats.get(bot_id).and_then(|c| c.run.as_ref()).is_some_and(|r| r.screen) || self.workers.values().any(|w| w.bot == bot_id && w.run.screen)
+        self.chats.get(bot_id).is_some_and(|c| c.runs().any(|r| r.screen)) || self.workers.values().any(|w| w.bot == bot_id && w.run.screen)
     }
 
     /// May this task start now? `primary` is the Bot whose chat must never wait, so it takes no place.
@@ -270,12 +305,12 @@ impl State {
 
     /// How many places of `max_workers` are taken: conversations take one too.
     fn taken(&self, primary: &str) -> usize {
-        self.workers.values().filter(|w| !w.nested).count() + self.chats.iter().filter(|(id, c)| *id != primary && c.run.is_some()).count()
+        self.workers.values().filter(|w| !w.nested).count() + self.chats.iter().filter(|(id, _)| *id != primary).map(|(_, c)| c.runs().count()).sum::<usize>()
     }
 
     /// Every run at work, conversations too.
     fn runs(&self) -> Vec<load::Run> {
-        let chats = self.chats.iter().filter_map(|(id, c)| Some((id, c.run.as_ref()?)));
+        let chats = self.chats.iter().flat_map(|(id, c)| c.runs().map(move |r| (id, r)));
         chats.chain(self.workers.values().map(|w| (&w.bot, &w.run))).map(|(bot, r)| load::Run { id: r.message, bot: bot.clone(), screen: r.screen }).collect()
     }
 
@@ -287,7 +322,7 @@ impl State {
 
     /// How many things this Bot is doing.
     fn active(&self, bot_id: &str) -> usize {
-        self.chats.get(bot_id).is_some_and(|c| c.run.is_some()) as usize + self.workers.values().filter(|w| w.bot == bot_id).count()
+        self.chats.get(bot_id).map_or(0, |c| c.runs().count()) + self.workers.values().filter(|w| w.bot == bot_id).count()
     }
 }
 
@@ -354,12 +389,12 @@ impl App {
     /// `run` is the message that the Bot's command belongs to. None = its conversation.
     pub fn caller(&self, bot_id: &str, run: Option<i64>) -> Result<Caller, String> {
         let st = self.state();
-        let chat = st.chats.get(bot_id).and_then(|c| c.run.as_ref()).map(|r| r.message);
+        let chat = st.chats.get(bot_id);
         let worker = run.is_some_and(|id| st.workers.get(&id).is_some_and(|w| w.bot == bot_id));
-        if run.is_some() && !worker && run != chat {
+        if run.is_some_and(|id| !worker && !chat.is_some_and(|c| c.runs().any(|r| r.message == id))) {
             return Err("This run has already ended".into());
         }
-        Ok(Caller { run: if worker { run } else { chat }, worker })
+        Ok(Caller { run: run.or_else(|| Some(chat?.run.as_ref()?.message)), worker })
     }
 
     /// Is the caller a task that another task asked for?
@@ -389,6 +424,10 @@ impl App {
     fn user_view_in(&self, st: &State, b: &Bot) -> Value {
         let mut v = self.bot_view_in(st, b);
         v["person"] = json!(b.person);
+        // The titles are the user's words, as in the list of threads.
+        for x in v["aside"].as_array_mut().into_iter().flatten() {
+            x["title"] = json!(x["run"].as_i64().and_then(|id| self.db.message(id)).map(|m| self.run_title(&m)));
+        }
         // Without a password nobody is identified: whoever listens may be a Bot.
         if crate::PASSWORD.get().is_some_and(|p| !p.is_empty()) {
             v["seenAt"] = json!(self.db.kv(&format!("seen:{}", b.id)));
@@ -425,6 +464,8 @@ impl App {
         }
         v["pending"] = json!(pending);
         v["steers"] = json!(self.steers(&b.harness));
+        let asides = st.chats.get(&b.id).into_iter().flat_map(|c| &c.asides);
+        v["aside"] = asides.map(|r| json!({ "run": r.message, "thread": self.db.message(r.message).map(|m| m.thread), "status": r.status, "since": r.since })).collect();
         if let Some(run) = st.chats.get(&b.id).and_then(|c| c.run.as_ref()) {
             v["working"] = json!(true);
             v["run"] = json!(run.message);
@@ -449,8 +490,8 @@ impl App {
     /// The chats that run now, as `Db::chat_runs` gives the ones that ended.
     pub fn chats_now(&self) -> Vec<Value> {
         let st = self.state();
-        let runs = st.chats.iter().filter_map(|(bot, c)| Some((bot, c.run.as_ref()?)));
-        runs.map(|(bot, r)| json!({ "bot": bot, "from": r.since, "to": null, "costUsd": null, "thread": self.db.message(r.message).map(|m| m.thread), "failed": false })).collect()
+        let runs = st.chats.iter().flat_map(|(bot, c)| c.runs().map(move |r| (bot, r)));
+        runs.map(|(bot, r)| json!({ "bot": bot, "run": r.message, "from": r.since, "to": null, "costUsd": null, "thread": self.db.message(r.message).map(|m| m.thread), "failed": false })).collect()
     }
 
     /// What each Bot spent today (API-equivalent), from midnight local time.
@@ -601,6 +642,10 @@ impl App {
         let bot_id = msg.bot_id.clone();
         let s = st.chats.entry(bot_id.clone()).or_default();
         insert(&mut s.queue, msg);
+        self.start_drain(s, bot_id);
+    }
+
+    fn start_drain(self: &Arc<Self>, s: &mut Chat, bot_id: String) {
         if !s.draining {
             s.draining = true;
             let app = self.clone();
@@ -619,37 +664,161 @@ impl App {
         loop {
             // The previous run ends and the next one begins under one lock: nothing is dropped,
             // and whoever looks for a message finds it either queued or running.
-            let (msg, abort) = {
+            let (msg, abort, beside) = {
                 let mut st = self.state();
-                let screen = !st.workers.values().any(|w| w.bot == bot_id && w.run.screen);
                 let Some(s) = st.chats.get_mut(&bot_id) else { return };
                 s.run = None;
+                let screen = !st.uses_screen(&bot_id);
+                let Some(s) = st.chats.get_mut(&bot_id) else { return };
                 if self.closing.load(Ordering::SeqCst) {
                     return; // left as is: the next start picks it up
                 }
-                let Some(msg) = s.queue.pop_front() else {
-                    st.chats.remove(&bot_id);
+                // A note left for the end of a run that stepped aside waits for that; `leave` starts the queue again.
+                let next = s.queue.iter().position(|m| !self.is_for_later(s, m));
+                let Some(msg) = next.and_then(|i| s.queue.remove(i)) else {
+                    s.draining = false;
+                    if s.asides.is_empty() {
+                        st.chats.remove(&bot_id);
+                    }
                     self.send(json!({ "type": "status", "botId": bot_id, "working": false, "active": st.active(&bot_id) }));
                     drop(st);
                     self.push_bot(&bot_id);
                     return self.schedule(); // it made room
                 };
                 let msg = self.db.message(msg.id).unwrap_or(msg); // it may have moved to another thread while it waited
-                let steers = self.db.bot(&bot_id).is_some_and(|b| self.steers(&b.harness));
-                let run = Run::new(msg.id, screen, steers);
+                let bot = self.db.bot(&bot_id);
+                let steers = bot.as_ref().is_some_and(|b| self.steers(&b.harness));
+                let run = Run { session: bot.and_then(|b| b.session_id), ..Run::new(msg.id, screen, steers) };
                 let abort = run.abort.clone();
                 s.run = Some(run);
+                let beside = !s.asides.is_empty();
                 self.cfg.load.publish(&st.work());
                 self.send(json!({ "type": "status", "botId": bot_id, "working": true, "status": "Thinking", "thread": msg.thread, "run": msg.id, "active": st.active(&bot_id) }));
-                (msg, abort)
+                (msg, abort, beside)
             };
-            self.db.set_status(msg.id, "running");
-            let end = self.work(&bot_id, &msg, None, abort).await;
-            if !self.closing.load(Ordering::SeqCst) {
-                self.db.set_status(msg.id, "done");
-                self.restart_chat(&msg, end.0);
-            } // else left "running": the next start reports it
+            if beside {
+                self.push_bot(&bot_id); // with the run that just stepped aside
+            }
+            let id = msg.id;
+            let mut turn = Box::pin(self.clone().turn(bot_id.clone(), msg, abort));
+            while tokio::time::timeout(Duration::from_secs(1), &mut turn).await.is_err() {
+                if self.step_aside(&bot_id) {
+                    let (app, bot) = (self.clone(), bot_id.clone());
+                    tokio::spawn(async move {
+                        if tokio::spawn(turn).await.is_err() {
+                            eprintln!("runner: run {id} of {bot}, which had stepped aside, stopped on an internal error");
+                        }
+                        app.leave(&bot, id);
+                    });
+                    break;
+                }
+            }
         }
+    }
+
+    /// One message of the conversation, to the end of its harness.
+    async fn turn(self: Arc<Self>, bot_id: String, msg: Message, abort: watch::Sender<AbortReason>) {
+        self.db.set_status(msg.id, "running");
+        let end = self.work(&bot_id, &msg, None, abort).await;
+        if !self.closing.load(Ordering::SeqCst) {
+            self.db.set_status(msg.id, "done");
+            self.restart_chat(&msg, end.0);
+        } // else left "running": the next start reports it
+    }
+
+    /// Does this message bring a note left for the end of a run that still goes on?
+    fn is_for_later(&self, s: &Chat, m: &Message) -> bool {
+        self.db.noted_run(m.id).is_some_and(|run| s.runs().any(|r| r.message == run))
+    }
+
+    /// Lets the conversation go on without the run at work, if that holds up the next message (ADR 0032).
+    fn step_aside(&self, bot_id: &str) -> bool {
+        let mut st = self.state();
+        let Some(s) = st.chats.get_mut(bot_id) else { return false };
+        let (Some(run), Some(next)) = (&s.run, s.queue.front()) else { return false };
+        let forks = self.db.bot(bot_id).and_then(|b| adapters::get(&b.harness)).is_some_and(|a| a.forks());
+        let after = settings::get(&self.db, "parallel_after");
+        if self.closing.load(Ordering::SeqCst) || !makes_room(run, s.asides.len(), forks, next, self.is_for_later(s, next), after, now()) {
+            return false;
+        }
+        // What it says from here on is told to a later run, also after a restart: see `beside`.
+        self.db.set_kv(&format!("aside:{}", run.message), self.db.last_id());
+        if let Some(run) = s.run.take() {
+            s.asides.push(Run { aside: true, ..run });
+        }
+        true
+    }
+
+    /// A run that had stepped aside is over.
+    fn leave(self: &Arc<Self>, bot_id: &str, run: i64) {
+        {
+            let mut st = self.state();
+            if let Some(s) = st.chats.get_mut(bot_id) {
+                s.asides.retain(|r| r.message != run);
+                if !s.queue.is_empty() {
+                    self.start_drain(s, bot_id.into());
+                } else if !s.draining && s.asides.is_empty() {
+                    st.chats.remove(bot_id);
+                }
+            }
+        }
+        self.push_bot(bot_id);
+        self.schedule();
+    }
+
+    /// What a run handles, in a few words.
+    fn run_title(&self, m: &Message) -> String {
+        match m.reply_to.filter(|_| m.role == "reply") {
+            Some(task) => format!("The result of task #{task}"),
+            None => crate::db::thread_title(m),
+        }
+    }
+
+    /// What a turn of the conversation hears first about the runs that stepped aside: those still at work, and what the ended
+    /// ones said since, which its session doesn't have. Also the ids of the second kind: once a session has them, they are told.
+    fn beside(&self, msg: &Message) -> (String, Vec<i64>) {
+        // The runs first: one that ends meanwhile still counts as at work, and is told the next time.
+        let live: HashMap<i64, (i64, bool)> = self.state().chats.get(&msg.bot_id).into_iter().flat_map(|c| &c.asides).map(|r| (r.message, (r.since, r.parked))).collect();
+        let asides = self.db.asides(&msg.bot_id);
+        if asides.is_empty() || is_command(msg) {
+            return Default::default();
+        }
+        let secrets = crate::recall::secret_values(self);
+        let clean = |s: &str| if crate::threads::sensitive(s, &secrets) { HIDDEN.to_string() } else { s.split_whitespace().collect::<Vec<_>>().join(" ").replace('"', "'") };
+        let (mut text, mut work, mut told) = (String::new(), String::new(), Vec::new());
+        for (m, since) in asides {
+            if let Some((start, parked)) = live.get(&m.id) {
+                let title = if crate::threads::sensitive(&m.text, &secrets) { HIDDEN.into() } else { clean(&self.run_title(&m)) };
+                let at = DateTime::from_timestamp_millis(*start).unwrap_or_default().with_timezone(&Local).format("%H:%M");
+                work += &format!("- #{} \"{title}\", since {at}: {}\n", m.id, if *parked { "waiting for a background command" } else { "working" });
+                continue;
+            }
+            let about = match m.role.as_str() {
+                "user" => format!("The user had asked: \"{}\"", clean(&m.text).chars().take(300).collect::<String>()),
+                _ => format!("It was about: \"{}\"", clean(&self.run_title(&m))),
+            };
+            let said = self.db.said_since(m.id, since).into_iter().map(|t| if crate::threads::sensitive(&t, &secrets) { format!("({HIDDEN})") } else { t }).collect::<Vec<_>>().join("\n\n");
+            let said = if said.is_empty() { "nothing more".into() } else { tail(&said, 4000) };
+            text += &format!("[Meanwhile another run of yours ended. {about} (#{}). What you told them since:\n{said}]\n\n", m.id);
+            told.push(m.id);
+        }
+        if !work.is_empty() {
+            let pass = if msg.role == "user" { " If it changes that work, run `botctl pass <id>`: that run gets the user's words." } else { "" };
+            text += &format!(
+                "[You are still at work on earlier requests, each in a run of its own that goes on by itself:\n{work}If your history says their commands were stopped, interrupted or have an unknown outcome, that is not so: they are still running. Never run, repeat, check on or undo that work; you will hear how it ended. Answer the message below.{pass} To stop it: `botctl cancel <id>`. Save lasting facts only with `botctl remember`.]\n\n"
+            );
+        }
+        (text, told)
+    }
+
+    /// Only the conversation's run at work draws in the chat. False: this one stepped aside, and shows with its Bot.
+    fn live(&self, run: i64, v: Value) -> bool {
+        self.with_run(run, |r| {
+            if !r.aside {
+                self.send(v);
+            }
+            !r.aside
+        })
     }
 
     /// Puts saved settings in force. A higher limit starts queued tasks now; a lower one stops nothing.
@@ -759,7 +928,7 @@ impl App {
         Mine {
             work: st.work(),
             tasks: st.workers.len() as u64,
-            chats: st.chats.values().filter(|c| c.run.is_some()).count() as u64,
+            chats: st.chats.values().map(|c| c.runs().count() as u64).sum(),
             busy: st.runs().into_iter().map(|r| r.bot).collect(),
             waits,
             taken: st.taken(&primary) as u64,
@@ -934,14 +1103,25 @@ impl App {
 
         let prompt = if msg.role == "reply" { prompt } else { self.project_note(&bot, msg.thread) + &prompt };
         // Only a pointer: the text itself comes from the server, so nobody can write one here. A command of the harness must stay first.
-        let approved = !(msg.role == "user" && msg.text.starts_with('/')) && !self.db.grants(msg.thread, now()).is_empty();
+        let approved = !is_command(msg) && !self.db.grants(msg.thread, now()).is_empty();
         let prompt = if approved { format!("(The user approved something in advance for this request: run \"botctl approved\" to read it.)\n{prompt}") } else { prompt };
 
-        // A task never touches the session of the Bot's conversation.
-        let save_session = |s: Option<String>| match dir {
-            Some(_) => self.db.set_task_session(msg.id, s.as_deref()),
-            None => self.db.update_bot(&bot.id, BotPatch { session_id: Some(s), ..Default::default() }),
-        };
+        let (beside, mut told) = if dir.is_none() { self.beside(msg) } else { Default::default() };
+        let prompt = beside + &prompt;
+
+        // Neither a task nor a run that stepped aside touches the session of the Bot's conversation. Under the state lock, so
+        // whoever comes next sees both the session and who uses it. True: what this run was told is in the conversation's session.
+        let save_session = |s: Option<String>| self.with_run(msg.id, |r| {
+            if r.session != s {
+                match dir {
+                    Some(_) => self.db.set_task_session(msg.id, s.as_deref()),
+                    None if !r.aside => self.db.update_bot(&bot.id, BotPatch { session_id: Some(s.clone()), ..Default::default() }),
+                    None => {}
+                }
+                r.session = s;
+            }
+            !r.aside
+        });
         let (mut session, model) = match task {
             Some(t) => (t.session_id, t.model.or(route.map(|r| r.model)).or(bot.model.clone())),
             None => (bot.session_id.clone(), bot.model.clone()),
@@ -950,6 +1130,17 @@ impl App {
             session = None; // a session id never moves to a new session, nor between harnesses (start_task)
         }
         for attempt in 0..2 {
+            // Another run still works in this session: go on in a copy of it.
+            let used = session.as_ref().filter(|_| dir.is_none()).and_then(|s| self.in_use(msg.id, s));
+            let fork_to = used.map(|_| adapters::new_uuid());
+            let base = match (used, &session) {
+                _ if dir.is_some() => None,
+                (Some(base), _) => base,
+                (None, Some(s)) => self.db.session_cost(s),
+                (None, None) => Some(0.0),
+            };
+            let copied = fork_to.as_ref().and_then(|_| self.db.prompt_seen(session.as_ref()?));
+            self.with_run(msg.id, |r| (r.session, r.base) = (session.clone().filter(|_| fork_to.is_none()), base));
             let mut env = HashMap::from([
                 ("BOT_ID".to_string(), bot.id.clone()),
                 ("BOT_RUN".to_string(), msg.id.to_string()),
@@ -1015,6 +1206,7 @@ impl App {
                 prompt: prompt_now,
                 system,
                 session_id: session.clone(),
+                fork_to: fork_to.clone(),
                 cwd: dir.unwrap_or(&self.cfg.workspace).to_path_buf(),
                 model: model.clone(),
                 effort: effort.clone(),
@@ -1039,11 +1231,22 @@ impl App {
             let mut got_session = false;
             adapters::run(adapters::get(&bot.harness).unwrap(), input, abort.clone(), |e| { heard = true; match e {
                 AgentEvent::Session(s) => {
-                    if session.as_ref() != Some(&s) {
-                        save_session(Some(s.clone()));
-                        session = Some(s);
+                    if save_session(Some(s.clone())) {
+                        told.drain(..).for_each(|id| self.db.del_kv(&format!("aside:{id}")));
                     }
+                    if let Some(seen) = &copied {
+                        self.db.set_prompt_seen(&s, seen); // the copy knows what the session it comes from was told
+                    }
+                    session = Some(s);
                     got_session = true;
+                }
+                AgentEvent::Parked => {
+                    self.with_run(msg.id, |r| (r.parked, r.status) = (true, PARKED.into()));
+                    if dir.is_some() {
+                        self.push_task(msg.id);
+                    } else if !self.live(msg.id, json!({ "type": "status", "botId": id, "working": true, "status": PARKED })) {
+                        self.push_bot(&id);
+                    }
                 }
                 AgentEvent::NoteRead(uuid) => self.note_read(msg.id, &uuid),
                 AgentEvent::Answered { stuck } => self.with_run(msg.id, |r| {
@@ -1073,7 +1276,9 @@ impl App {
                         }
                     });
                     match (out, dir) {
-                        (Some(text), None) => self.send(json!({ "type": "draft", "botId": id, "text": text })),
+                        (Some(text), None) => {
+                            self.live(msg.id, json!({ "type": "draft", "botId": id, "text": text }));
+                        }
                         (Some(text), Some(_)) => self.send(json!({ "type": "taskDraft", "id": msg.id, "bot": id, "text": text })),
                         _ => {}
                     }
@@ -1098,20 +1303,20 @@ impl App {
                     self.tool_use(msg.id, &id, dir.is_some(), Some(does));
                     let status = tool_label(&name, &detail);
                     self.with_run(msg.id, |r| (r.status, r.active_at, r.told) = (status.clone(), now(), true));
-                    if dir.is_none() {
-                        self.send(json!({ "type": "status", "botId": id, "working": true, "status": status }));
-                    } else {
+                    if dir.is_some() {
                         self.push_task(msg.id);
+                    } else if !self.live(msg.id, json!({ "type": "status", "botId": id, "working": true, "status": status })) {
+                        self.push_bot(&id);
                     }
                 }
                 AgentEvent::Retrying(r) => {
                     let at = r.as_ref().and_then(|r| r.wait_ms).map(|ms| now().saturating_add_unsigned(ms));
                     let status = r.map_or("Thinking".into(), |r| retry_label(&r));
-                    self.with_run(msg.id, |r| (r.status, r.retry_at) = (status.clone(), at));
-                    if dir.is_none() {
-                        self.send(json!({ "type": "status", "botId": id, "working": true, "status": status, "retryAt": at }));
-                    } else {
+                    self.with_run(msg.id, |r| (r.status, r.retry_at, r.parked) = (status.clone(), at, false));
+                    if dir.is_some() {
                         self.push_task(msg.id);
+                    } else if !self.live(msg.id, json!({ "type": "status", "botId": id, "working": true, "status": status, "retryAt": at })) {
+                        self.push_bot(&id);
                     }
                 }
                 AgentEvent::ToolDone => self.tool_use(msg.id, &id, dir.is_some(), None),
@@ -1158,8 +1363,8 @@ impl App {
                 };
                 self.db.add_usage(&UsageRun {
                     bot_id: &id, task_id: dir.map(|_| msg.id), msg_id: msg.id, harness: &bot.harness, model: model.as_deref(), effort: effort.as_deref(),
-                    tokens: used, ms, attempt: attempt as i64, end, status, cost_usd: cost, session_id: session.as_deref(), session_new: new_session,
-                    detail: detail.as_deref(), keep_turns: settings::get(&self.db, "usage_turn_days") > 0, system_chars, update_chars,
+                    tokens: used, ms, attempt: attempt as i64, end, status, cost_usd: cost, session_id: fork_to.as_deref().or(session.as_deref()), session_new: new_session,
+                    copy_of: fork_to.as_ref().map(|_| base), detail: detail.as_deref(), keep_turns: settings::get(&self.db, "usage_turn_days") > 0, system_chars, update_chars,
                 });
                 self.check_budget(&bot);
             }
@@ -1225,7 +1430,7 @@ impl App {
         self.db.set_kv(&key, now());
         let (model, effort, _) = prev.and_then(|id| self.db.last_run(id)).unwrap_or_default();
         let run = RunInput {
-            prompt: "/compact".into(), system: input.system.clone(), session_id: input.session_id.clone(), cwd: input.cwd.clone(),
+            prompt: "/compact".into(), system: input.system.clone(), session_id: input.session_id.clone(), fork_to: None, cwd: input.cwd.clone(),
             model: model.or(input.model.clone()), effort: effort.or(input.effort.clone()), profile: None, connectors: input.connectors, env: input.env.clone(), compact_at: input.compact_at, state_dir: input.state_dir.clone(), notes: None,
         };
         let (model, effort) = (run.model.clone(), run.effort.clone());
@@ -1336,6 +1541,11 @@ impl App {
     /// Did the prompt of this run list the thread?
     pub fn was_offered(&self, run: i64, thread: i64) -> bool {
         self.with_run(run, |r| r.offered.contains(&thread))
+    }
+
+    /// Does another run of a conversation work in this session? Then what the session had cost when that one began, if known.
+    fn in_use(&self, run: i64, session: &str) -> Option<Option<f64>> {
+        self.state().chats.values().flat_map(Chat::runs).find(|r| r.message != run && r.session.as_deref() == Some(session)).map(|r| r.base)
     }
 
     fn with_run<T: Default>(&self, message: i64, f: impl FnOnce(&mut Run) -> T) -> T {
@@ -2331,7 +2541,7 @@ impl App {
 
     /// A chat that was stopped for a note goes on with it, before anything else that waits. All under one lock: a stop
     /// either comes before and calls it off, or finds it in the queue.
-    fn restart_chat(&self, msg: &Message, status: &str) {
+    fn restart_chat(self: &Arc<Self>, msg: &Message, status: &str) {
         let mut st = self.state();
         let notes = self.close_notes(&mut st, msg.id, status);
         if notes.is_empty() {
@@ -2341,6 +2551,7 @@ impl App {
         let made = self.db.notes_message(&msg.bot_id, &self.notes_text(&notes, msg.id, st.run(msg.id).is_some_and(|r| r.told)), msg.id, &ids);
         if let (Ok(m), Some(s)) = (&made, st.chats.get_mut(&msg.bot_id)) {
             s.queue.push_front(m.clone());
+            self.start_drain(s, msg.bot_id.clone()); // the queue may be at rest, if this run had stepped aside
         }
         drop(st);
         for n in &notes {
@@ -2503,7 +2714,7 @@ impl App {
     /// Some if the run is this Bot's and `key` is its key: does it hold the screen?
     fn own_run(&self, bot_id: &str, run: i64, key: &str) -> Option<bool> {
         let st = self.state();
-        let chat = st.chats.get(bot_id).and_then(|c| c.run.as_ref()).filter(|r| r.message == run);
+        let chat = st.chats.get(bot_id).and_then(|c| c.runs().find(|r| r.message == run));
         let run = st.workers.get(&run).filter(|w| w.bot == bot_id).map(|w| &w.run).or(chat);
         run.filter(|r| crate::same(r.key.as_bytes(), key.as_bytes())).map(|r| r.screen)
     }
@@ -2649,10 +2860,28 @@ impl App {
         self.push_message(&m);
     }
 
-    /// Stops the conversation and drops what is queued, except results of delegated tasks.
+    /// Stops the conversation, with its runs that stepped aside, and drops what is queued, except results of delegated tasks.
     /// The Bot's own tasks go on.
     pub fn stop(&self, bot_id: &str) {
         self.clear(bot_id, "stopped", |m| m.role != "reply");
+    }
+
+    /// Stops a run that stepped aside, and only that. With `bot`, only that Bot's. False: there is none.
+    pub fn cancel_aside(&self, id: i64, bot: Option<&str>) -> bool {
+        let st = self.state();
+        let run = st.chats.iter().filter(|(b, _)| bot.is_none_or(|x| x == *b)).flat_map(|(_, c)| &c.asides).find(|r| r.message == id);
+        run.map(|r| r.stop("stopped")).is_some()
+    }
+
+    /// The Bot hands the user's message that `run` answers, word for word, to its run `id` that stepped aside. The text comes
+    /// from here, never from the Bot (ADR 0021). An error is a status and why.
+    pub fn pass(self: &Arc<Self>, bot_id: &str, id: i64, run: i64) -> Result<Note, (u16, String)> {
+        let there = self.state().chats.get(bot_id).is_some_and(|c| id != run && c.runs().any(|r| r.message == run) && c.asides.iter().any(|r| r.message == id));
+        if !there {
+            return Err((409, format!("You have no run #{id} at work beside this one")));
+        }
+        let msg = self.db.message(run).filter(|m| m.role == "user").ok_or((403, "Only a message from the user can be passed on".to_string()))?;
+        self.note(id, &msg.text, "live", Some(&format!("pass-{run}")))
     }
 
     /// Deletes the Bot, then ends its work: once it's gone, nothing new can be queued for it.
@@ -2699,9 +2928,7 @@ impl App {
         let dropped = {
             let mut st = self.state();
             let Some(s) = st.chats.get_mut(bot_id) else { return };
-            if let Some(r) = &s.run {
-                r.stop(reason);
-            }
+            s.runs().for_each(|r| r.stop(reason));
             let (dropped, kept): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut s.queue).into_iter().partition(drop);
             s.queue = kept;
             dropped
@@ -2717,14 +2944,14 @@ impl App {
     pub fn shutdown(&self) {
         let st = self.state();
         self.closing.store(true, Ordering::SeqCst);
-        for r in st.chats.values().filter_map(|c| c.run.as_ref()).chain(st.workers.values().map(|w| &w.run)) {
+        for r in st.chats.values().flat_map(Chat::runs).chain(st.workers.values().map(|w| &w.run)) {
             r.stop("shutdown");
         }
     }
 
     pub fn is_idle(&self) -> bool {
         let st = self.state();
-        st.workers.is_empty() && st.chats.values().all(|c| c.run.is_none())
+        st.workers.is_empty() && st.chats.values().all(|c| c.runs().next().is_none())
     }
 
     /// After a restart: queued work runs. Interrupted ones are reported, not
@@ -3085,7 +3312,7 @@ fn git_state(dir: &Path) -> Option<i64> {
 }
 
 fn delegate_prompt(botctl: &str, primary: bool, routed: bool, v2: bool) -> String {
-    let free = if primary { " Delegate long work, so you stay free for the user." } else { "" };
+    let free = if primary { " Delegate long work, so you stay free for the user. Don't sit through anything slow here (a build, tests, CI, a deploy): put it in the background or in a task, and end your turn." } else { "" };
     let pending = if primary {
         format!("\n- When something is left for the user to start, or is put off, add it: {botctl} pending add \"<what, in one line>\" [--until YYYY-MM-DD]. They see the list on the Bridge. Close it with {botctl} pending done <id> when it's finished.\n- Before you say how things stand or what is still open, read {botctl} pending.")
     } else {
@@ -3235,6 +3462,53 @@ mod tests {
             insert(&mut q, msg(id, role));
         }
         assert_eq!(q.iter().map(|m| m.id).collect::<Vec<_>>(), [3, 6, 2, 4, 7, 1, 5]);
+    }
+
+    #[test]
+    fn who_makes_room_for_whom() {
+        let msg = |role: &str, text: &str, created_at| Message {
+            id: 2, bot_id: "a".into(), role: role.into(), text: text.into(), question: None, error: false,
+            status: None, from_bot: None, reply_to: None, thread: 2, thread_title: None, progress: false, created_at,
+        };
+        let run = |since, parked| Run { since, parked, ..Run::new(1, false, true) };
+        const AT: i64 = 100_000;
+        let ok = |r: &Run, asides, forks, m: &Message, later, after| makes_room(r, asides, forks, m, later, after, AT);
+        let (user, reply, routine) = (msg("user", "hi", 0), msg("reply", "x", 0), msg("routine", "x", 0));
+        let (works, waits) = (run(0, false), run(AT, true));
+        for (r, asides, forks, m, later, after, want, why) in [
+            (&works, 0, true, &user, false, 10, true, "the user, after a while"),
+            (&works, 0, true, &reply, false, 10, false, "a result waits for a run at work"),
+            (&works, 0, true, &routine, false, 10, false, "a routine too"),
+            (&works, 0, true, &msg("user", "hi", AT - 9_999), false, 10, false, "it has just come"),
+            (&run(AT - 9_999, false), 0, true, &user, false, 10, false, "the run has just begun"),
+            (&run(AT - 10_000, false), 0, true, &msg("user", "hi", AT - 10_000), false, 10, true, "right then"),
+            (&waits, 0, true, &msg("user", "hi", AT), false, 10, true, "it only waits: at once"),
+            (&waits, 0, true, &msg("reply", "x", AT), false, 10, true, "for anything"),
+            (&waits, 0, true, &msg("routine", "x", AT), false, 10, true, "for anything"),
+            (&waits, 1, true, &user, false, 10, true, "a second one"),
+            (&waits, 2, true, &user, false, 10, false, "two are enough"),
+            (&waits, 0, false, &user, false, 10, false, "a harness that makes no copies"),
+            (&waits, 0, true, &user, true, 10, false, "a note for its end"),
+            (&waits, 0, true, &msg("user", "/compact", 0), false, 10, false, "a command"),
+            (&waits, 0, true, &msg("reply", "/home is full", 0), false, 10, true, "only the user gives commands"),
+            (&waits, 0, true, &user, false, 0, false, "turned off"),
+        ] {
+            assert_eq!(ok(r, asides, forks, m, later, after), want, "{why}");
+        }
+        let over = Run { ended: true, ..run(0, true) };
+        let stopping = run(0, true);
+        stopping.stop("stopped");
+        assert!(!ok(&over, 0, true, &user, false, 10) && !ok(&stopping, 0, true, &user, false, 10));
+    }
+
+    /// AC15: every reader of the conversation's runs sees those that stepped aside, so the screen has one owner.
+    #[test]
+    fn a_run_aside_still_counts() {
+        let mut st = State::default();
+        let aside = Run { aside: true, ..Run::new(1, true, false) };
+        st.chats.insert("a".into(), Chat { run: Some(Run::new(2, false, false)), asides: vec![aside], ..Default::default() });
+        assert!(st.uses_screen("a") && st.active("a") == 2 && st.taken("other") == 2 && st.taken("a") == 0 && st.runs().len() == 2);
+        assert!(st.run(1).is_some_and(|r| r.screen) && st.run(2).is_some());
     }
 
     #[test]

@@ -147,6 +147,26 @@ test("a task's progress joins the open task's list and never ends the Bot's draf
   assert.deepEqual([(s.taskMessages[7] as unknown[]).length, s.drafts.p], [1, "hal"]);
 });
 
+test("a run that stepped aside leaves the live answer alone, and its stop goes with it", async () => {
+  const s = fresh();
+  await s.load();
+  const aside = [{ run: 7, thread: 7, title: "build it", status: "Working", since: 1 }];
+  s.apply({ type: "status", botId: "p", working: true, status: "Thinking", run: 7, active: 1 });
+  s.apply({ type: "draft", botId: "p", text: "of 7" });
+  s.apply({ type: "status", botId: "p", working: true, status: "Thinking", run: 8, active: 2 });
+  assert.equal(s.drafts.p, undefined, "a new run starts with nothing written");
+  s.apply({ type: "bot", bot: bot("p", { working: true, run: 8, active: 2, aside }) });
+  s.apply({ type: "draft", botId: "p", text: "hal" });
+  s.apply({ type: "message", message: msg(20, "p", { replyTo: 7 }) });
+  assert.equal(s.drafts.p, "hal");
+  s.apply({ type: "message", message: msg(21, "p", { replyTo: 8 }) });
+  assert.equal(s.drafts.p, undefined);
+  s.stops["7"] = true;
+  assert.equal(s.runs(7), true);
+  s.apply({ type: "bot", bot: bot("p", { working: true, run: 8, active: 1, aside: [] }) });
+  assert.deepEqual([s.stops["7"], s.runs(7)], [undefined, false]);
+});
+
 test("status ends a draft and the chat's stop; a Bot's state shows a waiting card first", async () => {
   const s = fresh();
   await s.load();

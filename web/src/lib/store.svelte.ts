@@ -486,7 +486,8 @@ export class Store {
         else if (list) { list.push(m); list.sort((a, b) => a.id - b.id); }
         const own = m.progress && m.replyTo != null ? this.taskMessages[m.replyTo] : undefined;
         if (Array.isArray(own) && !own.some((x) => x.id === m.id)) own.push(m); // the open task's list grows live
-        if (m.role === "bot" && !m.progress) delete this.drafts[m.botId];
+        const run = e.bot?.run ?? this.bot(m.botId)?.run;
+        if (m.role === "bot" && !m.progress && (run == null || m.replyTo === run)) delete this.drafts[m.botId]; // not when a run that stepped aside speaks
         if (m.role === "bot" && !m.error && !m.question && !m.progress && i < 0) this.lastSuccess[m.botId] = Date.now();
         if (list && i < 0 && m.botId === this.activeId && m.role !== "user" && !m.progress && !this.shows(m)) this.news[m.thread] = (this.news[m.thread] ?? 0) + 1;
         if (!m.progress) this.refresh(this.fetchThreads);
@@ -508,6 +509,7 @@ export class Store {
         const b = this.bot(e.botId);
         if (b && b.working !== e.working && this.showsDay()) this.refresh(this.fetchDay); // its chat run started or ended
         if (b?.run && !e.working) delete this.doing[b.run];
+        if (b && e.run && e.run !== b.run) delete this.drafts[b.id]; // the one before stepped aside: its text comes as messages
         if (b) Object.assign(b, { working: e.working, status: e.status, retryAt: e.retryAt, active: e.active ?? b.active, thread: e.working ? e.thread ?? b.thread : undefined, run: e.working ? e.run ?? b.run : undefined });
         if (!e.working) delete this.drafts[e.botId];
         if ("active" in e) { // that run is over: this is the next one, or none
@@ -558,6 +560,7 @@ export class Store {
 
   upsertBot(b: Bot) {
     const i = this.bots.findIndex((x) => x.id === b.id);
+    for (const { run } of this.bots[i]?.aside ?? []) if (!b.aside?.some((x) => x.run === run)) { delete this.stops[run]; delete this.doing[run]; }
     if (i >= 0) this.bots[i] = { ...this.bots[i], ...b, attention: b.attention, thread: b.thread, run: b.run, retryAt: b.retryAt }; // left out by the server when nothing waits, or it is idle
     else this.bots.push(b);
   }
@@ -1120,8 +1123,10 @@ export class Store {
       return false;
     }
   }
+  /** Did this run step aside in the Bot's chat, and goes on (ADR 0032)? */
+  aside = (b: Bot, run: number) => !!b.aside?.some((x) => x.run === run);
   /** Is this run still at work, as far as this page knows? */
-  runs = (run: number) => this.bots.some((b) => b.run === run) || this.taskStatus[run] === "running";
+  runs = (run: number) => this.bots.some((b) => b.run === run || this.aside(b, run)) || this.taskStatus[run] === "running";
   /** Its text goes to the Bot's chat, to be sent as any message. What is already written there stays. */
   noteToMessage(bot: string, text: string, thread: number | null, run?: number) {
     if (this.sending[bot]?.state === "busy" || (run !== undefined && this.noteDrafts[run]?.busy)) return;

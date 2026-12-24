@@ -55,6 +55,9 @@ pub enum AgentEvent {
     /// It gave its answer, and goes on only for a note it hasn't read yet. `stuck`: there was one, and it stays silent.
     /// Whoever holds the other end of `RunInput::notes` drops it when no more come: the harness then ends.
     Answered { stuck: bool },
+    /// It gave its answer, and lives on only for commands it left in the background. It still reads notes.
+    /// `Retrying(None)` when the model goes on, `Answered` when no command is left.
+    Parked,
 }
 
 /// What a harness doesn't tell is None.
@@ -100,6 +103,8 @@ pub struct RunInput {
     pub system: String,
     /// None = start a new harness session.
     pub session_id: Option<String>,
+    /// Go on in a copy of `session_id` with this new id, since another run is at work in that one (`Adapter::forks`).
+    pub fork_to: Option<String>,
     pub cwd: PathBuf,
     pub model: Option<String>,
     /// Reasoning effort, in the harness's own words (e.g. "high").
@@ -180,6 +185,10 @@ pub trait Adapter: Send {
     /// A note as its stdin wants it, for one that `steers`. `id` comes back in `NoteRead`.
     fn note_line(&self, _id: &str, _text: &str) -> String {
         String::new()
+    }
+    /// Can it go on in a copy of a session that another run still uses (`RunInput::fork_to`)?
+    fn forks(&self) -> bool {
+        false
     }
     /// The stream ended: what is still owed, e.g. the usage of a run that was cut short.
     fn finish(&mut self, _out: &mut Vec<AgentEvent>) {}
@@ -710,7 +719,7 @@ mod tests {
         let input = |session: Option<&str>| RunInput {
             prompt: "go".into(),
             system: String::new(),
-            session_id: session.map(String::from),
+            session_id: session.map(String::from), fork_to: None,
             cwd: home.clone(),
             model: None,
             effort: None,
@@ -756,6 +765,7 @@ mod tests {
             prompt: "go".into(),
             system: String::new(),
             session_id: Some("t".into()),
+            fork_to: None,
             cwd: home.clone(),
             model: None,
             effort: None,
@@ -928,7 +938,7 @@ for a; do [ "$last" = --append-system-prompt-file ] && { cat "$a" > system; stat
     fn input(dir: &Path, prompt: &str, session: Option<&str>) -> RunInput {
         let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
         RunInput {
-            prompt: prompt.into(), system: "SECRET-system\nline two".into(), session_id: session.map(String::from), cwd: dir.into(),
+            prompt: prompt.into(), system: "SECRET-system\nline two".into(), session_id: session.map(String::from), fork_to: None, cwd: dir.into(),
             model: Some("m1".into()), effort: Some("high".into()), profile: None, connectors: true,
             env: HashMap::from([("PATH".into(), path), ("CODEX_HOME".into(), dir.display().to_string())]), state_dir: dir.join("bot"), notes: None, compact_at: None,
         }

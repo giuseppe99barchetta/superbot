@@ -41,9 +41,12 @@ export interface Bot {
   draft?: string; // while working
   thread?: number | null; // while working: the thread its chat answers in
   run?: number; // while working: the message its chat works on
+  aside?: Aside[]; // its chat's runs that stepped aside for a newer message (ADR 0032); an older server leaves it out
   steers?: boolean; // its harness reads notes while it works; an older server leaves it out
   budgetUsd?: number | null; // daily budget; an older server leaves it out
 }
+
+export interface Aside { run: number; thread: number | null; title?: string | null; status: string; since: number }
 
 export interface Question {
   title: string;
@@ -110,7 +113,7 @@ export interface DayCard {
   answeredAt?: number; expiredAt?: number; closedAt?: number; // none of the three: still open
 }
 export interface Day {
-  runs: { bot: string; from: number; to: number | null; costUsd: number | null; thread: number | null; failed: boolean }[];
+  runs: { bot: string; run?: number | null; from: number; to: number | null; costUsd: number | null; thread: number | null; failed: boolean }[];
   cards: DayCard[];
 }
 

@@ -16,6 +16,7 @@ test("state: a card first, then work, then a message waiting for its turn", () =
   assert.equal(stateOf(t(2, "running"), busy), "work", "it writes in this one");
   assert.equal(stateOf(t(1, "running", { openTasks: 2 }), busy), "work", "its tasks run meanwhile");
   assert.equal(stateOf(t(1, "running"), { working: false }), "work");
+  assert.equal(stateOf(t(1, "running"), { ...busy, aside: [{ run: 1, thread: 1, status: "Working", since: 1 }] }), "work", "its run stepped aside and goes on");
   assert.equal(stateOf(t(1, "running"), undefined), "work");
   assert.equal(stateOf(t(1, "closed"), busy), "done");
   const st = (["done", "next", "wait", "work"] as const).map((s, id) => ({ id, st: s }));

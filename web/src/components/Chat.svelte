@@ -105,7 +105,7 @@
   let now = $state(Date.now());
   $effect(() => { if (!b?.retryAt) return; now = Date.now(); const t = setInterval(() => (now = Date.now()), 1000); return () => clearInterval(t); });
   const wait = $derived(retryIn(b?.retryAt, now));
-  const tasks = $derived(b ? b.active - (b.working ? 1 : 0) : 0); // runs besides the chat: its workers
+  const tasks = $derived(b ? b.active - (b.working ? 1 : 0) - (b.aside?.length ?? 0) : 0); // runs besides the chat's: its workers
   const stop = $derived(b ? store.stops[`chat-${b.id}`] : undefined);
 
   const hhmm = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -169,11 +169,11 @@
   }
   let stick = true;
   $effect.pre(() => {
-    void [shown?.length, draft, b?.working, tasks, grouped]; // what grows the thread
+    void [shown?.length, draft, b?.working, tasks, b?.aside?.length, grouped]; // what grows the thread
     stick = atBottom() || shownFor !== viewKey;
   });
   $effect(() => {
-    void [shown?.length, draft, b?.working, tasks, grouped];
+    void [shown?.length, draft, b?.working, tasks, b?.aside?.length, grouped];
     if (!scroller || !list) return;
     const unread = stick || covered ? untrack(() => unreadTop(shownFor !== viewKey)) : null;
     if (shownFor !== viewKey && only === null && place?.bot === bid) { // everything again: back where you were
@@ -379,7 +379,7 @@
 
 <!-- What you noted to the run that worked on this message, once it is over: until then it shows by the live answer. -->
 {#snippet noted(m: Message)}
-  {#if b!.run !== m.id && (store.noteDrafts[m.id]?.text || store.notes[b!.id]?.some((n) => n.run === m.id && n.next === null))}<div class="noted"><Notes run={m.id} bot={b!} chat running={false} steers={false} thread={m.thread} /></div>{/if}
+  {#if b!.run !== m.id && (store.noteDrafts[m.id]?.text || store.notes[b!.id]?.some((n) => n.run === m.id && n.next === null))}<div class="noted"><Notes run={m.id} bot={b!} chat running={store.aside(b!, m.id)} steers={store.aside(b!, m.id) && !!b!.steers} thread={m.thread} /></div>{/if}
 {/snippet}
 
 <!-- "In: title · Move": over what the user wrote, and where a thread goes on. -->
@@ -571,6 +571,17 @@
               <button type="button" class="btn-ghost sm event-meta" onclick={() => move("panel", () => store.openDetails())}>See<Icon name="right" /></button></div>
           {/if}
           {#if liveApart}{@render writing()}{/if}
+          {#if b.aside?.length}
+            <ul class="asides">
+              {#each b.aside as x (x.run)}
+                {@const halt = store.stops[x.run]}
+                <li class="event" data-kind="run"><span class="spin" aria-hidden="true"></span>
+                  <span class="aside-what">Still working on: <b>{x.title || `#${x.run}`}</b> · {x.status}
+                    {#if typeof halt === "string"}<span class="aside-error" role="alert">Couldn't stop: {halt}</span>{/if}</span>
+                  <button type="button" class="btn-ghost sm event-meta" disabled={halt === true} aria-label="{halt === true ? "Stopping…" : "Stop"} {x.title || `#${x.run}`}" onclick={() => store.stopRun(String(x.run))}><Icon name="stop" /><span>{halt === true ? "Stopping…" : "Stop"}</span></button></li>
+              {/each}
+            </ul>
+          {/if}
         </div>
       {/if}
       <span class="sr-only" role="status">{said}</span>
@@ -650,7 +661,10 @@
   .event[data-kind="routine"] :global(.ic) { color: var(--fg-dim); }
   .event .btn-ghost { gap: 2px; }
   .noted { margin-left: 32px; max-width: var(--measure); }
-  .stop:disabled { opacity: .6; }
+  .stop:disabled, .asides button:disabled { opacity: .6; }
+  .asides { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+  @media (pointer: coarse) { .asides button { min-height: 44px; } }
+  .aside-what { min-width: 0; overflow-wrap: anywhere; } .aside-error { display: block; color: var(--fail-ink); }
   .stop-error { margin: 0 0 0 32px; font-size: var(--t-sm); color: var(--fail-ink); }
   .typing { display: inline-flex; gap: 4px; vertical-align: middle; margin-right: 4px; }
   .typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--fg-faint); }

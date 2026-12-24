@@ -29,7 +29,7 @@ const fn saved(key: &'static str, default: i64, min: i64, max: i64) -> Setting {
     Setting { key, env: None, default, min, max, bool: false }
 }
 
-pub const ALL: [Setting; 29] = [
+pub const ALL: [Setting; 30] = [
     // 0 = automatic: only the machine's room counts (load.rs). A number is a cap on top of it.
     int0("max_workers", "MAX_WORKERS", 0, 6),
     int0("max_workers_per_bot", "MAX_WORKERS_PER_BOT", 0, 4),
@@ -46,6 +46,8 @@ pub const ALL: [Setting; 29] = [
     Setting { key: "prompt_updates", env: Some("PROMPT_UPDATES"), default: 1, min: 0, max: 1, bool: true },
     // Notes reach a harness that can read them while it works (ADR 0021). Off: it starts as before, and a note waits or restarts the run.
     Setting { key: "live_notes", env: Some("LIVE_NOTES"), default: 1, min: 0, max: 1, bool: true },
+    // The user's message starts beside the conversation's run, after this many seconds of waiting (ADR 0032). 0: it waits its turn, as before.
+    int0("parallel_after", "PARALLEL_AFTER", 10, 600),
     // Which events send a Web Push to the subscribed devices (push.rs).
     flag("push_approval", 1),
     flag("push_reply", 1),

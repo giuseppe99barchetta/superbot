@@ -1,6 +1,6 @@
 # 0020: Threads: every message belongs to the request it came from
 
-Date: 2026-12-22. Status: accepted.
+Date: 2026-12-22. Status: accepted. One session per chat: changed by ADR 0032.
 
 ## Context
 

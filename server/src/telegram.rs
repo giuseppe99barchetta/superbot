@@ -1093,6 +1093,10 @@ async fn send(app: &App, tg: &Tg, id: i64, text: String, markup: Option<String>,
     if is_html {
         body["parse_mode"] = json!("HTML");
     }
+    // The user wrote again meanwhile, and answers may come in another order: say which message this one is for.
+    if let Some(m) = app.db.tg_answers(id) {
+        body["reply_parameters"] = json!({ "message_id": m, "allow_sending_without_reply": true });
+    }
     if let Some(m) = markup.and_then(|m| serde_json::from_str::<Value>(&m).ok()) {
         body["reply_markup"] = m;
     }
@@ -1174,7 +1178,8 @@ async fn send_file(app: &App, tg: &Tg, id: i64, path: &str, bot: &str) {
     let picture = [".jpg", ".jpeg", ".png", ".webp"].iter().any(|e| name.to_ascii_lowercase().ends_with(e));
     let upload = |method: &'static str| {
         let field = if method == "sendPhoto" { "photo" } else { "document" };
-        let lines = format!("form-string = \"chat_id={}\"\nform = \"{field}=@/dev/fd/3;filename={name}\"\nmax-time = 300\n", tg.chat);
+        let to = app.db.tg_answers(id).map(|m| format!("form-string = \"reply_parameters={{\\\"message_id\\\":{m},\\\"allow_sending_without_reply\\\":true}}\"\n")).unwrap_or_default();
+        let lines = format!("{to}form-string = \"chat_id={}\"\nform = \"{field}=@/dev/fd/3;filename={name}\"\nmax-time = 300\n", tg.chat);
         let file = &file;
         async move { request(tg, method, &lines, Some(file)).await }
     };

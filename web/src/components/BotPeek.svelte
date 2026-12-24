@@ -79,6 +79,6 @@
     {#if s.st !== "work"}<p class="dim">{#if s.queued[0]}Next: {s.queued[0].title}{s.queued[0].after ? `, after #${s.queued[0].after}` : ""}.{:else if s.last}Last job: {s.last.title}, {END[s.last.st]} at {hhmm(s.last.end!)}{s.last.cost ? `, ${money(s.last.cost)}` : ""}.{:else}No jobs today.{/if}</p>{/if}
   {/each}
   {#if today}<button type="button" class="btn-ghost all-t" onclick={() => store.bridge("tasks", { bot: bot.id })}>All its tasks today <span class="num">{today}</span><Icon name="right" /></button>{/if}
-  {#if live}{#each unsent as run (run)}<Notes {run} {bot} running={false} steers={false} />{/each}{/if}
+  {#if live}{#each unsent as run (run)}<Notes {run} {bot} running={store.aside(bot, run)} steers={store.aside(bot, run) && !!bot.steers} />{/each}{/if}
   {#if s.last && s.last.st === "fail" && s.last.error && !s.jobs.length}<p class="notice"><Icon name="info" /><span>{s.last.error}</span></p>{/if}
 </div>

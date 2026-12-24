@@ -3233,7 +3233,7 @@ fn settings_are_for_the_logged_in_user_only() {
 fn a_saved_setting_wins_over_the_env_until_removed() {
     let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("MAX_WORKERS", "5")]);
     let v = s.json("GET", "/api/settings", Value::Null);
-    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("context_profiles"), json!("prompt_updates"), json!("live_notes"), json!("push_approval"), json!("push_reply"), json!("push_failed"), json!("push_done"), json!("backup_hours"), json!("backup_keep"), json!("backup_attachments"), json!("compact_tokens"), json!("night_mode"), json!("night_from"), json!("night_to"), json!("night_reserve_5h"), json!("night_reserve_week"), json!("night_jobs"), json!("night_minutes"), json!("night_budget"), json!("night_commit"), json!("night_report"), json!("office")]);
+    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("context_profiles"), json!("prompt_updates"), json!("live_notes"), json!("parallel_after"), json!("push_approval"), json!("push_reply"), json!("push_failed"), json!("push_done"), json!("backup_hours"), json!("backup_keep"), json!("backup_attachments"), json!("compact_tokens"), json!("night_mode"), json!("night_from"), json!("night_to"), json!("night_reserve_5h"), json!("night_reserve_week"), json!("night_jobs"), json!("night_minutes"), json!("night_budget"), json!("night_commit"), json!("night_report"), json!("office")]);
     assert_eq!(setting(&s, "session_days"), json!({ "key": "session_days", "value": 30, "source": "default", "default": 30, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "session_idle_days"), json!({ "key": "session_idle_days", "value": 7, "source": "default", "default": 7, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "max_workers"), json!({ "key": "max_workers", "value": 5, "source": "env", "default": 5, "min": 0, "max": 6, "type": "int" }));
@@ -5538,7 +5538,7 @@ fn a_context_profile_limits_what_claude_loads_and_tells_the_bot() {
     assert!(chat.contains("--tools Bash,Read,WebFetch,WebSearch --strict-mcp-config --disable-slash-commands"), "{chat}");
     // The Bot's session already has its first instructions: the limit reaches it as an update, like any rule.
     assert!(s.raw_runs(&b)[1].contains("Your tools are limited to: Bash, Read, WebFetch, WebSearch"), "{}", s.raw_runs(&b)[1]);
-    assert_eq!(s.json("PUT", "/api/settings", json!({ "context_profiles": false }))["settings"].as_array().unwrap().len(), 29);
+    assert_eq!(s.json("PUT", "/api/settings", json!({ "context_profiles": false }))["settings"].as_array().unwrap().len(), 30);
     assert!(!run("three").contains("--tools"));
     assert_eq!(s.json("PATCH", &format!("/api/bots/{b}"), json!({ "profile": "full" }))["profile"], Value::Null);
 }
@@ -10172,4 +10172,375 @@ fn a_person_name_is_the_users_and_only_for_show() {
     }
     assert_eq!(set(&a, json!("")), 200);
     assert!(shown(&a)["person"].is_null());
+}
+
+// Runs that step aside (ADR 0032)
+
+/// For scripts: a command left in the background begins, or none is left.
+const ASIDE: &str = r#"bg() { echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash"}]}'; }
+nobg() { echo '{"type":"system","subtype":"background_tasks_changed","tasks":[]}'; }
+wake() { echo '{"type":"stream_event","event":{"type":"message_start","message":{"id":"w","model":"claude-haiku-5-5"}},"parent_tool_use_id":null}'; }
+"#;
+
+impl Server {
+    /// The main Bot, whose script answers with `cases` of `$PROMPT`; what else it is told, it answers "fine".
+    fn parallel(after: &'static str, cases: &str) -> (Server, String) {
+        let s = Server::with(new_dir(), &[("PARALLEL_AFTER", after), ("AUTH_PASSWORD", "pw")]); // only the user sees the titles of the runs aside
+        let a = s.primary();
+        s.script(&a, &format!("{NOTES} {ASIDE} keep_token; case \"$PROMPT\" in {cases} *) say fine;; esac"));
+        (s, a)
+    }
+
+    fn view(&self, bot: &str) -> Value {
+        self.json("GET", "/api/bots", Value::Null).as_array().unwrap().iter().find(|b| b["id"] == bot).unwrap().clone()
+    }
+
+    /// The runs that stepped aside.
+    fn asides(&self, bot: &str) -> Vec<i64> {
+        self.view(bot)["aside"].as_array().unwrap().iter().map(|x| x["run"].as_i64().unwrap()).collect()
+    }
+
+    fn session(&self, bot: &str) -> Option<String> {
+        self.db().query_row("SELECT session_id FROM bots WHERE id = ?", [bot], |r| r.get(0)).unwrap()
+    }
+
+    /// The arguments of the Bot's harness, one line per start.
+    fn args(&self, bot: &str) -> Vec<String> {
+        self.read("args").lines().filter(|l| l.starts_with(bot)).map(String::from).collect()
+    }
+
+    fn started(&self, run: i64) -> bool {
+        self.read("log").lines().any(|l| l.starts_with(&format!("start {run} ")))
+    }
+
+    fn ended(&self, run: i64) -> bool {
+        self.read("log").lines().any(|l| l == format!("end {run}"))
+    }
+
+    /// What the Bot said in answer to a message.
+    fn said(&self, bot: &str, to: i64) -> Vec<String> {
+        self.role(bot, "bot").iter().filter(|m| m["replyTo"] == to).map(|m| m["text"].as_str().unwrap().into()).collect()
+    }
+
+    /// A botctl of this run, as its harness would start it.
+    fn run_ctl(&self, bot: &str, run: i64, args: &[&str]) -> Output {
+        let key = self.read(&format!("key-{run}"));
+        self.botctl(bot, args).envs([("BOT_RUN", run.to_string()), ("BOT_RUN_KEY", key.trim().into())]).output().unwrap()
+    }
+}
+
+/// AC1, AC4, AC5, AC6, AC12, AC14: it answered and only waits for a command of its own.
+#[test]
+fn a_message_starts_beside_a_run_that_only_waits() {
+    let (s, a) = Server::parallel("60", r#"*"build it") say started; bg; answer 0.5; mark parked; await green; nobg; read -r N || mark closed; wake; say "build is green"; answer 0.8;; *"how are you") mark up; await go; say well; answer 0.3;; *"and now") say later; answer 0.45;;"#);
+    let one = s.user(&a, "build it");
+    s.await_mark("parked");
+    let first = s.starts(&a)[0].1.clone();
+    until("the wait shows", || s.view(&a)["status"] == "Waiting for a background command");
+    let sent = Instant::now();
+    let two = s.user(&a, "how are you");
+    s.await_mark("up");
+    assert!(sent.elapsed() < Duration::from_secs(3), "{:?}", sent.elapsed());
+    assert!(!s.ended(one), "it goes on");
+    let view = s.view(&a);
+    assert_eq!((&view["run"], &view["active"], &view["aside"][0]["run"], &view["aside"][0]["title"], &view["aside"][0]["status"]), (&json!(two), &json!(2), &json!(one), &json!("build it"), &json!("Waiting for a background command")));
+    let args = &s.args(&a)[1];
+    let copy = s.starts(&a)[1].1.clone();
+    assert!(copy != first && args.contains(&format!("--resume {first} --fork-session --session-id {copy}")), "{args}");
+    let prompt = &s.runs(&a)[1];
+    assert!(prompt.contains(&format!("- #{one} \"build it\", since ")) && prompt.contains(": waiting for a background command") && prompt.contains("they are still running") && prompt.contains("botctl pass <id>"), "{prompt}");
+    assert!(!s.runs(&a)[0].contains("still at work"));
+    let others = s.http_as("GET", "/api/bots", &format!("Bearer {}", s.read("token").trim()), Value::Null).1;
+    assert!(others.contains(&format!("\"run\":{one}")) && !others.contains("build it"), "another Bot isn't told the user's words: {others}");
+    s.mark("go");
+    until("the answer", || s.said(&a, two) == ["well"]);
+    until("the copy is the conversation's session", || s.session(&a).as_ref() == Some(&copy));
+    until("only the first is left", || s.view(&a)["working"] == false);
+    assert_eq!((s.asides(&a), &s.view(&a)["active"]), (vec![one], &json!(1)));
+    s.mark("green");
+    s.await_mark("closed"); // its list is empty: nothing holds the process any more
+    s.idle();
+    assert_eq!(s.said(&a, one), ["started", "build is green"]);
+    assert!(s.asides(&a).is_empty() && s.session(&a).as_ref() == Some(&copy), "the first never touches the session");
+    // What it said meanwhile is told once, in the same session and without a copy.
+    let three = s.user(&a, "and now");
+    until("the third", || s.said(&a, three) == ["later"]);
+    s.user(&a, "again");
+    s.idle();
+    let runs = s.runs(&a);
+    assert!(runs[2].starts_with("[Meanwhile another run of yours ended. The user had asked: \"build it\"") && runs[2].contains("build is green") && !runs[2].contains("started"), "{}", runs[2]);
+    assert!(!runs[3].contains("Meanwhile") && !runs[3].contains("green"), "{}", runs[3]);
+    assert!(s.args(&a)[2..].iter().all(|x| x.contains(&format!("--resume {copy}")) && !x.contains("--fork-session")), "{:?}", s.args(&a));
+    // Each run costs its own: the copy started from what the first session had cost then, nothing.
+    let cost = |run: i64| s.db().query_row("SELECT cost_run FROM usage WHERE msg_id = ?", [run], |r| r.get::<_, Option<f64>>(0)).unwrap().unwrap();
+    for (run, want) in [(one, 0.8), (two, 0.3), (three, 0.15)] {
+        assert!((cost(run) - want).abs() < 1e-9, "{run}: {}", cost(run));
+    }
+}
+
+/// AC2, AC8, AC9: it works on; it stays a run of the chat, with its own thread, and a cancel ends only it.
+#[test]
+fn a_message_starts_beside_a_run_at_work() {
+    let (s, a) = Server::parallel("1", r#"*"long one"|*"another") echo "$BOT_RUN_KEY" > "$FAKE_DIR/key-$BOT_RUN"; say onit; mark "up-$BOT_RUN"; await "go-$BOT_RUN"; say finished;;"#);
+    let (b, c) = (s.bot("Ben"), s.bot("Cat"));
+    let one = s.user(&a, "long one");
+    s.await_mark(&format!("up-{one}"));
+    let sent = Instant::now();
+    let two = s.user(&a, "quick");
+    until("the answer", || s.said(&a, two) == ["fine"]);
+    assert!(sent.elapsed() > Duration::from_millis(900) && sent.elapsed() < Duration::from_secs(4), "{:?}", sent.elapsed());
+    assert_eq!(s.asides(&a), [one]);
+    assert!(s.runs(&a)[1].contains(": working"), "{}", s.runs(&a)[1]);
+    // What it does still belongs to its request.
+    let out = s.run_ctl(&a, one, &["delegate", "Ben", "part"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let task = task_id(&stdout(&out));
+    let (origin, thread): (i64, i64) = s.db().query_row("SELECT t.origin_id, m.thread_id FROM tasks t JOIN messages m ON m.id = t.id WHERE t.id = ?", [task], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((origin, thread), (one, one));
+    let mut ask = s.botctl(&a, &["approve", "Do it"]).env("BOT_RUN", one.to_string()).spawn().unwrap();
+    until("its card", || s.role(&a, "bot").iter().any(|m| m["replyTo"] == one && m["text"] == ""));
+    let _ = ask.kill();
+    let _ = ask.wait();
+    // A second one beside it; then only the user or this Bot can stop one.
+    let three = s.user(&a, "another");
+    s.await_mark(&format!("up-{three}"));
+    for from in [&b, &c] {
+        assert!(!s.botctl(from, &["cancel", &one.to_string()]).output().unwrap().status.success());
+    }
+    assert!(!s.botctl(&a, &["cancel", &three.to_string()]).output().unwrap().status.success(), "the one at work is the Stop's");
+    assert_eq!(s.ok(&a, &["cancel", &one.to_string()]), format!("Stopping your run #{one}."));
+    until("only that one stops", || s.asides(&a).is_empty());
+    assert_eq!((s.said(&a, one).last().unwrap().as_str(), s.view(&a)["run"].clone()), ("Stopped.", json!(three)));
+    s.mark(&format!("go-{three}"));
+    s.idle();
+    assert_eq!(s.said(&a, three), ["onit", "finished"]);
+    assert_eq!(s.http("POST", &format!("/api/tasks/{one}/cancel"), json!({})).0, 404, "it's over");
+}
+
+/// AC3, AC13: a short run, the brake, and a harness that makes no copies: as before.
+#[test]
+fn without_need_or_by_choice_messages_wait_their_turn() {
+    let cases = r#"*first) bg; say one; answer 0.1; mark parked; await go;;"#;
+    std::thread::scope(|t| {
+        t.spawn(|| {
+            let (s, a) = Server::parallel("0", cases);
+            s.user(&a, "first");
+            s.await_mark("parked");
+            s.user(&a, "second");
+            std::thread::sleep(Duration::from_millis(2500));
+            assert_eq!(s.runs(&a).len(), 1, "0: never");
+            s.mark("go");
+            s.idle();
+            assert!(s.runs(&a)[1] == "second" && s.starts(&a)[0].1 == s.starts(&a)[1].1 && !s.read("args").contains("--fork-session"));
+        });
+        t.spawn(|| {
+            let (s, a) = Server::parallel("5", r#"*first) mark up; await go; say one;;"#);
+            s.user(&a, "first");
+            s.await_mark("up");
+            s.user(&a, "second");
+            std::thread::sleep(Duration::from_millis(1500));
+            s.mark("go");
+            s.idle();
+            assert!(s.runs(&a)[1] == "second" && s.starts(&a)[0].1 == s.starts(&a)[1].1 && !s.read("args").contains("--fork-session"), "it ended in time");
+        });
+        t.spawn(|| {
+            let s = Server::with(new_dir(), &[("PARALLEL_AFTER", "1"), ("AUTH_PASSWORD", "pw")]);
+            let b = s.bot_on("Ben", "codex");
+            s.script(&b, r#"echo '{"type":"thread.started","thread_id":"th-1"}'; mark "up-$BOT_RUN"; await go; echo '{"type":"turn.completed"}'"#);
+            let one = s.user(&b, "first");
+            s.await_mark(&format!("up-{one}"));
+            s.user(&b, "second");
+            std::thread::sleep(Duration::from_millis(2500));
+            assert_eq!((s.starts(&b).len(), s.asides(&b).len()), (1, 0), "Codex makes no copies");
+            s.mark("go");
+            s.idle();
+        });
+    });
+}
+
+/// AC7: what may go past what.
+#[test]
+fn only_so_much_goes_past_a_run() {
+    let run = r#"*"job one"|*"job two"|*"job three"|*"job four") mark "up-$BOT_RUN"; await "go-$BOT_RUN"; bg; say waiting; answer 0.1; await "end-$BOT_RUN"; nobg; say over;;"#;
+    std::thread::scope(|t| {
+        t.spawn(|| {
+            let (s, a) = Server::parallel("1", run);
+            s.bot("Ben");
+            let one = s.user(&a, "job one");
+            s.await_mark(&format!("up-{one}"));
+            let task = s.delegate(&a, &["Ben", "part"]);
+            s.delivered_later(&a, task);
+            std::thread::sleep(Duration::from_millis(2500));
+            assert_eq!(s.starts(&a).len(), 1, "a result never goes past a run at work");
+            s.mark(&format!("go-{one}"));
+            until("the result is read", || s.starts(&a).len() == 2);
+            assert!(!s.runs(&a)[1].contains("botctl pass"), "there are no words of the user's to pass on: {}", s.runs(&a)[1]);
+            until("read", || s.view(&a)["working"] == false);
+            // Two more: with two beside it, the third holds the fourth.
+            let (two, three) = (s.user(&a, "job two"), s.user(&a, "job three"));
+            s.await_mark(&format!("up-{three}"));
+            let mut beside = s.asides(&a);
+            beside.sort();
+            assert_eq!(beside, [one, two]);
+            let four = s.user(&a, "job four");
+            std::thread::sleep(Duration::from_millis(2500));
+            assert!(!s.started(four) && s.view(&a)["active"] == 3, "three at most");
+            s.mark(&format!("end-{one}"));
+            s.await_mark(&format!("up-{four}"));
+            for id in [two, three, four] {
+                s.mark(&format!("go-{id}"));
+                s.mark(&format!("end-{id}"));
+            }
+            s.idle();
+        });
+        t.spawn(|| {
+            let (s, a) = Server::parallel("1", run);
+            let one = s.user(&a, "job one");
+            s.await_mark(&format!("up-{one}"));
+            s.mark(&format!("go-{one}"));
+            until("parked", || s.view(&a)["status"] == "Waiting for a background command");
+            let command = s.user(&a, "/compact");
+            std::thread::sleep(Duration::from_millis(2500));
+            assert!(!s.started(command), "a command of the harness waits");
+            s.mark(&format!("end-{one}"));
+            s.idle();
+            assert_eq!(s.runs(&a)[1], "/compact", "and is the first thing it reads");
+        });
+        t.spawn(|| {
+            let (s, a) = Server::parallel("1", run);
+            let one = s.user(&a, "job one");
+            s.await_mark(&format!("up-{one}"));
+            let hello = s.user(&a, "hello");
+            let after = s.note(one, "after", "then this").1["next"].as_i64().unwrap();
+            until("the message goes past", || s.said(&a, hello) == ["fine"]);
+            std::thread::sleep(Duration::from_millis(1500));
+            assert!(!s.started(after) && s.status(after) == "queued", "a note for the end of a run waits for it");
+            s.mark(&format!("go-{one}"));
+            s.mark(&format!("end-{one}"));
+            s.idle();
+            assert_eq!(s.said(&a, after), ["fine"]);
+            assert!(s.runs(&a)[2].contains("Meanwhile") && s.runs(&a)[2].ends_with("then this"), "{}", s.runs(&a)[2]);
+        });
+    });
+}
+
+/// AC5, AC11: a crash reports both and repeats neither; what the first said is told by the first run that gets to answer.
+#[test]
+fn a_crash_with_a_run_aside_repeats_nothing() {
+    let (mut s, a) = Server::parallel("1", r#"*"long one") say begun; mark up; await never;; *"second one") mark two; await never;; *silent) mark silent; await never;;"#);
+    let one = s.user(&a, "long one");
+    s.await_mark("up");
+    let two = s.user(&a, "second one");
+    s.await_mark("two");
+    s.restart("KILL");
+    s.idle();
+    for id in [one, two] {
+        assert!(s.said(&a, id).last().unwrap().starts_with("A server restart interrupted me"), "{id}: {:?}", s.said(&a, id));
+    }
+    assert_eq!(s.runs(&a).len(), 2, "nothing runs again");
+    // Stopped before it answers: its session may know nothing, so the next one is told again.
+    s.user(&a, "silent");
+    s.await_mark("silent");
+    s.json("POST", &format!("/api/bots/{a}/stop"), Value::Null);
+    s.idle();
+    s.user(&a, "hello");
+    s.idle();
+    s.user(&a, "bye");
+    s.idle();
+    let told: Vec<bool> = s.runs(&a).iter().map(|r| r.contains("[Meanwhile another run of yours ended.") && r.contains("A server restart interrupted me")).collect();
+    assert_eq!(told, [false, false, true, true, false], "{:?}", s.runs(&a));
+}
+
+/// AC6: not even when its own session turns out to be lost does a run aside touch the conversation's.
+#[test]
+fn a_run_aside_that_lost_its_session_keeps_it_to_itself() {
+    let (s, a) = Server::parallel("1", r#"*"lost one") if [ -e again ]; then say "from scratch"; else : > again; mark up; await go; echo '{"type":"result","is_error":true,"errors":["No conversation found with session ID: x"]}'; fi;;"#);
+    s.user(&a, "hello");
+    s.idle();
+    let first = s.session(&a).unwrap();
+    let one = s.user(&a, "lost one");
+    s.await_mark("up");
+    let two = s.user(&a, "quick");
+    until("the answer", || s.said(&a, two) == ["fine"]);
+    let copy = s.session(&a).unwrap();
+    assert_ne!(copy, first);
+    s.mark("go");
+    s.idle();
+    assert_eq!((s.said(&a, one), s.session(&a)), (vec!["from scratch".to_string()], Some(copy.clone())));
+    let args = s.args(&a);
+    assert!(args.len() == 4 && args[3].contains("--session-id") && !args[3].contains("--fork-session") && !args[3].contains(&first) && !args[3].contains(&copy), "{args:?}");
+}
+
+/// AC9: Stop means everything but the results of tasks.
+#[test]
+fn stop_ends_the_runs_aside_too() {
+    let (s, a) = Server::parallel("1", r#"*"long one"|*"second one") mark "up-$BOT_RUN"; await never;;"#);
+    let one = s.user(&a, "long one");
+    s.await_mark(&format!("up-{one}"));
+    let two = s.user(&a, "second one");
+    s.await_mark(&format!("up-{two}"));
+    let three = s.user(&a, "/dropped");
+    s.json("POST", &format!("/api/bots/{a}/stop"), Value::Null);
+    s.idle();
+    assert_eq!((s.said(&a, one), s.said(&a, two)), (vec!["Stopped.".to_string()], vec!["Stopped.".to_string()]));
+    assert!(!s.started(three) && s.asides(&a).is_empty());
+}
+
+/// AC10: the user's own words, once, and from nobody else.
+#[test]
+fn a_run_passes_the_users_words_to_one_aside() {
+    let (s, a) = Server::parallel("1", r#"*"paint it") echo "$BOT_RUN_KEY" > "$FAKE_DIR/key-$BOT_RUN"; begin; bg; say painting; answer 0.1; mark up; next; say "$(heard)"; answer 0.2; await end; nobg;;
+        *"make it blue"|*"(Result"*) echo "$BOT_RUN_KEY" > "$FAKE_DIR/key-$BOT_RUN"; mark "at-$BOT_RUN"; await "go-$BOT_RUN"; say ok;;"#);
+    let b = s.bot("Ben");
+    let one = s.user(&a, "paint it");
+    s.await_mark("up");
+    // A result is no word of the user's.
+    let task = s.delegate(&a, &["Ben", "part"]);
+    s.delivered_later(&a, task);
+    until("the result's run", || s.starts(&a).len() == 2);
+    let result = s.starts(&a)[1].0;
+    s.await_mark(&format!("at-{result}"));
+    let pass = |bot: &str, run: i64, to: i64| s.run_ctl(bot, run, &["pass", &to.to_string()]);
+    let out = pass(&a, result, one);
+    assert!(!out.status.success(), "{result}: {} {:?}", stdout(&out), s.role(&a, "reply"));
+    s.mark(&format!("go-{result}"));
+    until("read", || s.view(&a)["working"] == false);
+    let two = s.user(&a, "make it blue");
+    s.await_mark(&format!("at-{two}"));
+    assert!(!pass(&a, two, two).status.success(), "not to itself");
+    assert!(!pass(&b, two, one).status.success(), "not another Bot's");
+    let body = json!({ "from": a, "run": two, "key": "made-up" });
+    assert_eq!(s.http("POST", &format!("/api/runs/{one}/pass"), body).0, 403, "nor without the run's key");
+    for _ in 0..2 {
+        let out = pass(&a, two, one);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    until("it reads them", || s.said(&a, one).len() == 2);
+    assert_eq!(s.said(&a, one)[1], "(Note from the user while you work: make it blue)");
+    assert_eq!(s.notes(&a), [sent("live", "read", false)], "twice is once");
+    s.mark(&format!("go-{two}"));
+    s.mark("end");
+    s.idle();
+}
+
+/// AC17: two in a row, each answer says which one it is for; to one alone it is sent as ever.
+#[test]
+fn telegram_answers_name_their_message_only_when_it_helps() {
+    let s = telegram_with(new_dir(), &[("PARALLEL_AFTER", "1")]);
+    let a = s.primary();
+    s.script(&a, r#"case "$PROMPT" in *slow) mark up; await go; say "slow answer";; *) say "quick answer";; esac"#);
+    s.updates(json!([text_update(1, CHAT, "slow")]));
+    s.await_mark("up");
+    s.updates(json!([text_update(2, CHAT, "quick")]));
+    until("the quick answer", || s.sent("sendMessage").len() == 1);
+    s.mark("go");
+    until("both", || s.sent("sendMessage").len() == 2);
+    let sends = s.sent("sendMessage");
+    let to = |id: i64| json!({ "message_id": id, "allow_sending_without_reply": true });
+    assert_eq!((&sends[0]["text"], &sends[0]["reply_parameters"]), (&json!("quick answer"), &to(2)));
+    assert_eq!((&sends[1]["text"], &sends[1]["reply_parameters"]), (&json!("slow answer"), &to(1)));
+    s.idle();
+    s.updates(json!([text_update(3, CHAT, "alone")]));
+    until("the last", || s.sent("sendMessage").len() == 3);
+    assert_eq!(s.sent("sendMessage")[2], json!({ "chat_id": CHAT, "text": "quick answer", "parse_mode": "HTML" }));
 }

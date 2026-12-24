@@ -913,6 +913,8 @@ pub struct UsageRun<'a> {
     pub session_id: Option<&'a str>,
     /// This run made the session.
     pub session_new: bool,
+    /// It made the session as a copy of another, which had cost this much by then, if known.
+    pub copy_of: Option<Option<f64>>,
     pub detail: Option<&'a UsageDetail>,
     pub keep_turns: bool,
     /// Size of the system prompt SuperBot built for this run, and of the update put before the message (characters).
@@ -1282,6 +1284,7 @@ impl Db {
         c.execute("DELETE FROM bots WHERE id = ?", [id]).unwrap();
         c.execute("DELETE FROM prompts WHERE bot_id = ?", [id]).unwrap();
         c.execute("DELETE FROM notes WHERE bot_id = ?", [id]).unwrap();
+        c.execute("DELETE FROM kv WHERE key GLOB 'aside:*' AND CAST(substr(key, 7) AS INTEGER) IN (SELECT id FROM messages WHERE bot_id = ?)", [id]).unwrap();
         c.execute("DELETE FROM kv WHERE key IN ('seen:' || ?1, 'budget:' || ?1, 'budget_sent:' || ?1)", [id]).unwrap();
     }
 
@@ -1585,6 +1588,28 @@ impl Db {
         carry_notes(&tx, notes, m.id)?;
         tx.commit()?;
         Ok(m)
+    }
+
+    /// The run whose end this message waited for: it brings a note left for then.
+    pub fn noted_run(&self, message: i64) -> Option<i64> {
+        self.c().query_row("SELECT run_id FROM notes WHERE next_id = ? AND mode = 'after' LIMIT 1", [message], |r| r.get(0)).optional().unwrap()
+    }
+
+    // Runs that stepped aside (ADR 0032): `aside:<message>` in kv is the last message when it did, until a later run was told how it ended.
+
+    /// The messages of this Bot whose runs stepped aside, oldest first, each with the last message there was then.
+    pub fn asides(&self, bot: &str) -> Vec<(Message, i64)> {
+        let c = self.c();
+        let mut s = c.prepare("SELECT m.*, k.value AS since FROM kv k JOIN messages m ON m.id = CAST(substr(k.key, 7) AS INTEGER) WHERE k.key GLOB 'aside:*' AND m.bot_id = ? ORDER BY m.id").unwrap();
+        s.query_map([bot], |r| Ok((message_row(r)?, r.get("since")?))).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// What the run of this message told the user after message `since`; of a card, its title.
+    pub fn said_since(&self, run: i64, since: i64) -> Vec<String> {
+        let c = self.c();
+        let mut s = c.prepare("SELECT * FROM messages WHERE reply_to = ? AND id > ? AND role = 'bot' ORDER BY id").unwrap();
+        let text = |m: Message| [Some(m.text), m.question.and_then(|q| q["title"].as_str().map(String::from))].into_iter().flatten().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
+        s.query_map([run, since], message_row).unwrap().map(Result::unwrap).map(text).filter(|t| !t.is_empty()).collect()
     }
 
     /// The notes that still have to reach the Bot.
@@ -2372,6 +2397,10 @@ impl Db {
         let mut c = self.c();
         let cum = r.detail.and_then(|d| d.cost_cum);
         let (basis, cost_run) = match (cum, r.session_id) {
+            (Some(cum), _) if r.copy_of.is_some() => match r.copy_of.flatten().filter(|base| cum + 1e-9 >= *base) {
+                Some(base) => ("delta", Some((cum - base).max(0.0))),
+                None => ("unknown_baseline", None),
+            },
             (Some(cum), Some(sid)) => {
                 let prev: Option<f64> = c
                     .query_row("SELECT cost_cum FROM usage WHERE session_id = ? AND cost_cum IS NOT NULL ORDER BY id DESC LIMIT 1", [sid], |r| r.get(0))
@@ -2430,6 +2459,13 @@ impl Db {
         }
         c.execute("INSERT INTO rate_limit VALUES (?, ?, ?, ?, ?, ?)", params![seen_at, harness, win, utilization, resets_at, status]).unwrap();
         c.execute("INSERT INTO kv (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2", params![key, seen_at]).unwrap();
+    }
+
+    /// What the session has cost so far, if known: a run that goes on in it, or a copy of it, starts from there.
+    pub fn session_cost(&self, session: &str) -> Option<f64> {
+        let sql = "SELECT coalesce((SELECT cost_cum FROM usage WHERE session_id = ?1 AND cost_cum IS NOT NULL ORDER BY id DESC LIMIT 1),
+            (SELECT 0.0 FROM usage WHERE session_id = ?1 AND session_new = 1 LIMIT 1))";
+        self.c().query_row(sql, [session], |r| r.get(0)).unwrap()
     }
 
     /// What the session was last told, if known.
@@ -2495,12 +2531,12 @@ impl Db {
     pub fn chat_runs(&self, since: i64, until: i64) -> rusqlite::Result<Vec<Value>> {
         let c = self.c();
         let mut s = c.prepare(
-            "SELECT * FROM (SELECT u.id, u.bot_id, u.created_at - u.ms AS start, u.created_at, u.cost_run, m.thread_id, coalesce(u.end_reason IN ('error', 'timeout', 'lost_session'), 0) AS failed
+            "SELECT * FROM (SELECT u.id, u.bot_id, u.created_at - u.ms AS start, u.created_at, u.cost_run, m.thread_id, coalesce(u.end_reason IN ('error', 'timeout', 'lost_session'), 0) AS failed, u.msg_id
                FROM usage u LEFT JOIN messages m ON m.id = u.msg_id
                WHERE u.task_id IS NULL AND u.created_at >= ?1 AND u.created_at - u.ms <= ?2 ORDER BY u.id DESC LIMIT 1000) ORDER BY id",
         )?;
         s.query_map([since, until], |r| {
-            Ok(json!({ "bot": r.get::<_, String>(1)?, "from": r.get::<_, i64>(2)?, "to": r.get::<_, i64>(3)?, "costUsd": r.get::<_, Option<f64>>(4)?,
+            Ok(json!({ "bot": r.get::<_, String>(1)?, "run": r.get::<_, Option<i64>>(7)?, "from": r.get::<_, i64>(2)?, "to": r.get::<_, i64>(3)?, "costUsd": r.get::<_, Option<f64>>(4)?,
                 "thread": r.get::<_, Option<i64>>(5)?, "failed": r.get::<_, bool>(6)? }))
         })?
         .collect()
@@ -2763,6 +2799,14 @@ impl Db {
     pub fn tg_file(&self, id: i64) -> Option<(String, String)> {
         let sql = "SELECT o.file, m.bot_id FROM telegram_out o JOIN messages m ON m.id = o.source WHERE o.id = ? AND o.file IS NOT NULL";
         self.c().query_row(sql, [id], |r| Ok((r.get(0)?, r.get(1)?))).optional().unwrap()
+    }
+
+    /// The Telegram message that part `id` answers, if it's an answer's first part and could be taken for another's: the user
+    /// wrote again after that message, or an earlier one still waits for its answer.
+    pub fn tg_answers(&self, id: i64) -> Option<i64> {
+        let sql = "SELECT json_extract(i.body, '$.message.message_id') FROM telegram_out o JOIN messages m ON m.id = o.source JOIN telegram_in i ON i.message_id IN (m.reply_to, m.thread_id)
+            WHERE o.id = ? AND o.part = 0 AND EXISTS (SELECT 1 FROM telegram_in l JOIN messages x ON x.id = l.message_id WHERE x.id > i.message_id OR (x.id < i.message_id AND x.status IN ('queued', 'running'))) ORDER BY i.message_id = m.reply_to DESC LIMIT 1";
+        self.c().query_row(sql, [id], |r| r.get(0)).optional().unwrap_or_default().flatten()
     }
 
     /// Telegram couldn't parse the part's HTML: from now on it is this plain text.
@@ -3492,6 +3536,26 @@ mod tests {
         // Opening again keeps the rows: the table is only added once.
         assert_eq!(Db::open(&path).unwrap().usage(0, None, None).len(), 3);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// A copy of a session starts from what that had cost by then, whatever its first run wrote since.
+    #[test]
+    fn a_copys_cost_starts_from_its_origins() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        let run = |sid: &str, cum: f64, copy_of: Option<Option<f64>>| {
+            let detail = UsageDetail { complete: true, cost_cum: Some(cum), ..Default::default() };
+            db.add_usage(&UsageRun { bot_id: "a", harness: "claude", session_id: Some(sid), session_new: sid == "first" && cum < 0.6, copy_of, detail: Some(&detail), ..Default::default() });
+            db.c().query_row("SELECT cost_run, cost_basis FROM usage ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get::<_, Option<f64>>(0)?, r.get::<_, String>(1)?))).unwrap()
+        };
+        assert_eq!((db.session_cost("first"), run("first", 0.5, None).1), (None, "exact".into()));
+        let base = db.session_cost("first");
+        assert_eq!(base, Some(0.5));
+        run("first", 0.9, None); // the origin ends first, and costs more
+        let (cost, basis) = run("copy", 0.7, Some(base));
+        assert!((cost.unwrap() - 0.2).abs() < 1e-9 && basis == "delta", "{cost:?}");
+        assert!((run("copy", 0.8, None).0.unwrap() - 0.1).abs() < 1e-9, "then it is a session like any other");
+        assert_eq!(run("copy2", 0.3, Some(Some(0.0))).0, Some(0.3), "a copy of a session that had ended no run yet");
+        assert_eq!(run("copy3", 0.3, Some(None)), (None, "unknown_baseline".into()), "nothing is guessed");
     }
 
     /// Claude Code's cost counts the whole session. A run's cost is the step from the last one, and only when the start is known.

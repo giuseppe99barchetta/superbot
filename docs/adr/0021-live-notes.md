@@ -1,6 +1,6 @@
 # 0021: Notes: the user can correct a Bot while it works
 
-Date: 2026-12-22. Status: accepted.
+Date: 2026-12-22. Status: accepted. When stdin closes: changed by ADR 0032.
 
 ## Context
 

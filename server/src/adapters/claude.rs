@@ -24,6 +24,10 @@ pub struct Claude {
     current: Option<usize>,
     /// Tool call id -> tool name, to say whose result it is.
     tool_names: std::collections::HashMap<String, String>,
+    /// Commands it runs in the background now.
+    background: usize,
+    /// It answered while some were running (`AgentEvent::Parked`), and the model hasn't gone on since.
+    parked: bool,
 }
 
 impl Claude {
@@ -64,7 +68,7 @@ impl Adapter for Claude {
     }
 
     fn launch(&mut self, input: &RunInput, _out: &mut Vec<AgentEvent>) -> Launch {
-        self.id = input.session_id.clone().unwrap_or_else(new_uuid);
+        self.id = input.fork_to.clone().or(input.session_id.clone()).unwrap_or_else(new_uuid);
         let file = input.state_dir.join(INSTRUCTIONS_DIR).join(new_uuid()); // a Bot may have several runs at once
         let mut a: Vec<String> = [
             "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
@@ -72,7 +76,10 @@ impl Adapter for Claude {
         ]
         .map(String::from)
         .into();
-        a.extend([if input.session_id.is_some() { "--resume" } else { "--session-id" }.into(), self.id.clone()]);
+        match (&input.session_id, &input.fork_to) {
+            (Some(from), Some(to)) => a.extend(["--resume", from, "--fork-session", "--session-id", to].map(String::from)),
+            (from, _) => a.extend([if from.is_some() { "--resume" } else { "--session-id" }.into(), self.id.clone()]),
+        }
         if let Some(m) = &input.model {
             a.extend(["--model".into(), m.clone()]);
         }
@@ -103,6 +110,11 @@ impl Adapter for Claude {
         true
     }
 
+    /// Checked on 2.1.354: the copy starts from what the session holds, and the run at work in it goes on undisturbed.
+    fn forks(&self) -> bool {
+        true
+    }
+
     /// Checked on 2.1.354: read when the tool in use ends, in the same turn; one that comes during the last answer starts another turn.
     fn note_line(&self, id: &str, text: &str) -> String {
         line(&format!("(Note from the user while you work: {text})"), Some(id))
@@ -114,6 +126,10 @@ impl Adapter for Claude {
         if self.retrying && matches!(str_of(e, "type"), "stream_event" | "assistant" | "result") {
             self.retrying = false;
             out.push(AgentEvent::Retrying(None));
+        }
+        if self.parked && matches!(str_of(e, "type"), "stream_event" | "assistant") && e["parent_tool_use_id"].is_null() {
+            self.parked = false;
+            out.push(AgentEvent::Retrying(None)); // the model goes on
         }
         match str_of(e, "type") {
             "stream_event" => {
@@ -161,6 +177,8 @@ impl Adapter for Claude {
                     }
                 }
             }
+            // A copy of a session starts by reading that its commands ended (they didn't: they are the other run's). Not a turn.
+            "result" if e["num_turns"] == 0 && e["origin"]["kind"] == "task-notification" => {}
             "result" => {
                 if e["is_error"].as_bool() == Some(true) {
                     // A lost session, e.g., has no `result`, only `errors`.
@@ -190,7 +208,8 @@ impl Adapter for Claude {
                     d.cost_cum = cum.or(d.cost_cum);
                     out.push(AgentEvent::Detail(Box::new(d.clone())));
                 }
-                out.push(AgentEvent::Answered { stuck: false });
+                self.parked = self.background > 0;
+                out.push(if self.parked { AgentEvent::Parked } else { AgentEvent::Answered { stuck: false } });
             }
             "rate_limit_event" => {
                 // Native: every run says how much of the 5 hour and 7 day windows is used. Costs nothing, so it is kept as history.
@@ -201,6 +220,16 @@ impl Adapter for Claude {
                 }
             }
             "system" if str_of(e, "subtype") == "init" => {}
+            // Checked on 2.1.354: the whole list, at every start and end. Once empty after an answer nothing holds it but stdin,
+            // which must close: a command that was killed may start no other turn.
+            "system" if str_of(e, "subtype") == "background_tasks_changed" => {
+                self.background = e["tasks"].as_array().map_or(0, Vec::len);
+                out.push(AgentEvent::Activity);
+                if self.background == 0 && std::mem::take(&mut self.parked) {
+                    out.push(AgentEvent::Retrying(None));
+                    out.push(AgentEvent::Answered { stuck: false });
+                }
+            }
             // Only its numbers: the error stays out.
             "system" if str_of(e, "subtype") == "api_retry" => {
                 self.retrying = true;
@@ -475,6 +504,47 @@ mod tests {
         assert!(matches!(&out[..], [AgentEvent::Error(e), AgentEvent::Answered { .. }] if e.starts_with("No conversation found")));
     }
 
+    // Lines of Claude Code 2.1.354, with a command in the background that ended (`BG_NONE` comes the same way when it is killed).
+    const BG_ONE: &str = r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","run_id":"r1","task_type":"local_bash","description":"x","start_time":1798142289144}],"uuid":"u","session_id":"s"}"#;
+    const BG_NONE: &str = r#"{"type":"system","subtype":"background_tasks_changed","tasks":[],"uuid":"u","session_id":"s"}"#;
+
+    fn ends(lines: &[&str]) -> Vec<&'static str> {
+        feed(&mut Claude::default(), lines).iter().filter_map(|e| match e {
+            AgentEvent::Parked => Some("parked"),
+            AgentEvent::Answered { stuck: false } => Some("answered"),
+            AgentEvent::Retrying(None) => Some("goes on"),
+            _ => None,
+        }).collect()
+    }
+
+    #[test]
+    fn an_answer_with_commands_in_the_background_only_parks_it() {
+        assert_eq!(ends(&[TOOL1, BG_ONE, RESULT1, FINAL]), ["parked"], "its stdin stays open for notes");
+        assert_eq!(ends(&[BG_ONE, FINAL, BG_NONE]), ["parked", "goes on", "answered"], "killed: no turn may follow, and stdin must close");
+        assert_eq!(ends(&[BG_ONE, FINAL, BG_NONE, START2, TEXT2, FINAL]), ["parked", "goes on", "answered", "answered"], "the turn that hears of its end");
+        assert_eq!(ends(&[BG_ONE, FINAL, START2, TEXT2, FINAL]), ["parked", "goes on", "parked"], "a note while it waits");
+        assert_eq!(ends(&[BG_ONE, BG_NONE, FINAL]), ["answered"], "it ended before the answer");
+        let side = r#"{"type":"assistant","parent_tool_use_id":"t9","message":{"id":"x","content":[]}}"#;
+        assert_eq!(ends(&[BG_ONE, FINAL, side]), ["parked"], "a sub-agent at work isn't the model going on");
+    }
+
+    #[test]
+    fn a_copy_of_a_session() {
+        let input = |from: Option<&str>, to: Option<&str>| RunInput {
+            prompt: "go".into(), system: String::new(), session_id: from.map(String::from), fork_to: to.map(String::from), cwd: ".".into(), model: None, effort: None, profile: None,
+            connectors: true, env: Default::default(), state_dir: ".".into(), notes: None, compact_at: None,
+        };
+        let mut c = Claude::default();
+        let args = c.launch(&input(Some("old"), Some("new")), &mut Vec::new()).args.join(" ");
+        assert!(args.ends_with("--resume old --fork-session --session-id new"), "{args}");
+        assert!(matches!(&feed(&mut c, &[TEXT2])[..], [AgentEvent::Session(s), ..] if s == "new"));
+        let args = Claude::default().launch(&input(Some("old"), None), &mut Vec::new()).args.join(" ");
+        assert!(args.ends_with("--resume old"), "{args}");
+        // What a copy says before its first turn: a result of its own, which must not close stdin.
+        let first = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":0,"origin":{"kind":"task-notification"},"total_cost_usd":0,"result":"","usage":{"input_tokens":0,"output_tokens":0}}"#;
+        assert!(feed(&mut Claude::default(), &[first]).is_empty());
+    }
+
     #[test]
     fn a_line_is_one_line_whatever_the_text() {
         let l = c_line("a\nb \u{2028}\"c\u{2029}");
@@ -489,7 +559,7 @@ mod tests {
     #[test]
     fn a_profile_limits_tools_mcp_and_skills() {
         let input = |profile, connectors| RunInput {
-            prompt: "go".into(), system: String::new(), session_id: None, cwd: ".".into(), model: None, effort: None, profile, connectors,
+            prompt: "go".into(), system: String::new(), session_id: None, fork_to: None, cwd: ".".into(), model: None, effort: None, profile, connectors,
             env: Default::default(), state_dir: ".".into(), notes: None, compact_at: None,
         };
         let args = |p| Claude::default().launch(&input(p, true), &mut Vec::new()).args.join(" ");
