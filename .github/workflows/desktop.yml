@@ -13,7 +13,7 @@ jobs:
         os: [ubuntu-22.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Linux libraries
         if: runner.os == 'Linux'
         run: |
@@ -23,8 +23,11 @@ jobs:
         shell: bash
         run: |
           test "${GITHUB_REF_NAME#desktop-v}" = "$(sed -n 's/^  "version": "\(.*\)",/\1/p' desktop/app/tauri.conf.json)"
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: swatinem/rust-cache@v2
+      # A commit of master, as its README asks: those of the `stable` branch get garbage-collected.
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
+        with:
+          toolchain: stable
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop
       - run: cargo test --locked -p superbot-desktop-core
