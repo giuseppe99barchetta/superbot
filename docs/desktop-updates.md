@@ -27,7 +27,7 @@ The desktop app updates itself from the GitHub releases of the repository it was
    gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD   # type the password at the prompt
    ```
 3. Put the public key in the app: paste the whole content of `~/.tauri/superbot-desktop.key.pub` as the value of `plugins.updater.pubkey` in `desktop/app/tauri.conf.json` and commit it. It is public by design.
-4. Release as usual (bump the version, tag `desktop-vX.Y.Z`). The release now also has `.sig` files and `latest.json`.
+4. Release as usual (add the version's section to `desktop/CHANGELOG.md`, bump the version, tag `desktop-vX.Y.Z`; CI fails without the section). The release now also has `.sig` files and `latest.json`.
 
 The first release with the key must be installed by hand; from then on the app updates itself.
 
