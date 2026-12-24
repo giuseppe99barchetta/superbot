@@ -841,10 +841,12 @@ impl App {
                 abort.send_if_modified(|r| r.get_or_insert("timeout") == &"timeout");
             }
         });
+        self.db.add_activity(msg.id, bot_id, "thinking", now());
         let end = match self.db.bot(bot_id) {
             Some(bot) => self.run_one(bot, msg, dir, abort.subscribe(), timeout).await,
             None => ("failed", Some(DELETED.into())),
         };
+        self.db.add_activity(msg.id, bot_id, "end", now());
         timer.abort();
         clean_tmp(&self.run_tmp(msg.id), msg.id).await;
         end
@@ -1349,7 +1351,10 @@ impl App {
         let now_does = does.unwrap_or(if r.tools == 0 { "thinking" } else { r.does });
         if now_does != r.does {
             (r.does, r.does_since) = (now_does, now());
-            self.send(json!({ "type": "activity", "bot": bot, "run": id, "task": task, "does": r.does, "since": r.does_since }));
+            let since = r.does_since;
+            self.send(json!({ "type": "activity", "bot": bot, "run": id, "task": task, "does": now_does, "since": since }));
+            drop(st);
+            self.db.add_activity(id, bot, now_does, since);
         }
     }
 

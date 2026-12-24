@@ -114,6 +114,7 @@ fn run_due(app: &Arc<App>, prune: bool) {
         crate::login::LIMITER.lock().unwrap().prune(crate::db::now());
         app.db.prune_prompt_seen(crate::db::now() - 180 * 86_400_000);
         app.db.prune_usage_turns(crate::db::now() - crate::settings::get(&app.db, "usage_turn_days") * 86_400_000);
+        app.db.prune_activity(crate::db::now() - 30 * 86_400_000);
         app.db.prune_runs(crate::db::now() - 90 * 86_400_000);
         app.db.prune_night(crate::db::now() - 90 * 86_400_000);
         if let Ok(crate::router::Any::V2(p)) = crate::router::load(&app.db) {
