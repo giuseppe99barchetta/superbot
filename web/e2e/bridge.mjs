@@ -362,7 +362,9 @@ const projects = (o) => { const w = world(o), P = (id, name, archivedAt = null) 
   w.week = [J(301, "lead", "dev", "Last week, bulk", "09:00", "10:00", 1, { finishedAt: NOW - 3 * 864e5 }), J(302, "lead", "dev", "Last week, none", "09:00", "10:00", 1, { thread: 5, finishedAt: NOW - 3 * 864e5 })];
   return w; };
 GROUPS.project = async () => {
-  const menu = (p) => p.locator(".br-proj"), show = async (p, v) => { await menu(p).selectOption(v); await p.waitForTimeout(250); }, KEYS = ["run", "queued", "wait", "fail", "done", "cost"];
+  // After a change the cost is read again: "—" until then, and for good when it can't be read.
+  const read = (p) => p.waitForFunction(() => !document.querySelector(".nums [data-k=cost] b")?.textContent.startsWith("—"), null, { timeout: 3000 }).catch(() => {});
+  const menu = (p) => p.locator(".br-proj"), show = async (p, v) => { await menu(p).selectOption(v); await p.waitForTimeout(250); await read(p); }, KEYS = ["run", "queued", "wait", "fail", "done", "cost"];
   const nums = async (p) => { const o = {}; for (const k of KEYS) o[k] = await num(p, k); return o; };
   const sum = (l) => Object.fromEntries(KEYS.map((k) => [k, +l.reduce((n, x) => n + x[k], 0).toFixed(2)])), same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   await Promise.all([
@@ -401,13 +403,13 @@ GROUPS.project = async () => {
     ok(/Usage today, Bulk import/.test(t) && !/budget/.test(t) && /limits count every project/.test(t), "one project: no share of a budget that counts all", t); ok(await p.locator(".us-total b").innerText() === `$${(await num(p, "cost")).toFixed(2)}`, "its total is the number in the head"); await shot(p, "project-usage-1440");
     w.usageDown = true; await show(p, "csv"); ok(await p.locator(".nums [data-k=cost] b").innerText() === "—", "usage can't be read: no other project's cost stays", await p.locator(".nums [data-k=cost]").innerText()); },
   async () => { // moved or archived on another device
-    const { p, w } = await open(projects()); await show(p, "bulk"); const was = await nums(p); w.belongs = { ...w.belongs, 4: "bulk" }; w.send({ type: "projects" }); await p.waitForTimeout(700); const now = await nums(p);
+    const { p, w } = await open(projects()); await show(p, "bulk"); const was = await nums(p); w.belongs = { ...w.belongs, 4: "bulk" }; w.send({ type: "projects" }); await p.waitForTimeout(700); await read(p); const now = await nums(p);
     ok(now.run === was.run + 4 && now.queued === was.queued + 2 && now.cost >= was.cost, "a request moved elsewhere moves its tasks here", JSON.stringify([was, now])); w.belongs = { ...w.belongs, 1: "csv" }; w.send({ type: "projects" }); await p.waitForTimeout(700); ok((await nums(p)).cost < was.cost, "and its cost, at once", JSON.stringify(await nums(p)));
     w.projects = w.projects.map((x) => (x.id === "bulk" ? { ...x, archivedAt: NOW } : x)); w.send({ type: "projects" }); await p.waitForTimeout(700); ok(await menu(p).inputValue() === "" && await num(p, "run") === 7, "archived: back to all the projects", `${await menu(p).inputValue()} ${await num(p, "run")}`); },
   async () => { // moved, but the new cost can't be read: the old one isn't this project's any more
     const { p, w } = await open(projects()), cost = () => p.locator(".nums [data-k=cost] b").innerText(); await show(p, "bulk"); const was = await cost(); await p.locator(".nums [data-k=cost]").click();
     w.usageDown = true; w.belongs = { ...w.belongs, 1: "csv" }; w.send({ type: "projects" }); await p.locator(".us", { hasText: "Usage unavailable" }).waitFor(); ok(was === "$3.70" && await cost() === "—" && /Usage unavailable/.test(await p.locator(".us").innerText()) && await p.locator(".us-total").count() === 0, "moved with usage down: the old total isn't shown", `${was} ${await cost()}`);
-    w.usageDown = false; w.belongs = { ...w.belongs, 3: "bulk" }; await p.locator(".us .link", { hasText: "Try again" }).click(); await p.waitForTimeout(300); ok(await cost() === "$0.69" && await p.locator(".us-total b").innerText() === "$0.69", "Try again: what it has now", await cost());
+    w.usageDown = false; w.belongs = { ...w.belongs, 3: "bulk" }; await p.locator(".us .link", { hasText: "Try again" }).click(); await p.locator(".us-total", { hasText: "$0.69" }).waitFor(); ok(await cost() === "$0.69" && await p.locator(".us-total b").innerText() === "$0.69", "Try again: what it has now", await cost());
     const reads = () => w.calls.filter((c) => c === "GET /api/usage").length; w.send({ type: "projects" }); await p.waitForTimeout(700); const n = reads(); w.send({ type: "projects" }); await p.waitForTimeout(700); ok(reads() === n, "a change that moves nothing doesn't read it again"); },
   async () => { // on a phone, before opening Decide
     for (const width of [390, 320]) { const { p, w } = await open(projects(), { width, height: 700 }), tab = p.locator(".view-head .seg button", { hasText: "Decide" }), strip = p.locator(".strip.others"); ok(await strip.count() === 0, `${width}: all projects, nothing is elsewhere`);
