@@ -609,8 +609,15 @@ async fn list_models(Path(name): Path<String>) -> Res {
     Ok(Json(json!(list)))
 }
 
-async fn list_bots(State(app): State<AppState>) -> Json<Value> {
-    Json(app.db.bots().iter().map(|b| app.bot_view(b)).collect())
+async fn list_bots(State(app): State<AppState>, Extension(User(user)): Extension<User>) -> Json<Value> {
+    let view = |b| {
+        let mut v = app.bot_view(b);
+        if !user {
+            v["person"].take(); // a Bot is asked by its own name: another one would only mislead
+        }
+        v
+    };
+    Json(app.db.bots().iter().map(view).collect())
 }
 
 fn need_bot(app: &App, id: &str) -> Res<db::Bot> {
@@ -657,6 +664,12 @@ fn bot_patch(v: &Value) -> Res<BotPatch> {
         Value::String(n) if profile::NAMES.contains(&n.as_str()) => p.profile = Some(Some(n.clone())),
         Value::String(_) => return Err(bad(format!("Profile must be one of: {}", profile::NAMES.join(", ")))),
         _ => {}
+    }
+    match &v["person"] {
+        Value::Null if v.get("person").is_some() => p.person = Some(None),
+        Value::Null => {}
+        Value::String(n) if n.chars().count() <= 40 && !n.chars().any(char::is_control) => p.person = Some(Some(n.trim().to_string()).filter(|n| !n.is_empty())),
+        _ => return Err(bad("A person's name is up to 40 characters on one line")),
     }
     if let Some(h) = v.get("harness") {
         let h = h.as_str().filter(|h| adapters::get(h).is_some());
@@ -806,6 +819,12 @@ async fn update_bot(State(app): State<AppState>, Path(id): Path<String>, Extensi
     let mut p = bot_patch(&v)?;
     if p.harness.as_ref().is_some_and(|h| *h != bot.harness) {
         p.session_id = Some(None); // sessions don't carry across harnesses
+    }
+    if let Some(Some(n)) = &p.person {
+        let same = |b: &db::Bot| b.id != id && b.person.as_ref().is_some_and(|o| o.to_lowercase() == n.to_lowercase());
+        if let Some(b) = app.db.bots().iter().find(|b| same(b)) {
+            return Err(ApiError(StatusCode::CONFLICT, format!("{} already has this name", b.name)));
+        }
     }
     app.db.update_bot(&id, p);
     app.push_bot(&id);

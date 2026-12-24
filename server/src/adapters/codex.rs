@@ -81,7 +81,8 @@ impl Adapter for Codex {
                     (Some(s), Some(t)) => format!("{s}.{t}"),
                     _ => str_of(item, "query").into(),
                 };
-                let does = if item["server"].is_string() { "tool" } else { crate::activity::of(kind, "") };
+                let files: Vec<&str> = item["changes"].as_array().into_iter().flatten().map(|c| str_of(c, "path")).collect();
+                let does = if item["server"].is_string() { "tool" } else { crate::activity::of(kind, &files.join("\n")) };
                 out.push(AgentEvent::Tool { name: kind.into(), detail, does });
                 if kind == "todo_list" {
                     out.push(AgentEvent::ToolDone); // the list stays open for the whole turn, the writing of it doesn't
@@ -292,12 +293,14 @@ mod tests {
             r#"{"type":"item.completed","item":{"type":"command_execution","command":"/bin/bash -lc 'cargo test'"}}"#,
             r#"{"type":"item.started","item":{"type":"todo_list","items":[]}}"#,
             r#"{"type":"item.completed","item":{"type":"todo_list","items":[]}}"#,
+            r#"{"type":"item.started","item":{"type":"file_change","changes":[{"path":"/x/notes.md","kind":"add"}]}}"#,
+            r#"{"type":"item.completed","item":{"type":"file_change","changes":[{"path":"/x/notes.md","kind":"add"}]}}"#,
             r#"{"type":"item.completed","item":{"type":"agent_message","text":"done"}}"#,
         ] {
             Codex::default().on_event(&serde_json::from_str(l).unwrap(), &mut out);
         }
         let told: Vec<_> = out.iter().filter_map(|e| match e { AgentEvent::Tool { does, .. } => Some(*does), AgentEvent::ToolDone => Some("end"), _ => None }).collect();
-        assert_eq!(told, ["testing", "end", "planning", "end"], "the list stays open all turn: writing it ends at once");
+        assert_eq!(told, ["testing", "end", "planning", "end", "writing", "end"], "the list stays open all turn: writing it ends at once");
     }
 
     #[test]

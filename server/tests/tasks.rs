@@ -10009,3 +10009,25 @@ fn a_week_that_began_again_holds_the_whole_night() {
     n.held("budget");
     assert_eq!((n.s.night_tasks(), n.s.night_log("started").len()), (1, 1));
 }
+
+/// The Office's name of a Bot (ADR 0030): the user's to give, one each, and nothing else changes.
+#[test]
+fn a_person_name_is_the_users_and_only_for_show() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let (a, b) = (s.bot("Ann"), s.bot("Ben"));
+    let bearer = bot_auth(&s);
+    let set = |bot: &str, v: Value| s.http("PATCH", &format!("/api/bots/{bot}"), json!({ "person": v })).0;
+    let shown = |bot: &str| s.json("GET", "/api/bots", Value::Null).as_array().unwrap().iter().find(|x| x["id"] == json!(bot)).unwrap().clone();
+    assert!(shown(&a)["person"].is_null());
+    assert_eq!(set(&a, json!(" Bobby Tables ")), 200);
+    assert_eq!((shown(&a)["person"].clone(), shown(&a)["name"].clone()), (json!("Bobby Tables"), json!("Ann")));
+    assert_eq!(set(&b, json!("bobby tables")), 409, "no two the same");
+    assert_eq!(set(&a, json!("bobby Tables")), 200, "its own, in another case");
+    for wrong in [json!("x".repeat(41)), json!("a\nb"), json!(7)] {
+        assert_eq!(set(&a, wrong.clone()), 400, "{wrong}");
+    }
+    assert_eq!(s.http_as("PATCH", &format!("/api/bots/{a}"), &bearer, json!({ "person": "Eve" })).0, 403, "a Bot can't");
+    assert!(!s.http_as("GET", "/api/bots", &bearer, Value::Null).1.contains("bobby"), "nor is it told");
+    assert_eq!(set(&a, json!("")), 200);
+    assert!(shown(&a)["person"].is_null());
+}

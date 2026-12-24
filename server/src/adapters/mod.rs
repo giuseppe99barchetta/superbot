@@ -562,9 +562,9 @@ fn kill_group(pid: u32, signal: &str) {
         .status();
 }
 
-/// The whole command of a tool that runs one, for `activity::of`.
+/// What a tool works on, for `activity::of`: its whole command, or its file.
 pub fn does(tool: &str, input: &Value) -> &'static str {
-    crate::activity::of(tool, input["command"].as_str().or(input["cmd"].as_str()).unwrap_or(""))
+    crate::activity::of(tool, ["command", "cmd", "file_path", "notebook_path", "path"].iter().find_map(|k| input[k].as_str()).unwrap_or(""))
 }
 
 /// One short line describing a tool call, for the "working" status.

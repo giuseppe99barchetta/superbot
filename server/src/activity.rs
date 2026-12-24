@@ -1,13 +1,13 @@
 //! What a run is doing, as one of a few fixed words, from the tool it uses and the whole command. It is the only thing about a
 //! command that every open page gets (ADR 0030), so no part of the command ever leaves this file.
 
-/// `input`: the whole command, for a tool that runs one. A command that can't be told is "terminal", another tool "tool".
+/// `input`: the whole command, for a tool that runs one, or the files of one that writes, a line each. A command that can't be told is "terminal", another tool "tool".
 pub fn of(tool: &str, input: &str) -> &'static str {
     match tool.rsplit("__").next().unwrap_or("").to_lowercase().as_str() {
         _ if tool.starts_with("mcp__") => "tool",
         "bash" | "shell" | "command_execution" => command(input),
         "read" | "notebookread" | "view" | "grep" | "glob" | "find" | "ls" | "toolsearch" => "reading",
-        "write" | "edit" | "multiedit" | "notebookedit" | "patch" | "apply_patch" | "file_change" => "coding",
+        "write" | "edit" | "multiedit" | "notebookedit" | "patch" | "apply_patch" | "file_change" => written(&input.lines().collect::<Vec<_>>()),
         "webfetch" | "websearch" | "web_search" => "browsing",
         "todowrite" | "todo_list" | "taskcreate" | "taskupdate" | "enterplanmode" | "exitplanmode" => "planning",
         _ => "tool",
@@ -21,10 +21,19 @@ const GIT_READ: [&str; 12] = ["log", "show", "diff", "status", "blame", "grep", 
 /// They say nothing about what the command is for.
 const NEUTRAL: [&str; 18] = ["cd", "export", "set", "source", ".", "mkdir", "echo", "printf", "true", "sleep", "pwd", "date", "for", "case", "fi", "done", "esac", "wait"];
 
+/// Notes, not code: only the ending is looked at.
+const DOCS: [&str; 7] = ["md", "markdown", "txt", "rst", "adoc", "csv", "log"];
+
+/// All documents: writing. One that isn't, or can't be told: coding.
+fn written(files: &[&str]) -> &'static str {
+    let doc = |f: &&str| base(f.trim_matches(['"', '\''])).rsplit_once('.').is_some_and(|(_, e)| DOCS.contains(&e.to_lowercase().as_str()));
+    if !files.is_empty() && files.iter().all(doc) { "writing" } else { "coding" }
+}
+
 fn command(text: &str) -> &'static str {
     let (parts, writes) = split(text);
     let parts: Vec<Vec<&str>> = parts.iter().map(|p| bare(p)).filter(|w| !w.is_empty()).collect();
-    for w in parts.iter().filter(|w| base(w[0]) == "botctl") {
+    for w in parts.iter().filter(|w| base(w[0]) == "botctl" || w[0].trim_start_matches('"').starts_with('$')) { // or it is in a variable
         match w[1..] {
             ["delegate", ..] => return "delegating",
             ["ask", ..] => return "waiting_agent",
@@ -35,8 +44,9 @@ fn command(text: &str) -> &'static str {
     if parts.iter().any(|w| tests(w)) {
         return "testing";
     }
-    if writes || parts.iter().any(|w| edits(w)) {
-        return "coding";
+    let files: Vec<&str> = writes.iter().map(String::as_str).chain(parts.iter().flat_map(|w| edits(w))).collect();
+    if !files.is_empty() {
+        return written(&files);
     }
     let real: Vec<_> = parts.iter().filter(|w| !NEUTRAL.contains(&w[0])).collect();
     if !real.is_empty() && real.iter().all(|w| reads(w)) {
@@ -69,13 +79,15 @@ fn tests(w: &[&str]) -> bool {
     }
 }
 
-fn edits(w: &[&str]) -> bool {
+/// The files a command changes in place; "?" when it doesn't say which.
+fn edits<'a>(w: &[&'a str]) -> Vec<&'a str> {
     match base(w[0]) {
         // -i, -i.bak, -Ei; not a script such as 's/-i/x/'
-        "sed" => w[1..].iter().any(|a| *a == "--in-place" || a.starts_with('-') && !a.starts_with("--") && a.contains('i')),
-        "tee" | "patch" | "apply_patch" => true,
-        "git" => git(w) == "apply",
-        _ => false,
+        "sed" if w[1..].iter().any(|a| *a == "--in-place" || a.starts_with('-') && !a.starts_with("--") && a.contains('i')) => w[w.len() - 1..].to_vec(),
+        "tee" => w[1..].iter().filter(|a| !a.starts_with('-')).copied().collect(),
+        "patch" | "apply_patch" => vec!["?"],
+        "git" if git(w) == "apply" => vec!["?"],
+        _ => vec![],
     }
 }
 
@@ -126,9 +138,9 @@ fn bare(part: &str) -> Vec<&str> {
     w
 }
 
-/// The simple commands of a script, without the bodies of its heredocs, and whether one writes to a file. What is in quotes stays whole.
-fn split(text: &str) -> (Vec<String>, bool) {
-    let (mut parts, mut part, mut writes) = (vec![], String::new(), false);
+/// The simple commands of a script, without the bodies of its heredocs, and the files they write to with `>`. What is in quotes stays whole.
+fn split(text: &str) -> (Vec<String>, Vec<String>) {
+    let (mut parts, mut part, mut writes) = (vec![], String::new(), vec![]);
     let mut ends: Vec<String> = vec![]; // heredocs begun on this line
     let c: Vec<char> = text.chars().collect();
     let word = |mut i: usize| {
@@ -174,7 +186,9 @@ fn split(text: &str) -> (Vec<String>, bool) {
                 let from = i + 1 + usize::from(matches!(c.get(i + 1), Some('>' | '|')));
                 let (to, next) = word(from);
                 let errors = part.ends_with(|d: char| d.is_ascii_digit()) && !part.ends_with('1');
-                writes |= !errors && !to.is_empty() && !to.starts_with('&') && !["/dev/", "/tmp"].iter().any(|p| to.trim_start_matches(['"', '\'']).starts_with(p));
+                if !errors && !to.is_empty() && !to.starts_with('&') && !["/dev/", "/tmp"].iter().any(|p| to.trim_start_matches(['"', '\'']).starts_with(p)) {
+                    writes.push(to);
+                }
                 i = next;
                 continue;
             }
@@ -211,7 +225,10 @@ mod tests {
         let long = format!("cd /srv/{} && FOO=1 timeout 600 cargo test --locked", "a-long-folder/".repeat(20));
         for (cmd, want) in [
             (long.as_str(), "testing"), // past the 120 characters a page used to get
-            ("cat > notes.md <<'EOF'\ncargo test\nEOF", "coding"),
+            ("cat > notes.md <<'EOF'\ncargo test\nEOF", "writing"),
+            ("cat > \"$D/Notes.MD\"; date >> $D/run.log", "writing"), ("cat > notes.md; cat > main.rs", "coding"), ("cat > package.json", "coding"), ("cat > notes", "coding"),
+            ("sed -i 's/a/b/' README.md", "writing"), ("date | tee -a a.txt b.rs", "coding"), ("git apply notes.md", "coding"),
+            ("\"$B\" delegate Ann 'Read it'", "delegating"), ("B=/opt/botctl; $B ask Ben hi", "waiting_agent"), ("$EDITOR notes.md", "terminal"),
             ("cat <<EOF | head -3\ncargo test\nbotctl ask x y\nEOF\ngit status", "reading"),
             ("grep -rn foo src | head -20; wc -l src/*.rs", "reading"),
             ("cd web && sed -n 1,40p src/main.ts 2>/dev/null", "reading"),
@@ -233,7 +250,7 @@ mod tests {
             ("npm --prefix web run build", "terminal"),
             ("curl -s https://example.com", "browsing"),
             ("make", "terminal"), ("./deploy", "terminal"), ("cd /srv", "terminal"), ("", "terminal"), ("cat <<EOF", "reading"), ("echo hi >", "terminal"), ("'", "terminal"),
-            ("ls 2>errors.txt", "reading"), ("ls &> all.txt", "coding"), ("echo x > /dev/null", "terminal"),
+            ("ls 2>errors.txt", "reading"), ("ls &> all.txt", "writing"), ("echo x > /dev/null", "terminal"),
         ] {
             assert_eq!(of("Bash", cmd), want, "{cmd}");
         }
@@ -241,6 +258,9 @@ mod tests {
 
     #[test]
     fn other_tools_by_name() {
+        for (files, want) in [("/x/notes.md", "writing"), ("/x/a.md\n/x/b.txt", "writing"), ("/x/a.md\n/x/b.rs", "coding"), ("/x.md/Makefile", "coding"), ("", "coding")] {
+            assert_eq!(of("Write", files), want, "{files}");
+        }
         for (tool, want) in [("Read", "reading"), ("Edit", "coding"), ("file_change", "coding"), ("WebSearch", "browsing"), ("TodoWrite", "planning"), ("mcp__files__read", "tool"), ("Agent", "tool"), ("", "tool")] {
             assert_eq!(of(tool, "cargo test"), want, "{tool}");
         }
