@@ -72,7 +72,7 @@
     const size = new ResizeObserver(() => {
       if (!box!.clientWidth) return;
       const kind = box!.clientWidth < 700 ? "tall" : "wide";
-      if (map?.kind === kind) { c.put(); if (store.peek && store.peek !== EVERYONE) c.look(store.peek); return place(); }
+      if (map?.kind === kind) { c.resize(); if (store.peek && store.peek !== EVERYONE) c.look(store.peek); return place(); }
       s.layout(kind); fresh = true; map = s.map; c.fit();
     });
     size.observe(box!);
@@ -159,7 +159,7 @@
     {#if need.length}<button type="button" class="btn of-need" onclick={() => store.openCard(need[(need.findIndex((b) => b.id === store.peek) + 1) % need.length].id)}><span class="dot" aria-hidden="true"></span>{need.length} need{need.length === 1 ? "s" : ""} you</button>{/if}
     {#if map?.kind === "wide"}{@render tools()}{/if}
   </header>
-  <div class="of-stage" class:is-lost={offline} bind:this={box}>
+  <div class="of-stage" data-light={light} class:is-lost={offline} bind:this={box}>
     <div class="of-world" bind:this={world}>
       <canvas bind:this={cv} aria-hidden="true"></canvas>
       <div aria-hidden="true">{#each map?.rooms ?? [] as r (r.id)}<span class="of-sign" data-room={r.id} style:--x={r.X + EDGE + (r.X ? 3 : 0)} style:--y={r.Y + EDGE}>{r.name}</span>{/each}</div>
@@ -195,7 +195,9 @@
   .of-shift { margin: 0; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: var(--t-sm); color: var(--fg-dim); }
   .of-shift svg { flex: none; width: 16px; height: 16px; fill: var(--fg); } .of-shift b { white-space: nowrap; } .of-shift span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .of-need { margin-left: auto; white-space: nowrap; } .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--attn); }
-  .of-stage { position: relative; overflow: hidden; min-height: 0; touch-action: none; cursor: grab; container: stage / size; background: var(--bg-side); border-top: 1px solid var(--line); user-select: none; -webkit-user-select: none; }
+  .of-stage { position: relative; overflow: hidden; min-height: 0; touch-action: none; cursor: grab; container: stage / size; background: var(--wall); border-top: 1px solid var(--line); user-select: none; -webkit-user-select: none; }
+  /* Around the rooms the walls go on, in the same light (LAMP in officestage.ts): the office fills the window, it isn't a box in it. */
+  .of-stage[data-light="dusk"] { background: #181528; } .of-stage[data-light="night"] { background: #0d0e20; }
   .of-stage:global(.is-drag) { cursor: grabbing; }
   .of-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
   .of-world:global(.is-eased) { transition: transform var(--motion-panel) var(--motion-ease-out); }

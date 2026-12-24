@@ -202,9 +202,10 @@ export class Stage {
   }
 }
 
-/** The view over the drawing: whole device pixels per pixel of it, or the squares would come out uneven. */
+/** The view over the drawing. Zooming goes by whole device pixels per pixel of it; only the whole wide office takes any size, to fill the window. */
 export class Camera {
   k = 0; x = 0; y = 0;
+  /** Nobody moved it since `fit()`: a window of another size fits it again. */ #whole = false;
   /** Past its edge, so that the card doesn't cover the Bot it is about. */
   #cover: { x: number; y: number } | null = null;
   constructor(private box: HTMLElement, private world: HTMLElement, private stage: Stage, private onzoom: () => void) {}
@@ -219,19 +220,20 @@ export class Camera {
     this.world.style.transform = `translate(${whole(this.x)}px, ${whole(this.y)}px)`;
   }
   zoom(by: number, cx = this.box.clientWidth / 2, cy = this.box.clientHeight / 2) {
-    const [a, b] = this.range, n = Math.min(b, Math.max(a, this.k + by)), f = n / this.k;
+    const [a, b] = this.range, n = Math.min(b, Math.max(a, by > 0 ? Math.floor(this.k + 0.25) + 1 : Math.ceil(this.k - 0.25) - 1)), f = n / this.k; // to a whole size, never by a step too small to see
     if (n === this.k) return;
-    this.#cover = null; this.x = cx - (cx - this.x) * f; this.y = cy - (cy - this.y) * f; this.k = n; this.put(); this.onzoom();
+    this.#whole = false; this.#cover = null; this.x = cx - (cx - this.x) * f; this.y = cy - (cy - this.y) * f; this.k = n; this.put(); this.onzoom();
   }
-  pan(dx: number, dy: number, ease = false) { this.#cover = null; this.x += dx; this.y += dy; this.put(ease); }
+  pan(dx: number, dy: number, ease = false) { this.#whole = false; this.#cover = null; this.x += dx; this.y += dy; this.put(ease); }
   /** Brings a point of the drawing to the middle. */
-  center(x: number, y: number) { this.#cover = null; this.x = this.box.clientWidth / 2 - x * this.s; this.y = this.box.clientHeight / 2 - y * this.s; this.put(true); }
+  center(x: number, y: number) { this.#whole = false; this.#cover = null; this.x = this.box.clientWidth / 2 - x * this.s; this.y = this.box.clientHeight / 2 - y * this.s; this.put(true); }
   /** The whole office; on a phone its whole width. Too wide for that: from its left side, where the rooms' signs are. */
   fit() {
     const W = this.box.clientWidth, H = this.box.clientHeight, { width, height } = this.stage.el, d = devicePixelRatio || 1, tall = this.stage.map.kind === "tall", across = (W / (width - 2 * EDGE)) * d, whole = Math.floor(across);
-    this.#cover = null; this.k = Math.max(this.range[0], tall ? (whole / d < 1.3 ? Math.round(across) : whole) : Math.max(Math.ceil(1.5 * d), Math.floor(Math.min(W / (width - 36), (H - 12) / (height - 36)) * d)));
+    this.#whole = true; this.#cover = null; this.k = Math.max(this.range[0], tall ? (whole / d < 1.3 ? Math.round(across) : whole) : Math.max(Math.ceil(1.5 * d), Math.min(this.range[1], Math.min(W / (width - 2 * EDGE), (H - 12) / (height - 36)) * d)));
     this.x = tall ? Math.max((W - width * this.s) / 2, -EDGE * this.s) : (W - width * this.s) / 2; this.y = tall ? 12 : Math.max(H - height * this.s, -EDGE * this.s); this.put(); this.onzoom();
   }
+  resize() { if (this.#whole) this.fit(); else this.put(); }
   uncover() { if (this.#cover) { this.#cover = null; this.put(true); } }
   /** Moves as little as it takes to show a Bot beside the card. */
   look(id: string) {
