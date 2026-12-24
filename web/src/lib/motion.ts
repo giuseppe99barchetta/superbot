@@ -56,7 +56,7 @@ export function move(kind: "view" | "bot" | "panel" | "theme" | "pop", update: (
  *  Only those panes move; the others stay put and keep their scroll. */
 let running: Animation[] = [];
 function slide(app: HTMLElement, update: () => void) {
-  running.forEach((a) => a.finish());
+  running.forEach((a) => { a.finish(); a.cancel(); }); // finished panes keep their last frame until cancelled
   const rank = { list: 0, main: 1, panel: 2 }, before = app.dataset.view as keyof typeof rank;
   let old = pane(app, before);
   const copy = before === "panel" ? old?.cloneNode(true) as HTMLElement | undefined : undefined; // the panel unmounts on close

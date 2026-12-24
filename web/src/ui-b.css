@@ -8,7 +8,8 @@
 .d-stale { margin: 10px 16px 0; padding: 8px 12px; border-radius: var(--r-sm); background: var(--fail-soft); font-size: var(--t-sm); }
 .tag { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: var(--r-pill); background: var(--bg-sunken); box-shadow: var(--edge);
   font-size: var(--t-xs); font-weight: var(--w-med); color: var(--fg-dim); vertical-align: 1px; }
-.input { min-height: 36px; width: 170px; padding: 0 12px; border-radius: var(--r-sm); border: 1px solid var(--line-strong); background: var(--bg-raised); }
+.input { min-height: 36px; width: 170px; padding: 0 12px; border-radius: var(--r-sm); border: 1px solid var(--line-strong); background-color: var(--bg-raised); }
+select.input { padding-right: 32px; } /* room for the arrow */
 .pick { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 .pick select { max-width: 160px; }
 input[role="switch"].unknown { opacity: .55; cursor: progress; }

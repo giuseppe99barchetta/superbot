@@ -3,6 +3,7 @@
   import { createRoutine, patchRoutine, previewRoutine, deleteRoutine } from "../lib/api.ts";
   import type { Routine } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
+  import { ask } from "../lib/confirm.svelte.ts";
   import Webhooks from "./Webhooks.svelte";
 
   let { onchanged }: { onchanged: () => void } = $props();
@@ -18,7 +19,6 @@
   let frequency = $state("daily"), time = $state("09:00"), weekday = $state("1");
   let error = $state(""), previewError = $state(""), busy = $state(false), checking = $state(false);
   let runs = $state<number[]>([]);
-  let confirmDelete = $state(false);
   const expression = $derived.by(() => {
     const [hour, minute] = time.split(":").map(Number);
     if (frequency === "daily") return `${minute} ${hour} * * *`;
@@ -46,7 +46,7 @@
     report = usageReport || instruction===reportCommand;
     if (report) { instruction=reportCommand; name ||= "Daily usage report"; }
     cron = routine?.cron ?? "0 9 * * *"; frequency = routine ? "custom" : "daily"; time = "09:00"; weekday = "1";
-    error = ""; confirmDelete = false; busy = false; shown = true;
+    error = ""; busy = false; shown = true;
     await tick(); dialog?.showModal();
   }
   async function save(e: SubmitEvent) {
@@ -62,10 +62,11 @@
     finally { busy = false; }
   }
   async function remove() {
-    if (!editing || busy) return;
-    if (!confirmDelete) { confirmDelete = true; return; }
+    const id = editing;
+    if (!id || busy) return;
+    if (!(await ask({ title: "Delete this routine?", text: "It won't run again. This can't be undone.", ok: "Delete routine", danger: true }))) return;
     busy = true; error = "";
-    try { await deleteRoutine(editing); onchanged(); dialog?.close(); }
+    try { await deleteRoutine(id); onchanged(); dialog?.close(); }
     catch (e) { error = e instanceof Error ? e.message : String(e); }
     finally { busy = false; }
   }
@@ -110,7 +111,7 @@
       {#if editing && !report}<Webhooks routineId={editing} />{/if}
       {#if error}<p class="send-error" role="alert">{error}</p>{/if}
       <footer>
-        {#if editing}<button type="button" class="btn danger-quiet" disabled={busy} onclick={remove}>{confirmDelete ? "Confirm delete" : "Delete"}</button>{/if}
+        {#if editing}<button type="button" class="btn danger-quiet" disabled={busy} onclick={remove}>Delete</button>{/if}
         <button type="button" class="btn" disabled={busy} onclick={() => dialog?.close()}>Cancel</button>
         <button type="submit" class="btn dlg-go" disabled={busy || checking || !!previewError || !name.trim() || !instruction.trim()}>{editing ? "Save" : "Create"}</button>
       </footer>
@@ -119,7 +120,7 @@
 </dialog>
 
 <style>
-  .dlg-field select { min-height: 40px; padding: 8px; border: 1px solid var(--line-strong); background: var(--bg-raised); border-radius: var(--r-sm); }
+  .dlg-field select { min-height: 40px; padding: 8px 32px 8px 8px; border: 1px solid var(--line-strong); background-color: var(--bg-raised); border-radius: var(--r-sm); }
   .schedule-preview { padding: 10px 12px; background: var(--bg-sunken); border-radius: var(--r-sm); font-size: var(--t-sm); }
   .schedule-preview p, .schedule-preview ul { margin: 6px 0 0; color: var(--fg-dim); }
   .schedule-preview ul { padding-left: 18px; }

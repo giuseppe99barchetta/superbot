@@ -2,7 +2,7 @@
 // Mock API + SSE over the built app. Needs `npm run build` first; Playwright path via env.
 import http from "node:http"; import fs from "node:fs"; import path from "node:path";
 const { chromium } = (await import(process.env.PW ?? "playwright")).default ?? await import(process.env.PW ?? "playwright");
-const dist = new URL("../dist/", import.meta.url).pathname;
+const dist = process.env.DIST ?? new URL("../dist/", import.meta.url).pathname;
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2" };
 const bot = (o = {}) => ({ id: "b1", name: "Ada", color: "#4aa3ff", shape: "circle", harness: "claude", model: null, effort: null, primary: true, hidden: false, unread: false, preview: "", working: false, active: 0, pending: [], ...o });
 const msg = (id, role, text) => ({ id, botId: "b1", role, text, question: null, error: false, fromBot: null, replyTo: null, at: Date.now() });
@@ -53,5 +53,17 @@ for (const calm of [false, true]) {
       await act(); await p.waitForTimeout(90); if (OUT) await p.screenshot({ path: `${OUT}/${i}-meta.png` }); await p.waitForTimeout(400);
     }
   }
+}
+// A second move before the first slide ends: the panes must still land where a slow one leaves them.
+{
+  const p = await (await br.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true })).newPage();
+  await p.goto(url); await p.locator(".bot-row").first().waitFor();
+  const x = () => p.locator(".bot-row").first().evaluate((e) => Math.round(e.getBoundingClientRect().x));
+  const rest = await x();
+  await p.locator(".bot-row").first().click(); await p.waitForTimeout(80); // Details while the chat still slides in
+  await p.evaluate(() => [...document.querySelectorAll("#main header button")].find((e) => /details/i.test(e.getAttribute("aria-label") ?? e.title))?.click()); await p.waitForTimeout(800);
+  for (let i = 0; i < 2; i++) { await p.evaluate(() => history.back()); await p.waitForTimeout(800); }
+  ok(await x() === rest, `quick Details, Back, Back: the list is in its place (${await x()} against ${rest})`);
+  ok(await p.evaluate(() => document.querySelectorAll(".app > .panel[inert]").length === 0 && document.querySelector(".app").dataset.slide === undefined), "no copy of the panel left");
 }
 await br.close(); srv.close(); console.log(fails ? `${fails} FAILED` : "all ok"); process.exit(fails ? 1 : 0);

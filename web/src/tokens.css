@@ -11,7 +11,7 @@
   font-display: swap;
 }
 
-:root {
+:root, .theme-prev > i, .theme-prev::after { /* the theme previews resolve light-dark() by their own color-scheme */
   color-scheme: light dark;
 
   /* ---------- Neutrals (hue 75, almost no chroma: warm, never beige) ---------- */

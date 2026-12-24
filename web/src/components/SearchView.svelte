@@ -134,7 +134,7 @@
   .search-fields label:focus-within { border-color: var(--field-focus); }
   input { flex: 1; min-width: 0; min-height: 44px; border: 0; outline: none; background: transparent; }
   @media (max-width: 720px) { input, select { font-size: 16px; } }
-  select { padding: 8px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--bg-raised); }
+  select { padding: 8px 32px 8px 8px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background-color: var(--bg-raised); }
   .search-results { display: grid; gap: 12px; margin-bottom: 16px; }
   article { padding: 14px; background: var(--bg-raised); border: 1px solid var(--line); border-radius: var(--r-md); }
   .result-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; font-size: var(--t-sm); }

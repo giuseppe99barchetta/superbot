@@ -539,7 +539,8 @@ select { min-height: 36px; padding: 0 32px 0 12px; border-radius: var(--r-sm); b
 .workspace .line { display:flex; gap:10px; align-items:center; padding:10px 12px; min-height:44px; width:100%; text-align:left; border-radius:var(--r-sm); overflow-wrap:anywhere; cursor:pointer; }
 .workspace .line:hover { background:var(--bg-hover); }
 .workspace .line .ic { flex:none; color:var(--fg-dim); }
-.workspace .input:not(select), #accent { border:1px solid var(--line); background:var(--bg-raised); border-radius:var(--r-sm); padding:8px 12px; }
+.workspace .input:not(select), #accent { border:1px solid var(--line); background-color:var(--bg-raised); border-radius:var(--r-sm); padding:8px 12px; }
+#accent { padding-right:32px; }
 .workspace .input:focus-visible { outline:1px solid var(--field-focus); outline-offset:0; }
 .workspace summary { cursor:pointer; padding:12px 0; }
 .skeleton { height:128px; border-radius:var(--r-md); margin:16px auto; max-width:720px;
@@ -602,7 +603,7 @@ html.has-titlebar .login { min-height: 0; }
 
 /* ---------- Phone: views as a row of tabs (the Bot list is the point of this screen) ---------- */
 @media (max-width: 720px) {
-  .side-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 4px 8px 8px; }
+  .side-nav { grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 4px; padding: 4px 8px 8px; }
   .side-nav .nav-item { position: relative; flex-direction: column; justify-content: flex-start; gap: 4px; min-height: 60px; padding: 10px 2px 6px;
     font-size: var(--t-xs); line-height: var(--lh-tight); text-align: center; }
   .side-nav .count { position: absolute; top: 4px; left: calc(50% + 6px); margin: 0; min-width: 18px; height: 18px; padding: 0 5px; }

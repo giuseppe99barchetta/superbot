@@ -622,7 +622,7 @@
   .menu { position:absolute; top:calc(100% + 4px); right:0; min-width:180px; max-width:calc(100vw - 32px); display:grid; padding:4px; border-radius:var(--r-md);
     background:var(--bg-raised); box-shadow:var(--edge),var(--lift); }
   :global(.messages .menu button.act) { justify-content:start; display:flex; align-items:center; gap:10px; min-height:36px; padding:0 10px; white-space:nowrap; }
-  .msg-actions .more { min-width:28px; height:28px; display:inline-grid; place-items:center; border-radius:var(--r-xs); color:var(--fg-dim); }
+  :global(.messages .msg-actions > button.act), .msg-actions .more { min-width:28px; height:28px; display:inline-grid; place-items:center; border-radius:var(--r-xs); color:var(--fg-dim); }
   .msg-actions .more:hover { background: var(--bg-hover); color: var(--fg); }
   .msg-actions .more :global(.ic) { width:16px; height:16px; }
   @media (pointer: coarse) {
