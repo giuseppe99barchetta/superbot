@@ -5,7 +5,7 @@
   import { MediaQuery } from "svelte/reactivity";
   import { store, botState, EVERYONE } from "../lib/store.svelte.ts";
   import { at, jobs, merge } from "../lib/bridge.ts";
-  import { bubble, called, deptOf, links, passage, statusOf, wake, type Data, type Status, type View } from "../lib/office.ts";
+  import { bubble, deptOf, links, passage, statusOf, wake, type Data, type Status, type View } from "../lib/office.ts";
   import { sign } from "../lib/officeart.ts";
   import { EDGE, ROOMS, type Building, type Seat } from "../lib/officemap.ts";
   import { Camera, Stage } from "../lib/officestage.ts";
@@ -166,9 +166,10 @@
       <ul aria-label="Bots in the office">
         {#each (map && view?.bots) || [] as b (b.id)}{@const s = view!.st[b.id]}{@const word = bubble(s, view!.d)}
           <li data-id={b.id} {@attach (el) => { li[b.id] = el; untrack(place); return () => { delete li[b.id]; }; }}>
-            <button type="button" class="bot" data-st={s.st} aria-expanded={store.peek === b.id} aria-label="{called(b)}, {word || "Idle"}{s.more && word ? ` +${s.more}` : ""}{age(s)}. {ROOMS[deptOf(b)].name}">
-              <span class="nm">{#if b.person}{@const [first, ...more] = b.person.split(" ")}<b>{first}{#if more.length}<span class="more">{" "}{more.join(" ")}</span>{/if}</b>{/if}<span>{b.name}</span></span>
+            <button type="button" class="bot" data-st={s.st} aria-expanded={store.peek === b.id}>
+              <span class="nm">{#if b.person}{@const [first, ...more] = b.person.split(" ")}<b>{first}{#if more.length}<span class="more">{" "}{more.join(" ")}</span>{/if}</b>{/if}<span>{b.name}<span class="sr-only">, </span></span></span>
               <span class="bub-wrap">{#if word}<span class="bub"><svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(s.st)} /></svg><b>{word}{#if s.more}{" "}<span class="num">+{s.more}</span>{/if}</b></span>{/if}</span>
+              <span class="sr-only">{word ? "" : "Idle"}{age(s)}. {ROOMS[deptOf(b)].name}</span>
             </button>
           </li>{/each}
       </ul>
@@ -210,7 +211,7 @@
   .nm { position: absolute; left: 50%; top: calc(100% + var(--drop, 0) * var(--s, 1) * 1px); translate: -50% 0; padding: 1px 6px; border-radius: 4px; font-size: var(--t-xs); font-weight: var(--w-semi); line-height: 16px; white-space: nowrap; max-width: 14ch; color: var(--paper); background: color-mix(in srgb, var(--ink) 85%, transparent); }
   .nm > * { display: block; overflow: hidden; text-overflow: ellipsis; text-align: center; } .nm b { font-weight: var(--w-bold); } .nm b + span { font-weight: var(--w-reg); }
   /* Where people are close to each other the first name is enough, and where there is no room for two lines it stands alone: the card says it all. */
-  .of-stage:global([data-small]) .more, li:global([data-spot]) .more, .of-stage:global([data-tiny]) .nm b + span, .of-stage:global([data-small]) li:global([data-spot]) .nm b + span { display: none; }
+  .of-stage:global([data-small]) .more, li:global([data-spot]) .more { display: none; }
   .of-stage:global([data-small]) .nm b, li:global([data-spot]) .nm b { max-width: 7ch; margin-inline: auto; } /* no wider than the next chair is far */
   .bot:is([data-st="idle"], [data-st="offline"]) .nm { font-weight: var(--w-reg); color: var(--chalk); background: color-mix(in srgb, var(--ink) 65%, transparent); }
   .bot[aria-expanded="true"] .nm { color: var(--ink); background: var(--paper); box-shadow: 0 0 0 2px var(--ink); font-weight: var(--w-bold); }
@@ -220,7 +221,9 @@
     clip-path: polygon(3px 0, calc(100% - 3px) 0, calc(100% - 3px) 3px, 100% 3px, 100% calc(100% - 7px), calc(100% - 3px) calc(100% - 7px), calc(100% - 3px) calc(100% - 4px), calc(50% + 4px) calc(100% - 4px), calc(50% + 4px) 100%, 50% 100%, 50% calc(100% - 4px), 3px calc(100% - 4px), 3px calc(100% - 7px), 0 calc(100% - 7px), 0 3px, 3px 3px); }
   .bub b { font-weight: inherit; } .sign { width: 13.5px; height: 13.5px; fill: currentColor; flex: none; }
   .bot[data-st="waiting_user"] .bub { --bb: var(--amber); } .bot[data-st="error"] .bub { --bb: var(--red); --bi: var(--paper); } .bot:is([data-st="offline"], [data-st="limited"]) .bub { --bb: var(--ash); }
-  .of-stage:global([data-small]) .bot:not([data-st="waiting_user"], [data-st="error"], [aria-expanded="true"]) .bub b { display: none; }
+  /* No room for the role or the state: only out of sight. A Bot is called by its button's own words, so the screen and a voice always agree. */
+  .of-stage:global([data-tiny]) .nm b + span, .of-stage:global([data-small]) li:global([data-spot]) .nm b + span,
+  .of-stage:global([data-small]) .bot:not([data-st="waiting_user"], [data-st="error"], [aria-expanded="true"]) .bub b { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .of-stage:global([data-small]) .bub { padding-inline: 6px; }
   .of-sign { padding: 1px 7px; border-radius: 0 0 5px 0; font-size: var(--t-xs); font-weight: var(--w-med); line-height: 16px; white-space: nowrap; color: var(--chalk); background: var(--wall); cursor: pointer; }
   .of-sign::after { content: ""; position: absolute; inset: -4px; } @media (pointer: coarse) { .of-sign::after { inset: -13px; } }

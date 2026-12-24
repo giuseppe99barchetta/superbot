@@ -40,7 +40,7 @@ try {
   const p = await (await br.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "dark" })).newPage(); p.setDefaultTimeout(8000); p.on("pageerror", (e) => errors.push(String(e)));
   await p.goto(url); await p.locator("#login-password").fill(PASS); await p.locator("button.go").click(); await p.locator(".nav-item").first().waitFor(); const nav = p.locator(".nav-item", { hasText: "Office" });
   ok((await get("/api/state")).office === false && (await nav.count()) === 0, "off by default: not in the menu"); await send("PUT", "/api/settings", { office: true }); await nav.click(); await p.locator(".office .bot").first().waitFor(); ok(true, "turned on in Settings: it comes without a reload");
-  const st = (name) => p.locator(`.office .bot[aria-label^="${name},"]`).getAttribute("data-st"), is = (name, want) => until(`${name}: ${want}`, async () => (await st(name)) === want);
+  const seat = (name) => p.locator(".office .bot").filter({ has: p.locator(".nm", { hasText: name }) }), st = (name) => seat(name).getAttribute("data-st"), is = (name, want) => until(`${name}: ${want}`, async () => (await st(name)) === want);
   ok((await st("SuperBot")) === "idle", "nobody works: idle");
   // AC16: a tool, its end, a tool; then two at once
   const boss = await bot("SuperBot"), dev = await bot("Developer"), run = (await send("POST", `/api/bots/${boss.id}/messages`, { text: `Look at ${MARK}` })).id, n = (k) => until(`${k} activities`, () => told(run).length >= k && told(run));
@@ -55,7 +55,7 @@ try {
   // AC18: botd dies in the middle of the task
   await stop(botd, "SIGKILL"); await p.locator(".conn").waitFor({ timeout: 20_000 }); ok((await st("Developer")) === "testing", "botd is gone: the office stays as it was"); if (shots) await p.screenshot({ path: `${shots}/real-lost-1280-dark.png` });
   feed.abort(); botd = start(process.env.BOTD); await up(); await p.locator(".conn").waitFor({ state: "detached", timeout: 60_000 }); const after = await get(`/api/tasks/${task}`); console.log(`      after the restart task ${task} is ${after.status}`); await is("Developer", after.status === "running" ? "thinking" : after.status === "queued" ? "idle" : "error"); ok(after.status !== "running" || after.attempts > 1, "after a restart: the Office says what the server says", after);
-  await p.locator('.office .bot[aria-label^="Developer,"]').click(); await p.locator(".of-card").waitFor(); await new Promise((r) => setTimeout(r, 500)); if (shots) await p.screenshot({ path: `${shots}/real-restart-1280-dark.png` });
+  await seat("Developer").click(); await p.locator(".of-card").waitFor(); await new Promise((r) => setTimeout(r, 500)); if (shots) await p.screenshot({ path: `${shots}/real-restart-1280-dark.png` });
   // The name of a person: only the user gives it, the page has it at once, and it survives the older botd
   await p.getByLabel("Name in the Office").fill("Bobby Tables"); await p.getByRole("button", { name: "Save" }).click(); await p.locator("#card-t", { hasText: "Bobby Tables · Developer" }).waitFor(); ok((await bot("Developer")).person === "Bobby Tables", "a person's name: saved, the Bot's own stays"); if (shots) await p.screenshot({ path: `${shots}/real-name-1280-dark.png` });
   await send("PUT", "/api/settings", { office: false }); await p.locator(".office").waitFor({ state: "detached" }); ok((await nav.count()) === 0, "turned off: gone, without a reload");
