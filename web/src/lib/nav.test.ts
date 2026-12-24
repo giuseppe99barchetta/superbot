@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createNav } from "./nav.ts";
+import { createNav, edgeSwipe, memoryHistory } from "./nav.ts";
 
 // A tiny browser: a history list whose back() fires popstate later, like the real one.
 function rig(standalone = true) {
@@ -99,4 +99,44 @@ test("a dialog closed and taken out of the page at once gives its entry back", a
   const r = rig(false); r.hist.pushState({ depth: 0 }, "");
   const d = r.dialog(); r.nav.opened(d); d.isConnected = false; d.close(); await r.tick();
   assert.deepEqual(r.hist.state, { depth: 0 });
+});
+
+test("the iPhone app's history: same moves as the browser's, one popstate each, and kept over a reload", async () => {
+  const kept = new Map<string, string>(), box = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) };
+  const win = new EventTarget(), h = memoryHistory(win, box), seen: any[] = [];
+  win.addEventListener("popstate", (e) => seen.push([(e as any).state, h.state]));
+  const wait = () => new Promise((r) => setTimeout(r, 5));
+  h.replaceState({ depth: 0 }, ""); h.pushState({ depth: 1 }, ""); h.pushState({ depth: 2 }, "");
+  h.back(); assert.deepEqual(h.state, { depth: 2 }); // later, not at once
+  await wait(); assert.deepEqual([h.state, seen.length], [{ depth: 1 }, 1]);
+  const again = memoryHistory(new EventTarget(), box); assert.deepEqual([again.state, again.length], [{ depth: 1 }, 3]);
+  h.pushState({ depth: 2, panel: "screen" }, ""); assert.equal(h.length, 3); // takes the place of what was ahead
+  h.go(-2); await wait(); assert.deepEqual(seen.at(-1), [{ depth: 0 }, { depth: 0 }]);
+  h.back(); h.go(-5); h.go(9); await wait(); assert.deepEqual([h.state, seen.length], [{ depth: 0 }, 2]); // nothing there: nothing happens
+  kept.set("nav", '{"list":[],"at":3}'); assert.equal(memoryHistory(win, box).state, null);
+});
+
+test("dialogs on the iPhone app's history: two closed together, or one opened while a Back is on its way, never hold the next Back", async () => {
+  const win = new EventTarget(), hist = memoryHistory(win), nav = createNav({ hist, win, phone: () => true, standalone: false });
+  const wait = () => new Promise((r) => setTimeout(r, 15));
+  class D extends EventTarget { open = true; isConnected = true; close() { this.open = false; this.dispatchEvent(new Event("close")); } }
+  const dlg = () => { const d = new D(); nav.opened(d as any); return d; };
+  nav.write(true, { depth: 1 });
+  const a = dlg(), b = dlg(); b.close(); a.close(); await wait();
+  assert.deepEqual(hist.state, { depth: 1 }); nav.ownPop();
+  dlg().close(); const c = dlg(); await wait(); nav.ownPop(); assert.equal(c.open, true); // still open, with its entry
+  hist.back(); await wait(); assert.equal(c.open, false); nav.ownPop();
+  hist.back(); await wait(); assert.equal(hist.state?.depth ?? 0, 0); assert.equal(nav.ownPop(), false);
+});
+
+test("the iPhone app's swipe: from the edge and across, once; not a scroll, two fingers, or with nothing behind", () => {
+  const win = new EventTarget(); let n = 0, can = true; edgeSwipe(win, () => can, () => { n++; });
+  const touch = (type: string, ...p: [number, number][]) => win.dispatchEvent(Object.assign(new Event(type), { touches: p.map(([clientX, clientY]) => ({ clientX, clientY })) }));
+  const run = (...moves: [number, number][]) => { n = 0; touch("touchstart", moves[0]); moves.slice(1).forEach((m) => touch("touchmove", m)); touch("touchend"); return n; };
+  assert.equal(run([5, 300], [30, 302], [70, 305], [200, 305]), 1);
+  assert.equal(run([40, 300], [200, 300]), 0); // not the edge
+  assert.equal(run([5, 300], [12, 330], [100, 330]), 0); // it started as a scroll
+  assert.equal(run([5, 300], [40, 300]), 0); touch("touchmove", [200, 300]); assert.equal(n, 0); // let go before
+  n = 0; touch("touchstart", [5, 300]); touch("touchmove", [30, 300], [200, 300]); touch("touchmove", [90, 300]); assert.equal(n, 0);
+  can = false; assert.equal(run([5, 300], [200, 300]), 0);
 });

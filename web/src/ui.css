@@ -479,8 +479,8 @@ select { min-height: 36px; padding: 0 32px 0 12px; border-radius: var(--r-sm); b
   .app > .scrim { grid-area: 1 / 1; z-index: 1; background: rgb(0 0 0 / .22); opacity: 0; pointer-events: none; visibility: hidden; }
   .app > .scrim[data-over="main"] { z-index: 3; }
   .app[data-slide] > .scrim { visibility: visible; }
-  .app[data-view="list"] > .side, .app[data-view="main"] > .main, .app[data-view="panel"] > .panel,
-  .app[data-slide] > :is(.side, .main, .panel) { visibility: visible; pointer-events: auto; }
+  .app[data-view="list"] > .side, .app[data-view="main"] > .main, .app[data-view="panel"] > .panel { visibility: visible; pointer-events: auto; }
+  .app[data-slide] > :is(.side, .main, .panel) { visibility: visible; } /* seen, not touched: taps go to the open pane, even through one still leaving */
   .app[data-slide] { overflow: hidden; }
   .app[data-slide] > :is(.main, .panel) { box-shadow: -10px 0 28px rgb(0 0 0 / .16); }
   .only-phone { display: inline-grid !important; }

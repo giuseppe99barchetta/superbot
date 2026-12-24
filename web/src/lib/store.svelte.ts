@@ -16,7 +16,7 @@ import { backoffMs } from "./backoff.ts";
 import { clearCaches } from "./sw.ts";
 import { badge, closeRead } from "./notify.ts";
 import * as push from "./push.ts";
-import { nav, ownBack } from "./nav.ts";
+import { hist, nav, ownBack, watchSwipe } from "./nav.ts";
 import { navlog } from "./navlog.ts";
 import { target as refTarget } from "./recall.ts";
 
@@ -25,6 +25,7 @@ export type View = "chat" | "bridge" | "search" | "workspace";
  *  four; what is pending is under the decisions. */
 export type Part = "map" | "decide" | "tasks" | "day" | "pending";
 export type Pane = "list" | "main" | "panel"; // phone: the one pane on screen
+const PANES: Pane[] = ["list", "main", "panel"]; // by depth()
 export type Panel = "details" | "screen" | null; // the right-hand column
 export type Scheme = "light dark" | "light" | "dark";
 export type BotState = "wait" | "work" | "err" | "";
@@ -37,7 +38,7 @@ const ls = {
 };
 const isPhone = () => typeof matchMedia === "function" && matchMedia("(max-width: 720px)").matches;
 /** 0 the list, 1 a view, 2 the panel or the screen over it. Phone only. */
-const depth = (): number => (typeof history !== "undefined" && history.state?.depth) || 0;
+const depth = (): number => hist.state?.depth || 0;
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const status = (err: unknown) => (err as { status?: number })?.status;
 /** The server keeps at most this many characters of a message. */
@@ -282,7 +283,7 @@ export class Store {
     this.project = id;
     if (id) this.lastProject = id;
     if (!this.phone) return;
-    const inside = history.state?.project != null;
+    const inside = hist.state?.project != null;
     if (id) nav.write(!inside, { depth: 1, panel: null, view: "workspace", project: id });
     else if (inside) this.back();
   }
@@ -292,7 +293,7 @@ export class Store {
     if (this.workspaceTab === tab) return;
     this.workspaceTab = tab;
     if (!this.phone) return;
-    const s = history.state, project = s?.project;
+    const s = hist.state, project = s?.project;
     if (project && s.tab && tab === "Projects") this.back();
     else nav.write(!!project && !s.tab, { depth: 1, panel: null, view: "workspace", project, tab: tab === "Projects" ? undefined : tab });
   }
@@ -634,7 +635,7 @@ export class Store {
       this.activeId = this.bot(this.activeId)?.id ?? this.primary?.id ?? null;
       void this.sendOldProjects();
       if (this.phone) this.followHistory(); // a reload keeps its entry
-      else if (depth()) history.go(-depth());
+      else if (depth()) hist.go(-depth());
     }
     if (this.#toOpen) this.openChat(this.#toOpen);
     else if (first || !this.bot(this.activeId)) await this.open(this.activeId);
@@ -659,10 +660,10 @@ export class Store {
 
   /** Phone: shows what the history entry says. True when the pane changed. */
   followHistory() {
-    const { depth: level = 0, panel = null, view: saved, task = null, thread = null, peek = null, usage = false, project = null, tab = "Projects" } = history.state ?? {};
+    const { depth: level = 0, panel = null, view: saved, task = null, thread = null, peek = null, usage = false, project = null, tab = "Projects" } = hist.state ?? {};
     const view = ["team", "inbox", "tasks"].includes(saved) ? "bridge" : saved; // an entry from before there was one Bridge
     const was = this.pane;
-    this.pane = level === 0 ? "list" : level === 1 ? "main" : "panel";
+    this.pane = PANES[level] ?? "panel";
     if (view) this.view = view;
     this.tasksSel = task;
     this.peek = peek;
@@ -691,7 +692,7 @@ export class Store {
     this.peek = p.peek ?? null; this.tasksSel = p.task ?? null; this.usageOpen = !!p.usage;
     if (this.phone) nav.write(!this.#onPanel(), { depth: 1, panel: null, view: "bridge", ...p });
   }
-  #onPanel = () => { const s = history.state; return s?.peek != null || s?.task != null || !!s?.usage; };
+  #onPanel = () => { const s = hist.state; return s?.peek != null || s?.task != null || !!s?.usage; };
   /** Even a task that is not on the board: its detail is read. */
   openTask(id: number) { this.#openPanel({ task: id }); }
   openPeek(id: string) { this.#openPanel({ peek: id }); }
@@ -817,7 +818,7 @@ export class Store {
     if (v === this.only) return;
     this.#setOnly(v);
     if (!this.phone) return;
-    const inside = history.state?.thread != null;
+    const inside = hist.state?.thread != null;
     if (v !== null) nav.write(!inside, { depth: 1, panel: null, view: "chat", thread: v });
     else if (inside) nav.back();
   }
@@ -1420,17 +1421,18 @@ export class Store {
       // read and cleared on every popstate, even one nav keeps: a stale ask would slide the next system swipe a second time
       const own = ownBack(this.#backAt, performance.now(), (e as PopStateEvent & { hasUAVisualTransition?: boolean }).hasUAVisualTransition);
       this.#backAt = -Infinity;
-      if (nav.ownPop()) { navlog.note("  nav kept it (dialog or sentinel)"); return; } // a dialog closed by Back, or the root sentinel pushed again: the view stays
+      if (nav.ownPop() && (!this.phone || this.pane === PANES[depth()])) { navlog.note("  nav kept it (dialog or sentinel)"); return; } // a dialog closed by Back, or the root sentinel pushed again: the view stays, unless the entry is of another pane
       navlog.note(`  store follows, app slide ${own && this.phone}`);
       // The system swipe-back (or browser Back) already animates itself: only update, no second motion, no re-render.
       if (!this.phone) return;
       if (own) move("pop", () => this.followHistory());
       else { settle(); this.followHistory(); }
     });
+    watchSwipe(() => this.back());
     const syncViewport = () => {
       if (this.phone === phone.matches) return;
       this.phone = phone.matches;
-      if (!phone.matches) { if (depth()) history.go(-depth()); return; } // or Back would first walk through views that aren't there
+      if (!phone.matches) { if (depth()) hist.go(-depth()); return; } // or Back would first walk through views that aren't there
       const panel = this.panel;
       if (panel || this.pane !== "list") this.goTo(1);
       if (panel) this.goTo(2, panel);

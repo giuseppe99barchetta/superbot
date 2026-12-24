@@ -2,6 +2,42 @@
 // keeps the system's Back at the root from leaving a dead page, and a push waits for a Back we asked for.
 // Pane entries ({depth, panel, view}) stay in the store; this only adds `dlg` and `base`.
 import { navlog } from "./navlog.ts";
+
+/** The iPhone app's history, in memory. iOS plays its swipe back over a picture of the page from before and can leave it still and deaf
+ *  to taps; it only starts with an entry behind in the browser's list, so there is none: edgeSwipe() below does the gesture (ADR 0028).
+ *  Same calls and the same popstate, so nothing else knows. `box` (sessionStorage) keeps it over a reload. */
+export function memoryHistory(win: EventTarget, box?: Pick<Storage, "getItem" | "setItem">): History {
+  let list: unknown[] = [null], at = 0;
+  try { const s = JSON.parse(box?.getItem("nav") ?? ""); if (Array.isArray(s.list) && s.at in s.list) ({ list, at } = s); } catch { /* none, or blocked */ }
+  const keep = () => { try { box?.setItem("nav", JSON.stringify({ list, at })); } catch { /* not kept */ } };
+  const go = (n = 0) => void setTimeout(() => { // later, one at a time, like the browser's
+    if (!n || !(at + n in list)) return;
+    at += n; keep();
+    win.dispatchEvent(Object.assign(new Event("popstate"), { state: list[at] }));
+  });
+  return {
+    get state() { return list[at]; }, get length() { return list.length; }, scrollRestoration: "auto",
+    pushState(s: unknown) { list = [...list.slice(0, ++at), s]; keep(); },
+    replaceState(s: unknown) { list[at] = s; keep(); },
+    go, back: () => go(-1), forward: () => go(1),
+  };
+}
+
+export const EDGE = 24, PULL = 60; // px: where the swipe starts (the Bridge's pile leaves it the same), and how far it goes before it counts
+/** The iPhone app's swipe back: from the left edge, more across than down. It only listens, so scrolling stays the browser's. */
+export function edgeSwipe(win: EventTarget, can: () => boolean, back: () => void) {
+  let from: { x: number; y: number } | null = null;
+  const on = (type: string, fn: (t: TouchList) => void) => win.addEventListener(type, (e) => fn((e as TouchEvent).touches), { capture: true, passive: true });
+  on("touchstart", (t) => { from = t.length === 1 && t[0].clientX < EDGE && can() ? { x: t[0].clientX, y: t[0].clientY } : null; });
+  on("touchmove", (t) => {
+    if (!from) return;
+    const dx = t[0].clientX - from.x, dy = Math.abs(t[0].clientY - from.y);
+    if (t.length > 1 || (dy > 10 && dy > dx)) from = null; // a scroll
+    else if (dx >= PULL) { from = null; back(); }
+  });
+  on("touchend", () => { from = null; }); on("touchcancel", () => { from = null; });
+}
+
 export interface Env { hist: History; win: EventTarget; phone: () => boolean; standalone: boolean }
 
 export function createNav(env: Env) {
@@ -72,12 +108,19 @@ export const BACK_MS = 1000;
 export const ownBack = (askedAt: number, now: number, uaMoved?: boolean) => !uaMoved && now - askedAt >= 0 && now - askedAt < BACK_MS;
 
 const browser = typeof window !== "undefined";
-const stub = { state: null, pushState() {}, replaceState() {}, back() {} } as unknown as History; // Node (unit tests of the store)
+const iosApp = browser && (navigator as { standalone?: boolean }).standalone === true; // only iOS has it
+const stub = { state: null, pushState() {}, replaceState() {}, back() {}, go() {} } as unknown as History; // Node (unit tests of the store)
+const session = () => { try { return sessionStorage; } catch { return undefined; } };
+/** What everyone reads and writes in place of `history`. */
+export const hist: History = !browser ? stub : iosApp ? memoryHistory(window, session()) : history;
 export const nav = createNav(browser ? {
-  hist: history, win: window,
+  hist, win: window,
   phone: () => matchMedia("(max-width: 720px)").matches,
-  standalone: matchMedia("(display-mode: standalone)").matches || (navigator as { standalone?: boolean }).standalone === true,
+  standalone: !iosApp && matchMedia("(display-mode: standalone)").matches, // in memory there is no outside to land on
 } : { hist: stub, win: new EventTarget(), phone: () => false, standalone: false });
+
+/** Starts the iPhone app's swipe; `back` is the store's, so it slides like the Back button. */
+export const watchSwipe = (back: () => void) => { if (iosApp) edgeSwipe(window, () => !!(hist.state?.dlg || hist.state?.depth), back); };
 
 if (browser) { // every modal dialog gets its entry, without each component knowing
   const show = HTMLDialogElement.prototype.showModal;

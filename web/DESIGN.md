@@ -80,6 +80,7 @@ The motion system. Tokens: `--motion-*` in `tokens.css`. Only `transform` and `o
 - Pending (ADR 0026): in the map's place from 860px, under the decisions on a phone. Titles are never cut. A row that leaves its group hands the focus to the next one. A date is applied by its button, never on `change`: the iOS wheel fires it while it turns.
 - Secrets (ADR 0027): one dialog, from the card of a Bot that asks (`Question.secret`) and from Settings; no button of its own in the chat. The value lives only in it: never in a draft, a toast, storage or a URL. It doesn't close on a tap outside. The buttons stay in sight.
 - Toasts: a list of quick actions gives `toast()` a `slot`, so its last message replaces the one before.
+- Back on phones: read and write `hist` from `lib/nav.ts`, never `history`: in the iPhone app it is in memory and the swipe is ours (ADR 0028).
 - Swipe (the Bridge's pile): touch and pen only, each gesture has a button and a key. No gesture, key or button approves on its own: Approve always opens `askApprove()`, with the whole text. Deny goes at once. The card in use never changes under the finger or the focus.
 - Confirmations: `ask()` from `lib/confirm.svelte.ts`, never the browser's `confirm()`. The title is the question, the button names the action ("Delete Bot"), `danger` for what cannot be undone.
 - Icons: one set, `Icon.svelte`. Do not add a second icon set.

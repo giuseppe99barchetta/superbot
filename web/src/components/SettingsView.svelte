@@ -25,11 +25,20 @@
   import Secrets from "./Secrets.svelte";
   import RecallStatus from "./RecallStatus.svelte";
   import { debug } from "../lib/debug.svelte.ts";
+  import { hist } from "../lib/nav.ts";
+  import { navlog } from "../lib/navlog.ts";
+  import { downloadText } from "../lib/download.ts";
   import StatsView from "./StatsView.svelte";
   import SystemView from "./SystemView.svelte";
   import { health } from "../lib/health.svelte.ts";
 
   let dialog: HTMLDialogElement;
+  let logOn = $state(navlog.wanted());
+  async function copyLog() {
+    const text = navlog.text();
+    if (!text) return void store.toast("The log is empty. Turn it on, then go back and forth.");
+    try { await navigator.clipboard.writeText(text); store.toast("Log copied."); } catch { downloadText("superbot-navigation-log.txt", text); }
+  }
   $effect(() => {
     if (store.settingsOpen && !dialog.open) dialog.showModal();
     else if (!store.settingsOpen && dialog.open) dialog.close();
@@ -367,10 +376,18 @@
       <Updates active={store.settingsOpen && shown("updates")} />
     </section>
     <section id="set-diagnostics" class="set-sec" hidden={!shown("diagnostics")} aria-label="Diagnostics">
-      {@render head("Diagnostics", "Sizes of the screen and the composer, live. Shown only on this device, never sent anywhere")}
+      {@render head("Diagnostics", "For a bug report. Kept only on this device, never sent anywhere")}
       <div class="field-switch">
-        <label for="set-debug"><b>Layout panel</b><span>A card in a corner with the layout numbers and a log of the last navigation steps (Back, history, animations), to copy or screenshot. Off again when you reload.</span></label>
+        <label for="set-debug"><b>Layout panel</b><span>A card in a corner with the layout numbers, to copy or screenshot. Off again when you reload.</span></label>
         <input type="checkbox" role="switch" id="set-debug" checked={debug.on} onchange={(e) => (debug.on = e.currentTarget.checked)} />
+      </div>
+      <div class="field-switch">
+        <label for="set-navlog"><b>Navigation log</b><span>The last steps back and forth and the taps after them, without any text of your chats. Stays on, and keeps its lines, when the app is closed.</span></label>
+        <input type="checkbox" role="switch" id="set-navlog" checked={logOn} onchange={(e) => navlog.want((logOn = e.currentTarget.checked), hist)} />
+      </div>
+      <div class="field-switch">
+        <p class="field-text"><b>Copy the log</b><span>If the app gets stuck, close it, open it again and copy the log here.</span></p>
+        <button type="button" class="btn sm" onclick={copyLog}><Icon name="copy" />Copy log</button>
       </div>
       <div class="field-switch">
         <p class="field-text"><b>Viewport lab</b><span>Four layout variants with live numbers, for the iPhone test.</span></p>

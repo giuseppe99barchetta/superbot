@@ -11,9 +11,11 @@ function rig() {
   win.requestAnimationFrame = (f: () => void) => { t += 16; f(); }; // frames at once, 16 ms apart: the lines land in the popstate's own timer
   doc.getAnimations = () => [1, 2];
   doc.visibilityState = "visible";
-  const log = createNavLog(() => t);
+  const kept = new Map<string, string>();
+  const box = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) };
+  const log = createNavLog(() => t, box);
   // wait(): a timer queued after the popstate's own (FIFO)
-  return { log, win, doc, writes, at: (v: number) => { t = v; }, wait: () => new Promise((r) => setTimeout(r)) };
+  return { log, box, win, doc, writes, at: (v: number) => { t = v; }, wait: () => new Promise((r) => setTimeout(r)) };
 }
 const pop = (state: unknown, ua?: boolean) => Object.assign(new Event("popstate"), { state, hasUAVisualTransition: ua });
 
@@ -24,7 +26,7 @@ test("off: nothing patched, nothing logged", () => {
 });
 
 test("on: popstate with direction, ua flag, animations and its work; writes inside it are marked; SSE only within 400 ms", async () => {
-  const r = rig(); r.log.start(r.win, r.doc);
+  const r = rig(); r.log.start(r.win.history, r.win, r.doc);
   r.at(100); r.log.pop(pop({ depth: 0 }, false));
   r.win.history.pushState({ depth: 0 }, "");
   r.at(300); r.log.sse("message");
@@ -40,15 +42,27 @@ test("on: popstate with direction, ua flag, animations and its work; writes insi
   assert.deepEqual(r.writes, [["push", { depth: 0 }]]); // the real write still happens
   r.at(1200); assert.equal(r.log.busy(), false);
   r.log.stop(); r.log.note("after");
-  assert.equal(r.log.text(), "");
+  assert.equal(r.log.text(), t); // kept, to be copied
 });
 
-test("keeps the last 30 lines", () => {
-  const r = rig(); r.log.start(r.win, r.doc);
-  for (let i = 0; i < 40; i++) r.log.note(`n${i}`);
-  const lines = r.log.text().split("\n");
-  assert.equal(lines.length, 30); assert.match(lines[29], /n39$/);
+test("the switch and the lines outlive the page; 200 lines at most, cut to 240", () => {
+  const r = rig(); assert.equal(r.log.wanted(), false);
+  r.log.start(r.win.history, r.win, r.doc);
+  r.box.setItem("nav-log-on", "1");
+  for (let i = 0; i < 240; i++) r.log.note(`n${i}`);
+  r.log.note("x".repeat(999));
   r.log.stop();
+  const next = createNavLog(() => 0, r.box), lines = next.text().split("\n"); // the app opened again
+  assert.equal(next.wanted(), true); assert.equal(next.on, false);
+  assert.equal(lines.length, 200); assert.match(lines[198], /n239$/); assert.equal(lines[199].length, 240);
+  assert.equal(createNavLog(() => 0, { getItem() { throw new Error("blocked"); }, setItem() {} }).text(), "");
+});
+
+test("an error leaves its kind and place, never its message", () => {
+  const r = rig(); r.log.start(r.win.history, r.win, r.doc);
+  const error = Object.assign(new TypeError("secret text"), { stack: "TypeError: secret text\nfn@https://host.example/app.js:1:234" });
+  r.win.dispatchEvent(Object.assign(new Event("error"), { error })); r.log.stop();
+  assert.match(r.log.text(), /error TypeError at app\.js:1:234/); assert.doesNotMatch(r.log.text(), /secret|host/);
 });
 
 test("ownBack: only a fresh in-app ask, never after the browser animated the Back", () => {
