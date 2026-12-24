@@ -609,6 +609,7 @@ html.has-titlebar .login { min-height: 0; }
   .side-nav .count { position: absolute; top: 4px; left: calc(50% + 6px); margin: 0; min-width: 18px; height: 18px; padding: 0 5px; }
   .side-nav .nav-meta { position: absolute; top: 3px; left: calc(50% + 5px); margin: 0; width: 14px; height: 14px; padding: 3px; box-sizing: border-box; overflow: hidden; color: transparent; } /* the dot stays; the words are still read */
 }
+@media (max-width: 359.98px) { .side-nav { gap: 0; padding-inline: 4px; } .side-nav .nav-item { padding-inline: 0; } } /* four tabs, each label on one line */
 
 /* ---------- Touch screens (iPhone, iPad): no focus zoom, 44px targets ---------- */
 @media (pointer: coarse) {
