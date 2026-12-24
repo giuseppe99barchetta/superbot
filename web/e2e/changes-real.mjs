@@ -15,7 +15,7 @@ case "$*" in *"-p /usage"*) echo '{}'; exit;; esac
 IFS= read -r -t 20 L; P=$(printf %s "$L" | jq -r .message.content)
 case "$P" in
   *"commented on it"*) printf %s "$P" > ${root}/told; for i in $(seq 150); do [ -e ${root}/go ] && break; sleep .1; done; echo later > src/later.txt;;
-  *) sed -i 's/^line 5$/line five, now with a good deal more to say than what fits on the screen of a phone/; 9d' src/list.txt; seq 3000 > src/long.txt; echo 'API_TOKEN=marker-abcdef-123' > .env; printf 'name = demo\\npassword = "marker-abcdef-456"\\n' > src/conf.toml; printf '\\0\\1' > logo.bin
+  *) sed -i 's/^line 5$/line five, now with a good deal more to say than what fits on the screen of a phone/; 9d' src/list.txt; seq 3000 > src/long.txt; echo 'API_TOKEN=marker-abcdef-123' > .env; printf 'name = demo\\npassword = "marker-abcdef-456"\\n' > src/conf.toml; printf '\\0\\1' > logo.bin; : > src/empty.txt
      git add src/list.txt; git -c user.name=t -c user.email=t@t commit -qm "List: say more";;
 esac
 echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}'; echo '{"type":"result","is_error":false,"result":"Done."}'
@@ -50,9 +50,9 @@ async function scene([w, h], scheme) {
   try {
     await p.goto(`${W.url}/?task=${W.id}`); await p.locator("#login-password").fill(PASS); await p.locator("button.go").click();
     await ch.locator("summary").first().waitFor();
-    const sum = await ch.locator(".ch-sum").innerText(); check(/^5 files · \+3004 −2 · 1 commit · not all committed · task\/\d+$/.test(sum), "what changed, in one line", sum);
-    check((await ch.locator(".ch-p").allInnerTexts()).join() === ".env,logo.bin,src/conf.toml,src/list.txt,src/long.txt", "every file, new ones too");
-    await press(file(".env").locator("summary")); await file(".env").getByText("made to hold secrets").waitFor(); await press(file("logo.bin").locator("summary")); await file("logo.bin").getByText("Not text.").waitFor();
+    const sum = await ch.locator(".ch-sum").innerText(); check(/^6 files · \+3004 −2 · 1 commit · not all committed · task\/\d+$/.test(sum), "what changed, in one line", sum);
+    check((await ch.locator(".ch-p").allInnerTexts()).join() === ".env,logo.bin,src/conf.toml,src/empty.txt,src/list.txt,src/long.txt", "every file, new ones too");
+    await press(file(".env").locator("summary")); await file(".env").getByText("made to hold secrets").waitFor(); await press(file("logo.bin").locator("summary")); await file("logo.bin").getByText("Not text.").waitFor(); await press(file("empty.txt").locator("summary")); await file("empty.txt").getByText("No lines to show.").waitFor();
     await press(file("conf.toml").locator("summary")); await file("conf.toml").getByText("hidden: it may hold a secret").first().waitFor(); check(!(await p.content()).includes("marker-abcdef"), "no secret reaches the page");
     await press(file("long.txt").locator("summary")); await file("long.txt").getByText("only a part is shown").waitFor(); check(await file("long.txt").locator("li code").count() < 2000, "a long file is cut"); await press(file("long.txt").locator("summary"));
     await press(file("list.txt").locator("summary")); await line("line five").waitFor(); check(await fits(), "no sideways scroll"); await axe("lines"); await line("line five").scrollIntoViewIfNeeded(); await shot("1-lines");

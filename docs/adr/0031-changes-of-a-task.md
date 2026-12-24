@@ -22,3 +22,4 @@ A finished task left a text, a cost and a folder. To see what it really changed,
 - An old card shows the folder as it is now, with what later tasks did there.
 - When the folder is cleaned up, its changes can't be shown any more. git forgets the log of a HEAD after 90 days.
 - Work done in a merged branch of someone else shows too.
+- Work that is on main, once the folder takes newer work of others from there, is under theirs: the card shows only what is made after.

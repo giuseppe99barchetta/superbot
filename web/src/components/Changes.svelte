@@ -100,6 +100,7 @@
         {#if !p || p === "loading"}<div class="skeleton" role="status" aria-label="Loading"></div>
         {:else if p === "failed"}<p class="dim">Couldn't load it. <button type="button" class="link" onclick={() => open(f.path)}>Try again</button></p>
         {:else if p.why}<p class="dim">{WHY[p.why]}</p>
+        {:else if !p.lines.length}<p class="dim">No lines to show.</p>
         {:else}{@const first = p.lines.findIndex((l) => l.k !== "@" && !l.hidden)}
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions: the arrows only move between the buttons inside -->
           <ol role="list" aria-label="Lines of {f.path}" onkeydown={arrows}>
