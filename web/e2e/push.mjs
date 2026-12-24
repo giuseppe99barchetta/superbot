@@ -31,8 +31,9 @@ const srv = http.createServer(async (q, r) => {
   fs.readFile(f, (e, d) => e ? r.writeHead(404).end() : r.writeHead(200, { "content-type": types[path.extname(f)] ?? "application/octet-stream" }).end(d));
 }).listen(0);
 const url = `http://127.0.0.1:${srv.address().port}/`;
+const called = async (f) => { for (let i = 0; i < 100 && !calls.some(f); i++) await new Promise((r) => setTimeout(r, 50)); return calls.some(f); }; // the page changes before its request is here
 let fails = 0; const ok = (c, m) => { console.log(c ? "ok  " : "FAIL", m); if (!c) fails++; };
-const br = await chromium.launch({ channel: process.env.CHANNEL });
+const br = await chromium.launch({ channel: "chromium" }); // the full one: the headless shell denies notifications
 // A fake push service in the page: subscribe gives a fixed subscription made with the key it was given.
 const fake = () => {
   let sub = null;
@@ -63,12 +64,12 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
   await sw.click();
   await p.locator("#set-push-test").waitFor();
   if (process.env.DEBUG) console.log("perm1", await p.evaluate(() => Notification.permission));
-  ok(calls.some((c) => c.startsWith("PUT /api/push/subscription") && c.includes("push.example")), `${name}: subscription sent to the server`);
+  ok(await called((c) => c.startsWith("PUT /api/push/subscription") && c.includes("push.example")), `${name}: subscription sent to the server`);
   ok(await p.evaluate(() => localStorage.getItem("push")) === "on", `${name}: flag kept`);
   ok(await p.locator("#set-push_approval").isChecked() && !(await p.locator("#set-push_done").isChecked()), `${name}: four types, server values`);
   await p.locator("#set-push_done").click();
   await p.waitForFunction(() => document.querySelector("#set-push_done")?.checked);
-  ok(calls.some((c) => c === 'PUT /api/settings {"push_done":true}'), `${name}: a type saves on change`);
+  ok(await called((c) => c === 'PUT /api/settings {"push_done":true}'), `${name}: a type saves on change`);
   if (shots) await p.screenshot({ path: path.join(shots, `${name}-2-on.png`) });
   await p.locator("#set-push-test").click();
   await p.getByText("Test sent to 1 device.").waitFor();
@@ -76,19 +77,19 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
   if (shots) await p.screenshot({ path: path.join(shots, `${name}-3-test-sent.png`) });
   // The real worker shows the push and a click opens the chat.
   if (process.env.DEBUG) console.log("reg", regId, await p.evaluate(() => Notification.permission));
+  const worker = ctx.serviceWorkers()[0]; await worker.evaluate(() => { self.told = 0; const show = registration.showNotification.bind(registration); registration.showNotification = async (...a) => { await show(...a); self.told++; }; });
   await cdp.send("ServiceWorker.deliverPushMessage", { origin: new URL(url).origin, registrationId: regId, data: JSON.stringify({ k: "approval", chat: "b1" }) });
-  await p.waitForTimeout(800);
+  for (let i = 0; i < 200 && !(await worker.evaluate(() => self.told)); i++) await p.waitForTimeout(50); // the list is read only then: Chrome forgets a notification that is being shown meanwhile
   const n = await p.evaluate(async () => (await (await navigator.serviceWorker.getRegistration()).getNotifications()).map((x) => [x.title, x.body, x.tag, x.data]));
   if (process.env.DEBUG) console.log(JSON.stringify(n));
   ok(JSON.stringify(n) === JSON.stringify([["Approval needed", "Open SuperBot to read it.", "approval-b1", { chat: "b1" }]]), `${name}: the worker shows a generic notification`);
   // Off: the browser and the server forget this device.
   await sw.click();
   await p.locator("#set-push-test").waitFor({ state: "detached" });
-  ok(calls.some((c) => c.startsWith("DELETE /api/push/subscription")) && await p.locator("#set-push-test").count() === 0, `${name}: off removes the device`);
+  ok(await called((c) => c.startsWith("DELETE /api/push/subscription")) && await p.locator("#set-push-test").count() === 0, `${name}: off removes the device`);
   // Presence goes out when the page loses focus.
   await p.evaluate(() => dispatchEvent(new Event("blur")));
-  await p.waitForTimeout(200);
-  ok(calls.some((c) => c.startsWith("POST /api/presence")), `${name}: presence sent`);
+  ok(await called((c) => c.startsWith("POST /api/presence")), `${name}: presence sent`);
   ok(errs.length === 0, `${name}: no page errors ${errs.join(";")}`);
   await ctx.close();
 }

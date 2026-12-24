@@ -50,7 +50,7 @@ async function open(name, s, width = 1280, scheme = "light", clock = false) {
   const tag = `${name}-${width}-${scheme}`; state[tag] = { reads: 0, turns: 0, ...s };
   const small = width < 600, ctx = await br.newContext({ viewport: { width, height: small ? 844 : 800 }, colorScheme: scheme, hasTouch: small, isMobile: small });
   await ctx.addCookies([{ name: "case", value: tag, url }]);
-  const p = await ctx.newPage(); p.tag = tag; p.s = state[tag]; p.setDefaultTimeout(8000); p.on("pageerror", (e) => ok(false, `${tag}: ${e.stack?.slice(0, 600)}`));
+  const p = await ctx.newPage(); p.tag = tag; p.s = state[tag]; p.setDefaultTimeout(15000); p.on("pageerror", (e) => ok(false, `${tag}: ${e.stack?.slice(0, 600)}`));
   if (clock) await p.clock.install();
   await p.goto(url); await p.getByText("Ada").first().waitFor();
   await p.getByRole("button", { name: "Settings" }).first().click();

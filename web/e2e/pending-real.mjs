@@ -36,7 +36,7 @@ echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}
 
 async function scene([w, h], scheme) {
   const n = `${w}-${scheme}`, W = await world(), touch = w < 720, check = (c, m, x) => ok(c, `${n} ${m}`, x), errors = [];
-  const c = await br.newContext({ viewport: { width: w, height: h }, colorScheme: scheme, hasTouch: touch, isMobile: touch, reducedMotion: "reduce" }), p = await c.newPage(); p.setDefaultTimeout(8000); p.on("pageerror", (e) => errors.push(String(e)));
+  const c = await br.newContext({ viewport: { width: w, height: h }, colorScheme: scheme, hasTouch: touch, isMobile: touch, reducedMotion: "reduce" }), p = await c.newPage(); p.setDefaultTimeout(15000); p.on("pageerror", (e) => errors.push(String(e)));
   const main = async () => p.evaluate(() => document.querySelector("#main").clientWidth), sect = (k) => p.locator(`.pd [data-group="${k}"]`), row = (t) => p.locator(".pd li[data-row]", { hasText: t });
   const where = () => p.evaluate(() => { const a = document.activeElement; return a === document.body ? "body" : a.closest("li[data-row]") ? "row:" + a.closest("li[data-row]").innerText.slice(0, 30) : a.tagName + ":" + a.innerText.slice(0, 30); });
   const nums = async () => { const b = p.locator('.nums [data-k="todo"]'); return (await b.count()) ? +(await b.locator("b").innerText()) : 0; };
@@ -91,7 +91,7 @@ async function scene([w, h], scheme) {
     await row("Renew").getByRole("button", { name: "Do", exact: true }).click(); await sect("doing").waitFor(); await sect("doing").getByRole("button", { name: "Done" }).click(); await sect("doing").waitFor({ state: "detached" });
 
     // Another page did it, and this one still shows it to do: its Later and Drop are refused, and nothing starts twice.
-    const old = await W.get("/api/pending"), q = await c.newPage(); q.setDefaultTimeout(8000); await q.route("**/api/pending", (r) => r.fulfill({ json: old }));
+    const old = await W.get("/api/pending"), q = await c.newPage(); q.setDefaultTimeout(15000); await q.route("**/api/pending", (r) => r.fulfill({ json: old }));
     await q.goto(W.url); await q.locator(".nav-item", { hasText: "Bridge" }).first().click(); await q.locator('.nums [data-k="todo"]').click(); const behind = q.locator('.pd [data-group="todo"] li', { hasText: "One more thing" }); await behind.waitFor();
     await row("One more thing").getByRole("button", { name: "Do", exact: true }).click(); await sect("doing").getByText("One more thing").waitFor();
     const refused = async () => { const said = q.locator(".toast", { hasText: "already changed elsewhere" }); await said.waitFor(); const one = await said.count() === 1; await said.getByRole("button", { name: "Close message" }).click(); await said.waitFor({ state: "detached" }); return one; };

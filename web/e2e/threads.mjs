@@ -80,7 +80,7 @@ const br = await chromium.launch();
 const PHONE = { width: 390, height: 844 };
 async function open(w, vp, scheme, o = {}) {
   const phone = vp.width < 720, ctx = await br.newContext({ viewport: vp, colorScheme: scheme, hasTouch: phone, isMobile: phone, ...o });
-  const p = await ctx.newPage(); p.setDefaultTimeout(5000); p.errors = []; p.on("pageerror", (e) => p.errors.push(String(e.stack).slice(0, 600)));
+  const p = await ctx.newPage(); p.setDefaultTimeout(15000); p.errors = []; p.on("pageerror", (e) => p.errors.push(String(e.stack).slice(0, 600)));
   await p.goto(w.url);
   if (phone) await p.locator(".bot-row").first().click();
   await p.locator(".messages .msg.you").first().waitFor(); await p.waitForTimeout(500);

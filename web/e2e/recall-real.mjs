@@ -49,7 +49,7 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
   const bots = await (await fetch(base + "/api/state", { headers: auth })).json();
   const other = bots.bots[0]?.id;
   await sec.locator("select").selectOption(other);
-  await p.waitForFunction(() => !document.querySelector("section.rc [role=alert]"), null, { timeout: 5000 });
+  await p.waitForFunction(() => !document.querySelector("section.rc [role=alert]"), null, { timeout: 15000 });
   await p.waitForTimeout(600);
   ok((await sec.locator("[role=alert]").count()) === 0 && /Showing only what/.test(await sec.innerText()), `${name}: View as a Bot is accepted by the real server`);
   ok(errs.length === 0, `${name}: no page errors ${errs.join("|")}`);

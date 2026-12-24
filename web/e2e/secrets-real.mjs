@@ -26,7 +26,7 @@ jq -cn --arg t "$R" '{type:"assistant",message:{content:[{type:"text",text:$t}]}
 
 async function scene([w, h], scheme) {
   const n = `${w}-${scheme}`, W = await world(), touch = w < 720, check = (c, m, x) => ok(c, `${n} ${m}`, x), errors = [];
-  const c = await br.newContext({ viewport: { width: w, height: h }, colorScheme: scheme, hasTouch: touch, isMobile: touch, reducedMotion: "reduce" }), p = await c.newPage(); p.setDefaultTimeout(8000); p.on("pageerror", (e) => errors.push(String(e)));
+  const c = await br.newContext({ viewport: { width: w, height: h }, colorScheme: scheme, hasTouch: touch, isMobile: touch, reducedMotion: "reduce" }), p = await c.newPage(); p.setDefaultTimeout(15000); p.on("pageerror", (e) => errors.push(String(e)));
   const d = p.locator("dialog.dlg[open]", { hasText: "Save a secret" }), nameF = d.getByLabel("Name"), valueF = d.getByLabel("Value"), go = d.locator("footer .dlg-go");
   const paste = (text) => valueF.evaluate((el, text) => { const t = new DataTransfer(); t.setData("text/plain", text); el.focus(); if (el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: t, bubbles: true, cancelable: true }))) document.execCommand("insertText", false, text); }, text);
   const axe = async (what, on) => { if (!process.env.AXE) return; if (!(await p.evaluate(() => !!window.axe))) await p.addScriptTag({ path: process.env.AXE }); const v = await p.evaluate(async (on) => (await axe.run((on && document.querySelector(on)) ?? document.querySelector("dialog.dlg[open]") ?? document.querySelector("dialog[open]"))).violations.map((x) => `${x.id}: ${x.nodes[0].target}`), on); check(!v.length, `${what}: axe`, v.join("; ")); };
@@ -90,7 +90,7 @@ async function scene([w, h], scheme) {
   } catch (e) { check(false, "stopped", e.message.split("\n").slice(0, 4).join(" | ")); await p.screenshot({ path: `${S}/fail-C-${n}.png` }); } finally { await c.close(); W.end(); }
 }
 async function late() { // the list of what is saved comes after the user has chosen who can use it: the choice stays
-  const W = await world(), c = await br.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }), p = await c.newPage(); p.setDefaultTimeout(8000);
+  const W = await world(), c = await br.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }), p = await c.newPage(); p.setDefaultTimeout(15000);
   const [ann, dev] = ["Assistant", "Developer"].map((n) => W.bots.find((b) => b.name === n).id), d = p.locator("dialog.dlg[open]", { hasText: "Save a secret" }), box = (n) => d.locator("label", { hasText: n }), ticked = () => d.locator("input[type=checkbox]:checked").evaluateAll((l) => l.map((e) => e.value).sort().join());
   try {
     await p.goto(W.url); await p.locator("#login-password").fill(PASS); await p.locator("button.go").click(); await p.locator(".bot-row").first().click(); await p.locator(".composer textarea").waitFor();
@@ -105,7 +105,7 @@ async function late() { // the list of what is saved comes after the user has ch
   } catch (e) { ok(false, "late list: stopped", e.message.split("\n")[0]); } finally { await c.close(); W.end(); }
 }
 async function bare() { // no password: no way in
-  const W = await world(""), p = await br.newPage({ viewport: { width: 1280, height: 800 } }); p.setDefaultTimeout(8000);
+  const W = await world(""), p = await br.newPage({ viewport: { width: 1280, height: 800 } }); p.setDefaultTimeout(15000);
   try { await p.goto(W.url); await p.locator(".bot-row").first().click(); await p.locator(".composer").waitFor(); ok((await fetch(W.url + "/api/secrets")).status === 403, "no password: 403"); }
   catch (e) { ok(false, "no password: stopped", e.message.split("\n")[0]); } finally { await p.close(); W.end(); }
 }

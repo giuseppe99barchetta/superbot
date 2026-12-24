@@ -56,7 +56,7 @@ async function scene([w, h], scheme) {
 
     await sec.getByLabel("Code", { exact: true }).check(); await sec.getByLabel("What to do").waitFor(); check(await wide(), "form: no sideways scroll");
     await sec.getByRole("button", { name: "Add job" }).click(); check((await focus()) === "nj-project" && (await W.get("/api/night")).jobs.length === 0, "an empty form goes to its first field", await focus());
-    await addJob("Make done.txt", "sh check.sh"); check((await focus()) === "nj-text" && !(await sec.getByLabel("What to do").inputValue()), "added, ready for the next", await focus());
+    await addJob("Make done.txt", "sh check.sh"); await p.waitForFunction(() => document.activeElement?.id === "nj-text").catch(() => {}); check((await focus()) === "nj-text" && !(await sec.getByLabel("What to do").inputValue()), "added, ready for the next", await focus());
     await sec.getByLabel("What to do").scrollIntoViewIfNeeded(); await axe("with a job", "#set-night"); await shot("2-jobs", sec.locator("form.nj"));
 
     // Hours far from now: observing says so. A whole new time is saved once it stays still.

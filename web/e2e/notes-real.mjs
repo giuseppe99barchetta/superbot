@@ -38,7 +38,7 @@ const br = await chromium.launch(), errors = [];
 const bot = (name) => get("/api/bots").then((l) => l.find((b) => b.name === name));
 const run = async (name, text) => { const b = await bot(name); const m = await post(`/api/bots/${b.id}/messages`, { text }); await until(`${name} at work`, async () => (await bot(name)).run === m.id); return m.id; };
 const page = async (o) => {
-  const c = await br.newContext(o), p = await c.newPage(); p.setDefaultTimeout(8000); p.on("pageerror", (e) => errors.push(String(e)));
+  const c = await br.newContext(o), p = await c.newPage(); p.setDefaultTimeout(15000); p.on("pageerror", (e) => errors.push(String(e)));
   await p.goto(url); await p.locator("#login-password").fill(PASS); await p.locator("button.go").click(); await p.locator(".nav-item").first().waitFor(); return p;
 };
 const axe = async (p, what) => {

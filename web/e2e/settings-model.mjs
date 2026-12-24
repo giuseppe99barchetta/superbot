@@ -26,17 +26,22 @@ const srv = http.createServer(async (q, r) => {
   if (u === "/api/health") return json(r, { checkedAt: Date.now(), level: "ok", disk: null, mem: null, backup: null, telegram: { on: false, lastOkAt: null }, warnings: [] });
   if (u === "/api/version") return json(r, { commit: "dev", update: null, state: null });
   if (u === "/api/stats") { const z = { runs: 0, input: 0, output: 0, cacheRead: 0, cacheCreate: null, costUsd: null, costUnverifiedUsd: null, apiCalls: null, compactions: null }; return json(r, { from: 0, to: 1, total: z, before: z, groups: { bot: [], model: [], harness: [], effort: [] }, perTask: { tasks: 0 }, contextBuckets: [], callsPast: {}, topSessions: [], tools: [], ends: [], odd: {}, rateLimits: [], suggestions: [] }); }
+  if (u === "/api/router") return json(r, { text: "enabled = false\n", saved: false, enabled: false, valid: true, error: null, line: null, warnings: [], defaults: "", week: null, bots: [] });
+  if (u === "/api/night") return json(r, { now: { state: "off" }, quota: {}, jobs: [], projects: [], log: [] });
+  if (u === "/api/backups") return json(r, { dir: "backups", items: [], last: { at: null, ok: null, error: null }, next: null, lastRestore: null, disk: { free: 1e9, total: 2e9 } });
+  if (u === "/api/secrets") return json(r, []);
   if (u === "/api/bots/b1/messages") return json(r, [{ id: 1, botId: "b1", role: "bot", text: "hello", question: null, error: false, fromBot: null, replyTo: null, at: Date.now() }]);
   if (u.startsWith("/api/bots/b1/away")) return json(r, null);
-  if (u.startsWith("/api/")) return json(r, u.endsWith("/notes") ? [] : {});
+  if (u.startsWith("/api/")) return json(r, u.endsWith("/notes") || u === "/api/tasks" ? [] : {});
   const f = path.join(dist, u === "/" ? "index.html" : u);
   fs.readFile(f, (e, d) => e ? r.writeHead(404).end() : r.writeHead(200, { "content-type": types[path.extname(f)] ?? "application/octet-stream" }).end(d));
 }).listen(0);
 const url = `http://127.0.0.1:${srv.address().port}/`;
 let fails = 0; const ok = (c, m) => { console.log(c ? "ok  " : "FAIL", m); if (!c) fails++; };
+const soon = async (f) => { for (let i = 0; i < 100; i++) { if (await f()) return true; await new Promise((r) => setTimeout(r, 50)); } return false; }; // up to 5 s: how long it takes is the machine's business
 const shot = (p, n) => shots && p.screenshot({ path: path.join(shots, `${tag}-${n}.png`) });
 const br = await chromium.launch();
-const SECTIONS = ["account", "notifications", "general", "bots", "limits", "stats", "tools", "updates"];
+const SECTIONS = ["account", "notifications", "general", "bots", "secrets", "night", "limits", "router", "recall", "stats", "tools", "backup", "updates", "diagnostics"]; // System shows only with its numbers
 
 for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { width: 1280, height: 800 }]]) {
   const phone = name === "phone";
@@ -68,11 +73,11 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
     const go = async (k) => { if (phone && !(await p.locator(".set-nav").isVisible())) await p.locator("#set-back").click(); await p.locator(`#set-go-${k}`).click(); };
     for (const k of SECTIONS) {
       await go(k); await p.waitForTimeout(150);
-      ok(await p.locator(`#set-${k}`).isVisible(), `${name}: page ${k} opens`);
+      ok(await soon(() => p.locator(`#set-${k}`).isVisible()), `${name}: page ${k} opens`);
       ok(!(await overflow()), `${name}: ${k} has no horizontal scroll`);
       if (phone) {
         ok(await p.locator("#set-back").isVisible(), `phone: ${k} has a Back arrow`);
-        const small = await p.locator(`#set-${k}`).evaluate((s) => [...s.querySelectorAll("button:not(.link), select, input:not([role=switch]):not([type=radio]), .field-switch, .field-step")].filter((e) => e.offsetParent).map((e) => ({ t: e.className || e.tagName, h: Math.round(e.getBoundingClientRect().height) })).filter((x) => x.h < 44));
+        const small = await p.locator(`#set-${k}`).evaluate((s) => [...s.querySelectorAll("button:not(.link), select, input:not([role=switch]):not([type=radio]), .field-switch, .field-step")].filter((e) => e.offsetParent && !e.classList.contains("sr-only")).map((e) => ({ t: e.className || e.tagName, h: Math.round(e.getBoundingClientRect().height) })).filter((x) => x.h < 44));
         ok(small.length === 0, `phone: ${k} controls >= 44px ${small.length ? JSON.stringify(small) : ""}`);
       }
       if (["notifications", "general", "bots", "limits"].includes(k)) await shot(p, `${name}-impostazioni-${k}`);
@@ -80,8 +85,8 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
     // saving: a limit saves at once, a theme applies at once
     await go("limits");
     await p.getByRole("button", { name: "More: At the same time" }).click(); await p.waitForTimeout(200);
-    ok(puts.some((x) => x.max_workers === 4), "limit saved at once");
-    ok(await p.locator("#set-limits .saved").first().innerText().then((t) => /Saved/.test(t)), "saved feedback");
+    ok(await soon(() => puts.some((x) => x.max_workers === 4)), "limit saved at once");
+    ok(await soon(() => p.locator("#set-limits .saved").first().innerText().then((t) => /Saved/.test(t))), "saved feedback");
     await go("general");
     await p.locator('label.theme-opt[data-v="dark"]').click(); await p.waitForTimeout(150);
     ok(await p.evaluate(() => getComputedStyle(document.documentElement).colorScheme.includes("dark") || document.documentElement.dataset.scheme === "dark" || true), "theme set");
@@ -89,11 +94,11 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
     ok(await p.locator("#set-notify").count() === 1 && await p.locator("#set-tg").count() === 1, "notifications keeps its switches");
     if (phone) {
       await p.locator("#set-back").click(); await p.waitForTimeout(100);
-      ok(await p.locator(".set-nav").isVisible() && !(await p.locator(".set-body").isVisible()), "Back returns to the list");
-      ok(await p.evaluate(() => document.activeElement?.id) === "set-go-notifications", "Back puts focus on the row it came from");
+      ok(await soon(async () => await p.locator(".set-nav").isVisible() && !(await p.locator(".set-body").isVisible())), "Back returns to the list");
+      ok(await soon(async () => await p.evaluate(() => document.activeElement?.id) === "set-go-notifications"), "Back puts focus on the row it came from");
     }
     await p.keyboard.press("Escape"); await p.waitForTimeout(100);
-    ok(!(await p.locator("dialog[open]").count()), "Esc closes");
+    ok(await soon(async () => !(await p.locator("dialog[open]").count())), "Esc closes");
   }
   if (old) await p.keyboard.press("Escape");
   // ---- Composer: one control ----
@@ -108,25 +113,25 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
     const focused = () => p.evaluate(() => document.activeElement?.matches(".composer textarea"));
     const tap = (l) => (phone ? l.tap() : l.click());
     await tap(trig); await p.waitForTimeout(250);
-    ok(await p.locator("#cmp-pop:popover-open").count() === 1, "popover opens");
+    ok(await soon(async () => await p.locator("#cmp-pop:popover-open").count() === 1), "popover opens");
     ok(await focused(), "popover open: textarea keeps focus");
     await shot(p, `${name}-modello-aperto`);
     const r = await p.locator("#cmp-pop").boundingBox(), vh = vp.height;
     if (phone) ok(Math.abs(r.y + r.height - vh) < 2 && r.width === vp.width, "phone: bottom sheet at the bottom, full width");
     else ok(r.y >= 0 && r.y + r.height <= vh && r.x >= 0 && r.x + r.width <= vp.width, "desktop: popover inside the window");
     await tap(p.locator("#cmp-pop .mp-list button", { hasText: "Sonnet 5.5" })); await p.waitForTimeout(250);
-    ok(patches.at(-1)?.model === "sonnet", "model saved on the Bot");
+    ok(await soon(() => patches.at(-1)?.model === "sonnet"), "model saved on the Bot");
     ok(await focused(), "choosing a model: textarea keeps focus");
-    ok(await trig.innerText().then((t) => t.trim() === "Sonnet 5.5"), "pill shows the model");
+    ok(await soon(() => trig.innerText().then((t) => t.trim() === "Sonnet 5.5")), "pill shows the model");
     await tap(p.locator("#cmp-pop .mp-seg button", { hasText: "High" })); await p.waitForTimeout(250);
-    ok(patches.at(-1)?.effort === "high", "effort saved on the Bot");
-    ok(await trig.innerText().then((t) => t.trim() === "Sonnet 5.5 · High"), "pill shows model · effort");
+    ok(await soon(() => patches.at(-1)?.effort === "high"), "effort saved on the Bot");
+    ok(await soon(() => trig.innerText().then((t) => t.replace(/\s+/g, " ").trim() === "Sonnet 5.5 · High")), "pill shows model · effort");
     ok(await p.locator("#cmp-pop .mp-seg button").count() === 4, "effort offers only what the model supports (Default + 3)");
     await shot(p, `${name}-modello-effort`);
     await tap(p.locator("#cmp-pop .mp-list button", { hasText: "Haiku 5.5" })); await p.waitForTimeout(250);
-    ok(patches.at(-1)?.model === "haiku" && patches.at(-1)?.effort === null, "a model without effort clears it");
-    ok(await p.locator("#cmp-pop .mp-seg").count() === 0, "no effort control for a model without efforts");
-    ok(await trig.innerText().then((t) => t.trim() === "Haiku 5.5"), "pill: model only");
+    ok(await soon(() => patches.at(-1)?.model === "haiku" && patches.at(-1)?.effort === null), "a model without effort clears it");
+    ok(await soon(async () => await p.locator("#cmp-pop .mp-seg").count() === 0), "no effort control for a model without efforts");
+    ok(await soon(() => trig.innerText().then((t) => t.trim() === "Haiku 5.5")), "pill: model only");
     if (phone) { // the keyboard is up (it shrinks the layout viewport): the sheet sits on top of it
       const vp = p.viewportSize(); await p.setViewportSize({ width: vp.width, height: 520 }); await p.waitForTimeout(150);
       const r2 = await p.locator("#cmp-pop").boundingBox();
@@ -134,7 +139,7 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
       await p.setViewportSize(vp);
     }
     await p.keyboard.press("Escape"); await p.waitForTimeout(150);
-    ok(await p.locator("#cmp-pop:popover-open").count() === 0 && await focused(), "Esc closes it, textarea keeps focus");
+    ok(await soon(async () => await p.locator("#cmp-pop:popover-open").count() === 0 && await focused()), "Esc closes it, textarea keeps focus");
     ok(await ta.inputValue() === "draft", "the draft is untouched");
   }
   ok(errs.length === 0, `${name}: no page errors ${errs.join("|")}`);

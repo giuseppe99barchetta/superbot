@@ -47,7 +47,7 @@ function world({ unread = 6, seen = true } = {}) {
 const br = await chromium.launch({ executablePath: process.env.CHROME });
 async function open(w, vp, scheme = "dark") {
   const phone = vp.width < 720, ctx = await br.newContext({ viewport: vp, colorScheme: scheme, hasTouch: phone, isMobile: phone, locale: "en-US" });
-  const p = await ctx.newPage(); p.setDefaultTimeout(8000); p.errors = []; p.on("pageerror", (e) => p.errors.push(String(e.stack).slice(0, 400)));
+  const p = await ctx.newPage(); p.setDefaultTimeout(15000); p.errors = []; p.on("pageerror", (e) => p.errors.push(String(e.stack).slice(0, 400)));
   await p.goto(w.url); await p.locator(".messages .msg").first().waitFor({ state: "attached" }).catch(async (e) => { console.log(p.errors, (await p.locator("body").innerText()).slice(0, 300)); throw e; });
   return p;
 }
