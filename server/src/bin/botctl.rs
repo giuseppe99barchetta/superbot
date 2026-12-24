@@ -22,6 +22,9 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
       --lock NAME      Never together with another task that uses the same name
       --after ID       Once that task is done, and with its result
       --continue ID    More work for a finished task: same session and folder
+      --review BOT     With --repo, --dir, or --continue: that Bot reviews the work when it's done. Fixes and more reviews (3 at
+                       most) go on by themselves; you get one message, at the end. What waits with --after waits for the approval.
+                       To go on after a stop: --continue ID --review BOT
       --timeout MIN    Stop it after MIN minutes. Default: the server's limit (RUN_TIMEOUT_MINUTES)
       --kind K         What it is, so the model router picks the model: security, concurrency, migration, protocol,
                        feature, bugfix, ui, docs, test, report, deploy, review, research, mechanical
@@ -42,6 +45,8 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
                                                    Inside a routed task: ask for a stronger model, then finish your turn
   botctl signal <tests_failed|...> "<detail>"
                                                    Inside a task: report a failure; it counts for the next --continue
+  botctl verdict approved|minor|changes|blocked "<one line>"
+                                                   Inside a review of a line: how it goes on. Inside its work: only blocked
   botctl remember "<one line>"                     Add a dated line to your memory file
   botctl recall "<question>" [-k 5] [--kind chat,task,file,memory,user,attachment] [--since 7d]
                                                    Find what the team decided or wrote; read this before opening whole files
@@ -166,7 +171,7 @@ fn delegate_options<'a>(args: &[&'a str]) -> Result<(String, [&'a str; 2]), Stri
     while let Some(arg) = it.next() {
         let value = match *arg {
             "--urgent" | "--escalate" => "true".to_string(),
-            "--title" | "--project" | "--dir" | "--repo" | "--lock" | "--model" | "--after" | "--continue" | "--timeout" | "--kind" | "--signal" => {
+            "--title" | "--project" | "--dir" | "--repo" | "--lock" | "--model" | "--after" | "--continue" | "--timeout" | "--kind" | "--signal" | "--review" => {
                 let v = it.next().ok_or(format!("{arg} needs a value"))?;
                 if *arg == "--timeout" {
                     v.parse::<i64>().map_err(|_| "--timeout needs a number of minutes".to_string())?.to_string()
@@ -251,6 +256,11 @@ fn run(args: &[String]) -> Result<String, String> {
         ["signal", code, detail] => {
             let run = std::env::var("BOT_RUN").ok().and_then(|r| r.parse::<i64>().ok()).ok_or("Only inside a task")?;
             api("POST", &format!("/api/tasks/{run}/signal"), Some(format!("{{\"from\":{},\"code\":{},\"detail\":{}}}", json_str(&bot), json_str(code), json_str(detail))))
+        }
+        ["verdict", code, note] => {
+            let run = std::env::var("BOT_RUN").ok().and_then(|r| r.parse::<i64>().ok()).ok_or("Only inside a task")?;
+            let key = std::env::var("BOT_RUN_KEY").unwrap_or_default();
+            api("POST", &format!("/api/tasks/{run}/verdict"), Some(format!("{{\"from\":{},\"key\":{},\"code\":{},\"note\":{}}}", json_str(&bot), json_str(&key), json_str(code), json_str(note))))
         }
         ["remember", text] => {
             api("POST", &format!("/api/bots/{bot}/memory"), Some(format!("{{\"text\":{}}}", json_str(text)))).map(|_| "Saved.".into())

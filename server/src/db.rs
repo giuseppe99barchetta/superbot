@@ -156,6 +156,12 @@ pub struct Task {
     pub escalate: bool,
     /// The night job it does (night.rs). None = any other task.
     pub night: Option<i64>,
+    /// The line it is a step of: the id of its first work (ADR 0033). None = any other task.
+    pub line: Option<i64>,
+    /// In a line: does it review, or do the work?
+    pub review: bool,
+    /// What `botctl verdict` said while it ran: {code, note, head, dirty, at}.
+    pub verdict: Option<Value>,
     /// How the router picked its model: {level, model, effort, source, cap, step}. None before it starts, or not routed.
     pub route: Option<Value>,
 }
@@ -333,6 +339,11 @@ pub struct Options {
     /// The night job it does: set by the server only.
     #[serde(skip)]
     pub night: Option<crate::night::Start>,
+    /// The Bot that reviews the work: a line (ADR 0033).
+    pub review: Option<String>,
+    /// The line it is a step of, and whether it reviews: set by the server only.
+    #[serde(skip)]
+    pub line: Option<(i64, bool)>,
 }
 
 /// A task's outcome: what to tell the asker, the "reply" message if one was queued, those of
@@ -348,6 +359,10 @@ pub enum Settle {
 
 /// Prompts are one process argument, which Linux limits to 128 KB.
 const MAX_REPLY: usize = 20_000;
+/// Characters of a line's work in its last message, which is the review's.
+const MAX_WORK: usize = 4_000;
+/// Reviews of a line. After them the user decides.
+pub const MAX_REVIEWS: i64 = 3;
 
 #[derive(Clone, Serialize)]
 pub struct Routine {
@@ -461,6 +476,9 @@ fn task_row(r: &Row) -> rusqlite::Result<Task> {
         kind: r.get("kind")?,
         escalate: r.get("escalate")?,
         night: r.get("night")?,
+        line: r.get("line")?,
+        review: r.get("review")?,
+        verdict: r.get::<_, Option<String>>("verdict")?.and_then(|j| serde_json::from_str(&j).ok()),
         route: r.get::<_, Option<String>>("route")?.and_then(|j| serde_json::from_str(&j).ok()),
     })
 }
@@ -768,8 +786,12 @@ fn finish_task(c: &Connection, id: i64, status: &str, error: Option<&str>, reply
     } else if task.started_at.is_none() {
         miss_carried(c, id)?;
     }
-    // The tasks that wait for this one start, or go down with it.
-    let done = status == "done";
+    // The tasks that wait for this one start, or go down with it. In a line, done isn't approved.
+    let stopped = match task.line {
+        Some(line) if status == "done" => !line_goes_on(c, &task)? && !line_end(c, line)?.0,
+        _ => false,
+    };
+    let done = status == "done" && !stopped;
     let next = "WITH RECURSIVE next(id) AS (SELECT id FROM tasks WHERE after_id = ?1 AND status = 'queued'
           UNION SELECT t.id FROM tasks t JOIN next ON t.after_id = next.id WHERE t.status = 'queued' AND NOT ?2)
         SELECT t.id, t.title, b.name, t.origin_id FROM tasks t JOIN next USING (id) LEFT JOIN bots b ON b.id = t.bot_id ORDER BY t.id";
@@ -784,7 +806,10 @@ fn finish_task(c: &Connection, id: i64, status: &str, error: Option<&str>, reply
             list += &format!("\n- Task #{n} ({}): {title}", bot.as_deref().unwrap_or("deleted Bot"));
         }
         if !done {
-            let why = format!("Task #{id}, which it was waiting for, is {status}.");
+            let why = match task.line {
+                Some(line) if stopped => format!("Line #{line}, which it was waiting for, stopped without an approval."),
+                _ => format!("Task #{id}, which it was waiting for, is {status}."),
+            };
             c.execute("UPDATE tasks SET status = 'cancelled', error = ?, finished_at = ? WHERE id = ?", params![why, now(), n])?;
             c.execute("UPDATE messages SET status = 'done' WHERE id = ?", [n])?;
             miss_carried(c, n)?;
@@ -797,9 +822,191 @@ fn finish_task(c: &Connection, id: i64, status: &str, error: Option<&str>, reply
         text += if done { "\n\nNow it can start:" } else { "\n\nCancelled, because they were waiting for it:" };
         text += &list;
     }
+    // The asker of a line hears its end only, with the work next to what the review said of it.
+    let silent = match task.line {
+        Some(line) => line_open(c, line, None)?.is_some(),
+        None => false,
+    };
+    if task.review && !silent {
+        let work = "SELECT id, result FROM tasks WHERE line = ? AND NOT review AND status = 'done' ORDER BY id DESC LIMIT 1";
+        if let Some((work, result)) = c.query_row(work, [task.line], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).optional()? {
+            text += &format!("\n\nResult of the work (task #{work}):\n{}", result.chars().take(MAX_WORK).collect::<String>());
+            if result.chars().nth(MAX_WORK).is_some() {
+                text += &format!("\n\n[Cut. Full result: botctl task {work}]");
+            }
+        }
+    }
     // A night job's end is read in its report: a message would start the asker, at night.
-    let reply = if reply && !task.nested && task.night.is_none() { add_reply(c, id, &text)? } else { None };
+    let reply = if reply && !silent && !task.nested && task.night.is_none() { add_reply(c, id, &text)? } else { None };
     Ok(Some((text, reply, others, waited)))
+}
+
+/// The line this task is a step of.
+fn line_of(c: &Connection, id: i64) -> rusqlite::Result<Option<i64>> {
+    Ok(c.query_row("SELECT line FROM tasks WHERE id = ?", [id], |r| r.get(0)).optional()?.flatten())
+}
+
+/// The open step of a line that no other one waits for, so its last so far. None: the line is over. `not`: as if that one weren't there.
+fn line_open(c: &Connection, line: i64, not: Option<i64>) -> rusqlite::Result<Option<i64>> {
+    let sql = "SELECT id FROM tasks t WHERE line = ?1 AND status IN ('queued', 'running') AND id IS NOT ?2
+        ORDER BY EXISTS (SELECT 1 FROM tasks n WHERE n.line = ?1 AND n.status = 'queued' AND n.after_id = t.id), status = 'running', id DESC LIMIT 1";
+    c.query_row(sql, params![line, not], |r| r.get(0)).optional()
+}
+
+/// Reviews of a line that ended with a verdict.
+fn line_reviews(c: &Connection, line: i64) -> rusqlite::Result<i64> {
+    c.query_row("SELECT count(*) FROM tasks WHERE line = ? AND review AND status = 'done' AND verdict IS NOT NULL", [line], |r| r.get(0))
+}
+
+/// Does the line go on after this step, which is done? Another one waits for it; for a work that is blocked, only a work counts.
+fn line_goes_on(c: &Connection, t: &Task) -> rusqlite::Result<bool> {
+    let blocked = !t.review && verdict_code(t) == Some("blocked");
+    c.query_row("SELECT EXISTS (SELECT 1 FROM tasks WHERE line = ? AND status = 'queued' AND after_id = ? AND NOT (review AND ?))", params![t.line, t.id, blocked], |r| r.get(0))
+}
+
+pub fn verdict_code(t: &Task) -> Option<&str> {
+    t.verdict.as_ref()?["code"].as_str()
+}
+
+/// How a line stands: is it over and approved, and the words for whoever waited for it.
+fn line_end(c: &Connection, line: i64) -> rusqlite::Result<(bool, String)> {
+    if let Some(open) = line_open(c, line, None)? {
+        return Ok((false, format!("Line #{line} is still at work, on task #{open}.")));
+    }
+    // Its steps from the last one: what ran, and a review that never started.
+    let steps: Vec<Task> = c.prepare(&format!("{GET_TASK} WHERE t.line = ? ORDER BY t.id DESC"))?.query_map([line], task_row)?.collect::<rusqlite::Result<_>>()?;
+    let Some(last) = steps.iter().filter(|t| t.started_at.is_some()).max_by_key(|t| (t.finished_at, t.id)) else {
+        return Ok((false, format!("Line #{line}: it never started.")));
+    };
+    let of = |t: &Task, k: &str| t.verdict.as_ref().and_then(|v| v[k].as_str()).unwrap_or_default().to_string();
+    let (dir, note) = (last.dir.clone().unwrap_or_default(), of(last, "note"));
+    let n = line_reviews(c, line)?;
+    let reviews = format!("{n} review{}", if n == 1 { "" } else { "s" });
+    let step = if last.review { "review" } else { "work" };
+    let stop = |why: String| Ok((false, format!("Line #{line}: {}. It's in {dir}.", why.trim_end_matches('.'))));
+    if last.status != "done" {
+        return stop(format!("stopped, not approved: the {step} (task #{}) is {}", last.id, last.status));
+    }
+    let head = |t: &Task| of(t, "head").chars().take(7).collect::<String>();
+    match (last.review, verdict_code(last)) {
+        (true, Some("approved")) => {
+            let at = match head(last) {
+                h if h.is_empty() => String::new(),
+                h => format!(", at commit {h}"),
+            };
+            let dirty = if last.verdict.as_ref().is_some_and(|v| v["dirty"] == true) { " The folder also has changes that aren't committed." } else { "" };
+            Ok((true, format!("Line #{line}: approved after {reviews}{at}, in {dir}.{dirty} Nothing was published by the line.")))
+        }
+        (_, Some("blocked")) => stop(format!("stopped, not approved: the {step} (task #{}) needs a decision first: {note}", last.id)),
+        (true, None) => stop(format!("stopped, not approved: the review (task #{}) gave no verdict. Read what it says", last.id)),
+        (true, Some("minor")) => stop(format!("the review (task #{}) approved it but for small fixes, which weren't made", last.id)),
+        (true, _) if n >= MAX_REVIEWS => stop(format!("stopped after {reviews}. Don't start another round: ask the user")),
+        (true, _) => stop(format!("stopped, not approved: the review (task #{}) asked for changes, which weren't made", last.id)),
+        // Only small fixes follow a "minor" with no review of their own.
+        (false, _) => match steps.iter().find(|t| t.review).filter(|r| r.status == "done" && verdict_code(r) == Some("minor")) {
+            Some(r) => {
+                let read = match head(r) {
+                    h if h.is_empty() => String::new(),
+                    h => format!(": read git -C {dir} diff {h}"),
+                };
+                Ok((true, format!("Line #{line}: approved after {reviews}, then small fixes nobody reviewed{read}. It's in {dir}. Nothing was published by the line.")))
+            }
+            None => stop("the work is done, but nobody reviewed it".into()),
+        },
+    }
+}
+
+/// Queues a task for Bot `to`, by default in its own folder under `dirs`. If the same one is still
+/// open, returns that and `false`: a command repeated after a timeout must not repeat the work.
+/// The same text for another project or folder is another task. From another request it's refused:
+/// the result goes to the first one only, and doing it twice must be a choice.
+/// What tasks ask each other is their own business: only the same asking task can repeat it,
+/// and it has one open question at a time, since that runs in its place.
+/// Fails if `to` was deleted, or if the task to wait for can't end well any more.
+fn add_task(tx: &Connection, to: &str, from: &str, text: &str, origin: Option<i64>, dirs: &Path, o: &Options) -> Result<(Message, bool), Box<dyn std::error::Error>> {
+    // What waits for a line waits for its approval, so for its last step.
+    let mut after = o.after;
+    if let Some(line) = o.after.map(|id| line_of(tx, id)).transpose()?.flatten().filter(|l| o.line.is_none_or(|(mine, _)| mine != *l)) {
+        after = match line_open(tx, line, None)? {
+            Some(id) => Some(id),
+            None if line_end(tx, line)?.0 => tx.query_row("SELECT id FROM tasks WHERE line = ? AND status = 'done' ORDER BY finished_at DESC, id DESC LIMIT 1", [line], |r| r.get(0))?,
+            None => return Err(format!("Line #{line} ended without an approval, so nothing can start after it").into()),
+        };
+    }
+    let open = "SELECT m.*, t.origin_id FROM tasks t JOIN messages m ON m.id = t.id
+                WHERE t.status IN ('queued', 'running') AND t.bot_id = ?1 AND t.asker_id = ?2 AND m.text = ?3
+                AND (CASE WHEN ?4 IN (SELECT id FROM tasks) THEN t.origin_id = ?4
+                     ELSE t.origin_id IS NULL OR t.origin_id NOT IN (SELECT id FROM tasks) END)
+                AND (CASE WHEN ?5 IS NULL THEN coalesce(t.dir, (?12 || t.id)) = (?12 || t.id) ELSE t.dir = ?5 AND t.dir != (?12 || t.id) END)
+                AND t.repo IS ?6 AND t.lock IS ?7 AND t.model IS ?8 AND t.after_id IS ?9 AND t.continues IS ?10 AND t.project IS ?11";
+    let own = format!("{}/", dirs.display()); // plus the id: the folder of a task that named none
+    let same = params![to, from, text, origin, o.dir, o.repo, o.lock, o.model, after, o.continues, o.project, own];
+    let same: Vec<(Message, Option<i64>)> = tx.prepare(open)?.query_map(same, |r| Ok((message_row(r)?, r.get("origin_id")?)))?.collect::<rusqlite::Result<_>>()?;
+    if let (Some(_), Some((m, _))) = (&o.night, same.first()) {
+        return Err(format!("Task #{} is doing exactly this", m.id).into()); // joined, the job would follow a task that isn't its own
+    }
+    let mine = root(tx, origin);
+    if let Some((m, _)) = same.iter().find(|(_, o)| root(tx, *o) == mine) {
+        return Ok((m.clone(), false));
+    }
+    if let Some((m, _)) = same.first() {
+        return Err(format!("Task #{} is doing exactly this for another request, and its result won't come to this one. Say so, or word the task differently to have it done twice", m.id).into());
+    }
+    if let (Some(id), None) = (o.continues, o.line)
+        && let Some(line) = line_of(tx, id)?
+        && let Some(open) = line_open(tx, line, None)?
+    {
+        return Err(format!("Line #{line} is still at work, on task #{open}: its end comes as a message").into());
+    }
+    let question = "SELECT t.id, b.name FROM tasks t JOIN tasks me ON me.id = t.origin_id LEFT JOIN bots b ON b.id = t.bot_id
+                    WHERE t.origin_id = ? AND t.status IN ('queued', 'running')";
+    if let Some((id, bot)) = tx.query_row(question, [origin], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))).optional()? {
+        let bot = bot.unwrap_or("a deleted Bot".into());
+        return Err(format!("Your question #{id} to {bot} is still open. Repeat that command to keep waiting, or drop it with: botctl cancel {id}").into());
+    }
+    if let Some(after) = after {
+        let status: String = tx.query_row("SELECT status FROM tasks WHERE id = ?", [after], |r| r.get(0))?;
+        if !["queued", "running", "done"].contains(&status.as_str()) {
+            return Err(format!("Task #{after} is {status}, so nothing can start after it").into());
+        }
+    }
+    let m = add_peer(tx, to, text, from, o.thread.or(thread_of(tx, origin)?))?;
+    let dir = o.dir.clone().unwrap_or_else(|| dirs.join(m.id.to_string()).to_string_lossy().into());
+    // What a routine asks for can wait.
+    let routine = request(tx, origin).is_some_and(|m| m.role == "routine");
+    let priority = if o.urgent { 1 } else if o.night.is_some() { -2 } else { -i64::from(routine) };
+    tx.execute(
+        "INSERT INTO tasks (id, bot_id, asker_id, origin_id, status, title, project, dir, repo, lock, model, after_id, continues, priority, timeout_min, created_at, kind, escalate, run_harness, line, review)
+          VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        params![m.id, to, from, origin, title(o.title.as_deref().unwrap_or(text)), o.project, dir, o.repo, o.lock, o.model, after, o.continues, priority, o.timeout, m.created_at, o.kind, o.escalate, o.run_harness, o.line.map(|l| l.0), o.line.is_some_and(|l| l.1)],
+    )?;
+    if let Some(n) = &o.night {
+        crate::night::started(tx, n, m.id, m.created_at)?;
+    }
+    crate::projects::join_by_folder(tx, m.thread, m.id, o.repo.as_deref(), o.dir.as_deref(), dirs, m.created_at)?;
+    if let Some(r) = &o.route {
+        insert_route(tx, m.id, to, r)?;
+    }
+    if let Some(id) = o.continues {
+        tx.execute("UPDATE tasks SET (session_id, harness) = (SELECT session_id, harness FROM tasks WHERE id = ?) WHERE id = ?", [id, m.id])?;
+        // A chain that moved to another harness goes on there, in its session; an explicit --model runs on the Bot's own.
+        if o.model.is_none() {
+            tx.execute("UPDATE tasks SET run_harness = coalesce(run_harness, (SELECT run_harness FROM tasks WHERE id = ?)) WHERE id = ?", [id, m.id])?;
+        }
+        // The asker says why the last attempt failed: it counts for this continue's level (router v2).
+        let code = o.signal.as_deref().or(o.escalate.then_some("explicit_request"));
+        if let Some(code) = code {
+            tx.execute("UPDATE tasks SET signal = ? WHERE id = ?", params![code, m.id])?;
+            add_signal(tx, m.id, code, Some(&text.chars().take(300).collect::<String>()), "asker")?;
+        }
+    }
+    // The server makes it go on (the user's notes, a stronger model, the other harness): what waits for that work waits for this one now.
+    if let Some(old) = o.continues.filter(|_| o.route.is_some() || !o.notes.is_empty()) {
+        tx.execute("UPDATE tasks SET after_id = ?1 WHERE after_id = ?2 AND status = 'queued' AND id != ?1", [m.id, old])?;
+        tx.execute("UPDATE tasks SET verdict = NULL WHERE id = ?", [old])?; // of a step that isn't over
+        carry_notes(tx, &o.notes, m.id)?;
+    }
+    Ok((m, true))
 }
 
 /// Message `next` brings these notes to the Bot.
@@ -1009,6 +1216,8 @@ impl Db {
             "title TEXT", "project TEXT", "dir TEXT", "repo TEXT", "lock TEXT", "model TEXT", "harness TEXT", "session_id TEXT",
             "after_id INTEGER", "continues INTEGER", "priority INTEGER NOT NULL DEFAULT 0", "attempts INTEGER NOT NULL DEFAULT 0", "timeout_min INTEGER",
             "kind TEXT", "escalate INTEGER NOT NULL DEFAULT 0",
+            // Lines (ADR 0033). A version before them ignores these: an open line would go on as a plain chain.
+            "line INTEGER", "review INTEGER NOT NULL DEFAULT 0", "verdict TEXT",
         ] {
             let _ = c.execute(&format!("ALTER TABLE tasks ADD COLUMN {col}"), []);
         }
@@ -1130,7 +1339,7 @@ impl Db {
             COMMIT;",
         ).inspect_err(|_| { let _ = c.execute_batch("ROLLBACK"); })?;
         c.prepare("SELECT reply_to FROM messages LIMIT 0")?;
-        c.prepare("SELECT title, project, dir, repo, lock, model, harness, session_id, after_id, continues, priority, attempts, timeout_min, kind, escalate FROM tasks LIMIT 0")?;
+        c.prepare("SELECT title, project, dir, repo, lock, model, harness, session_id, after_id, continues, priority, attempts, timeout_min, kind, escalate, line, review, verdict FROM tasks LIMIT 0")?;
         // The model router: the user's policy (one row; none = the built-in one, off) and how each task's model was picked.
         // New tables only: a version before them ignores them, and so does a task row without one.
         c.execute_batch(
@@ -1247,6 +1456,13 @@ impl Db {
 
     pub fn bot(&self, id: &str) -> Option<Bot> {
         self.c().query_row("SELECT * FROM bots WHERE id = ?", [id], bot_row).optional().ok().flatten()
+    }
+
+    /// By id, or by name.
+    pub fn bot_named(&self, key: &str) -> Option<Bot> {
+        let (key, mut bots) = (key.trim(), self.bots());
+        let at = bots.iter().position(|b| b.id == key).or_else(|| bots.iter().position(|b| b.name.eq_ignore_ascii_case(key)))?;
+        Some(bots.swap_remove(at))
     }
 
     pub fn create_bot(&self, name: &str, color: &str, shape: &str, harness: &str, model: Option<&str>, primary: bool) -> Bot {
@@ -1674,84 +1890,98 @@ impl Db {
         over.then(f)
     }
 
-    /// Queues a task for Bot `to`, by default in its own folder under `dirs`. If the same one is still
-    /// open, returns that and `false`: a command repeated after a timeout must not repeat the work.
-    /// The same text for another project or folder is another task. From another request it's refused:
-    /// the result goes to the first one only, and doing it twice must be a choice.
-    /// What tasks ask each other is their own business: only the same asking task can repeat it,
-    /// and it has one open question at a time, since that runs in its place.
-    /// Fails if `to` was deleted, or if the task to wait for can't end well any more.
+    /// Queues a task: see `add_task` below.
     pub fn add_task(&self, to: &str, from: &str, text: &str, origin: Option<i64>, dirs: &Path, o: &Options) -> Result<(Message, bool), Box<dyn std::error::Error>> {
         let mut c = self.c();
         let tx = c.transaction()?;
-        let open = "SELECT m.*, t.origin_id FROM tasks t JOIN messages m ON m.id = t.id
-                    WHERE t.status IN ('queued', 'running') AND t.bot_id = ?1 AND t.asker_id = ?2 AND m.text = ?3
-                    AND (CASE WHEN ?4 IN (SELECT id FROM tasks) THEN t.origin_id = ?4
-                         ELSE t.origin_id IS NULL OR t.origin_id NOT IN (SELECT id FROM tasks) END)
-                    AND (CASE WHEN ?5 IS NULL THEN coalesce(t.dir, (?12 || t.id)) = (?12 || t.id) ELSE t.dir = ?5 AND t.dir != (?12 || t.id) END)
-                    AND t.repo IS ?6 AND t.lock IS ?7 AND t.model IS ?8 AND t.after_id IS ?9 AND t.continues IS ?10 AND t.project IS ?11";
-        let own = format!("{}/", dirs.display()); // plus the id: the folder of a task that named none
-        let same = params![to, from, text, origin, o.dir, o.repo, o.lock, o.model, o.after, o.continues, o.project, own];
-        let same: Vec<(Message, Option<i64>)> = tx.prepare(open)?.query_map(same, |r| Ok((message_row(r)?, r.get("origin_id")?)))?.collect::<rusqlite::Result<_>>()?;
-        if let (Some(_), Some((m, _))) = (&o.night, same.first()) {
-            return Err(format!("Task #{} is doing exactly this", m.id).into()); // joined, the job would follow a task that isn't its own
+        let made = add_task(&tx, to, from, text, origin, dirs, o)?;
+        tx.commit()?;
+        Ok(made)
+    }
+
+    /// The next steps of a line, all or none: a work, and its review by `reviewer`; without one, only the work.
+    /// `after`: the review of the line that asked for it, and what waited for that waits for the last of these. None: the
+    /// asker did, and `o.line` says which line goes on; none opens one. The same work, still open, is returned with `false`.
+    #[allow(clippy::too_many_arguments)] // `add_task`, and what a line adds
+    pub fn add_steps(&self, to: &str, from: &str, text: &str, origin: Option<i64>, dirs: &Path, o: &Options, reviewer: Option<&str>, after: Option<i64>) -> Result<(Vec<Message>, bool), Box<dyn std::error::Error>> {
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        let (work, new) = add_task(&tx, to, from, text, origin, dirs, o)?;
+        if !new {
+            let review = "SELECT m.* FROM tasks w JOIN tasks r ON r.line = w.line AND r.review AND r.status = 'queued' JOIN messages m ON m.id = r.id WHERE w.id = ? AND r.bot_id IS ?";
+            return match tx.query_row(review, params![work.id, reviewer], message_row).optional()? {
+                Some(review) => Ok((vec![work, review], false)),
+                None => Err(format!("Task #{} is already doing exactly this, without that review. Wait for it, or cancel it first", work.id).into()),
+            };
         }
-        let mine = root(&tx, origin);
-        if let Some((m, _)) = same.iter().find(|(_, o)| root(&tx, *o) == mine) {
-            return Ok((m.clone(), false));
-        }
-        if let Some((m, _)) = same.first() {
-            return Err(format!("Task #{} is doing exactly this for another request, and its result won't come to this one. Say so, or word the task differently to have it done twice", m.id).into());
-        }
-        let question = "SELECT t.id, b.name FROM tasks t JOIN tasks me ON me.id = t.origin_id LEFT JOIN bots b ON b.id = t.bot_id
-                        WHERE t.origin_id = ? AND t.status IN ('queued', 'running')";
-        if let Some((id, bot)) = tx.query_row(question, [origin], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))).optional()? {
-            let bot = bot.unwrap_or("a deleted Bot".into());
-            return Err(format!("Your question #{id} to {bot} is still open. Repeat that command to keep waiting, or drop it with: botctl cancel {id}").into());
-        }
-        if let Some(after) = o.after {
-            let status: String = tx.query_row("SELECT status FROM tasks WHERE id = ?", [after], |r| r.get(0))?;
-            if !["queued", "running", "done"].contains(&status.as_str()) {
-                return Err(format!("Task #{after} is {status}, so nothing can start after it").into());
+        let line = o.line.map_or(work.id, |l| l.0);
+        if after.is_none() && o.line.is_some() {
+            if let Some(open) = line_open(&tx, line, Some(work.id))? {
+                return Err(format!("Line #{line} is still at work, on task #{open}: its end comes as a message").into());
+            }
+            if line_reviews(&tx, line)? >= MAX_REVIEWS {
+                return Err(format!("Line #{line} already had {MAX_REVIEWS} reviews. Ask the user. If they want more, go on by hand, without --review").into());
             }
         }
-        let m = add_peer(&tx, to, text, from, o.thread.or(thread_of(&tx, origin)?))?;
-        let dir = o.dir.clone().unwrap_or_else(|| dirs.join(m.id.to_string()).to_string_lossy().into());
-        // What a routine asks for can wait.
-        let routine = request(&tx, origin).is_some_and(|m| m.role == "routine");
-        let priority = if o.urgent { 1 } else if o.night.is_some() { -2 } else { -i64::from(routine) };
-        tx.execute(
-            "INSERT INTO tasks (id, bot_id, asker_id, origin_id, status, title, project, dir, repo, lock, model, after_id, continues, priority, timeout_min, created_at, kind, escalate, run_harness)
-              VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            params![m.id, to, from, origin, title(o.title.as_deref().unwrap_or(text)), o.project, dir, o.repo, o.lock, o.model, o.after, o.continues, priority, o.timeout, m.created_at, o.kind, o.escalate, o.run_harness],
-        )?;
-        if let Some(n) = &o.night {
-            crate::night::started(&tx, n, m.id, m.created_at)?;
+        tx.execute("UPDATE tasks SET line = ? WHERE id = ?", [line, work.id])?;
+        let mut made = vec![work];
+        if let Some(reviewer) = reviewer {
+            let work = tx.query_row(&format!("{GET_TASK} WHERE t.id = ?"), [made[0].id], task_row)?;
+            let name = |t: &Task| t.bot_name.clone().unwrap_or("another Bot".into());
+            let dir = work.dir.clone().unwrap_or_default();
+            // It goes on in the session of its last review, which knows the rest.
+            let before: Option<i64> = tx.query_row("SELECT max(id) FROM tasks WHERE line = ? AND review AND status IN ('done', 'running') AND bot_id = ?", params![line, reviewer], |r| r.get(0))?;
+            let asked = match before {
+                _ if after.is_some() => format!("Review the corrections {} made in task #{}, in {dir}. Check only what you asked for and what the fixes touch.", name(&work), work.id),
+                Some(_) => format!("Review what {} did in task #{}, in {dir}. Check only what you asked for and what the fixes touch. It was asked for:\n\n{text}", name(&work), work.id),
+                None => {
+                    let first = if line == work.id { None } else { get_message(&tx, line).ok().map(|m| m.text) };
+                    format!("Review what {} did in task #{}, in {dir}. It was asked for:\n\n{}{text}", name(&work), work.id, first.map(|f| f + "\n\nThen:\n\n").unwrap_or_default())
+                }
+            };
+            let r = Options {
+                title: Some(format!("Review: {}", work.title.as_deref().unwrap_or_default())), project: work.project, dir: Some(dir), after: Some(work.id), continues: before,
+                urgent: o.urgent, kind: Some("review".into()), line: Some((line, true)), thread: o.thread, ..Default::default()
+            };
+            made.push(add_task(&tx, reviewer, from, &asked, origin, dirs, &r)?.0);
         }
-        crate::projects::join_by_folder(&tx, m.thread, m.id, o.repo.as_deref(), o.dir.as_deref(), dirs, m.created_at)?;
-        if let Some(r) = &o.route {
-            insert_route(&tx, m.id, to, r)?;
-        }
-        if let Some(id) = o.continues {
-            tx.execute("UPDATE tasks SET (session_id, harness) = (SELECT session_id, harness FROM tasks WHERE id = ?) WHERE id = ?", [id, m.id])?;
-            // A chain that moved to another harness goes on there, in its session; an explicit --model runs on the Bot's own.
-            if o.model.is_none() {
-                tx.execute("UPDATE tasks SET run_harness = coalesce(run_harness, (SELECT run_harness FROM tasks WHERE id = ?)) WHERE id = ?", [id, m.id])?;
-            }
-            // The asker says why the last attempt failed: it counts for this continue's level (router v2).
-            let code = o.signal.as_deref().or(o.escalate.then_some("explicit_request"));
-            if let Some(code) = code {
-                tx.execute("UPDATE tasks SET signal = ? WHERE id = ?", params![code, m.id])?;
-                add_signal(&tx, m.id, code, Some(&text.chars().take(300).collect::<String>()), "asker")?;
-            }
-        }
-        // The server makes it go on (the user's notes, a stronger model, the other harness): what waits for that work waits for this one now.
-        if let Some(old) = o.continues.filter(|_| o.route.is_some() || !o.notes.is_empty()) {
-            tx.execute("UPDATE tasks SET after_id = ?1 WHERE after_id = ?2 AND status = 'queued' AND id != ?1", [m.id, old])?;
-            carry_notes(&tx, &o.notes, m.id)?;
+        if let (Some(review), Some(last)) = (after, made.last()) {
+            tx.execute("UPDATE tasks SET after_id = ?1 WHERE after_id = ?2 AND status = 'queued' AND line IS NOT ?3", [last.id, review, line])?;
         }
         tx.commit()?;
-        Ok((m, true))
+        Ok((made, true))
+    }
+
+    /// The Bot that reviews this task when it's done.
+    pub fn reviewer(&self, id: i64) -> Option<String> {
+        self.c().query_row("SELECT b.name FROM tasks t JOIN bots b ON b.id = t.bot_id WHERE t.after_id = ? AND t.review AND t.status = 'queued'", [id], |r| r.get(0)).optional().unwrap()
+    }
+
+    /// The line a task goes on with, also through work done by hand after it: its reviews still count.
+    pub fn line_behind(&self, id: i64) -> Option<i64> {
+        let up = "WITH RECURSIVE up(id) AS (SELECT ?1 UNION SELECT t.continues FROM tasks t JOIN up ON t.id = up.id WHERE t.continues IS NOT NULL)
+            SELECT line FROM tasks JOIN up USING (id) WHERE line IS NOT NULL ORDER BY id DESC LIMIT 1";
+        self.c().query_row(up, [id], |r| r.get(0)).optional().unwrap()
+    }
+
+    /// The last work of a line that ran and ended.
+    pub fn line_work(&self, line: i64) -> Option<Task> {
+        self.c().query_row(&format!("{GET_TASK} WHERE t.line = ? AND NOT t.review AND t.started_at IS NOT NULL AND t.finished_at IS NOT NULL ORDER BY t.id DESC LIMIT 1"), [line], task_row).optional().unwrap()
+    }
+
+    /// Reviews of a line that ended with a verdict.
+    pub fn line_reviews(&self, line: i64) -> i64 {
+        line_reviews(&self.c(), line).unwrap()
+    }
+
+    /// How a line stands, for whoever asked for it or waited for it.
+    pub fn line_text(&self, line: i64) -> String {
+        line_end(&self.c(), line).unwrap().1
+    }
+
+    /// Keeps the verdict of a running step of a line; the last one counts. False if it ran no more.
+    pub fn set_verdict(&self, id: i64, v: &Value) -> bool {
+        self.c().execute("UPDATE tasks SET verdict = ? WHERE id = ? AND status = 'running' AND line IS NOT NULL", params![v.to_string(), id]).unwrap() == 1
     }
 
     /// Queue the entire graph before a worker can observe any of it. Earlier indices only.
@@ -1826,9 +2056,9 @@ impl Db {
         self.c().query_row("SELECT COUNT(*) FROM tasks WHERE status = 'running'", [], |r| r.get(0)).unwrap()
     }
 
-    /// The open task that goes on with this one.
+    /// The open task that goes on with this one, or with its line.
     pub fn open_continue(&self, id: i64) -> Option<i64> {
-        self.ids("SELECT id FROM tasks WHERE status IN ('queued', 'running') AND continues = ?", params![id]).pop()
+        self.ids("SELECT id FROM tasks WHERE status IN ('queued', 'running') AND id != ?1 AND (continues = ?1 OR line = (SELECT line FROM tasks WHERE id = ?1)) ORDER BY id DESC", params![id]).pop()
     }
 
     /// Open tasks that another task asked for.
@@ -3687,6 +3917,90 @@ mod tests {
         assert!(db.finish_task(task.id, "failed", Some("late"), true, false, false).unwrap().is_none());
         assert_eq!((db.task(task.id).unwrap().status, db.messages(&ann, 9).len()), ("done".into(), 1));
         assert!(db.add_task(&ben, &ann, "tidy", None, Path::new("/t"), &Options::default()).unwrap().1, "a finished task can be asked again");
+    }
+
+    /// Every verdict of each kind of step: does the line go on, stop, or end well, and what is said of it.
+    #[test]
+    fn a_line_stops_or_goes_on() {
+        let steps = |db: &Db, to: &str, from: &str, text: &str, o: Options, reviewer: Option<&str>, after| {
+            db.add_steps(to, from, text, None, Path::new("/t"), &o, reviewer, after).map(|(m, _)| m.iter().map(|m| m.id).collect::<Vec<_>>())
+        };
+        // (the step's a review, its verdict, is another step waiting?) -> do outsiders start, does the asker hear, what
+        for (review, code, next, starts, told, says) in [
+            (true, Some("approved"), false, true, true, "approved after 1 review, at commit abc1234, in /t/w. The folder also has changes that aren't committed. Nothing was"),
+            (true, Some("minor"), true, false, false, "still at work"),
+            (true, Some("minor"), false, false, true, "for small fixes, which weren't made"),
+            (true, Some("changes"), true, false, false, "still at work"),
+            (true, Some("changes"), false, false, true, "asked for changes, which weren't made"),
+            (true, Some("blocked"), false, false, true, "needs a decision first: why. It's in /t/w."),
+            (true, None, false, false, true, "gave no verdict"),
+            (false, None, true, false, false, "still at work"),
+            (false, Some("blocked"), true, false, true, "the work (task #1) needs a decision first: why"),
+            (false, None, false, false, true, "the work is done, but nobody reviewed it"),
+        ] {
+            let db = Db::open(Path::new(":memory:")).unwrap();
+            let (ann, ben) = two_bots(&db);
+            let [rev, cat] = ["Rev", "Cat"].map(|n| db.create_bot(n, "c", "s", "claude", None, false).id);
+            let ids = steps(&db, &ben, &ann, "build", Options { dir: Some("/t/w".into()), ..Default::default() }, Some(&rev), None).unwrap();
+            let after = db.add_task(&cat, &ann, "publish", None, Path::new("/t"), &Options { after: Some(ids[0]), ..Default::default() }).unwrap().0.id;
+            assert_eq!(db.task(after).unwrap().after_id, Some(ids[1]), "it waits for the last step");
+            let end = |id: i64, status: &str| db.finish_task(id, status, None, true, false, false).unwrap().unwrap();
+            db.start_task(ids[0], "claude", "/t/w").unwrap();
+            let step = if review {
+                assert!(end(ids[0], "done").1.is_none(), "silent in between");
+                db.start_task(ids[1], "claude", "/t/w").unwrap();
+                ids[1]
+            } else {
+                ids[0]
+            };
+            if let Some(code) = code {
+                assert!(db.set_verdict(step, &json!({ "code": code, "note": "why.", "head": "abc1234def", "dirty": true, "at": 1 })));
+            }
+            if review && next {
+                let o = Options { dir: Some("/t/w".into()), continues: Some(ids[0]), after: Some(step), line: Some((ids[0], false)), ..Default::default() };
+                steps(&db, &ben, &ann, "fix", o, (code == Some("changes")).then_some(rev.as_str()), Some(step)).unwrap();
+            }
+            if !review && !next {
+                end(ids[1], "cancelled");
+            }
+            let (_, reply, others, _) = end(step, "done");
+            let what = format!("{review} {code:?} {next}");
+            let ready = db.ready().iter().any(|t| t.id == after);
+            assert_eq!((ready, reply.is_some(), others.len()), (starts, told, 0), "{what}");
+            assert_eq!(db.task(after).unwrap().status, if starts || (review && next) || (!review && next && code.is_none()) { "queued" } else { "cancelled" }, "{what}");
+            assert!(db.line_text(ids[0]).contains(says), "{what}: {}", db.line_text(ids[0]));
+        }
+    }
+
+    /// AC15: from the last release with a task in every state, nothing is lost, none becomes a step of a line, and what the
+    /// version before writes is still read.
+    #[test]
+    fn an_older_database_has_no_lines() {
+        let path = file("lines");
+        let c = Connection::open(&path).unwrap();
+        c.execute_batch(include_str!("../tests/release_schema.sql")).unwrap();
+        c.execute("INSERT INTO bots (id, name, color, shape, harness, created_at) VALUES ('b', 'B', '', '', 'claude', 1)", []).unwrap();
+        let states = ["queued", "running", "done", "failed", "cancelled", "interrupted"];
+        let add = |c: &Connection, id: i64, status: &str| {
+            let of = if ["queued", "running"].contains(&status) { status } else { "done" };
+            c.execute("INSERT INTO messages (id, bot_id, role, text, status, created_at) VALUES (?, 'b', 'peer', 'x', ?, 1)", params![id, of]).unwrap();
+            c.execute("INSERT INTO tasks (id, bot_id, asker_id, status, result, created_at) VALUES (?, 'b', 'b', ?, 'r', 1)", params![id, status]).unwrap();
+        };
+        for (i, status) in states.iter().enumerate() {
+            add(&c, 10 + i as i64, status);
+        }
+        drop(c);
+        for round in 0..2 {
+            let db = Db::open(&path).unwrap();
+            if round == 0 {
+                add(&db.c(), 16, "done"); // as the version before does
+            }
+            for (i, status) in states.iter().chain(&["done"]).enumerate() {
+                let t = db.task(10 + i as i64).unwrap();
+                assert_eq!((t.status.as_str(), t.result.as_deref(), t.line, t.review, t.verdict), (*status, Some("r"), None, false, None));
+            }
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

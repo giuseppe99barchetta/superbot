@@ -6,7 +6,7 @@
 use crate::adapters::{self, AbortReason, AgentEvent, Retry, RunInput, UsageDetail};
 use crate::load::{self, Load, Work};
 use crate::system::Meter;
-use crate::db::{now, reply_text, Bot, BotPatch, Db, Message, Note, Options, Route, Settle, Task, UsageRun};
+use crate::db::{now, reply_text, Bot, BotPatch, Db, Message, Note, Options, Route, Settle, Task, UsageRun, MAX_REVIEWS};
 use crate::router::{self, tuning, Any, Apply, Policy, PolicyV2, Prev, Reading};
 use crate::screen::{self, Screens};
 use crate::profile::{self, Profile};
@@ -984,8 +984,10 @@ impl App {
             self.progress(msg.id).await;
             // One task at most goes on with this one: a stronger model takes the notes along.
             let notes = self.close_notes(&mut self.state(), msg.id, end.0);
-            if !(end.0 == "done" && self.escalate_done(msg.id, &msg.bot_id, &notes)) && !notes.is_empty() {
-                self.go_on_with_notes(msg.id, &msg.bot_id, end.0, &notes);
+            let goes_on = end.0 == "done" && self.escalate_done(msg.id, &msg.bot_id, &notes)
+                || !notes.is_empty() && self.go_on_with_notes(msg.id, &msg.bot_id, end.0, &notes);
+            if end.0 == "done" && !goes_on {
+                self.line_next(msg.id);
             }
             self.finish_task(msg.id, end, false);
         }
@@ -1079,10 +1081,11 @@ impl App {
         let effort = route.as_ref().and_then(|r| r.effort.clone()).or(bot.effort.clone());
         let up = route.as_ref().filter(|_| router::load(&self.db).is_ok_and(|p| p.auto_escalate(&bot)));
         let up = if up.is_some() { " If this is beyond you, run `botctl escalate \"<why>\"` and stop." } else { "" };
+        let line = task.as_ref().map(|t| self.line_rules(t)).unwrap_or_default();
         // A continue that waited for the task it goes on with has its result in the session already.
         let before = task.as_ref().filter(|t| t.after_id != t.continues).and_then(|t| t.after_id).and_then(|id| self.db.task(id));
         let before = before.zip(task.as_ref()).map(|(t, me)| match self.db.same_request(t.origin_id, me.origin_id) {
-            true => format!("Result of task #{}, which this one waited for:\n{}\n\nYour task:\n", t.id, reply_text(t.id, "done", t.result.as_deref().unwrap_or(""), None)),
+            true => format!("{}Result of task #{}, which this one waited for:\n{}\n\nYour task:\n", t.line.filter(|l| me.line != Some(*l)).map(|l| self.db.line_text(l) + "\n\n").unwrap_or_default(), t.id, reply_text(t.id, "done", t.result.as_deref().unwrap_or(""), None)),
             false => format!("Task #{}, which this one waited for, is done. Its result belongs to another request, so it isn't here.\n\nYour task:\n", t.id),
         });
         let prompt = match msg.role.as_str() {
@@ -1090,7 +1093,7 @@ impl App {
                 Some(run) => crate::webhook::prompt(&msg.text, &run, &crate::random_hex(8)),
                 None => format!("(Scheduled routine) {}", msg.text),
             },
-            "peer" => format!("(Task #{} from {}, another Bot. Your reply goes back to them, not the user.{up})\n\n{}{handoff_text}{}", msg.id, from(), before.unwrap_or_default(), msg.text),
+            "peer" => format!("(Task #{} from {}, another Bot. Your reply goes back to them, not the user.{up}{line})\n\n{}{handoff_text}{}", msg.id, from(), before.unwrap_or_default(), msg.text),
             "reply" => format!("{}\n\n{}", self.result_header(msg, &from()), msg.text),
             _ => match self.db.earlier_request(msg, &crate::recall::secret_values(self)) {
                 Some(title) => format!("(About this earlier request: \"{title}\")\n{}", msg.text),
@@ -1520,18 +1523,38 @@ impl App {
         (status, Some(why))
     }
 
+    /// What a step of a line has to know, next to its text.
+    fn line_rules(&self, t: &Task) -> String {
+        let botctl = self.cfg.bin_dir.join("botctl").display().to_string();
+        match self.db.reviewer(t.id) {
+            _ if t.line.is_none() => String::new(),
+            _ if t.review => format!(
+                " This is a review: change nothing. Judge it yourself: what the author says of its quality isn't a verdict. Before you finish, run {botctl} verdict <code> \"<one line>\", with the code: \
+                approved (it can go on as it is), minor (only small fixes are left: the author makes them and nobody reviews them), \
+                changes (it needs work, then another review), or blocked (the design or the request is wrong: someone has to decide). Without a verdict nothing goes on. Your reply says what to fix, and where."
+            ),
+            Some(name) => format!(" A review by {name} follows: finish only when it's ready for one. If you need a decision first, run {botctl} verdict blocked \"<why, in one line>\" and finish."),
+            None => String::new(),
+        }
+    }
+
     /// Tells the asker what this result is about: their question, and the request it serves.
     fn result_header(&self, msg: &Message, from: &str) -> String {
-        let Some(task) = msg.reply_to.and_then(|id| self.db.task(id)) else {
+        let Some(mut task) = msg.reply_to.and_then(|id| self.db.task(id)) else {
             return format!("(Reply from {from} to what you asked earlier. Tell the user what matters.)");
         };
+        // Of a line they know only the first text: the others are the server's.
+        let line = task.line.map(|l| format!(" {}", self.db.line_text(l))).unwrap_or_default();
+        if let Some(first) = task.line.and_then(|l| self.db.task(l)) {
+            task.text = first.text;
+        }
         let quote = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect::<String>();
         let asked = task.text.map(|t| format!(" You asked: \"{}\".", quote(&t))).unwrap_or_default();
         let partial = if task.status != "done" && task.started_at.is_some() { " Part of it may already be done: check the real state before asking again." } else { "" };
         let request = self.db.request(task.origin_id).map(|m| format!(" It belongs to this request: \"{}\".", quote(&m.text)));
         let capped = self.db.route(task.id).and_then(|r| Some(format!(" Routed to {}: {}.", r.model, router::cap_text(&r.cap?))));
         format!(
-            "(Result of task #{} from {from}: {}.{}{partial}{asked}{} Tell the user what matters, or delegate the next step.)",
+            "(Result of task #{} from {from}: {}.{line}{}{partial}{asked}{} Tell the user what matters, or delegate the next step.)",
             task.id,
             task.status,
             capped.unwrap_or_default(),
@@ -1620,6 +1643,16 @@ impl App {
     /// Hands a task to another Bot without waiting. Returns what to tell the asker.
     pub fn delegate(self: &Arc<Self>, from: &Bot, caller: Caller, to: &Bot, text: &str, o: Options) -> Result<String, String> {
         let o = self.check(from, caller, to, o)?;
+        if let Some(reviewer) = o.review.as_deref().and_then(|id| self.db.bot(id)) {
+            let (made, new) = self.db.add_steps(&to.id, &from.id, text, caller.run, &self.task_dirs(), &o, Some(&reviewer.id), None).map_err(|e| e.to_string())?;
+            let [work, review] = [&made[0], &made[1]].map(|m| m.id);
+            if new {
+                self.push_steps(&made);
+                self.schedule();
+            }
+            let (already, dir) = (if new { "" } else { "already " }, self.db.task(work).and_then(|t| t.dir).unwrap_or_default());
+            return Ok(format!("Task #{work} is {already}with {}, in {dir}. Its review, task #{review}, is with {}. Fixes and more reviews start by themselves: you get one message, at the end. {ARRIVES}", to.name, reviewer.name));
+        }
         let (id, joined) = self.add_task(from, caller, to, text, &o, None)?;
         let task = self.db.task(id).ok_or("The task is gone")?;
         let queued = match task.after_id {
@@ -1682,6 +1715,23 @@ impl App {
 
     /// Checks the options of a new task and fills in what follows from them.
     fn check(&self, from: &Bot, caller: Caller, to: &Bot, mut o: Options) -> Result<Options, String> {
+        if let Some(key) = &o.review {
+            let r = self.db.bot_named(key).ok_or(format!("No Bot named \"{}\" for --review. Run `botctl bots` to list them.", key.trim()))?;
+            if r.id == to.id || r.id == from.id {
+                return Err(format!("{} can't review this: --review takes a Bot that neither does the work nor asked for it", r.name));
+            }
+            if o.dir.is_none() && o.repo.is_none() && o.continues.is_none() {
+                return Err("--review goes with --repo, --dir, or --continue: the review needs the folder of the work".into());
+            }
+            o.review = Some(r.id);
+            if let Some(line) = o.continues.and_then(|id| self.db.line_behind(id)) {
+                o.line = Some((line, false));
+                // Named by any of its steps, a line goes on from its last work.
+                if let Some(work) = o.continues.and_then(|id| self.db.task(id)).filter(|t| t.line.is_some() && !t.review).and_then(|_| self.db.line_work(line)) {
+                    o.continues = Some(work.id);
+                }
+            }
+        }
         for s in [&mut o.title, &mut o.project, &mut o.dir, &mut o.repo, &mut o.lock, &mut o.model, &mut o.kind, &mut o.signal] {
             *s = s.take().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
         }
@@ -1727,7 +1777,10 @@ impl App {
             if t.bot_id != to.id {
                 return Err(format!("Task #{id} isn't {}'s", to.name));
             }
-            if t.finished_at.is_none() {
+            if t.review && o.review.is_some() {
+                return Err(format!("Task #{id} is a review: --continue takes the work, with --review"));
+            }
+            if t.finished_at.is_none() && t.line.is_none() {
                 return Err(format!("Task #{id} hasn't finished. Use --after to add work that follows it."));
             }
             self.chain_blocked(id)?;
@@ -1860,7 +1913,7 @@ impl App {
         let alt = route.harness.clone();
         let o = Options {
             title: t.title.clone(), project: t.project.clone(), dir: t.dir.clone(), lock: t.lock.clone(), continues: Some(id),
-            kind: t.kind.clone(), route: Some(route), run_harness: Some(alt.clone()), ..Default::default()
+            kind: t.kind.clone(), route: Some(route), run_harness: Some(alt.clone()), line: t.line.map(|l| (l, t.review)), ..Default::default()
         };
         let text = format!("The previous attempt stopped at {}'s usage limit, after it had started. Go on from where it stopped.", bot.harness);
         match self.add_task(&from, Caller { run: t.origin_id, worker: false }, &to, &text, &o, None) {
@@ -2402,7 +2455,7 @@ impl App {
             let model = route.model.clone();
             let o = Options {
                 title: t.title.clone(), project: t.project.clone(), dir: t.dir.clone(), lock: t.lock.clone(), after: Some(id), continues: Some(id),
-                kind: t.kind.clone(), route: Some(route), notes: notes.iter().map(|n| n.id).collect(), ..Default::default()
+                kind: t.kind.clone(), route: Some(route), line: t.line.map(|l| (l, t.review)), notes: notes.iter().map(|n| n.id).collect(), ..Default::default()
             };
             let mut text = format!("The previous attempt on {} stopped: {reason}. Go on from where it stopped.", r.model);
             if !notes.is_empty() {
@@ -2569,7 +2622,8 @@ impl App {
     /// A task goes on with the notes left for its end, or that it was stopped for: a new task in its session and folder.
     /// What waited for it waits for the new one. Its last line says so, for its asker. The new one waits for this one
     /// to end, so a crash or a stop before that takes it down too; `finish_task` lets it go.
-    fn go_on_with_notes(self: &Arc<Self>, id: i64, bot_id: &str, status: &str, notes: &[Note]) {
+    /// True if it goes on.
+    fn go_on_with_notes(self: &Arc<Self>, id: i64, bot_id: &str, status: &str, notes: &[Note]) -> bool {
         let go = || -> Result<i64, String> {
             let (t, to) = self.db.task(id).zip(self.db.bot(bot_id)).ok_or("the task or its Bot is gone")?;
             let from = self.db.bot(&t.asker_id).ok_or("the Bot that asked for it was deleted")?;
@@ -2577,7 +2631,7 @@ impl App {
             let model = t.model.clone().filter(|_| t.harness.as_ref() == Some(&to.harness));
             let o = Options {
                 title: t.title.clone(), project: t.project.clone(), dir: t.dir.clone(), lock: t.lock.clone(), model, after: Some(id), continues: Some(id),
-                timeout: t.timeout_min, kind: t.kind.clone(), thread: t.thread, notes: notes.iter().map(|n| n.id).collect(), ..Default::default()
+                timeout: t.timeout_min, kind: t.kind.clone(), thread: t.thread, line: t.line.map(|l| (l, t.review)), notes: notes.iter().map(|n| n.id).collect(), ..Default::default()
             };
             let why = if status == "done" { "While you worked on this, the user left you a note for when you finished" } else { "The user stopped you to give you a note" };
             let text = format!("{why}. Go on with the same work, following it. {NO_APPROVAL}\n\n{}", self.notes_text(notes, id, self.with_run(id, |r| r.told)));
@@ -2591,11 +2645,66 @@ impl App {
             }
             self.push_note(n, if made.is_ok() { "sent" } else { "missed" });
         }
-        let line = match made {
+        let line = match &made {
             Ok(new) => format!("The user left a note: this goes on as task #{new}."),
             Err(why) => format!("The user left a note, but this can't go on with it: {why}."),
         };
         self.say(bot_id, id, &line, false);
+        made.is_ok()
+    }
+
+    /// The step after a review of a line (ADR 0033): the Bot that did the work makes the fixes, then the same review
+    /// again; small ones without. They wait for this review to end, so a crash or a stop before that takes them down too.
+    /// Without one, `Db::finish_task` ends the line.
+    fn line_next(self: &Arc<Self>, id: i64) {
+        let Some(t) = self.db.task(id).filter(|t| t.review) else { return };
+        let Some(line) = t.line else { return };
+        let small = match crate::db::verdict_code(&t) {
+            Some("minor") => true,
+            Some("changes") if self.db.line_reviews(line) + 1 < MAX_REVIEWS => false, // this one hasn't ended
+            _ => return,
+        };
+        let go = || -> Result<(), String> {
+            let work = self.db.line_work(line).ok_or("its work is gone")?;
+            let to = self.db.bot(&work.bot_id).ok_or("the Bot that did the work was deleted")?;
+            self.chain_blocked(work.id)?;
+            if !small {
+                self.chain_blocked(id)?;
+            }
+            let o = Options {
+                title: work.title.clone(), project: work.project.clone(), dir: work.dir.clone(), lock: work.lock.clone(), after: Some(id), continues: Some(work.id),
+                model: work.model.clone().filter(|_| work.harness.as_ref() == Some(&to.harness)), timeout: work.timeout_min, kind: work.kind.clone(), urgent: work.priority > 0,
+                signal: (!small).then(|| "review_rejected".into()), thread: work.thread, line: Some((line, false)), ..Default::default()
+            };
+            let text = if small {
+                format!("The review (task #{id}) approved your work but for small fixes. Make only those: nobody reviews them.")
+            } else {
+                format!("The review (task #{id}) asked for changes. Make only those, then say what you did for each.")
+            };
+            let (made, _) = self.db.add_steps(&to.id, &t.asker_id, &text, t.origin_id, &self.task_dirs(), &o, (!small).then_some(t.bot_id.as_str()), Some(id)).map_err(|e| e.to_string())?;
+            self.push_steps(&made);
+            Ok(())
+        };
+        if let Err(why) = go() {
+            self.say(&t.bot_id, id, &format!("The fixes can't start: {why}."), false);
+        }
+    }
+
+    /// Pages hear of a line's new steps.
+    fn push_steps(&self, made: &[Message]) {
+        for m in made {
+            self.push_task(m.id);
+            self.push_message(m);
+        }
+        if made.first().is_some_and(|m| self.db.joined_since(m.thread, m.created_at)) {
+            self.push_projects();
+        }
+    }
+
+    /// The verdict of a step of a line, until its run ends: then the next step is decided. False: it has ended.
+    pub fn verdict(&self, id: i64, v: &Value) -> bool {
+        let mut st = self.state();
+        st.run(id).is_some_and(|r| !r.ended) && self.db.set_verdict(id, v)
     }
 
     fn prev(&self, r: &Route) -> Prev {
@@ -2652,7 +2761,9 @@ impl App {
         if dir.is_dir() {
             return Ok(());
         }
-        if !dir.starts_with(self.task_dirs()) {
+        // A later step of a line needs the work that was there: a new, empty folder would only mislead it.
+        let later = self.db.task(id).is_some_and(|t| t.line.is_some_and(|l| l != id));
+        if later || !dir.starts_with(self.task_dirs()) {
             return Err(format!("{} is gone", dir.display()));
         }
         std::fs::create_dir_all(dir).map_err(|e| failed(dir, &e))
@@ -3324,7 +3435,7 @@ fn delegate_prompt(botctl: &str, primary: bool, routed: bool, v2: bool) -> Strin
     format!(
         r#"- To hand another Bot a task, run: {botctl} delegate "<Bot name or id>" "<task>". It returns at once. Then finish your turn: the result arrives later as a new message.{free}
 - The Bot does each task in a new session, next to its own chat: it sees its memory and your text, nothing else. Put all the context it needs in the text.
-- Options go before the Bot's name. `--repo PATH` gives the task its own git worktree and branch; `--dir PATH` runs it in an existing folder, e.g. to review what another task did there. `--after ID` starts it when that task is done, with its result if both serve the same request. `--continue ID` sends more work to a finished task, in the same session and folder, e.g. corrections after a review. Only within the same request from the user and the same project; for a later request, give a new task with the context it needs, and `--dir` if it may use the same files. `--lock NAME` is for something only one task may use at a time. `--timeout MINUTES` for a task that needs more, or less, than the usual limit. Also `--model`, `--title`, `--project`, `--urgent`.{routed}
+- Options go before the Bot's name. `--repo PATH` gives the task its own git worktree and branch; `--dir PATH` runs it in an existing folder, e.g. to review what another task did there. `--after ID` starts it when that task is done, with its result if both serve the same request. `--review "<Bot>"` with one of them: when it's done that Bot reviews it, and fixes and more reviews (3 at most) go on without you, until one message at the end; `--after` it waits for the approval. `--continue ID` sends more work to a finished task, in the same session and folder, e.g. corrections after a review. Only within the same request from the user and the same project; for a later request, give a new task with the context it needs, and `--dir` if it may use the same files. `--lock NAME` is for something only one task may use at a time. `--timeout MINUTES` for a task that needs more, or less, than the usual limit. Also `--model`, `--title`, `--project`, `--urgent`.{routed}
 - Never wait for a task or check on it in a loop. `{botctl} tasks` lists what you handed out, `{botctl} task <id>` shows one in full, `{botctl} cancel <id>` stops it.
 - Only for a quick question you need answered right now: {botctl} ask --wait "<Bot name or id>" "<message>". It prints their reply. Give the command a long timeout (10 minutes). If they take longer, their reply arrives later as a new message.{pending}"#
     )

@@ -10568,3 +10568,429 @@ fn telegram_answers_name_their_message_only_when_it_helps() {
     until("the last", || s.sent("sendMessage").len() == 3);
     assert_eq!(s.sent("sendMessage")[2], json!({ "chat_id": CHAT, "text": "quick answer", "parse_mode": "HTML" }));
 }
+
+// Lines (ADR 0033): a work and its review, and the fixes the review asks for, without the asker in between.
+
+/// Ben does the work and commits it, once "go" is there; Rev gives these verdicts, one a review; Cat goes on after.
+fn line_bots(s: &Server, verdicts: &str) -> [String; 4] {
+    let bots = [s.primary(), s.bot("Ben"), s.bot("Rev"), s.bot("Cat")];
+    s.script(&bots[1], r#"mark "up-$BOT_RUN"; await go; echo "$BOT_RUN" >> file; git add -A; git -c user.name=t -c user.email=t@t commit -qm x; say "did $BOT_RUN""#);
+    reviews(s, &bots[2], verdicts);
+    bots
+}
+
+fn reviews(s: &Server, rev: &str, verdicts: &str) {
+    let _ = std::fs::remove_file(s.dir.join("n"));
+    s.script(rev, &format!(
+        r#"N=$(($(cat "$FAKE_DIR/n" 2>/dev/null || echo 0) + 1)); echo $N > "$FAKE_DIR/n"; set -- {verdicts}; shift $((N - 1)); [ "$1" = none ] || botctl verdict "$1" "note $N" > /dev/null; say "APPROVED? review $N""#
+    ));
+}
+
+impl Server {
+    /// The steps of a line: (id, review, status), the oldest first.
+    fn steps(&self, line: i64) -> Vec<(i64, bool, String)> {
+        let db = self.db();
+        let mut q = db.prepare("SELECT id, review, status FROM tasks WHERE line = ? ORDER BY id").unwrap();
+        q.query_map([line], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect()
+    }
+
+    fn json_task(&self, id: i64) -> Value {
+        self.json("GET", &format!("/api/tasks/{id}"), Value::Null)
+    }
+
+    /// The asker's last prompt that is a result: what it reads of a line.
+    fn last_result(&self, asker: &str) -> String {
+        self.runs(asker).into_iter().rfind(|p| p.contains("(Result of task #")).unwrap()
+    }
+}
+
+/// AC1-AC6, AC8: what each verdict does, how many steps it takes, and the one message at the end.
+#[test]
+fn a_line_goes_on_by_itself_and_tells_once() {
+    let s = Server::start();
+    let [a, b, r, c] = line_bots(&s, "");
+    let repo = s.repo("repo");
+    for (verdicts, works, checks, approved, says) in [
+        ("approved", 1, 1, true, "approved after 1 review, at commit"),
+        ("changes approved", 2, 2, true, "approved after 2 reviews, at commit"),
+        ("changes changes changes", 3, 3, false, "stopped after 3 reviews. Don't start another round: ask the user."),
+        ("minor", 2, 1, true, "approved after 1 review, then small fixes nobody reviewed: read git -C"),
+        ("changes changes minor", 4, 3, true, "approved after 3 reviews, then small fixes nobody reviewed: read git -C"),
+        ("none", 1, 1, false, "gave no verdict. Read what it says."),
+        ("blocked", 1, 1, false, "needs a decision first: note 1."),
+        ("changes none", 2, 2, false, "gave no verdict. Read what it says."),
+    ] {
+        reviews(&s, &r, verdicts);
+        let _ = std::fs::remove_file(s.dir.join("go"));
+        let before = [&a, &b, &r, &c].map(|x| s.starts(x).len());
+        let told = s.role(&a, "reply").len();
+        let out = s.ok(&a, &["delegate", "--repo", &repo, "--review", "Rev", "Ben", &format!("build {verdicts}")]);
+        let line = task_id(&out);
+        assert!(out.contains(&format!("Its review, task #{}, is with Rev.", line + 1)), "{out}");
+        let after = [line, line + 1].map(|id| s.delegate(&a, &["--after", &id.to_string(), "Cat", &format!("publish {id}")]));
+        s.mark("go");
+        s.idle();
+        let steps = s.steps(line);
+        assert_eq!([steps.iter().filter(|t| !t.1).count(), steps.iter().filter(|t| t.1).count()], [works, checks], "{verdicts}: {steps:?}");
+        assert!(steps.iter().all(|t| t.2 == "done"), "{verdicts}: {steps:?}");
+        assert_eq!(s.starts(&b).len() - before[1], works, "{verdicts}");
+
+        // One message for the line; those that waited for it ran once each after its approval, or never.
+        let ran = if approved { 2 } else { 0 };
+        assert_eq!((s.starts(&c).len() - before[3], s.role(&a, "reply").len() - told), (ran, 1 + ran), "{verdicts}");
+        let prompt = s.runs(&a).into_iter().skip(before[0]).find(|p| p.contains(&format!("Line #{line}: ")) && p.contains("(Result of")).unwrap();
+        assert!(prompt.contains(says) && prompt.contains(&format!("/{line}")) && prompt.contains(&format!("You asked: \"build {verdicts}\"")), "{verdicts}: {prompt}");
+        assert_eq!(prompt.contains("approved after"), approved, "{verdicts}: {prompt}");
+        for id in after {
+            assert_eq!(s.task(id).0, if approved { "done" } else { "cancelled" }, "{verdicts}");
+            if approved {
+                let log = s.starts(&c).into_iter().position(|x| x.0 == id).unwrap();
+                assert!(s.runs(&c)[log].contains(&format!("Line #{line}: approved after")), "{}", s.runs(&c)[log]);
+            }
+        }
+
+        // The same sessions and folder all along, and each reads what the one before said.
+        for bot in [&b, &r] {
+            let mine: Vec<_> = s.starts(bot).into_iter().skip(if bot == &b { before[1] } else { before[2] }).collect();
+            assert!(mine.iter().all(|x| x.1 == mine[0].1 && x.2 == mine[0].2 && x.2.ends_with(&format!("/{line}"))), "{verdicts}: {mine:?}");
+        }
+        let (did, read) = (s.runs(&b).split_off(before[1]), s.runs(&r).split_off(before[2]));
+        for (i, p) in did.iter().enumerate().skip(1) {
+            assert!(p.contains(&format!("APPROVED? review {i}")), "{p}");
+        }
+        let ids: Vec<_> = steps.iter().filter(|t| !t.1).map(|t| t.0).collect();
+        for (i, p) in read.iter().enumerate() {
+            assert!(p.contains(&format!("did {}", ids[i])) && p.contains("verdict <code>") && p.contains(if i == 0 { "It was asked for:" } else { "Check only what you asked for" }), "{p}");
+        }
+        assert!(did[0].contains("A review by Rev follows"), "{}", did[0]);
+        if let (true, Some(fix)) = (verdicts.ends_with("minor"), did.last()) {
+            assert!(fix.contains("Make only those: nobody reviews them.") && !fix.contains("A review by Rev follows"), "{fix}");
+        }
+
+        // Later: what is added after an approved line starts, after a stopped one is refused. So is a fourth round.
+        let late = ["delegate", "--after", &line.to_string(), "Cat", "later"];
+        if approved {
+            s.ok(&a, &late);
+            s.idle();
+        } else {
+            assert!(refused(&s, &a, &late).contains(&format!("Line #{line} ended without an approval")));
+        }
+        if checks == 3 {
+            let more = refused(&s, &a, &["delegate", "--continue", &line.to_string(), "--review", "Rev", "Ben", "again"]);
+            assert!(more.contains("already had 3 reviews"), "{more}");
+            assert_eq!(s.steps(line).len(), steps.len());
+        }
+    }
+}
+
+/// AC6, AC7: a step that doesn't end well stops the line with one message, also when its verdict was good.
+#[test]
+fn a_line_stops_when_a_step_does() {
+    let s = Server::start();
+    let [a, b, r, c] = line_bots(&s, "approved");
+    s.mark("go");
+    let dir = s.folder("plain");
+    let ok = "say ok";
+    let (deaf, good) = (r#"mark "up-$BOT_RUN"; await never"#, r#"botctl verdict approved fine > /dev/null; mark "up-$BOT_RUN";"#);
+    let fail = "echo boom >&2; exit 1";
+    for (work, review, cancel, end, says) in [
+        (fail.to_string(), ok.to_string(), None, ["failed", "cancelled"], "the work (task #"),
+        (deaf.into(), ok.into(), Some(0), ["cancelled", "cancelled"], "is cancelled"),
+        (ok.into(), format!("{good} {fail}"), None, ["done", "failed"], "the review (task #"),
+        (ok.into(), format!("{good} await never"), Some(1), ["done", "cancelled"], "is cancelled"),
+        ("botctl verdict blocked 'which database?' > /dev/null; say stuck".into(), ok.into(), None, ["done", "cancelled"], "the work (task #"),
+    ] {
+        s.script(&b, &work);
+        s.script(&r, &review);
+        let (told, ran) = (s.role(&a, "reply").len(), s.starts(&r).len());
+        let line = s.delegate(&a, &["--dir", &dir, "--review", "Rev", "Ben", &work]);
+        let next = s.db().query_row("SELECT count(*) FROM tasks WHERE line = ? AND status IN ('queued', 'running')", [line], |r| r.get::<_, i64>(0)).unwrap();
+        // It may have ended already: then nothing can follow it any more.
+        let after = s.botctl(&a, &["delegate", "--after", &line.to_string(), "Cat", &format!("publish {line}")]).output().unwrap();
+        assert!(after.status.success() || next == 0 || s.steps(line).iter().all(|t| t.2 != "queued" && t.2 != "running"));
+        if let Some(i) = cancel {
+            let id = line + i;
+            s.await_mark(&format!("up-{id}"));
+            s.ok(&a, &["cancel", &id.to_string()]);
+        }
+        until("the line to end", || s.steps(line).iter().all(|t| t.2 != "queued" && t.2 != "running"));
+        s.idle();
+        assert_eq!(s.steps(line).iter().map(|t| t.2.as_str()).collect::<Vec<_>>(), end, "{work} | {review}");
+        assert_eq!((s.role(&a, "reply").len() - told, s.starts(&c).len()), (1, 0), "{work} | {review}");
+        let prompt = s.last_result(&a);
+        assert!(prompt.contains(&format!("Line #{line}: stopped, not approved: ")) && prompt.contains(says), "{prompt}");
+        assert_eq!(s.starts(&r).len() - ran, usize::from(end[0] == "done" && !work.contains("verdict")));
+    }
+    assert!(s.last_result(&a).contains("needs a decision first: which database?. It's in"), "{}", s.last_result(&a));
+
+    // The review called off: the work is there, but nobody approved it. In either order.
+    s.script(&b, r#"mark "up-$BOT_RUN"; await "go-$BOT_RUN"; say work"#);
+    let line = s.delegate(&a, &["--dir", &dir, "--review", "Rev", "Ben", "no review"]);
+    s.await_mark(&format!("up-{line}"));
+    let told = s.role(&a, "reply").len();
+    s.ok(&a, &["cancel", &(line + 1).to_string()]);
+    assert_eq!(s.role(&a, "reply").len(), told, "the work still goes on");
+    let after = s.delegate(&a, &["--after", &line.to_string(), "Cat", "publish"]);
+    s.mark(&format!("go-{line}"));
+    until("the line to end", || s.task(line).0 == "done");
+    s.idle();
+    assert_eq!((s.task(after).0.as_str(), s.role(&a, "reply").len() - told), ("cancelled", 1));
+    assert!(s.last_result(&a).contains("the work is done, but nobody reviewed it"), "{}", s.last_result(&a));
+}
+
+/// AC9, AC16: who may say what, and what is kept with it.
+#[test]
+fn a_verdict_is_the_reviews_own_while_it_runs() {
+    let s = Server::start();
+    let (a, b, r) = (s.primary(), s.bot("Ben"), s.bot("Rev"));
+    let repo = s.repo("repo");
+    let at_work = r#"echo "$BOT_RUN_KEY" > "$FAKE_DIR/key-$BOT_RUN"; mark "up-$BOT_RUN"; await "go-$BOT_RUN"; say ok"#;
+    s.script(&b, at_work);
+    s.script(&r, at_work);
+    let say = |bot: &str, id: i64, key: &str, code: &str| s.http("POST", &format!("/api/tasks/{id}/verdict"), json!({ "from": bot, "key": key, "code": code, "note": "x" }));
+    let line = s.delegate(&a, &["--repo", &repo, "--review", "Rev", "Ben", "build"]);
+    let plain = s.delegate(&a, &["Ben", "plain"]);
+    let key = |id: i64| { s.await_mark(&format!("up-{id}")); s.read(&format!("key-{id}")).trim().to_string() };
+    let (work_key, plain_key) = (key(line), key(plain));
+    for (bot, id, k, code, status, why) in [
+        (&b, line, &plain_key, "blocked", 403, "Only the run"),
+        (&r, line, &work_key, "blocked", 403, "isn't yours"),
+        (&b, line, &work_key, "approved", 409, "you can only say blocked"),
+        (&b, line, &work_key, "great", 400, "must be approved"),
+        (&b, plain, &plain_key, "blocked", 409, "isn't part of a line"),
+        (&r, line + 1, &work_key, "approved", 409, "Only while"),
+        (&b, 999, &work_key, "approved", 404, "Only inside a task"),
+    ] {
+        let (got, text) = say(bot, id, k, code);
+        assert!(got == status && text.contains(why), "{id} {code}: {got} {text}");
+    }
+    s.mark(&format!("go-{line}"));
+    let review_key = key(line + 1);
+    let dir = s.json_task(line)["dir"].as_str().unwrap().to_string();
+    let head = stdout(&Command::new("git").args(["-C", &dir, "rev-parse", "HEAD"]).output().unwrap());
+    assert_eq!(say(&r, line + 1, &review_key, "changes").0, 200);
+    let v = s.json_task(line + 1)["verdict"].clone();
+    assert_eq!((&v["code"], &v["note"], &v["head"], &v["dirty"]), (&json!("changes"), &json!("x"), &json!(head), &json!(false)));
+    std::fs::write(Path::new(&dir).join("new"), "x").unwrap();
+    assert_eq!(say(&r, line + 1, &review_key, "approved").0, 200, "the last one counts");
+    assert_eq!(s.json_task(line + 1)["verdict"]["dirty"], true);
+    for id in [line + 1, plain] {
+        s.mark(&format!("go-{id}"));
+    }
+    s.idle();
+    assert_eq!(say(&r, line + 1, &review_key, "changes").0, 409);
+    assert_eq!((s.steps(line).len(), s.json_task(line + 1)["verdict"]["code"].as_str()), (2, Some("approved")));
+    let told = s.runs(&a).into_iter().find(|p| p.contains("Line #")).unwrap();
+    assert!(told.contains(&format!("at commit {}", &head[..7])) && told.contains("changes that aren't committed") && told.contains(&format!("Result of the work (task #{line}): ok")), "{told}");
+
+    // Outside a repository there is no commit to tell.
+    let plain = s.folder("plain");
+    let line = s.delegate(&a, &["--dir", &plain, "--review", "Rev", "Ben", "write"]);
+    s.mark(&format!("go-{line}"));
+    let review_key = key(line + 1);
+    assert_eq!(say(&r, line + 1, &review_key, "approved").0, 200);
+    let v = s.json_task(line + 1)["verdict"].clone();
+    assert!(v["head"].is_null() && v["dirty"].is_null(), "{v}");
+    s.mark(&format!("go-{}", line + 1));
+    s.idle();
+    assert!(s.last_result(&a).contains(&format!("approved after 1 review, in {plain}.")), "{}", s.last_result(&a));
+}
+
+/// AC12, AC13: what can't be a line is refused and makes no task; the same command twice makes one line.
+#[test]
+fn a_line_that_cant_be_is_refused_whole() {
+    let s = Server::start();
+    let [a, b, r, _] = line_bots(&s, "changes none approved");
+    let (repo, dir) = (s.repo("repo"), s.folder("plain"));
+    let count = || s.db().query_row("SELECT count(*) FROM tasks", [], |r| r.get::<_, i64>(0)).unwrap();
+    let no = |args: &[&str], why: &str| {
+        let (n, e) = (count(), refused(&s, &a, &[&["delegate"], args].concat()));
+        assert!(e.contains(why) && count() == n, "{args:?}: {e}");
+    };
+    no(&["--review", "Rev", "Ben", "x"], "--review goes with --repo, --dir, or --continue");
+    no(&["--dir", &dir, "--review", "Nobody", "Ben", "x"], "No Bot named");
+    no(&["--dir", &dir, "--review", "", "Ben", "x"], "No Bot named");
+    no(&["--dir", &dir, "--review", "ben", "Ben", "x"], "Ben can't review this");
+    no(&["--dir", &dir, "--review", &a, "Ben", "x"], "can't review this");
+    assert!(s.http("POST", "/api/ask", json!({ "from": a, "to": b, "text": "x", "wait": true, "review": "Rev" })).1.contains("only work with botctl delegate"));
+
+    let alone = s.delegate(&a, &["--dir", &dir, "Ben", "alone"]);
+    no(&["--dir", &dir, "--review", "Rev", "Ben", "alone"], "without that review");
+    let args = ["--repo", &repo, "--review", "Rev", "Ben", "build"];
+    let line = s.delegate(&a, &args);
+    assert_eq!((s.delegate(&a, &args), count()), (line, 3));
+    s.mark("go");
+    until("the line to stop", || s.steps(line).len() == 4 && s.steps(line)[3].2 == "done");
+    s.idle();
+    assert_eq!(s.task(alone).0, "done");
+
+    // After a stop it goes on as the same line, from its last work, and its reviews count.
+    let _ = std::fs::remove_file(s.dir.join("go"));
+    no(&["--continue", &(line + 1).to_string(), "--review", "Ben", "Rev", "x"], "is a review");
+    let on = s.delegate(&a, &["--continue", &line.to_string(), "--review", "Rev", "Ben", "go on"]);
+    assert_eq!(s.delegate(&a, &["--continue", &line.to_string(), "--review", "Rev", "Ben", "go on"]), on);
+    assert_eq!((s.json_task(on)["line"].as_i64(), s.json_task(on)["continues"] == s.steps(line)[2].0), (Some(line), true));
+    no(&["--continue", &line.to_string(), "--review", "Rev", "Ben", "other"], "still at work");
+    no(&["--continue", &line.to_string(), "Ben", "by hand"], "still at work");
+    s.mark("go");
+    until("the line to end", || s.task(on + 1).0 == "done");
+    s.idle();
+    assert!(s.last_result(&a).contains("approved after 2 reviews"), "{}", s.last_result(&a));
+    assert!(s.starts(&r).iter().all(|x| x.1 == s.starts(&r)[0].1), "the review goes on in its session");
+
+    // By hand it still goes on, and doesn't start the count again.
+    let hand = s.delegate(&a, &["--continue", &line.to_string(), "Ben", "by hand"]);
+    s.delivered(&a, hand);
+    let last = s.delegate(&a, &["--continue", &hand.to_string(), "--review", "Rev", "Ben", "once more"]);
+    assert_eq!(s.json_task(last)["line"], line);
+    s.idle();
+
+    // A review of a folder that is gone never starts the model.
+    s.script(&b, r#"cd ..; rm -rf "$BOT_RUN"; say gone"#);
+    let ran = s.starts(&r).len();
+    let line = s.delegate(&a, &["--repo", &repo, "--review", "Rev", "Ben", "vanish"]);
+    s.idle();
+    let (status, _, error) = s.task(line + 1);
+    assert!(status == "failed" && error.ends_with("is gone") && s.starts(&r).len() == ran, "{status} {error}");
+}
+
+/// AC10: a restart in the work, in the review, or once the next round is stored: nothing runs twice, one message.
+#[test]
+fn a_restart_stops_a_line_and_repeats_nothing() {
+    for signal in ["TERM", "KILL"] {
+        for at in ["work", "review", "next"] {
+            let mut s = Server::start();
+            let [a, b, r, c] = line_bots(&s, "changes approved");
+            let dir = s.folder("plain");
+            let line = s.delegate(&a, &["--dir", &dir, "--review", "Rev", "Ben", "build"]);
+            let after = s.delegate(&a, &["--after", &line.to_string(), "Cat", "publish"]);
+            s.await_mark(&format!("up-{line}"));
+            if at == "review" {
+                s.script(&r, "botctl verdict approved fine > /dev/null; mark reviewing; await never");
+            }
+            if at == "next" {
+                slow(&s, "BEFORE UPDATE OF status ON tasks WHEN NEW.status = 'done' AND NEW.review");
+            }
+            if at != "work" {
+                s.mark("go");
+            }
+            match at {
+                "work" => {}
+                "review" => s.await_mark("reviewing"),
+                _ => until("the next round", || s.steps(line).len() == 4),
+            }
+            s.stop(if at == "next" { "KILL" } else { signal });
+            if at == "next" {
+                s.exec("DROP TRIGGER slow", []);
+            }
+            s.start_again();
+            s.idle();
+            let steps: Vec<_> = s.steps(line).into_iter().map(|t| t.2).collect();
+            let want: &[&str] = match at {
+                "work" => &["interrupted", "cancelled"],
+                "review" => &["done", "interrupted"],
+                _ => &["done", "interrupted", "cancelled", "cancelled"],
+            };
+            assert_eq!(steps, want, "{signal} {at}");
+            assert_eq!((s.starts(&b).len(), s.starts(&r).len(), s.starts(&c).len()), (1, usize::from(at != "work"), 0), "{signal} {at}");
+            assert_eq!((s.task(after).0.as_str(), s.role(&a, "reply").len()), ("cancelled", 1), "{signal} {at}");
+        }
+    }
+}
+
+/// A restart while the review waits for its place changes nothing: it runs then.
+#[test]
+fn a_review_in_the_queue_survives_a_restart() {
+    let mut s = Server::serial();
+    let [a, b, r, _] = line_bots(&s, "approved");
+    let (dir, other) = (s.folder("plain"), s.bot("Dan"));
+    s.script(&other, "mark busy; await never");
+    let line = s.delegate(&a, &["--dir", &dir, "--review", "Rev", "Ben", "build"]);
+    s.await_mark(&format!("up-{line}"));
+    s.delegate(&a, &["--urgent", "Dan", "hold the place"]);
+    s.mark("go");
+    s.await_mark("busy");
+    assert_eq!(s.steps(line)[1].2, "queued");
+    s.restart("KILL");
+    s.idle();
+    assert_eq!((s.starts(&b).len(), s.starts(&r).len()), (1, 1));
+    assert!(s.runs(&a).iter().any(|p| p.contains(&format!("Line #{line}: approved after 1 review"))));
+}
+
+/// AC11: with a note of the user the work goes on, and its review waits for that.
+#[test]
+fn a_note_to_a_line_goes_before_its_review() {
+    let s = Server::start();
+    let (a, b, r) = (s.primary(), s.bot("Ben"), s.bot("Rev"));
+    let dir = s.folder("plain");
+    for mode in ["after", "restart"] {
+        s.script(&b, r#"mark "up-$BOT_RUN"; await "go-$BOT_RUN"; say "did $BOT_RUN""#);
+        reviews(&s, &r, "approved");
+        let (told, ran) = (s.role(&a, "reply").len(), s.starts(&r).len());
+        let line = s.delegate(&a, &["--dir", &dir, "--review", "Rev", "Ben", &format!("{mode} build")]);
+        s.await_mark(&format!("up-{line}"));
+        assert_eq!(s.note(line, mode, "make it blue").0, 201);
+        if mode == "after" {
+            s.mark(&format!("go-{line}"));
+        }
+        until("the note's work", || !continues(&s, line).is_empty());
+        let next = continues(&s, line)[0];
+        s.await_mark(&format!("up-{next}"));
+        assert_eq!((s.steps(line).len(), s.steps(line)[1].2.as_str(), s.starts(&r).len()), (3, "queued", ran), "{mode}");
+        s.mark(&format!("go-{next}"));
+        until("the review", || s.steps(line)[1].2 == "done");
+        s.idle();
+        assert_eq!((s.steps(line).len(), s.starts(&r).len(), s.role(&a, "reply").len()), (3, ran + 1, told + 1), "{mode}");
+        assert!(s.runs(&r).last().unwrap().contains(&format!("did {next}")), "{mode}");
+    }
+
+    // To the review: only what it says after the note counts, and as one review.
+    s.script(&b, "say ok");
+    s.script(&r, r#"case "$PROMPT" in *"left you a note"*) C=approved;; *) C=changes;; esac; botctl verdict $C x > /dev/null; mark "up-$BOT_RUN"; await "go-$BOT_RUN"; say ok"#);
+    let line = s.delegate(&a, &["--dir", &dir, "--review", "Rev", "Ben", "build"]);
+    let review = line + 1;
+    s.await_mark(&format!("up-{review}"));
+    assert_eq!(s.note(review, "after", "it's fine").0, 201);
+    s.mark(&format!("go-{review}"));
+    until("the note's review", || !continues(&s, review).is_empty());
+    s.mark(&format!("go-{}", continues(&s, review)[0]));
+    until("the line to end", || s.steps(line).iter().all(|t| t.2 == "done"));
+    s.idle();
+    assert_eq!(s.steps(line).iter().map(|t| t.1).collect::<Vec<_>>(), [false, true, true]);
+    assert!(s.last_result(&a).contains("approved after 1 review"), "{}", s.last_result(&a));
+}
+
+/// A work that goes up to a stronger model stays in its line, and the review waits for it.
+#[test]
+fn a_line_waits_for_the_stronger_model() {
+    let s = Server::start();
+    let (a, b, r) = (s.primary(), s.bot("Ben"), s.bot("Rev"));
+    s.router(&routing(r#""Ben""#));
+    s.script(&b, r#"case "$PROMPT" in *"The previous attempt"*) ;; *) botctl escalate "too hard" > /dev/null;; esac; say "did $BOT_RUN""#);
+    reviews(&s, &r, "approved");
+    let line = s.delegate(&a, &["--dir", &s.folder("plain"), "--review", "Rev", "Ben", "build"]);
+    until("the line to end", || s.steps(line).len() == 3 && s.steps(line).iter().all(|t| t.2 == "done"));
+    s.idle();
+    let next = continues(&s, line)[0];
+    assert_eq!((s.steps(line)[2].0, s.starts(&r).len(), s.role(&a, "reply").len()), (next, 1, 1));
+    assert!(s.runs(&r)[0].contains(&format!("did {next}")), "{}", s.runs(&r)[0]);
+}
+
+/// The user's comments on the changes wait for the review that is reading them.
+#[test]
+fn comments_wait_for_the_review_of_a_line() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    bot_auth(&s);
+    let (a, b, r) = (s.primary(), s.bot("Ben"), s.bot("Rev"));
+    s.script(&b, "echo x > file; say ok");
+    s.script(&r, "mark reviewing; await go; botctl verdict approved fine > /dev/null; say ok");
+    let line = s.delegate(&a, &["--repo", &s.repo("repo"), "--review", "Rev", "Ben", "build"]);
+    s.await_mark("reviewing");
+    let fix = || s.http("POST", &format!("/api/tasks/{line}/fix"), json!({ "text": "shorter" }));
+    let (code, why) = fix();
+    assert!(code == 409 && why.contains(&format!("Task #{} is still working on this", line + 1)), "{code} {why}");
+    s.mark("go");
+    s.idle();
+    assert_eq!(fix().0, 201);
+    s.idle();
+}

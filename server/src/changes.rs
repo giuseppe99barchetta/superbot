@@ -263,6 +263,9 @@ pub async fn fix(State(app): State<AppState>, Path(id): Path<i64>, Extension(use
     if last.finished_at.is_none() {
         return Err(ApiError(StatusCode::CONFLICT, format!("Task #{} is still working on this", last.id)));
     }
+    if let Some(open) = app.db.open_continue(last.id) {
+        return Err(ApiError(StatusCode::CONFLICT, format!("Task #{open} is still working on this"))); // its review
+    }
     let new = app.fix_task(&last, text).map_err(bad)?;
     Ok((StatusCode::CREATED, Json(json!({ "id": new }))))
 }

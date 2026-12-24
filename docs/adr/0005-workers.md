@@ -1,6 +1,6 @@
 # 0005: Tasks run in workers, next to the conversation
 
-Date: 2026-12-17. Status: accepted.
+Date: 2026-12-17. Status: accepted. Who decides the steps after a review: changed by ADR 0033.
 
 ## Decision
 

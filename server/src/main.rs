@@ -277,6 +277,7 @@ async fn main() {
         .route("/tasks/{id}/fix", post(changes::fix))
         .route("/tasks/{id}/escalate", post(escalate_task))
         .route("/tasks/{id}/signal", post(signal_task))
+        .route("/tasks/{id}/verdict", post(give_verdict))
         .route("/tasks/{id}/budget", post(allow_budget))
         .route("/usage", get(usage))
         .route("/limits", get(usage_limits))
@@ -1091,7 +1092,7 @@ fn client_id(v: &Value) -> Res<Option<&str>> {
 }
 
 /// Options of `botctl delegate`, see `db::Options`.
-const OPTIONS: [&str; 13] = ["title", "project", "dir", "repo", "lock", "model", "after", "continue", "urgent", "timeout", "kind", "escalate", "signal"];
+const OPTIONS: [&str; 14] = ["title", "project", "dir", "repo", "lock", "model", "after", "continue", "urgent", "timeout", "kind", "escalate", "signal", "review"];
 
 // Bot to Bot: `botctl delegate` and `botctl ask`. Answers in plain text. With `wait`, the text is
 // the reply. Without it, only the primary Bot doesn't wait: it has to stay free for the user.
@@ -1099,12 +1100,7 @@ const OPTIONS: [&str; 13] = ["title", "project", "dir", "repo", "lock", "model",
 async fn ask(State(app): State<AppState>, Json(v): Json<Value>) -> Result<String, ApiError> {
     let from = v["from"].as_str().and_then(|id| app.db.bot(id)).ok_or_else(|| bad("Unknown asking Bot (BOT_ID)"))?;
     let to_key = v["to"].as_str().map(str::trim).unwrap_or("");
-    let bots = app.db.bots();
-    let to = bots
-        .iter()
-        .find(|b| b.id == to_key)
-        .or_else(|| bots.iter().find(|b| b.name.eq_ignore_ascii_case(to_key)))
-        .ok_or_else(|| bad(format!("No Bot named \"{to_key}\". Run `botctl bots` to list them.")))?;
+    let to = &app.db.bot_named(to_key).ok_or_else(|| bad(format!("No Bot named \"{to_key}\". Run `botctl bots` to list them.")))?;
     if to.id == from.id {
         return Err(bad("You can't ask yourself"));
     }
@@ -1521,6 +1517,38 @@ async fn signal_task(State(app): State<AppState>, Path(id): Path<i64>, Json(v): 
     }
     app.db.add_signal(id, code, Some(&detail), "bot").map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok("Noted.".into())
+}
+
+/// What a step of a line says of the work (`botctl verdict`, ADR 0033): `{from, key, code, note}`. A review says one of the
+/// four codes, a work only `blocked`. The last one before the run ends counts, if it ends well.
+async fn give_verdict(State(app): State<AppState>, Path(id): Path<i64>, Json(v): Json<Value>) -> Result<String, ApiError> {
+    let (task, note) = running_task(&app, id, &v, "note")?;
+    if !app.owns_run(&task.bot_id, id, v["key"].as_str().unwrap_or_default()) {
+        return Err(ApiError(StatusCode::FORBIDDEN, "Only the run that does this task can say it".into()));
+    }
+    let conflict = |m: &str| ApiError(StatusCode::CONFLICT, m.into());
+    if task.line.is_none() {
+        return Err(conflict("This task isn't part of a line: say it in your answer"));
+    }
+    let code = v["code"].as_str().unwrap_or("");
+    if !["approved", "minor", "changes", "blocked"].contains(&code) {
+        return Err(bad("The verdict must be approved, minor, changes, or blocked"));
+    }
+    if !task.review && code != "blocked" {
+        return Err(conflict("You did the work, so you can only say blocked: the review judges it"));
+    }
+    let dir = std::path::PathBuf::from(task.dir.unwrap_or_default());
+    let (head, dirty) = tokio::task::spawn_blocking(move || {
+        let out = |args: &[&str]| runner::git(&dir, args).map(|o| String::from_utf8_lossy(&o).trim().to_string());
+        if !runner::own_repo(&dir) {
+            return (None, None);
+        }
+        (out(&["rev-parse", "--verify", "HEAD"]).filter(|h| !h.is_empty()), out(&["status", "--porcelain"]).map(|s| !s.is_empty()))
+    }).await.unwrap_or_default();
+    if !app.verdict(id, &json!({ "code": code, "note": note, "head": head, "dirty": dirty, "at": db::now() })) {
+        return Err(conflict("Only while the task runs"));
+    }
+    Ok("Noted. It counts when you finish your turn.".into())
 }
 
 /// The user lets a chain over its hard budget go on: `{extra_usd}` more than it cost so far. Only the user.
