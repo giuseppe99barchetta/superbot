@@ -23,6 +23,13 @@ jobs:
         run: |
           npm --prefix web ci --ignore-scripts
           npm --prefix web run build
+      # Without it the sandbox test skips itself and night-real fails. Ubuntu 24.04 blocks user namespaces by default.
+      - name: bubblewrap, the sandbox of the night jobs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-all --cap-drop ALL --ro-bind / / true
       - name: Rust tests
         run: |
           rustup toolchain install stable --profile minimal

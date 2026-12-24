@@ -77,8 +77,9 @@ async function imports() {
     await s.down(); fs.cpSync(`${s.root}/data/app.sqlite`, `${s.root}/before.sqlite`); await s.up();
     const A = keeps([old("Alpha", { memory: "Goal one", bots: [nth(1), "gone0001"], files: [{ bot: nth(1), area: "workspace", path: "docs/a.md" }, { nonsense: 1 }], tasks: [task, 999999] }), old("Beta", { memory: "Beta from A" }), old("Gamma"), old("Delta", { memory: "same" })], { Alpha: plan });
     const B = keeps([old("Beta", { memory: "Beta from B" }), old("Gamma", { memory: "Only B wrote this" }), old("Delta", { memory: "same" })]);
-    const [a, b] = await Promise.all([device(s, {}, A), device(s, {}, B)]);
-    await until("all came in", async () => (await a.projects()).length === 5);
+    let came = 0; const count = (p) => p.on("response", (r) => { if (r.url().endsWith("/projects/import")) came++; });
+    const [a, b] = await Promise.all([device(s, {}, A, count), device(s, {}, B, count)]);
+    await until("all came in", () => came === 7); // five projects are there before the last two are in
     const list = await a.projects(), by = (n) => list.filter((p) => p.name.startsWith(n));
     ok(by("Alpha").length === 1 && by("Alpha")[0].notes === "Goal one" && by("Alpha")[0].plan?.length === 2 && by("Alpha")[0].files.length === 1 && by("Alpha")[0].bots.length === 2, "two browsers at once: notes, workflow, files and Bots came", JSON.stringify(by("Alpha")));
     ok(by("Beta").map((p) => p.notes).sort().join() === "Beta from A,Beta from B", "different notes with one name: two projects, no text lost");
@@ -86,7 +87,7 @@ async function imports() {
     ok((await a.call("GET", "/api/projects")).threads[thread] === by("Alpha")[0].id, "its linked task, and the old project chat, are in it");
     await workspace(a); await a.locator(".from").waitFor(); const said = await a.locator(".from").innerText();
     ok(/now on the server for all your devices: Alpha, /.test(said) && /1 file, 1 task/.test(said), "it says what came and what didn't", said); await shot(a, "import-1280-light");
-    await openProject(a, "Alpha"); ok(await a.locator(".rq", { hasText: "The old shared chat" }).isVisible() || await a.locator(".rq", { hasText: "[Project · Alpha]" }).isVisible(), "the old chat is on its page");
+    await openProject(a, "Alpha"); await a.locator(".rq", { hasText: /The old shared chat|\[Project · Alpha\]/ }).waitFor(); ok(true, "the old chat is on its page");
     ok(!(await a.locator(".bt").innerText()).includes("gone0001"), "a deleted Bot isn't shown");
     await a.locator(".rq li > button").first().click(); await a.locator(".messages", { hasText: "The old shared chat" }).waitFor(); ok(true, "AC15: old project messages can be read in the chat");
     // AC3: changed on the server, then the browsers open again

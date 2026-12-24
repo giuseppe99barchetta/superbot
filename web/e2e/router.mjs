@@ -275,6 +275,9 @@ v2 = false; saved = null;
 // Task badge, on the task (outside Settings)
 {
   const ctx = await br.newContext({ viewport: { width: 1280, height: 800 } }); const p = await ctx.newPage();
+  // The list shows what ended since midnight: noon for the page and the tasks, whatever time it is here.
+  const noon = new Date().setHours(12, 0, 0, 0); await ctx.clock.install({ time: noon });
+  for (const t of tasks) for (const k of ["createdAt", "startedAt", "finishedAt", "updatedAt"]) t[k] += noon - T;
   await p.goto(url + "#"); await p.getByText("Ada").first().waitFor();
   await p.evaluate(() => 1);
   await p.keyboard.press("Alt+4"); await p.locator(".tl-row1").first().waitFor();
