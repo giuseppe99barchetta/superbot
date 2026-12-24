@@ -8,19 +8,21 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
 
 ## Decision
 
-- **A view of the web app**, "Office", next to the Bridge. No new service, route, table or dependency; no model call. It is a setting, off by default, and needs `AUTH_PASSWORD` to be turned on.
-- **botd tells one word about each run** (`server/src/activity.rs`): the adapters say when a tool starts and when it ends, a table turns the tool and its command into a word like `testing`. The command itself never leaves the server that way. An unknown command is "at the terminal", never "coding".
+- **A view of the web app**, "Office", next to the Bridge. No new service, route, table or dependency (one column, below); no model call. It is a setting, off by default, and needs `AUTH_PASSWORD` to be turned on.
+- **botd tells one word about each run** (`server/src/activity.rs`): the adapters say when a tool starts and when it ends, a table turns the tool and its command into a word like `testing`. The command itself never leaves the server that way. An unknown command is "at the terminal", never "coding"; one that writes only documents (`.md`, `.txt`, `.csv`, `.log` and the like, by the ending of the name) is "writing".
 - **Everything else was there already**: states, tasks, cards, limits. `lib/office.ts` turns them into one state for each Bot, first match wins: offline, needs you, at work, limit, failed, done, idle. It is a pure function, with tests.
 - **A passage of work is shown once, and only if it happened while you were looking.** After a lost connection or a page that slept, people are simply where they are now.
 - **Canvas 2D, drawn from code**: people, furniture and rooms are ours, there is no image file. Words are HTML, so they can be read, zoomed and spoken. Pan and zoom are CSS transforms.
 - **It draws only when needed**: 30 frames a second while somebody walks, 8 while somebody works, 2 when all rest, none when hidden, closed, offline or in low power.
 - **Rooms come from the Bot's name and the primary flag**, so new or renamed Bots find a desk. No match: the open space.
+- **A Bot can have a person's name, in here only** ("Ada · Developer"): `bots.person`, a column an older version ignores. The Bot's own `name` stays what the others, the memory and the tasks use, and a Bot's token neither changes `person` nor reads it in `GET /api/bots`. The user types it in the card or takes one at random from a list in the page (`lib/names.ts`); nobody gets one unasked. It is the only thing the Office changes.
 
 ## Limits
 
+- On a small screen the names are cut to the first one, and where two lines don't fit the role is only in the card.
 - A short tool stays on for 0.9 s, or it could not be read.
 - Whom a Bot waits for is named only when there is one possible answer.
 - A failed job shows for an hour, then the Bot rests. A retry of the model's API shows as work, not as a limit.
 - Tokens of a job are known when it ends. The context is known for Claude only, with no percentage: its size isn't.
-- 17 desks (20 on a phone). More Bots than that stay in the lounge.
+- 17 desks (20 on a phone). More Bots than that stay in the lounge, and beyond its 7 places they stand on the same spot; "Everyone" lists them all.
 - With one harness that doesn't tell the end of a tool, its last word would stay until the next one.

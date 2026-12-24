@@ -6,7 +6,7 @@ import { deptOf, places, resting, seating, type Link, type State, type Status } 
 import type { Bot } from "./types.ts";
 
 export const POSE: Record<State, [Arms, Eyes]> = {
-  planning: ["up", "up"], thinking: ["rest", "up"], reading: ["rest", "scan"], coding: ["type", ""], testing: ["rest", "scan"], reviewing: ["hold", "scan"], delegating: ["up", "joy"], waiting_agent: ["rest", "up"], waiting_user: ["up", "wait"],
+  planning: ["up", "up"], thinking: ["rest", "up"], reading: ["rest", "scan"], coding: ["type", ""], writing: ["type", ""], testing: ["rest", "scan"], reviewing: ["hold", "scan"], delegating: ["up", "joy"], waiting_agent: ["rest", "up"], waiting_user: ["up", "wait"],
   limited: ["slump", "sleep"], error: ["slump", "err"], completed: ["up", "joy"], offline: ["slump", ""], terminal: ["type", ""], tool: ["hold", ""], idle: ["rest", "sleep"],
 };
 const LAMP: Record<Light, string> = { day: "", dusk: "#6d6796", night: "#3a4478" }; // "": no lamp needed
@@ -211,7 +211,7 @@ export class Camera {
   get s() { return this.k / (devicePixelRatio || 1); }
   get range(): [number, number] { const d = devicePixelRatio || 1; return [Math.max(1, Math.round(d)), Math.round(5 * d)]; }
   put(ease = false) {
-    const { s, box } = this, W = box.clientWidth, H = box.clientHeight, w = this.stage.el.width * s, h = this.stage.el.height * s, pad = 72, d = devicePixelRatio || 1; // pad: the tools
+    const { s, box } = this, W = box.clientWidth, H = box.clientHeight, w = this.stage.el.width * s, h = this.stage.el.height * s, pad = this.stage.map.kind === "tall" ? 72 : 0, d = devicePixelRatio || 1; // pad: the tools
     const one = (v: number, V: number, z: number, end: number) => (z + end <= V ? (V - z - end) / 2 : Math.min(12, Math.max(V - z - end, v))), whole = (v: number) => Math.round(v * d) / d;
     if (this.#cover) { this.x = this.#cover.x; this.y = Math.max(this.#cover.y, H - h - pad - H * 0.6); } else { this.x = one(this.x, W, w, 0); this.y = one(this.y, H, h, pad); }
     this.world.classList.toggle("is-eased", ease && !this.stage.calm);
@@ -224,16 +224,18 @@ export class Camera {
     this.#cover = null; this.x = cx - (cx - this.x) * f; this.y = cy - (cy - this.y) * f; this.k = n; this.put(); this.onzoom();
   }
   pan(dx: number, dy: number, ease = false) { this.#cover = null; this.x += dx; this.y += dy; this.put(ease); }
-  /** The whole office; on a phone its whole width. */
+  /** Brings a point of the drawing to the middle. */
+  center(x: number, y: number) { this.#cover = null; this.x = this.box.clientWidth / 2 - x * this.s; this.y = this.box.clientHeight / 2 - y * this.s; this.put(true); }
+  /** The whole office; on a phone its whole width. Too wide for that: from its left side, where the rooms' signs are. */
   fit() {
-    const W = this.box.clientWidth, H = this.box.clientHeight, { width, height } = this.stage.el, d = devicePixelRatio || 1, tall = this.stage.map.kind === "tall";
-    this.#cover = null; this.k = Math.max(this.range[0], Math.round(tall ? (W / width) * d : (Math.min(W / width, (H + 40) / height) + 0.1) * d - 0.35));
-    this.x = (W - width * this.s) / 2; this.y = 12; this.put(); this.onzoom();
+    const W = this.box.clientWidth, H = this.box.clientHeight, { width, height } = this.stage.el, d = devicePixelRatio || 1, tall = this.stage.map.kind === "tall", across = (W / (width - 2 * EDGE)) * d, whole = Math.floor(across);
+    this.#cover = null; this.k = Math.max(this.range[0], tall ? (whole / d < 1.3 ? Math.round(across) : whole) : Math.max(Math.ceil(1.5 * d), Math.floor(Math.min(W / (width - 36), (H - 12) / (height - 36)) * d)));
+    this.x = tall ? Math.max((W - width * this.s) / 2, -EDGE * this.s) : (W - width * this.s) / 2; this.y = 12; this.put(); this.onzoom();
   }
   uncover() { if (this.#cover) { this.#cover = null; this.put(true); } }
   /** Moves as little as it takes to show a Bot beside the card. */
   look(id: string) {
-    const w = this.stage.who.get(id), W = this.box.clientWidth, H = this.box.clientHeight, phone = W <= 620;
+    const w = this.stage.who.get(id), W = this.box.clientWidth, H = this.box.clientHeight, phone = W <= 620 && H >= 420;
     if (!w) return;
     const near = (v: number, a: number, b: number) => (v < a ? a - v : v > b ? b - v : 0);
     const mx = near(this.x + (w.at.x + EDGE) * this.s, 70, (phone ? W : W - 354) - 90), my = near(this.y + (w.at.y + EDGE - 14) * this.s, 90, (phone ? H * 0.38 : H) - 60);

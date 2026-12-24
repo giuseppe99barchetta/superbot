@@ -23,6 +23,7 @@ export interface Bot {
   model: string | null;
   effort: string | null;
   profile?: string | null; // context profile; null or absent = full
+  person?: string | null; // its name in the Office, next to `name`; an older server leaves it out
   connectors?: boolean; // may use the AI account's connectors; an older server leaves it out
   primary: boolean;
   hidden: boolean;

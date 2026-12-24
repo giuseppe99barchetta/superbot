@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { at, jobs } from "./bridge.ts";
 import { botState } from "./store.svelte.ts";
-import { bubble, deptOf, heard, HOLD, links, passage, places, seating, statusOf, wake, word, type Data, type Status } from "./office.ts";
+import { bubble, called, deptOf, heard, HOLD, links, passage, places, seating, STATES, statusOf, wake, word, type Data, type Status } from "./office.ts";
+import { sign } from "./officeart.ts";
 import type { Seat, Place } from "./officemap.ts";
 import type { Bot, Day, Task } from "./types.ts";
 
@@ -18,7 +19,14 @@ const done = (o: Partial<Task> = {}) => task({ status: "done", finishedAt: T - 5
 test("a word of the server becomes a state; an unknown one is never coding", () => {
   assert.equal(word("browsing"), "reading"); assert.equal(word("something new"), "terminal"); assert.equal(word("toString"), "terminal");
   assert.equal(word("reading", "review"), "reviewing"); assert.equal(word("testing", "review"), "testing");
-  assert.equal(word("thinking", "architecture"), "planning"); assert.equal(word("coding", "architecture"), "coding");
+  assert.equal(word("thinking", "architecture"), "planning"); assert.equal(word("coding", "architecture"), "coding"); assert.equal(word("writing", "review"), "writing");
+});
+test("a person's name goes with what the Bot is, never in its place", () => {
+  assert.equal(called({ name: "Developer", person: "Ada" }), "Ada · Developer"); assert.equal(called({ name: "Developer", person: null }), "Developer");
+  assert.equal(deptOf(bot({ name: "Developer", person: "Sales Sandy" })), "development", "the room comes from the Bot's own name");
+});
+test("each state at work has its sign", () => {
+  const signs = Object.keys(STATES).filter((k) => k !== "idle").map(sign); assert.ok(signs.every(Boolean)); assert.equal(new Set(signs).size, signs.length);
 });
 test("the states, in their order", () => {
   assert.equal(st(bot()).st, "idle", "no data: idle, never an activity");
@@ -66,7 +74,7 @@ test("rooms and desks come from the name; nobody is left out, nobody moves for n
   assert.deepEqual([seat.Architect, seat.Developer, seat.Reviewer, seat.Zork], [seats[0], seats[1], undefined, seats[2]], "who belongs to the open space keeps its desk");
   const idle = Object.fromEntries(team.map((b) => [b.id, { st: "idle", since: T - 1000 } as Status])), first = places(team, idle, seat, sofa, {}, T);
   assert.deepEqual([first.Reviewer, first.Architect, first.Zork], [sofa[0], seats[0], seats[2]]);
-  const later = places(team, { ...idle, Architect: { ...idle.Architect, since: 0 } }, seat, sofa, first, T);
+  const later = places(team, { ...idle, Architect: { ...idle.Architect, since: T - 601_000 } }, seat, sofa, first, T);
   assert.deepEqual([later.Reviewer, later.Architect], [sofa[0], sofa[1]]);
 });
 test("work passes on: asked, next in line, back for a fix, and the answer", () => {

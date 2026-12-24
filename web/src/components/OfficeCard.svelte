@@ -1,13 +1,15 @@
 <script lang="ts">
-  // The Office's card (ADR 0030): one Bot, or everyone as a list. Read only: its buttons open other views. It never shows what a Bot is
-  // writing, a command, a prompt or a path: only titles, times, numbers and the reason of a failure.
+  // The Office's card (ADR 0030): one Bot, or everyone as a list. Its buttons open other views; the one thing it changes is
+  // the person's name of a Bot. It never shows what a Bot is writing, a command, a prompt or a path: only titles, times, numbers and the
+  // reason of a failure.
   import type { Attachment } from "svelte/attachments";
   import { store, EVERYONE } from "../lib/store.svelte.ts";
   import { getUsage } from "../lib/api.ts";
   import { move } from "../lib/motion.ts";
   import { duration, HARNESS_NAMES, hhmm, modelName, shortly, tokens } from "../lib/format.ts";
   import { midnight } from "../lib/today.ts";
-  import { deptOf, inFull, type View } from "../lib/office.ts";
+  import { newName } from "../lib/names.ts";
+  import { called, deptOf, inFull, type View } from "../lib/office.ts";
   import { person, sign } from "../lib/officeart.ts";
   import { ROOMS } from "../lib/officemap.ts";
   import { POSE } from "../lib/officestage.ts";
@@ -27,22 +29,39 @@
   // A task with no title shows its number: its text is the prompt, and that stays out of here.
   const title = (j: Job) => (j.task === null ? "In its chat" : task(j.task)?.title || `Task #${j.task}`);
   const known = (x: string | null | undefined) => bots.find((v) => v.id === x);
-  const job = $derived(s?.job), mine = $derived(task(job?.task));
-  const from = $derived(known(job?.from)), helps = $derived([...new Set(d.now.running.filter((j) => j.from === id).map((j) => j.bot))].flatMap((x) => known(x) ?? []));
+  const job = $derived(s?.job), shown = $derived(job ?? (s?.st === "error" || s?.st === "completed" ? s.last : undefined)), mine = $derived(task(shown?.task));
+  const from = $derived(known(shown?.from)), helps = $derived([...new Set(d.now.running.filter((j) => j.from === id).map((j) => j.bot))].flatMap((x) => known(x) ?? []));
   const next = $derived(job?.task != null ? d.now.queued.find((j) => j.after === job.task) : undefined), past = $derived(d.now.ended.filter((j) => j.bot === id).slice(0, 5));
-  const project = $derived(store.projectName(store.projectOf(job?.thread)) ?? mine?.project);
+  const project = $derived(store.projectName(store.projectOf(shown?.thread)) ?? mine?.project);
   const harness = $derived(mine?.route?.harness ?? mine?.harness ?? b?.harness ?? ""), model = $derived(mine?.route?.model ?? mine?.model ?? b?.model);
   const active = $derived(job ? d.doing[job.task ?? b?.run ?? 0]?.since ?? job.start : s?.last?.end);
 
   let usage = $state<UsageRow[] | null>(null);
+  const ended = $derived(s?.last?.key);
   $effect(() => { // again when a job ends: only then its tokens are known
-    void s?.last?.key;
+    void ended;
     if (id === EVERYONE) return;
     let old = false;
     getUsage(midnight(Date.now()), id).then((r) => { if (!old && Array.isArray(r)) usage = r; }, () => {}); // only a hint: "—"
     return () => { old = true; };
   });
   const used = $derived(usage?.length ? usage.reduce((n, u) => n + u.input + u.output, 0) : null), ctx = $derived(usage?.find((u) => u.harness === b?.harness)?.ctxLast);
+
+  // ---- Its name in the Office: the Bot's own name, which the others call it by, stays ----
+  const current = $derived(b?.person ?? "");
+  let nick = $state(""), busy = false; // busy: one change at a time; the buttons stay enabled, or they would lose the focus
+  $effect(() => { nick = current; });
+  const taken = () => store.bots.flatMap((x) => x.person || []);
+  async function rename(name: string) { if (busy || name === current) return; busy = true; await store.patchBot({ person: name || null }, id); busy = false; }
+  /** A name for each Bot that has none, one at a time: the server refuses two the same. */
+  async function nameAll() {
+    if (busy) return;
+    busy = true;
+    const used = taken();
+    for (const x of bots) if (!x.person) { const n = newName(used); used.push(n); if (!(await store.patchBot({ person: n }, x.id))) break; }
+    busy = false;
+    document.getElementById("card-t")?.focus({ preventScroll: true }); // the button goes away
+  }
 </script>
 
 {#snippet mark(k: string)}{#if k !== "idle"}<svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(k)} /></svg>{/if}{/snippet}
@@ -53,18 +72,19 @@
   {#if id === EVERYONE}
     <header><div><h2 id="card-t" tabindex="-1">Everyone</h2></div>{@render close()}</header>
     <ul class="all">
-      {#each bots as x (x.id)}<li><button type="button" data-st={st[x.id].st} onclick={() => store.openCard(x.id)}><canvas width="32" height="32" aria-hidden="true" {@attach face(x)}></canvas><span><b>{x.name}</b><small>{inFull(st[x.id], d)}</small></span>{@render mark(st[x.id].st)}</button></li>{/each}
+      {#each bots as x (x.id)}<li><button type="button" data-st={st[x.id].st} onclick={() => store.openCard(x.id)}><canvas width="32" height="32" aria-hidden="true" {@attach face(x)}></canvas><span><b>{called(x)}</b><small>{inFull(st[x.id], d)}</small></span>{@render mark(st[x.id].st)}</button></li>{/each}
     </ul>
+    {#if bots.some((x) => !x.person)}<div class="body"><p class="dim">Your Bots can have a person's name in here. Elsewhere nothing changes.</p><div><button type="button" class="btn" onclick={nameAll}>Give everyone a name</button></div></div>{/if}
   {:else if b}
-    <header><canvas width="32" height="32" aria-hidden="true" {@attach face(b)}></canvas><div><h2 id="card-t" tabindex="-1">{b.name}</h2><p>{ROOMS[deptOf(b)].name}</p></div>{@render close()}</header>
+    <header><canvas width="32" height="32" aria-hidden="true" {@attach face(b)}></canvas><div><h2 id="card-t" tabindex="-1">{called(b)}</h2><p>{ROOMS[deptOf(b)].name}</p></div>{@render close()}</header>
     <div class="body">
       <p class="now" data-st={s.st}>{@render mark(s.st)}{inFull(s, d)}{#if s.since}<span class="num">{shortly(d.t - s.since)}</span>{/if}</p>
       {#if b.pending?.length}<div class="msg">{#each b.pending as c (c.id)}<span>{c.title}</span>{/each}<button type="button" class="btn" onclick={() => move("view", () => store.decisions())}>Answer in Bridge</button></div>{/if}
       {#if s.error}<p class="msg err">{s.error}</p>{/if}
       <dl>
-        <dt>Task</dt><dd>{#if !job}—{:else if job.task === null}In its chat{:else}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(job.task!))}>{title(job)}</button>{/if}{#if s.more}{" "}<span class="dim">and {s.more} more</span>{/if}</dd>
+        <dt>Task</dt><dd>{#if !shown}—{:else if shown.task === null}In its chat{:else}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(shown.task!))}>{title(shown)}</button>{/if}{#if s.more}{" "}<span class="dim">and {s.more} more</span>{/if}</dd>
         <dt>Project</dt><dd>{project ?? "—"}</dd>
-        <dt>Time</dt><dd>{job?.start ? shortly(d.t - job.start) : "—"}</dd>
+        <dt>Time</dt><dd>{shown?.start ? shortly((shown.end ?? d.t) - shown.start) : "—"}</dd>
         {#if from}<dt>From</dt><dd>{@render to(from)}</dd>{/if}
         {#if helps.length}<dt>With</dt><dd>{#each helps as x, i (x.id)}{i ? ", " : ""}{@render to(x)}{/each}</dd>{/if}
         {#if next}{@const x = known(next.bot)}<dt>Next</dt><dd>{#if x}{@render to(x)}: {/if}{title(next)}</dd>{/if}
@@ -77,6 +97,12 @@
       </dl>
       <div class="past"><h3>Last 24 hours</h3>
         {#if past.length}<ul>{#each past as j (j.key)}<li><time>{hhmm(j.end!)}</time><span>{title(j)}</span><span class="r">{j.st === "fail" ? "failed" : j.st === "stop" ? "stopped" : j.start ? duration(j.end! - j.start).replace(/ \d+s$/, "") : ""}</span></li>{/each}</ul>{:else}<p class="dim">Nothing finished.</p>{/if}</div>
+      <form class="nick" onsubmit={(e) => { e.preventDefault(); void rename(nick.trim()); }}>
+        <label for="of-nick">Name in the Office</label>
+        <input class="input" id="of-nick" maxlength="40" autocomplete="off" placeholder="None" bind:value={nick} />
+        <button type="button" class="btn-icon" aria-label="Another name" title="Another name" onclick={() => rename(newName(taken()))}><Icon name="retry" /></button>
+        <button type="submit" class="btn">Save</button>
+      </form>
       <div><button type="button" class="btn" onclick={() => move("view", () => store.openChat(b.id))}>Open chat</button></div>
     </div>
   {/if}
@@ -95,12 +121,14 @@
   .now { color: var(--st, var(--fg)); } .all :is(small, .sign) { color: var(--st, var(--fg-dim)); }
   .msg { display: grid; gap: 8px; justify-items: start; padding: 10px 12px; border-radius: var(--r-sm); background: var(--attn-soft); font-size: var(--t-sm); overflow-wrap: anywhere; } .err { background: var(--fail-soft); }
   dl { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 7px 12px; font-size: var(--t-sm); } dt, .dim, .past :is(time, .r) { color: var(--fg-dim); } dd { margin: 0; overflow-wrap: anywhere; }
-  dl + dl, .past { padding-top: 14px; border-top: 1px solid var(--line); }
+  .nick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } .nick label { flex: 1 0 100%; font-size: var(--t-sm); font-weight: var(--w-semi); } .nick .input { flex: 1; min-width: 0; }
+  dl + dl, .nick, .past { padding-top: 14px; border-top: 1px solid var(--line); }
   h3 { margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); } ul { list-style: none; margin: 0; padding: 0; } .dim { margin: 0; font-size: var(--t-sm); }
   .past ul { display: grid; gap: 6px; font-size: var(--t-sm); } .past li { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 8px; overflow-wrap: anywhere; }
   .lnk { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-strong); text-align: left; }
   .all { padding: 0 8px 12px; } .all button { width: 100%; display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 52px; padding: 4px 10px 4px 6px; border-radius: var(--r-sm); text-align: left; }
   .all button:hover { background: var(--bg-hover); } .all span { display: grid; } .all b { font-weight: var(--w-semi); } small { font-size: var(--t-sm); }
-  @container stage (max-width: 620px) { .of-card { top: auto; left: 0; right: 0; bottom: 0; width: 100%; max-height: 62%; border-radius: var(--r-lg) var(--r-lg) 0 0; padding-bottom: env(safe-area-inset-bottom); } }
-  @media (pointer: coarse) { .btn { min-height: var(--tap); } .lnk { min-height: var(--tap); display: inline-flex; align-items: center; margin-block: -12px; } }
+  @container stage (max-width: 620px) and (min-height: 420px) { .of-card { top: auto; left: 0; right: 0; bottom: 0; width: 100%; max-height: 62%; border-radius: var(--r-lg) var(--r-lg) 0 0; padding-bottom: env(safe-area-inset-bottom); } }
+  @media (max-width: 720px) { .nick .input { font-size: 16px; } } /* no zoom on iOS focus */
+  @media (pointer: coarse) { :is(.btn, .nick .input) { min-height: var(--tap); } .lnk { min-height: var(--tap); display: inline-flex; align-items: center; margin-block: -12px; } }
 </style>

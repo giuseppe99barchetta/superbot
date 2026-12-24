@@ -7,7 +7,7 @@ import { hhmm } from "./format.ts";
 
 /** [on the bubble, in the card] */
 export const STATES = {
-  idle: ["", "Idle"], planning: ["Planning", "Planning"], thinking: ["Thinking", "Thinking"], reading: ["Reading", "Reading"], coding: ["Coding", "Coding"], testing: ["Testing", "Testing"],
+  idle: ["", "Idle"], planning: ["Planning", "Planning"], thinking: ["Thinking", "Thinking"], reading: ["Reading", "Reading"], coding: ["Coding", "Coding"], writing: ["Writing", "Writing"], testing: ["Testing", "Testing"],
   reviewing: ["Reviewing", "Reviewing"], delegating: ["Delegating", "Handing over work"], waiting_agent: ["Waiting", "Waiting for a Bot"], waiting_user: ["Needs you", "Needs you"],
   limited: ["Limit", "Out of usage"], error: ["Failed", "Last job failed"], completed: ["Done", "Just finished"], offline: ["Offline", "Offline"], terminal: ["Terminal", "At the terminal"], tool: ["Using a tool", "Using a tool"],
 } as const;
@@ -65,6 +65,8 @@ export function wake(d: Data, st: Record<string, Status>): number {
 }
 
 const name = (d: Pick<Data, "bots">, id: string) => d.bots.find((b) => b.id === id)?.name ?? "a Bot";
+/** Its person's name, if it has one, and always what it is. */
+export const called = (b: Pick<Bot, "name" | "person">) => (b.person ? `${b.person} · ${b.name}` : b.name);
 export const bubble = (s: Status, d: Pick<Data, "bots">) => (s.st === "limited" ? `Until ${hhmm(s.until!)}` : s.on ? `Waits for ${name(d, s.on)}` : STATES[s.st][0]);
 export const inFull = (s: Status, d: Pick<Data, "bots">) => (s.st === "limited" ? `Out of usage until ${hhmm(s.until!)}` : s.on ? `Waiting for ${name(d, s.on)}` : STATES[s.st][1]);
 
@@ -87,7 +89,8 @@ export function seating(bots: Bot[], seats: Seat[]): Record<string, Seat> {
 /** Where each Bot is. `was`: the place it had, kept while it is still right, so nobody changes chair for no reason. */
 export function places(bots: Bot[], st: Record<string, Status>, seat: Record<string, Seat>, spots: Place[], was: Record<string, Place>, t: number): Record<string, Place> {
   const taken = new Set<Place>(), out: Record<string, Place> = {};
-  const wants = (b: Bot): RoomId | null => (st[b.id].st === "waiting_agent" ? "meeting" : !seat[b.id] || (st[b.id].st === "idle" && (st[b.id].since ?? 0) < t - LOUNGE_AFTER) ? "lounge" : null);
+  const missed = (b: Bot) => was[b.id] === seat[b.id] && (st[b.id].since ?? 0) < t - LOUNGE_AFTER - 60_000; // the lounge was full when its time came: it doesn't get up because somebody else left
+  const wants = (b: Bot): RoomId | null => (st[b.id].st === "waiting_agent" ? "meeting" : !seat[b.id] || (st[b.id].st === "idle" && (st[b.id].since ?? 0) < t - LOUNGE_AFTER && !missed(b)) ? "lounge" : null);
   for (const b of bots) if (wants(b) && was[b.id]?.spot && was[b.id].room === wants(b)) { out[b.id] = was[b.id]; taken.add(was[b.id]); }
   for (const b of bots) if (!out[b.id]) { const w = wants(b), s = w && spots.find((x) => x.room === w && !taken.has(x)); if (s) taken.add(s); out[b.id] = s || seat[b.id] || spots.at(-1)!; }
   return out;
