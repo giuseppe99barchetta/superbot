@@ -43,6 +43,8 @@
 
   const st = $derived(!task ? "" : task.status === "queued" ? "queue" : task.status === "running" ? (card ? "wait" : "run") : task.status === "done" ? "done" : task.status === "cancelled" ? "off" : "fail");
   const LABEL: Record<string, string> = { run: "Running", queue: "Up next", done: "Done", fail: "Failed", wait: "Waiting for you", off: "Stopped" };
+  const verdict = $derived(detail?.verdict ?? task?.verdict); // what a step of a line said of the work
+  const VERDICT: Record<string, string> = { approved: "Approved", minor: "Approved, with small fixes", changes: "Asked for changes", blocked: "Needs a decision" };
   const stamp = (t: number) => (t >= new Date(clock).setHours(0, 0, 0, 0) ? hhmm(t) : when(t));
   const live = $derived(task && !task.finishedAt ? (taskDraft[id] ?? detail?.draft ?? "") : "");
   const offline = $derived(!store.online || store.stale);
@@ -96,6 +98,7 @@
     {#if task.waitsFor}<p class="dim">Starts after <button type="button" class="link" onclick={() => store.openTask(task.waitsFor!)}>{titleOf(task.waitsFor)}</button>.</p>
     {:else if task.status === "queued"}<p class="dim">{task.waitsWhy ? WAITS_WHY[task.waitsWhy] : "Waiting for a free slot"}.</p>{/if}
     {#if detail?.error || task.error}<p class="tk-err"><Icon name="info" /><span>{detail?.error || task.error}</span></p>{/if}
+    {#if verdict}<p class="tk-verdict"><Icon name={verdict.code === "approved" || verdict.code === "minor" ? "check" : "info"} /><span><strong>{VERDICT[verdict.code] ?? verdict.code}</strong>: {verdict.note}</span></p>{/if}
     {#if task.status === "running" && !card}<p class="tk-phase"><span class="live-dot" aria-hidden="true"></span>{task.phase || "Working"}</p>{/if}
     {#if live}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex: a scrollable region is reached by keyboard -->

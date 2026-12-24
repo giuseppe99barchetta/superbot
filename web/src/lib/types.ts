@@ -158,6 +158,7 @@ export interface Task {
   costUnverifiedUsd?: number | null; // older runs, which counted a session's earlier runs again: at most this
   draft?: string | null; // the live answer tail, only while running
   kind?: string | null; // --kind, for the router
+  verdict?: { code: string; note: string } | null; // of a step of a line (ADR 0033); an older server leaves it out
   route?: TaskRoute | null; // how the router picked its model; null/absent = it didn't
 }
 /** The fields after `step` come from router v2; null on a v1 decision, absent on an older server. */
