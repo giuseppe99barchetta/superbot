@@ -3232,7 +3232,7 @@ fn settings_are_for_the_logged_in_user_only() {
 fn a_saved_setting_wins_over_the_env_until_removed() {
     let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("MAX_WORKERS", "5")]);
     let v = s.json("GET", "/api/settings", Value::Null);
-    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("context_profiles"), json!("prompt_updates"), json!("live_notes"), json!("push_approval"), json!("push_reply"), json!("push_failed"), json!("push_done"), json!("backup_hours"), json!("backup_keep"), json!("backup_attachments"), json!("compact_tokens"), json!("night_mode"), json!("night_from"), json!("night_to"), json!("night_reserve_5h"), json!("night_reserve_week"), json!("night_jobs"), json!("night_minutes"), json!("night_budget"), json!("night_commit"), json!("night_report")]);
+    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("context_profiles"), json!("prompt_updates"), json!("live_notes"), json!("push_approval"), json!("push_reply"), json!("push_failed"), json!("push_done"), json!("backup_hours"), json!("backup_keep"), json!("backup_attachments"), json!("compact_tokens"), json!("night_mode"), json!("night_from"), json!("night_to"), json!("night_reserve_5h"), json!("night_reserve_week"), json!("night_jobs"), json!("night_minutes"), json!("night_budget"), json!("night_commit"), json!("night_report"), json!("office")]);
     assert_eq!(setting(&s, "session_days"), json!({ "key": "session_days", "value": 30, "source": "default", "default": 30, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "session_idle_days"), json!({ "key": "session_idle_days", "value": 7, "source": "default", "default": 7, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "max_workers"), json!({ "key": "max_workers", "value": 5, "source": "env", "default": 5, "min": 0, "max": 6, "type": "int" }));
@@ -3244,6 +3244,9 @@ fn a_saved_setting_wins_over_the_env_until_removed() {
     assert_eq!(v["settings"][0]["value"], json!(2), "the answer is the new state");
     assert_eq!((setting(&s, "max_workers")["value"].clone(), setting(&s, "max_workers")["source"].clone()), (json!(2), json!("db")));
     assert_eq!(setting(&s, "telegram_approvals")["value"], json!(0));
+    assert_eq!(s.json("GET", "/api/state", Value::Null)["office"], json!(false), "off until it is turned on");
+    s.json("PUT", "/api/settings", json!({ "office": true }));
+    assert_eq!(s.json("GET", "/api/state", Value::Null)["office"], json!(true));
     s.restart("TERM");
     assert_eq!((setting(&s, "max_workers")["value"].clone(), setting(&s, "max_workers")["source"].clone()), (json!(2), json!("db")));
     s.json("PUT", "/api/settings", json!({ "max_workers": null }));
@@ -5465,7 +5468,7 @@ fn a_context_profile_limits_what_claude_loads_and_tells_the_bot() {
     assert!(chat.contains("--tools Bash,Read,WebFetch,WebSearch --strict-mcp-config --disable-slash-commands"), "{chat}");
     // The Bot's session already has its first instructions: the limit reaches it as an update, like any rule.
     assert!(s.raw_runs(&b)[1].contains("Your tools are limited to: Bash, Read, WebFetch, WebSearch"), "{}", s.raw_runs(&b)[1]);
-    assert_eq!(s.json("PUT", "/api/settings", json!({ "context_profiles": false }))["settings"].as_array().unwrap().len(), 28);
+    assert_eq!(s.json("PUT", "/api/settings", json!({ "context_profiles": false }))["settings"].as_array().unwrap().len(), 29);
     assert!(!run("three").contains("--tools"));
     assert_eq!(s.json("PATCH", &format!("/api/bots/{b}"), json!({ "profile": "full" }))["profile"], Value::Null);
 }

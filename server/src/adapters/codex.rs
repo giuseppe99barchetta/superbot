@@ -73,15 +73,21 @@ impl Adapter for Codex {
             // Plain text: the answer, its reasoning, a warning.
             "item.started" | "item.updated" | "item.completed" if matches!(kind, "agent_message" | "reasoning" | "error") => {}
             "item.started" if kind == "command_execution" => {
-                out.push(AgentEvent::Tool { name: "shell".into(), detail: unwrap(str_of(item, "command")) })
+                let cmd = unwrap(str_of(item, "command"));
+                out.push(AgentEvent::Tool { name: "shell".into(), detail: short(cmd), does: crate::activity::of("shell", cmd) })
             }
             "item.started" if !kind.is_empty() => {
                 let detail = match (item["server"].as_str(), item["tool"].as_str()) {
                     (Some(s), Some(t)) => format!("{s}.{t}"),
                     _ => str_of(item, "query").into(),
                 };
-                out.push(AgentEvent::Tool { name: kind.into(), detail })
+                let does = if item["server"].is_string() { "tool" } else { crate::activity::of(kind, "") };
+                out.push(AgentEvent::Tool { name: kind.into(), detail, does });
+                if kind == "todo_list" {
+                    out.push(AgentEvent::ToolDone); // the list stays open for the whole turn, the writing of it doesn't
+                }
             }
+            "item.completed" if !kind.is_empty() && kind != "todo_list" => out.extend([AgentEvent::ToolDone, AgentEvent::Activity]),
             "turn.started" => {}
             "turn.completed" => {
                 // Running totals of the whole thread, resumed runs included: count only what is new, per counter.
@@ -265,13 +271,11 @@ fn windows(line: &Value, mtime: i64, now: i64) -> Option<Value> {
 }
 
 /// "/bin/bash -lc 'echo hi'" -> "echo hi"
-fn unwrap(cmd: &str) -> String {
-    let inner = cmd
-        .split_once(" -lc '")
+fn unwrap(cmd: &str) -> &str {
+    cmd.split_once(" -lc '")
         .or_else(|| cmd.split_once(" -c '"))
         .and_then(|(_, rest)| rest.strip_suffix('\''))
-        .unwrap_or(cmd);
-    short(inner)
+        .unwrap_or(cmd)
 }
 
 #[cfg(test)]
@@ -279,6 +283,22 @@ mod tests {
     use super::*;
 
     const LINE: &str = r#"{"timestamp":"2026-12-18T15:57:22.550Z","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"limit_id":"codex","primary":{"used_percent":28.0,"window_minutes":300,"resets_at":1797617593},"secondary":{"used_percent":18.0,"window_minutes":10080,"resets_at":1798157787},"credits":{"has_credits":false}}}}"#;
+
+    #[test]
+    fn each_tool_says_when_it_ends() {
+        let mut out = Vec::new();
+        for l in [
+            r#"{"type":"item.started","item":{"type":"command_execution","command":"/bin/bash -lc 'cargo test'"}}"#,
+            r#"{"type":"item.completed","item":{"type":"command_execution","command":"/bin/bash -lc 'cargo test'"}}"#,
+            r#"{"type":"item.started","item":{"type":"todo_list","items":[]}}"#,
+            r#"{"type":"item.completed","item":{"type":"todo_list","items":[]}}"#,
+            r#"{"type":"item.completed","item":{"type":"agent_message","text":"done"}}"#,
+        ] {
+            Codex::default().on_event(&serde_json::from_str(l).unwrap(), &mut out);
+        }
+        let told: Vec<_> = out.iter().filter_map(|e| match e { AgentEvent::Tool { does, .. } => Some(*does), AgentEvent::ToolDone => Some("end"), _ => None }).collect();
+        assert_eq!(told, ["testing", "end", "planning", "end"], "the list stays open all turn: writing it ends at once");
+    }
 
     #[test]
     fn usage_windows_from_a_session_line() {

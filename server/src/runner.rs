@@ -73,6 +73,10 @@ struct Run {
     /// One per message: stays the same if the harness has to start twice.
     abort: watch::Sender<AbortReason>,
     status: String,
+    /// What it does now, one of the words of activity.rs, and since when (ms); how many tools it is using.
+    does: &'static str,
+    does_since: i64,
+    tools: u32,
     /// The harness waits to call the model again, until then (ms).
     retry_at: Option<i64>,
     /// When it started, in ms.
@@ -111,7 +115,7 @@ struct Inbox {
 impl Run {
     fn new(message: i64, screen: bool, steers: bool) -> Run {
         let key = crate::random_hex(16);
-        Run { message, screen, key, abort: watch::channel(None).0, status: "Thinking".into(), retry_at: None, since: now(), active_at: now(), draft: String::new(), draft_sent_at: 0, draft_shown: false, inbox: steers.then(Inbox::default), told: false, offered: Vec::new(), ended: false }
+        Run { message, screen, key, abort: watch::channel(None).0, status: "Thinking".into(), does: "thinking", does_since: now(), tools: 0, retry_at: None, since: now(), active_at: now(), draft: String::new(), draft_sent_at: 0, draft_shown: false, inbox: steers.then(Inbox::default), told: false, offered: Vec::new(), ended: false }
     }
 
     /// For a harness that starts: the notes that came before it, then those to come.
@@ -423,6 +427,8 @@ impl App {
             v["working"] = json!(true);
             v["run"] = json!(run.message);
             v["status"] = json!(run.status);
+            v["does"] = json!(run.does);
+            v["doesSince"] = json!(run.does_since);
             v["retryAt"] = json!(run.retry_at);
             v["draft"] = json!(run.draft);
             v["thread"] = json!(self.db.message(run.message).map(|m| m.thread));
@@ -476,6 +482,8 @@ impl App {
         v["error"] = json!(cut(&t.error, 300));
         let run = st.workers.get(&t.id).map(|w| &w.run).filter(|_| t.status == "running");
         v["phase"] = json!(run.map(|r| &r.status));
+        v["does"] = json!(run.map(|r| r.does));
+        v["doesSince"] = json!(run.map(|r| r.does_since));
         v["steers"] = json!(run.is_some_and(|r| r.inbox.as_ref().is_some_and(|i| !i.closed)));
         v["draft"] = json!(run.map(|r| tail(&r.draft, DRAFT_TAIL)).filter(|d| !d.is_empty()));
         v["updatedAt"] = json!(run.map(|r| r.active_at).or(t.finished_at).or(t.started_at).unwrap_or(t.created_at));
@@ -1081,8 +1089,9 @@ impl App {
                         self.push_task(msg.id);
                     }
                 }
-                AgentEvent::Tool { name, detail } => {
+                AgentEvent::Tool { name, detail, does } => {
                     acted += 1;
+                    self.tool_use(msg.id, &id, dir.is_some(), Some(does));
                     let status = tool_label(&name, &detail);
                     self.with_run(msg.id, |r| (r.status, r.active_at, r.told) = (status.clone(), now(), true));
                     if dir.is_none() {
@@ -1101,6 +1110,7 @@ impl App {
                         self.push_task(msg.id);
                     }
                 }
+                AgentEvent::ToolDone => self.tool_use(msg.id, &id, dir.is_some(), None),
                 AgentEvent::Activity => acted += 1,
                 AgentEvent::Error(m) if !errors.contains(&m) => errors.push(m), // Codex says it twice
                 AgentEvent::Error(_) => {}
@@ -1326,6 +1336,19 @@ impl App {
 
     fn with_run<T: Default>(&self, message: i64, f: impl FnOnce(&mut Run) -> T) -> T {
         self.state().run(message).map(f).unwrap_or_default()
+    }
+
+    /// A run began to use a tool for `does`, or one ended (None): with none left it is thinking again. Codex may tell only the end.
+    /// Pages are told when the word changes, and get nothing but the word: every one of them hears it.
+    fn tool_use(&self, id: i64, bot: &str, task: bool, does: Option<&'static str>) {
+        let mut st = self.state();
+        let Some(r) = st.run(id) else { return };
+        r.tools = if does.is_some() { r.tools + 1 } else { r.tools.saturating_sub(1) };
+        let now_does = does.unwrap_or(if r.tools == 0 { "thinking" } else { r.does });
+        if now_does != r.does {
+            (r.does, r.does_since) = (now_does, now());
+            self.send(json!({ "type": "activity", "bot": bot, "run": id, "task": task, "does": r.does, "since": r.does_since }));
+        }
     }
 
     /// Queues a task. If the same one is still open, its outcome goes where it was going:

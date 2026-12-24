@@ -2450,7 +2450,8 @@ impl Db {
         let project_of = crate::projects::OF_USAGE;
         let mut s = c
             .prepare(&format!(
-                "SELECT json_object('botId', u.bot_id, 'botName', b.name, 'harness', u.harness, {TOTALS}) FROM usage u LEFT JOIN bots b ON b.id = u.bot_id
+                "SELECT json_object('botId', u.bot_id, 'botName', b.name, 'harness', u.harness, {TOTALS},
+                   'ctxLast', (SELECT x.ctx_last FROM usage x WHERE x.bot_id = u.bot_id AND x.harness = u.harness AND x.ctx_last IS NOT NULL ORDER BY x.id DESC LIMIT 1)) FROM usage u LEFT JOIN bots b ON b.id = u.bot_id
                   WHERE u.created_at >= ?1 AND (?2 IS NULL OR u.bot_id = ?2) AND (?3 IS NULL OR CASE ?3 WHEN 'none'
                     THEN NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = {project_of} AND p.archived_at IS NULL) ELSE {project_of} IS ?3 END)
                   GROUP BY u.bot_id, u.harness

@@ -1,7 +1,7 @@
 //! Claude Code CLI: `claude -p --output-format stream-json`.
 //! The message goes on stdin and the system prompt in a file, so neither shows in `ps`. With notes (ADR 0021) stdin takes JSON lines and stays open. Resumes with `--resume <session id>`. The system prompt is recorded when the session starts, not applied on resume.
 
-use super::{describe, new_uuid, num, read_capped, run_limited, str_of, tool_list, CONFIG_MAX, INSTRUCTIONS_DIR, Adapter, AgentEvent, Launch, ModelOption, RunInput, Retry, Turn, UsageDetail};
+use super::{describe, does, new_uuid, num, read_capped, run_limited, str_of, tool_list, CONFIG_MAX, INSTRUCTIONS_DIR, Adapter, AgentEvent, Launch, ModelOption, RunInput, Retry, Turn, UsageDetail};
 use crate::NoSecrets;
 use serde_json::{json, Value};
 
@@ -154,7 +154,7 @@ impl Adapter for Claude {
                         "text" if !str_of(c, "text").trim().is_empty() => out.push(AgentEvent::Text(str_of(c, "text").into())),
                         "tool_use" => {
                             self.tool_names.insert(str_of(c, "id").into(), str_of(c, "name").into());
-                            out.push(AgentEvent::Tool { name: str_of(c, "name").into(), detail: describe(&c["input"]) })
+                            out.push(AgentEvent::Tool { name: str_of(c, "name").into(), detail: describe(&c["input"]), does: does(str_of(c, "name"), &c["input"]) })
                         }
                         t if is_text(t) => {}
                         _ => out.push(AgentEvent::Activity),
@@ -220,6 +220,8 @@ impl Adapter for Claude {
                 if counted {
                     self.tool_results(&e["message"]["content"]);
                 }
+                let ended = e["message"]["content"].as_array().into_iter().flatten().filter(|c| str_of(c, "type") == "tool_result");
+                out.extend(ended.map(|_| AgentEvent::ToolDone)); // a sub-agent's too: its calls are told above
                 out.push(AgentEvent::Activity);
             }
             // Tool results ("user"), hooks, and anything unknown: something may have run.
@@ -450,6 +452,14 @@ mod tests {
         assert_eq!(u[1], (59557, 3, 59226, None));
         let d = d.last().unwrap();
         assert!(!d.complete && d.turns.len() == 2 && d.cost_cum == Some(0.5));
+    }
+
+    #[test]
+    fn each_tool_says_when_it_ends() {
+        let two = r#"{"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"a","name":"Bash","input":{"command":"cargo test"}},{"type":"tool_use","id":"b","name":"Read","input":{"file_path":"/x"}}]}}"#;
+        let end = |id: &str| format!(r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"{id}","content":"ok"}}]}}}}"#);
+        let told = |out: Vec<AgentEvent>| -> Vec<&'static str> { out.iter().filter_map(|e| match e { AgentEvent::Tool { does, .. } => Some(*does), AgentEvent::ToolDone => Some("end"), _ => None }).collect() };
+        assert_eq!(told(feed(&mut Claude::default(), &[two, &end("a"), &end("b")])), ["testing", "reading", "end", "end"]);
     }
 
     #[test]

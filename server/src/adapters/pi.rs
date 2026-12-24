@@ -2,7 +2,7 @@
 //! session dir, addressed by a fixed --session-id, so resuming is the same call.
 //! shortcut: the message and the system prompt are arguments, so `ps` shows them. Move them before Pi is used on a machine with other users.
 
-use super::{describe, new_uuid, output, str_of, Adapter, AgentEvent, Launch, ModelOption, RunInput};
+use super::{describe, does, new_uuid, output, str_of, Adapter, AgentEvent, Launch, ModelOption, RunInput};
 use serde_json::Value;
 
 pub struct Pi;
@@ -63,8 +63,9 @@ impl Adapter for Pi {
                 }
             }
             "tool_execution_start" => {
-                out.push(AgentEvent::Tool { name: str_of(e, "toolName").into(), detail: describe(&e["args"]) })
+                out.push(AgentEvent::Tool { name: str_of(e, "toolName").into(), detail: describe(&e["args"]), does: does(str_of(e, "toolName"), &e["args"]) })
             }
+            "tool_execution_end" => out.extend([AgentEvent::ToolDone, AgentEvent::Activity]),
             "turn_end" if e["toolResults"].as_array().is_none_or(|r| r.is_empty()) => {}
             // The summary may hold results not told before (review P1-3).
             "agent_end" if e["messages"].as_array().into_iter().flatten().all(|m| match str_of(m, "role") {

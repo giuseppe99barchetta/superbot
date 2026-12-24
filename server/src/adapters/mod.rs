@@ -29,7 +29,10 @@ pub enum AgentEvent {
     /// A finished text block: one chat bubble.
     Text(String),
     /// The agent started using a tool.
-    Tool { name: String, detail: String },
+    /// `does`: what it is for, see `activity.rs`.
+    Tool { name: String, detail: String, does: &'static str },
+    /// A tool ended. Comes with `Activity`, which is what counts for never repeating a run.
+    ToolDone,
     /// Anything else besides text, including events this adapter doesn't know: the run may have changed something.
     Activity,
     Error(String),
@@ -557,6 +560,11 @@ fn kill_group(pid: u32, signal: &str) {
         .args([format!("-{signal}"), "--".into(), format!("-{pid}")])
         .stderr(Stdio::null())
         .status();
+}
+
+/// The whole command of a tool that runs one, for `activity::of`.
+pub fn does(tool: &str, input: &Value) -> &'static str {
+    crate::activity::of(tool, input["command"].as_str().or(input["cmd"].as_str()).unwrap_or(""))
 }
 
 /// One short line describing a tool call, for the "working" status.

@@ -1,6 +1,7 @@
 //! botd: the server. Owns Bots, chats, memory files, and routines; runs each Bot
 //! on its harness (Claude Code, Codex, or Pi); serves the web app and its API.
 
+mod activity;
 mod adapters;
 mod backup;
 mod cleanup;
@@ -595,6 +596,7 @@ async fn state(State(app): State<AppState>, Extension(User(user)): Extension<Use
         "defaultHarness": app.cfg.default_harness,
         "bots": bots,
         "paused": app.paused(),
+        "office": settings::get(&app.db, "office") == 1,
     }))
 }
 

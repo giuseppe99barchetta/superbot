@@ -29,7 +29,7 @@ const fn saved(key: &'static str, default: i64, min: i64, max: i64) -> Setting {
     Setting { key, env: None, default, min, max, bool: false }
 }
 
-pub const ALL: [Setting; 28] = [
+pub const ALL: [Setting; 29] = [
     // 0 = automatic: only the machine's room counts (load.rs). A number is a cap on top of it.
     int0("max_workers", "MAX_WORKERS", 0, 6),
     int0("max_workers_per_bot", "MAX_WORKERS_PER_BOT", 0, 4),
@@ -71,6 +71,8 @@ pub const ALL: [Setting; 28] = [
     saved("night_budget", 2, 1, 20),
     flag("night_commit", 0),
     flag("night_report", 0),
+    // The Office (ADR 0030) is in the menu.
+    flag("office", 0),
 ];
 
 fn find(key: &str) -> Option<&'static Setting> {
