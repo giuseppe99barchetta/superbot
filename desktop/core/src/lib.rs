@@ -82,11 +82,12 @@ pub fn save(path: &Path, url: &Url) -> io::Result<()> {
 }
 
 /// Runtime capability for the main window, on the configured origin only: notifications, the title bar's window
-/// controls (and the drag region's double-click), and one app command that removes the native bar.
-pub const REMOTE_PERMISSIONS: [&str; 9] = [
+/// controls (and the drag region's double-click), the window theme (light/dark/system, for the native bar on macOS),
+/// and the app commands below.
+pub const REMOTE_PERMISSIONS: [&str; 10] = [
     "notification:allow-notify", "notification:allow-is-permission-granted", "notification:allow-request-permission",
     "core:window:allow-minimize", "core:window:allow-toggle-maximize", "core:window:allow-close", "core:window:allow-start-dragging",
-    "core:window:allow-internal-toggle-maximize", "core:window:allow-is-maximized",
+    "core:window:allow-internal-toggle-maximize", "core:window:allow-is-maximized", "core:window:allow-set-theme",
 ];
 pub const REMOTE_APP_PERMISSIONS: [&str; 2] = ["allow-titlebar-ready", "allow-set-status"];
 
@@ -328,10 +329,11 @@ mod tests {
         assert_eq!(v["remote"]["urls"], serde_json::json!(["https://a.example.com:8443/*"]));
         let p: Vec<&str> = v["permissions"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
         assert_eq!(v["local"], false);
-        assert_eq!(p.len(), 11);
-        // Never fs, shell, http, or any window call beyond minimize/maximize/close/drag/read-maximized.
+        assert_eq!(p.len(), 12);
+        assert!(p.contains(&"core:window:allow-set-theme"));
+        // Never fs, shell, http, or any window call beyond minimize/maximize/close/drag/read-maximized/theme.
         assert!(p.iter().all(|p| p.starts_with("notification:") || p.starts_with("core:window:allow-") || *p == "allow-titlebar-ready" || *p == "allow-set-status"));
-        assert!(!p.iter().any(|p| p.contains("destroy") || p.contains("decorations") || p.starts_with("core:window:allow-set-")));
+        assert!(!p.iter().any(|p| p.contains("destroy") || p.contains("decorations") || (p.starts_with("core:window:allow-set-") && *p != "core:window:allow-set-theme")));
     }
 
     #[test]

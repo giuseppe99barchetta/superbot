@@ -69,11 +69,16 @@ function hook(store: Store) {
 export const showTitleBar = (tauri: boolean, platform: string) => tauri && !/mac|iphone|ipad/i.test(platform);
 export const maxLabel = (maximized: boolean) => (maximized ? "Restore" : "Maximize");
 
-type Win = { minimize(): Promise<void>; toggleMaximize(): Promise<void>; close(): Promise<void>; isMaximized(): Promise<boolean> };
+type Win = { setTheme(t: "light" | "dark" | null): Promise<void>; minimize(): Promise<void>; toggleMaximize(): Promise<void>; close(): Promise<void>; isMaximized(): Promise<boolean> };
 type Tauri = { core?: { invoke(c: string, args?: Record<string, unknown>): Promise<unknown> }; window?: { getCurrentWindow(): Win } };
 const tauri = () => (globalThis as { __TAURI__?: Tauri }).__TAURI__;
 
 export const wantsTitleBar = () => showTitleBar(!!tauri()?.window, (navigator as { userAgentData?: { platform: string } }).userAgentData?.platform ?? navigator.platform);
 export const appWindow = () => tauri()!.window!.getCurrentWindow();
+/** macOS keeps its native bar, which follows the system: give it the theme picked in Settings (Auto = back to the system). */
+export async function followTheme(scheme: string) {
+  if (!tauri()?.window || wantsTitleBar()) return;
+  try { await appWindow().setTheme(scheme === "light" || scheme === "dark" ? scheme : null); } catch { /* an app before 0.1.6 refuses: its bar stays as it was */ }
+}
 /** Asks the shell to drop the native bar; the custom one is drawn only if this succeeds (never a window without controls). */
 export const titleBarReady = () => tauri()!.core!.invoke("titlebar_ready");

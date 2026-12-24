@@ -20,6 +20,7 @@ const mock = (platform, invokeFails) => `
     window: { getCurrentWindow: () => ({
       minimize: async () => calls.push("minimize"), close: async () => calls.push("close"),
       toggleMaximize: async () => { calls.push("toggleMaximize"); max = !max; dispatchEvent(new Event("resize")); },
+      setTheme: async (t) => { calls.push("theme:" + t); if (${invokeFails}) throw "no"; },
       isMaximized: async () => max }) } };`;
 const b = await chromium.launch();
 for (const scheme of ["light", "dark"]) {
@@ -54,6 +55,17 @@ for (const [name, init] of [["plain browser", ""], ["macOS", mock("MacIntel", fa
   await p.goto(url); await p.waitForTimeout(500);
   ok(await p.locator("[data-titlebar]").count() === 0, `${name}: no bar`);
   await p.close();
+}
+{ // macOS: the native bar gets the saved theme at start (login page included) and every change; an old app refuses without errors
+  for (const fails of [false, true]) {
+    const p = await b.newPage(); const errs = []; p.on("pageerror", (e) => errs.push(String(e))); p.on("console", (m) => { if (m.type() === "error" && !/401/.test(m.text())) errs.push(m.text()); });
+    await p.addInitScript(mock("MacIntel", fails)); await p.addInitScript(() => localStorage.getItem("color-scheme") ?? localStorage.setItem("color-scheme", "dark"));
+    await p.goto(url); await p.waitForFunction(() => calls.includes("theme:dark"));
+    for (const v of ["light", null]) await p.evaluate((v) => { v ? localStorage.setItem("color-scheme", v) : localStorage.removeItem("color-scheme"); dispatchEvent(new StorageEvent("storage")); }, v);
+    const t = await p.evaluate(() => calls.filter((c) => c.startsWith("theme:")).join());
+    ok(t === "theme:dark,theme:light,theme:null" && !errs.length, `macOS, shell ${fails ? "refuses" : "accepts"}: ${t} ${errs}`);
+    await p.close();
+  }
 }
 { // reply never arrives: the native bar may already be gone, so the custom bar must stay
   const p = await b.newPage(); await p.addInitScript(mock("Win32", false).replace("Promise.resolve()", "new Promise(() => {})"));

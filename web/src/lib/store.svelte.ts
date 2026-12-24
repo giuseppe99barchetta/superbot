@@ -14,6 +14,7 @@ import { away } from "./away.svelte.ts";
 import { importNews, oldProjects, type Project, type Step } from "./workspace.ts";
 import { backoffMs } from "./backoff.ts";
 import { clearCaches } from "./sw.ts";
+import { followTheme } from "./desktop.ts";
 import { badge, closeRead } from "./notify.ts";
 import * as push from "./push.ts";
 import { hist, nav, ownBack, watchSwipe } from "./nav.ts";
@@ -1423,6 +1424,7 @@ export class Store {
     this.scheme = (ls.get("color-scheme") as Scheme | null) ?? "light dark";
     this.motion = ls.get("motion") !== "off";
     applyScheme(this.scheme); // index.html
+    void followTheme(this.scheme);
     document.documentElement.toggleAttribute("data-motion-off", !this.motion);
   };
   setScheme(v: Scheme) { ls.set("color-scheme", v === "light dark" ? null : v); this.applyPrefs(); }

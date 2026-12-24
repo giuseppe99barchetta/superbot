@@ -28,7 +28,7 @@ const state = (p) => p.evaluate(async () => { // body background, active theme-c
   const rgb = (v) => { c.fillStyle = "#000"; c.fillStyle = v; c.fillRect(0, 0, 1, 1); return [...c.getImageData(0, 0, 1, 1).data.slice(0, 3)].map((n) => n.toString(16).padStart(2, "0")).join(""); };
   const metas = [...document.querySelectorAll('meta[name="theme-color"]')].filter((m) => matchMedia(m.media).matches);
   const app = document.querySelector(".app"), dlg = document.querySelector("dialog.dialog[open]");
-  const el = dlg ?? app.querySelector({ list: ".side", main: ".main", panel: ".panel" }[app.dataset.view]);
+  const el = dlg ?? app.querySelector(innerWidth > 720 ? ".main" : { list: ".side", main: ".main", panel: ".panel" }[app.dataset.view]);
   return { body: rgb(getComputedStyle(document.body).backgroundColor), meta: metas.map((m) => m.content.slice(1)), pane: rgb(getComputedStyle(el).backgroundColor), band: document.documentElement.hasAttribute("data-light-chrome"), img: getComputedStyle(dlg ?? document.body).backgroundImage, sb: document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')?.content };
 });
 for (const scheme of ["light", "dark"]) {
@@ -64,11 +64,11 @@ for (const scheme of ["light", "dark"]) {
   await p.keyboard.press("Escape");
   await p.close();
 }
-// Settings changes the theme: colour follows
-{ const p = await (await br.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, colorScheme: "light" })).newPage();
+// Settings changes the theme: colour follows, on a phone and on a computer (the window bar of the installed web app)
+for (const [width, height] of [[390, 844], [1280, 800]]) { const p = await (await br.newContext({ viewport: { width, height }, hasTouch: width < 721, colorScheme: "light" })).newPage();
   await p.goto(url); await p.locator(".bot-row").first().waitFor(); await p.waitForTimeout(150);
   const a = await state(p); await p.evaluate(() => { localStorage.setItem("color-scheme", "dark"); applyScheme("dark"); }); await p.waitForTimeout(300);
-  const b = await state(p); ok(a.meta[0] !== b.meta[0] && b.body === b.meta[0] && b.meta[0] === b.pane, `theme switched in app: ${a.meta} -> ${b.meta} (body ${b.body})`); }
+  const b = await state(p); ok(a.meta[0] !== b.meta[0] && b.body === b.meta[0] && b.meta[0] === b.pane, `${width}px, theme switched in app: ${a.meta} -> ${b.meta} (body ${b.body})`); }
 // iPhone PWA 440x956, black-translucent: safe area 59/34, visualViewport.height 59px short (WebKit reports it without the
 // status bar). In every view and sheet, scrolled, nothing is drawn under the status bar, and the views reach the bottom edge
 // (no strip under the composer). Panning the visual viewport is the browser's job now: plain flow, no JS follows it.

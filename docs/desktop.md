@@ -11,13 +11,13 @@ Type the address of your server: `https://…` (plain `http://` only for `localh
 
 ## Use
 - Closing the window hides it; the tray icon menu has **Open**, **Start with the system** and **Quit**.
-- On Windows and Linux the window has its own thin title bar (drawn by the web UI, same look and themes): drag it to move, double-click to maximize or restore, Minimize/Maximize/Close on the right (Close hides to the tray). macOS keeps its native bar. The bar is drawn first and the native one is removed only after it is on screen; if the shell refuses, the bar is hidden again. The window never has neither.
+- On Windows and Linux the window has its own thin title bar (drawn by the web UI, same look and themes): drag it to move, double-click to maximize or restore, Minimize/Maximize/Close on the right (Close hides to the tray). macOS keeps its native bar, which follows the theme picked in Settings (app 0.1.6 or newer; Auto follows the system). The bar is drawn first and the native one is removed only after it is on screen; if the shell refuses, the bar is hidden again. The window never has neither.
 - `Ctrl/Cmd+Shift+Space` shows or hides the window.
 - A Bot that needs you or replies while the window is in the background gives a system notification. Clicking it is not detected on desktop: when you bring the window back within 10 minutes, it opens that Bot's chat.
 
 ## Security
 - The window loads only the configured origin. Links to other sites open in the system browser.
-- The page gets these permissions, for that origin only: system notifications; minimize, maximize/restore, close, drag and "is maximized" on the main window; and `titlebar_ready` (removes the native bar, no argument). No shell, file, or HTTP access, nothing else on the window.
+- The page gets these permissions, for that origin only: system notifications; minimize, maximize/restore, close, drag, "is maximized" and the theme (light, dark or system) on the main window; and `titlebar_ready` (removes the native bar, no argument). No shell, file, or HTTP access, nothing else on the window.
 - Each server address gets a window with a new label and its own permissions (Tauri keeps a label's permissions until the app quits), so after "Change address" the old origin keeps nothing. No app restart needed.
 - The log (`superbot.log`, owner-only, 0600 on Unix, in the app's own log folder on Windows) holds only scheme, host and port of visited addresses and event types: never a path, query or fragment, since they can carry tokens.
 - **Developer tools** (tray menu, only on click) open the remote page's inspector: it shows that page's traffic and storage, so use it only on your own server.
