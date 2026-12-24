@@ -34,7 +34,7 @@ const srv = http.createServer((q, r) => {
 let fails = 0; const ok = (c, m, x = "") => { console.log(c ? "ok  " : "FAIL", m, c ? "" : x); if (!c) fails++; };
 const br = await chromium.launch(), errors = [];
 
-for (const [W, H, phone] of [[1280, 800, false], [390, 844, true]]) {
+for (const [W, H, phone] of [[1280, 800, false], [390, 844, true], [320, 568, true]]) {
   memory = { b1: "Ada notes", b2: "Bea notes" };
   const ctx = await br.newContext({ viewport: { width: W, height: H }, hasTouch: phone, isMobile: phone }), p = await ctx.newPage(); p.setDefaultTimeout(4000);
   p.on("pageerror", (e) => errors.push(String(e.stack).split("\n").slice(0, 3).join(";")));
@@ -64,6 +64,9 @@ for (const [W, H, phone] of [[1280, 800, false], [390, 844, true]]) {
     await tab("Files"); await tab("Memory"); await area.waitFor(); await save.click(); await p.locator(".workspace [role=alert]").waitFor();
     ok(memory.b1 === "Ada changed it" && await area.inputValue() === "Ada, half written", `${W} memory changed meanwhile: save refused, text still there`, memory.b1);
     await press("Revert"); ok(await area.inputValue() === "Ada changed it" && await save.isDisabled(), `${W} Revert drops the draft`);
+    await area.fill("on an old base"); memory.b1 = "changed while open"; await save.click(); await p.locator(".workspace [role=alert]").waitFor(); await p.waitForTimeout(200);
+    await press("Revert"); ok(await area.inputValue() === "changed while open", `${W} refused with the view open: Revert shows the server's memory`, await area.inputValue());
+    memory.b1 = "Ada changed it"; await tab("Files"); await tab("Memory"); await area.waitFor();
     await area.fill("Ada saved"); await save.click(); await p.locator(".toast", { hasText: "Memory saved" }).waitFor();
     await tab("Files"); await tab("Memory"); await area.waitFor();
     ok(memory.b1 === "Ada saved" && await area.inputValue() === "Ada saved" && await save.isDisabled(), `${W} saved: no draft left`);
@@ -82,6 +85,11 @@ for (const [W, H, phone] of [[1280, 800, false], [390, 844, true]]) {
     ok(await reach(close), `${W} Copy log: the notice and its X are on top`);
     if (!phone) ok(await reach(dlg.locator(".set-x:visible")), `${W} the dialog's own Close stays free`);
     if (shots) await p.screenshot({ path: `${shots}/toast-settings-${W}.png` });
+    if (phone) ok(await reach(p.locator("#set-back")) && await reach(dlg.locator(".set-x:visible")), `${W} Settings' Back and Close stay free`);
+    const dots = await p.evaluate(() => { const dot = () => getComputedStyle(document.querySelector('.theme-opt[data-v="light"] .theme-prev > i:nth-child(3)'), "::after").backgroundColor, was = document.documentElement.dataset.accent;
+      delete document.documentElement.dataset.accent; const plain = dot(); document.documentElement.dataset.accent = "iris"; const iris = dot();
+      if (was) document.documentElement.dataset.accent = was; else delete document.documentElement.dataset.accent; return [plain, iris]; });
+    ok(dots[0] !== dots[1], `${W} the theme preview's dot follows the accent`, dots.join(" "));
     await empty.locator("span").click(); ok(await dlg.count() === 1, `${W} a click on a notice keeps the dialog`);
     await close.click(); await empty.waitFor({ state: "detached" });
     await undo.click(); await p.locator(".toast", { hasText: "Memory restored" }).waitFor();
@@ -95,9 +103,10 @@ for (const [W, H, phone] of [[1280, 800, false], [390, 844, true]]) {
     await toList(); await p.locator(".bot-row").first().click(); await press("Details"); await p.locator(".routine-edit").first().click();
     const editor = p.locator("dialog.dlg[open]").first(); await editor.waitFor(); await p.waitForTimeout(300);
     ok(await reach(x), `${W} a notice over the routine editor`);
+    ok(await reach(editor.getByRole("button", { name: "Close", exact: true })), `${W} the editor's Close stays free`);
     await editor.locator("footer").getByRole("button", { name: "Delete" }).click(); await p.locator("dialog.dlg-confirm[open]").waitFor(); await p.waitForTimeout(300);
     ok(await reach(x), `${W} and over the confirm on top of it`);
-    ok(await reach(p.locator("dialog.dlg-confirm[open]").getByRole("button", { name: "Delete routine" })), `${W} the confirm's button stays free`);
+    for (const name of ["Cancel", "Delete routine"]) ok(await reach(p.locator("dialog.dlg-confirm[open]").getByRole("button", { name })), `${W} the confirm's ${name} stays free`);
     await p.locator("dialog.dlg-confirm[open]").getByRole("button", { name: "Cancel" }).click(); await p.waitForTimeout(200); ok(await reach(x), `${W} and back over the editor`);
     await p.keyboard.press("Escape"); await editor.waitFor({ state: "detached" });
     await toList(); await p.getByRole("button", { name: /new bot/i }).first().click(); const nb = p.locator("dialog.nb[open]"); await nb.waitFor(); await p.waitForTimeout(400);
@@ -114,7 +123,7 @@ for (const [W, H, phone] of [[1280, 800, false], [390, 844, true]]) {
     await press("Back to files"); await openFile("two.txt"); await p.locator(".workspace pre").waitFor();
     ok(await source.count() === 0, `${W} another file has no draft`);
     await press("Back to files"); await openFile("one.txt"); await still("Back to files");
-    await pick("b2"); await pick("b1"); await openFile("one.txt"); await still("another Bot");
+    await pick("b2"); await openFile("one.txt"); await still("picking another Bot (the workspace is shared)"); await pick("b1"); await openFile("one.txt"); await still("another Bot and back");
     await tab("Memory"); await tab("Files"); await openFile("one.txt"); await still("another tab");
     await toList(); await p.locator(".bot-row").first().click(); await workspace("Files");
     if (!(await source.count())) await openFile("one.txt"); await still("another view");

@@ -39,7 +39,10 @@
           store.toast("Memory restored");
         } catch { store.toast("Memory changed. Reload before editing."); }
       }});
-    } catch (e) { error = e instanceof Error ? e.message : String(e); } finally { busy = false; }
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+      get<{text:string}>(endpoint).then(r => { current = r.text; }, () => {}); // Revert then shows what the server has now
+    } finally { busy = false; }
   }
 </script>
 <p>These notes guide the Bot on future runs. Saved on the server.</p>

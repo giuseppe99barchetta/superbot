@@ -14,7 +14,7 @@
   const artifact = $derived(store.artifact);
   const file = $derived(store.file);
   // The edited copy lives outside this view, per file (or per block of a chat), so leaving doesn't lose it.
-  const key = $derived(file ? fileUrl(file) : artifact ? artifact.name+"\n"+artifact.text : "");
+  const key = $derived(file ? (file.area === "workspace" ? "workspace\n"+file.path : fileUrl(file)) : artifact ? artifact.name+"\n"+artifact.text : ""); // the shared workspace is one for all Bots
   let opened = $state(false);
   const draft = $derived(fileDraft[key]);
   const editing = $derived(opened || draft !== undefined);

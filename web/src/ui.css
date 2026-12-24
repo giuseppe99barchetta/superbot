@@ -520,9 +520,9 @@ select { min-height: 36px; padding: 0 32px 0 12px; border-radius: var(--r-sm); b
 /* ---------- App (Svelte) additions to the mockup ---------- */
 #app { display: contents; }
 
-:root[data-accent="iris"] { --signal:light-dark(#5c43bb,#c4b5fd); --signal-hover:light-dark(#493499,#b2a1ed); }
-:root[data-accent="ocean"] { --signal:light-dark(#16649f,#91d4ff); --signal-hover:light-dark(#104d7c,#79bde9); }
-:root[data-accent="forest"] { --signal:light-dark(#18694e,#8edcb7); --signal-hover:light-dark(#10533d,#70c69e); }
+:root[data-accent="iris"], :root[data-accent="iris"] .theme-prev > i { --signal:light-dark(#5c43bb,#c4b5fd); --signal-hover:light-dark(#493499,#b2a1ed); }
+:root[data-accent="ocean"], :root[data-accent="ocean"] .theme-prev > i { --signal:light-dark(#16649f,#91d4ff); --signal-hover:light-dark(#104d7c,#79bde9); }
+:root[data-accent="forest"], :root[data-accent="forest"] .theme-prev > i { --signal:light-dark(#18694e,#8edcb7); --signal-hover:light-dark(#10533d,#70c69e); }
 .app:not(.collapsed) { --side-w-effective:min(var(--side-w),max(270px,30vw)); grid-template-columns:var(--side-w-effective) minmax(0,1fr) auto; }
 .app .panel:not(.screen) { max-width:38vw; }
 @media (max-width:720px) {
