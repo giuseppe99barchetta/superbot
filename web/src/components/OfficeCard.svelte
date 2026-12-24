@@ -52,10 +52,16 @@
   let nick = $state(""), refused = $state(""), busy = false; // busy: one change at a time; the buttons stay enabled, or they would lose the focus
   $effect(() => { nick = current; refused = ""; });
   const taken = () => store.bots.flatMap((x) => x.person || []);
+  let queued: string | undefined; // asked during another change: the last one goes after it
   async function rename(name: string) {
-    if (busy || name === current) return;
-    busy = true; refused = "";
-    try { await patchBot(id, { person: name || null }); } catch (e) { refused = e instanceof Error ? e.message : String(e); } // said by the field: a message of the app would cover the card, or be covered in full screen
+    if (busy) return void (queued = name);
+    if (name === current) return;
+    const bot = id; // the card may close before the last one goes
+    busy = true;
+    for (let n: string | undefined = name; n !== undefined; n = queued, queued = undefined) {
+      nick = n; refused = "";
+      try { await patchBot(bot, { person: n || null }); } catch (e) { refused = e instanceof Error ? e.message : String(e); } // said by the field: a message of the app would cover the card, or be covered in full screen
+    }
     busy = false;
   }
   /** A name for each Bot that has none, one at a time: the server refuses two the same. */
