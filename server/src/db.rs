@@ -2098,6 +2098,12 @@ impl Db {
         self.c().query_row(CHAIN_ROOT, [task], |r| r.get(0)).unwrap()
     }
 
+    /// The newest task that goes on with this one, however far down; itself if none does.
+    pub fn chain_last(&self, task: i64) -> i64 {
+        let sql = "WITH RECURSIVE down(id) AS (SELECT ?1 UNION SELECT t.id FROM tasks t JOIN down ON t.continues = down.id) SELECT max(id) FROM down";
+        self.c().query_row(sql, [task], |r| r.get(0)).unwrap()
+    }
+
     /// Records a failure signal of a task, in its chain.
     pub fn add_signal(&self, task: i64, code: &str, detail: Option<&str>, by: &str) -> rusqlite::Result<()> {
         add_signal(&self.c(), task, code, detail, by)

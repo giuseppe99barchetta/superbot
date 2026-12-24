@@ -1439,6 +1439,23 @@ impl App {
         Ok(self.add_task(&from, caller, &to, &text, &o, None)?.0)
     }
 
+    /// The user's comments on what a finished task changed: a new task in its session and folder. Its request stays the
+    /// same, so its asker can go on with it too. An identical one still open is joined, not doubled.
+    pub fn fix_task(self: &Arc<Self>, t: &Task, text: &str) -> Result<i64, String> {
+        let (Some(to), Some(from)) = (self.db.bot(&t.bot_id), self.db.bot(&t.asker_id)) else {
+            return Err("The Bot that did this task, or the one that asked for it, was deleted".into());
+        };
+        self.chain_blocked(t.id)?;
+        let o = Options {
+            title: t.title.clone(), project: t.project.clone(), dir: t.dir.clone(), lock: t.lock.clone(), continues: Some(t.id),
+            model: t.model.clone().filter(|_| t.harness.as_ref() == Some(&to.harness)), timeout: t.timeout_min, kind: t.kind.clone(), thread: t.thread, ..Default::default()
+        };
+        // Asked from inside another task, that one doesn't wait any more: the result reaches the asker as a message.
+        let run = t.origin_id.filter(|o| self.db.task(*o).is_none());
+        let text = format!("The user read what you changed and commented on it. Go on with the same work: follow the comments, then say what you did for each. {NO_APPROVAL}\n\n{text}");
+        Ok(self.add_task(&from, Caller { run, worker: false }, &to, &text, &o, None)?.0)
+    }
+
     /// A night job as a task (night.rs): in a worktree of its own, or going on in the one of `prev`. Pinned to its Bot's
     /// harness, so the router never moves it to one whose usage nobody checked.
     pub fn start_night(self: &Arc<Self>, to: &Bot, text: &str, folder: &str, prev: Option<i64>, minutes: i64, start: crate::night::Start) -> Result<i64, String> {

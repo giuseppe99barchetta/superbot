@@ -131,7 +131,7 @@ fn login_header(line: &str) -> Option<bool> {
 }
 
 /// Which lines of `text` may hold a secret.
-fn secret_lines(text: &str, secrets: &[String]) -> Vec<bool> {
+pub(crate) fn secret_lines(text: &str, secrets: &[String]) -> Vec<bool> {
     use crate::recall::has_secret;
     let lines: Vec<&str> = text.lines().collect();
     let mut hide = vec![false; lines.len()];

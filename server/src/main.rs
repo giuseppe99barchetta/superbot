@@ -4,6 +4,7 @@
 mod activity;
 mod adapters;
 mod backup;
+mod changes;
 mod cleanup;
 mod cron;
 mod db;
@@ -270,6 +271,9 @@ async fn main() {
         .route("/tasks/{id}/messages", get(task_messages))
         .route("/tasks/{id}/cancel", post(cancel_task))
         .route("/tasks/{id}/retry", post(retry_task))
+        .route("/tasks/{id}/changes", get(changes::show))
+        .route("/tasks/{id}/changes/file", get(changes::file))
+        .route("/tasks/{id}/fix", post(changes::fix))
         .route("/tasks/{id}/escalate", post(escalate_task))
         .route("/tasks/{id}/signal", post(signal_task))
         .route("/tasks/{id}/budget", post(allow_budget))
@@ -1137,6 +1141,9 @@ async fn list_tasks(State(app): State<AppState>, Extension(User(user)): Extensio
 async fn show_task(State(app): State<AppState>, Extension(User(user)): Extension<User>, headers: header::HeaderMap, Path(id): Path<i64>) -> Res {
     let mut v = json!(app.db.task(id).ok_or_else(|| not_found("Task"))?);
     v["usage"] = json!(app.db.task_usage(id));
+    if user {
+        v["changes"] = json!(changes::folder(&app, id).is_some());
+    }
     if user_view(user, &headers) {
         v["draft"] = json!(app.task_draft(id));
         v["chainOver"] = json!(app.chain_over(id));

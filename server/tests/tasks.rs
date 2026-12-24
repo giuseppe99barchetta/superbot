@@ -4630,6 +4630,74 @@ fn a_finished_task_runs_again_as_a_new_one() {
     assert_eq!(retry(id, USER, Value::Null).0, 400);
 }
 
+/// The user reads what a task changed and comments on it: the same Bot goes on in the same session and folder. Never with a Bot's token.
+#[test]
+fn the_user_reads_the_changes_of_a_task_and_sends_comments_back() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let bearer = bot_auth(&s);
+    let (a, b, repo) = (s.primary(), s.bot("Ben"), s.repo("shop"));
+    s.script(&b, r#"case "$PROMPT" in *"goes in b"*) mark "at-$BOT_RUN"; await "go-$BOT_RUN"; echo fixed > b.txt;; *) echo "hello" > a.txt; echo "API_TOKEN=abcdef123456" > .env; echo "token = 'marker-abcdef-1'" >> a.txt;; esac; say did"#);
+    let id = s.delegate(&a, &["--repo", &repo, "--title", "Shop", "Ben", "make a"]);
+    s.delivered(&a, id);
+    let get = |path: &str, auth: &str| s.http_as("GET", &format!("/api/tasks/{path}"), auth, Value::Null);
+    let fix = |id: i64, auth: &str, body: Value| s.http_as("POST", &format!("/api/tasks/{id}/fix"), auth, body);
+    let of = |r: (u16, String)| -> Value { assert_eq!(r.0 / 100, 2, "{}", r.1); serde_json::from_str(&r.1).unwrap() };
+
+    for path in [format!("{id}/changes"), format!("{id}/changes/file?path=a.txt")] {
+        assert_eq!(get(&path, &bearer).0, 403);
+        assert_eq!(get(&path, "").0, 401);
+    }
+    assert_eq!((fix(id, &bearer, json!({ "text": "x" })).0, fix(id, "", json!({ "text": "x" })).0), (403, 401));
+    assert_eq!(of(get(&id.to_string(), &bearer)).get("changes"), None);
+    assert_eq!(of(get(&id.to_string(), USER))["changes"], true);
+
+    let v = of(get(&format!("{id}/changes"), USER));
+    let names = |v: &Value| v["files"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!((names(&v), &v["branch"], &v["uncommitted"]), (vec![".env".to_string(), "a.txt".into()], &json!(format!("task/{id}")), &json!(true)));
+    let (_, body) = get(&format!("{id}/changes/file?path=a.txt"), USER);
+    assert!(body.contains("hello") && body.contains("\"hidden\":true") && !body.contains("marker-abcdef"), "{body}");
+    assert_eq!(of(get(&format!("{id}/changes/file?path=.env"), USER)), json!({ "why": "secret" }));
+    for (path, code) in [("nope", 404), ("../../../../etc/passwd", 404), ("", 400)] {
+        assert_eq!(get(&format!("{id}/changes/file?path={path}"), USER).0, code, "{path}");
+    }
+
+    for bad in [json!({}), json!({ "text": " " }), json!({ "text": "x".repeat(20_001) })] {
+        assert_eq!(fix(id, USER, bad).0, 400);
+    }
+    let next = of(fix(id, USER, json!({ "text": "a.txt:1 goes in b" })))["id"].as_i64().unwrap();
+    s.await_mark(&format!("at-{next}"));
+    // Sent twice, or while it works: one task only.
+    let (code, body) = fix(id, USER, json!({ "text": "a.txt:1 goes in b" }));
+    assert!(code == 409 && body.contains(&format!("#{next}")), "{body}");
+    s.mark(&format!("go-{next}"));
+    s.delivered(&a, next);
+    let (old, new) = (of(get(&id.to_string(), USER)), of(get(&next.to_string(), USER)));
+    for k in ["bot", "asker", "dir", "title", "origin", "session"] {
+        assert_eq!(old[k], new[k], "{k}");
+    }
+    assert_eq!((&new["continues"], &new["repo"], &new["changes"]), (&json!(id), &Value::Null, &json!(true)));
+    assert!(new["text"].as_str().unwrap().contains("isn't an approval"));
+    // Both show the folder as it is now, and more comments on the first go on from the last.
+    for t in [id, next] {
+        assert_eq!(names(&of(get(&format!("{t}/changes"), USER))), [".env", "a.txt", "b.txt"]);
+    }
+    let third = of(fix(id, USER, json!({ "text": "and rename it" })))["id"].as_i64().unwrap();
+    s.delivered(&a, third);
+    assert_eq!(of(get(&third.to_string(), USER))["continues"], next);
+
+    // A review in that folder, and a task without a repository, have nothing of their own to show.
+    let dir = old["dir"].as_str().unwrap();
+    for args in [&["--dir", dir, "Ben", "review it"][..], &["Ben", "no repo"]] {
+        let t = s.delegate(&a, args);
+        s.delivered(&a, t);
+        assert_eq!((of(get(&t.to_string(), USER))["changes"].clone(), get(&format!("{t}/changes"), USER).0, fix(t, USER, json!({ "text": "x" })).0), (json!(false), 404, 400));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+    let (code, body) = get(&format!("{id}/changes"), USER);
+    assert!(code == 404 && body.contains("folder is gone"), "{body}");
+    assert_eq!(get("999999/changes", USER).0, 404);
+}
+
 // While you were away
 
 #[test]

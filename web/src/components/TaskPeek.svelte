@@ -18,6 +18,7 @@
   import { askedBy, type Job } from "../lib/bridge.ts";
   import type { Task, TaskDetail } from "../lib/types.ts";
   import Avatar from "./Avatar.svelte";
+  import Changes from "./Changes.svelte";
   import Icon from "./Icon.svelte";
   import Notes from "./Notes.svelte";
   import RouteDetail from "./RouteDetail.svelte";
@@ -119,6 +120,8 @@
       </div>
       {#if typeof store.stops[id] === "string"}<p class="t-error" role="alert">Couldn't stop it: {store.stops[id]}</p>{/if}
     {/if}
+
+    {#if !past && detail?.changes && task.startedAt}{#key id}<Changes {id} ended={!!task.finishedAt} onfix={follow} />{/key}{/if}
 
     <dl class="facts">
       {#if th}<dt>For</dt><dd class="th-link" style:--th="var(--th-{store.threadColors[th.id] ?? 1})"><i class="knot" aria-hidden="true"></i><button type="button" class="link" onclick={() => move("view", () => store.openThread(th.id))}>{th.title}</button></dd>{/if}

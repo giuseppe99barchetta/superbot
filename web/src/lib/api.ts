@@ -1,5 +1,5 @@
 // The server's HTTP API, typed. Errors throw with the server's message and `status`; none when no answer came.
-import type { RouterView, Away, BackupItem, BackupList, BackupReport, Bot, Day, Grant, Health, Limits, LoadView, Message, Model, Note, PendingAct, PendingItem, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Thread, Tools, UpdateState, UsageRow, VersionView, Stats } from "./types.ts";
+import type { Changes, Patch, RouterView, Away, BackupItem, BackupList, BackupReport, Bot, Day, Grant, Health, Limits, LoadView, Message, Model, Note, PendingAct, PendingItem, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Thread, Tools, UpdateState, UsageRow, VersionView, Stats } from "./types.ts";
 import type { Imported, Project, Step } from "./workspace.ts";
 import type { Secret } from "./secrets.ts";
 import type { NightView } from "./night.ts";
@@ -152,6 +152,10 @@ export const logout = () => api("POST", "/api/logout");
 // Ondata 4: contracts of 01-specifica-ondata4.md §2. An older server answers 404: the callers cope.
 /** A task of its own from a finished one: the same text, or `text` changed. The new task's id. */
 export const retryTask = (id: number, text?: string) => api<{ id: number }>("POST", `/api/tasks/${id}/retry`, text == null ? {} : { text });
+export const getChanges = (id: number) => get<Changes>(`/api/tasks/${id}/changes`);
+export const getPatch = (id: number, path: string) => get<Patch>(`/api/tasks/${id}/changes/file?path=${q(path)}`);
+/** The user's comments go to the same Bot, session and folder, as a new task. 409: it still works on it. */
+export const fixTask = (id: number, text: string) => api<{ id: number }>("POST", `/api/tasks/${id}/fix`, { text }, AbortSignal.timeout(20_000));
 /** What happened while you were away; null when nothing, or on first visit. Short timeout: it only decorates. */
 export const getAway = (bot: string) => api<Away | null>("GET", `/api/bots/${q(bot)}/away`, undefined, AbortSignal.timeout(5000));
 export const putBudget = (bot: string, usd: number | null) => api<Bot>("PUT", `/api/bots/${q(bot)}/budget`, { usd });

@@ -181,8 +181,18 @@ export interface UsageTotals {
 export interface TaskDetail extends Omit<Task, "phase" | "updatedAt" | "waitsFor" | "waitsWhy"> {
   result: string | null;
   usage: UsageTotals | null;
+  changes?: boolean; // it has a repository of its own: GET /api/tasks/{id}/changes (user only)
   chainOver?: { root: number; chainUsd: number; hardUsd: number } | null; // over its hard budget now (user only)
 }
+
+/** GET /api/tasks/{id}/changes: what git says changed in the task's folder. Counts are null for a binary file. */
+export interface Changes {
+  branch: string; commits: number; uncommitted: boolean; count: number; add: number; del: number; // `count`: all of them, `files` may be fewer
+  files: { path: string; status: string; add: number | null; del: number | null }[];
+}
+/** One line of a patch; "@" is a jump. `hidden`: it may hold a secret, so it has no text. */
+export interface ChangeLine { k: " " | "+" | "-" | "@"; old: number | null; new: number | null; text?: string; hidden?: boolean }
+export type Patch = { lines: ChangeLine[]; cut: boolean; why?: undefined } | { why: "secret" | "binary" | "big" };
 
 /** GET /api/usage?since=&bot= : one row per Bot and harness. */
 export interface UsageRow extends UsageTotals {
