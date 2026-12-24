@@ -12,13 +12,17 @@ mkdir -p "$logs"
 failed=0 total=0
 one() { timeout -k 10 "${E2E_TIMEOUT:-420}" node "$@"; }
 run() {
-  [[ $1 == */bridge.mjs ]] || { one "$1"; return; }
-  # bridge.mjs starts all its groups at once and times out on 4 cores: one at a time.
-  # Without AXE: its project view has an open axe finding (label-content-name-mismatch).
+  # These two start all their groups at once, too much for 4 cores: one at a time.
   local g groups code=0
-  groups=$(grep -oE 'GROUPS\.[a-z]+ =' "$1" | cut -d. -f2 | cut -d' ' -f1)
+  case $1 in
+    # Without AXE: its project view has an open axe finding (label-content-name-mismatch).
+    */bridge.mjs) local AXE='' && groups=$(grep -oE 'GROUPS\.[a-z]+ =' "$1" | cut -d. -f2 | cut -d' ' -f1) ;;
+    # Its cpu group is a function of its own.
+    */office.mjs) groups=$(grep -oE '^G\.[a-z0-9]+ =' "$1" | cut -d. -f2 | cut -d' ' -f1) && groups+=' cpu' ;;
+    *) one "$1"; return ;;
+  esac
   [ -n "$groups" ] || return 1
-  for g in $groups; do AXE='' one "$1" "$g" || code=1; done
+  for g in $groups; do one "$1" "$g" || code=1; done
   return "$code"
 }
 for f in "$e2e"/*.mjs; do
