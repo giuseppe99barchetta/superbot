@@ -153,6 +153,9 @@ for ph in wait prepared; do
   mk "l$ph"; push_new; pend $ph 0000000; run --expect "$(tip)"
   check "$ph: replaced: new artifacts, old one withdrawn, only its cron line removed, not armed" '[ "$(rc)" = 0 ] && [ "$(cat $H/state/new/COMMIT)" = "$(tip)" ] && [ ! -e $H/state/run.json ] && [ "$(cat $H/cron)" = "0 4 * * * other" ] && [ "$(cat $T/deploy-calls)" = "--dry-run" ]'
 done
+ms() { stat -c %.3Y "$1" | tr -dc 0-9; }
+mk l0; push_new; pend wait 0000000; run --expect "$(tip)"
+check "done more than a second after the crontab was written: re-arming at once is seen by cron" '[ "$(rc)" = 0 ] && [ $(( $(ms $T/deploy-calls) - $(ms $H/cron) )) -gt 1000 ]'
 mk l3; push_new; pend wait 0000000; FAKE_TEST_FAIL=1 run --expect "$(tip)"
 check "new build fails: the old one stays armed with its artifacts" '[ "$(rc)" != 0 ] && [ -e $H/cargo-calls ] && intact'
 mk l4; push_new; pend wait 0000000; run --expect "$(git -C "$H/src" rev-parse HEAD~1)"

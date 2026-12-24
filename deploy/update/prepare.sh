@@ -86,6 +86,7 @@ chmod 755 "$STG"
 if [ -n "$PENDING" ]; then
   python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from deploy import withdraw; withdraw()' "$DIR" 9>&-
   echo "withdrawn: the armed deploy of $PENDING. Nothing is armed until you run deploy.sh."
+  sleep 1.1  # cron reloads on the crontab's mtime second: re-arming within the same one is missed
 fi
 # Only the four files prepare.sh writes are removed; rmdir fails if anything else appeared.
 if [ -d "$NEW" ]; then rm -f -- "$NEW/botd" "$NEW/botctl" "$NEW/COMMIT" "$NEW/SHA256SUMS"; rmdir -- "$NEW"; fi

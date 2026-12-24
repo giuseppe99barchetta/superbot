@@ -51,7 +51,7 @@ class I:
         c.executescript("CREATE TABLE messages (role, status); CREATE TABLE tasks (id, status)"); c.close()
         write(f"{T}/env", "")
         write(f"{T}/cron", "0 4 * * * other\n")
-        write(f"{T}/crontab", f'#!/bin/sh\n[ "$1" = -l ] && exec cat {T}/cron; exec cp "$1" {T}/cron\n', 0o755)
+        write(f"{T}/crontab", f'#!/bin/sh\n[ "$1" = -l ] && exec cat {T}/cron; date +%s%3N >> {T}/writes; exec cp "$1" {T}/cron\n', 0o755)
         write(f"{T}/notify", f'#!/bin/sh\n[ ! -e {T}/offline ] || exit 1\necho "$1" >> {T}/notes\n', 0o755)
         write(f"{T}/systemctl", f'#!/bin/sh\npid=$(cat {T}/pid)\ncase "$3" in MainPID) echo $pid;; ControlGroup) sed -n "s/^0:://p" /proc/$pid/cgroup;; esac\n', 0o755)
         with socket.socket() as s:
@@ -243,6 +243,16 @@ def other_line(i, ok):
     ok(i.run("", patch="deploy.withdraw()") != 0 and open(f"{i.T}/cron").read() == cron and i.state() == run, "not withdrawn: crontab and run.json as before")
 
 
+def rearmed(i, ok):
+    """Crontab writes are more than a second apart: cron misses the second of two in the same one"""
+    i.arm_late(); i.run("", patch="deploy.withdraw()"); i.run("deploy.sh")
+    ok(i.armed(), "withdrawn and armed again")
+    i.run("", patch="deploy.cron_del(); deploy.cron_add()")
+    w = [int(x) for x in open(f"{i.T}/writes")]
+    gaps = [b - a for a, b in zip(w, w[1:])]
+    ok(len(w) == 5 and min(gaps) > 1000, f"ms between the writes: {gaps}")
+
+
 def prepared(i, ok):
     """Withdrawn when already prepared, or after a swap put back: the older rollback is not lost (D3)"""
     for b in ("botd", "botctl"):
@@ -274,7 +284,7 @@ def copies(i, ok):
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--serve"]:
         serve(int(sys.argv[2]), sys.argv[3])
-    for f in (waits, uncertain, stale, changed, full, interrupted, dead, other_line, prepared, copies):
+    for f in (waits, uncertain, stale, changed, full, interrupted, dead, other_line, rearmed, prepared, copies):
         scenario(f)
     print("FAILED" if failed else "ALL OK")
     sys.exit(bool(failed))

@@ -282,6 +282,7 @@ def cron_read():
 
 
 def cron_write(before, after):
+    time.sleep(1.1)  # cron rilegge il crontab solo se cambia il secondo della modifica: due scritture nello stesso ne perdono una
     if cron_read() != before:
         raise RuntimeError("crontab changed meanwhile")
     tmp = os.path.join(C["STATE"], "crontab.new")
