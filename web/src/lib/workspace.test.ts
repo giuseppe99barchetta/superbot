@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Message } from "./types.ts";
-import { attachments, branchContext, codeBlocks, fileUrl, importNews, oldProjects, parseAttachments, type Imported } from "./workspace.ts";
+import { attachments, branchContext, codeBlocks, fileUrl, importNews, oldProjects, parseAttachments, staticHtml, viewKind, type Imported } from "./workspace.ts";
 
 test("branches end at the selected message and include at most twenty turns", () => {
   const history = Array.from({length: 30}, (_, id) => ({id, role:"user", text:"turn "+id} as Message));
@@ -60,4 +60,15 @@ test("import news: the name on the server when it is another, and what was left 
   assert.deepEqual(importNews("A", r("merged")), []);
   assert.match(importNews("A", r("separate"))[0], /“A” was already .* “A \(2\)”/);
   assert.match(importNews("A", r("created", { files: 1, steps: 2 }))[0], /1 file, 2 steps/);
+});
+
+test("viewKind: what opens over the chat; svg and the rest only download", () => {
+  assert.deepEqual(["a.PNG", "b.jpeg", "n.md", "n.markdown", "p.html", "p.HTM", "x.svg", "x.pdf", "md", "a.html.zip"].map(viewKind),
+    ["image", "image", "markdown", "markdown", "html", "html", null, null, null, null]);
+});
+
+test("staticHtml: the policy comes before the file, and lets no script run", () => {
+  const doc = staticHtml("<script>x()</script>");
+  assert.ok(doc.startsWith('<meta http-equiv="Content-Security-Policy" content="default-src \'none\';'));
+  assert.ok(!doc.includes("script-src") && doc.endsWith("<script>x()</script>"));
 });

@@ -1,7 +1,7 @@
 <script lang="ts">
   // Developer A: the chat. Header, messages (Markdown, cards, events), the live answer, empty state, then the composer.
   import { tick, onDestroy, untrack } from "svelte";
-  import { attachments, branchContext, codeBlocks, parseAttachments, userText } from "../lib/workspace.ts";
+  import { attachments, branchContext, codeBlocks, parseAttachments, userText, type Resource } from "../lib/workspace.ts";
   import Attachments from "./Attachments.svelte";
   import { messageContext, screenOn } from "../lib/api.ts";
   import { store, botState } from "../lib/store.svelte.ts";
@@ -354,6 +354,7 @@
     if (!btn) return;
     copy(btn, btn.parentElement?.querySelector("code")?.textContent ?? "");
   }
+  const openFile = (file: Resource) => { store.artifact = null; store.file = file; store.workspace("Files"); };
   const from = (m: Message) => store.bot(m.fromBot);
   $effect(() => { if (b) store.wantNotes(b.id); });
   /** A question the server no longer counts as open: the user wrote instead of choosing. Its list has the oldest 20. */
@@ -362,9 +363,8 @@
 
 {#snippet actions(m: Message, md: boolean)}
   {@const pinned = pins.some(p => p.id === m.id)}
-  {#each m.role === "user" ? [] : attachments(m.text,m.botId) as item}
-    <button class="attachment btn" onclick={() => {store.artifact=null;store.file=item;store.workspace("Files");}}><Icon name="attach"/>{item.path.split("/").at(-1)}</button>
-  {/each}
+  {@const files = m.role === "user" ? [] : attachments(m.text, m.botId)}
+  {#if files.length}<Attachments items={files.map((res) => ({ name: res.path.split("/")[1], res }))} open={openFile} />{/if}
   <div class="msg-actions" class:tapped={tapped === m.id || menu === m.id} role="group" aria-label="Message actions">
     <button type="button" class="act" data-act="copy" aria-label="Copy message" title="Copy"><Icon name="copy" /></button>
     <button type="button" class="act" data-act="reply" aria-label="Reply in this thread" title="Reply in this thread"><Icon name="reply" /></button>
@@ -628,7 +628,6 @@
   .away ul { margin: 0; padding-left: 18px; display: grid; gap: 2px; }
   .away-st { color: var(--fg-dim); font-size: var(--t-xs); } .away-st[data-st="failed"], .away-st[data-st="interrupted"] { color: var(--fail-ink); }
   .away-x { position: absolute; top: 8px; right: 8px; }
-  .attachment { justify-self:start; max-width:100%; overflow-wrap:anywhere; }
   .msg { position:relative; }
   /* Overlay on the message's top corner: out of the flow, so it never moves text or adds height. */
   .msg-actions { position:absolute; top:-8px; right:0; z-index:2; display:flex; padding:2px; border-radius:var(--r-md);

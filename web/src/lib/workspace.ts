@@ -50,6 +50,12 @@ export function attachments(text: string, bot: string): Resource[] {
 }
 
 export type Attached = { name: string; res?: Resource };
+
+/** What opens over the chat, by file name; null: it only downloads. No svg: it would not render through the files endpoint and can hold script. */
+export const viewKind = (name: string) => (/\.(png|jpe?g|gif|webp|avif|bmp)$/i.test(name) ? "image" : /\.(md|markdown)$/i.test(name) ? "markdown" : /\.html?$/i.test(name) ? "html" : null);
+
+/** An HTML file as it is shown, in an iframe with `sandbox=""`: no script, nothing loaded from anywhere. */
+export const staticHtml = (content: string) => `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'">${content}`;
 const ATT = /^\s*Attachment:[ \t]*(.*?)\s*$/, PATH = /^\s*File path:[ \t]*(.+?)\s*$/, OURS = /\/attachments\/([a-f0-9]{32})\/([^/]+)$/;
 /** Splits a sent message into what the user typed and the files the composer added for the Bot ("Attachment: name" + "File path: ..."; a lone
  *  path under /attachments/ too). Only files the app saved (/attachments/<id>/<file>) get a `res`, so the file endpoint can serve them. */

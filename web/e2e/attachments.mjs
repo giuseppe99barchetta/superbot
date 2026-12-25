@@ -1,4 +1,5 @@
-// Attachments in user messages: pictures as clickable thumbnails (large in a dialog), other files as chips with size; the "Attachment:/File path:" lines are hidden.
+// Attachments in messages: pictures as clickable thumbnails (large in a dialog), other files as chips with size; in the user's, the "Attachment:/File path:" lines are hidden.
+// A Bot's files look the same; pictures, Markdown and HTML (no script) open over the chat.
 // Needs `npm run build`; DIST/PW via env.
 import http from "node:http"; import fs from "node:fs"; import path from "node:path";
 const pw = await import(process.env.PW ?? "playwright"); const { chromium } = pw.default ?? pw;
@@ -14,8 +15,11 @@ const att = [
   [14, `Attachment: relazione finale.pdf\r\nFile path: /d/bots/b1/attachments/${B}/relazione_finale.pdf\r\n\r\nAttachment: dati.csv\r\nFile path: /d/bots/b1/attachments/${C}/dati.csv`],
   [15, "Attachment: syslog.txt\nFile path: /var/log/syslog.txt\nsolo testo dopo"],
 ].map(([id, text]) => ({ id, botId: "b1", role: "user", text, question: null, error: false, fromBot: null, replyTo: null, at: Date.now() - 1000 * (20 - id) }));
-const thread = [...base, ...att];
-const sizes = { [B]: ["relazione_finale.pdf", 2048000], [C]: ["dati.csv", 900] };
+const E = "e".repeat(32), F = "f".repeat(32), G = "1".repeat(32), H = "2".repeat(32);
+const docs = { [`${E}/note.md`]: "# Titolo\n\n**forte** <img src=x onerror=\"window.pwned=1\">", [`${F}/pagina.html`]: "<h1>Pagina</h1><script>parent.pwned=1;document.body.append('ESEGUITO')</script>" };
+const fromBot = { id: 16, botId: "b1", role: "bot", text: [`Fatto:`, `File path: /d/bots/b1/attachments/${A}/my_photo.png`, `File path: /d/bots/b1/attachments/${E}/note.md`, `File path: /d/bots/b1/attachments/${F}/pagina.html`, `File path: /d/bots/b1/attachments/${G}/dati.zip`, `File path: /d/bots/b1/attachments/${H}/perso.md`].join("\n"), question: null, error: false, fromBot: null, replyTo: null, at: Date.now() };
+const thread = [...base, ...att, fromBot];
+const sizes = { [B]: ["relazione_finale.pdf", 2048000], [C]: ["dati.csv", 900], [G]: ["dati.zip", 900] };
 const json = (r, v) => r.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(v));
 const srv = http.createServer((q_, r) => { const q = q_;
   const u = q.url.split("?")[0];
@@ -24,6 +28,7 @@ const srv = http.createServer((q_, r) => { const q = q_;
   if (u === "/api/state") return json(r, { me: { name: "G" }, harnesses: ["claude"], defaultHarness: "claude", bots: [bot], paused: {} });
   if (u === "/api/bots/b1/files") { const q = new URL(q_.url, "http://x").searchParams, p = q.get("path");
     if (p === `${A}/my_photo.png`) return r.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": "attachment", "x-content-type-options": "nosniff" }).end(PNG);
+    if (docs[p]) return r.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": "attachment" }).end(docs[p]);
     if (sizes[p]) return json(r, { entries: [{ name: sizes[p][0], folder: false, size: sizes[p][1], modified: 1 }] });
     return r.writeHead(404).end(); }
   if (u === "/api/bots/b1/messages") return json(r, thread);
@@ -38,10 +43,10 @@ let fails = 0; const ok = (c, m) => { console.log(c ? "ok  " : "FAIL", m); if (!
 const br = await chromium.launch();
 const loaded = (img) => img.evaluate((i) => i.decode().then(() => i.naturalWidth > 0, () => false)); // decode() waits for the file
 for (const [W, H, mobile] of [[1280, 800, false], [390, 844, true]]) {
-  const ctx = await br.newContext({ viewport: { width: W, height: H }, hasTouch: mobile, isMobile: mobile });
+  const ctx = await br.newContext({ colorScheme: process.env.SCHEME ?? "light", viewport: { width: W, height: H }, hasTouch: mobile, isMobile: mobile });
   const p = await ctx.newPage(); 
   await p.goto(url); await p.getByText("Ada").first().click(); await p.locator(".msg.you").last().waitFor(); await p.locator("a.chip", { hasText: "900 B" }).waitFor(); await p.waitForTimeout(600);
-  const t = await p.locator(".chat").innerText();
+  const t = (await p.locator(".msg.you").allInnerTexts()).join("\n"); // a Bot's text is shown as it wrote it
   ok(!/Attachment:|File path:/.test(t), `${W}: no Attachment:/File path: lines in the chat`);
   ok(/guarda questa/.test(t) && /solo testo dopo/.test(t), `${W}: typed text stays`);
   const img = p.locator(".thumb img").first();
@@ -57,6 +62,28 @@ for (const [W, H, mobile] of [[1280, 800, false], [390, 844, true]]) {
   await p.keyboard.press("Escape"); await p.locator("dialog.att-big").waitFor({ state: "detached" }).catch(() => {});
   ok(await p.locator("dialog.att-big").count() === 0, `${W}: Escape closes it`);
   ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${W}: no horizontal scroll`);
+  const mine = p.locator('.msg.bot[data-mid="16"]'), dlg = p.locator("dialog.att-big");
+  await mine.locator("button.chip").last().scrollIntoViewIfNeeded();
+  ok(await loaded(mine.locator(".thumb img")), `${W}: a Bot's picture has its thumbnail`);
+  if (process.env.OUT) await p.waitForTimeout(600), await p.screenshot({ path: path.join(process.env.OUT, `bot-${W}x${H}.png`) });
+  const shut = async () => { await dlg.getByRole("button", { name: "Close" }).click(); await dlg.waitFor({ state: "detached" }); };
+  await mine.locator("button.chip", { hasText: "note.md" }).click(); await dlg.locator(".prose strong").waitFor();
+  ok(await dlg.locator(".prose img").count() === 0, `${W}: Markdown opens over the chat, its HTML stays text`);
+  if (process.env.OUT) await p.waitForTimeout(600), await p.screenshot({ path: path.join(process.env.OUT, `markdown-${W}x${H}.png`) });
+  await shut();
+  await mine.locator("button.chip", { hasText: "pagina.html" }).click();
+  const frame = dlg.locator("iframe"); await dlg.frameLocator("iframe").getByText("Pagina").waitFor();
+  ok(await frame.getAttribute("sandbox") === "" && !/ESEGUITO/.test(await dlg.frameLocator("iframe").locator("body").innerText()), `${W}: HTML opens with no script`);
+  ok(await p.evaluate(() => !window.pwned), `${W}: nothing from the files ran`);
+  if (process.env.OUT) await p.waitForTimeout(600), await p.screenshot({ path: path.join(process.env.OUT, `html-${W}x${H}.png`) });
+  await p.keyboard.press("Escape"); await dlg.waitFor({ state: "detached" });
+  await mine.locator("button.chip", { hasText: "perso.md" }).click(); await dlg.getByRole("alert").waitFor();
+  ok(true, `${W}: a file that is gone says so`); await shut();
+  ok(await mine.locator("button.chip", { hasText: "dati.zip" }).count() === 1, `${W}: another file of a Bot stays a button to Workspace`);
+  await mine.locator(".thumb").click(); await dlg.getByRole("button", { name: "Workspace" }).click();
+  await dlg.waitFor({ state: "detached" });
+  await p.getByRole("button", { name: "Back to files" }).waitFor();
+  ok(true, `${W}: the viewer leads to Workspace`);
   if (process.env.OUT) await p.screenshot({ path: path.join(process.env.OUT, `allegati-${W}x${H}.png`) });
   await ctx.close();
 }

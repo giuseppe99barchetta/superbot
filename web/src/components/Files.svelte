@@ -1,6 +1,6 @@
 <script lang="ts">
   import { store } from "../lib/store.svelte.ts";
-  import { fileUrl, codeBlocks, type Resource } from "../lib/workspace.ts";
+  import { fileUrl, codeBlocks, staticHtml, type Resource } from "../lib/workspace.ts";
   import { md } from "../lib/md.ts";
   import { downloadText } from "../lib/download.ts";
   import Icon from "./Icon.svelte";
@@ -76,7 +76,6 @@
   });
   const html = $derived(["html","htm"].includes(ext));
   const markdown = $derived(["md","markdown"].includes(ext));
-  const policy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'">`;
 </script>
 {#if artifact || file}
   <div class="tools">
@@ -103,7 +102,7 @@
     {#if editing}<p>Temporary copy · Kept until you close or reload this page. Download it to keep it.</p>{/if}
     <div class:split={editing && (html || markdown)}>
       {#if editing}<textarea aria-label="Artifact source" spellcheck="false" value={copy} oninput={(e) => edit(e.currentTarget.value)}></textarea>{/if}
-      {#if html && !source}<iframe sandbox="" title="Static HTML preview" srcdoc={policy+content}></iframe>
+      {#if html && !source}<iframe sandbox="" title="Static HTML preview" srcdoc={staticHtml(content)}></iframe>
       {:else if markdown && !source}<div class="prose">{@html md(content)}</div>
       {:else if !editing}<pre><code>{content}</code></pre>{/if}
     </div>
