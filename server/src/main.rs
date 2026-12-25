@@ -354,6 +354,7 @@ async fn main() {
     recall::start(app.clone(), restored);
     cleanup::start(app.clone());
     night::start(app.clone());
+    meeting::start(app.clone());
     if app.screens.is_some() {
         // agent-browser and agent-desktop in a Bot's PATH are botctl: it gets the screen, then runs the real tool.
         let shims = app.shims_dir();
@@ -608,7 +609,7 @@ async fn state(State(app): State<AppState>, Extension(User(user)): Extension<Use
         "defaultHarness": app.cfg.default_harness,
         "bots": bots,
         "paused": app.paused(),
-        "meeting": app.meeting().filter(|_| user).map(|m| json!({ "id": m.id, "turn": m.turn, "turns": m.turns })),
+        "meeting": app.meeting().filter(|_| user).map(|m| json!({ "id": m.id, "turn": m.turn, "turns": m.turns, "auto": m.auto })),
         "office": settings::get(&app.db, "office") == 1,
     }))
 }
@@ -1109,7 +1110,7 @@ fn client_id(v: &Value) -> Res<Option<&str>> {
 }
 
 /// Options of `botctl delegate`, see `db::Options`.
-const OPTIONS: [&str; 14] = ["title", "project", "dir", "repo", "lock", "model", "after", "continue", "urgent", "timeout", "kind", "escalate", "signal", "review"];
+const OPTIONS: [&str; 15] = ["title", "project", "dir", "repo", "lock", "model", "after", "continue", "urgent", "timeout", "kind", "escalate", "signal", "review", "meeting"];
 
 // Bot to Bot: `botctl delegate` and `botctl ask`. Answers in plain text. With `wait`, the text is
 // the reply. Without it, only the primary Bot doesn't wait: it has to stay free for the user.
@@ -1168,6 +1169,7 @@ async fn show_task(State(app): State<AppState>, Extension(User(user)): Extension
     v["usage"] = json!(app.db.task_usage(id));
     if user {
         v["changes"] = json!(changes::folder(&app, id).is_some());
+        v["meetingId"] = json!(meeting::before(&app.db, id));
     }
     if user_view(user, &headers) {
         v["draft"] = json!(app.task_draft(id));

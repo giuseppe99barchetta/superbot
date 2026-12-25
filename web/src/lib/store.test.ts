@@ -1383,6 +1383,30 @@ test("the Office: what a run does comes from the stream, and a task's change is 
   await flush();
 });
 
+test("a meeting that started by itself is told once, not at its turns nor after a reconnection", async () => {
+  const s = fresh(), at = (m: object | null) => { routes["/api/state"] = { ...state([bot("p", { primary: true })]), meeting: m }; };
+  at(null);
+  await s.load();
+  s.connect();
+  const send = (e: object) => FakeES.all[0].send({ type: "meeting", state: "running", turn: 1, turns: 4, ...e }), told = () => s.toasts.filter((t) => t.text === "A meeting started by itself.").length;
+  send({ id: 6, auto: null });
+  assert.equal(told(), 0, "you started that one");
+  send({ id: 7, auto: "before" });
+  assert.equal(told(), 1);
+  s.toasts[0].action?.run();
+  assert.deepEqual([s.meetingOpen, s.meetingId], [true, 7]);
+  s.meetingOpen = false; s.toasts = [];
+  send({ id: 7, auto: "before" }); send({ id: 7, auto: "before", turn: 2 });
+  at({ id: 7, turn: 2, turns: 4, auto: "before" });
+  await s.load();
+  send({ id: 7, auto: "before", turn: 3 });
+  assert.equal(told(), 0);
+  at({ id: 9, turn: 2, turns: 4, auto: "stuck" }); // it began while this page was away: its start is no news any more
+  await s.load();
+  send({ id: 9, auto: "stuck", turn: 3 });
+  assert.equal(told(), 0);
+});
+
 test("a meeting: where it is comes with the state and the updates; its end is told, unless it's on show", async () => {
   const s = fresh();
   routes["/api/state"] = { ...state([bot("p", { primary: true })]), meeting: { id: 7, turn: 2, turns: 4 } };

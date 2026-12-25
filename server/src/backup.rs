@@ -682,7 +682,7 @@ fn neutralize(c: &Connection) -> rusqlite::Result<()> {
          UPDATE telegram_out SET state = 'uncertain' WHERE state IN ('pending', 'sending');
          UPDATE telegram_in SET done = 1 WHERE done = 0;
          UPDATE notes SET state = 'missed' WHERE state = 'sent' AND next_id IS NULL;
-         DELETE FROM kv WHERE key LIKE 'pause:%' OR key IN ('cron_minute', 'set:night_mode');",
+         DELETE FROM kv WHERE key LIKE 'pause:%' OR key IN ('cron_minute', 'set:night_mode', 'set:meeting_auto');",
     )?;
     t.commit()
 }

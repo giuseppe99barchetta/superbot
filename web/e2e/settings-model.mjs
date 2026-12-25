@@ -9,7 +9,7 @@ const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/cs
 let bot = { id: "b1", name: "Ada", color: "#4aa3ff", shape: "circle", harness: "claude", model: null, effort: null, primary: true, hidden: false, unread: false, preview: "", working: false, active: 0, pending: [] };
 const MODELS = [{ id: "sonnet", label: "Sonnet 5.5", efforts: ["low", "medium", "high"] }, { id: "opus", label: "Opus 5.5", efforts: ["low", "medium", "high", "xhigh"] }, { id: "haiku", label: "Haiku 5.5", efforts: [] }];
 const S = (key, value, min = 1, max = 10, type = "int", source = "default") => ({ key, value, source, default: value, min, max, type });
-let settings = [S("max_workers", 3), S("max_workers_per_bot", 2), S("max_workers_per_harness", 3), S("session_days", 30, 1, 365), S("session_idle_days", 7, 1, 365), S("telegram_approvals", 1, 0, 1, "bool")];
+let settings = [S("max_workers", 3), S("max_workers_per_bot", 2), S("max_workers_per_harness", 3), S("session_days", 30, 1, 365), S("session_idle_days", 7, 1, 365), S("telegram_approvals", 1, 0, 1, "bool"), S("meeting_auto", 0, 0, 1, "bool"), S("meeting_before", 1, 0, 1, "bool"), S("meeting_stuck", 1, 0, 1, "bool"), S("meeting_auto_day", 2, 1, 5), S("meeting_auto_gap", 4, 1, 24), S("meeting_wait", 15, 10, 60)];
 const patches = [], puts = []; let sse;
 const json = (r, v) => r.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(v));
 const body = (q) => new Promise((ok) => { let d = ""; q.on("data", (c) => (d += c)); q.on("end", () => ok(d ? JSON.parse(d) : {})); });
@@ -28,6 +28,7 @@ const srv = http.createServer(async (q, r) => {
   if (u === "/api/stats") { const z = { runs: 0, input: 0, output: 0, cacheRead: 0, cacheCreate: null, costUsd: null, costUnverifiedUsd: null, apiCalls: null, compactions: null }; return json(r, { from: 0, to: 1, total: z, before: z, groups: { bot: [], model: [], harness: [], effort: [] }, perTask: { tasks: 0 }, contextBuckets: [], callsPast: {}, topSessions: [], tools: [], ends: [], odd: {}, rateLimits: [], suggestions: [] }); }
   if (u === "/api/router") return json(r, { text: "enabled = false\n", saved: false, enabled: false, valid: true, error: null, line: null, warnings: [], defaults: "", week: null, bots: [] });
   if (u === "/api/night") return json(r, { now: { state: "off" }, quota: {}, jobs: [], projects: [], log: [] });
+  if (u === "/api/meetings") return json(r, { meetings: [], rules: { on: false, today: 0, max: 2, waiting: null } });
   if (u === "/api/backups") return json(r, { dir: "backups", items: [], last: { at: null, ok: null, error: null }, next: null, lastRestore: null, disk: { free: 1e9, total: 2e9 } });
   if (u === "/api/secrets") return json(r, []);
   if (u === "/api/bots/b1/messages") return json(r, [{ id: 1, botId: "b1", role: "bot", text: "hello", question: null, error: false, fromBot: null, replyTo: null, at: Date.now() }]);
@@ -41,7 +42,7 @@ let fails = 0; const ok = (c, m) => { console.log(c ? "ok  " : "FAIL", m); if (!
 const soon = async (f) => { for (let i = 0; i < 100; i++) { if (await f()) return true; await new Promise((r) => setTimeout(r, 50)); } return false; }; // up to 5 s: how long it takes is the machine's business
 const shot = (p, n) => shots && p.screenshot({ path: path.join(shots, `${tag}-${n}.png`) });
 const br = await chromium.launch();
-const SECTIONS = ["account", "notifications", "general", "bots", "secrets", "night", "limits", "router", "recall", "stats", "tools", "backup", "updates", "diagnostics"]; // System shows only with its numbers
+const SECTIONS = ["account", "notifications", "general", "bots", "secrets", "night", "meetings", "limits", "router", "recall", "stats", "tools", "backup", "updates", "diagnostics"]; // System shows only with its numbers
 
 for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { width: 1280, height: 800 }]]) {
   const phone = name === "phone";

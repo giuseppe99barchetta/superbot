@@ -6,6 +6,8 @@
   import * as api from "../lib/api.ts";
   import { md } from "../lib/md.ts";
   import { dayTime } from "../lib/format.ts";
+  import { move } from "../lib/motion.ts";
+  import { closeDialogs } from "../lib/nav.ts";
   import { cantTalk, handover, MAX_MATERIAL, MAX_QUESTION, planLine, resting, STATE, thinking, told, usedLine } from "../lib/meeting.ts";
   import type { Meeting, MeetingPlan, MeetingRow } from "../lib/types.ts";
   import Avatar from "./Avatar.svelte";
@@ -66,7 +68,9 @@
   }
   function again() { if (!m) return; Object.assign(draft, { question: m.question, material: m.material, bots: m.bots.map((b) => b.id) }); error = ""; store.meetingId = null; }
   function give() { const to = store.primary?.id; if (!m || !to) return; const t = handover(m); dialog?.close(); store.noteToMessage(to, t, null); }
+  async function toTask(n: number) { await closeDialogs(); move("view", () => store.openTask(n)); } // closed first: on a phone that task may be right under this window
   const copy = () => navigator.clipboard.writeText(m?.minutes ?? "").then(() => (copied = true), () => (error = "Couldn't copy it."));
+  const then = $derived(m?.auto === "before" ? "mt-then" : undefined);
   const said = $derived(m ? told(m) : "");
 </script>
 
@@ -108,7 +112,7 @@
       <footer><button class="btn dlg-go" disabled={!ready} aria-describedby="mt-plan">Start</button></footer>
       {#if past?.length}
         <section class="mt-past" aria-labelledby="mt-past"><h3 id="mt-past">Past meetings</h3>
-          <ul role="list">{#each past as x (x.id)}<li><button type="button" onclick={() => (store.meetingId = x.id)}><b>{x.question}</b><span>{dayTime(x.createdAt)} · {STATE[x.state]} · {usedLine(x)}</span></button></li>{/each}</ul>
+          <ul role="list">{#each past as x (x.id)}<li><button type="button" onclick={() => (store.meetingId = x.id)}><b>{x.question}</b><span>{x.auto ? "By itself · " : ""}{dayTime(x.createdAt)} · {STATE[x.state]} · {usedLine(x)}</span></button></li>{/each}</ul>
         </section>
       {/if}
     {:else if !m}
@@ -116,6 +120,7 @@
       {:else}<div class="skeleton" aria-busy="true"></div>{/if}
     {:else}
       <p class="mt-q">{m.question}</p>
+      {#if m.auto}<p class="dlg-hint">Started by itself: {m.why}.{#if m.taskId}{" "}<button type="button" class="link" onclick={() => toTask(m!.taskId!)}>Open task #{m.taskId}</button>{/if}</p>{/if}
       {#if m.state === "running"}
         {@render turns(m)}
         <p class="mt-now">{thinking(m)}</p>
@@ -130,10 +135,11 @@
       {/if}
       <p class="dlg-hint num">{usedLine(m, m.state === "running" ? m.maxTokens : undefined)}</p>
       {#if error || failed}<p class="send-error" role="alert"><Icon name="off" /><span>{error || failed}</span></p>{/if}
+      {#if m.auto === "before" && m.state === "running"}<p class="dlg-hint" id="mt-then">The work starts when this ends.</p>{/if}
       <footer>
         {#if m.state === "running"}
-          <button type="button" class="btn" disabled={busy} onclick={() => stop(false)}>Stop</button>
-          <button type="button" class="btn dlg-go" disabled={busy || m.speaking === "minutes"} onclick={() => stop(true)}>Stop and write the minutes</button>
+          <button type="button" class="btn" disabled={busy} aria-describedby={then} onclick={() => stop(false)}>Stop</button>
+          <button type="button" class="btn dlg-go" disabled={busy || m.speaking === "minutes"} aria-describedby={then} onclick={() => stop(true)}>Stop and write the minutes</button>
         {:else}
           <button type="button" class="btn" onclick={again}>Ask again</button>
           {#if m.minutes}<button type="button" class="btn" onclick={copy}>{copied ? "Copied" : "Copy"}</button>

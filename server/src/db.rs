@@ -167,6 +167,11 @@ pub struct Task {
     pub dismissed: bool,
     /// What `botctl verdict` said while it ran: {code, note, head, dirty, at}.
     pub verdict: Option<Value>,
+    /// Why it has a meeting first (ADR 0036). None: none was asked for.
+    pub meet: Option<String>,
+    /// What came of that: "minutes", or why it started without. None: still to be known.
+    #[serde(rename = "meetEnd")]
+    pub meet_end: Option<String>,
     /// How the router picked its model: {level, model, effort, source, cap, step}. None before it starts, or not routed.
     pub route: Option<Value>,
 }
@@ -307,6 +312,11 @@ fn save_policy(tx: &Connection, text: Option<&str>, source: &str, note: Option<&
 const CHAIN_ROOT: &str = "WITH RECURSIVE up(id) AS (SELECT ?1 UNION SELECT t.continues FROM tasks t JOIN up ON t.id = up.id
     WHERE t.continues IS NOT NULL) SELECT min(id) FROM up";
 
+/// Does the task wait for its meeting (ADR 0036)? ?1: how long it may, in ms, 0 for not at all; ?2: now. From the end of what it
+/// came after. Never for longer, whatever happens to the meeting or to the clock.
+pub const MEETS: &str = "(t.meet IS NOT NULL AND t.meet_end IS NULL AND t.started_at IS NULL AND ?1 > 0
+    AND max(t.created_at, coalesce((SELECT a.finished_at FROM tasks a WHERE a.id = t.after_id), 0)) + ?1 - ?2 BETWEEN 1 AND ?1 + 60000)";
+
 /// How a task runs, as `botctl delegate` says it.
 #[derive(Clone, Default, Deserialize)]
 #[serde(default)]
@@ -349,6 +359,11 @@ pub struct Options {
     /// The line it is a step of, and whether it reviews: set by the server only.
     #[serde(skip)]
     pub line: Option<(i64, bool)>,
+    /// "yes" or "no": a meeting about how to do it first, whatever the rule says (ADR 0036).
+    pub meeting: Option<String>,
+    /// Why it has a meeting first: set by the server only.
+    #[serde(skip)]
+    pub meet: Option<String>,
 }
 
 /// A task's outcome: what to tell the asker, the "reply" message if one was queued, those of
@@ -485,6 +500,8 @@ fn task_row(r: &Row) -> rusqlite::Result<Task> {
         line: r.get("line")?,
         review: r.get("review")?,
         dismissed: r.get("dismissed")?,
+        meet: r.get("meet")?,
+        meet_end: r.get("meet_end")?,
         verdict: r.get::<_, Option<String>>("verdict")?.and_then(|j| serde_json::from_str(&j).ok()),
         route: r.get::<_, Option<String>>("route")?.and_then(|j| serde_json::from_str(&j).ok()),
     })
@@ -1006,11 +1023,12 @@ fn add_task(tx: &Connection, to: &str, from: &str, text: &str, origin: Option<i6
     let dir = o.dir.clone().unwrap_or_else(|| dirs.join(m.id.to_string()).to_string_lossy().into());
     // What a routine asks for can wait.
     let routine = request(tx, origin).is_some_and(|m| m.role == "routine");
+    let meet = if crate::meeting::wait(tx)? > 0 { o.meet.as_ref() } else { None };
     let priority = if o.urgent { 1 } else if o.night.is_some() { -2 } else { -i64::from(routine) };
     tx.execute(
-        "INSERT INTO tasks (id, bot_id, asker_id, origin_id, status, title, project, dir, repo, lock, model, after_id, continues, priority, timeout_min, created_at, kind, escalate, run_harness, line, review)
-          VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        params![m.id, to, from, origin, title(o.title.as_deref().unwrap_or(text)), o.project, dir, o.repo, o.lock, o.model, after, o.continues, priority, o.timeout, m.created_at, o.kind, o.escalate, o.run_harness, o.line.map(|l| l.0), o.line.is_some_and(|l| l.1)],
+        "INSERT INTO tasks (id, bot_id, asker_id, origin_id, status, title, project, dir, repo, lock, model, after_id, continues, priority, timeout_min, created_at, kind, escalate, run_harness, line, review, meet)
+          VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        params![m.id, to, from, origin, title(o.title.as_deref().unwrap_or(text)), o.project, dir, o.repo, o.lock, o.model, after, o.continues, priority, o.timeout, m.created_at, o.kind, o.escalate, o.run_harness, o.line.map(|l| l.0), o.line.is_some_and(|l| l.1), meet],
     )?;
     if let Some(n) = &o.night {
         crate::night::started(tx, n, m.id, m.created_at)?;
@@ -1072,7 +1090,7 @@ fn root(c: &Connection, origin: Option<i64>) -> Option<i64> {
 }
 
 /// The first line; a long one ends at a word, with "…".
-fn title(text: &str) -> String {
+pub(crate) fn title(text: &str) -> String {
     let line = text.trim().lines().next().unwrap_or("");
     if line.chars().nth(80).is_none() {
         return line.into();
@@ -1399,7 +1417,7 @@ impl Db {
                 return Err(e);
             }
         }
-        for col in ["signal TEXT", "run_harness TEXT", "night INTEGER", "resume INTEGER NOT NULL DEFAULT 0"] {
+        for col in ["signal TEXT", "run_harness TEXT", "night INTEGER", "resume INTEGER NOT NULL DEFAULT 0", "meet TEXT", "meet_end TEXT"] {
             if let Err(e) = c.execute(&format!("ALTER TABLE tasks ADD COLUMN {col}"), [])
                 && !e.to_string().contains("duplicate column")
             {
@@ -1415,7 +1433,7 @@ impl Db {
               target TEXT NOT NULL, from_value TEXT, to_value TEXT, reason TEXT NOT NULL, stats TEXT NOT NULL, base_ver INTEGER, applied_ver INTEGER, decided_at INTEGER);",
         )?;
         c.prepare("SELECT policy_ver, reason, caps, signals, shadow_level, shadow_model, shadow_effort, shadow_source, shadow_reason, cand_level, ctx_mode, switched_from, budget, escalated FROM route_log LIMIT 0")?;
-        c.prepare("SELECT signal, night FROM tasks LIMIT 0")?;
+        c.prepare("SELECT signal, night, meet, meet_end FROM tasks LIMIT 0")?;
         if fresh {
             c.execute("INSERT OR IGNORE INTO kv (key, value) VALUES ('router:fresh', 1)", [])?;
         }
@@ -1477,7 +1495,7 @@ impl Db {
         crate::projects::import_copies(&c)?;
         c.execute_batch(crate::pending::TABLE)?;
         c.execute_batch(crate::night::TABLES)?;
-        c.execute_batch(crate::meeting::TABLE)?;
+        crate::meeting::migrate(&c)?;
         Ok(Db(Mutex::new(c)))
     }
 
@@ -2120,10 +2138,20 @@ impl Db {
 
     /// Queued tasks that may start, the next one first.
     pub fn ready(&self) -> Vec<Task> {
+        self.free(&format!("NOT {MEETS}"))
+    }
+
+    /// Those that would, but for the meeting they wait for.
+    pub fn meets(&self) -> Vec<Task> {
+        self.free(MEETS)
+    }
+
+    /// The queued tasks nothing else has to end before, the next one first.
+    fn free(&self, and: &str) -> Vec<Task> {
         let c = self.c();
         let mut s = c.prepare(&format!("{GET_TASK} WHERE t.status = 'queued' AND m.id IS NOT NULL
-            AND (t.after_id IS NULL OR t.after_id IN (SELECT id FROM tasks WHERE status = 'done')) ORDER BY t.priority DESC, t.id")).unwrap();
-        s.query_map([], task_row).unwrap().filter_map(Result::ok).collect()
+            AND (t.after_id IS NULL OR t.after_id IN (SELECT id FROM tasks WHERE status = 'done')) AND {and} ORDER BY t.priority DESC, t.id")).unwrap();
+        s.query_map([crate::meeting::wait(&c).unwrap_or(0), now()], task_row).unwrap().filter_map(Result::ok).collect()
     }
 
     /// Open tasks whose message went away with its Bot.
@@ -2135,7 +2163,9 @@ impl Db {
     pub fn start_task(&self, id: i64, harness: &str, dir: &str) -> rusqlite::Result<bool> {
         let mut c = self.c();
         let tx = c.transaction()?;
+        // One that waited for a meeting, and has no word on it, went on without: from here on the minutes come too late.
         let sql = "UPDATE tasks SET status = 'running', started_at = ?, dir = ?, harness = ?3,
+                     meet_end = CASE WHEN meet IS NOT NULL THEN coalesce(meet_end, 'It had waited long enough, or such meetings were turned off') END,
                      session_id = CASE WHEN harness = ?3 THEN session_id END WHERE id = ?4 AND status = 'queued'";
         if tx.execute(sql, params![now(), dir, harness, id])? == 0 {
             return Ok(false);

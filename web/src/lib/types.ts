@@ -156,7 +156,9 @@ export interface Task {
   steers?: boolean; // while running: it still reads notes
   updatedAt: number;
   waitsFor?: number | null;
-  waitsWhy?: "memory" | "cpu" | "turn" | null; // queued only for room on the machine; an older server leaves it out
+  waitsWhy?: "memory" | "cpu" | "turn" | "meeting" | null; // queued only for room on the machine, or for its meeting; an older server leaves it out
+  meet?: string | null; // why a meeting was to come first (ADR 0036); an older server leaves it out
+  meetEnd?: string | null; // "minutes": it got them; else why it goes without
   costUsd?: number | null; // API-equivalent, all runs of the task since the cost was verified; an older server leaves it out
   costUnverifiedUsd?: number | null; // older runs, which counted a session's earlier runs again: at most this
   draft?: string | null; // the live answer tail, only while running
@@ -191,6 +193,7 @@ export interface TaskDetail extends Omit<Task, "phase" | "updatedAt" | "waitsFor
   result: string | null;
   usage: UsageTotals | null;
   changes?: boolean; // it has a repository of its own: GET /api/tasks/{id}/changes (user only)
+  meetingId?: number | null; // the meeting that came first
   chainOver?: { root: number; chainUsd: number; hardUsd: number } | null; // over its hard budget now (user only)
 }
 
@@ -291,6 +294,9 @@ export interface StateResponse {
 export interface MeetingAt { id: number; turn: number; turns: number }
 export interface MeetingRow {
   id: number;
+  auto?: "before" | "stuck" | null; // it started by itself (ADR 0036): before the work `taskId`, or when that was stuck. null: you asked
+  why?: string | null;
+  taskId?: number | null;
   question: string;
   bots: { id: string; name: string }[]; // as they were: one may be deleted since
   state: "running" | "done" | "stopped" | "failed" | "interrupted";
@@ -301,6 +307,8 @@ export interface MeetingRow {
   endedAt: number | null;
 }
 export interface MeetingTurn { bot: string; name: string; round: number; text: string; /** It said more than was kept. */ cut: boolean; /** Why it said nothing. */ error: string | null; tokens: number; costUsd: number | null }
+/** Those that start by themselves today. `waiting`: why the last that could have started didn't, or null. */
+export interface MeetingRules { on: boolean; today: number; max: number; waiting: string | null }
 /** GET /api/meetings/{id} */
 export interface Meeting extends MeetingRow { material: string; turns: MeetingTurn[]; minutes: string | null; maxTokens: number; speaking: string | "minutes" | null }
 /** The most a meeting may use; no cost: a model isn't set, or its price isn't known. */
@@ -403,7 +411,7 @@ export type ServerEvent =
   | { type: "projects" }
   | { type: "pending" }
   | { type: "night" }
-  | ({ type: "meeting"; state: MeetingRow["state"] } & MeetingAt)
+  | ({ type: "meeting"; state: MeetingRow["state"]; auto?: MeetingRow["auto"] } & MeetingAt)
   | { type: "ping" } // every 30 s: the stream is alive
   | { type: "resync" };
 

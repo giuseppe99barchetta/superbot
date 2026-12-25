@@ -25,6 +25,8 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
       --review BOT     With --repo, --dir, or --continue: that Bot reviews the work when it's done. Fixes and more reviews (3 at
                        most) go on by themselves; you get one message, at the end. What waits with --after waits for the approval.
                        To go on after a stop: --continue ID --review BOT
+      --meeting yes|no Two Bots talk over how to do it before it starts, or not, whatever the server's rule says. Only if the user
+                       turned such meetings on, and within their limits. The work waits for them, but not for long
       --timeout MIN    Stop it after MIN minutes. Default: the server's limit (RUN_TIMEOUT_MINUTES)
       --kind K         What it is, so the model router picks the model: security, concurrency, migration, protocol,
                        feature, bugfix, ui, docs, test, report, deploy, review, research, mechanical
@@ -171,10 +173,12 @@ fn delegate_options<'a>(args: &[&'a str]) -> Result<(String, [&'a str; 2]), Stri
     while let Some(arg) = it.next() {
         let value = match *arg {
             "--urgent" | "--escalate" => "true".to_string(),
-            "--title" | "--project" | "--dir" | "--repo" | "--lock" | "--model" | "--after" | "--continue" | "--timeout" | "--kind" | "--signal" | "--review" => {
+            "--title" | "--project" | "--dir" | "--repo" | "--lock" | "--model" | "--after" | "--continue" | "--timeout" | "--kind" | "--signal" | "--review" | "--meeting" => {
                 let v = it.next().ok_or(format!("{arg} needs a value"))?;
                 if *arg == "--timeout" {
                     v.parse::<i64>().map_err(|_| "--timeout needs a number of minutes".to_string())?.to_string()
+                } else if *arg == "--meeting" && !matches!(*v, "yes" | "no") {
+                    return Err("--meeting takes yes or no".into());
                 } else if matches!(*arg, "--after" | "--continue") {
                     v.trim_start_matches('#').parse::<i64>().map_err(|_| format!("{arg} needs a task number"))?.to_string()
                 } else {
@@ -664,7 +668,8 @@ mod tests {
     #[test]
     fn timeout_is_a_number_of_minutes() {
         assert_eq!(delegate_options(&["--timeout", "30", "Ben", "go"]).unwrap(), (",\"timeout\":30".into(), ["Ben", "go"]));
-        for bad in [&["--timeout", "soon", "Ben", "go"][..], &["--timeout", "1.5", "Ben", "go"], &["Ben", "go", "--timeout"]] {
+        assert_eq!(delegate_options(&["Ben", "go", "--meeting", "yes"]).unwrap(), (",\"meeting\":\"yes\"".into(), ["Ben", "go"]));
+        for bad in [&["--timeout", "soon", "Ben", "go"][..], &["--meeting", "maybe", "Ben", "go"], &["Ben", "go", "--meeting"], &["--timeout", "1.5", "Ben", "go"], &["Ben", "go", "--timeout"]] {
             assert!(delegate_options(bad).is_err(), "{bad:?}");
         }
     }

@@ -11,8 +11,9 @@
   import * as notify from "../lib/notify.ts";
   import * as push from "../lib/push.ts";
   import { HARNESS_NAMES, money, parseBudget } from "../lib/format.ts";
+  import { rulesLine } from "../lib/meeting.ts";
   import type { Snippet } from "svelte";
-  import type { Setting, SettingsView, Tools } from "../lib/types.ts";
+  import type { MeetingRules, Setting, SettingsView, Tools } from "../lib/types.ts";
   import type { IconName } from "../lib/icons.ts";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
@@ -53,6 +54,7 @@
     ["bots", "Bots & models", "star", "Model, effort, context", "Bots"],
     ["secrets", "Secrets", "key", "Keys saved for your Bots", "Bots"],
     ["night", "Night work", "clock", "Jobs for while you are away", "Bots"],
+    ["meetings", "Meetings", "chat", "When Bots may start one by themselves", "Bots"],
     ["limits", "Limits", "users", "Parallel work, daily budget", "Bots"],
     ["router", "Model router", "bolt", "Pick the model for each task", "Bots"],
     ["system", "System", "monitor", "Memory, CPU and who uses them", "Advanced & info"],
@@ -63,7 +65,7 @@
     ["updates", "Updates", "down", "This server's version", "Advanced & info"],
     ["diagnostics", "Diagnostics", "sliders", "Layout numbers and navigation log for a bug report", "Advanced & info"],
   ];
-  const SECTIONS = $derived(ALL_SECTIONS.filter(([k]) => (k !== "account" && k !== "stats" && k !== "backup" && k !== "router" && k !== "secrets" && k !== "night") || store.password) // no password, no login to end
+  const SECTIONS = $derived(ALL_SECTIONS.filter(([k]) => (k !== "account" && k !== "stats" && k !== "backup" && k !== "router" && k !== "secrets" && k !== "night" && k !== "meetings") || store.password) // no password, no login to end
     .filter(([k]) => k !== "system" || health.data?.system || store.settingsSection === "system")); // open already: a failed read of the health doesn't close it
   const GROUPS = $derived([...new Set(SECTIONS.map((x) => x[4]))].map((g) => [g, SECTIONS.filter((x) => x[4] === g)] as const));
   const shown = (s: string) => store.settingsSection === s;
@@ -115,6 +117,25 @@
     ["backup_keep", "Keep", "How many automatic copies to keep; older ones are deleted. Recommended 7."],
   ];
   const SOURCE: Record<string, string> = { env: "from .env", default: "default" };
+
+  // ---- Meetings that start by themselves (ADR 0036) ----
+  const MEET_WHEN: [string, string, string][] = [
+    ["meeting_before", "Before big or important work", "Two Bots agree on the approach first. The work waits for them, NN minutes at most, and gets their minutes."],
+    ["meeting_stuck", "When work is stuck", "After three refused reviews, a blocked job, or two failures. Nothing starts without you."],
+  ];
+  const MEET_STEPS: [string, string, string][] = [
+    ["meeting_auto_day", "At most a day", "Both reasons together; those you ask for don't count. Recommended 2."],
+    ["meeting_auto_gap", "Hours between two", "The least time from one to the next. Recommended 4."],
+    ["meeting_wait", "Longest wait (minutes)", "Then the work starts anyway, without minutes. Recommended 15."],
+  ];
+  let rules = $state<MeetingRules | null>(null), rulesError = $state(""), rulesAsked = 0;
+  async function loadRules() {
+    const n = ++rulesAsked;
+    rulesError = "";
+    try { const r = await api.getMeetings(); if (n === rulesAsked) rules = r.rules ?? null; } catch (err) { if (n === rulesAsked) rulesError = err instanceof Error ? err.message : String(err); }
+  }
+  // Opened, changed, or a meeting began or ended. Saving here counts too: the server tells every page.
+  $effect(() => { void store.settingsRev; void store.meetingRev; if (store.settingsOpen && shown("meetings") && store.password) loadRules(); });
 
   // ---- Notifications ----
   // With Web Push (a PWA on iOS, Android, desktop) one switch turns the server's pushes on for this device; elsewhere the old local one.
@@ -296,6 +317,11 @@
       {#if store.password}{@render serverPart(night)}{/if}
     </section>
 
+    <section id="set-meetings" class="set-sec" hidden={!store.password || !shown("meetings")} aria-label="Meetings">
+      {@render head("Meetings", "Two Bots talk a question over and write the minutes. You can always start one from the Bridge")}
+      {#if store.password}{@render serverPart(meetings)}{/if}
+    </section>
+
     <section id="set-account" class="set-sec" hidden={!store.password || !shown("account")} aria-label="Account">
       {@render head("Account", "Sign-ins, saved on the server")}
       <div class="field-switch">
@@ -433,6 +459,27 @@
 {/snippet}
 
 {#snippet night()}<Night active={store.settingsOpen && shown("night")} {setting} {save} {note} {steps} />{/snippet}
+
+{#snippet meetings()}
+  {@const auto = setting("meeting_auto")}
+  {#if auto}
+    <div class="field-switch">
+      <label for="set-meeting_auto"><b>Start meetings by themselves</b><span>By fixed rules: deciding uses no tokens. They only talk and propose.</span>{@render note(auto)}</label>
+      <input type="checkbox" role="switch" id="set-meeting_auto" checked={!!auto.value} onchange={(e) => save(auto, e.currentTarget.checked, e.currentTarget)} />
+    </div>
+    {#each MEET_WHEN as [k, title, sub] (k)}{@const s = setting(k)}{#if s}
+      <div class="field-switch">
+        <label for="set-{k}"><b>{title}</b><span>{sub.replace("NN", String(setting("meeting_wait")?.value ?? 15))}</span>{#if k === "meeting_stuck" && setting("meeting_before")?.value && setting("meeting_auto_day")?.value === 1}<span>With one a day it never starts: that one is kept for big or important work.</span>{/if}{@render note(s)}</label>
+        <input type="checkbox" role="switch" id="set-{k}" checked={!!s.value} disabled={!auto.value} onchange={(e) => save(s, e.currentTarget.checked, e.currentTarget)} />
+      </div>
+    {/if}{/each}
+    {@render steps(MEET_STEPS)}
+    {#if store.bots.filter((b) => b.talks).length < 2}<p class="fine">None can start now: it takes two Bots that can turn their tools off, as those on Claude Code.</p>{/if}
+    <p class="fine" role="status">{rules ? rulesLine(rules) : rulesError ? "" : "Loading…"}</p>
+    {#if rulesError}<p class="d-empty">Couldn't load how it stands: {rulesError}. <button type="button" class="link" onclick={loadRules}>Try again</button></p>{/if}
+    <p class="fine">About 55K tokens each, never over 120K.</p>
+  {/if}
+{/snippet}
 
 {#snippet backupSettings()}
   {@render steps(BACKUP)}

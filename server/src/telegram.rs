@@ -867,9 +867,10 @@ fn stop_card() -> Reply {
     )])
 }
 
-/// The confirmed /stop: cancels every open task, as `botctl cancel` does, stops the meeting at work without its minutes, and switches the routines and night work off.
+/// The confirmed /stop: cancels every open task, as `botctl cancel` does, stops the meeting at work without its minutes, and switches the routines, night work and the meetings that start by themselves off.
 fn stop_all(app: &Arc<App>) -> String {
-    if crate::settings::get(&app.db, "night_mode") != 0 && app.save_settings(&[("night_mode", Some(0))]).is_ok() {
+    let on: Vec<_> = ["night_mode", "meeting_auto"].into_iter().filter(|k| crate::settings::get(&app.db, k) != 0).map(|k| (k, Some(0))).collect();
+    if !on.is_empty() && app.save_settings(&on).is_ok() {
         crate::night::WAKE.notify_one(); // or it would start the next job
         app.send(json!({ "type": "settings" }));
     }

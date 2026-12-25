@@ -3281,7 +3281,7 @@ fn settings_are_for_the_logged_in_user_only() {
 fn a_saved_setting_wins_over_the_env_until_removed() {
     let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("MAX_WORKERS", "5")]);
     let v = s.json("GET", "/api/settings", Value::Null);
-    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("context_profiles"), json!("prompt_updates"), json!("live_notes"), json!("parallel_after"), json!("push_approval"), json!("push_reply"), json!("push_failed"), json!("push_done"), json!("backup_hours"), json!("backup_keep"), json!("backup_attachments"), json!("compact_tokens"), json!("night_mode"), json!("night_from"), json!("night_to"), json!("night_reserve_5h"), json!("night_reserve_week"), json!("night_jobs"), json!("night_minutes"), json!("night_budget"), json!("night_commit"), json!("night_report"), json!("office")]);
+    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("context_profiles"), json!("prompt_updates"), json!("live_notes"), json!("parallel_after"), json!("push_approval"), json!("push_reply"), json!("push_failed"), json!("push_done"), json!("backup_hours"), json!("backup_keep"), json!("backup_attachments"), json!("compact_tokens"), json!("night_mode"), json!("night_from"), json!("night_to"), json!("night_reserve_5h"), json!("night_reserve_week"), json!("night_jobs"), json!("night_minutes"), json!("night_budget"), json!("night_commit"), json!("night_report"), json!("office"), json!("meeting_auto"), json!("meeting_before"), json!("meeting_stuck"), json!("meeting_auto_day"), json!("meeting_auto_gap"), json!("meeting_wait")]);
     assert_eq!(setting(&s, "session_days"), json!({ "key": "session_days", "value": 30, "source": "default", "default": 30, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "session_idle_days"), json!({ "key": "session_idle_days", "value": 7, "source": "default", "default": 7, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "max_workers"), json!({ "key": "max_workers", "value": 5, "source": "env", "default": 5, "min": 0, "max": 6, "type": "int" }));
@@ -5586,7 +5586,7 @@ fn a_context_profile_limits_what_claude_loads_and_tells_the_bot() {
     assert!(chat.contains("--tools Bash,Read,WebFetch,WebSearch --strict-mcp-config --disable-slash-commands"), "{chat}");
     // The Bot's session already has its first instructions: the limit reaches it as an update, like any rule.
     assert!(s.raw_runs(&b)[1].contains("Your tools are limited to: Bash, Read, WebFetch, WebSearch"), "{}", s.raw_runs(&b)[1]);
-    assert_eq!(s.json("PUT", "/api/settings", json!({ "context_profiles": false }))["settings"].as_array().unwrap().len(), 30);
+    assert_eq!(s.json("PUT", "/api/settings", json!({ "context_profiles": false }))["settings"].as_array().unwrap().len(), 36);
     assert!(!run("three").contains("--tools"));
     assert_eq!(s.json("PATCH", &format!("/api/bots/{b}"), json!({ "profile": "full" }))["profile"], Value::Null);
 }
@@ -6200,7 +6200,7 @@ fn a_backup_restores_on_another_server() {
         .unwrap()
         .execute_batch("INSERT INTO telegram_out (source, part, text) VALUES (1, 0, 'never sent'); INSERT INTO telegram_in (update_id, body) VALUES (5, '{}');")
         .unwrap();
-    a.json("PUT", "/api/settings", json!({ "backup_attachments": true, "night_mode": 2, "night_jobs": 5 }));
+    a.json("PUT", "/api/settings", json!({ "backup_attachments": true, "night_mode": 2, "night_jobs": 5, "meeting_auto": true }));
     let it = a.json("POST", "/api/backups", Value::Null)["item"].clone();
     let name = it["name"].as_str().unwrap();
     assert_eq!((it["kind"].as_str(), it["attachments"].as_bool()), (Some("manual"), Some(true)));
@@ -6264,6 +6264,7 @@ fn a_backup_restores_on_another_server() {
     assert_eq!(one("SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'searchable'"), 1);
     assert!(b.starts(&ada).is_empty(), "nothing of the backup ran again");
     assert_eq!(["night_mode", "night_jobs"].map(|k| setting(&b, k)["value"].clone()), [json!(0), json!(5)], "night work never starts from a copy");
+    assert_eq!(setting(&b, "meeting_auto")["value"], json!(0), "nor do meetings");
     until("the restored data indexed", || recall(&b, "remember") == 1);
     assert_eq!(recall(&b, "primamarker"), 0, "nothing of the index before the restore");
     assert!(b.read("stderr").contains("recall: rebuild (restored)"));
@@ -11525,7 +11526,7 @@ fn a_meeting_is_the_users_and_takes_a_place() {
     let mine: Vec<_> = runs.iter().filter(|r| r["run"] == -id).map(|r| (r["bot"].as_str().unwrap(), r["to"].is_null())).collect();
     assert_eq!(mine, [(a.as_str(), false), (b.as_str(), true)], "the day has its turns");
     let now = |auth: &str| serde_json::from_str::<Value>(&s.http_as("GET", "/api/state", auth, Value::Null).1).unwrap()["meeting"].clone();
-    assert_eq!((now(USER), now(&bearer)), (json!({ "id": id, "turn": 2, "turns": 4 }), Value::Null));
+    assert_eq!((now(USER), now(&bearer)), (json!({ "id": id, "turn": 2, "turns": 4, "auto": null }), Value::Null));
     let (code, why) = refused(open);
     assert!(code == 409 && why.contains("Another meeting"), "{code} {why}");
     let task = s.delegate(&main, &["Ben", "a-task"]);
@@ -11599,4 +11600,478 @@ fn telegrams_stop_ends_a_meeting() {
     let m = s.met(id);
     assert_eq!((&m["state"], &m["minutes"]), (&json!("stopped"), &Value::Null));
     until("the answer", || s.read("curl-log").contains("riunione fermata"));
+}
+
+// Meetings that start by themselves (ADR 0036)
+
+/// Ben, Rev and Cat sit down and work: `meet` is what they do in a meeting, `work` as a task. The user's switch is on, the plan has room.
+struct Auto {
+    s: Server,
+    a: String,
+    b: String,
+    r: String,
+    c: String,
+    repo: String,
+}
+
+const MEET: &str = r#"case $WHO in minutes) reply "THE-MINUTES" 500;; *) reply "I say $WHO" 1000;; esac"#;
+
+fn auto_with(dir: PathBuf, envs: &[(&'static str, &'static str)], telegram: bool) -> Auto {
+    std::fs::write(dir.join("bin/claude"), FAKE_HARNESS.replacen('\n', &format!("\n{NIGHT_CLAUDE}"), 1)).unwrap();
+    let envs = [&[("AUTH_PASSWORD", "pw"), ("LIMITS_CACHE_SECS", "0")], envs].concat();
+    let s = if telegram { telegram_with(dir, &envs) } else { Server::with(dir, &envs) };
+    s.usage(10, 20);
+    bot_auth(&s);
+    let (a, repo) = (s.primary(), s.repo("code"));
+    let [b, r, c] = ["Ben", "Rev", "Cat"].map(|n| s.bot(n));
+    let x = Auto { s, a, b, r, c, repo };
+    x.scripts(MEET, "say did");
+    x.s.json("PUT", "/api/settings", json!({ "meeting_auto": true }));
+    x
+}
+
+fn auto() -> Auto {
+    auto_with(new_dir(), &[], false)
+}
+
+impl Auto {
+    fn scripts(&self, meet: &str, work: &str) {
+        for (bot, work) in [(&self.a, "say ok"), (&self.b, work), (&self.r, "botctl verdict approved fine > /dev/null; say reviewed"), (&self.c, "say spec")] {
+            self.does(bot, meet, work);
+        }
+    }
+
+    fn does(&self, bot: &str, meet: &str, work: &str) {
+        self.s.script(bot, &format!("case $BOT_RUN in -*) {TALK}\n{meet};; *) {work};; esac"));
+    }
+
+    /// An important work of Ben's, with these options too.
+    fn work(&self, name: &str, more: &[&str]) -> i64 {
+        self.s.delegate(&self.a, &[&["--repo", &self.repo, "--kind", "security"], more, &["Ben", name]].concat())
+    }
+
+    fn meetings(&self) -> Vec<Value> {
+        self.s.json("GET", "/api/meetings", Value::Null)["meetings"].as_array().unwrap().clone()
+    }
+
+    #[track_caller]
+    fn started(&self, task: i64) -> Value {
+        until(&format!("task {task} at work or done"), || self.s.json_task(task)["startedAt"].is_i64());
+        self.s.json_task(task)
+    }
+
+    /// The meetings so far don't count any more for the hours between two.
+    fn forget(&self) {
+        self.s.exec("UPDATE meetings SET created_at = 1", []);
+    }
+
+    /// The loop, and the queue, look again now.
+    fn look(&self) {
+        self.s.json("PUT", "/api/settings", json!({ "meeting_auto_day": 2 }));
+    }
+
+    fn task_count(&self) -> i64 {
+        self.s.count("SELECT count(*) FROM tasks")
+    }
+
+    /// Everything of the requests so far happened 20 minutes earlier.
+    fn age(&self) {
+        self.s.idle();
+        self.s.exec("UPDATE messages SET created_at = created_at - 1200000", []);
+        self.s.exec("UPDATE tasks SET created_at = created_at - 1200000, started_at = started_at - 1200000, finished_at = finished_at - 1200000", []);
+    }
+}
+
+/// AC1, AC5, AC6, AC11, AC24: off, it is as before; on, the work waits for the minutes and gets them after the result it came after.
+#[test]
+fn a_big_work_waits_for_its_meeting() {
+    let x = auto();
+    let s = &x.s;
+    s.json("PUT", "/api/settings", json!({ "meeting_auto": false }));
+    let t = x.started(x.work("as before", &[]));
+    assert_eq!((&t["meet"], &t["meetEnd"], &t["meetingId"]), (&Value::Null, &Value::Null, &Value::Null));
+    s.idle();
+    assert!(x.meetings().is_empty() && !s.dir.join("usage-runs").exists(), "nothing was started, not even to read the limits");
+    s.json("PUT", "/api/settings", json!({ "meeting_auto": true }));
+
+    let seen = updates(s);
+    x.scripts(&format!("mark talking; await talk; {MEET}"), "say did");
+    s.script(&x.c, "mark spec-on; await spec-go; say SPEC-RESULT");
+    let spec = s.delegate(&x.a, &["Cat", "write the spec"]);
+    s.await_mark("spec-on");
+    let out = s.ok(&x.a, &["delegate", "--after", &spec.to_string(), "--repo", &x.repo, "--kind", "migration", "--review", "Rev", "Ben", "MOVE-THE-DATA"]);
+    let work = task_id(&out);
+    assert!(out.contains("A meeting about how to do it may come first; it starts within 15 minutes anyway."), "{out}");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(x.meetings().is_empty(), "nothing before the spec is there");
+    s.mark("spec-go");
+    s.await_mark("talking");
+    let list = s.json("GET", "/api/tasks?all=1", Value::Null);
+    let t = list.as_array().unwrap().iter().find(|t| t["id"] == work).unwrap();
+    assert_eq!((&t["status"], &t["waitsWhy"], &t["meet"], &t["meetEnd"]), (&json!("queued"), &json!("meeting"), &json!("It's migration work"), &Value::Null));
+    assert_eq!(s.json("GET", "/api/state", Value::Null)["meeting"]["auto"], "before");
+    let load = s.json("GET", "/api/load", Value::Null).to_string();
+    assert!(load.contains("\"waits\":{}"), "it isn't room it waits for: {load}");
+    s.mark("talk");
+    s.delivered_later(&x.a, work + 1);
+    let m = &x.meetings()[0];
+    let m = s.met(m["id"].as_i64().unwrap());
+    assert_eq!((&m["state"], &m["auto"], &m["why"], &m["taskId"]), (&json!("done"), &json!("before"), &json!("It's migration work"), &json!(work)));
+    assert_eq!(said(&m).iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["Ben", "Rev", "Ben", "Rev"], "who does it and who reviews it");
+    let material = m["material"].as_str().unwrap();
+    assert!(material.contains("SPEC-RESULT") && material.contains("MOVE-THE-DATA"), "{material}");
+    let t = s.json_task(work);
+    assert_eq!((&t["meetEnd"], &t["meetingId"]), (&json!("minutes"), &m["id"]));
+    let runs = s.runs(&x.b);
+    let mine = runs.iter().find(|p| p.starts_with(&format!("(Task #{work} "))).unwrap();
+    let at = |what: &str| mine.find(what).unwrap_or_else(|| panic!("no {what}: {mine}"));
+    assert!(at("SPEC-RESULT") < at("Ben and Rev talked it over") && at("talked it over") < at("THE-MINUTES") && at("THE-MINUTES") < at("Your task:") && at("Your task:") < at("MOVE-THE-DATA"));
+    let review = s.runs(&x.r).into_iter().find(|p| p.starts_with(&format!("(Task #{} ", work + 1))).unwrap();
+    assert!(review.contains("MOVE-THE-DATA") && !review.contains("THE-MINUTES") && !review.contains("talked it over"), "{review}");
+    let args = s.read("args");
+    assert!(args.contains("The server asked the question by a rule of") && args.contains("Write in the language of the user's request quoted"), "{args}");
+    // Neither a bubble nor a word of it in the events.
+    assert!(s.role(&x.a, "bot").iter().all(|m| !m["text"].as_str().unwrap().contains("THE-MINUTES")));
+    let events: Vec<_> = seen.lock().unwrap().iter().filter(|e| e["type"] == "meeting").cloned().collect();
+    assert!(!events.is_empty() && events.iter().all(|e| e["auto"] == "before" && e.as_object().unwrap().len() == 6), "{events:?}");
+}
+
+/// AC4, AC8, AC15-AC17: what lets the work go at once, and why. The same work without that brake has its meeting.
+#[test]
+fn a_brake_lets_the_work_start_at_once() {
+    let x = auto();
+    let s = &x.s;
+    let mut n = 0;
+    let mut go = |more: &[&str]| {
+        n += 1;
+        let t = x.work(&format!("work {n}"), more);
+        until("it started", || x.started(t)["meetEnd"].is_string());
+        s.idle();
+        until("no meeting", || s.json("GET", "/api/state", Value::Null)["meeting"].is_null());
+        let t = s.json_task(t);
+        assert!(x.meetings().iter().all(|m| m["state"] != "failed"), "{:?}", x.meetings()[0]);
+        (t["meetEnd"].as_str().unwrap().to_string(), t["meetingId"].is_i64())
+    };
+    let ok = ("minutes".to_string(), true);
+    assert_eq!(go(&[]), ok);
+    let (why, met) = go(&["--meeting", "yes"]);
+    assert!(!met && why.contains("less than 4 hours ago"), "a Bot can't go over the user's limits: {why}");
+    assert_eq!(s.json("GET", "/api/meetings", Value::Null)["rules"], json!({ "on": true, "today": 1, "max": 2, "waiting": why }));
+    x.forget();
+    assert_eq!(go(&[]), ok);
+    // One for a stuck request, and one of the user's, don't count for the hours; the first counts for the day.
+    x.forget();
+    let old = "INSERT INTO meetings (question, bots, state, created_at, auto, thread_id) VALUES ('q', '[]', 'done', ?, ?, ?)";
+    s.exec(old, rusqlite::params![db_now(), "stuck", 900_001]);
+    s.exec(old, rusqlite::params![db_now(), None::<String>, 900_002]);
+    assert_eq!(go(&[]), ok);
+    s.exec("UPDATE meetings SET created_at = 1 WHERE auto = 'before'", []);
+    s.exec(old, rusqlite::params![db_now(), "stuck", 900_003]);
+    let (why, met) = go(&["--meeting", "yes"]);
+    assert!(!met && why.contains("most meetings for one day"), "{why}");
+}
+
+/// AC8, AC16: the plan's room, a key that could be billed, and who can sit down.
+#[test]
+fn meetings_by_themselves_leave_the_plan_room() {
+    let end = |x: &Auto| {
+        let t = x.work("work", &[]);
+        until("it started", || x.started(t)["meetEnd"].is_string());
+        let why = x.s.json_task(t)["meetEnd"].as_str().unwrap().to_string();
+        assert_eq!(why == "minutes", !x.meetings().is_empty(), "{why}");
+        if why != "minutes" {
+            assert_eq!(x.s.json("GET", "/api/meetings", Value::Null)["rules"]["waiting"], json!(why));
+        }
+        why
+    };
+    for (five, week, want) in [(79, 79, "minutes"), (80, 20, "80% of its 5 hours"), (20, 80, "80% of its week")] {
+        let x = auto();
+        x.s.usage(five, week);
+        assert!(end(&x).contains(want), "{five} {week}");
+    }
+    let x = auto();
+    std::fs::remove_file(x.s.dir.join("usage")).unwrap();
+    assert!(end(&x).contains("usage limits aren't known"));
+    let x = auto_with(new_dir(), &[("ANTHROPIC_API_KEY", "k")], false);
+    assert!(end(&x).contains("cost money"));
+    let x = auto();
+    x.s.exec("UPDATE bots SET harness = 'codex' WHERE id = ?", [&x.b]);
+    assert!(end(&x).contains("aren't two Bots"), "only who asked can sit down");
+}
+
+/// AC2, AC7, AC9, AC18, AC19: however the meeting ends, the work starts once, and has the minutes only if they are there.
+#[test]
+fn however_a_meeting_ends_the_work_starts_once() {
+    let mut x = auto();
+    let slow = format!("mark at; await go; {MEET}");
+    let reset = |x: &Auto, meet: &str| {
+        for f in ["at", "go"] {
+            let _ = std::fs::remove_file(x.s.dir.join(f));
+        }
+        x.forget();
+        x.scripts(meet, "say did");
+    };
+    let stop = |x: &Auto, minutes: bool| {
+        let id = x.meetings()[0]["id"].as_i64().unwrap();
+        x.s.json("POST", &format!("/api/meetings/{id}/stop"), json!({ "minutes": minutes }));
+    };
+    // What happens to it once its first turn is on; how the work ends its wait.
+    type Then<'a> = &'a dyn Fn(&mut Auto, i64);
+    let cases: [(&str, &str, Then); 7] = [
+        ("stopped", "Its meeting was stopped", &|x, _| stop(x, false)),
+        ("stopped with minutes", "minutes", &|x, _| {
+            let id = x.meetings()[0]["id"].as_i64().unwrap();
+            x.s.mark("go");
+            until("someone spoke", || !x.s.meeting(id)["turns"].as_array().unwrap().is_empty() || x.s.meeting(id)["state"] != "running");
+            let _ = x.s.http("POST", &format!("/api/meetings/{id}/stop"), json!({ "minutes": true }));
+        }),
+        ("a restart", "The server restarted during its meeting", &|x, _| {
+            x.s.restart("KILL");
+            bot_auth(&x.s);
+        }),
+        ("the wait is over", "waited long enough", &|x, t| {
+            x.s.exec("UPDATE tasks SET created_at = created_at - 901000 WHERE id = ?", [t]);
+            x.look();
+        }),
+        ("switched off", "were turned off", &|x, _| _ = x.s.json("PUT", "/api/settings", json!({ "meeting_before": false }))),
+        ("all switched off", "were turned off", &|x, _| _ = x.s.json("PUT", "/api/settings", json!({ "meeting_auto": false }))),
+        ("cancelled", "", &|x, t| _ = x.s.ok(&x.a, &["cancel", &t.to_string()])),
+    ];
+    for (what, want, then) in cases {
+        reset(&x, &slow);
+        let t = x.work(what, &[]);
+        x.s.await_mark("at");
+        let (code, why) = x.s.http("POST", "/api/meetings", json!({ "question": "Q?", "bots": [x.b, x.c] }));
+        assert!(code == 409 && why.contains("Another meeting"), "{what}: {why}");
+        then(&mut x, t);
+        if want.is_empty() {
+            assert_eq!(x.s.task(t).0, "cancelled");
+        } else {
+            let end = x.started(t)["meetEnd"].as_str().unwrap().to_string();
+            assert!(end.contains(want), "{what}: {end}");
+        }
+        x.s.mark("go");
+        let id = x.meetings()[0]["id"].as_i64().unwrap();
+        let m = x.s.met(id);
+        assert!(m["turns"].as_array().unwrap().len() < 4, "{what}: nobody speaks after it: {m}");
+        x.s.idle();
+        let t = x.s.json_task(t);
+        assert_eq!((t["meetEnd"] == "minutes", m["minutes"].is_string()), (want == "minutes", want == "minutes"), "{what}: {m}");
+        let mine: Vec<_> = x.s.runs(&x.b).into_iter().filter(|p| p.starts_with(&format!("(Task #{} ", t["id"]))).collect();
+        assert_eq!((mine.len(), mine.iter().any(|p| p.contains("THE-MINUTES"))), (usize::from(!want.is_empty()), want == "minutes"), "{what}");
+        assert_eq!(x.s.count(&format!("SELECT count(*) FROM meetings WHERE task_id = {}", t["id"])), 1, "{what}");
+        x.s.json("PUT", "/api/settings", json!({ "meeting_auto": true, "meeting_before": true, "meeting_auto_day": 5 }));
+    }
+    // It fails: nobody could speak.
+    reset(&x, "clean; echo no >&2; exit 1");
+    let t = x.work("failed", &[]);
+    assert_eq!(x.started(t)["meetEnd"], "Its meeting failed");
+}
+
+/// AC8, AC18: a meeting of the user's is on: the work's waits for it, and with little time left the work goes without.
+#[test]
+fn a_meeting_by_itself_waits_for_the_users() {
+    let x = auto();
+    x.scripts(&format!("mark at; await go; {MEET}"), "say did");
+    x.s.meet(&[&x.b, &x.c]);
+    x.s.await_mark("at");
+    let (one, two) = (x.work("one", &[]), x.work("two", &[]));
+    until("why it waits", || x.s.json("GET", "/api/meetings", Value::Null)["rules"]["waiting"] == "Another meeting is going on");
+    x.s.exec("UPDATE tasks SET created_at = created_at - 660000 WHERE id = ?", [two]);
+    x.look();
+    assert_eq!(x.started(two)["meetEnd"], "No place came free in time");
+    assert_eq!(x.s.json_task(one)["status"], "queued");
+    x.s.mark("go");
+    assert_eq!(x.started(one)["meetEnd"], "minutes");
+}
+
+/// AC17: killed while a work waits and its meeting hasn't begun, and once the minutes are there and the work hasn't started.
+#[test]
+fn a_kill_makes_no_second_meeting() {
+    let mut x = auto();
+    x.scripts(&format!("mark at; await go; {MEET}"), "say did");
+    x.s.meet(&[&x.b, &x.c]);
+    x.s.await_mark("at");
+    let t = x.work("before it", &[]);
+    until("it waits", || x.s.json("GET", "/api/meetings", Value::Null)["rules"]["waiting"].is_string());
+    x.s.mark("go");
+    x.s.restart("KILL");
+    assert_eq!(x.started(t)["meetEnd"], "minutes");
+    bot_auth(&x.s);
+    x.scripts(MEET, "say did");
+    x.forget();
+    x.s.script(&x.c, "mark held; await free");
+    x.s.delegate(&x.a, &["--lock", "k", "Cat", "hold"]);
+    x.s.await_mark("held");
+    let t = x.work("after it", &["--lock", "k"]);
+    until("its minutes", || x.s.json_task(t)["meetEnd"] == "minutes");
+    assert_eq!(x.s.json_task(t)["status"], "queued");
+    x.s.restart("KILL");
+    x.started(t);
+    x.s.idle();
+    let mine: Vec<_> = x.s.runs(&x.b).into_iter().filter(|p| p.starts_with(&format!("(Task #{t} "))).collect();
+    assert!(mine.len() == 1 && mine[0].contains("THE-MINUTES"), "{mine:?}");
+    assert_eq!(x.s.count("SELECT count(*) FROM meetings WHERE auto IS NOT NULL"), 2);
+}
+
+/// AC10: back in the queue for a limit, it doesn't wait again, and its session already has the minutes.
+#[test]
+fn a_work_that_met_a_limit_has_one_meeting() {
+    let x = auto();
+    let limit = claude_limit(r#"Claude AI usage limit reached|'$(($(date +%s) + 2))'"#);
+    x.scripts(MEET, &format!(r#"if [ ! -e "$FAKE_DIR/hit" ]; then {TOOL}; mark hit; {limit}; fi; say did"#));
+    let t = x.work("work", &[]);
+    x.s.delivered_later(&x.a, t);
+    let mine: Vec<_> = x.s.runs(&x.b).into_iter().filter(|p| p.starts_with(&format!("(Task #{t} "))).collect();
+    assert_eq!(mine.iter().map(|p| p.contains("THE-MINUTES")).collect::<Vec<_>>(), [true, false], "{mine:?}");
+    assert_eq!((x.meetings().len(), x.s.attempts(t)), (1, 1));
+}
+
+/// AC4: what can't be asked for makes no task. AC17: a request made of minutes has none, not even if asked.
+#[test]
+fn who_hands_work_out_can_ask_for_a_meeting_or_not() {
+    let x = auto();
+    let first = x.s.delegate(&x.a, &["Cat", "first"]);
+    x.s.idle();
+    let before = x.task_count();
+    for args in [&["delegate", "--meeting", "maybe", "Cat", "x"][..], &["delegate", "--meeting", "yes", "--continue", &first.to_string(), "Cat", "x"]] {
+        assert!(!x.s.botctl(&x.a, args).output().unwrap().status.success(), "{args:?}");
+    }
+    let body = json!({ "from": x.a, "to": "Cat", "text": "x", "wait": false, "meeting": "maybe" });
+    let (code, why) = x.s.http("POST", "/api/ask", body);
+    assert!(code == 400 && why.contains("--meeting must be yes or no"), "{code} {why}");
+    assert_eq!(x.task_count(), before);
+    assert_eq!(x.started(x.work("no", &["--meeting", "no"]))["meet"], Value::Null);
+    let t = x.started(x.s.delegate(&x.a, &["--meeting", "yes", "Cat", "small but tricky"]));
+    assert_eq!((t["meet"].as_str().unwrap().ends_with(" asked for it"), &t["meetEnd"]), (true, &json!("minutes")));
+    x.s.idle();
+    x.forget();
+    x.does(&x.a, MEET, r#"case "$PROMPT" in *"Minutes of meeting"*) botctl delegate --meeting yes Cat "do them" > "$FAKE_DIR/out";; *) say ok;; esac"#);
+    x.s.user(&x.a, "Do it. Minutes of meeting #1 (Ben, Rev) about: x");
+    until("handed out", || x.s.read("out").contains("Task #"));
+    let t = x.started(task_id(&x.s.read("out")));
+    assert_eq!(t["meetEnd"], "Its request comes from the minutes of a meeting");
+}
+
+/// AC21: a secret in the work, in what came before or in the minutes goes no further.
+#[test]
+fn a_secret_stays_out_of_meetings() {
+    let x = auto();
+    const WORD: &str = "Zq8-meeting-secret-71";
+    let text = format!("use password: {WORD}");
+    x.scripts(&format!(r#"case $WHO in minutes) reply "the password: {WORD}" 500;; *) reply ok 1000;; esac"#), "say did");
+    let t = x.work(&text, &[]);
+    x.s.delivered_later(&x.a, t);
+    let m = x.s.meeting(x.meetings()[0]["id"].as_i64().unwrap());
+    assert!(!m["material"].to_string().contains(WORD) && !m["question"].to_string().contains(WORD) && m["material"].to_string().contains("[left out"), "{m}");
+    let runs = x.s.runs(&x.b);
+    assert!(runs.iter().filter(|p| p.contains("The question:") && !p.contains("Write the minutes")).all(|p| !p.contains(WORD)), "{runs:?}");
+    let mine = runs.iter().find(|p| p.starts_with(&format!("(Task #{t} "))).unwrap();
+    assert_eq!((mine.matches(WORD).count(), mine.contains("[left out: it may hold a secret]")), (1, true), "only where it was asked: {mine}");
+}
+
+impl Auto {
+    /// A line whose reviews say this, over: its first work.
+    fn line(&self, verdicts: &str) -> i64 {
+        let work = format!(r#"N=$(($(cat "$FAKE_DIR/n" 2>/dev/null || echo 0) + 1)); echo $N > "$FAKE_DIR/n"; set -- {verdicts}; shift $((N - 1)); botctl verdict "$1" "NOTE-$N" > /dev/null; say "review $N""#);
+        let _ = std::fs::remove_file(self.s.dir.join("n"));
+        self.does(&self.r, MEET, &work);
+        self.does(&self.a, MEET, &format!(r#"case "$PROMPT" in "(Result"*) ;; *"the request"*) botctl delegate --repo {} --review Rev Ben build > "$FAKE_DIR/line" 2>&1;; esac; say ok"#, self.repo));
+        self.s.user(&self.a, "the request");
+        until("the line", || !self.s.read("line").is_empty());
+        let line = task_id(&self.s.read("line"));
+        until("the line's end", || self.s.steps(line).iter().all(|t| t.2 == "done"));
+        line
+    }
+
+    #[track_caller]
+    fn held(&self) -> Value {
+        until("a meeting", || !self.meetings().is_empty());
+        self.s.met(self.meetings()[0]["id"].as_i64().unwrap())
+    }
+
+    fn bubbles(&self) -> Vec<String> {
+        self.s.role(&self.a, "bot").iter().filter_map(|m| m["text"].as_str().map(String::from)).filter(|t| t.contains("eeting")).collect()
+    }
+}
+
+/// AC12-AC14: refused three times, or blocked. Nothing starts after it, and the user has one bubble.
+#[test]
+fn a_stuck_line_has_a_meeting_and_the_user_decides() {
+    for (verdicts, why, steps) in [("changes changes changes", "3 reviews, and it still isn't approved", 6), ("blocked", "It's blocked until something is decided", 2)] {
+        let x = auto_with(new_dir(), &[], true);
+        x.scripts(r#"case $WHO in minutes) reply 'THE-MINUTES\n\n```question\n{\"title\":\"Q?\",\"options\":[\"A\",\"B\"]}\n```' 500;; *) reply hm 1000;; esac"#, "say did");
+        let line = x.line(verdicts);
+        x.look();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(x.meetings().is_empty(), "not quiet yet");
+        x.age();
+        let count = x.task_count();
+        // Each of these alone holds it.
+        for (what, sql, back) in [
+            ("off", "INSERT OR REPLACE INTO kv (key, value) VALUES ('set:meeting_stuck', 0)", "DELETE FROM kv WHERE key = 'set:meeting_stuck'"),
+            ("the last of the day is for the other kind", "INSERT INTO meetings (question, bots, state, created_at, auto, thread_id) VALUES ('q', '[]', 'done', unixepoch() * 1000, 'before', 900001)", "DELETE FROM meetings"),
+        ] {
+            x.s.exec(sql, []);
+            x.look();
+            std::thread::sleep(Duration::from_millis(500));
+            assert_eq!(x.s.count("SELECT count(*) FROM meetings WHERE auto = 'stuck'"), 0, "{what}");
+            x.s.exec(back, []);
+        }
+        x.look();
+        let m = x.held();
+        assert_eq!(x.s.steps(line).len(), steps);
+        assert_eq!((&m["auto"], &m["why"], &m["taskId"], &m["state"]), (&json!("stuck"), &json!(why), &json!(x.s.steps(line).last().unwrap().0), &json!("done")), "{m}");
+        assert_eq!((said(&m)[0].0.as_str(), said(&m)[1].0.as_str()), ("Ben", "Rev"));
+        let material = m["material"].as_str().unwrap();
+        assert!(material.contains(&format!("NOTE-{}", steps / 2)) && material.contains(&format!("review {}", steps / 2)) && material.contains("did"), "{material}");
+        x.look();
+        x.s.idle();
+        assert_eq!((x.task_count(), x.meetings().len()), (count, 1), "nothing follows");
+        let told = x.bubbles();
+        assert!(told.len() == 1 && told[0].contains("THE-MINUTES") && told[0].contains(why) && told[0].ends_with("Nothing was started: you decide."), "{told:?}");
+        assert_eq!(x.s.count("SELECT count(*) FROM messages WHERE question IS NOT NULL"), 0, "and no card");
+        until("the word on Telegram", || x.s.sent("sendMessage").iter().any(|m| m.to_string().contains("has its minutes ready")));
+        assert!(x.s.sent("sendMessage").iter().all(|m| !m.to_string().contains("THE-MINUTES")));
+    }
+}
+
+/// AC12, AC13, AC15: two failures in a request; not one, nor with a success in between. One of these doesn't hold up the main kind.
+#[test]
+fn a_request_that_failed_twice_has_a_meeting() {
+    let x = auto();
+    let s = &x.s;
+    x.scripts(MEET, r#"case "$PROMPT" in *good*) say fine;; *) say half; echo BROKEN >&2; exit 3;; esac"#);
+    let handed = |words: &str| {
+        x.does(&x.a, MEET, &format!(r#"case "$PROMPT" in "the request"*) for W in {words}; do botctl delegate Ben "$W" > /dev/null; while [ "$(botctl tasks | grep -c 'queued\|running')" != 0 ]; do sleep 0.1; done; done;; esac; say ok"#));
+        s.user(&x.a, "the request");
+        s.idle();
+        x.age();
+        x.look();
+    };
+    for words in ["bad", "bad1 good bad2"] {
+        handed(words);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(x.meetings().is_empty(), "{words}");
+    }
+    handed("bad3 bad4");
+    let m = x.held();
+    assert_eq!((&m["auto"], &m["why"]), (&json!("stuck"), &json!("It failed 2 times")), "{m}");
+    assert!(m["material"].as_str().unwrap().contains("BROKEN") && m["material"].as_str().unwrap().contains("half") && m["material"].as_str().unwrap().contains("the request"), "{m}");
+    assert_eq!(x.started(x.work("good", &[]))["meetEnd"], "minutes", "right after it");
+}
+
+/// AC20: the user's /stop on Telegram.
+#[test]
+fn telegrams_stop_ends_meetings_by_themselves() {
+    let x = auto_with(new_dir(), &[], true);
+    x.scripts("clean; mark at; await never", "say did");
+    let t = x.work("work", &[]);
+    x.s.await_mark("at");
+    let data = format!("stop:{}", db_now());
+    x.s.updates(json!([{ "update_id": 5, "callback_query": { "id": "q", "from": { "id": CHAT }, "data": data, "message": { "message_id": 9, "chat": { "id": CHAT } } } }]));
+    assert_eq!(x.s.met(x.meetings()[0]["id"].as_i64().unwrap())["state"], "stopped");
+    until("the work's end", || x.s.task(t).0 == "cancelled");
+    assert_eq!(setting(&x.s, "meeting_auto")["value"], json!(0));
+    assert_eq!(x.s.runs(&x.b).iter().filter(|p| p.starts_with("(Task #")).count(), 0);
 }

@@ -29,7 +29,7 @@ const fn saved(key: &'static str, default: i64, min: i64, max: i64) -> Setting {
     Setting { key, env: None, default, min, max, bool: false }
 }
 
-pub const ALL: [Setting; 30] = [
+pub const ALL: [Setting; 36] = [
     // 0 = automatic: only the machine's room counts (load.rs). A number is a cap on top of it.
     int0("max_workers", "MAX_WORKERS", 0, 6),
     int0("max_workers_per_bot", "MAX_WORKERS_PER_BOT", 0, 4),
@@ -75,6 +75,15 @@ pub const ALL: [Setting; 30] = [
     flag("night_report", 0),
     // The Office (ADR 0030) is in the menu.
     flag("office", 0),
+    // Meetings that start by themselves (meeting.rs, ADR 0036), off unless the user turns them on: before big or important work, and when work is stuck.
+    flag("meeting_auto", 0),
+    flag("meeting_before", 1),
+    flag("meeting_stuck", 1),
+    // At most this many a day, and hours between two.
+    saved("meeting_auto_day", 2, 1, 5),
+    saved("meeting_auto_gap", 4, 1, 24),
+    // How long a work waits for its meeting, in minutes: then it starts without.
+    saved("meeting_wait", 15, 10, 60),
 ];
 
 fn find(key: &str) -> Option<&'static Setting> {

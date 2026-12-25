@@ -1,6 +1,6 @@
 // Meetings (ADR 0035): the words of the Meeting window. Pure.
 import { HARNESS_NAMES, hhmm, money, tokens } from "./format.ts";
-import type { Bot, Meeting, MeetingAt, MeetingPlan, MeetingRow } from "./types.ts";
+import type { Bot, Meeting, MeetingAt, MeetingPlan, MeetingRow, MeetingRules, Task } from "./types.ts";
 
 export const MAX_QUESTION = 2000, MAX_MATERIAL = 12_000;
 
@@ -24,5 +24,14 @@ export function told(m: Meeting): string {
   const last = m.turns.at(-1);
   return [last && (last.error ? `${last.name} didn't speak.` : `${last.name} has spoken.`), thinking(m)].filter(Boolean).join(" ");
 }
-/** The minutes as a message to a Bot, with what they answer. */
-export const handover = (m: Meeting) => `Minutes of a meeting (${m.bots.map((b) => b.name).join(", ")}) about: ${m.question}\n\n${m.minutes ?? ""}\n\nNothing here was verified by a tool.`;
+/** What stands under the switch: how many started by themselves today, and why the last that could have started didn't. */
+export const rulesLine = (r: MeetingRules) => (r.on ? `${r.today} of ${r.max} started by themselves today.${r.waiting ? ` The last one didn't start: ${r.waiting}.` : ""}` : "Off: none starts by itself.");
+/** On a task: whether a meeting came first. Nothing while it waits, nor for one that never started. */
+export function cameFirst(t: Pick<Task, "meet" | "meetEnd" | "startedAt" | "finishedAt">): string {
+  if (!t.meetEnd) return "";
+  if (t.meetEnd === "minutes") return `A meeting came first: ${t.meet}.`;
+  return t.startedAt ? `It started without a meeting: ${t.meetEnd}.` : t.finishedAt ? "" : `It goes on without a meeting: ${t.meetEnd}.`;
+}
+/** The minutes as a message to a Bot, with what they answer. The server knows it by "Minutes of meeting #" (MARK in server/src/meeting.rs)
+ *  and starts no meeting for that request: change both or neither. */
+export const handover = (m: Meeting) => `Minutes of meeting #${m.id} (${m.bots.map((b) => b.name).join(", ")}) about: ${m.question}\n\n${m.minutes ?? ""}\n\nNothing here was verified by a tool.`;

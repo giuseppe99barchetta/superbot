@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cantTalk, handover, meetingLine, planLine, resting, told, usedLine } from "./meeting.ts";
+import { cameFirst, cantTalk, handover, meetingLine, planLine, resting, rulesLine, told, usedLine } from "./meeting.ts";
 import type { Bot, Meeting } from "./types.ts";
 
 const bot = (harness: string, talks?: boolean) => ({ id: harness, name: harness, harness, talks }) as Bot;
@@ -32,6 +32,21 @@ test("who can't sit down, and when nobody can", () => {
 });
 
 test("the minutes handed to a Bot say what they answer and that nothing was checked", () => {
-  const t = handover(meeting({ minutes: "## Recommendation\nBlue" }));
+  const t = handover(meeting({ id: 12, minutes: "## Recommendation\nBlue" }));
+  assert.ok(t.startsWith("Minutes of meeting #12 (Ann, Ben) about: Q?"), "the server's MARK: from these words it knows to start no other meeting");
   assert.ok(t.includes("Ann, Ben") && t.includes("Q?") && t.includes("Blue") && t.endsWith("Nothing here was verified by a tool."));
+});
+
+test("a task says whether a meeting came first, and nothing while it waits or if it never started", () => {
+  const t = (meetEnd: string | null, startedAt: number | null = 5, finishedAt: number | null = null) => cameFirst({ meet: "It's security work", meetEnd, startedAt, finishedAt });
+  assert.equal(t("minutes"), "A meeting came first: It's security work.");
+  assert.equal(t("No place came free in time"), "It started without a meeting: No place came free in time.");
+  assert.equal(t("No place came free in time", null), "It goes on without a meeting: No place came free in time.");
+  assert.deepEqual([t(null), t("It was cancelled", null, 9), cameFirst({ startedAt: 5, finishedAt: null })], ["", "", ""]);
+});
+
+test("how those that start by themselves stand", () => {
+  assert.equal(rulesLine({ on: false, today: 0, max: 2, waiting: "x" }), "Off: none starts by itself.");
+  assert.equal(rulesLine({ on: true, today: 1, max: 2, waiting: null }), "1 of 2 started by themselves today.");
+  assert.equal(rulesLine({ on: true, today: 2, max: 2, waiting: "The most for one day were reached" }), "2 of 2 started by themselves today. The last one didn't start: The most for one day were reached.");
 });

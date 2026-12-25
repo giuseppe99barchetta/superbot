@@ -10,6 +10,7 @@
   import * as api from "../lib/api.ts";
   import { WAITS_WHY, costText, hhmm, modelName, money, plural, shortly, tokens, when } from "../lib/format.ts";
   import { md } from "../lib/md.ts";
+  import { cameFirst } from "../lib/meeting.ts";
   import { focusBack, move } from "../lib/motion.ts";
   import { Hold } from "../lib/hold.svelte.ts";
   import { downloadText } from "../lib/download.ts";
@@ -43,6 +44,7 @@
   $effect(() => { if (!store.results[id]) store.loadResult(id); });
   $effect(() => { if (!store.taskMessages[id]) store.loadTaskMessages(id); });
   $effect(() => { if (task?.finishedAt && detail && !detail.finishedAt) store.loadResult(id); }); // it ended: read the totals again
+  $effect(() => { if (task?.meetEnd && detail && !detail.meetEnd) store.loadResult(id); }); // its wait for a meeting is over: which one it was
   $effect(() => { if (full === "failed" && !task) { store.toast(`No task #${id}.`); store.closeSide(); } });
 
   const st = $derived(!task ? "" : task.status === "queued" ? "queue" : task.status === "running" ? (card ? "wait" : "run") : task.status === "done" ? "done" : task.status === "cancelled" ? "off" : "fail");
@@ -102,6 +104,7 @@
     {#if card}<p class="notice"><Icon name="bell" /><span>{card.title}</span>{#if !past}<button type="button" class="btn" onclick={() => onanswer(card.id)}>Answer</button>{/if}</p>{/if}
     {#if task.waitsFor}<p class="dim">Starts after <button type="button" class="link" onclick={() => store.openTask(task.waitsFor!)}>{titleOf(task.waitsFor)}</button>.</p>
     {:else if task.status === "queued"}<p class="dim">{task.waitsWhy ? WAITS_WHY[task.waitsWhy] : "Waiting for a free slot"}.</p>{/if}
+    {#if cameFirst(task)}<p class="dim">{cameFirst(task)}{#if store.password && detail?.meetingId}{" "}<button type="button" class="link" onclick={() => store.openMeeting(detail!.meetingId!)}>Open the meeting</button>{/if}</p>{/if}
     {#if detail?.error || task.error}<p class="tk-err"><Icon name="info" /><span>{detail?.error || task.error}</span></p>{/if}
     {#if verdict}<p class="tk-verdict"><Icon name={verdict.code === "approved" || verdict.code === "minor" ? "check" : "info"} /><span><strong>{VERDICT[verdict.code] ?? verdict.code}</strong>: {verdict.note}</span></p>{/if}
     {#if task.status === "running" && !card}<p class="tk-phase"><span class="live-dot" aria-hidden="true"></span>{task.phase || "Working"}</p>{/if}

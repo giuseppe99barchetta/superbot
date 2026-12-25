@@ -386,7 +386,7 @@ impl Decision {
 }
 
 /// Whole words, lowercase.
-fn words(text: &str) -> std::collections::HashSet<String> {
+pub(crate) fn words(text: &str) -> std::collections::HashSet<String> {
     text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
 }
 

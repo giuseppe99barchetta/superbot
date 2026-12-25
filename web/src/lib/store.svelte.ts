@@ -105,6 +105,7 @@ export class Store {
   night = $state<NightView | null>(null);
   nightFailed = $state("");
   meeting = $state<MeetingAt | null>(null); // the one at work
+  #metAuto = 0; // the last one told to have started by itself: its turns, or a reconnection, don't tell it again
   meetingRev = $state(0); // +1 when one may have changed: the window reads again
   office = $state(false); // the Office is on: a setting of the server
   doing = $state<Record<number, Doing>>({}); // run (message or task) -> what it does now
@@ -573,7 +574,14 @@ export class Store {
       case "meeting":
         this.meetingRev++;
         if (this.showsDay()) this.refresh(this.fetchDay); // who speaks now
-        if (e.state === "running") { this.meeting = { id: e.id, turn: e.turn, turns: e.turns }; break; }
+        if (e.state === "running") {
+          this.meeting = { id: e.id, turn: e.turn, turns: e.turns };
+          if (e.auto && e.id > this.#metAuto) {
+            this.#metAuto = e.id;
+            if (!this.meetingOpen || this.meetingId !== e.id) this.toast("A meeting started by itself.", { label: "Open", run: () => this.openMeeting(e.id) }, "meeting");
+          }
+          break;
+        }
         if (this.meeting?.id === e.id) this.meeting = null;
         if (!this.meetingOpen || this.meetingId !== e.id) this.toast(e.state === "done" ? "The meeting's minutes are ready." : "The meeting ended without minutes.", { label: "Open", run: () => this.openMeeting(e.id) }, "meeting");
         break;
@@ -669,6 +677,7 @@ export class Store {
         if (this.view === "office") void this.fetchPlans();
         this.paused = state.paused;
         this.meeting = state.meeting ?? null;
+        this.#metAuto = Math.max(this.#metAuto, this.meeting?.id ?? 0);
         this.meetingRev++;
         this.#setOffice(!!state.office);
         for (const b of state.bots) for (const r of [b, ...(b.aside ?? [])]) if (r.run && r.does) this.doing[r.run] = heard(undefined, { does: r.does, since: r.doesSince ?? 0 }, 0);

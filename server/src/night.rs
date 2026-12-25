@@ -155,19 +155,29 @@ fn used(v: &Value, window: &str) -> Option<f64> {
 /// `v` is the last reading, good for `age` minutes; `start` the week at tonight's first start on this harness; `again`: that
 /// week began again since.
 fn quota_gate(r: &Rules, v: Option<&Value>, age: Option<i64>, start: Option<f64>, again: bool, at: i64) -> Option<Why> {
-    let fresh = age.is_some_and(|m| v.and_then(|v| v["seen_at"].as_i64()).is_some_and(|t| (-5 * 60_000..=m * 60_000).contains(&(at - t))));
-    let read = v.filter(|_| fresh).and_then(|v| Some((used(v, "five_hour")?, used(v, "week")?)));
-    let Some((five, week)) = read else { return why("quota", "Its usage limits aren't known now") };
-    for (used, keep, name) in [(five, r.reserve[0], "5 hours"), (week, r.reserve[1], "week")] {
-        if 100.0 - used <= keep as f64 {
-            return why("reserve", format!("{used:.0}% of its {name} was used, and {keep}% is kept for you"));
-        }
-    }
+    let week = match reserve_gate(r.reserve, v, age, at) {
+        Ok(week) => week,
+        Err(w) => return Some(w),
+    };
     match start {
         Some(s) if again || week < s => why("budget", "Its week started again during the night"),
         Some(s) if week - s >= r.budget as f64 => why("budget", format!("Tonight's {}% of the week was used", r.budget)),
         _ => None,
     }
+}
+
+/// The week's used %, if more than `keep` is left of the 5 hours and of the week.
+fn reserve_gate(keep: [i64; 2], v: Option<&Value>, age: Option<i64>, at: i64) -> Result<f64, Why> {
+    let no = |code, text| Err(Why { code, text, until: None });
+    let fresh = age.is_some_and(|m| v.and_then(|v| v["seen_at"].as_i64()).is_some_and(|t| (-5 * 60_000..=m * 60_000).contains(&(at - t))));
+    let read = v.filter(|_| fresh).and_then(|v| Some((used(v, "five_hour")?, used(v, "week")?)));
+    let Some((five, week)) = read else { return no("quota", "Its usage limits aren't known now".into()) };
+    for (used, keep, name) in [(five, keep[0], "5 hours"), (week, keep[1], "week")] {
+        if 100.0 - used <= keep as f64 {
+            return no("reserve", format!("{used:.0}% of its {name} was used, and {keep}% is kept for you"));
+        }
+    }
+    Ok(week)
 }
 
 // The jobs
@@ -341,6 +351,7 @@ fn refresh(harness: &str) -> bool {
             (s.busy, s.tried, s.last) = (false, Some(Instant::now()), v.or(s.last.take()));
         }
         WAKE.notify_one();
+        crate::meeting::WAKE.notify_one();
     });
     true
 }
@@ -495,10 +506,28 @@ fn job_why(app: &AppState, j: &Job, harness: &str) -> rusqlite::Result<Option<Wh
     if let Some(w) = project_why(&app.db.c(), j)? {
         return Ok(Some(w));
     }
+    Ok(harness_why(app, harness))
+}
+
+/// Why nothing starts by itself on `harness`, whatever the usage limits.
+fn harness_why(app: &AppState, harness: &str) -> Option<Why> {
     if let Some(until) = app.paused().get(harness).filter(|t| **t > now()) {
-        return Ok(why("paused", format!("{harness} is at its limit")).map(|w| Why { until: Some(*until), ..w }));
+        return why("paused", format!("{harness} is at its limit")).map(|w| Why { until: Some(*until), ..w });
     }
-    Ok(adapters::get(harness).map_or(Some("unknown harness".into()), |a| a.paid()).and_then(|p| why("paid", format!("It could cost money: {p}"))))
+    adapters::get(harness).map_or(Some("unknown harness".into()), |a| a.paid()).and_then(|p| why("paid", format!("It could cost money: {p}")))
+}
+
+/// Why the plan has no room on `harness` for a meeting that starts by itself, leaving `keep` % of each window; and whether that
+/// may only be because the limits are still being read.
+pub(crate) fn plan_why(app: &AppState, harness: &str, keep: [i64; 2]) -> Option<(String, bool)> {
+    if let Some(w) = harness_why(app, harness) {
+        return Some((w.text, false));
+    }
+    let busy = refresh(harness);
+    let w = reserve_gate(keep, last_seen(harness).as_ref(), age(harness), now()).err()?;
+    let (reading, mut name) = (busy && w.code == "quota", harness.to_string());
+    name[..1].make_ascii_uppercase();
+    Some((format!("{name}: {}{}", w.text[..1].to_lowercase(), &w.text[1..]), reading))
 }
 
 fn quota_why(app: &AppState, r: &Rules, harness: &str) -> rusqlite::Result<Option<Why>> {

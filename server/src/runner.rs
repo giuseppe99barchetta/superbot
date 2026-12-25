@@ -226,6 +226,8 @@ struct State {
     paused: HashMap<String, i64>,
     /// Queued tasks that only wait for room on the machine, and why: "memory", "cpu" or "turn".
     waits: HashMap<i64, &'static str>,
+    /// Queued tasks that only wait for their meeting (ADR 0036). Not in `waits`: the machine has room.
+    meets: Vec<i64>,
     /// The memory each run used at the last look, in bytes.
     used: HashMap<i64, u64>,
     /// The meeting at work. Whoever speaks in it has a place in `workers` under `-id`, kept until the end.
@@ -242,6 +244,8 @@ pub struct Meeting {
     pub turns: usize,
     /// The user stopped it. True: but wants the minutes. Kept here and not only in the run, which another replaces.
     pub stop: Option<bool>,
+    /// "before" or "stuck": it started by itself (ADR 0036).
+    pub auto: Option<&'static str>,
 }
 
 pub const MINUTES: &str = "minutes";
@@ -326,8 +330,8 @@ fn seat(bot: &Bot, run: i64) -> Worker {
 }
 
 /// Never what was asked or said: every open page gets it.
-fn meeting_event(id: i64, state: &str, turn: usize, turns: usize) -> Value {
-    json!({ "type": "meeting", "id": id, "state": state, "turn": turn, "turns": turns })
+fn meeting_event(state: &str, m: &Meeting) -> Value {
+    json!({ "type": "meeting", "id": m.id, "state": state, "turn": m.turn, "turns": m.turns, "auto": m.auto })
 }
 
 /// A harness that can't run: unknown, or one that lists no models and has no limits to read (not installed, or logged out).
@@ -604,7 +608,8 @@ impl App {
         // The task it still waits for may be another Bot's, so only the server knows how that one is doing.
         let open = |id: &i64| self.db.task(*id).is_some_and(|t| t.finished_at.is_none());
         v["waitsFor"] = json!(t.after_id.filter(|_| t.status == "queued").filter(open));
-        v["waitsWhy"] = json!(st.waits.get(&t.id).filter(|_| t.status == "queued"));
+        let why = st.waits.get(&t.id).copied().or(st.meets.contains(&t.id).then_some("meeting"));
+        v["waitsWhy"] = json!(why.filter(|_| t.status == "queued"));
         v
     }
 
@@ -932,6 +937,7 @@ impl App {
         for id in self.start_ready() {
             self.finish_task(id, ("failed", Some(self.changed(id))), true);
         }
+        crate::meeting::WAKE.notify_one();
     }
 
     /// Why a task whose folder isn't the one it was given any more ends.
@@ -949,8 +955,9 @@ impl App {
         }
         let primary = self.db.bots().into_iter().find(|b| b.primary).map(|b| b.id).unwrap_or_default();
         let mut policy = None; // read once, and only if a task could fall back
-        let ready = self.db.ready();
-        let ids: Vec<_> = ready.iter().map(|t| (t.id, t.bot_id.clone())).collect();
+        let (ready, meets) = (self.db.ready(), self.db.meets());
+        let ids: Vec<_> = ready.iter().chain(&meets).map(|t| (t.id, t.bot_id.clone())).collect();
+        let met = std::mem::replace(&mut st.meets, meets.iter().map(|t| t.id).collect());
         let (mut waits, mut full) = (HashMap::new(), None);
         for task in ready {
             let (Some(bot), Some(msg)) = (self.db.bot(&task.bot_id), self.db.message(task.id)) else { continue };
@@ -1005,7 +1012,7 @@ impl App {
         let before = std::mem::replace(&mut st.waits, waits);
         self.cfg.load.publish(&st.work());
         for (id, bot) in ids {
-            if before.get(&id) != st.waits.get(&id) && !st.workers.contains_key(&id) {
+            if (before.get(&id) != st.waits.get(&id) || met.contains(&id) != st.meets.contains(&id)) && !st.workers.contains_key(&id) {
                 self.send(json!({ "type": "task", "id": id, "bot": bot, "status": "queued" }));
             }
         }
@@ -1182,10 +1189,12 @@ impl App {
         let line = task.as_ref().map(|t| self.line_rules(t)).unwrap_or_default();
         // A continue that waited for the task it goes on with has its result in the session already.
         let before = task.as_ref().filter(|t| t.after_id != t.continues).and_then(|t| t.after_id).and_then(|id| self.db.task(id));
+        let minutes = task.as_ref().filter(|_| !resume).and_then(|t| crate::meeting::minutes_for(self, t)).unwrap_or_default();
         let before = before.zip(task.as_ref()).map(|(t, me)| match self.db.same_request(t.origin_id, me.origin_id) {
-            true => format!("{}Result of task #{}, which this one waited for:\n{}\n\nYour task:\n", t.line.filter(|l| me.line != Some(*l)).map(|l| self.db.line_text(l, Some(me.id)) + "\n\n").unwrap_or_default(), t.id, reply_text(t.id, "done", t.result.as_deref().unwrap_or(""), None)),
-            false => format!("Task #{}, which this one waited for, is done. Its result belongs to another request, so it isn't here.\n\nYour task:\n", t.id),
-        });
+            true => format!("{}Result of task #{}, which this one waited for:\n{}\n\n", t.line.filter(|l| me.line != Some(*l)).map(|l| self.db.line_text(l, Some(me.id)) + "\n\n").unwrap_or_default(), t.id, reply_text(t.id, "done", t.result.as_deref().unwrap_or(""), None)),
+            false => format!("Task #{}, which this one waited for, is done. Its result belongs to another request, so it isn't here.\n\n", t.id),
+        }).unwrap_or_default() + &minutes;
+        let before = if before.is_empty() { before } else { before + "Your task:\n" };
         let prompt = match msg.role.as_str() {
             "routine" => match self.db.run_for_message(msg.id) {
                 Some(run) => crate::webhook::prompt(&msg.text, &run, &crate::random_hex(8)),
@@ -1193,7 +1202,7 @@ impl App {
             },
             "peer" => {
                 let text = if resume { GO_ON } else { &msg.text };
-                format!("(Task #{} from {}, another Bot. Your reply goes back to them, not the user.{up}{line})\n\n{}{handoff_text}{text}", msg.id, from(), before.unwrap_or_default())
+                format!("(Task #{} from {}, another Bot. Your reply goes back to them, not the user.{up}{line})\n\n{before}{handoff_text}{text}", msg.id, from())
             }
             "reply" => format!("{}\n\n{}", self.result_header(msg, &from()), msg.text),
             _ => match self.db.earlier_request(msg, &crate::recall::secret_values(self)) {
@@ -1584,8 +1593,8 @@ impl App {
     // Meetings (meeting.rs)
 
     /// Starts a meeting, if nothing is in the way: `save` stores it and gives its id. Its first Bot gets its place at once, by the
-    /// rules of a task, but it never waits in the queue. An error is a status and why.
-    pub fn open_meeting(self: &Arc<Self>, bot: &Bot, turns: usize, save: impl FnOnce() -> rusqlite::Result<i64>) -> Result<i64, (u16, String)> {
+    /// rules of a task, but it never waits in the queue. `auto`: see `Meeting`. An error is a status and why.
+    pub fn open_meeting(self: &Arc<Self>, bot: &Bot, turns: usize, auto: Option<&'static str>, save: impl FnOnce() -> rusqlite::Result<i64>) -> Result<i64, (u16, String)> {
         let primary = self.db.bots().into_iter().find(|b| b.primary).map(|b| b.id).unwrap_or_default();
         let no = |why: String| Err((409, why));
         let id = {
@@ -1616,9 +1625,10 @@ impl App {
             };
             worker.run.message = -id;
             st.workers.insert(-id, worker);
-            st.meeting = Some(Meeting { id, speaking: bot.id.clone(), turn: 1, turns, stop: None });
+            let m = Meeting { id, speaking: bot.id.clone(), turn: 1, turns, stop: None, auto };
             self.cfg.load.publish(&st.work());
-            self.send(meeting_event(id, "running", 1, turns));
+            self.send(meeting_event("running", &m));
+            st.meeting = Some(m);
             id
         };
         self.push_bot(&bot.id);
@@ -1642,12 +1652,12 @@ impl App {
                 return Seat::Gone;
             }
             (m.turn, m.speaking) = (turn, if minutes { MINUTES.into() } else { bot.id.clone() });
-            let turns = m.turns;
+            let now = m.clone();
             let worker = seat(bot, -id);
             let abort = worker.run.abort.clone();
             let before = st.workers.insert(-id, worker).map(|w| w.bot);
             st.used.remove(&-id);
-            self.send(meeting_event(id, "running", turn, turns));
+            self.send(meeting_event("running", &now));
             (before, abort)
         };
         for b in before.iter().filter(|b| **b != bot.id).chain([&bot.id]) {
@@ -1663,7 +1673,7 @@ impl App {
             let mut st = self.state();
             let Some(m) = st.meeting.take_if(|m| m.id == id) else { return };
             if let Some(state) = close(m.stop) {
-                self.send(meeting_event(id, state, m.turn, m.turns));
+                self.send(meeting_event(state, &m));
             }
             let bot = st.workers.remove(&-id).map(|w| w.bot);
             self.cfg.load.publish(&st.work());
@@ -1964,7 +1974,12 @@ impl App {
 
     /// Hands a task to another Bot without waiting. Returns what to tell the asker.
     pub fn delegate(self: &Arc<Self>, from: &Bot, caller: Caller, to: &Bot, text: &str, o: Options) -> Result<String, String> {
-        let o = self.check(from, caller, to, o)?;
+        let mut o = self.check(from, caller, to, o)?;
+        o.meet = crate::meeting::matters(&o, &crate::db::title(o.title.as_deref().unwrap_or(text)), &from.name, self.cfg.run_timeout.as_secs() as i64 / 60);
+        let first = |t: Option<&Task>| match t.is_some_and(|t| t.meet.is_some()) {
+            true => format!(" A meeting about how to do it may come first; it starts within {} minutes anyway.", settings::get(&self.db, "meeting_wait")),
+            false => String::new(),
+        };
         if let Some(reviewer) = o.review.as_deref().and_then(|id| self.db.bot(id)) {
             let (made, new) = self.db.add_steps(&to.id, &from.id, text, caller.run, &self.task_dirs(), &o, Some(&reviewer.id), None).map_err(|e| e.to_string())?;
             let [work, review] = [&made[0], &made[1]].map(|m| m.id);
@@ -1972,16 +1987,18 @@ impl App {
                 self.push_steps(&made);
                 self.schedule();
             }
-            let (already, dir) = (if new { "" } else { "already " }, self.db.task(work).and_then(|t| t.dir).unwrap_or_default());
-            return Ok(format!("Task #{work} is {already}with {}, in {dir}. Its review, task #{review}, is with {}. Fixes and more reviews start by themselves: you get one message, at the end. {ARRIVES}", to.name, reviewer.name));
+            let task = self.db.task(work);
+            let (already, first, dir) = (if new { "" } else { "already " }, first(task.as_ref().filter(|_| new)), task.and_then(|t| t.dir).unwrap_or_default());
+            return Ok(format!("Task #{work} is {already}with {}, in {dir}.{first} Its review, task #{review}, is with {}. Fixes and more reviews start by themselves: you get one message, at the end. {ARRIVES}", to.name, reviewer.name));
         }
         let (id, joined) = self.add_task(from, caller, to, text, &o, None)?;
         let task = self.db.task(id).ok_or("The task is gone")?;
         let queued = match task.after_id {
             _ if task.status != "queued" => String::new(),
             Some(after) if self.db.task(after).is_some_and(|t| t.status != "done") => format!(" It starts when task #{after} is done."),
+            _ if task.meet.is_some() => String::new(),
             _ => " It's queued until there's room.".into(),
-        };
+        } + &first(Some(&task).filter(|t| t.status == "queued"));
         let dir = task.dir.unwrap_or_default();
         Ok(joined.unwrap_or_else(|| format!("Task #{id} is with {}, in {dir}.{queued} {ARRIVES}", to.name)))
     }
@@ -2059,6 +2076,14 @@ impl App {
         }
         if let Some(m) = &o.model {
             wrong_model(&to.name, &to.harness, m)?;
+        }
+        if let Some(m) = &o.meeting {
+            if !["yes", "no"].contains(&m.as_str()) {
+                return Err("--meeting must be yes or no".into());
+            }
+            if o.continues.is_some() {
+                return Err("--meeting doesn't go with --continue: a meeting comes before new work".into());
+            }
         }
         let kinds: &[&str] = if matches!(router::load(&self.db), Ok(Any::V2(_))) { &router::KINDS_V2 } else { &router::KINDS };
         if o.kind.as_ref().is_some_and(|k| !kinds.contains(&k.as_str())) {
@@ -3779,7 +3804,7 @@ fn delegate_prompt(botctl: &str, primary: bool, routed: bool, v2: bool) -> Strin
     format!(
         r#"- To hand another Bot a task, run: {botctl} delegate "<Bot name or id>" "<task>". It returns at once. Then finish your turn: the result arrives later as a new message.{free}
 - The Bot does each task in a new session, next to its own chat: it sees its memory and your text, nothing else. Put all the context it needs in the text.
-- Options go before the Bot's name. `--repo PATH` gives the task its own git worktree and branch; `--dir PATH` runs it in an existing folder, e.g. to review what another task did there. `--after ID` starts it when that task is done, with its result if both serve the same request. `--review "<Bot>"` with one of them: when it's done that Bot reviews it, and fixes and more reviews (3 at most) go on without you, until one message at the end; `--after` it waits for the approval. `--continue ID` sends more work to a finished task, in the same session and folder, e.g. corrections after a review. Only within the same request from the user and the same project; for a later request, give a new task with the context it needs, and `--dir` if it may use the same files. `--lock NAME` is for something only one task may use at a time. `--timeout MINUTES` for a task that needs more, or less, than the usual limit. Also `--model`, `--title`, `--project`, `--urgent`.{routed}
+- Options go before the Bot's name. `--repo PATH` gives the task its own git worktree and branch; `--dir PATH` runs it in an existing folder, e.g. to review what another task did there. `--after ID` starts it when that task is done, with its result if both serve the same request. `--review "<Bot>"` with one of them: when it's done that Bot reviews it, and fixes and more reviews (3 at most) go on without you, until one message at the end; `--after` it waits for the approval. `--continue ID` sends more work to a finished task, in the same session and folder, e.g. corrections after a review. Only within the same request from the user and the same project; for a later request, give a new task with the context it needs, and `--dir` if it may use the same files. `--lock NAME` is for something only one task may use at a time. `--timeout MINUTES` for a task that needs more, or less, than the usual limit. `--meeting yes` for delicate new work, `no` for work already talked over: whether two Bots agree on the approach first, if the user turned that on. Also `--model`, `--title`, `--project`, `--urgent`.{routed}
 - Never wait for a task or check on it in a loop. `{botctl} tasks` lists what you handed out, `{botctl} task <id>` shows one in full, `{botctl} cancel <id>` stops it.
 - Only for a quick question you need answered right now: {botctl} ask --wait "<Bot name or id>" "<message>". It prints their reply. Give the command a long timeout (10 minutes). If they take longer, their reply arrives later as a new message.{pending}"#
     )
