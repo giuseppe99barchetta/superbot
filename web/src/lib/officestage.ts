@@ -210,15 +210,20 @@ export class Camera {
   k = 0; x = 0; y = 0;
   /** Nobody moved it since `fit()`: a window of another size fits it again. */ #whole = false; #small = false;
   /** Past its edge, so that the card doesn't cover the Bot it is about. */
-  #cover: { x: number; y: number } | null = null;
+  #cover: { x: number; y: number } | null = null; #film = 0;
   constructor(private box: HTMLElement, private world: HTMLElement, private stage: Stage, private onzoom: () => void) {}
   get s() { return this.k / (devicePixelRatio || 1); }
   get range(): [number, number] { const d = devicePixelRatio || 1; return [Math.max(1, Math.round(d)), Math.round(5 * d)]; }
   put(ease = false) {
+    cancelAnimationFrame(this.#film);
     const { s, box } = this, W = box.clientWidth, H = box.clientHeight, w = this.stage.el.width * s, h = this.stage.el.height * s, pad = this.stage.map.kind === "tall" ? 72 : 0, d = devicePixelRatio || 1; // pad: the tools
-    const one = (v: number, V: number, z: number, end: number) => (z + end <= V ? (V - z - end) / 2 : Math.min(12, Math.max(V - z - end, v))), whole = (v: number) => Math.round(v * d) / d;
+    const one = (v: number, V: number, z: number, end: number) => (z + end <= V ? (V - z - end) / 2 : Math.min(12, Math.max(V - z - end, v)));
     if (this.#cover) { this.x = this.#cover.x; this.y = Math.max(this.#cover.y, H - h - pad - H * 0.6); } else { this.x = one(this.x, W, w, 0); this.y = one(this.y, H, h, pad); }
-    this.world.classList.toggle("is-eased", ease && !this.stage.calm);
+    this.#show(ease && !this.stage.calm);
+  }
+  #show(ease: boolean) {
+    const { s } = this, d = devicePixelRatio || 1, whole = (v: number) => Math.round(v * d) / d;
+    this.world.classList.toggle("is-eased", ease);
     for (const [k, v] of Object.entries({ "--s": s, "--w": this.stage.el.width, "--h": this.stage.el.height })) this.world.style.setProperty(k, String(v));
     this.world.style.transform = `translate(${whole(this.x)}px, ${whole(this.y)}px)`;
   }
@@ -232,11 +237,30 @@ export class Camera {
   center(x: number, y: number) { this.#whole = false; this.#cover = null; this.x = this.box.clientWidth / 2 - x * this.s; this.y = this.box.clientHeight / 2 - y * this.s; this.put(true); }
   /** At its smallest: on a phone, all the rooms and not only their whole width. */
   get least() { return this.k <= this.range[0]; }
-  /** The whole office; on a phone its whole width, or with `small` as many rooms as fit. Too wide for that: from its left side, where the rooms' signs are. */
+  /** The whole office; on a phone its whole width, or with `small` as many rooms as fit, also in a low window. Too wide for that: from its left side, where the rooms' signs are. */
   fit(small = false) {
     const W = this.box.clientWidth, H = this.box.clientHeight, { width, height } = this.stage.el, d = devicePixelRatio || 1, tall = this.stage.map.kind === "tall", across = (W / (width - 2 * EDGE)) * d, whole = Math.floor(across);
-    this.#whole = true; this.#small = small; this.#cover = null; this.k = Math.max(this.range[0], tall ? (small ? 0 : whole / d < 1.3 ? Math.round(across) : whole) : Math.max(Math.ceil(1.5 * d), Math.min(this.range[1], Math.min(W / (width - 2 * EDGE), (H - 12) / (height - 36)) * d)));
+    this.#whole = true; this.#small = small; this.#cover = null; this.k = Math.max(this.range[0], tall ? (small ? 0 : whole / d < 1.3 ? Math.round(across) : whole) : Math.max(small ? this.range[0] : Math.ceil(1.5 * d), Math.min(this.range[1], Math.min(W / (width - 2 * EDGE), (H - 12) / (height - 36)) * d)));
     this.x = tall ? Math.max((W - width * this.s) / 2, -EDGE * this.s) : (W - width * this.s) / 2; this.y = tall && !small ? 12 : tall ? -EDGE * this.s : Math.max(H - height * this.s, -EDGE * this.s); this.put(); this.onzoom();
+  }
+  /** For a wall: a Bot from nearer, with what is around it. */
+  near(id: string) {
+    const at = this.stage.who.get(id)?.at;
+    if (!at) return;
+    this.fit(true); this.k = Math.round(this.k * 1.6); this.center(at.x + EDGE, at.y + EDGE - 14); this.onzoom();
+  }
+  /** Goes there slowly, like a film: `to` puts the view where it ends. Anything else that moves the view stops it. */
+  glide(to: () => void, ms = 3000) {
+    const from = [this.k, this.x, this.y]; to(); const end = [this.k, this.x, this.y], t0 = performance.now();
+    let last = 0;
+    const step = () => {
+      if (performance.now() - last < 30) return void (this.#film = requestAnimationFrame(step)); // 30 a second, like who walks
+      last = performance.now();
+      const p = Math.min(1, Math.max(0, performance.now() - t0) / ms), e = p * p * (3 - 2 * p);
+      [this.k, this.x, this.y] = p < 1 ? from.map((v, i) => v + (end[i] - v) * e) : end; this.#show(false); this.onzoom();
+      if (p < 1) this.#film = requestAnimationFrame(step);
+    };
+    step();
   }
   resize() { if (this.#whole) this.fit(this.#small); else this.put(); }
   uncover() { if (this.#cover) { this.#cover = null; this.put(true); } }

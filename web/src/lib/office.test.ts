@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { at, jobs } from "./bridge.ts";
 import { botState } from "./store.svelte.ts";
-import { bubble, called, craft, deptOf, failures, heard, HOLD, inFull, lasting, links, LONG, noteRun, passage, places, seating, STATES, statusOf, urgent, wake, word, type Data, type Status } from "./office.ts";
+import { bubble, called, craft, deptOf, failures, heard, HOLD, inFull, lasting, links, LONG, noteRun, passage, places, seating, STATES, statusOf, turned, urgent, wake, word, type Data, type Status } from "./office.ts";
 import { sign } from "./officeart.ts";
 import type { Seat, Place } from "./officemap.ts";
 import type { Bot, Day, Task } from "./types.ts";
@@ -130,4 +130,9 @@ test("Everyone: who needs you first, then failed, at work, limit, done, idle, of
   const of = (st: Status["st"]) => ({ st }) as Status, was = { a: of("idle"), b: of("offline"), c: of("completed"), d: of("coding"), e: of("limited"), f: of("error"), g: of("waiting_agent"), h: of("waiting_user"), i: of("idle") };
   const bots = [..."abcdefghi", "new"].map((id) => bot({ id }));
   assert.equal(urgent(bots, was).map((b) => b.id).join(" "), "h f d g e c a i b new"); assert.equal(bots[0].id, "a", "the list itself stays as it was");
+});
+test("a wall goes to who starts, waits, stops or ends; not to each new word, nor to who goes to rest", () => {
+  const go = (a: Status["st"] | undefined, b: Status["st"]) => turned(a && ({ st: a } as Status), { st: b } as Status);
+  for (const [a, b] of [["idle", "thinking"], [undefined, "coding"], ["offline", "coding"], ["coding", "waiting_user"], ["waiting_user", "coding"], ["coding", "waiting_agent"], ["testing", "error"], ["testing", "completed"], ["coding", "limited"]] as const) assert.equal(go(a, b), true, `${a} > ${b}`);
+  for (const [a, b] of [["reading", "coding"], ["thinking", "delegating"], ["completed", "idle"], ["coding", "idle"], ["idle", "offline"], [undefined, "idle"], ["waiting_user", "waiting_user"]] as const) assert.equal(go(a, b), false, `${a} > ${b}`);
 });

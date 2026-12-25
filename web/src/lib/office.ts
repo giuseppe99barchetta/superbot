@@ -79,6 +79,10 @@ export function urgent(bots: Bot[], st: Record<string, Status>): Bot[] {
   return [...bots].sort((x, y) => rank(x) - rank(y));
 }
 
+/** What the view of a wall goes to: a Bot that starts, waits, stops or ends. Not each word of its work, and not a Bot that goes to rest. */
+const turn = (st: State): State => (resting(st) || ["waiting_user", "waiting_agent", "limited", "error", "completed"].includes(st) ? st : "working");
+export const turned = (was: Status | undefined, s: Status) => !resting(s.st) && turn(was?.st ?? "idle") !== turn(s.st);
+
 /** When time alone changes something next, in ms from now: a short word ends, "Just finished" too, or a minute passes. */
 export function wake(d: Data, st: Record<string, Status>): number {
   const ends = [...Object.values(d.doing).map((x) => x.was?.until ?? 0), ...d.tasks.map((k) => k.createdAt + SEND_FOR), ...Object.values(st).map((s) => (s.st === "completed" ? s.since! + DONE_FOR : s.until ?? 0))];

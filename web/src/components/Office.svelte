@@ -5,7 +5,7 @@
   import { MediaQuery } from "svelte/reactivity";
   import { store, botState, EVERYONE } from "../lib/store.svelte.ts";
   import { at, jobs, merge, type Job } from "../lib/bridge.ts";
-  import { bubble, deptOf, failures, lasting, links, noteRun, passage, statusOf, wake, type Data, type Status, type View, STATES } from "../lib/office.ts";
+  import { bubble, deptOf, failures, lasting, links, noteRun, passage, resting, statusOf, turned, urgent, wake, type Data, type Status, type View, STATES } from "../lib/office.ts";
   import { due, things, tightest } from "../lib/officethings.ts";
   import { flow, threadOf } from "../lib/officeflow.ts";
   import { health } from "../lib/health.svelte.ts";
@@ -40,6 +40,7 @@
   let seen = $state.raw<View | null>(null); // the live office, as last seen
   $effect(() => { const v = live; if (!frozen) seen = v; });
   // Looking back (ADR 0034): the same scene at a past time. It can't be taken for now: "Replay" stays on show, and nothing in it acts.
+  let wall = $state(false); // for a second monitor: see "Wall mode"
   let replay = $state(false), then = $state.raw<View | null>(null), playing = $state(false);
   const view = $derived(then ?? seen), held = $derived(frozen && !then);
   function toLive() {
@@ -49,7 +50,7 @@
   // The things that say something true (ADR 0030): from what the app reads anyway, and the routines, read again when one is due.
   const about = $derived(view ? things(view, { board: !!store.board, health: offline ? null : health.data, limits: store.limits, plans: store.plans }) : []);
   const pinned = $derived(about.find((x) => x.id === "#queue")?.rows.map((r) => view!.d.bots.find((b) => b.id === view!.d.tasks.find((k) => k.id === r.task)?.bot)?.color ?? "#6a6577") ?? []);
-  const mail = $derived(view && !view.past ? view.bots.filter((b) => b.unread).map((b) => b.id) : []); // looking back: what was unread then isn't kept
+  const mail = $derived(view && !view.past && !wall ? view.bots.filter((b) => b.unread).map((b) => b.id) : []); // looking back: what was unread then isn't kept
   // The request you follow: its people stay lit, the others fade, and the lines are its own.
   const thread = $derived(threadOf(store.peek)), request = $derived(view && thread !== null ? flow(thread, view.d) : null);
   const wires = $derived.by(() => { if (!view || !request) return view?.wires ?? []; const { now, tasks } = view.d, of = (j: Job) => j.thread === thread; return links({ ...now, running: now.running.filter(of), queued: now.queued.filter(of) }, tasks, view.bots); });
@@ -84,9 +85,10 @@
   }
   $effect(() => {
     const s = (stage = new Stage(cv!, place)), c = (cam = new Camera(box!, world!, s, () => { zoom = [c.k, ...c.range]; place(); })), off = new AbortController(), { signal } = off;
-    const drag = c.listen(signal, ".of-card, .of-tools");
+    const drag = c.listen(signal, ".of-card, .of-tools, .is-wall *");
     box!.addEventListener("click", (e) => {
       const on = e.target as Element;
+      if (wall) return leave(); // the button too: it has no click of its own
       if (drag.moved() || !on.isConnected) return;
       const bot = on.closest<HTMLElement>("li[data-id]");
       const room = map?.rooms.find((r) => r.id === on.closest<HTMLElement>("[data-room]")?.dataset.room);
@@ -99,7 +101,7 @@
       if (!box!.clientWidth) return;
       const kind = box!.clientWidth < 700 ? "tall" : "wide";
       if (map?.kind === kind) { c.resize(); if (store.peek && store.peek !== EVERYONE) c.look(holder ?? store.peek); return place(); }
-      s.layout(kind); fresh = true; map = s.map; c.fit();
+      s.layout(kind); fresh = true; map = s.map; c.fit(wall);
     });
     size.observe(box!);
     return () => { off.abort(); size.disconnect(); s.destroy(); stage = cam = undefined; };
@@ -114,7 +116,7 @@
     if (!stage || !map) return;
     Object.assign(stage, { still: held, calm: rests, links: lines || !!request, pick: request ? null : store.peek });
     if (!view) return;
-    stage.set({ bots: view.bots, st: view.st, wires, team: holder ? request?.team : undefined, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, mail }, !fresh && (!view.past || view.past.walk));
+    stage.set({ bots: view.bots, st: view.st, wires, team: holder ? request?.team : undefined, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past || wall ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, mail }, !fresh && (!view.past || view.past.walk));
     // A passage is shown once, and only if it happened while you were looking.
     if (view.past) { if (view.past.walk && !fresh && view.d.t !== flown) for (const m of view.past.moves) { const way = passage(m, view.d.tasks); if (way) stage.fly(...way); } flown = view.d.t; }
     if (frozen || view.past) store.moved = [];
@@ -150,7 +152,7 @@
   // ---- A file dropped on a person, or on its card: it waits in what you are writing to that Bot, nothing is sent ----
   let over = $state<string | null>(null);
   const el = (e: DragEvent) => (e.target instanceof Element ? e.target : (e.target as Text).parentElement!); // Firefox can drag over the text itself (bug 1709832)
-  const under = (e: DragEvent) => { const on = el(e), id = on.closest<HTMLElement>("li[data-id]")?.dataset.id ?? (on.closest(".of-card") ? store.peek : null); return offline || then || !store.bot(id) ? null : id; };
+  const under = (e: DragEvent) => { const on = el(e), id = on.closest<HTMLElement>("li[data-id]")?.dataset.id ?? (on.closest(".of-card") ? store.peek : null); return offline || then || wall || !store.bot(id) ? null : id; };
   function dragover(e: DragEvent) {
     if (!e.dataTransfer?.types.includes("Files")) return;
     e.preventDefault(); // elsewhere too, or the browser would open the file
@@ -170,6 +172,11 @@
   }
 
   function keydown(e: KeyboardEvent) {
+    if (wall) {
+      if (e.key === "Escape" || (e.key.length === 1 && (e.ctrlKey || e.metaKey || e.altKey))) leave(); // a shortcut opens something: not on a wall
+      else if (e.key === "Tab") e.preventDefault(); // there is one button
+      return stir();
+    }
     if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || (e.target as Element).closest?.("input, select, textarea") || document.querySelector("dialog[open]")) return;
     const by = ({ ArrowLeft: [60, 0], ArrowRight: [-60, 0], ArrowUp: [0, 60], ArrowDown: [0, -60] } as Record<string, [number, number]>)[e.key];
     if (e.key === "Escape") { if (store.peek) store.closeSide(); else if (replay) toLive(); else if (full && !document.fullscreenElement) full = false; else mute = true; }
@@ -187,6 +194,48 @@
     if (full) { full = false; return; }
     try { await main!.requestFullscreen(); } catch { full = true; }
   }
+
+  // ---- Wall mode: a second monitor that shows who works and who waits, and nothing private. It acts on nothing ----
+  let time = $state(""), hint = $state(false), hiding: ReturnType<typeof setTimeout> | undefined;
+  /** The way out shows for a while, whenever somebody is there. */
+  function stir() { hint = true; clearTimeout(hiding); hiding = setTimeout(() => (hint = false), 5000); }
+  function enterWall() { if (replay) toLive(); if (store.peek) store.closeSide(); wall = true; if (!full) void fullscreen(); }
+  function leave() { wall = full = false; if (document.fullscreenElement) void document.exitFullscreen(); }
+  $effect(() => {
+    if (!wall) return;
+    let timer: ReturnType<typeof setTimeout>, lock: WakeLockSentinel | undefined;
+    const tock = () => { const t = Date.now(); time = hhmm(t); timer = setTimeout(tock, 60_000 - (t % 60_000)); };
+    // The browser lets the lock go when the page is hidden. It can refuse it (low battery) or not have it (plain http): then the screen goes off as always.
+    const awake = async () => { if (!document.hidden) try { const l = await navigator.wakeLock.request("screen"); if (wall) lock = l; else void l.release(); } catch { /* as above */ } };
+    tock(); void awake(); untrack(() => { stir(); cam?.fit(true); });
+    document.addEventListener("visibilitychange", awake);
+    void tick().then(() => document.getElementById("of-leave")?.focus({ preventScroll: true }));
+    return () => {
+      clearTimeout(timer); clearTimeout(hiding); document.removeEventListener("visibilitychange", awake); void lock?.release(); cam?.fit();
+      void tick().then(() => { if (document.activeElement === document.body) document.getElementById("of-wall")?.focus({ preventScroll: true }); });
+    };
+  });
+  // The view goes slowly to who starts, waits, stops or ends, one at a time and who needs you first, then back to the whole office.
+  let before: Record<string, Status> | null = null, scene: ReturnType<typeof setTimeout> | undefined;
+  const wanted = new Set<string>();
+  function film() {
+    const id = view ? urgent(view.bots, view.st).find((b) => wanted.has(b.id) && !resting(view.st[b.id].st))?.id : undefined;
+    wanted.clear();
+    cam?.glide(() => (id ? cam!.near(id) : cam!.fit(true)));
+    scene = id ? setTimeout(film, 15_000) : undefined;
+  }
+  $effect(() => {
+    if (!wall || held || calm || !view) {
+      before = null; wanted.clear();
+      if (scene) { clearTimeout(scene); scene = undefined; if (wall) cam?.fit(true); }
+      return;
+    }
+    const was = before;
+    before = view.st;
+    if (was) for (const b of view.bots) if (turned(was[b.id], view.st[b.id])) wanted.add(b.id);
+    if (wanted.size && !scene) film();
+  });
+  $effect(() => () => clearTimeout(scene));
   const age = (s: Status) => (s.since && s.st !== "idle" && !lasting(s, view!.d.t) ? `, ${shortly(view!.d.t - s.since)}` : "");
 </script>
 
@@ -201,15 +250,16 @@
       <button type="button" class="btn-icon" aria-label="Lines between Bots" title="Lines between Bots" aria-pressed={lines} onclick={() => (lines = !lines)}><Icon name="links" /></button>
       <button type="button" class="btn-icon" aria-label="Low power" title={still ? "Low power: animations are off on this device" : "Low power"} aria-pressed={calm} disabled={still} onclick={() => { saving = !saving; said = saving ? "Low power on: the office moves only when something changes" : "Low power off"; }}><Icon name="battery" /></button>
       <button type="button" class="btn-icon" aria-label="Full screen" title="Full screen" aria-pressed={full} onclick={fullscreen}><Icon name="full" /></button>
+      <button type="button" class="btn-icon" id="of-wall" aria-label="Wall mode" title="Wall mode: for a second monitor, with nothing private" onclick={enterWall}><Icon name="wall" /></button>
     </div>
 {/snippet}
 
-<svelte:window onkeydown={keydown} />
-<svelte:document onvisibilitychange={() => { if (document.hidden) return; gap ??= Date.now(); refresh(); }} onfullscreenchange={() => { full = !!document.fullscreenElement; }} />
+<svelte:window onkeydown={keydown} onpointermove={(e) => { if (wall && (e.movementX || e.movementY)) stir(); }} />
+<svelte:document onvisibilitychange={() => { if (document.hidden) return; gap ??= Date.now(); refresh(); }} onfullscreenchange={() => { full = !!document.fullscreenElement; if (!full) wall = false; }} />
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions: the card has a button for files -->
-<main class="main office" class:is-full={full} id="main" bind:this={main} ondragover={dragover} ondrop={drop} ondragleave={() => (over = null)}>
-  <header class="of-head">
+<main class="main office" class:is-full={full} class:is-wall={wall} class:is-idle={wall && !hint} id="main" bind:this={main} ondragover={dragover} ondrop={drop} ondragleave={() => (over = null)}>
+  {#if !wall}<header class="of-head">
     <button type="button" class="btn-icon only-phone" aria-label="Back" onclick={() => store.back()}><Icon name="back" /></button>
     <h1>Office</h1>
     {#if view?.past}<p class="of-past"><Icon name="retry" /><b>Replay</b><span>{view.past.name}</span></p>{/if}
@@ -218,13 +268,13 @@
     {#if need.length}<button type="button" class="btn of-need" onclick={() => next(need)}><span class="dot" aria-hidden="true"></span><span>{need.length} need{need.length === 1 ? "s" : ""} you{#if then}<span class="now">{" "}now</span>{/if}</span></button>{/if}
     {#if failed.length}<button type="button" class="btn of-need" title="Failed in the last 24 hours" onclick={() => next(fell)}><span class="dot" data-fail aria-hidden="true"></span><span>{failed.length} failed</span></button>{/if}
     {#if map?.kind === "wide"}{@render tools()}{/if}
-  </header>
+  </header>{/if}
   <div class="of-stage" data-light={light} class:is-lost={offline && !then} class:is-past={!!then} bind:this={box}>
     <div class="of-world" bind:this={world}>
       <canvas bind:this={cv} aria-hidden="true"></canvas>
       <div aria-hidden="true">{#each map?.rooms ?? [] as r (r.id)}<span class="of-sign" data-room={r.id} style:--x={r.X + EDGE + (r.X ? 3 : 0)} style:--y={r.Y + EDGE}>{r.name}</span>{/each}</div>
       <ul aria-label="Things in the office" class:mute onpointerout={() => (mute = false)} onfocusout={() => (mute = false)}>
-        {#each map ? about : [] as x (x.id)}{@const at = map!.tells.find((o) => o.id === x.id)!}
+        {#each map && !wall ? about : [] as x (x.id)}{@const at = map!.tells.find((o) => o.id === x.id)!}
           <li data-thing={x.id} style:--x={at.x + at.w / 2 + EDGE} style:--y={at.y + at.h / 2 + EDGE} {@attach (el) => { li[x.id] = el; return () => { delete li[x.id]; }; }}>
             <button type="button" class="thing" data-alert={x.alert || undefined} data-edge={at.x + at.w / 2 > map!.w - (map!.kind === "tall" ? 90 : 50) || undefined} style:--far={map!.w - at.x - at.w / 2} style:--tw={at.w} style:--th={at.h} aria-expanded={store.peek === x.id}><span class="tag">{#if x.alert}<Icon name="info" />{/if}<span>{x.label}</span></span></button>
           </li>{/each}
@@ -232,24 +282,27 @@
       <ul aria-label="Bots in the office">
         {#each (map && view?.bots) || [] as b (b.id)}{@const s = view!.st[b.id]}{@const word = bubble(s, view!.d)}{@const long = lasting(s, view!.d.t)}
           <li data-id={b.id} class:is-over={over === b.id} class:is-team={request?.team.has(b.id)} {@attach (el) => { li[b.id] = el; untrack(place); return () => { delete li[b.id]; }; }}>
-            <button type="button" class="bot" data-st={s.st} aria-expanded={store.peek === b.id}>
+            <svelte:element this={wall ? "div" : "button"} type={wall ? undefined : "button"} class="bot" data-st={s.st} aria-expanded={wall ? undefined : store.peek === b.id}>
               <span class="nm">{#if b.person}{@const [first, ...more] = b.person.split(" ")}<b>{first}{#if more.length}<span class="more">{" "}{more.join(" ")}</span>{/if}</b>{/if}<span>{b.name}<span class="sr-only">, </span></span></span>
               <span class="bub-wrap">{#if word}<span class="bub"><svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(s.st)} /></svg><span><b>{word}</b>{#if long}{" "}<span class="long">{long}</span>{/if}</span>
                 {#each s.others.slice(0, s.others.length > 2 ? 1 : 2) as o, i (i)}<svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(o)} /></svg><b>{STATES[o][0]}</b>{/each}
                 {#if s.others.length > 2}<span class="num">+{s.others.length - 1}</span>{/if}</span>{/if}</span>
               <span class="sr-only">{word ? "" : "Idle"}{age(s)}{mail.includes(b.id) ? ", unread reply" : ""}. {ROOMS[deptOf(b)].name}</span>
-            </button>
+            </svelte:element>
           </li>{/each}
       </ul>
     </div>
     <div role="status">
       {#if offline && view && full && !then}<p class="of-note"><Icon name="off" />Not connected. This is the office at {hhmm(gap ?? view.d.t)}.</p>
-      {:else if ready && store.boardFailed}<p class="of-note">The tasks couldn't be read.<button type="button" class="btn" onclick={load}>Try again</button></p>
+      {:else if ready && store.boardFailed}<p class="of-note">The tasks couldn't be read.{#if !wall}<button type="button" class="btn" onclick={load}>Try again</button>{/if}</p>
       {:else if !view}<p class="of-note">Opening the office</p>
       {:else if !view.bots.length}<p class="of-note">No Bots here yet.</p>{/if}
     </div>
-    {#if map?.kind === "tall"}{@render tools()}{/if}
-    {#if store.peek && view && shown}{#key store.peek}<OfficeCard id={store.peek} {view} thing={about.find((x) => x.id === store.peek)} {request} />{/key}{/if}
+    {#if wall}
+      <p class="of-clock"><time>{time}</time></p>
+      <button type="button" class="btn of-leave" id="of-leave">Leave wall mode<span>Esc, or a tap anywhere</span></button>
+    {:else if map?.kind === "tall"}{@render tools()}{/if}
+    {#if store.peek && view && shown && !wall}{#key store.peek}<OfficeCard id={store.peek} {view} thing={about.find((x) => x.id === store.peek)} {request} />{/key}{/if}
   </div>
   {#if replay}<OfficeTime {bots} still={calm} live={toLive} bind:view={then} bind:playing />{/if}
   <p class="sr-only" role="status">{said}</p>
@@ -259,6 +312,13 @@
   /* Names, bubbles and signs lie on the drawing, not on the theme: their colours are fixed (DESIGN.md, 8). */
   .office { --ink: #1b1824; --paper: #fffdf8; --wall: #383444; --chalk: #f1eef6; --amber: #ffc55c; --red: #a8272f; --ash: #d9d5df; display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); }
   .office.is-full:not(:fullscreen) { position: fixed; inset: 0; z-index: 50; padding-top: env(safe-area-inset-top); }
+  /* On a wall: the scene, the time, and for a moment the way out. Messages wait until you leave: their words are private. */
+  .is-wall { grid-template-rows: minmax(0, 1fr); } .is-wall .of-stage { border: 0; cursor: default; } .is-wall .bot { cursor: inherit; } .is-idle .of-stage { cursor: none; }
+  :global(body:has(.is-wall) .toasts) { display: none !important; }
+  :global(body:has(.is-wall) .side) { visibility: hidden; content-visibility: hidden; } /* it is covered: no Tab gets there, and its faces don't move for nobody */
+  .of-clock { position: absolute; z-index: 5; right: max(20px, env(safe-area-inset-right)); bottom: max(14px, env(safe-area-inset-bottom)); margin: 0; padding: 4px 14px; border-radius: var(--r-sm); color: var(--paper); background: color-mix(in srgb, var(--ink) 85%, transparent); font-size: clamp(26px, 3cqi, 56px); font-weight: var(--w-bold); font-variant-numeric: tabular-nums; line-height: 1.2; pointer-events: none; }
+  .of-leave { position: absolute; z-index: 5; left: max(20px, env(safe-area-inset-left)); bottom: max(14px, env(safe-area-inset-bottom)); min-height: var(--tap); height: auto; padding-block: 8px; display: grid; justify-items: start; line-height: 1.3; box-shadow: var(--float); transition: opacity var(--motion-enter); } .of-leave span { font-size: var(--t-xs); font-weight: var(--w-reg); }
+  .is-idle .of-leave { opacity: 0; }
   .of-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; min-height: 60px; padding: 8px 12px 8px 24px; }
   .of-head h1 { margin: 0; font-size: var(--t-2xl); font-weight: var(--w-bold); letter-spacing: -.02em; line-height: var(--lh-tight); }
   .of-shift { margin: 0; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: var(--t-sm); color: var(--fg-dim); }
@@ -324,6 +384,7 @@
   .of-note { position: absolute; top: 14px; left: 50%; translate: -50% 0; margin: 0; display: flex; align-items: center; gap: 8px; width: max-content; max-width: calc(100% - 28px); padding: 9px 14px; border-radius: var(--r-sm); background: var(--bg-raised); box-shadow: var(--float); font-size: var(--t-sm); font-weight: var(--w-med); }
   .of-tools [aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--fg); }
   @container stage (max-width: 620px) { hr { display: none; } .of-tools { gap: 0; } } /* room for the zoom: pinching can't be the only way (WCAG 2.5.1) */
+  @container stage (max-width: 367px) { .of-tools .btn-icon { width: 38px; min-width: 0; } } /* eight in a row, still 44 px high */
   @media (max-width: 720px) { .of-need + .of-need, .of-need:has(+ .of-need) { padding-inline: 9px; gap: 6px; } .of-head:has(.of-need + .of-need) { column-gap: 5px; } .of-head { gap: 8px; padding: 4px 12px 4px 4px; } .of-head h1 { font-size: var(--t-xl); } .of-shift span, .of-back span, .of-past :is(span, :global(.ic)), .now { display: none; } .of-past { padding: 5px 12px; } }
   @media (pointer: coarse) { .of-need, .of-back { min-height: var(--tap); min-width: var(--tap); } }
   @media (forced-colors: active) { .bub { clip-path: none; border: 1px solid; } .nm, .of-sign, .of-tools { border: 1px solid; } .of-tools [aria-pressed="true"] { outline: 2px solid Highlight; } }

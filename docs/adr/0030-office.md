@@ -1,6 +1,6 @@
 # 0030: The Office
 
-Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot; what failed; how long; unread replies; follow a request). Status: proposed (prototype). Off by default.
+Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot; what failed; how long; unread replies; follow a request; wall mode). Status: proposed (prototype). Off by default.
 
 ## Context
 
@@ -39,6 +39,12 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
   - **While its card is open only its people are lit**: the others fade in the drawing, never their words, and the lines are the request's own. With nothing open, or only a hidden Bot at it, nobody fades.
   - "Nothing is open" isn't "finished": the server doesn't say when a request is. What failed, or a review that asked for changes or a decision, is told until that Bot does something more of it, or somebody reviews it again.
   - It has no title: a request's title is the user's own words, and those stay in the chat.
+- **Wall mode, for a second monitor**: full screen with no commands, the time, and the view that goes slowly to who starts, waits, stops or ends (one at a time, who needs you first, 15 s each), then back to the whole office.
+  - **Only who works and who waits is on it**: names, rooms, bubbles. No titles, no words of anybody, no Bot's screen, no letters, no labels of the things, and the battery is empty as when it isn't known. Messages wait until you leave. A shortcut leaves it before it opens anything.
+  - **Esc or a tap anywhere leaves**, and nothing in it acts. The button that says so hides after 5 s and comes back when the mouse moves or a key is pressed.
+  - **It is a view, not a lock**: one tap and the whole app is there, signed in as you. On a tablet that others can reach it needs a read-only access first, which doesn't exist.
+  - With animations off, reduced motion or low power the view stands still on the whole office. The screen stays on where the browser allows it (Screen Wake Lock: a secure page, no low battery).
+  - No new route, request or poll; one timer, on the minute, for the clock.
 - **"Whole office" on a phone goes from the whole width to all the rooms, and back.** All the rooms means the smallest size, one screen point per pixel: at 390 x 844 all the Bots of a normal day are in sight.
 
 ## Limits
