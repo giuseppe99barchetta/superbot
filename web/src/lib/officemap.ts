@@ -11,7 +11,7 @@ export type Seat = Place & { desk: number; top: number };
 interface Room { id: RoomId; band: number; X: number; Y: number; W: number; H: number; /** Where its floor begins. */ F: number; name: string; floor: string; paint: string }
 interface Thing { name: string; x: number; y: number; w: number; h: number; seat?: Seat; is?: ThingId }
 /** The things that tell something (lib/officethings.ts). As a card's id they can't be taken for a Bot. */
-export type ThingId = "#queue" | "#quota" | "#system" | "#next" | "#backup" | "#done";
+export type ThingId = "#queue" | "#quota" | "#system" | "#next" | "#backup" | "#done" | "#meeting";
 export interface Spot { id: ThingId; x: number; y: number; w: number; h: number }
 export interface Building { kind: Kind; w: number; h: number; rooms: Room[]; seats: Seat[]; spots: Place[]; things: Thing[]; tells: Spot[]; aisles: number[]; doors: number[][] }
 
@@ -42,8 +42,8 @@ export function build(kind: Kind): Building {
         spot(m - 46, 53, { sit: true, z: 1 }); spot(m - 14, 53, { sit: true, z: 1, low: 16 }); spot(m + 27, 53, { sit: true, z: 1 }); spot(m + 59, 53, { sit: true, z: 1, low: 16 }); spot(m - 41, 24, { mug: true, up: true, via: m - 72 }); if (r.W > 200) spot(-46 + r.W, 26, { mug: true, up: true }); else spot(m - 9, 24, { mug: true, up: true, via: m + 8 }); spot(m + 24, 27, { face: "back", up: true, via: m + 8 });
       } else if (id === "meeting") { const m = r.W / 2 + 4, d = h === 8 ? 12 : 0;
         const b = boardOf(r); tells.push({ id: "#queue", x: b.x - 1, y: b.y - 1, w: b.w + 2, h: b.h + 2 });
-        put("seat", m - 26, 24 + d); put("seat", m + 8, 24 + d); put("table", m - 32, 54 + d); put("seat", m - 54, 48 + d); put("seat", m + 36, 48 + d); put("plant", -24, 12);
-        spot(m - 17, 27 + d, { via: m - 44 }); spot(m + 17, 27 + d, { via: m + 44 }); spot(m - 45, 48 + d, { face: "right", z: 1 }); spot(m + 45, 48 + d, { face: "left", z: 1 });
+        put("seat", m - 26, 24 + d); put("seat", m + 8, 24 + d); put("table", m - 32, 54 + d, "#meeting"); put("seat", m - 54, 48 + d); put("seat", m + 36, 48 + d); put("plant", -24, 12);
+        spot(m - 17, 27 + d, { via: m - 44 }); spot(m + 17, 27 + d, { via: m + 44 }); spot(m - 45, 48 + d, { face: "right", z: 1 }); spot(m + 45, 48 + d, { face: "left", z: 1 }); spot(m, 27 + d, { via: m - 44 }); // the last one only for a meeting: see places()
       } else {
         const room = r.W - 12 - left - right, n = Math.floor(room / 46), pitch = room / n, top = r.F + (h === 8 ? 37 : 28), x0 = r.X + 6 + left, gap = (i: number) => 6 + left + pitch * i;
         for (let i = 0; i < n; i++) { const cx = Math.round(x0 + pitch * (i + 0.5)); seats.push({ room: id, band, x: cx - 9, y: top + 7, via: Math.round(Math.max(r.X + 10, x0 + pitch * i)), top, desk: cx - 22 }); things.push({ name: "desk", x: cx - 22, y: top + 21, w: 0, h: 0, seat: seats.at(-1) }); }

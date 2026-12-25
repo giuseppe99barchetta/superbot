@@ -2,7 +2,8 @@
 // said to be unknown, never guessed. `alert`: something is wrong, so its label shows by itself; a quiet thing is mute.
 import type { Data, View } from "./office.ts";
 import type { ThingId } from "./officemap.ts";
-import type { Health, HarnessLimits, Limits, LimitWindow, LoadView, Routine, Task } from "./types.ts";
+import type { Health, HarnessLimits, Limits, LimitWindow, LoadView, MeetingRow, Routine, Task } from "./types.ts";
+import { STATE } from "./meeting.ts";
 import { gb, HARNESS_NAMES, hhmm, plural, WAITS_WHY } from "./format.ts";
 import { clock, level, relReset, resetAt, STALE_MS } from "./limits.ts";
 import { lastRun } from "./cron.ts";
@@ -11,7 +12,7 @@ import { meters } from "./system.ts";
 
 export type Alert = "" | "high" | "full";
 export interface Thing { id: ThingId; name: string; label: string; alert: Alert; /** In its card. `task`: it opens it. */ rows: { key: string | number; what: string; more: string; task?: number; /** The request it belongs to. */ thread?: number | null }[]; /** With no rows. */ none: string }
-export interface Around { board: boolean; health: Health | null; limits: Limits; plans: Record<string, Routine[]> | null }
+export interface Around { board: boolean; health: Health | null; limits: Limits; plans: Record<string, Routine[]> | null; /** The one at work or the last one; null: there was none, undefined: not known. */ meeting?: Pick<MeetingRow, "bots" | "state" | "endedAt"> | null }
 
 /** On the label: it lies between people. The card has the whole sentence. */
 const WRONG = { disk_low: "Disk low", mem_low: "Memory low", telegram_down: "Telegram down", share_down: "SHARE_DIR down", backup_old: "", backup_failed: "" } satisfies Record<Health["warnings"][number], string>;
@@ -87,5 +88,18 @@ function backup(h: Health | null, t: number): Thing {
     rows: [...(failed ? [{ key: "failed", what: "Last try", more: "Failed" }] : []), ...(at ? [{ key: "at", what: "Last good one", more: when }] : [])] };
 }
 
-/** At most six. Looking back only what is kept is there: the queue and what was finished. */
-export const things = (v: View, a: Around): Thing[] => (v.past ? [queue(v.d, true), done(v, true)] : [queue(v.d, a.board), quota(v.d, a.limits), system(a.health), next(v.d, a.plans), backup(a.health, v.d.t), done(v, a.board)]);
+/** The table: who is in the meeting and who speaks, or when the last one was. Never the question: it is your own words, and those stay in its window. */
+function meeting({ talk, t }: Data, last: Around["meeting"]): Thing {
+  const say = (label: string, rows: Thing["rows"] = [], none = ""): Thing => ({ id: "#meeting", name: "Meeting", label, alert: "", rows, none });
+  if (talk) {
+    const at = `turn ${talk.turn} of ${talk.turns}`, who = talk.bots.find((b) => b.id === talk.speaking)?.name;
+    return say(who ? `${who} speaks, ${at}` : "Writing the minutes", [...talk.bots.map((b) => ({ key: b.id, what: b.name, more: b.id === talk.speaking ? `Speaking, ${at}` : "In the meeting" })), ...(who ? [] : [{ key: "minutes", what: "Minutes", more: "Being written" }])]);
+  }
+  if (last === undefined || last?.state === "running") return say("Meeting: unknown", [], "The meetings couldn't be read."); // at work, but who speaks isn't read yet
+  if (!last) return say("No meeting yet", [], "There was no meeting yet.");
+  const when = last.endedAt ? clock(last.endedAt, t) : "";
+  return say(`Last meeting: ${when || STATE[last.state]}`, [{ key: "last", what: last.bots.map((b) => b.name).join(", "), more: [last.state === "done" ? "The minutes are ready" : `${STATE[last.state]}, without minutes`, when].filter(Boolean).join(", ") }]);
+}
+
+/** At most seven. Looking back only what is kept is there: the queue and what was finished. */
+export const things = (v: View, a: Around): Thing[] => (v.past ? [queue(v.d, true), done(v, true)] : [queue(v.d, a.board), quota(v.d, a.limits), system(a.health), next(v.d, a.plans), backup(a.health, v.d.t), done(v, a.board), meeting(v.d, a.meeting)]);

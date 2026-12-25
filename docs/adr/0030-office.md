@@ -1,6 +1,6 @@
 # 0030: The Office
 
-Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot; what failed; how long; unread replies; follow a request; wall mode). Status: proposed (prototype). Off by default.
+Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot; what failed; how long; unread replies; follow a request; wall mode; meetings). Status: proposed (prototype). Off by default.
 
 ## Context
 
@@ -12,7 +12,7 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
 - **botd tells one word about each run** (`server/src/activity.rs`): the adapters say when a tool starts and when it ends, a table turns the tool and its command into a word like `testing`. The command itself never leaves the server that way. An unknown command is "at the terminal", never "coding"; one that writes only documents (`.md`, `.txt`, `.csv`, `.log` and the like, by the ending of the name) is "writing".
 - **The words are kept for 30 days** in the table `activity` (run, Bot, word, time): a row at a run's start, one at each new word, and `end`. The replay reads it (ADR 0034). A run cut off by a crash has no `end`; the notice of the next start has the time.
 - **Only the development room codes**: elsewhere, changing files of any kind is called by the room's trade (server "configuring", homelab "automating", creative "designing", all others "writing"). The page decides it (`craft` in `lib/office.ts`); the server's word stays the same.
-- **Everything else was there already**: states, tasks, cards, limits. `lib/office.ts` turns them into one state for each Bot, first match wins: offline, needs you, at work, limit, failed, done, idle. It is a pure function, with tests.
+- **Everything else was there already**: states, tasks, cards, limits. `lib/office.ts` turns them into one state for each Bot, first match wins: offline, needs you, in a meeting, at work, limit, failed, done, idle. It is a pure function, with tests.
 - **A passage of work is shown once, and only if it happened while you were looking.** After a lost connection or a page that slept, people are simply where they are now.
 - **Canvas 2D, drawn from code**: people, furniture and rooms are ours, there is no image file. Words are HTML, so they can be read, zoomed and spoken. Pan and zoom are CSS transforms.
 - **It draws only when needed**: 30 frames a second while somebody walks, 8 while somebody works, 2 when all rest, none when hidden, closed, offline or in low power.
@@ -26,7 +26,7 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
   - **What failed is told for 24 hours**: the head counts the failed tasks by the Bridge's rule (no chat answers, no hidden Bots), and each press opens the card of the next Bot. Its card has all of them, with the first line of the reason, the way to the task and Retry (`POST /api/tasks/:id/retry`, with the same 0.4 s pause). A retried one stays counted, as on the Bridge.
   - **What isn't known has no row** in the card. "Everyone" starts from who needs you, then who failed; the order is made when it opens and stays while you read.
   - The Bridge stays complete: the Office is never the only way to do something.
-- **Six things of the rooms tell something true** (`lib/officethings.ts`, pure, with tests): the board the queue, the battery the usage left, the racks the machine, the calendar the next routine, the little house the last backup, the bookcase the jobs finished in 24 hours. Six at most.
+- **Seven things of the rooms tell something true** (`lib/officethings.ts`, pure, with tests): the board the queue, the battery the usage left, the racks the machine, the calendar the next routine, the little house the last backup, the bookcase the jobs finished in 24 hours, the table the meeting. Seven at most.
   - **Quiet when all is well**: still and mute. The label shows by the pointer, the focus or a tap, and by itself only when something is wrong. A tap opens a card with the details and the way to the full view.
   - **What isn't known is said to be unknown**: an empty battery, no estimate; a window that began again after its last reading isn't known either.
   - **No new route and no new timer.** They use what the app already reads. Only the routines are asked for, once for each Bot when the Office opens, then when a routine changes or one is due; the CPU only while the card of the racks is open.
@@ -39,6 +39,10 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
   - **While its card is open only its people are lit**: the others fade in the drawing, never their words, and the lines are the request's own. With nothing open, or only a hidden Bot at it, nobody fades.
   - "Nothing is open" isn't "finished": the server doesn't say when a request is. What failed, or a review that asked for changes or a decision, is told until that Bot does something more of it, or somebody reviews it again.
   - It has no title: a request's title is the user's own words, and those stay in the chat.
+- **A meeting (ADR 0035) is held at the table of the meeting room**: its Bots walk there, only who speaks has a bubble, and nobody speaks while the minutes are written. A Bot with work of its own does it at its desk, and comes when it speaks. While it lasts, who waits for another Bot waits at its own desk.
+  - **The table says who speaks and which turn it is**, then when the last meeting was. Its card, and that of each Bot in the meeting, open the meeting's own window: there you read the minutes and there you stop it. The question and what is said are never in the Office.
+  - No new route: `GET /api/meetings/{id}` once at each turn, the list when none is at work, no timer. A message to who is in a meeting goes to its chat, never into the turn.
+  - Looking back there are no meetings: when each turn was isn't kept.
 - **Wall mode, for a second monitor**: full screen with no commands, the time, and the view that goes slowly to who starts, waits, stops or ends (one at a time, who needs you first, 15 s each), and back to the whole office for 15 s after each one.
   - **Only who works and who waits is on it**: names, rooms, bubbles. No titles, no words of anybody, no Bot's screen, no letters, no labels of the things, and the battery is empty as when it isn't known. Messages wait until you leave. A shortcut leaves it before it opens anything.
   - **Esc or a tap anywhere leaves**, and nothing in it acts. The button that says so hides after 5 s and comes back when the mouse moves or a key is pressed.

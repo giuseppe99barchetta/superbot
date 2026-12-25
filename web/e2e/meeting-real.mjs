@@ -29,7 +29,7 @@ printf '%s\\n' '{"type":"assistant","message":{"content":[{"type":"text","text":
   const call = async (method, p, body) => { const r = await fetch(url + p, { method, headers: head, body: body && JSON.stringify(body) }); if (!r.ok) throw new Error(`${method} ${p}: ${r.status} ${await r.text()}`); return r.json(); };
   for (const [name, harness, model] of [["Ann", "claude", "opus"], ["Ben", "claude", "sonnet"], ["Cat", "claude", null], ["Cod", "codex", null]]) { const b = await call("POST", "/api/bots", { name, harness }); if (model) await call("PATCH", `/api/bots/${b.id}`, { model }); }
   const go = async () => { for (let i = 0; i < 200 && fs.existsSync(`${root}/go`); i++) await wait(20); fs.writeFileSync(`${root}/go`, ""); };
-  return { url, root, go, get: (p) => call("GET", p), end: () => { botd.kill(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } };
+  return { url, root, go, call, get: (p) => call("GET", p), end: () => { botd.kill(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } };
 }
 
 async function scene([w, h], scheme) {
@@ -101,5 +101,19 @@ async function scene([w, h], scheme) {
   } catch (e) { ok(false, `${n} scene`, e.stack); await p.screenshot({ path: `${S}/FAIL-${n}.png` }).catch(() => {}); }
   finally { await c.close(); W.end(); }
 }
-await Promise.all([scene([390, 844], "light"), scene([390, 844], "dark"), scene([1280, 800], "light"), scene([1280, 800], "dark")]);
+/** The same meeting in the Office (ADR 0030): what the real server tells is enough to see who is at the table and who speaks. */
+async function office() {
+  const W = await world(), c = await br.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "dark", reducedMotion: "reduce" }), p = await c.newPage(), errors = []; p.setDefaultTimeout(15000); p.on("pageerror", (e) => errors.push(String(e)));
+  const st = (name, want) => p.locator(`.office .bot[data-st="${want}"]`).filter({ has: p.locator(".nm", { hasText: name }) }).waitFor(), table = p.locator('li[data-thing="#meeting"] .tag'), says = (text) => table.filter({ hasText: text }).waitFor({ state: "attached" });
+  try {
+    await W.call("PUT", "/api/settings", { office: true }); const bots = await W.get("/api/bots"), ids = ["Ann", "Ben"].map((n) => bots.find((b) => b.name === n).id);
+    await p.goto(W.url); await p.locator("#login-password").fill(PASS); await p.locator("button.go").click(); await p.locator(".nav-item", { hasText: "Office" }).click(); await says("No meeting yet"); ok(true, "Office: no meeting yet");
+    const { id } = await W.call("POST", "/api/meetings", { question: "Blue or zebra?", material: "", bots: ids }); await st("Ann", "speaking"); await st("Ben", "meeting"); await says("Ann speaks, turn 1 of 4"); const at = await p.$$eval("li[data-spot]", (l) => l.filter((e) => +e.style.getPropertyValue("--x") < 170).map((e) => e.querySelector(".nm").innerText.replace(/\W/g, "")).sort().join()); /* the room is 170 wide, the lounge comes after it */ ok(at === "Ann,Ben", "Office: both are at the table, and Ann speaks", at);
+    await W.go(); await st("Ben", "speaking"); await st("Ann", "meeting"); await says("Ben speaks, turn 2 of 4"); ok(true, "Office: the turn passes"); await p.screenshot({ path: `${S}/7-office.png` });
+    for (let i = 0; i < 3; i++) await W.go(); await says("Writing the minutes"); await st("Ann", "meeting"); ok(!(await p.locator('.bot[data-st="speaking"]').count()), "Office: nobody speaks while the minutes are written"); ok(!(await p.locator("#main").innerHTML()).includes("zebra"), "Office: the question isn't in it");
+    await W.go(); await says("Last meeting"); await p.locator('li[data-thing="#meeting"] .thing').click(); await p.getByRole("button", { name: "Read the minutes" }).click(); await p.locator("dialog.mt[open]").getByRole("heading", { name: "Recommendation" }).waitFor(); ok((await W.get(`/api/meetings/${id}`)).state === "done" && !errors.length, "Office: the minutes open from the table", errors.join("; "));
+  } catch (e) { ok(false, "Office scene", e.stack); await p.screenshot({ path: `${S}/FAIL-office.png` }).catch(() => {}); }
+  finally { await c.close(); W.end(); }
+}
+await Promise.all([office(), scene([390, 844], "light"), scene([390, 844], "dark"), scene([1280, 800], "light"), scene([1280, 800], "dark")]);
 await br.close(); console.log(fails ? `${fails} FAILED` : "all ok"); process.exit(fails ? 1 : 0);

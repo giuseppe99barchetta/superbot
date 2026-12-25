@@ -160,6 +160,8 @@ const SIGNS: Record<string, string[]> = {
   delegating: ["XX.......", "XXXX.....", ".XXXXX...", ".X..XXXX.", ".XXXXXXXX", ".X..XXXX.", ".XXXXX...", "XXXX.....", "XX......."],
   waiting_agent: ["XXXXXXXXX", ".X.....X.", ".XXXXXXX.", "..XXXXX..", "...XXX...", "..X.X.X..", ".X..X..X.", ".X.XXX.X.", "XXXXXXXXX"],
   waiting_user: ["...XXX...", "...XXX...", "...XXX...", "...XXX...", "...XXX...", "....X....", ".........", "...XXX...", "...XXX..."],
+  speaking: [".XXXXXXX.", "XXXXXXXXX", "XX.X.X.XX", "XXXXXXXXX", "XXXXXXXXX", ".XXXXXXX.", ".XXX.....", ".XX......", ".X......."],
+  meeting: ["...XXX...", "...XXX...", ".........", "XXXXXXXXX", "XXXXXXXXX", ".........", "XXX...XXX", "XXX...XXX", "........."],
   limited: [".........", "XXXXXXXX.", "X......X.", "X.X....XX", "X.X....XX", "X.X....XX", "X......X.", "XXXXXXXX.", "........."],
   error: ["XX.....XX", "XXX...XXX", ".XXX.XXX.", "..XXXXX..", "...XXX...", "..XXXXX..", ".XXX.XXX.", "XXX...XXX", "XX.....XX"],
   completed: [".........", "........X", ".......XX", "X.....XX.", "XX...XX..", ".XX.XX...", "..XXX....", "...X.....", "........."],

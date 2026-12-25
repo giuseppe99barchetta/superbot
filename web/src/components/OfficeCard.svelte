@@ -24,7 +24,7 @@
   import { cardOf, flow, threadOf, type Flow, type Step } from "../lib/officeflow.ts";
   import { health } from "../lib/health.svelte.ts";
   import type { Job } from "../lib/bridge.ts";
-  import type { Bot, LoadView, UsageRow } from "../lib/types.ts";
+  import type { Bot, LoadView, MeetingRow, UsageRow } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
   import Notes from "./Notes.svelte";
   import OfficeSay from "./OfficeSay.svelte";
@@ -32,7 +32,7 @@
   import RunActs from "./RunActs.svelte";
   import ScreenShot from "./ScreenShot.svelte";
 
-  let { id, view, thing: told, request }: { id: string; view: View; /** What it says, when it is about a thing. */ thing?: Thing; /** How it stands, when it is about a request. */ request?: Flow | null } = $props();
+  let { id, view, thing: told, request, last }: { id: string; view: View; /** What it says, when it is about a thing. */ thing?: Thing; /** How it stands, when it is about a request. */ request?: Flow | null; /** The meeting at work, or the last one. */ last?: MeetingRow | null } = $props();
   const { d, bots, st } = $derived(view), gone = $derived(!!view.past); // looking back: what was, and nothing that acts
   const face = (b: Bot): Attachment<HTMLCanvasElement> => (c) => {
     const s = st[b.id].st, g = c.getContext("2d")!;
@@ -51,14 +51,17 @@
       case "#quota": return ["Open today's usage", () => move("view", () => store.openUsage())];
       case "#system": return health.data?.system ? ["Open System", () => store.openSettings("system")] : null;
       case "#backup": return store.password ? ["Open Backup", () => store.openSettings("backup")] : null;
+      case "#meeting": return last ? [last.state === "running" ? "Open the meeting" : last.state === "done" ? "Read the minutes" : "Open the last meeting", () => store.openMeeting(last.id)] : null;
       default: return null;
     }
   });
 
   const b = $derived(bots.find((x) => x.id === id)), s = $derived(st[id]);
   const task = (n: number | null | undefined) => d.tasks.find((k) => k.id === n);
+  /** Its turn in a meeting. Looking back, an old chat run has such a number too. */
+  const turnOf = (j: Job) => !gone && (j.run ?? 0) < 0;
   // A task with no title shows its number: its text is the prompt, and that stays out of here.
-  const title = (j: Job) => (j.task === null ? "In its chat" : task(j.task)?.title || `Task #${j.task}`);
+  const title = (j: Job) => (j.task === null ? (turnOf(j) ? "In a meeting" : "In its chat") : task(j.task)?.title || `Task #${j.task}`);
   /** A chat run that stepped aside has the title of its request. */
   const chat = (j: Job) => (j.task === null && b?.aside?.find((x) => x.run === j.run)?.title) || title(j);
   const known = (x: string | null | undefined) => bots.find((v) => v.id === x);
@@ -75,7 +78,7 @@
   const active = $derived(job ? d.doing[job.run ?? b?.run ?? 0]?.since ?? job.start : s?.last?.end);
 
   // ---- What you can do ----
-  const cards = $derived(b?.pending ?? []), jobs = $derived(d.now.bots[id]?.jobs ?? []), offline = $derived(!store.online || store.stale);
+  const cards = $derived(b?.pending ?? []), jobs = $derived((d.now.bots[id]?.jobs ?? []).filter((j) => !turnOf(j))) /* a turn is the meeting's: nothing to stop here */, offline = $derived(!store.online || store.stale);
   const unsent = $derived(b ? store.unsentNotes(b, jobs) : []);
   // Buttons come under the finger when the card opens, a question comes or goes, a job starts or ends. A tap meant for what was
   // there before (the second of a double tap on the person) does nothing; a focus that was on what went away goes to the title.
@@ -193,6 +196,7 @@
           pile={{ off: offline || (!!c.approval && !store.password), ready: () => !hold.on, send: (k) => answer(c, k), dismiss: () => store.dismissCard(id, c.id) }} />{/each}
         {#if !store.password && cards.some((c) => c.approval)}<p class="dim">This server has no password, so approvals are answered in Telegram.</p>{/if}
         {#if b.unread}<div><button type="button" class="btn" aria-disabled={hold.on} onclick={() => { if (!hold.on) move("view", () => store.openChat(b.id)); }}><Icon name="chat" />Read its reply</button></div>{/if}
+        {#if d.talk?.bots.some((x) => x.id === id)}<div><button type="button" class="btn" onclick={() => store.openMeeting(d.talk!.id)}>Open the meeting</button></div>{/if}
         {#each jobs as j (j.key)}
           {#if jobs.length > 1}<h3>{chat(j)}</h3><p class="dim does">{STATES[jobState(j, b, d)][1]}</p>{/if}
           <RunActs {j} bot={b} title={title(j)} hold={hold.on} />

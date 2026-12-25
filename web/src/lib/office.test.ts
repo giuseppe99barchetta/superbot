@@ -36,6 +36,26 @@ test("only a developer codes: the others do the work of their room, on code and 
     assert.deepEqual(["coding", "writing", "testing", "reading"].map((w) => says(o, w)), [want, want, "Testing", "Reading"], o.name);
   assert.equal(craft("reviewing", "server"), "reviewing");
 });
+test("a meeting: who speaks, who sits there, and who has work of its own meanwhile", () => {
+  const talk = { id: 7, bots: [{ id: "a", name: "A" }, { id: "b", name: "B" }], speaking: "a" as string | null, turn: 1, turns: 4, since: T - 9000 }, turn = { bot: "a", run: -7, from: T - 4000, to: null, costUsd: null, thread: null, failed: false };
+  const s = (b: Partial<Bot>, tasks: Task[] = [], t: Partial<typeof talk> = {}, runs: Day["runs"] = [turn]) => { const x = st(bot(b), tasks, { runs, talk: { ...talk, ...t } }); return [x.st, x.since, x.others.join()]; };
+  assert.deepEqual(s({ active: 1 }), ["speaking", T - 4000, ""]); assert.deepEqual(s({}, [], {}, []), ["speaking", null, ""], "known before its run is read");
+  assert.deepEqual(s({ active: 1 }, [], { speaking: "b" }), ["meeting", T - 9000, ""], "its turn just ended"); assert.equal(s({ active: 1 }, [], { speaking: null })[0], "meeting", "the minutes are nobody's turn");
+  assert.equal(s({ id: "b" })[0], "meeting"); assert.equal(s({ id: "c" })[0], "idle", "not in it");
+  assert.deepEqual(s({ id: "b", active: 1 }, [task({ bot: "b" })]), ["thinking", T - 50_000, ""], "it has work of its own: at its desk");
+  assert.deepEqual(s({ active: 2 }, [task()]), ["speaking", T - 4000, "thinking"]); assert.deepEqual([s({ active: 1, attention: "wait" })[0], s({ active: 1, attention: "wait" })[2]], ["waiting_user", "speaking"]);
+  assert.equal(st(bot({ active: 1 }), [], { runs: [turn] }).st, "thinking", "who is in it isn't read yet");
+  assert.equal(noteRun(bot({ steers: true }), jobs([], [turn])[0], []), null, "no note goes into a turn");
+  assert.deepEqual([turned({ st: "meeting" } as Status, { st: "speaking" } as Status), turned({ st: "idle" } as Status, { st: "meeting" } as Status)], [false, true], "on a wall the view goes there once, not at each turn");
+});
+test("the table: a meeting has it for itself, else it is for who waits for another Bot", () => {
+  const spots = [0, 1, 2, 3, 4].map((x) => ({ room: "meeting", spot: true, x })) as unknown as Place[], ids = ["p", "q", "r", "s", "x"], team = ids.map((id) => bot({ id })), seat = Object.fromEntries(ids.map((id) => [id, { room: "open", id }])) as unknown as Record<string, Seat>;
+  const all = (sts: string) => Object.fromEntries(ids.map((id, i) => [id, { st: ({ w: "waiting_agent", m: "meeting", s: "speaking" } as const)[sts[i] as "w"], since: T, job: null, others: [] }])) as Record<string, Status>;
+  const at = (p: Record<string, Place>) => ids.map((id) => (p[id].room === "meeting" ? p[id].x : "-")).join("");
+  const before = places(team, all("wwwww"), seat, spots, {}, T); assert.equal(at(before), "0123-", "four chairs");
+  const now = places(team, all("mwwsm"), seat, spots, before, T); assert.equal(at(now), "2--34"); assert.equal(at(places(team, all("swwmm"), seat, spots, now, T)), "2--34", "the turn passes, nobody moves");
+  assert.equal(at(places(team, all("wwwww"), seat, spots, now, T)), "2013-", "over: the chairs are free again, and who had one keeps it");
+});
 test("a person's name goes with what the Bot is, never in its place", () => {
   assert.equal(called({ name: "Developer", person: "Ada" }), "Ada · Developer"); assert.equal(called({ name: "Developer", person: null }), "Developer");
   assert.equal(deptOf(bot({ name: "Developer", person: "Sales Sandy" })), "development", "the room comes from the Bot's own name");

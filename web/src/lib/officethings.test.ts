@@ -17,8 +17,8 @@ const window = (used: number, o = {}) => ({ used_percent: used, resets_at: T + H
 
 test("nothing known: each says so, and none raises its voice", () => {
   const x = all(view(), { board: false, health: null, limits: {}, plans: null });
-  assert.deepEqual(Object.values(x).map((t) => t.label), ["Queue: unknown", "Usage: unknown", "System: unknown", "Routines: unknown", "Backup: unknown", "Finished: unknown"]);
-  assert.ok(Object.values(x).every((t) => !t.alert && !t.rows.length && t.none)); assert.equal(Object.keys(x).length, 6);
+  assert.deepEqual(Object.values(x).map((t) => t.label), ["Queue: unknown", "Usage: unknown", "System: unknown", "Routines: unknown", "Backup: unknown", "Finished: unknown", "Meeting: unknown"]);
+  assert.ok(Object.values(x).every((t) => !t.alert && !t.rows.length && t.none)); assert.equal(Object.keys(x).length, 7);
 });
 test("the queue: in the order it starts, with the reason, never the prompt", () => {
   const x = all(view([task({ id: 1, status: "running", startedAt: T - H, title: "Build" }), task({ id: 2, bot: "b", after: 1 }), task({ id: 3, title: null, waitsFor: null, waitsWhy: "memory" }), task({ id: 4, priority: 5 }), task({ id: 5, waitsFor: null, after: 1 })]))["#queue"];
@@ -55,6 +55,15 @@ test("the calendar: the next routine that is on, and one that failed today", () 
   assert.equal(n(routine({ last_run: { at: T - H, status: "skipped" } })).label, "Missed: Report"); assert.equal(n(routine({ last_run: { at: T - 25 * H, status: "failed" } })).alert, "", "a day later it is quiet again");
   assert.equal(due({ a: [routine({ next_run_at: 5 }), routine({ next_run_at: 3, enabled: false })] }), 5); assert.equal(due(null), Infinity);
   assert.ok(!JSON.stringify(bad).includes("SECRET"));
+});
+test("the table: who speaks, or when the last meeting was; never the question", () => {
+  const bots = [{ id: "a", name: "Ann" }, { id: "b", name: "Ben" }], row = (o = {}) => ({ id: 7, question: "SECRET", bots, state: "done" as const, endedAt: T - H, ...o }), x = (meeting?: Around["meeting"], talk?: object) => { const v = view(); Object.assign(v.d, { talk }); return all(v, { meeting })["#meeting"]; };
+  const talk = { id: 7, bots, speaking: "b", turn: 2, turns: 4, since: T }, now = x(row({ state: "running", endedAt: null }), talk);
+  assert.deepEqual([now.label, now.rows.map((r) => `${r.what}: ${r.more}`)], ["Ben speaks, turn 2 of 4", ["Ann: In the meeting", "Ben: Speaking, turn 2 of 4"]]);
+  assert.equal(x(row(), { ...talk, speaking: null, turn: 5 }).label, "Writing the minutes");
+  assert.deepEqual([x(row()).label, x(row()).rows[0].what, x(row()).rows[0].more], ["Last meeting: 11:00", "Ann, Ben", "The minutes are ready, 11:00"]);
+  assert.equal(x(row({ state: "stopped" })).rows[0].more, "Stopped, without minutes, 11:00");
+  assert.equal(x(null).label, "No meeting yet"); assert.equal(x().label, "Meeting: unknown"); assert.ok(!JSON.stringify([now, x(row())]).includes("SECRET"));
 });
 test("finished jobs; looking back, only what is kept", () => {
   const v = view([task({ status: "done", finishedAt: T - H }), task({ id: 2, status: "failed", finishedAt: T - H }), task({ id: 3 })]);

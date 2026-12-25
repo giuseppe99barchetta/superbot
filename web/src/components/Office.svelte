@@ -5,7 +5,7 @@
   import { MediaQuery } from "svelte/reactivity";
   import { store, botState, EVERYONE } from "../lib/store.svelte.ts";
   import { at, jobs, merge, type Job } from "../lib/bridge.ts";
-  import { bubble, deptOf, failures, lasting, links, noteRun, passage, resting, statusOf, turned, urgent, wake, type Data, type Status, type View, STATES } from "../lib/office.ts";
+  import { bubble, deptOf, failures, lasting, links, noteRun, passage, resting, statusOf, turned, urgent, wake, type Data, type Status, type Talk, type View, STATES } from "../lib/office.ts";
   import { due, things, tightest } from "../lib/officethings.ts";
   import { flow, threadOf } from "../lib/officeflow.ts";
   import { health } from "../lib/health.svelte.ts";
@@ -13,7 +13,8 @@
   import { EDGE, ROOMS, type Building, type Seat } from "../lib/officemap.ts";
   import { Camera, Stage } from "../lib/officestage.ts";
   import { hhmm, shortly } from "../lib/format.ts";
-  import type { Bot } from "../lib/types.ts";
+  import { getMeeting, getMeetings } from "../lib/api.ts";
+  import type { Bot, Meeting, MeetingRow } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
   import OfficeCard from "./OfficeCard.svelte";
   import OfficeTime from "./OfficeTime.svelte";
@@ -30,11 +31,23 @@
   $effect(() => { if (offline) gap ??= Date.now(); else if (gap !== null && (store.syncedAt ?? 0) >= gap) gap = null; });
   const frozen = $derived(!ready || gap !== null);
 
+  // The meeting at work, or the last one (ADR 0035): read when the Office opens and at each turn, never on a timer.
+  let met = $state.raw<Meeting | MeetingRow | null | undefined>(undefined), wants = 0;
+  $effect(() => {
+    void store.meetingRev;
+    const id = store.meeting?.id, n = ++wants;
+    (id === undefined ? getMeetings().then((r) => r.meetings[0] ?? null) : getMeeting(id)).then((m) => { if (n === wants) met = m; }, () => { if (n === wants) met = undefined; });
+  });
+  const talk = $derived.by((): Talk | null => {
+    const now = store.meeting, m = met;
+    return now && m?.id === now.id && "speaking" in m && m.state === "running" ? { ...now, bots: m.bots, speaking: m.speaking === "minutes" ? null : m.speaking, since: m.createdAt } : null;
+  });
+
   const bots = $derived([...store.bots.filter((b) => b.primary), ...store.bots.filter((b) => !b.primary && !b.hidden)]);
   const now = $derived.by(() => { void clock; const t = Date.now(); return at({ bots: store.bots, jobs: jobs(store.board ?? [], store.day?.runs ?? []), cards: merge(store.day?.cards ?? [], store.cards, t) }, null, t - 864e5, botState); });
   const live = $derived.by((): View => {
     void clock;
-    const d: Data = { bots: store.bots, tasks: store.board ?? [], now, doing: store.doing, harnesses: store.harnesses, paused: store.paused, t: Date.now() }, n = store.night?.now, on = n?.state === "working" || n?.state === "testing", job = d.tasks.find((k) => k.id === n?.taskId);
+    const d: Data = { bots: store.bots, tasks: store.board ?? [], now, doing: store.doing, harnesses: store.harnesses, paused: store.paused, talk, t: Date.now() }, n = store.night?.now, on = n?.state === "working" || n?.state === "testing", job = d.tasks.find((k) => k.id === n?.taskId);
     return { d, bots, st: Object.fromEntries(bots.map((b) => [b.id, statusOf(b, d)])), wires: links(now, d.tasks, bots), night: on ? { bot: job?.bot ?? null, title: job?.title || (n!.jobId ? `Job #${n!.jobId}` : "") } : null };
   });
   let seen = $state.raw<View | null>(null); // the live office, as last seen
@@ -48,7 +61,7 @@
     void tick().then(() => { if (document.activeElement === document.body) document.getElementById("of-back")?.focus({ preventScroll: true }); });
   }
   // The things that say something true (ADR 0030): from what the app reads anyway, and the routines, read again when one is due.
-  const about = $derived(view ? things(view, { board: !!store.board, health: offline ? null : health.data, limits: store.limits, plans: store.plans }) : []);
+  const about = $derived(view ? things(view, { board: !!store.board, health: offline ? null : health.data, limits: store.limits, plans: store.plans, meeting: met }) : []);
   const pinned = $derived(about.find((x) => x.id === "#queue")?.rows.map((r) => view!.d.bots.find((b) => b.id === view!.d.tasks.find((k) => k.id === r.task)?.bot)?.color ?? "#6a6577") ?? []);
   const mail = $derived(view && !view.past && !wall ? view.bots.filter((b) => b.unread).map((b) => b.id) : []); // looking back: what was unread then isn't kept
   // The request you follow: its people stay lit, the others fade, and the lines are its own.
@@ -289,7 +302,7 @@
               <span class="bub-wrap">{#if word}<span class="bub"><svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(s.st)} /></svg><span><b>{word}</b>{#if long}{" "}<span class="long">{long}</span>{/if}</span>
                 {#each s.others.slice(0, s.others.length > 2 ? 1 : 2) as o, i (i)}<svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(o)} /></svg><b>{STATES[o][0]}</b>{/each}
                 {#if s.others.length > 2}<span class="num">+{s.others.length - 1}</span>{/if}</span>{/if}</span>
-              <span class="sr-only">{word ? "" : "Idle"}{age(s)}{mail.includes(b.id) ? ", unread reply" : ""}. {ROOMS[deptOf(b)].name}</span>
+              <span class="sr-only">{word ? "" : STATES[s.st][1]}{age(s)}{mail.includes(b.id) ? ", unread reply" : ""}. {ROOMS[deptOf(b)].name}</span>
             </svelte:element>
           </li>{/each}
       </ul>
@@ -304,7 +317,7 @@
       <p class="of-clock"><time>{time}</time></p>
       <button type="button" class="btn of-leave" id="of-leave">Leave wall mode<span>Esc, or a tap anywhere</span></button>
     {:else if map?.kind === "tall"}{@render tools()}{/if}
-    {#if store.peek && view && shown && !wall}{#key store.peek}<OfficeCard id={store.peek} {view} thing={about.find((x) => x.id === store.peek)} {request} />{/key}{/if}
+    {#if store.peek && view && shown && !wall}{#key store.peek}<OfficeCard id={store.peek} {view} thing={about.find((x) => x.id === store.peek)} {request} last={met} />{/key}{/if}
   </div>
   {#if replay}<OfficeTime {bots} still={calm} live={toLive} bind:view={then} bind:playing />{/if}
   <p class="sr-only" role="status">{said}</p>
@@ -374,6 +387,7 @@
   .tag { position: absolute; display: flex; align-items: center; gap: 5px; max-width: 24ch; padding: 1px 8px; border: 2px solid var(--ink); border-radius: 6px; font-size: var(--t-xs); font-weight: var(--w-semi); line-height: 20px; white-space: nowrap; color: var(--ink); background: var(--paper); }
   .tag > span { overflow: hidden; text-overflow: ellipsis; } .tag :global(.ic) { width: 14px; height: 14px; flex: none; }
   .tag { left: 50%; top: -4px; translate: -50% 0; } li[data-thing="#quota"] .tag { top: auto; bottom: -4px; } /* over the heads, but by the battery nobody sits */
+  li[data-thing="#meeting"] .tag { top: calc(100% + 14px); } li[data-thing="#meeting"] .tag::before { content: ""; position: absolute; inset: -18px 0 100%; } /* under the names of who is at the table; the pointer can cross the gap */
   .thing[data-edge] .tag { left: auto; right: calc(50% - var(--s, 1) * var(--far) * 1px + 3px); translate: none; } /* never past the wall */
   .thing:not(:focus-visible, [aria-expanded="true"], [data-alert]) .tag { opacity: 0; pointer-events: none; }
   @media (hover: hover) { .thing:hover .tag { opacity: 1; pointer-events: auto; } } /* after a tap a finger would still "hover" */

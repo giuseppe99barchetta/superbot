@@ -9,15 +9,18 @@ import { hhmm, shortly } from "./format.ts";
 export const STATES = {
   idle: ["", "Idle"], planning: ["Planning", "Planning"], thinking: ["Thinking", "Thinking"], reading: ["Reading", "Reading"], coding: ["Coding", "Coding"], writing: ["Writing", "Writing"], configuring: ["Configuring", "Configuring"], automating: ["Automating", "Automating"], designing: ["Designing", "Designing"], testing: ["Testing", "Testing"],
   reviewing: ["Reviewing", "Reviewing"], delegating: ["Delegating", "Handing over work"], waiting_agent: ["Waiting", "Waiting for a Bot"], waiting_user: ["Needs you", "Needs you"],
+  speaking: ["Speaking", "Speaking in a meeting"], meeting: ["", "In a meeting"],
   limited: ["Limit", "Out of usage"], error: ["Failed", "Last job failed"], completed: ["Done", "Just finished"], offline: ["Offline", "Offline"], working: ["At work", "At work"], terminal: ["Terminal", "At the terminal"], tool: ["Using a tool", "Using a tool"],
 } as const;
 export type State = keyof typeof STATES;
-/** At rest: no lamp, no bubble but "Offline". */
+/** At rest: no lamp, no bubble but "Offline". Who sits in a meeting has no bubble either, so it shows who speaks. */
 export const resting = (st: State) => st === "idle" || st === "offline";
 
 /** What a run does, as the server last told. `was`: the word before, if it came and went too fast to be read. */
 export interface Doing { does: string; since: number; seen: number; was?: { does: string; since: number; until: number } }
-export interface Data { bots: Bot[]; tasks: Task[]; now: Now; doing: Record<number, Doing>; harnesses: string[]; paused: Record<string, number>; t: number; /** How long "Just finished" stays, if not DONE_FOR: looking back, a minute may be no beat. */ doneFor?: number }
+/** The meeting at work (ADR 0035): who is in it and who speaks, never what they say. `speaking` is null while the minutes are written. */
+export interface Talk { id: number; bots: { id: string; name: string }[]; speaking: string | null; turn: number; turns: number; since: number }
+export interface Data { bots: Bot[]; tasks: Task[]; now: Now; doing: Record<number, Doing>; harnesses: string[]; paused: Record<string, number>; t: number; talk?: Talk | null; /** How long "Just finished" stays, if not DONE_FOR: looking back, a minute may be no beat. */ doneFor?: number }
 export interface View { d: Data; /** On show, the primary first. */ bots: Bot[]; st: Record<string, Status>; wires: Link[]; night: { bot: string | null; title: string } | null; /** Looking back (replay.ts). */ past?: { name: string; walk: boolean; moves: Moved[] } }
 export interface Status { st: State; since: number | null; /** What it works on; null: nothing, or not read yet. */ job: Job | null; last?: Job; /** What its other runs do at the same time, one each. */ others: State[]; until?: number; on?: string; error?: string }
 
@@ -42,22 +45,28 @@ export const craft = (st: State, room: RoomId): State => (room === "development"
 
 /** What one run does, and since when. */
 function says(doing: Doing | undefined, job: Job | null, b: Bot, d: Data): [State, number | null] {
+  if (d.talk && job?.run === -d.talk.id) return [d.talk.speaking === b.id ? "speaking" : "meeting", job.start];
   const now = doing?.was && d.t < doing.was.until ? doing.was : doing;
   return [craft(word(now?.does ?? "thinking", d.tasks.find((k) => k.id === job?.task)?.kind), deptOf(b)), now?.since ?? job?.start ?? null];
 }
 export const jobState = (j: Job, b: Bot, d: Data): State => says(d.doing[j.run ?? b.run ?? 0], j, b, d)[0];
 
-/** First match wins: offline, you, work, limit, error, done, idle. The same order as botState, so the Office never says otherwise. */
+/** First match wins: offline, you, a meeting, work, limit, error, done, idle. The same order as botState, so the Office never says otherwise. */
 export function statusOf(b: Bot, d: Data): Status {
   const mine = d.now.bots[b.id], { t } = d, last = mine?.last;
-  const runs = (mine?.jobs ?? []).map((job) => ({ job, doing: d.doing[job.run ?? b.run ?? 0] })).sort((x, y) => (y.doing?.since ?? y.job.start ?? 0) - (x.doing?.since ?? x.job.start ?? 0));
+  // Its turn in a meeting is no work of its own: with nothing else to do it sits there also between its turns.
+  const turn = d.talk ? mine?.jobs.find((j) => j.run === -d.talk!.id) : undefined, speaks = d.talk?.speaking === b.id;
+  const runs = (mine?.jobs ?? []).filter((j) => j !== turn).map((job) => ({ job, doing: d.doing[job.run ?? b.run ?? 0] })).sort((x, y) => (y.doing?.since ?? y.job.start ?? 0) - (x.doing?.since ?? x.job.start ?? 0));
   // The bubble's first word is about the newest run; if you are asked, about the run that asks, or about none when that one is over. The others are told next to it.
   const run = runs[0], job = run?.job ?? null, asks = runs.findIndex((r) => r.doing?.does === "waiting_user"), top = b.attention === "wait" ? asks : 0;
-  const rest = runs.filter((_, i) => i !== top).map((r) => jobState(r.job, b, d)), others = Array.from({ length: Math.max(0, b.active - (top < 0 ? 0 : 1)) }, (_, i) => rest[i] ?? "working"); // counted, but not read yet: only at work
+  const rest = runs.filter((_, i) => i !== top).map((r) => jobState(r.job, b, d)), active = Math.max(0, b.active - (turn || speaks ? 1 : 0));
+  const more = (n: number, l: State[]) => Array.from({ length: Math.max(0, n) }, (_, i) => l[i] ?? "working"), others = more(active - (top < 0 ? 0 : 1), rest); // counted, but not read yet: only at work
   const is = (st: State, since: number | null, o: Partial<Status> = {}): Status => ({ st, since, job, last, others, ...o });
   if (!d.harnesses.includes(b.harness)) return is("offline", null);
-  if (b.attention === "wait") return is("waiting_user", d.now.open.find((c) => c.bot === b.id)?.at ?? null);
-  if (b.working || b.active > 0) {
+  if (b.attention === "wait") return is("waiting_user", d.now.open.find((c) => c.bot === b.id)?.at ?? null, speaks ? { others: ["speaking", ...others] } : {});
+  if (speaks) return is("speaking", turn?.start ?? null, { job: turn ?? null, others: more(active, runs.map((r) => jobState(r.job, b, d))) });
+  if (d.talk?.bots.some((x) => x.id === b.id) && !runs.length && !b.working) return is("meeting", d.talk.since, { others: [] });
+  if (b.working || active > 0) {
     if (d.tasks.some((k) => k.asker === b.id && k.bot !== b.id && k.createdAt > t - SEND_FOR)) return is("delegating", null);
     const [st, since] = says(run?.doing ?? (b.working ? d.doing[b.run ?? 0] : undefined), job, b, d);
     if (st !== "waiting_agent") return is(st, since);
@@ -100,6 +109,7 @@ export const lasting = (s: Status, t: number) => (s.since === null || t - s.sinc
 
 /** The run of a job at work that a note can go to; null: this Bot can't take one now, so what you write is a message. */
 export function noteRun(b: Pick<Bot, "run" | "steers">, j: Job, tasks: Task[]): number | null {
+  if ((j.run ?? 0) < 0) return null; // a turn in a meeting hears nobody else
   const k = tasks.find((x) => x.id === j.task);
   return (j.task === null ? b.steers : k?.steers) || !k?.nested ? j.run ?? b.run ?? null : null;
 }
@@ -124,9 +134,11 @@ export function seating(bots: Bot[], seats: Seat[]): Record<string, Seat> {
 export function places(bots: Bot[], st: Record<string, Status>, seat: Record<string, Seat>, spots: Place[], was: Record<string, Place>, t: number): Record<string, Place> {
   const taken = new Set<Place>(), out: Record<string, Place> = {};
   const missed = (b: Bot) => was[b.id] === seat[b.id] && (st[b.id].since ?? 0) < t - LOUNGE_AFTER - 60_000; // the lounge was full when its time came: it doesn't get up because somebody else left
-  const wants = (b: Bot): RoomId | null => (st[b.id].st === "waiting_agent" ? "meeting" : !seat[b.id] || (st[b.id].st === "idle" && (st[b.id].since ?? 0) < t - LOUNGE_AFTER && !missed(b)) ? "lounge" : null);
-  for (const b of bots) if (wants(b) && was[b.id]?.spot && was[b.id].room === wants(b)) { out[b.id] = was[b.id]; taken.add(was[b.id]); }
-  for (const b of bots) if (!out[b.id]) { const w = wants(b), s = w && spots.find((x) => x.room === w && !taken.has(x)); if (s) taken.add(s); out[b.id] = s || seat[b.id] || spots.at(-1)!; }
+  // The four chairs are for who waits for another Bot. A meeting has the table for itself: its two ends and the middle, so no name covers a face.
+  const chairs = spots.filter((x) => x.room === "meeting"), lounge = spots.filter((x) => x.room === "lounge"), sits = (b: Bot) => st[b.id].st === "speaking" || st[b.id].st === "meeting", met = bots.some(sits);
+  const wants = (b: Bot): Place[] => (sits(b) ? chairs.slice(2) : st[b.id].st === "waiting_agent" ? (met ? [] : chairs.slice(0, 4)) : !seat[b.id] || (st[b.id].st === "idle" && (st[b.id].since ?? 0) < t - LOUNGE_AFTER && !missed(b)) ? lounge : []);
+  for (const b of bots) if (wants(b).includes(was[b.id])) { out[b.id] = was[b.id]; taken.add(was[b.id]); }
+  for (const b of bots) if (!out[b.id]) { const s = wants(b).find((x) => !taken.has(x)); if (s) taken.add(s); out[b.id] = s ?? seat[b.id] ?? lounge.at(-1) ?? spots.at(-1)!; }
   return out;
 }
 
