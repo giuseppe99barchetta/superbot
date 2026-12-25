@@ -9,16 +9,21 @@
   let picker = $state<HTMLInputElement>(), area = $state<HTMLTextAreaElement>();
   const out = $derived(store.sending[bot.id]), text = $derived(store.draftOf(bot.id)), uploading = $derived(!!store.uploading[bot.id]);
   const busy = $derived(out?.state === "busy"), unsure = $derived(out?.state === "unsure" && out.text === text.trim()), offline = $derived(!store.online || store.stale);
-  // An open question takes the text as its answer, unless the draft already has a thread of its own.
-  const question = $derived(bot.pending.filter((c) => !c.approval && !c.handoff && c.thread != null).at(-1));
-  const to = $derived(unsure ? out!.thread ?? null : store.toOf(bot.id) ?? question?.thread ?? null);
+  // An open question takes as its answer what you write from here on, not words that were there before it, nor a draft with a thread of its own.
+  const question = $derived(store.questionOf(bot));
+  const to = $derived(unsure ? out!.thread ?? null : store.toOf(bot.id) ?? (text.trim() ? null : question?.thread ?? null));
   const project = $derived(to === null ? store.projectName(unsure ? out!.project : store.toProjectOf(bot.id)) : undefined);
   const off = $derived(busy || unsure || uploading || offline);
 
+  let aimed = false; // the draft got its thread here: emptied, it has none again
+  function write(v: string) {
+    if (!text.trim()) aimed = store.toQuestion(bot.id);
+    else if (aimed && !v.trim()) { aimed = false; store.setTo(bot.id, null); }
+    store.setDraft(bot.id, v);
+  }
   async function submit(e: SubmitEvent) {
     e.preventDefault();
     if (off || hold || !text.trim()) return;
-    store.setTo(bot.id, to);
     if (await store.send(bot.id, text.trim())) sent();
   }
   // As in the chat: Enter sends, Shift+Enter adds a line, never while an IME is composing. MWG ime-safe-enter-submit.
@@ -30,6 +35,7 @@
   async function attach(e: Event) {
     const input = e.currentTarget as HTMLInputElement, files = Array.from(input.files ?? []);
     input.value = "";
+    store.toQuestion(bot.id);
     await store.attachFiles(bot.id, files);
     area?.focus();
   }
@@ -42,7 +48,7 @@
   {/if}
   <div class="say">
     <textarea bind:this={area} rows="1" autocomplete="off" enterkeyhint="send" aria-label={question && to === question.thread ? `Answer ${bot.name} in your own words` : `Message ${bot.name}`} aria-describedby="{uid}-to" placeholder={question && to === question.thread ? "Or answer in your own words" : `Tell ${bot.name} something`}
-      readonly={busy} value={text} oninput={(e) => store.setDraft(bot.id, e.currentTarget.value)} onkeydown={keydown}></textarea>
+      readonly={busy} value={text} oninput={(e) => write(e.currentTarget.value)} onkeydown={keydown}></textarea>
     <input type="file" multiple hidden bind:this={picker} onchange={attach} />
     <button type="button" class="btn-icon" aria-label="Attach files" title="Attach files" disabled={off} onclick={() => picker?.click()}><Icon name="attach" /></button>
     <button type="submit" class="send" aria-label="Send" disabled={off || !text.trim()}><Icon name="up" /></button>

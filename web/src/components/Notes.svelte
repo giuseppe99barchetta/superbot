@@ -66,7 +66,7 @@
     <p class="fine">Another job waits for this answer, and this Bot can't read notes while it works.</p>
   {:else if running || late}
     {#if d?.open || d?.late}
-      <form onsubmit={(e) => { e.preventDefault(); send(); }}>
+      <form data-run={run} onsubmit={(e) => { e.preventDefault(); send(); }}>
         <label for="{uid}-t">Note to {bot.name}</label>
         <textarea id="{uid}-t" bind:this={area} bind:value={d.text} rows="2" maxlength={MAX_NOTE} readonly={d.busy} aria-describedby="{uid}-h" onkeydown={keydown} oninput={() => store.noteEdited(run)}></textarea>
         {#if live || late}

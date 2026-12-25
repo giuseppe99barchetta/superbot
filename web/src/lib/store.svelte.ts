@@ -890,6 +890,14 @@ export class Store {
     // The old error is about another message; but one that may have arrived still goes again only by Send again, where it went.
     if (this.sending[id]?.state !== "busy" && this.sending[id]?.state !== "unsure") delete this.sending[id];
   }
+  /** The question that words written to a Bot can answer: its newest one, never an approval or a handoff. */
+  questionOf = (b: Bot) => b.pending.filter((c) => !c.approval && !c.handoff && c.thread != null).at(-1);
+  /** The first words, or the first file, of an empty draft answer the question open now: one that comes later doesn't take them. True: they do. */
+  toQuestion(id: string) {
+    const b = this.bot(id), thread = b && this.toOf(id) === null && !this.draftOf(id).trim() ? this.questionOf(b)?.thread : null;
+    if (thread != null) this.setTo(id, thread);
+    return thread != null;
+  }
   /** The project of the new thread being written to a Bot, kept with its draft; null for none, or one archived meanwhile. */
   toProjectOf = (id: string | null) => { const v = id ? this.toProject[id] ?? ls.get(`in:${id}`) : null; return this.openProjects.some((p) => p.id === v) ? v : null; };
   setToProject(id: string, project: string | null) {

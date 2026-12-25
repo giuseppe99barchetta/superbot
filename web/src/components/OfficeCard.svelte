@@ -60,7 +60,8 @@
   });
   /** The keyboard came up and the card got shorter: what you are writing in stays in sight. */
   function keep() { const on = document.activeElement; if (doing?.contains(on)) (on!.closest("form") ?? on)!.scrollIntoView({ block: "nearest" }); }
-  async function answer(c: { id: number; options: string[] }, k: number) { if (await store.answer(id, c.id, k)) said = `${b?.name ?? "The Bot"} got your answer: ${c.options[k]}`; }
+  // The card gets shorter at once, and what is under it moves up: the pause starts here, not at the server's news.
+  async function answer(c: { id: number; options: string[] }, k: number) { hold.start(); if (await store.answer(id, c.id, k)) said = `${b?.name ?? "The Bot"} got your answer: ${c.options[k]}`; }
 
   let usage = $state<UsageRow[] | null>(null);
   const ended = $derived(s?.last?.key);
@@ -128,6 +129,7 @@
       <div class="acts" bind:this={doing}>
         {#each cards as c (c.id)}<QuestionCard botId={id} id={c.id} q={c} at={d.now.open.find((x) => x.id === c.id)?.at}
           pile={{ off: offline || (!!c.approval && !store.password), ready: () => !hold.on, send: (k) => answer(c, k), dismiss: () => store.dismissCard(id, c.id) }} />{/each}
+        {#if !store.password && cards.some((c) => c.approval)}<p class="dim">This server has no password, so approvals are answered in Telegram.</p>{/if}
         {#each jobs as j (j.key)}
           {#if jobs.length > 1}<h3>{(j.task === null && b.aside?.find((x) => x.run === j.run)?.title) || title(j)}</h3>{/if}
           <RunActs {j} bot={b} title={title(j)} hold={hold.on} />
@@ -181,7 +183,7 @@
   dl { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 7px 12px; font-size: var(--t-sm); } dt, .dim, .past :is(time, .r) { color: var(--fg-dim); } dd { margin: 0; overflow-wrap: anywhere; }
   .nick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } .nick label { flex: 1 0 100%; font-size: var(--t-sm); font-weight: var(--w-semi); } .nick .input { flex: 1; min-width: 0; } .nick .input[aria-invalid="true"] { border-color: var(--fail-ink); } .nick p { flex: 1 0 100%; margin: 0; overflow-wrap: anywhere; } .bad { font-size: var(--t-sm); color: var(--fail-ink); }
   dl + dl, .nick, .past { padding-top: 14px; border-top: 1px solid var(--line); }
-  h3 { margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); } ul { list-style: none; margin: 0; padding: 0; } .dim { margin: 0; font-size: var(--t-sm); }
+  h3 { margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); } ul { list-style: none; margin: 0; padding: 0; } .dim { margin: 0; font-size: var(--t-sm); } .acts :global(.dim) { margin: 0; font-size: var(--t-sm); color: var(--fg-dim); }
   .past ul { display: grid; gap: 6px; font-size: var(--t-sm); } .past li { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 8px; overflow-wrap: anywhere; }
   .lnk { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-strong); text-align: left; }
   .all { padding: 0 8px 12px; } .all button { width: 100%; display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 52px; padding: 4px 10px 4px 6px; border-radius: var(--r-sm); text-align: left; }

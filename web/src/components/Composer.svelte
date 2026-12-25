@@ -108,7 +108,7 @@
 
   // ---- Which thread it goes to: always in sight before you send ----
   const to = $derived(b ? store.toOf(b.id) : null);
-  const question = $derived(to === null && store.only === null ? b?.pending.filter((c) => !c.approval && !c.handoff && c.thread != null).at(-1) : undefined);
+  const question = $derived(to === null && store.only === null ? b && store.questionOf(b) : undefined);
   function aim(v: number | "routines" | null) { store.aim(v as number | null); area?.focus(); }
   const project = $derived(to !== null ? store.projectOf(to) : store.toProjectOf(b?.id ?? null));
   // Made for what is open now: a project created meanwhile still goes to the Bot and thread it was asked for.

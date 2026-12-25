@@ -117,7 +117,8 @@
 
   // ---- A file dropped on a person, or on its card: it waits in what you are writing to that Bot, nothing is sent ----
   let over = $state<string | null>(null);
-  const under = (e: DragEvent) => { const on = e.target as Element, id = on.closest<HTMLElement>("li[data-id]")?.dataset.id ?? (on.closest(".of-card") ? store.peek : null); return offline || id === EVERYONE ? null : id; };
+  const el = (e: DragEvent) => (e.target instanceof Element ? e.target : (e.target as Text).parentElement!); // Firefox can drag over the text itself (bug 1709832)
+  const under = (e: DragEvent) => { const on = el(e), id = on.closest<HTMLElement>("li[data-id]")?.dataset.id ?? (on.closest(".of-card") ? store.peek : null); return offline || id === EVERYONE ? null : id; };
   function dragover(e: DragEvent) {
     if (!e.dataTransfer?.types.includes("Files")) return;
     e.preventDefault(); // elsewhere too, or the browser would open the file
@@ -130,8 +131,9 @@
     const b = store.bot(under(e));
     over = null;
     if (!b || !view) return;
-    const files = Array.from(e.dataTransfer.files), run = view.d.now.bots[b.id].jobs.map((j) => noteRun(b, j, view!.d.tasks)).find((x) => x !== null);
+    const files = Array.from(e.dataTransfer.files), note = el(e).closest<HTMLElement>("[data-run]")?.dataset.run, run = note ? +note : view.d.now.bots[b.id].jobs.map((j) => noteRun(b, j, view!.d.tasks)).find((x) => x !== null);
     if (store.peek !== b.id) store.openCard(b.id);
+    if (run == null) store.toQuestion(b.id);
     void store.attachFiles(b.id, files, run ?? undefined);
   }
 
