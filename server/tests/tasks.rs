@@ -1966,15 +1966,33 @@ fn a_limit_pause_survives_a_restart() {
     assert_eq!(rows, 0, "the saved pause goes when it ends");
 }
 
+/// A limit met halfway: the task waits, also over a restart and with its Bot moved to another harness, then goes on in its
+/// session without its request a second time. What waits for it waits too.
 #[test]
-fn a_task_that_did_something_is_never_repeated() {
-    let s = Server::with(new_dir(), &[("QUOTA_PAUSE_MINUTES", "0")]);
-    let (a, b) = (s.primary(), s.bot("Ben"));
+fn a_task_that_did_something_goes_on_after_the_limit() {
+    let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]); // changing a harness takes the user's login
+    bot_auth(&s);
+    let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot("Cat"));
     let tool = r#"printf '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}\n'"#;
-    s.script(&b, &format!("{tool}; {}", claude_limit(&quoted(CLAUDE_LIMIT))));
-    let id = task_id(&s.ok(&a, &["delegate", "Ben", "one"]));
-    assert_eq!(s.delivered(&a, id), format!("Task failed: {CLAUDE_LIMIT}"));
-    assert_eq!((s.runs(&b).len(), s.attempts(id)), (1, 0));
+    let limit = claude_limit(r#"Claude AI usage limit reached|'$(($(date +%s) + 8))'"#);
+    s.script(&b, &format!(r#"case "$PROMPT" in *"paint the fence"*) say half; {tool}; {limit};; *) say finished;; esac"#));
+    let one = s.delegate(&a, &["Ben", "paint the fence"]);
+    let two = s.delegate(&a, &["--after", &one.to_string(), "Cat", "check"]);
+    until("back in the queue", || s.attempts(one) == 1);
+    assert_eq!((s.task(one).0, s.task(two).0), ("queued".into(), "queued".into()));
+    s.json("PATCH", &format!("/api/bots/{b}"), json!({ "harness": "codex" }));
+    s.restart("TERM");
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!((s.runs(&b).len(), s.task(one).0.as_str()), (1, "queued"), "its session is Claude's: it waits for Claude");
+    let result = s.delivered_later(&a, one);
+    assert!(result.contains("half") && result.contains("finished") && !result.contains("limit"), "{result}");
+    s.delivered_later(&a, two);
+    s.idle();
+    let (runs, starts) = (s.runs(&b), s.starts(&b));
+    assert!(runs.len() == 2 && runs[1].contains("Go on from where you stopped") && !runs[1].contains("paint the fence"), "{runs:?}");
+    assert_eq!((starts[0].0, &starts[0].1, &starts[0].2), (starts[1].0, &starts[1].1, &starts[1].2), "the same task, session and folder");
+    assert!(s.args(&b)[1].contains("--resume"), "{:?}", s.args(&b));
+    assert_eq!((s.runs(&c).len(), s.task(two).0.as_str()), (1, "done"));
 }
 
 /// "session not found" alone starts a fresh session once; with a limit, or after a tool, it must not.
@@ -2118,7 +2136,8 @@ fn a_task_in_its_own_worktree_meets_the_limit_and_goes_on() {
 }
 
 /// Anything but plain text counts as done, in any phase and of any kind, even an event nobody knows:
-/// a task that may have changed something is never run again, at the limit or with its session lost.
+/// a task that may have changed something never gets its request again, at the limit or with its session lost.
+/// At the limit it goes on in its session, if its harness has one.
 #[test]
 fn a_task_that_may_have_done_something_is_never_repeated() {
     let s = Server::with(new_dir(), &[("QUOTA_PAUSE_MINUTES", "0")]);
@@ -2156,10 +2175,12 @@ fn a_task_that_may_have_done_something_is_never_repeated() {
         let name = format!("Ben{i}");
         let b = s.bot_on(&name, harness);
         let out: Vec<String> = lines.iter().map(|l| format!("echo '{l}'")).collect();
-        s.script(&b, &format!("echo w >> \"$FAKE_DIR/effects-$BOT_ID\"\n{}\nexit 1", out.join("\n")));
-        let id = task_id(&s.ok(&a, &["delegate", &name, "one"]));
+        s.script(&b, &format!("case \"$PROMPT\" in *paint*) echo w >> \"$FAKE_DIR/effects-$BOT_ID\";; esac\n{}\nexit 1", out.join("\n")));
+        let id = task_id(&s.ok(&a, &["delegate", &name, "paint"]));
+        let goes_on = lines.contains(&THREAD) && lines.contains(&LIMIT); // these cases of Claude's begin no session
         assert!(s.delivered(&a, id).starts_with("Task failed: "), "case {i}");
-        assert_eq!((s.read(&format!("effects-{b}")), s.attempts(id)), ("w\n".into(), 0), "case {i}: one write, never requeued");
+        assert_eq!((s.read(&format!("effects-{b}")), s.attempts(id)), ("w\n".into(), if goes_on { 3 } else { 0 }), "case {i}: one write");
+        assert_eq!(s.runs(&b).iter().filter(|p| p.contains("paint")).count(), 1, "case {i}");
     }
 }
 

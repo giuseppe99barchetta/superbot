@@ -13,7 +13,7 @@ Every step of a job came back to the main Bot, whose chat is the most expensive 
 - **The verdict is said, not guessed**: `botctl verdict approved|minor|changes|blocked`, from the run that does the review, proved by its key. The server adds the commit and whether something wasn't committed. The last one before the run ends counts, and only if the run ends well. No verdict is never an approval.
 - **The next step is stored before the review ends**, work and review in one transaction, and waits for it. A crash or a stop in between takes it down with the review: nothing runs twice.
 - **Three reviews at most**, then the user decides. `--continue --review` goes on in the same line, so the count holds, also after work done by hand.
-- **One message, at the end.** What waits with `--after` waits for the approval of the whole line, or is cancelled. If the line goes on before that has started, it waits for the new approval.
+- **One message, at the end.** What waits with `--after` waits for the approval of the whole line, or is cancelled. If the line goes on before that has started, or before a usage limit puts it back in the queue, it waits for the new approval.
 - A line publishes nothing: that is a task after it.
 
 ## Rejected

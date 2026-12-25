@@ -136,6 +136,9 @@ pub struct Task {
     pub timeout_min: Option<i64>,
     /// Times it went back to the queue because its harness was at its limit.
     pub attempts: i64,
+    /// It met a limit after it had started: it goes on in its session, and its request isn't sent again.
+    #[serde(skip)]
+    pub resume: bool,
     /// Asked from inside another task, which waits for it.
     pub nested: bool,
     #[serde(rename = "createdAt")]
@@ -466,6 +469,7 @@ fn task_row(r: &Row) -> rusqlite::Result<Task> {
         continues: r.get("continues")?,
         priority: r.get("priority")?,
         attempts: r.get("attempts")?,
+        resume: r.get("resume")?,
         timeout_min: r.get("timeout_min")?,
         nested: r.get("nested")?,
         created_at: r.get("created_at")?,
@@ -857,6 +861,15 @@ fn line_open(c: &Connection, line: i64, not: Option<i64>) -> rusqlite::Result<Op
     c.query_row(sql, params![line, not], |r| r.get(0)).optional()
 }
 
+/// What to wait for, to start after a line: its last step so far, or the one it ended with. None: it ended without an approval.
+fn line_last(c: &Connection, line: i64) -> rusqlite::Result<Option<i64>> {
+    match line_open(c, line, None)? {
+        Some(id) => Ok(Some(id)),
+        None if line_end(c, line)?.0 => c.query_row("SELECT id FROM tasks WHERE line = ? AND status = 'done' ORDER BY finished_at DESC, id DESC LIMIT 1", [line], |r| r.get(0)),
+        None => Ok(None),
+    }
+}
+
 /// Reviews of a line that ended with a verdict.
 fn line_reviews(c: &Connection, line: i64) -> rusqlite::Result<i64> {
     c.query_row("SELECT count(*) FROM tasks WHERE line = ? AND review AND status = 'done' AND verdict IS NOT NULL", [line], |r| r.get(0))
@@ -931,11 +944,10 @@ fn add_task(tx: &Connection, to: &str, from: &str, text: &str, origin: Option<i6
     // What waits for a line waits for its approval, so for its last step.
     let mut after = o.after;
     if let Some(line) = o.after.map(|id| line_of(tx, id)).transpose()?.flatten().filter(|l| o.line.is_none_or(|(mine, _)| mine != *l)) {
-        after = match line_open(tx, line, None)? {
-            Some(id) => Some(id),
-            None if line_end(tx, line)?.0 => tx.query_row("SELECT id FROM tasks WHERE line = ? AND status = 'done' ORDER BY finished_at DESC, id DESC LIMIT 1", [line], |r| r.get(0))?,
-            None => return Err(format!("Line #{line} ended without an approval, so nothing can start after it").into()),
-        };
+        after = line_last(tx, line)?;
+        if after.is_none() {
+            return Err(format!("Line #{line} ended without an approval, so nothing can start after it").into());
+        }
     }
     let open = "SELECT m.*, t.origin_id FROM tasks t JOIN messages m ON m.id = t.id
                 WHERE t.status IN ('queued', 'running') AND t.bot_id = ?1 AND t.asker_id = ?2 AND m.text = ?3
@@ -1365,7 +1377,7 @@ impl Db {
                 return Err(e);
             }
         }
-        for col in ["signal TEXT", "run_harness TEXT", "night INTEGER"] {
+        for col in ["signal TEXT", "run_harness TEXT", "night INTEGER", "resume INTEGER NOT NULL DEFAULT 0"] {
             if let Err(e) = c.execute(&format!("ALTER TABLE tasks ADD COLUMN {col}"), [])
                 && !e.to_string().contains("duplicate column")
             {
@@ -2110,13 +2122,24 @@ impl Db {
     }
 
     /// Puts a running task back in the queue, as it was, unless it was put back `max` times already.
-    pub fn requeue(&self, id: i64, max: i64) -> bool {
+    /// `resume`: it had already started, so it goes on in its session, which only the harness it ran on has.
+    pub fn requeue(&self, id: i64, max: i64, resume: bool) -> rusqlite::Result<bool> {
         let mut c = self.c();
-        let tx = c.transaction().unwrap();
-        let back = tx.execute("UPDATE tasks SET status = 'queued', attempts = attempts + 1 WHERE id = ? AND status = 'running' AND attempts < ?", params![id, max]).unwrap();
-        tx.execute("UPDATE messages SET status = 'queued' WHERE id = ? AND ?", params![id, back == 1]).unwrap();
-        tx.commit().unwrap();
-        back == 1
+        let tx = c.transaction()?;
+        let sql = "UPDATE tasks SET status = 'queued', attempts = attempts + 1, resume = resume OR ?3, run_harness = CASE WHEN ?3 THEN harness ELSE run_harness END
+                   WHERE id = ?1 AND status = 'running' AND attempts < ?2";
+        if tx.execute(sql, params![id, max, resume])? == 0 {
+            return Ok(false);
+        }
+        // The line it came after may have gone on since: the approval it started with doesn't cover the new work.
+        let line = "SELECT a.line FROM tasks t JOIN tasks a ON a.id = t.after_id WHERE t.id = ? AND a.line IS NOT NULL AND a.line IS NOT t.line";
+        if let Some(line) = tx.query_row(line, [id], |r| r.get(0)).optional()? {
+            let Some(last) = line_last(&tx, line)? else { return Ok(false) };
+            tx.execute("UPDATE tasks SET after_id = ? WHERE id = ?", [last, id])?;
+        }
+        tx.execute("UPDATE messages SET status = 'queued' WHERE id = ?", [id])?;
+        tx.commit()?;
+        Ok(true)
     }
 
     pub fn set_task_session(&self, id: i64, session: Option<&str>) {
@@ -3993,9 +4016,22 @@ mod tests {
             assert!(db.line_text(ids[0]).contains(says), "{what}: {}", db.line_text(ids[0]));
             if starts {
                 // The asker goes on with the line before that one found a place: the approval it had doesn't cover the new work.
+                // Nor one that had started, if a usage limit puts it back in the queue.
+                let [back, gone] = ["tag", "tell"].map(|t| {
+                    let id = db.add_task(&cat, &ann, t, None, Path::new("/t"), &Options { after: Some(ids[0]), ..Default::default() }).unwrap().0.id;
+                    assert!(db.start_task(id, "claude", "/t/x").unwrap());
+                    id
+                });
                 let o = Options { dir: Some("/t/w".into()), continues: Some(ids[0]), line: Some((ids[0], false)), ..Default::default() };
                 let more = steps(&db, &ben, &ann, "more", o, Some(&rev), None).unwrap();
                 assert_eq!(db.task(after).unwrap().after_id, Some(more[1]));
+                assert!(db.requeue(back, 3, false).unwrap());
+                assert_eq!((db.task(back).unwrap().after_id, db.ready().iter().any(|t| t.id == back)), (Some(more[1]), false));
+                // The line stopped: nothing it was approved for starts again.
+                db.start_task(more[0], "claude", "/t/w").unwrap();
+                end(more[0], "failed");
+                assert!(!db.requeue(gone, 3, false).unwrap());
+                assert_eq!([after, back, gone].map(|id| db.task(id).unwrap().status), ["cancelled", "cancelled", "running"]);
             }
         }
     }

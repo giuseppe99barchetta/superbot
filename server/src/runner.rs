@@ -14,7 +14,7 @@ use crate::prompt::{Part, Prompt, Seen};
 use crate::NoSecrets;
 use crate::settings;
 use chrono::format::{self, Parsed, StrftimeItems};
-use chrono::{DateTime, Local, NaiveDate};
+use chrono::{DateTime, Datelike, Local, NaiveDate};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -166,6 +166,10 @@ const NO_APPROVAL: &str = "It isn't an approval of anything you asked.";
 const MAX_NOTES: usize = 5;
 /// How many times a task may find its harness at the limit before it fails.
 const MAX_ATTEMPTS: i64 = 3;
+
+/// What a task hears when it goes on in its session after a limit, in place of its request.
+const GO_ON: &str = "The usage limit stopped you after you had started this task. What it asks is earlier in this session. Go on from where you stopped: \
+    check the real state first, since a command may have been cut short, and don't repeat what is already done.";
 const CHANGED: &str = "Its folder was moved or replaced while it waited, so it didn't run.";
 /// A task's draft goes out at most this often (ms), and only its end: every open page gets every one.
 const DRAFT_EVERY: i64 = 300;
@@ -1061,6 +1065,7 @@ impl App {
         };
         self.init_bot_files(&bot);
         let night = task.as_ref().is_some_and(|t| t.night.is_some());
+        let resume = task.as_ref().is_some_and(|t| t.resume);
         let from = || msg.from_bot.as_deref().and_then(|id| self.db.bot(id)).map(|b| format!("{} (id {})", b.name, b.id)).unwrap_or("another Bot".into());
         let route = match task.as_ref().map(|t| self.route(&bot, t, &msg.text)) {
             Some(Err(why)) => return self.fail(&bot.id, msg.id, "failed", why), // over the chain's hard budget: nothing ran
@@ -1093,7 +1098,10 @@ impl App {
                 Some(run) => crate::webhook::prompt(&msg.text, &run, &crate::random_hex(8)),
                 None => format!("(Scheduled routine) {}", msg.text),
             },
-            "peer" => format!("(Task #{} from {}, another Bot. Your reply goes back to them, not the user.{up}{line})\n\n{}{handoff_text}{}", msg.id, from(), before.unwrap_or_default(), msg.text),
+            "peer" => {
+                let text = if resume { GO_ON } else { &msg.text };
+                format!("(Task #{} from {}, another Bot. Your reply goes back to them, not the user.{up}{line})\n\n{}{handoff_text}{text}", msg.id, from(), before.unwrap_or_default())
+            }
             "reply" => format!("{}\n\n{}", self.result_header(msg, &from()), msg.text),
             _ => match self.db.earlier_request(msg, &crate::recall::secret_values(self)) {
                 Some(title) => format!("(About this earlier request: \"{title}\")\n{}", msg.text),
@@ -1229,6 +1237,7 @@ impl App {
             let input = RunInput { notes: self.with_run(msg.id, Run::open_inbox), ..input };
             let mut errors: Vec<String> = Vec::new();
             let (mut replies, mut acted) = (0, 0);
+            let mut full = None::<i64>; // when the plan's windows that refuse work open again, in seconds
             let (started, mut heard, mut used, mut cost) = (std::time::Instant::now(), false, [0u64; 3], None::<f64>);
             let (mut detail, mut saw_usage, new_session) = (None::<Box<UsageDetail>>, false, session.is_none());
             let id = bot.id.clone();
@@ -1335,7 +1344,12 @@ impl App {
                     saw_usage = true;
                 }
                 AgentEvent::Detail(d) => detail = Some(d),
-                AgentEvent::RateLimit { window, utilization, resets_at, status } => self.db.add_rate_limit(&bot.harness, &window, utilization, resets_at, &status, now()),
+                AgentEvent::RateLimit { window, utilization, resets_at, status } => {
+                    if status == "rejected" && ["five_hour", "seven_day"].contains(&window.as_str()) {
+                        full = full.max(Some(resets_at));
+                    }
+                    self.db.add_rate_limit(&bot.harness, &window, utilization, resets_at, &status, now());
+                }
             }})
             .await;
             // The session has what this run told it only if the model answered: a limit or an API error comes as a first reply too.
@@ -1383,7 +1397,7 @@ impl App {
             }
 
             // A lost session starts fresh once, but only if only plain text came, no event of any other kind (D5) and the harness is not at its limit (the pause comes first).
-            if lost && may_repeat && session.is_some() && replies == 0 && acted == 0 && attempt == 0 && !limit_hit(&errors) {
+            if lost && may_repeat && session.is_some() && replies == 0 && acted == 0 && attempt == 0 && !resume && !limit_hit(&errors) {
                 save_session(None);
                 session = None;
                 continue;
@@ -1402,13 +1416,20 @@ impl App {
                 }
                 _ if !errors.is_empty() => {
                     if limit_hit(&errors) {
-                        self.pause(&bot.harness, resume_at(&errors, Local::now(), self.cfg.quota_pause));
+                        self.pause(&bot.harness, resume_at(&errors, full, Local::now(), self.cfg.quota_pause));
+                        let again = |resume| may_repeat && dir.is_some() && self.db.requeue(msg.id, MAX_ATTEMPTS, resume).unwrap_or_else(|e| {
+                            eprintln!("runner: task #{}: not queued again: {e}", msg.id);
+                            false
+                        });
                         // Only plain text came, so running the task again repeats nothing.
-                        if may_repeat && dir.is_some() && replies == 0 && acted == 0 && self.db.requeue(msg.id, MAX_ATTEMPTS) {
+                        let idle = replies == 0 && acted == 0;
+                        if idle && again(false) {
                             return ("queued", None);
                         }
                         if let Some(line) = dir.and_then(|_| self.go_on_elsewhere(&bot, msg.id)) {
                             errors.push(line);
+                        } else if !idle && !night && !lost && session.is_some() && again(true) {
+                            return ("queued", None); // its session knows what it did: it goes on from there
                         }
                     }
                     self.fail(&id, msg.id, "failed", errors.join("\n\n"))
@@ -1913,6 +1934,7 @@ impl App {
         let alt = route.harness.clone();
         let o = Options {
             title: t.title.clone(), project: t.project.clone(), dir: t.dir.clone(), lock: t.lock.clone(), continues: Some(id),
+            after: t.after_id, // of a line that went on meanwhile, it waits for the new approval
             kind: t.kind.clone(), route: Some(route), run_harness: Some(alt.clone()), line: t.line.map(|l| (l, t.review)), ..Default::default()
         };
         let text = format!("The previous attempt stopped at {}'s usage limit, after it had started. Go on from where it stopped.", bot.harness);
@@ -3241,10 +3263,10 @@ fn limit_hit(errors: &[String]) -> bool {
     })
 }
 
-/// When the harness takes work again, in ms: the time its error names, else after `pause`. At most a week away.
-fn resume_at(errors: &[String], now: DateTime<Local>, pause: Duration) -> i64 {
+/// When the harness takes work again, in ms: the time its error names, else `full` (seconds), else after `pause`. At most a week away.
+fn resume_at(errors: &[String], full: Option<i64>, now: DateTime<Local>, pause: Duration) -> i64 {
     let (text, now_ms) = (errors.join("\n").to_lowercase(), now.timestamp_millis());
-    match epoch(&text).or_else(|| clock(&text, now)) {
+    match epoch(&text).or_else(|| clock(&text, now)).or(full.map(|s| s.saturating_mul(1000))) {
         Some(at) if at > now_ms => at.min(now_ms + 7 * 24 * 3_600_000),
         _ => now_ms + pause.as_millis() as i64,
     }
@@ -3258,17 +3280,24 @@ fn epoch(text: &str) -> Option<i64> {
     })
 }
 
-/// "resets 7:40pm", "try again at 3:15 pm", "try again at dec 19th, 2026 3:15 pm", "resets 20:05": local time,
-/// tomorrow if today's has passed.
+/// "resets 7:40pm", "try again at 3:15 pm", "try again at dec 19th, 2026 3:15 pm", "resets dec 28, 3pm", "resets 20:05": local time,
+/// tomorrow if today's has passed, next year if the date has.
 fn clock(text: &str, now: DateTime<Local>) -> Option<i64> {
     let after = ["resets ", "try again at "].iter().find_map(|k| text.find(k).map(|i| &text[i + k.len()..]))?;
     let mut s: String = after.chars().take(40).collect();
     for ordinal in ["st,", "nd,", "rd,", "th,"] {
         s = s.replace(ordinal, ",");
     }
+    let dated = format!("{} {s}", now.year());
     let (date, rest) = match NaiveDate::parse_and_remainder(&s, "%b %d, %Y ") {
-        Ok((d, rest)) => (Some(d), rest),
-        Err(_) => (None, s.as_str()),
+        Ok((d, rest)) if d.year() >= 2000 => (Some(d), rest), // "dec 28, 3 pm": the 3 is no year
+        _ => match NaiveDate::parse_and_remainder(&dated, "%Y %b %d") {
+            Ok((d, rest)) => {
+                let rest = rest.trim_start_matches([',', ' ']);
+                (if d < now.date_naive() { d.with_year(d.year() + 1) } else { Some(d) }, rest.strip_prefix("at ").unwrap_or(rest))
+            }
+            Err(_) => (None, s.as_str()),
+        },
     };
     let time = ["%I:%M %p", "%I %p", "%H:%M"].iter().find_map(|f| {
         let mut p = Parsed::new();
@@ -3517,7 +3546,7 @@ mod tests {
         let at = |y, mo, d, h, mi| Local.with_ymd_and_hms(y, mo, d, h, mi, 0).unwrap().timestamp_millis();
         let now = Local.with_ymd_and_hms(2026, 12, 17, 19, 6, 0).unwrap();
         let pause = Duration::from_secs(30 * 60);
-        let r = |e: &str| resume_at(&[e.to_string()], now, pause);
+        let r = |e: &str| resume_at(&[e.to_string()], None, now, pause);
         assert_eq!(r(CLAUDE), at(2026, 12, 17, 19, 40));
         assert_eq!(r(CODEX), at(2026, 12, 18, 15, 15), "already past today: tomorrow");
         assert_eq!(r("You've hit your limit \u{b7} resets 9pm"), at(2026, 12, 17, 21, 0));
@@ -3526,6 +3555,14 @@ mod tests {
         let eight = at(2026, 12, 17, 20, 0); // from local time: a fixed one is in the past in some time zones
         assert_eq!(r(&format!("Claude AI usage limit reached|{}", eight / 1000)), eight);
         assert_eq!(r("Quota exceeded."), now.timestamp_millis() + 30 * 60_000);
+        for e in ["resets Dec 19, 3pm (Europe/Paris)", "resets Dec 19 at 3pm", "resets Dec 19, 3:00 PM"] {
+            assert_eq!(r(&format!("You've hit your weekly limit \u{b7} {e}")), at(2026, 12, 19, 15, 0), "{e}");
+        }
+        let eve = Local.with_ymd_and_hms(2026, 12, 30, 19, 6, 0).unwrap();
+        assert_eq!(resume_at(&["You've hit your weekly limit \u{b7} resets Jan 2, 3pm".into()], None, eve, pause), at(2027, 1, 2, 15, 0), "next year");
+        let full = at(2026, 12, 20, 9, 0);
+        assert_eq!(resume_at(&["Quota exceeded.".into()], Some(full / 1000), now, pause), full, "no time in the text: the window's");
+        assert_eq!(resume_at(&[CLAUDE.into()], Some(full / 1000), now, pause), at(2026, 12, 17, 19, 40), "the text first");
         assert_eq!(r("try again at soon"), now.timestamp_millis() + 30 * 60_000);
         let week = now.timestamp_millis() + 7 * 24 * 3_600_000;
         assert_eq!(r("usage limit reached|1999999999"), week, "at most 7 days");
