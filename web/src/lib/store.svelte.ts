@@ -1185,6 +1185,16 @@ export class Store {
     move("view", () => this.openChat(bot));
   }
 
+  /** A job handed on to a Bot, under what is already written to it; you send it. Always a request of its own, in the job's project:
+   *  neither an approval given for a whole request (ADR 0025) nor a question's thread may take it. */
+  handOn(bot: string, text: string, project: string | null) {
+    const old = this.draftOf(bot).trim();
+    if (bot === this.activeId) this.#setOnly(null); // a thread shown alone takes what you write
+    this.setDraft(bot, `${old ? `${old}\n\n` : ""}${text}\n\n`);
+    this.setTo(bot, null);
+    this.setToProject(bot, project);
+  }
+
   stopChat = () => api.stopBot(this.activeId!).catch(() => {});
 
   /** What changed comes as an update. False on failure: the control goes back to what is true. */

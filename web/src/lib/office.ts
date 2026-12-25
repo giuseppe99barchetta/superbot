@@ -104,6 +104,10 @@ export const called = (b: Pick<Bot, "name" | "person">) => (b.person ? `${b.pers
 export const bubble = (s: Status, d: Pick<Data, "bots">) => (s.st === "limited" ? `Until ${hhmm(s.until!)}` : s.on ? `Waits for ${name(d, s.on)}` : STATES[s.st][0]);
 export const inFull = (s: Status, d: Pick<Data, "bots">) => (s.st === "limited" ? `Out of usage until ${hhmm(s.until!)}` : s.on ? `Waiting for ${name(d, s.on)}` : STATES[s.st][1]);
 
+/** The draft that hands a finished job on to another Bot, which reads the rest by its number. No title: only the number, as its text is a prompt. */
+export const handOn = (id: number, title: string | null | undefined, failed: boolean, by: string) =>
+  `Go on from task #${id}${title ? `, "${title}"` : ""}, ${failed ? `which failed for ${by}. Read why first` : `done by ${by}. Read its result first`}: botctl task ${id}.`;
+
 /** How long it has been at the same word, or waiting, once that is long: who may be stuck shows without opening ten cards. Only the time, no judgement. */
 export const lasting = (s: Status, t: number) => (s.since === null || t - s.since < LONG || resting(s.st) || s.st === "error" || s.st === "completed" ? "" : shortly(t - s.since));
 

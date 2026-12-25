@@ -1,10 +1,11 @@
 <script lang="ts">
-  // The Office's line to a Bot at rest: the draft of its chat, sent as the chat sends it (store.send). It says where the text goes before you send.
+  // The Office's line to a Bot at rest, or at work with a draft: the draft of its chat, sent as the chat sends it (store.send). It says where the text goes before you send.
+  import { untrack } from "svelte";
   import { store } from "../lib/store.svelte.ts";
   import type { Bot } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
 
-  let { bot, hold, sent }: { bot: Bot; /** What is asked just changed, and with it where the text goes. */ hold: boolean; sent: () => void } = $props();
+  let { bot, hold, start = false, sent }: { bot: Bot; /** It opens with the cursor after what is written. */ start?: boolean; /** What is asked just changed, and with it where the text goes. */ hold: boolean; sent: () => void } = $props();
   const uid = $props.id();
   let picker = $state<HTMLInputElement>(), area = $state<HTMLTextAreaElement>();
   const out = $derived(store.sending[bot.id]), text = $derived(store.draftOf(bot.id)), uploading = $derived(!!store.uploading[bot.id]);
@@ -14,6 +15,8 @@
   const to = $derived(unsure ? out!.thread ?? null : store.toOf(bot.id) ?? (text.trim() ? null : question?.thread ?? null));
   const project = $derived(to === null ? store.projectName(unsure ? out!.project : store.toProjectOf(bot.id)) : undefined);
   const off = $derived(busy || unsure || uploading || offline);
+
+  $effect(() => { if (area && untrack(() => start)) { area.focus(); area.setSelectionRange(area.value.length, area.value.length); area.scrollTop = area.scrollHeight; } });
 
   let aimed = false; // the draft got its thread here: emptied, it has none again
   function write(v: string) {
@@ -59,7 +62,7 @@
 <style>
   form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; } .send-error { margin: 0; }
   .say { display: flex; align-items: end; gap: 6px; }
-  textarea { flex: 1; min-width: 0; min-height: 40px; max-height: calc(4 * 1.5em + 18px); field-sizing: content; resize: none; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--bg); line-height: 1.5; overflow-wrap: anywhere; }
+  textarea { flex: 1; min-width: 0; min-height: 40px; max-height: calc(8 * 1.5em + 18px); field-sizing: content; resize: none; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--bg); line-height: 1.5; overflow-wrap: anywhere; }
   .send { flex: none; margin: 0; width: 40px; height: 40px; border-radius: var(--r-sm); } .send:disabled, .btn-icon:disabled { opacity: .4; cursor: default; transform: none; }
   .dest { margin: 0; font-size: var(--t-xs); color: var(--fg-dim); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
   @media (max-width: 720px) { textarea { font-size: 16px; } } /* no zoom on iOS focus */

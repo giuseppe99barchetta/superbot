@@ -148,7 +148,7 @@
     was = id;
     if (id === old) return;
     void tick().then(() => {
-      if (id) { document.getElementById("card-t")?.focus({ preventScroll: true }); if (id !== EVERYONE) cam?.look(id); else cam?.uncover(); return; }
+      if (id) { if (!document.activeElement?.closest(".of-card")) document.getElementById("card-t")?.focus({ preventScroll: true }); /* else it opened with the cursor in its draft */ if (id !== EVERYONE) cam?.look(id); else cam?.uncover(); return; }
       cam?.uncover();
       if (document.activeElement === document.body) (li[old!]?.querySelector("button") ?? document.getElementById("of-all"))?.focus({ preventScroll: true });
     });

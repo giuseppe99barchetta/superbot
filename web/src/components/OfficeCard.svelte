@@ -1,6 +1,8 @@
 <script module lang="ts">
   /** How each Retry went, by job. Kept when the card closes: what failed stays counted, and only this tells that it went again. */
   const again: Record<string, { busy?: boolean; ok?: string; error?: string }> = $state({});
+  /** The Bot a job was just handed on to: its card opens with the cursor in the draft. */
+  let handed = "";
 </script>
 
 <script lang="ts">
@@ -16,7 +18,7 @@
   import { midnight } from "../lib/today.ts";
   import { newName } from "../lib/names.ts";
   import { Hold } from "../lib/hold.svelte.ts";
-  import { called, deptOf, failures, inFull, jobState, noteRun, STATES, urgent, type View } from "../lib/office.ts";
+  import { called, deptOf, failures, handOn, inFull, jobState, noteRun, STATES, urgent, type View } from "../lib/office.ts";
   import { person, sign } from "../lib/officeart.ts";
   import { ROOMS } from "../lib/officemap.ts";
   import { POSE } from "../lib/officestage.ts";
@@ -82,11 +84,14 @@
   const active = $derived(job ? d.doing[job.run ?? b?.run ?? 0]?.since ?? job.start : s?.last?.end);
 
   // ---- What you can do ----
+  let saying = $state(false); // at work, but what you are writing to it is a message: its field stays until it is sent, also when you empty it
   const cards = $derived(b?.pending ?? []), jobs = $derived((d.now.bots[id]?.jobs ?? []).filter((j) => !turnOf(j))) /* a turn is the meeting's: nothing to stop here */, offline = $derived(!store.online || store.stale);
+  const takes = $derived(!!b && jobs.some((j) => noteRun(b, j, d.tasks) !== null)); // a note, so no message
+  $effect.pre(() => { if (!takes) saying = false; else if (store.draftOf(id).trim()) saying = true; });
   const unsent = $derived(b ? store.unsentNotes(b, jobs) : []);
   // Buttons come under the finger when the card opens, a question comes or goes, a job starts or ends. A tap meant for what was
   // there before (the second of a double tap on the person) does nothing; a focus that was on what went away goes to the title.
-  const hold = new Hold(), acts = $derived([gone, ...cards.map((c) => c.id), ...jobs.map((j) => j.key), ...fell.map((j) => j.key), !!b?.unread, !!store.changesOf].join()); // gone: back to now, Stop comes under the finger; so it does when the window of the changes closes
+  const hold = new Hold(), acts = $derived([gone, ...cards.map((c) => c.id), ...jobs.map((j) => j.key), ...fell.map((j) => j.key), !!b?.unread, !!store.changesOf, saying].join()); // gone: back to now, Stop comes under the finger; so it does when the window of the changes closes
   let doing = $state<HTMLElement>(), said = $state("");
   let inside = false; // the last focus was in there: a button that is off, or gone, has already lost it
   $effect.pre(() => {
@@ -107,6 +112,34 @@
     again[j.key] = { busy: true };
     try { again[j.key] = { ok: (said = `Task #${(await retryTask(j.task!)).id} started.`) }; } catch (e) { again[j.key] = { error: e instanceof Error ? e.message : String(e) }; }
     hold.start();
+  }
+
+  // ---- Hand on a job: a draft for another Bot, in its own card. Nothing is sent here ----
+  const start = untrack(() => id) === handed;
+  handed = "";
+  const over = $derived(gone ? [] : d.now.ended.filter((j) => j.bot === id && j.task !== null && (j.st === "done" || j.st === "fail")));
+  let handing = $state<number | null>(null), dialog = $state<HTMLDialogElement>(); // the task in the window
+  const picked = $derived(over.find((j) => j.task === handing) ?? over[0]);
+  $effect(() => { if (dialog && !dialog.open) dialog.showModal(); });
+  function openHand(e: MouseEvent & { currentTarget: HTMLElement }) {
+    e.currentTarget.focus({ preventScroll: true }); // Safari doesn't on a click, and the window gives the focus back to what had it
+    hold.start(); // the second of a double tap picks nobody
+    handing = over[0].task;
+  }
+  let taker = ""; // who gets the job
+  /** Why it can't get a draft now, "" when it can. */
+  const cant = (x: Bot) => (["busy", "unsure"].includes(store.sending[x.id]?.state ?? "") ? "Check its chat first" : st[x.id].st === "offline" ? `Offline: ${HARNESS_NAMES[x.harness] ?? x.harness} isn't available` : "");
+  function hand(x: Bot) {
+    if (hold.on || cant(x)) return;
+    const j = picked;
+    store.handOn(x.id, handOn(j.task!, task(j.task)?.title, j.st === "fail", b!.name), store.projectOf(j.thread));
+    taker = x.id;
+    dialog?.close();
+  }
+  /** Its card opens only once the window is closed: on a phone the window has its own entry for Back, which goes first. */
+  function shut() {
+    handing = null; hold.start();
+    if (taker) { handed = taker; store.openCard(taker); }
   }
 
   let usage = $state<UsageRow[] | null>(null);
@@ -161,7 +194,8 @@
 {#snippet day()}
       <div class="past"><h3>{gone ? `Before ${hhmm(d.t)}` : "Last 24 hours"}</h3>
         {#if past.length}<ul>{#each past as j (j.key)}{#if fell.includes(j)}<li class="fell"><time>{hhmm(j.end!)}</time><div><button type="button" class="lnk" onclick={() => move("view", () => store.openTask(j.task!))}>{title(j)}</button><p>Failed{j.error ? `: ${j.error.split("\n")[0]}` : ""}</p>{#if again[j.key]?.error}<p role="alert">Couldn't retry it: {again[j.key].error}</p>{:else if again[j.key]?.ok}<p class="dim">{again[j.key].ok}</p>{/if}</div>
-          {#if !gone}<button type="button" class="btn" aria-disabled={hold.on || again[j.key]?.busy} disabled={offline} onclick={() => retry(j)}><Icon name="retry" /><span>{again[j.key]?.busy ? "Starting…" : "Retry"}</span><span class="sr-only">: {title(j)}</span></button>{/if}</li>{:else}<li><time>{hhmm(j.end!)}</time><span>{title(j)}</span><span class="r">{j.st === "fail" ? "failed" : j.st === "stop" ? "stopped" : j.start ? duration(j.end! - j.start).replace(/ \d+s$/, "") : ""}</span></li>{/if}{/each}</ul>{:else}<p class="dim">Nothing finished.</p>{/if}</div>
+          {#if !gone}<button type="button" class="btn" aria-disabled={hold.on || again[j.key]?.busy} disabled={offline} onclick={() => retry(j)}><Icon name="retry" /><span>{again[j.key]?.busy ? "Starting…" : "Retry"}</span><span class="sr-only">: {title(j)}</span></button>{/if}</li>{:else}<li><time>{hhmm(j.end!)}</time><span>{title(j)}</span><span class="r">{j.st === "fail" ? "failed" : j.st === "stop" ? "stopped" : j.start ? duration(j.end! - j.start).replace(/ \d+s$/, "") : ""}</span></li>{/if}{/each}</ul>{:else}<p class="dim">Nothing finished.</p>{/if}
+        {#if over.length}<button type="button" class="btn" aria-haspopup="dialog" onclick={openHand}>Hand on a job…</button>{/if}</div>
 {/snippet}
 {#snippet close()}<button type="button" class="btn-icon" aria-label="Close" onclick={() => store.closeSide()}><Icon name="close" /></button>{/snippet}
 
@@ -206,7 +240,7 @@
           <RunActs {j} bot={b} title={title(j)} hold={hold.on} />
         {/each}
         {#each unsent as run (run)}<Notes {run} bot={b} running={store.aside(b, run)} steers={store.aside(b, run) && !!b.steers} />{/each}
-        {#if !jobs.some((j) => noteRun(b, j, d.tasks) !== null)}<OfficeSay bot={b} hold={hold.on} sent={() => { said = `Sent to ${b.name}`; }} />{/if}
+        {#if !takes || saying}<OfficeSay bot={b} hold={hold.on} {start} sent={() => { said = `Sent to ${b.name}`; saying = false; }} />{/if}
         <p class="sr-only" role="status">{said}</p>
       </div>
       {#if fell.length}{@render day()}{/if}
@@ -239,6 +273,18 @@
         <p class={refused ? "bad" : "dim"} id="of-nick-h" aria-live="polite">{refused || "Leave it empty for no name."}</p>
       </form>{/if}
     </div>
+    <!-- Out of .body, which takes the margins off what is in it. MWG dialog, light-dismiss-a-dialog. -->
+    {#if handing !== null && picked}
+    <dialog class="dlg hand" bind:this={dialog} aria-labelledby="ho-t" closedby="any" onclose={shut} onclick={(e) => { if (e.target === dialog) dialog?.close(); }}>
+      <header><div><h2 id="ho-t">Hand on a job</h2></div><button type="button" class="btn-icon" aria-label="Close" onclick={() => dialog?.close()}><Icon name="close" /></button></header>
+      <label class="dlg-field"><b>What {b.name} finished</b>
+        <select class="input" value={picked.task} onchange={(e) => { handing = +e.currentTarget.value; }}>{#each over as j (j.key)}<option value={j.task}>{title(j)}, {hhmm(j.end!)}{j.st === "fail" ? ", failed" : ""}</option>{/each}</select></label>
+      <div><h3 id="ho-to">To</h3><p class="dim" id="ho-d">Nothing is sent: you get a draft to finish and send.</p></div>
+      <ul class="all" aria-labelledby="ho-to" aria-describedby="ho-d">
+        {#each bots.filter((x) => x.id !== id) as x (x.id)}{@const no = cant(x)}<li><button type="button" data-st={no ? undefined : st[x.id].st} aria-disabled={!!no} onclick={() => hand(x)}><canvas width="32" height="32" aria-hidden="true" {@attach face(x)}></canvas><span><b>{called(x)}</b><small>{no || inFull(st[x.id], d)}{store.draftOf(x.id).trim() ? ". Has a draft of yours" : ""}</small></span>{#if !no}<Icon name="right" />{/if}</button></li>{/each}
+      </ul>
+    </dialog>
+    {/if}
   {/if}
 </section>
 
@@ -265,6 +311,8 @@
   .lnk { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-strong); text-align: left; }
   .all { padding: 0 8px 12px; } .all button { width: 100%; display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 52px; padding: 4px 10px 4px 6px; border-radius: var(--r-sm); text-align: left; }
   .all button:hover { background: var(--bg-hover); } .all span { display: grid; min-width: 0; } .all b { font-weight: var(--w-semi); overflow-wrap: anywhere; } small { font-size: var(--t-sm); }
+  .past .btn { margin-top: 10px; } .past li .btn { margin-top: 0; } .hand { cursor: default; } .hand > :is(label, div) { margin: 0 16px 14px; } .hand > div { margin-bottom: 4px; } .hand h3 { margin-bottom: 2px; } .hand select { width: 100%; } .hand .all { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+  .all [aria-disabled="true"] { cursor: default; } .all [aria-disabled="true"]:hover { background: none; } .all [aria-disabled="true"] :is(canvas, b) { opacity: .5; }
   @container stage (max-width: 620px) and (min-height: 420px) { .of-card { top: auto; left: 0; right: 0; bottom: 0; width: 100%; max-height: 62%; border-radius: var(--r-lg) var(--r-lg) 0 0; padding-bottom: env(safe-area-inset-bottom); } }
   /* A keyboard is open, or the phone lies on its side: the card takes what is left. */
   @container stage (max-width: 620px) and (max-height: 419.98px) { .of-card { inset: 0; width: 100%; max-height: 100%; border-radius: 0; animation: none; } }

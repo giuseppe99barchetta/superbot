@@ -686,6 +686,18 @@ test("Update waits while a message or a note is on its way or may have arrived, 
   routes[at] = refuse(409); await s.sendNote(5, "p", "live"); assert.equal(s.updateWait, "", "the run ended first: it isn't there");
 });
 
+test("a job handed on waits in the draft, under what was there, and opens a request of its own, whatever the draft was for", async () => {
+  const s = fresh(), path = "/api/bots/p/messages", list = routes[path]; await s.load();
+  s.projects = [{ id: "imp", name: "Import tool", archivedAt: null }] as unknown as typeof s.projects;
+  s.setDraft("p", "Half a thought\n"); s.setTo("p", 7); // an answer, in a thread that may have an approval
+  const before = calls.length; s.handOn("p", "Go on from task #403.", "imp");
+  assert.deepEqual([s.draftOf("p"), s.toOf("p"), s.toProjectOf("p"), calls.length], ["Half a thought\n\nGo on from task #403.\n\n", null, "imp", before], "nothing is sent");
+  assert.deepEqual(["draft:p", "to:p", "in:p"].map((k) => saved.get(k)), [s.draftOf("p"), undefined, "imp"], "a reload keeps it");
+  s.activeId = "p"; s.showThread(7); s.handOn("p", "And #404.", null); assert.deepEqual([s.only, s.toOf("p"), s.toProjectOf("p")], [null, null, null], "a thread shown alone doesn't take it");
+  routes[path] = { id: 9, botId: "p" }; assert.equal(await s.send("p"), true);
+  assert.deepEqual([bodies.at(-1).thread, bodies.at(-1).answer], [undefined, undefined]); routes[path] = list;
+});
+
 test("a note closed while it goes is still the one going: its answer settles it, and until then it isn't written as a message", async () => {
   const s = fresh(), at = "/api/runs/5/notes"; await s.load(); routes["/api/bots/p/notes"] = [];
   s.openNote(5, "p", true); s.noteDrafts[5]!.text = "stop at ten";

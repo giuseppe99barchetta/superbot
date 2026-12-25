@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { at, jobs } from "./bridge.ts";
 import { botState } from "./store.svelte.ts";
-import { bubble, called, craft, deptOf, failures, heard, HOLD, inFull, lasting, links, LONG, noteRun, passage, places, seating, STATES, statusOf, turned, urgent, wake, word, type Data, type Status } from "./office.ts";
+import { bubble, called, craft, deptOf, failures, handOn, heard, HOLD, inFull, lasting, links, LONG, noteRun, passage, places, seating, STATES, statusOf, turned, urgent, wake, word, type Data, type Status } from "./office.ts";
 import { sign } from "./officeart.ts";
 import type { Seat, Place } from "./officemap.ts";
 import type { Bot, Day, Task } from "./types.ts";
@@ -22,6 +22,12 @@ test("how long is told only after a quarter of an hour of the same work, never o
   assert.equal(lasting(s("waiting_user", T - 48 * 60_000), T), "48m"); assert.equal(lasting(s("waiting_agent", T - 66 * 60_000), T), "1h 6m");
   for (const st of ["idle", "offline", "error", "completed"] as const) assert.equal(lasting(s(st, T - 2 * LONG), T), "", st);
   assert.equal(lasting(s("limited", null), T), "");
+});
+
+test("a job handed on: whose it was, how it ended and how to read it; with no title only its number", () => {
+  assert.equal(handOn(403, "Build bulk import", false, "Developer"), 'Go on from task #403, "Build bulk import", done by Developer. Read its result first: botctl task 403.');
+  assert.equal(handOn(403, "Build bulk import", true, "Developer"), 'Go on from task #403, "Build bulk import", which failed for Developer. Read why first: botctl task 403.');
+  assert.equal(handOn(403, null, false, "Developer"), "Go on from task #403, done by Developer. Read its result first: botctl task 403.");
 });
 
 test("a word of the server becomes a state; an unknown one is never coding", () => {
