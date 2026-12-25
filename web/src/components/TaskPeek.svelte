@@ -43,7 +43,7 @@
 
   const st = $derived(!task ? "" : task.status === "queued" ? "queue" : task.status === "running" ? (card ? "wait" : "run") : task.status === "done" ? "done" : task.status === "cancelled" ? "off" : "fail");
   const LABEL: Record<string, string> = { run: "Running", queue: "Up next", done: "Done", fail: "Failed", wait: "Waiting for you", off: "Stopped" };
-  const verdict = $derived(detail?.verdict ?? task?.verdict); // what a step of a line said of the work
+  const verdict = $derived(task?.status === "done" ? (detail?.verdict ?? task.verdict) : null); // what a step of a line said of the work: it counts only if the step ended well
   const VERDICT: Record<string, string> = { approved: "Approved", minor: "Approved, with small fixes", changes: "Asked for changes", blocked: "Needs a decision" };
   const stamp = (t: number) => (t >= new Date(clock).setHours(0, 0, 0, 0) ? hhmm(t) : when(t));
   const live = $derived(task && !task.finishedAt ? (taskDraft[id] ?? detail?.draft ?? "") : "");

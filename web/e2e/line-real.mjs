@@ -11,6 +11,7 @@ fs.writeFileSync(`${root}/bin/claude`, `#!/bin/bash
 case "$*" in *"-p /usage"*) echo '{}'; exit;; esac
 IFS= read -r -t 20 L; P=$(printf %s "$L" | jq -r .message.content)
 case "$P" in
+  *"This is a review"*"the tax"*) botctl verdict approved "Fine" > /dev/null; echo boom >&2; exit 1;;
   *"Check only what"*) botctl verdict approved "Both are fixed" > /dev/null;;
   *"This is a review"*) botctl verdict changes "${NOTE}" > /dev/null;;
 esac
@@ -33,6 +34,11 @@ try {
   for (let i = 0; i < 400 && !(line.length === 4 && line.every((t) => t.finishedAt)); i++) { await wait(50); line = (await call("GET", "/api/tasks?all=1")).filter((t) => t.line === id).sort((a, b) => a.id - b.id); }
   ok(line.map((t) => t.verdict?.code ?? "-").join() === "-,changes,-,approved", "a line of four steps", JSON.stringify(line.map((t) => [t.id, t.status, t.verdict])));
 
+  // A review that says "approved" and then fails approves nothing: its card must not say so.
+  const tax = +(await call("POST", "/api/ask", { from, to: "Ned", text: "Add up the tax", wait: false, dir: fs.realpathSync(`${root}/code`), review: "Rev" })).match(/#(\d+)/)[1];
+  let failed; for (let i = 0; i < 400 && !failed?.finishedAt; i++) { await wait(50); failed = await call("GET", `/api/tasks/${tax + 1}`); }
+  ok(failed.status === "failed" && failed.verdict?.code === "approved", "a review that failed after its verdict", JSON.stringify([failed.status, failed.verdict]));
+
   await Promise.all([[390, 844, "light"], [390, 844, "dark"], [1280, 800, "light"], [1280, 800, "dark"]].map(async ([width, height, colorScheme]) => {
     const n = `${width}-${colorScheme}`, c = await br.newContext({ viewport: { width, height }, colorScheme, reducedMotion: "reduce", hasTouch: width < 720, isMobile: width < 720 }), p = await c.newPage(); p.setDefaultTimeout(15000);
     await p.goto(`${url}/?task=${line[1].id}`); await p.locator("#login-password").fill(PASS); await p.locator("button.go").click();
@@ -42,6 +48,7 @@ try {
     if (process.env.AXE) { await p.addScriptTag({ path: process.env.AXE }); const v = await p.evaluate(async () => (await axe.run(document.querySelector(".tk-verdict"))).violations.map((x) => x.id)); ok(!v.length, `${n} axe`, v.join()); }
     if (S) await p.screenshot({ path: `${S}/verdict-${n}.png` });
     await p.goto(`${url}/?task=${id}`); await p.locator(".tk-result").waitFor(); ok(!(await row.count()), `${n} none on a task without a verdict`);
+    await p.goto(`${url}/?task=${tax + 1}`); await p.locator(".tk-err").waitFor(); ok(!(await row.count()), `${n} none on a review that failed`);
     await c.close();
   }));
 } catch (e) { ok(false, "it ran to the end", `${e.stack}\n${fs.readFileSync(`${root}/log`, "utf8").slice(-2000)}`); }

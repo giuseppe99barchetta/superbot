@@ -10727,15 +10727,18 @@ fn a_line_stops_when_a_step_does() {
     s.script(&b, r#"mark "up-$BOT_RUN"; await "go-$BOT_RUN"; say work"#);
     let line = s.delegate(&a, &["--dir", &dir, "--review", "Rev", "Ben", "no review"]);
     s.await_mark(&format!("up-{line}"));
+    let early = s.delegate(&a, &["--after", &line.to_string(), "Cat", "publish early"]);
     let told = s.role(&a, "reply").len();
     s.ok(&a, &["cancel", &(line + 1).to_string()]);
-    assert_eq!(s.role(&a, "reply").len(), told, "the work still goes on");
+    assert_eq!((s.role(&a, "reply").len(), s.task(early).0.as_str()), (told, "queued"), "the work still goes on");
     let after = s.delegate(&a, &["--after", &line.to_string(), "Cat", "publish"]);
     s.mark(&format!("go-{line}"));
     until("the line to end", || s.task(line).0 == "done");
     s.idle();
     assert_eq!((s.task(after).0.as_str(), s.role(&a, "reply").len() - told), ("cancelled", 1));
-    assert!(s.last_result(&a).contains("the work is done, but nobody reviewed it"), "{}", s.last_result(&a));
+    let end = s.last_result(&a);
+    assert!(end.contains("the work is done, but nobody reviewed it") && [early, after].iter().all(|id| end.contains(&format!("- Task #{id} (Cat)"))), "{end}");
+    assert_eq!((s.task(early).0.as_str(), s.starts(&c).len()), ("cancelled", 0));
 }
 
 /// AC9, AC16: who may say what, and what is kept with it.

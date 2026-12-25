@@ -786,6 +786,10 @@ fn finish_task(c: &Connection, id: i64, status: &str, error: Option<&str>, reply
     } else if task.started_at.is_none() {
         miss_carried(c, id)?;
     }
+    // A review called off while its work goes on: what waited for the line's approval hears at the line's end.
+    if status != "done" && let Some(line) = task.line && let Some(open) = line_open(c, line, None)? {
+        c.execute("UPDATE tasks SET after_id = ? WHERE after_id = ? AND status = 'queued' AND line IS NOT ?", params![open, id, line])?;
+    }
     // The tasks that wait for this one start, or go down with it. In a line, done isn't approved.
     let stopped = match task.line {
         Some(line) if status == "done" => !line_goes_on(c, &task)? && !line_end(c, line)?.0,
@@ -1900,7 +1904,7 @@ impl Db {
     }
 
     /// The next steps of a line, all or none: a work, and its review by `reviewer`; without one, only the work.
-    /// `after`: the review of the line that asked for it, and what waited for that waits for the last of these. None: the
+    /// What waits for the line waits for the last of these. `after`: the review of the line that asked for it. None: the
     /// asker did, and `o.line` says which line goes on; none opens one. The same work, still open, is returned with `false`.
     #[allow(clippy::too_many_arguments)] // `add_task`, and what a line adds
     pub fn add_steps(&self, to: &str, from: &str, text: &str, origin: Option<i64>, dirs: &Path, o: &Options, reviewer: Option<&str>, after: Option<i64>) -> Result<(Vec<Message>, bool), Box<dyn std::error::Error>> {
@@ -1945,8 +1949,9 @@ impl Db {
             };
             made.push(add_task(&tx, reviewer, from, &asked, origin, dirs, &r)?.0);
         }
-        if let (Some(review), Some(last)) = (after, made.last()) {
-            tx.execute("UPDATE tasks SET after_id = ?1 WHERE after_id = ?2 AND status = 'queued' AND line IS NOT ?3", [last.id, review, line])?;
+        // Also what waited for an approval the line already had, and hasn't started: this work isn't in it.
+        if let Some(last) = made.last() {
+            tx.execute("UPDATE tasks SET after_id = ?1 WHERE status = 'queued' AND line IS NOT ?2 AND after_id IN (SELECT id FROM tasks WHERE line = ?2)", [last.id, line])?;
         }
         tx.commit()?;
         Ok((made, true))
@@ -3969,6 +3974,12 @@ mod tests {
             assert_eq!((ready, reply.is_some(), others.len()), (starts, told, 0), "{what}");
             assert_eq!(db.task(after).unwrap().status, if starts || (review && next) || (!review && next && code.is_none()) { "queued" } else { "cancelled" }, "{what}");
             assert!(db.line_text(ids[0]).contains(says), "{what}: {}", db.line_text(ids[0]));
+            if starts {
+                // The asker goes on with the line before that one found a place: the approval it had doesn't cover the new work.
+                let o = Options { dir: Some("/t/w".into()), continues: Some(ids[0]), line: Some((ids[0], false)), ..Default::default() };
+                let more = steps(&db, &ben, &ann, "more", o, Some(&rev), None).unwrap();
+                assert_eq!(db.task(after).unwrap().after_id, Some(more[1]));
+            }
         }
     }
 
