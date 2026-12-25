@@ -116,7 +116,7 @@
   {@render pile?.facts?.()}
   {#if work.length}
     <section class="ask-work" aria-labelledby="ask-{id}-w"><h3 id="ask-{id}-w">Work in this request</h3>
-      {#each work.slice(0, 3) as t (t.id)}<SeeChanges {t} {ready} />{/each}
+      {#each work.slice(0, 3) as t (t.dir)}<SeeChanges {t} {ready} />{/each}
       {#if work.length > 3}<button type="button" class="link" onclick={() => ready() && move("view", () => store.openThread(thread!))}>and {work.length - 3} more</button>{/if}
     </section>
   {/if}

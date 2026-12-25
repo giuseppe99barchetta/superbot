@@ -65,6 +65,7 @@
   const follow = (n: number) => { if (here) { followed = n; store.openTask(n); } };
   // Stop and Retry take each other's place: after a Retry, and when the open task ends.
   const hold = new Hold(), over = $derived(task && !!task.finishedAt);
+  const held = $derived(hold.on || store.leftChanges.on); // so does the window of the changes, when it closes
   if (untrack(() => id) === followed) hold.start();
   followed = null;
   let was: boolean | null = null;
@@ -117,10 +118,10 @@
       {#if b}<Notes run={id} bot={b} running={task.status === "running"} steers={task.steers ?? false} nested={task.nested} thread={task.thread} />{/if}
       <div class="row-btns">
         {#if task.finishedAt}
-          <button type="button" class="btn" disabled={retrying || hold.on || offline} onclick={retry}><Icon name="retry" /><span>Retry</span></button>
-          <button type="button" class="btn" disabled={retrying || hold.on || offline} onclick={() => relaunch?.open({ text: detail?.text ?? task.text ?? "" })}>Change and retry</button>
+          <button type="button" class="btn" disabled={retrying || held || offline} onclick={retry}><Icon name="retry" /><span>Retry</span></button>
+          <button type="button" class="btn" disabled={retrying || held || offline} onclick={() => relaunch?.open({ text: detail?.text ?? task.text ?? "" })}>Change and retry</button>
         {:else}
-          <button type="button" class="btn danger-quiet" disabled={hold.on || offline} aria-disabled={store.stops[id] === true} onclick={() => store.stopRun(String(id))}><Icon name="stop" /><span>{store.stops[id] === true ? "Stopping…" : "Stop"}</span></button>
+          <button type="button" class="btn danger-quiet" disabled={held || offline} aria-disabled={store.stops[id] === true} onclick={() => store.stopRun(String(id))}><Icon name="stop" /><span>{store.stops[id] === true ? "Stopping…" : "Stop"}</span></button>
         {/if}
         {#if detail?.result}<button type="button" class="btn-icon" aria-label="Download the result" title="Download the result" onclick={() => downloadText(`task-${id}.md`, detail!.result!)}><Icon name="download" /></button>{/if}
         <button type="button" class="btn-ghost" onclick={() => move("view", () => store.openChat(task.bot))}>Open chat</button>

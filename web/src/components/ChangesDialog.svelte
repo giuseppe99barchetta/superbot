@@ -10,11 +10,12 @@
   $effect(() => { if (dialog && !dialog.open) dialog.showModal(); });
   const t = $derived(store.board?.find((x) => x.id === store.changesOf?.id) ?? store.changesOf);
   const stamp = (ms: number) => (ms >= new Date().setHours(0, 0, 0, 0) ? hhmm(ms) : when(ms));
+  let pressed: EventTarget | null = null; // a selection of code that starts in the window and ends outside is a click on the dialog too: it doesn't close
   function closed() { store.changesOf = null; store.leftChanges.start(); }
 </script>
 
 {#if t}
-<dialog class="dlg cd" bind:this={dialog} aria-labelledby="cd-t" aria-describedby="cd-d" closedby="any" onclose={closed} onclick={(e) => { if (e.target === dialog) dialog?.close(); }}>
+<dialog class="dlg cd" bind:this={dialog} aria-labelledby="cd-t" aria-describedby="cd-d" closedby="any" onclose={closed} onpointerdown={(e) => { pressed = e.target; }} onclick={(e) => { if (e.target === dialog && pressed === dialog) dialog?.close(); }}>
   <header><div><h2 id="cd-t">{t.title || `Task #${t.id}`}</h2>
     <p id="cd-d">#{t.id}, {store.bot(t.bot)?.name ?? t.botName ?? "Deleted Bot"}{t.finishedAt ? `, ended ${stamp(t.finishedAt)}` : ""}. {t.finishedAt ? "" : "Still working: this can change. "}The folder as it is now.</p></div>
     <button type="button" class="btn-icon" aria-label="Close" onclick={() => dialog?.close()}><Icon name="close" /></button></header>
