@@ -10112,7 +10112,8 @@ fn a_project_taken_back_is_not_tested() {
     n.allow(false);
     until_for(5, "the tests stop", || !sleeps());
     n.held("project");
-    assert_eq!((n.of(id)["state"].clone(), n.of(id)["reason"].clone()), (json!("testing"), json!(why)));
+    until("its reason", || n.of(id)["reason"] == why); // the page says it at once, the job at the next step of the loop
+    assert_eq!(n.of(id)["state"], "testing");
     // Nor when night work is turned on again, and another project's job isn't held up.
     n.s.mode(0);
     n.s.mode(2);
