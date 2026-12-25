@@ -287,8 +287,8 @@
 .br-other { display: flex; align-items: center; gap: 10px; font-size: var(--t-sm); color: var(--attn-ink); } .br-other span { flex: 1; } .br-other .ic { flex: none; width: 16px; height: 16px; }
 .view-head > .br-proj + .seg { margin-left: 0; }
 @media (pointer: coarse) { .br-proj { min-height: var(--tap); } }
-@container main (max-width: 859.98px) { /* the name and the project, then the numbers */
-  .bridge .view-head:has(.br-proj) > .hd { display: contents; } .view-head:has(.br-proj) h1 { flex: 1; } .view-head:has(.br-proj) :is(.nums, .view-sub) { order: 5; width: 100%; margin-inline: 0; }
+@container main (max-width: 859.98px) { /* the name, a meeting and the project, then the numbers */
+  .bridge .view-head:has(.br-proj, .br-meet) > .hd { display: contents; } .view-head:has(.br-proj, .br-meet) h1 { flex: 1; } .view-head:has(.br-proj, .br-meet) :is(.nums, .view-sub) { order: 5; width: 100%; margin-inline: 0; }
   .br-proj { max-width: 55%; }
 }
 .strip.others { min-height: var(--tap); color: var(--attn-ink); } .seg .dec-more { color: var(--attn-ink); }

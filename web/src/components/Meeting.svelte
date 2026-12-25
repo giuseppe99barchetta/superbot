@@ -1,6 +1,7 @@
 <script lang="ts">
   // A meeting (ADR 0035): ask 2 or 3 Bots one question, follow it, read the minutes. One window for the whole app
   // (store.meetingOpen); what is written stays when it closes. It reads the server again at every "meeting" update. MWG dialog, forms.
+  import { untrack } from "svelte";
   import { store } from "../lib/store.svelte.ts";
   import * as api from "../lib/api.ts";
   import { md } from "../lib/md.ts";
@@ -31,7 +32,7 @@
   $effect(() => {
     if (!store.meetingOpen) return;
     const want = id, n = ++asked; void store.meetingRev;
-    if (m?.id !== want) { m = null; copied = false; }
+    if (untrack(() => m?.id) !== want) { m = null; copied = false; } // untracked: each answer would ask again
     failed = "";
     (want === null ? api.getMeetings().then((r) => { if (n === asked) past = r.meetings; }) : api.getMeeting(want).then((r) => { if (n === asked) m = r; }))
       .catch((err) => { if (n === asked) failed = text(err); });

@@ -1753,7 +1753,8 @@ impl App {
         let said = Said { tokens: (complete && why.is_none()).then_some(used[0] + used[1]), cost_usd: cost, ..Said::default() };
         let text = texts.join("\n\n").trim().to_string();
         match why {
-            Some("tool") => Said { fatal: Some(format!("It must only talk, but the server saw {tool}")), ..said },
+            // With what the harness said, if anything: one that dies before its start tells here why.
+            Some("tool") => Said { fatal: Some([format!("It must only talk, but the server saw {tool}")].into_iter().chain(errors).collect::<Vec<_>>().join(": ")), ..said },
             Some("stopped" | "shutdown") => Said { stopped: true, ..said },
             Some("deleted") => Said { error: Some(DELETED.into()), ..said },
             Some("timeout") => Said { error: Some(format!("It took longer than {} seconds", limit.as_secs())), ..said },

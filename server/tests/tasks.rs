@@ -11270,6 +11270,7 @@ fn a_meeting_ends_when_someone_may_have_tools() {
         ("a tool at the start", format!(r#"echo '{{"type":"system","subtype":"init","tools":["Bash"],"mcp_servers":[]}}'; {after}"#), "with tools"),
         ("a server at the start", format!(r#"echo '{{"type":"system","subtype":"init","tools":[],"mcp_servers":[{{"name":"x"}}]}}'; {after}"#), "with tools"),
         ("it never said", r#"say hi; report 10"#.into(), "didn't say"),
+        ("it died before", "echo 'unknown option' >&2; exit 1".into(), "didn't say: unknown option"),
         ("a tool in the turn", format!(r#"clean; echo '{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"Bash","input":{{"command":"ls"}}}}]}}}}'; {after}"#), "saw Bash"),
     ] {
         let (a, b) = (s.talker("Ann", &sh), s.talker("Ben", "reply no 10"));
@@ -11363,6 +11364,21 @@ fn a_meeting_stops_with_or_without_its_minutes() {
     assert!([200, 409].contains(&stop(id, true)), "it may be over already");
     let m = s.met(id);
     assert_eq!((&m["state"], &m["minutes"]), (&json!("stopped"), &Value::Null));
+}
+
+/// Stopped with minutes, with texts so long that the turn that was killed leaves no room for the next: the cap isn't the reason.
+#[test]
+fn a_stop_isnt_told_as_the_cap() {
+    let s = with_password();
+    let (a, b) = (s.talker("Ann", r#"case $WHO in *-2) clean; mark at; await never;; *) reply ok 17000;; esac"#), s.talker("Ben", "reply ok 17000"));
+    for bot in [&a, &b] {
+        std::fs::write(s.dir.join(format!("data/bots/{bot}/MEMORY.md")), "m".repeat(8000)).unwrap();
+    }
+    let id = s.json("POST", "/api/meetings", json!({ "question": "Q?", "material": "x".repeat(12_000), "bots": [a, b] }))["id"].as_i64().unwrap();
+    s.await_mark("at");
+    s.json("POST", &format!("/api/meetings/{id}/stop"), json!({ "minutes": true }));
+    let m = s.met(id);
+    assert_eq!((&m["state"], &m["reason"], said(&m).len()), (&json!("done"), &Value::Null, 2), "{m}");
 }
 
 /// AC6: stops that fall anywhere, also between two turns: always heard, never two at work, and the place is free after.

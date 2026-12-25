@@ -241,8 +241,11 @@ async fn hold(app: AppState, id: i64, ask: Ask) -> Option<End> {
         if let Some(why) = said.fatal {
             return end("failed", why);
         }
-        if said.stopped && app.meeting().is_none_or(|m| m.stop.is_none()) {
-            return None; // not by the user: the server is stopping
+        if said.stopped {
+            if app.meeting().is_none_or(|m| m.stop.is_none()) {
+                return None; // not by the user: the server is stopping
+            }
+            break; // before the cap is looked at: it isn't why the others don't speak
         }
     }
     let stop = app.meeting().and_then(|m| m.stop);

@@ -35,6 +35,7 @@ printf '%s\\n' '{"type":"assistant","message":{"content":[{"type":"text","text":
 async function scene([w, h], scheme) {
   const n = `${w}-${scheme}`, W = await world(), touch = w < 720, check = (c, m, x) => ok(c, `${n} ${m}`, x), errors = [];
   const c = await br.newContext({ viewport: { width: w, height: h }, colorScheme: scheme, hasTouch: touch, isMobile: touch, reducedMotion: "reduce" }), p = await c.newPage(); p.setDefaultTimeout(15000); p.on("pageerror", (e) => errors.push(String(e)));
+  let reads = 0; p.on("request", (r) => { if (/\/api\/meetings\/\d+$/.test(r.url())) reads++; });
   const dlg = p.locator("dialog.mt[open]"), start = dlg.getByRole("button", { name: "Start" }), bridge = p.locator(".br-meet"), said = dlg.locator('[role="status"]');
   const box = (name) => dlg.getByRole("checkbox", { name: new RegExp(`^${name}`) });
   const axe = async (what) => { if (!process.env.AXE) return; if (!(await p.evaluate(() => !!window.axe))) await p.addScriptTag({ path: process.env.AXE }); const v = await p.evaluate(async () => (await axe.run(document.querySelector("dialog.mt"))).violations.map((x) => `${x.id}: ${x.nodes.slice(0, 3).map((y) => y.target).join(" ")}`)); check(!v.length, `${what}: axe`, v.join("; ")); };
@@ -68,7 +69,9 @@ async function scene([w, h], scheme) {
     await start.click(); await dlg.getByText("Ann is thinking…").last().waitFor(); await W.go();
     await dlg.getByRole("heading", { name: /^Ann/ }).waitFor(); await said.filter({ hasText: "Ann has spoken. Ben is thinking…" }).waitFor({ state: "attached" }); check(!/\d/.test(await said.innerText()), "the numbers aren't announced");
     check(/3\.4K of at most 120K tokens, \$0\.02/.test(await dlg.innerText()), "what it used, over the most", await dlg.innerText()); await look("2-running");
+    await wait(500); const before = reads; await wait(1000); check(reads === before, "nothing new: it isn't read again", `${reads - before} reads in a second`);
     await dlg.getByRole("button", { name: "Close" }).click(); await dlg.waitFor({ state: "detached" }); check(/Meeting, turn 2 of 4/.test(await bridge.innerText()), "closed, the button says where it is", await bridge.innerText()); await shot("3-bridge-running");
+    check(await p.evaluate(() => { const m = document.querySelector(".br-meet").getBoundingClientRect(); return [...document.querySelectorAll(".bridge .view-head :is(h1, .nums, .view-sub)")].every((e) => { const g = document.createRange(); g.selectNodeContents(e); const r = g.getBoundingClientRect(); return r.right <= m.left || r.bottom <= m.top || r.top >= m.bottom; }); }), "and covers neither the title nor the numbers");
     await p.locator(".node:visible", { hasText: "Ben" }).filter({ hasText: "In a meeting" }).waitFor(); check(true, "the map says who speaks");
     await p.reload(); await p.locator(".nav-item, .tabbar").first().waitFor({ state: "attached" }); await wait(500); if (!(await bridge.isVisible())) await p.getByRole("button", { name: /^Bridge/ }).first().click();
     await bridge.filter({ hasText: "turn 2 of 4" }).waitFor(); await bridge.click(); await dlg.getByText("Ben is thinking…").last().waitFor(); check(true, "after a reload it goes on being followed");
@@ -80,9 +83,9 @@ async function scene([w, h], scheme) {
     await dlg.getByRole("heading", { name: "Recommendation" }).waitFor(); check(!(await p.evaluate(() => window.pwned)) && !(await dlg.locator(".prose img").count()), "what they write is only text");
     check(await dlg.getByText("Nothing here was verified by a tool.").isVisible() && !(await dlg.getByText("round 1").first().isVisible()), "the minutes first, what was said folded"); await look("4-minutes");
     await dlg.getByText("What was said").click(); check(await dlg.locator(".mt-turns > li").count() === 4, "4 turns");
-    const main = (await W.get("/api/bots")).find((b) => b.primary), before = (await W.get(`/api/bots/${main.id}/messages`)).length;
+    const main = (await W.get("/api/bots")).find((b) => b.primary), sent = (await W.get(`/api/bots/${main.id}/messages`)).length;
     await dlg.getByRole("button", { name: "Give it to a Bot" }).click(); await dlg.waitFor({ state: "detached" }); const field = p.locator("textarea:visible").first(); await field.waitFor(); await wait(500);
-    check(/Blue or green\?[\s\S]*Recommendation/.test(await field.inputValue()), "the minutes are a draft for the main Bot", await field.inputValue()); check((await W.get(`/api/bots/${main.id}/messages`)).length === before, "and nothing was sent"); await shot("5-draft");
+    check(/Blue or green\?[\s\S]*Recommendation/.test(await field.inputValue()), "the minutes are a draft for the main Bot", await field.inputValue()); check((await W.get(`/api/bots/${main.id}/messages`)).length === sent, "and nothing was sent"); await shot("5-draft");
 
     // One that fails, from the list.
     await field.fill(""); if (touch) { for (let i = 0; i < 3 && !(await p.getByRole("button", { name: /^Bridge/ }).first().isVisible()); i++) { await p.goBack(); await wait(300); } } await p.getByRole("button", { name: /^Bridge/ }).first().click();
