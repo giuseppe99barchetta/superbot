@@ -121,7 +121,13 @@ pub struct RunInput {
     pub state_dir: PathBuf,
     /// Lines for a harness that reads notes while it works (`Adapter::steers`): its stdin stays open until the sender is gone.
     pub notes: Option<mpsc::UnboundedReceiver<String>>,
+    /// Only talk, in at most this many output tokens (`Adapter::talks`, ADR 0035). A `Tool` event then means that it could do
+    /// more than that, and `TOO_LONG` that it goes on past them: whoever runs it stops it at either. None: a normal run.
+    pub talk: Option<u64>,
 }
+
+/// The error of a `RunInput::talk` run that reached its limit and calls the model again.
+pub const TOO_LONG: &str = "The answer was too long";
 
 /// How to start a harness. Everyone on the machine can read `args` (`ps`): the message and the instructions go in the other two.
 #[derive(Default)]
@@ -189,6 +195,10 @@ pub trait Adapter: Send {
     }
     /// Can it go on in a copy of a session that another run still uses (`RunInput::fork_to`)?
     fn forks(&self) -> bool {
+        false
+    }
+    /// Can it run with no tool at all, and prove it (`RunInput::talk`)?
+    fn talks(&self) -> bool {
         false
     }
     /// The stream ended: what is still owed, e.g. the usage of a run that was cut short.
@@ -730,6 +740,7 @@ mod tests {
             state_dir: home.clone(),
             notes: None,
             compact_at: None,
+            talk: None,
         };
         let mut codex = get("codex").unwrap();
         codex.launch(&input(Some("01a283a4-53ad-7391-ae66-8081678542a8")), &mut Vec::new());
@@ -776,6 +787,7 @@ mod tests {
             state_dir: home.clone(),
             notes: None,
             compact_at: None,
+            talk: None,
         };
         let mut codex = get("codex").unwrap();
         codex.launch(&input, &mut Vec::new());
@@ -941,7 +953,7 @@ for a; do [ "$last" = --append-system-prompt-file ] && { cat "$a" > system; stat
         RunInput {
             prompt: prompt.into(), system: "SECRET-system\nline two".into(), session_id: session.map(String::from), fork_to: None, cwd: dir.into(),
             model: Some("m1".into()), effort: Some("high".into()), profile: None, connectors: true,
-            env: HashMap::from([("PATH".into(), path), ("CODEX_HOME".into(), dir.display().to_string())]), state_dir: dir.join("bot"), notes: None, compact_at: None,
+            env: HashMap::from([("PATH".into(), path), ("CODEX_HOME".into(), dir.display().to_string())]), state_dir: dir.join("bot"), notes: None, compact_at: None, talk: None,
         }
     }
 

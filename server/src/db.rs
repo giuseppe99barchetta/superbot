@@ -1470,6 +1470,7 @@ impl Db {
         crate::projects::import_copies(&c)?;
         c.execute_batch(crate::pending::TABLE)?;
         c.execute_batch(crate::night::TABLES)?;
+        c.execute_batch(crate::meeting::TABLE)?;
         Ok(Db(Mutex::new(c)))
     }
 

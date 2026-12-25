@@ -228,7 +228,53 @@ struct State {
     waits: HashMap<i64, &'static str>,
     /// The memory each run used at the last look, in bytes.
     used: HashMap<i64, u64>,
+    /// The meeting at work. Whoever speaks in it has a place in `workers` under `-id`, kept until the end.
+    meeting: Option<Meeting>,
 }
+
+/// Where the meeting at work is (meeting.rs, ADR 0035). `turn` over `turns`: the minutes.
+#[derive(Clone)]
+pub struct Meeting {
+    pub id: i64,
+    /// The Bot that speaks, or `MINUTES`.
+    pub speaking: String,
+    pub turn: usize,
+    pub turns: usize,
+    /// The user stopped it. True: but wants the minutes. Kept here and not only in the run, which another replaces.
+    pub stop: Option<bool>,
+}
+
+pub const MINUTES: &str = "minutes";
+
+/// What a meeting finds when it asks for its next turn's place.
+pub enum Seat {
+    Taken(watch::Sender<AbortReason>),
+    /// The user stopped it: see `Meeting::stop`.
+    Stopped,
+    /// The Bot was deleted.
+    Gone,
+    Closing,
+}
+
+/// What came of one turn of a meeting.
+#[derive(Default)]
+pub struct Said {
+    pub text: String,
+    /// It went past its limit: `text` is what it had said by then.
+    pub cut: bool,
+    /// Nothing usable came, and why.
+    pub error: Option<String>,
+    /// The meeting can't go on, and why.
+    pub fatal: Option<String>,
+    /// The user, or the server's end, stopped it.
+    pub stopped: bool,
+    /// Input and output, as the harness's final report says. None: it never came.
+    pub tokens: Option<u64>,
+    pub cost_usd: Option<f64>,
+}
+
+/// The longest a turn of a meeting may take.
+const TURN_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// A model that another harness lists but the Bot's own doesn't (`opus` for a Codex Bot) only fails once the run
 /// starts: refuse it now. A name nobody lists passes, since the lists aren't complete (Claude's is fixed). When the
@@ -267,6 +313,21 @@ fn run_bot(bot: Bot, t: &Task) -> Bot {
         Some(harness) => Bot { harness, model: None, effort: None, session_id: None, ..bot },
         None => bot,
     }
+}
+
+/// Can it sit in a meeting?
+pub fn talks(harness: &str) -> bool {
+    adapters::get(harness).is_some_and(|a| a.talks())
+}
+
+/// The place of whoever speaks in a meeting. It works in no folder: a name that is under no task's, nor over one.
+fn seat(bot: &Bot, run: i64) -> Worker {
+    Worker { bot: bot.id.clone(), harness: bot.harness.clone(), dir: "meeting".into(), lock: None, nested: false, run: Run::new(run, false, false), answers: HashMap::new() }
+}
+
+/// Never what was asked or said: every open page gets it.
+fn meeting_event(id: i64, state: &str, turn: usize, turns: usize) -> Value {
+    json!({ "type": "meeting", "id": id, "state": state, "turn": turn, "turns": turns })
 }
 
 /// A harness that can't run: unknown, or one that lists no models and has no limits to read (not installed, or logged out).
@@ -467,6 +528,7 @@ impl App {
         }
         v["pending"] = json!(pending);
         v["steers"] = json!(self.steers(&b.harness));
+        v["talks"] = json!(talks(&b.harness));
         let asides = st.chats.get(&b.id).into_iter().flat_map(|c| &c.asides);
         v["aside"] = asides.map(|r| json!({ "run": r.message, "thread": self.db.message(r.message).map(|m| m.thread), "status": r.status, "since": r.since, "does": r.does, "doesSince": r.does_since })).collect();
         if let Some(run) = st.chats.get(&b.id).and_then(|c| c.run.as_ref()) {
@@ -490,11 +552,11 @@ impl App {
         self.send(json!({ "type": "budget", "botId": bot.id, "spentUsd": spent, "budgetUsd": budget }));
     }
 
-    /// The chats that run now, as `Db::chat_runs` gives the ones that ended.
+    /// The chats that run now, and who speaks in a meeting, as `Db::chat_runs` gives the ones that ended.
     pub fn chats_now(&self) -> Vec<Value> {
         let st = self.state();
         let runs = st.chats.iter().flat_map(|(bot, c)| c.runs().map(move |r| (bot, r)));
-        runs.map(|(bot, r)| json!({ "bot": bot, "run": r.message, "from": r.since, "to": null, "costUsd": null, "thread": self.db.message(r.message).map(|m| m.thread), "failed": false })).collect()
+        runs.chain(st.workers.values().filter(|w| w.run.message < 0).map(|w| (&w.bot, &w.run))).map(|(bot, r)| json!({ "bot": bot, "run": r.message, "from": r.since, "to": null, "costUsd": null, "thread": self.db.message(r.message).map(|m| m.thread), "failed": false })).collect()
     }
 
     /// What each Bot spent today (API-equivalent), from midnight local time.
@@ -628,6 +690,13 @@ impl App {
         if !user.exists() {
             let _ = std::fs::write(&user, format!("# About the user\n\n- Name: {}\n", self.cfg.user_name));
         }
+    }
+
+    /// What a Bot remembers, as its prompt shows it, and what every Bot knows of the user: for a meeting.
+    pub fn memories(&self, bot: &Bot) -> (String, String) {
+        let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default().trim().to_string();
+        let file = self.memory_file(&bot.id);
+        (crate::prompt::memory_view(&read(&file), &file, None, false), read(&self.user_file()))
     }
 
     /// Where tasks get their own folder.
@@ -1236,6 +1305,7 @@ impl App {
                 compact_at: Some(settings::get(&self.db, "compact_tokens")).filter(|n| *n > 0),
                 state_dir: self.bot_dir(&bot.id),
                 notes: None,
+                talk: None,
             };
             if attempt == 0 && native && session.is_some() {
                 let seen = (settings::get(&self.db, "prompt_updates") == 1).then(|| sys.seen(now()));
@@ -1466,7 +1536,7 @@ impl App {
         let (model, effort, _) = prev.and_then(|id| self.db.last_run(id)).unwrap_or_default();
         let run = RunInput {
             prompt: "/compact".into(), system: input.system.clone(), session_id: input.session_id.clone(), fork_to: None, cwd: input.cwd.clone(),
-            model: model.or(input.model.clone()), effort: effort.or(input.effort.clone()), profile: None, connectors: input.connectors, env: input.env.clone(), compact_at: input.compact_at, state_dir: input.state_dir.clone(), notes: None,
+            model: model.or(input.model.clone()), effort: effort.or(input.effort.clone()), profile: None, connectors: input.connectors, env: input.env.clone(), compact_at: input.compact_at, state_dir: input.state_dir.clone(), notes: None, talk: None,
         };
         let (model, effort) = (run.model.clone(), run.effort.clone());
         let (started, mut used, mut cost, mut detail, mut failed, mut compacted, mut heard) = (std::time::Instant::now(), [0u64; 3], None::<f64>, None::<Box<UsageDetail>>, false, false, false);
@@ -1492,6 +1562,210 @@ impl App {
                 end: if failed { "error" } else { "done" }, status: if detail.as_ref().is_some_and(|d| d.complete) || detail.is_none() && used != [0; 3] { "complete" } else { "partial" },
                 cost_usd: cost, session_id: input.session_id.as_deref(), detail: detail.as_deref(), keep_turns: settings::get(&self.db, "usage_turn_days") > 0, ..Default::default()
             });
+        }
+    }
+
+    // Meetings (meeting.rs)
+
+    /// Starts a meeting, if nothing is in the way: `save` stores it and gives its id. Its first Bot gets its place at once, by the
+    /// rules of a task, but it never waits in the queue. An error is a status and why.
+    pub fn open_meeting(self: &Arc<Self>, bot: &Bot, turns: usize, save: impl FnOnce() -> rusqlite::Result<i64>) -> Result<i64, (u16, String)> {
+        let primary = self.db.bots().into_iter().find(|b| b.primary).map(|b| b.id).unwrap_or_default();
+        let no = |why: String| Err((409, why));
+        let id = {
+            let mut st = self.state();
+            if self.closing.load(Ordering::SeqCst) {
+                return no("SuperBot is restarting".into());
+            }
+            if st.meeting.is_some() {
+                return no("Another meeting is going on".into());
+            }
+            if let Some(at) = st.paused.get(&bot.harness).filter(|until| **until > now()).and_then(|ms| DateTime::from_timestamp_millis(*ms)) {
+                return no(format!("{} is at its usage limit until {}", bot.harness, at.with_timezone(&Local).format("%b %-d, %H:%M")));
+            }
+            let mut worker = seat(bot, 0);
+            if !st.admits(&worker, &primary, &self.cfg.limits) {
+                return no("Every place for tasks is taken: try again when one ends".into());
+            }
+            if let Some(why) = self.cfg.load.refusal(&st.work()) {
+                self.cfg.load.publish(&st.work());
+                return no(format!("The machine has no room for it now ({why})"));
+            }
+            let id = match save() {
+                Ok(id) => id,
+                Err(e) => {
+                    self.cfg.load.publish(&st.work());
+                    return Err((500, format!("Couldn't save: {e}")));
+                }
+            };
+            worker.run.message = -id;
+            st.workers.insert(-id, worker);
+            st.meeting = Some(Meeting { id, speaking: bot.id.clone(), turn: 1, turns, stop: None });
+            self.cfg.load.publish(&st.work());
+            self.send(meeting_event(id, "running", 1, turns));
+            id
+        };
+        self.push_bot(&bot.id);
+        Ok(id)
+    }
+
+    /// The place of the meeting `id` goes to who speaks next, in one step: between two turns it never looks over. A stop comes either
+    /// before, and then nobody starts, or after, and then it finds the new run.
+    pub fn take_seat(&self, id: i64, bot: &Bot, turn: usize) -> Seat {
+        let (before, abort) = {
+            let mut st = self.state();
+            if self.closing.load(Ordering::SeqCst) {
+                return Seat::Closing;
+            }
+            let Some(m) = st.meeting.as_mut().filter(|m| m.id == id) else { return Seat::Stopped };
+            let minutes = turn > m.turns;
+            if m.stop.is_some_and(|keep| !(keep && minutes)) {
+                return Seat::Stopped;
+            }
+            if self.db.bot(&bot.id).is_none() {
+                return Seat::Gone;
+            }
+            (m.turn, m.speaking) = (turn, if minutes { MINUTES.into() } else { bot.id.clone() });
+            let turns = m.turns;
+            let worker = seat(bot, -id);
+            let abort = worker.run.abort.clone();
+            let before = st.workers.insert(-id, worker).map(|w| w.bot);
+            st.used.remove(&-id);
+            self.send(meeting_event(id, "running", turn, turns));
+            (before, abort)
+        };
+        for b in before.iter().filter(|b| **b != bot.id).chain([&bot.id]) {
+            self.push_bot(b);
+        }
+        Seat::Taken(abort)
+    }
+
+    /// The meeting is over, and its place free. `close` saves how it ended, knowing what the user asked for, and names the state:
+    /// under the state lock, so a stop is either heard or refused. None: the server is stopping, and the next start closes it.
+    pub fn leave_seat(self: &Arc<Self>, id: i64, close: impl FnOnce(Option<bool>) -> Option<&'static str>) {
+        let bot = {
+            let mut st = self.state();
+            let Some(m) = st.meeting.take_if(|m| m.id == id) else { return };
+            if let Some(state) = close(m.stop) {
+                self.send(meeting_event(id, state, m.turn, m.turns));
+            }
+            let bot = st.workers.remove(&-id).map(|w| w.bot);
+            self.cfg.load.publish(&st.work());
+            bot
+        };
+        if let Some(bot) = bot {
+            self.push_bot(&bot);
+        }
+        self.schedule(); // it made room
+    }
+
+    /// Stops the meeting at work. `minutes`: write them from what was said. The first choice stays, but for a stop without them.
+    /// False: it isn't at work.
+    pub fn stop_meeting(&self, id: i64, minutes: bool) -> bool {
+        let mut st = self.state();
+        let Some(m) = st.meeting.as_mut().filter(|m| m.id == id) else { return false };
+        if minutes && (m.stop.is_some() || m.speaking == MINUTES) {
+            return true;
+        }
+        m.stop = Some(minutes);
+        if let Some(w) = st.workers.get(&-id) {
+            w.run.stop("stopped");
+        }
+        true
+    }
+
+    pub fn meeting(&self) -> Option<Meeting> {
+        self.state().meeting.clone()
+    }
+
+    /// One turn of a meeting, on the harness of `bot`: only words, with no tools and no token in its environment (ADR 0035).
+    pub async fn talk(self: &Arc<Self>, bot: &Bot, id: i64, system: String, prompt: String, max_out: u64, abort: watch::Sender<AbortReason>) -> Said {
+        let failed = |why: String| Said { error: Some(why), ..Said::default() };
+        let Some(adapter) = adapters::get(&bot.harness).filter(|a| a.talks()) else {
+            return failed(format!("{} can't turn its tools off", bot.harness));
+        };
+        let dir = self.run_tmp(-id);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            return failed(format!("Can't create its folder: {e}"));
+        }
+        let effort = Some("medium".to_string()); // whatever the Bot's own: thinking counts in the output
+        let input = RunInput {
+            prompt, system, session_id: None, fork_to: None, cwd: dir.clone(), model: bot.model.clone(), effort: effort.clone(), profile: None, connectors: false,
+            env: HashMap::from([("BOT_ID".into(), bot.id.clone()), ("BOT_RUN".into(), (-id).to_string())]),
+            compact_at: None, state_dir: self.bot_dir(&bot.id), notes: None, talk: Some(max_out),
+        };
+        // The first reason stays.
+        let stop = |abort: &watch::Sender<AbortReason>, why| { abort.send_if_modified(|r| r.is_none() && r.replace(why).is_none()); };
+        let limit = TURN_TIMEOUT.min(self.cfg.run_timeout);
+        let timer = tokio::spawn({
+            let abort = abort.clone();
+            async move {
+                tokio::time::sleep(limit).await;
+                stop(&abort, "timeout");
+            }
+        });
+        let (started, mut heard, mut used, mut cost, mut detail) = (std::time::Instant::now(), false, [0u64; 3], None::<f64>, None::<Box<UsageDetail>>);
+        let (mut texts, mut errors, mut tool, mut full) = (Vec::new(), Vec::<String>::new(), String::new(), None::<i64>);
+        adapters::run(adapter, input, abort.subscribe(), |e| { heard = true; match e {
+            AgentEvent::Tool { name, .. } => {
+                if abort.borrow().is_none() {
+                    tool = name;
+                }
+                stop(&abort, "tool");
+            }
+            AgentEvent::Text(t) if abort.borrow().is_none() => texts.push(t),
+            AgentEvent::Error(m) if m == adapters::TOO_LONG => stop(&abort, "too_long"),
+            AgentEvent::Error(m) if !errors.contains(&m) => errors.push(m), // Claude Code says it twice
+            AgentEvent::Recovered => errors.clear(),
+            AgentEvent::Usage { input, output, cached, cost_usd } => {
+                used = [used[0] + input, used[1] + output, used[2] + cached];
+                cost = cost_usd.map(|c| c + cost.unwrap_or(0.0)).or(cost);
+            }
+            AgentEvent::Detail(d) => detail = Some(d),
+            AgentEvent::RateLimit { window, utilization, resets_at, status, extra } => {
+                if extra {
+                    full = None;
+                } else if status == "rejected" && ["five_hour", "seven_day"].contains(&window.as_str()) {
+                    full = full.max(Some(resets_at));
+                }
+                self.db.add_rate_limit(&bot.harness, &window, utilization, resets_at, &status, now());
+            }
+            _ => {}
+        }})
+        .await;
+        timer.abort();
+        clean_tmp(&dir, -id).await;
+        let why = *abort.borrow();
+        let limited = why.is_none() && limit_hit(&errors);
+        let complete = detail.as_ref().is_some_and(|d| d.complete);
+        if heard {
+            self.db.add_usage(&UsageRun {
+                bot_id: &bot.id, msg_id: -id, harness: &bot.harness, model: bot.model.as_deref(), effort: effort.as_deref(), tokens: used,
+                ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                end: why.unwrap_or(if limited { "limit" } else if errors.is_empty() { "done" } else { "error" }),
+                status: if complete { "complete" } else if detail.is_some() { "partial" } else { "none" },
+                cost_usd: cost, session_id: Some(&adapters::new_uuid()), session_new: true, detail: detail.as_deref(),
+                keep_turns: settings::get(&self.db, "usage_turn_days") > 0, ..Default::default()
+            });
+            self.check_budget(bot);
+        }
+        // A run that was killed may have reported a part only, or an earlier answer.
+        let said = Said { tokens: (complete && why.is_none()).then_some(used[0] + used[1]), cost_usd: cost, ..Said::default() };
+        let text = texts.join("\n\n").trim().to_string();
+        match why {
+            Some("tool") => Said { fatal: Some(format!("It must only talk, but the server saw {tool}")), ..said },
+            Some("stopped" | "shutdown") => Said { stopped: true, ..said },
+            Some("deleted") => Said { error: Some(DELETED.into()), ..said },
+            Some("timeout") => Said { error: Some(format!("It took longer than {} seconds", limit.as_secs())), ..said },
+            Some("too_long") if !text.is_empty() => Said { text, cut: true, ..said },
+            Some(_) => Said { error: Some(adapters::TOO_LONG.into()), ..said },
+            None if limited => {
+                self.pause(&bot.harness, resume_at(&errors, full, Local::now(), self.cfg.quota_pause));
+                Said { fatal: Some(errors.join("\n")), ..said }
+            }
+            None if !errors.is_empty() => Said { error: Some(errors.join("\n")), ..said },
+            None if text.is_empty() => Said { error: Some("It said nothing".into()), ..said },
+            None => Said { text, ..said },
         }
     }
 
@@ -3036,6 +3310,8 @@ impl App {
             self.send(json!({ "type": "botDeleted", "botId": bot_id }));
         }
         self.clear(bot_id, "deleted", |_| true);
+        // Its turn in a meeting, which goes on without it.
+        self.state().workers.values().filter(|w| w.bot == bot_id && w.run.message < 0).for_each(|w| w.run.stop("deleted"));
         for id in self.db.open_tasks(bot_id) {
             let _ = self.end_task(id, "deleted", ("failed", Some(DELETED.into())));
         }
@@ -3125,6 +3401,7 @@ impl App {
                 }
             }
         }
+        crate::meeting::interrupted(&self.db);
         self.db.miss_notes(); // before anything runs, and never sent again on their own
         // The Bots that waited on these are gone; nothing they asked for runs again.
         self.db.expire_open_approvals();

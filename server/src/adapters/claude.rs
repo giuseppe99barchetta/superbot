@@ -28,9 +28,30 @@ pub struct Claude {
     background: usize,
     /// It answered while some were running (`AgentEvent::Parked`), and the model hasn't gone on since.
     parked: bool,
+    /// `RunInput::talk`: Claude Code has yet to say that it started with no tools.
+    talk: bool,
+    unproven: bool,
 }
 
 impl Claude {
+    /// A run with no tools, no MCP, no CLAUDE.md, no hooks, no session. Never with `--dangerously-skip-permissions`.
+    fn launch_talk(&mut self, input: &RunInput, max: u64) -> Launch {
+        (self.talk, self.unproven, self.id) = (true, true, new_uuid());
+        let file = input.state_dir.join(INSTRUCTIONS_DIR).join(new_uuid());
+        let mut a: Vec<String> = [
+            "-p", "--output-format", "stream-json", "--verbose", "--tools", "", "--strict-mcp-config", "--safe-mode", "--no-session-persistence",
+            "--system-prompt-file", &file.display().to_string(),
+        ]
+        .map(String::from)
+        .into();
+        for (flag, value) in [("--model", &input.model), ("--effort", &input.effort)] {
+            a.extend(value.iter().flat_map(|v| [flag.to_string(), v.clone()]));
+        }
+        // Little is read twice: writing it to the cache would cost more than it saves.
+        let env = vec![("CLAUDE_CODE_MAX_OUTPUT_TOKENS", max.to_string()), ("DISABLE_PROMPT_CACHING", "1".into())];
+        Launch { args: a, stdin: Some(input.prompt.clone()), file: Some((file, input.system.clone())), env }
+    }
+
     /// The call `id` is in `seen.turns`, added if new. None beyond `MAX_TURNS`.
     fn call(&mut self, id: &str, usage: &Value, model: &str) -> Option<usize> {
         let at = match self.calls.get(id) {
@@ -68,6 +89,9 @@ impl Adapter for Claude {
     }
 
     fn launch(&mut self, input: &RunInput, _out: &mut Vec<AgentEvent>) -> Launch {
+        if let Some(max) = input.talk {
+            return self.launch_talk(input, max);
+        }
         self.id = input.fork_to.clone().or(input.session_id.clone()).unwrap_or_else(new_uuid);
         let file = input.state_dir.join(INSTRUCTIONS_DIR).join(new_uuid()); // a Bot may have several runs at once
         let mut a: Vec<String> = [
@@ -112,6 +136,10 @@ impl Adapter for Claude {
 
     /// Checked on 2.1.354: the copy starts from what the session holds, and the run at work in it goes on undisturbed.
     fn forks(&self) -> bool {
+        true
+    }
+
+    fn talks(&self) -> bool {
         true
     }
 
@@ -173,6 +201,7 @@ impl Adapter for Claude {
                             out.push(AgentEvent::Tool { name: str_of(c, "name").into(), detail: describe(&c["input"]), does: does(str_of(c, "name"), &c["input"]) })
                         }
                         t if is_text(t) => {}
+                        t if self.talk && t.ends_with("tool_use") => out.push(AgentEvent::Tool { name: t.into(), detail: String::new(), does: "tool" }),
                         _ => out.push(AgentEvent::Activity),
                     }
                 }
@@ -220,6 +249,13 @@ impl Adapter for Claude {
                     }
                 }
             }
+            "system" if self.talk && str_of(e, "subtype") == "init" => {
+                let none = |k: &str| e[k].as_array().is_some_and(Vec::is_empty);
+                self.unproven = !(none("tools") && none("mcp_servers"));
+                if self.unproven {
+                    out.push(unproven());
+                }
+            }
             "system" if str_of(e, "subtype") == "init" => {}
             // Checked on 2.1.354: the whole list, at every start and end. Once empty after an answer nothing holds it but stdin,
             // which must close: a command that was killed may start no other turn.
@@ -246,6 +282,8 @@ impl Adapter for Claude {
             "user" if e["isReplay"].as_bool() == Some(true) => out.push(AgentEvent::NoteRead(str_of(e, "uuid").into())),
             // Where our messages are in its queue.
             "command_lifecycle" => {}
+            // Checked on 2.1.354: at the output limit it tells itself to go on, before it calls the model again.
+            "user" if self.talk => out.push(AgentEvent::Error(super::TOO_LONG.into())),
             "user" => {
                 if counted {
                     self.tool_results(&e["message"]["content"]);
@@ -261,6 +299,9 @@ impl Adapter for Claude {
 
     /// A turn cut short sends no `result`: what the stream showed is a lower bound, and it says so.
     fn finish(&mut self, out: &mut Vec<AgentEvent>) {
+        if self.unproven {
+            out.push(unproven());
+        }
         let rest = &self.seen.turns[self.counted..];
         if rest.is_empty() {
             return;
@@ -364,6 +405,11 @@ fn line(text: &str, uuid: Option<&str>) -> String {
         v["uuid"] = json!(id);
     }
     v.to_string().replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029") + "\n"
+}
+
+/// A `talk` run that may have tools counts as one that used them.
+fn unproven() -> AgentEvent {
+    AgentEvent::Tool { name: "a start with tools or MCP servers, or that didn't say".into(), detail: String::new(), does: "tool" }
 }
 
 fn is_text(kind: &str) -> bool {
@@ -533,7 +579,7 @@ mod tests {
     fn a_copy_of_a_session() {
         let input = |from: Option<&str>, to: Option<&str>| RunInput {
             prompt: "go".into(), system: String::new(), session_id: from.map(String::from), fork_to: to.map(String::from), cwd: ".".into(), model: None, effort: None, profile: None,
-            connectors: true, env: Default::default(), state_dir: ".".into(), notes: None, compact_at: None,
+            connectors: true, env: Default::default(), state_dir: ".".into(), notes: None, compact_at: None, talk: None,
         };
         let mut c = Claude::default();
         let args = c.launch(&input(Some("old"), Some("new")), &mut Vec::new()).args.join(" ");
@@ -544,6 +590,59 @@ mod tests {
         // What a copy says before its first turn: a result of its own, which must not close stdin.
         let first = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":0,"origin":{"kind":"task-notification"},"total_cost_usd":0,"result":"","usage":{"input_tokens":0,"output_tokens":0}}"#;
         assert!(feed(&mut Claude::default(), &[first]).is_empty());
+    }
+
+    const CLEAN: &str = r#"{"type":"system","subtype":"init","session_id":"x","tools":[],"mcp_servers":[],"model":"claude-haiku-5-5"}"#;
+
+    /// Claude started to only talk, after these lines; `end`: and the stream ended.
+    fn talked(lines: &[&str], end: bool) -> Vec<AgentEvent> {
+        let mut c = Claude { talk: true, unproven: true, ..Default::default() };
+        let mut out = feed(&mut c, lines);
+        if end {
+            c.finish(&mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn a_run_that_only_talks_must_prove_it_has_no_tools() {
+        let tools = |lines: &[&str], end| talked(lines, end).iter().filter(|e| matches!(e, AgentEvent::Tool { .. })).count();
+        let thinking = r#"{"type":"system","subtype":"thinking_tokens","estimated_tokens":50,"estimated_tokens_delta":50}"#;
+        assert_eq!(tools(&[CLEAN, thinking, TEXT2, FINAL], true), 0);
+        for bad in [CLEAN.replace(r#""tools":[]"#, r#""tools":["Bash"]"#), CLEAN.replace(r#""mcp_servers":[]"#, r#""mcp_servers":[{"name":"x"}]"#), CLEAN.replace(r#""tools":[],"#, "")] {
+            assert_eq!(tools(&[&bad], false), 1, "at once: {bad}");
+        }
+        assert_eq!((tools(&[TEXT2, FINAL], false), tools(&[TEXT2, FINAL], true)), (0, 1), "it never said");
+        assert_eq!(tools(&[CLEAN, TOOL1], false), 1);
+        assert_eq!(tools(&[CLEAN, r#"{"type":"assistant","message":{"content":[{"type":"server_tool_use","name":"web_search"}]}}"#], false), 1);
+        assert!(feed(&mut Claude::default(), &[&CLEAN.replace(r#""tools":[]"#, r#""tools":["Bash"]"#)]).is_empty(), "a normal run has tools");
+    }
+
+    #[test]
+    fn a_run_that_only_talks_says_when_it_goes_past_its_limit() {
+        let more = r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Output token limit hit. Resume directly."}]},"isSynthetic":true}"#;
+        let out = talked(&[CLEAN, TEXT2, more], false);
+        assert!(matches!(&out[..], [AgentEvent::Session(_), AgentEvent::Text(t), AgentEvent::Error(e)] if t == "done" && e == super::super::TOO_LONG));
+        assert!(matches!(&feed(&mut Claude::default(), &[more])[..], [AgentEvent::Activity]), "a normal run goes on");
+    }
+
+    /// The command lines of the runs there were before `talk`, word for word, and the one of a run that only talks.
+    #[test]
+    fn only_a_talk_changes_the_command_line() {
+        let input = |talk| RunInput {
+            prompt: "go".into(), system: "sys".into(), session_id: Some("old".into()), fork_to: None, cwd: ".".into(), model: Some("opus".into()), effort: Some("high".into()), profile: None,
+            connectors: true, env: Default::default(), state_dir: "/s".into(), notes: None, compact_at: Some(9), talk,
+        };
+        let l = Claude::default().launch(&input(None), &mut Vec::new());
+        let file = l.file.unwrap().0.display().to_string();
+        assert_eq!(l.args.join(" "), format!("-p --output-format stream-json --verbose --include-partial-messages --dangerously-skip-permissions --append-system-prompt-file {file} --resume old --model opus --effort high"));
+        assert_eq!(l.env, [("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "9".to_string())]);
+
+        let l = Claude::default().launch(&input(Some(4000)), &mut Vec::new());
+        let (file, sys) = l.file.unwrap();
+        assert_eq!(l.args.join("|"), format!("-p|--output-format|stream-json|--verbose|--tools||--strict-mcp-config|--safe-mode|--no-session-persistence|--system-prompt-file|{}|--model|opus|--effort|high", file.display()));
+        assert_eq!((sys.as_str(), l.stdin.as_deref()), ("sys", Some("go")));
+        assert_eq!(l.env, [("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "4000".to_string()), ("DISABLE_PROMPT_CACHING", "1".to_string())]);
     }
 
     #[test]
@@ -561,7 +660,7 @@ mod tests {
     fn a_profile_limits_tools_mcp_and_skills() {
         let input = |profile, connectors| RunInput {
             prompt: "go".into(), system: String::new(), session_id: None, fork_to: None, cwd: ".".into(), model: None, effort: None, profile, connectors,
-            env: Default::default(), state_dir: ".".into(), notes: None, compact_at: None,
+            env: Default::default(), state_dir: ".".into(), notes: None, compact_at: None, talk: None,
         };
         let args = |p| Claude::default().launch(&input(p, true), &mut Vec::new()).args.join(" ");
         assert!(!args(None).contains("--tools") && !args(None).contains("--strict-mcp-config"));

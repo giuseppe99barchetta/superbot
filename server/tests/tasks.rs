@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 const FAKE_HARNESS: &str = r#"#!/bin/sh
-for A; do case "$LAST" in --session-id|--resume|resume) SESSION=$A;; --append-system-prompt-file) SYS=$(cat "$A");; esac; LAST=$A; done
+for A; do case "$LAST" in --session-id|--resume|resume) SESSION=$A;; --append-system-prompt-file|--system-prompt-file) SYS=$(cat "$A");; esac; LAST=$A; done
 case "$0 $*" in */pi\ *) PROMPT=$LAST;; *--input-format*) IFS= read -r LINE; PROMPT=$(printf %s "$LINE" | jq -j .message.content);; *) PROMPT=$(cat);; esac
 echo "$BOT_ID $(printf %s "$PROMPT" | tr '\n' ' ')" >> "$FAKE_DIR/runs"
 case "$PROMPT" in *"[New request. Only"*) PROMPT=$(printf %s "$PROMPT" | sed '/^\[New request\. Only/d');; esac # the tests' scripts look at the text
@@ -11159,4 +11159,372 @@ fn a_task_hears_of_the_approval_it_came_after() {
     s.delivered_later(&a, publish);
     let heard = s.runs(&d)[0].clone();
     assert!(heard.contains(&format!("Line #{line}: approved after 1 review")) && !heard.contains("still at work"), "{heard}");
+}
+
+// Meetings (ADR 0035)
+
+/// What a Bot's script needs to act like Claude Code in a meeting. `reply <text> <input tokens>`: a whole turn.
+const TALK: &str = r#"
+clean() { echo '{"type":"system","subtype":"init","tools":[],"mcp_servers":[]}'; echo '{"type":"system","subtype":"thinking_tokens","estimated_tokens":50}'; }
+report() { printf '{"type":"result","is_error":false,"result":"x","total_cost_usd":0.25,"usage":{"input_tokens":%s,"output_tokens":100}}\n' "$1"; }
+reply() { clean; say "$1"; report "$2"; }
+case "$SYS" in "You write the minutes"*) WHO=minutes;; *) case "$PROMPT" in *"Round 1 of 2"*) WHO=$BOT_ID-1;; *) WHO=$BOT_ID-2;; esac;; esac
+"#;
+
+impl Server {
+    fn talker(&self, name: &str, sh: &str) -> String {
+        let id = self.bot(name);
+        self.script(&id, &format!("{TALK}\n{sh}"));
+        id
+    }
+
+    fn meet(&self, bots: &[&str]) -> i64 {
+        self.json("POST", "/api/meetings", json!({ "question": "Blue or green?", "bots": bots }))["id"].as_i64().unwrap()
+    }
+
+    fn meeting(&self, id: i64) -> Value {
+        self.json("GET", &format!("/api/meetings/{id}"), Value::Null)
+    }
+
+    /// The meeting once it is over, with nobody at work any more.
+    #[track_caller]
+    fn met(&self, id: i64) -> Value {
+        until("the meeting's end", || self.meeting(id)["state"] != "running");
+        until("its place free", || self.json("GET", "/api/state", Value::Null)["meeting"].is_null() && self.json("GET", "/api/bots", Value::Null).as_array().unwrap().iter().all(|b| b["active"] == 0));
+        self.meeting(id)
+    }
+
+    fn active(&self, bot: &str) -> i64 {
+        self.json("GET", "/api/bots", Value::Null).as_array().unwrap().iter().find(|b| b["id"] == bot).unwrap()["active"].as_i64().unwrap()
+    }
+}
+
+fn with_password() -> Server {
+    Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")])
+}
+
+/// Who spoke, in which round, and whether it said something.
+fn said(m: &Value) -> Vec<(String, i64, bool)> {
+    m["turns"].as_array().unwrap().iter().map(|t| (t["name"].as_str().unwrap().into(), t["round"].as_i64().unwrap(), t["error"].is_null())).collect()
+}
+
+#[test]
+fn a_meeting_goes_round_twice_and_ends_with_minutes() {
+    let s = with_password();
+    let say = |word: &str| format!(r#"env > "$FAKE_DIR/env.$BOT_ID"; ls -A > "$FAKE_DIR/ls.$BOT_ID"; case $WHO in minutes) reply "MINUTES-TEXT" 500;; *) reply "{word}-$WHO" 1000;; esac"#);
+    let (a, b) = (s.talker("Ann", &say("WORDA")), s.talker("Ben", &say("WORDB")));
+    std::fs::write(s.dir.join(format!("data/bots/{b}/MEMORY.md")), "BEN-REMEMBERS").unwrap();
+    let seen = updates(&s);
+    let id = s.json("POST", "/api/meetings", json!({ "question": "SECRET-QUESTION?", "material": "PASTED", "bots": [a, b] }))["id"].as_i64().unwrap();
+    let m = s.met(id);
+    assert_eq!((&m["state"], &m["minutes"], &m["reason"], &m["speaking"]), (&json!("done"), &json!("MINUTES-TEXT"), &Value::Null, &Value::Null), "{m}");
+    assert_eq!(said(&m), [("Ann".into(), 1, true), ("Ben".into(), 1, true), ("Ann".into(), 2, true), ("Ben".into(), 2, true)]);
+    assert_eq!((&m["tokens"], &m["costUsd"]), (&json!(4 * 1100 + 600), &json!(1.25)));
+
+    // The first round is blind; in the second everyone reads what was said so far.
+    let (ann, ben) = (s.prompts(&a), s.prompts(&b));
+    assert_eq!((ann.len(), ben.len()), (3, 2), "the minutes are written with the first Bot's model");
+    assert!(ann.iter().chain(&ben).all(|p| p.contains("SECRET-QUESTION?") && p.contains("PASTED")));
+    assert!(!ann[0].contains("WORD") && !ben[0].contains("WORD"), "{ben:?}");
+    assert!(ann[1].contains(&format!("[Ben, round 1] WORDB-{b}-1")) && !ann[1].contains(&format!("WORDA-{a}-2")));
+    assert!(ben[1].contains(&format!("[Ann, round 2] WORDA-{a}-2")));
+    assert!(ann[2].contains(&format!("[Ben, round 2] WORDB-{b}-2")));
+
+    // Only talk: nothing of the Bots' in the environment, an empty folder that is gone after, and none of the normal run's arguments.
+    let args: Vec<String> = s.read("args").lines().map(String::from).collect();
+    assert_eq!(args.len(), 5);
+    assert!(args.iter().all(|l| !l.contains("--dangerously-skip-permissions") && l.contains("--strict-mcp-config --safe-mode --no-session-persistence --system-prompt-file") && l.ends_with("--effort medium")), "{args:?}");
+    assert!(args[1].contains("BEN-REMEMBERS") && !args[4].contains("BEN-REMEMBERS") && !args[4].contains("<memory>"));
+    for bot in [&a, &b] {
+        let env = s.read(&format!("env.{bot}"));
+        assert!(env.contains(&format!("BOT_RUN=-{id}\n")) && env.contains("CLAUDE_CODE_MAX_OUTPUT_TOKENS=4000\n"), "{env}");
+        for no in ["BOT_TOKEN", "BOT_API", "BOT_RUN_KEY", "PRIMARY_BOT_TOKEN", "AUTH_PASSWORD"] {
+            assert!(!env.lines().any(|l| l.starts_with(&format!("{no}="))), "{no}");
+        }
+        assert_eq!(s.read(&format!("ls.{bot}")), "");
+    }
+    assert!(!s.dir.join(format!("data/tmp/-{id}")).exists());
+
+    let rows: (i64, i64, i64) = s.db().query_row("SELECT count(*), sum(cost_basis = 'exact'), sum(msg_id = ? AND task_id IS NULL AND end_reason = 'done') FROM usage", [-id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+    assert_eq!(rows, (5, 5, 5));
+
+    // The pages hear where it is, and nothing of what was said.
+    let events = seen.lock().unwrap().clone();
+    let mine: Vec<_> = events.iter().filter(|e| e["type"] == "meeting").map(|e| (e["state"].as_str().unwrap().to_string(), e["turn"].as_i64().unwrap())).collect();
+    assert_eq!(mine.last(), Some(&("done".to_string(), 5)));
+    assert!((1..=5).all(|t| mine.contains(&("running".into(), t))), "{mine:?}");
+    let all = json!(events).to_string();
+    assert!(!["SECRET-QUESTION", "PASTED", "WORDA", "WORDB", "MINUTES-TEXT"].iter().any(|w| all.contains(w)));
+    // The list doesn't carry them either, but for the question.
+    let list = s.json("GET", "/api/meetings", Value::Null);
+    assert_eq!((&list["meetings"][0]["id"], &list["meetings"][0]["bots"][1]["name"]), (&json!(id), &json!("Ben")));
+    assert!(!list.to_string().contains("WORDA") && !list.to_string().contains("MINUTES-TEXT"));
+}
+
+/// AC2: whoever could do more than talk is killed, and nobody speaks after it.
+#[test]
+fn a_meeting_ends_when_someone_may_have_tools() {
+    let s = with_password();
+    let after = "mark went-on; await never";
+    for (what, sh, why) in [
+        ("a tool at the start", format!(r#"echo '{{"type":"system","subtype":"init","tools":["Bash"],"mcp_servers":[]}}'; {after}"#), "with tools"),
+        ("a server at the start", format!(r#"echo '{{"type":"system","subtype":"init","tools":[],"mcp_servers":[{{"name":"x"}}]}}'; {after}"#), "with tools"),
+        ("it never said", r#"say hi; report 10"#.into(), "didn't say"),
+        ("a tool in the turn", format!(r#"clean; echo '{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"Bash","input":{{"command":"ls"}}}}]}}}}'; {after}"#), "saw Bash"),
+    ] {
+        let (a, b) = (s.talker("Ann", &sh), s.talker("Ben", "reply no 10"));
+        let m = s.met(s.meet(&[&a, &b]));
+        assert_eq!(m["state"], "failed", "{what}: {m}");
+        assert!(m["reason"].as_str().unwrap().contains(why), "{what}: {}", m["reason"]);
+        assert!(s.prompts(&b).is_empty() && s.prompts(&a).len() == 1, "{what}: nobody after it");
+        let pid = s.read("pids").lines().last().unwrap().to_string();
+        assert!(!Path::new("/proc").join(&pid).exists(), "{what}: its process is gone");
+    }
+}
+
+/// AC4: at its first call past the limit a turn is killed. What it said stays, marked, and it counts for the most it could use.
+#[test]
+fn a_turn_past_its_limit_is_cut() {
+    let s = with_password();
+    let more = r#"echo '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Resume directly."}]}}'"#;
+    let a = s.talker("Ann", &format!("case $WHO in minutes) reply end 10;; *) clean; say half; {more}; await never;; esac"));
+    let b = s.talker("Ben", &format!("clean; {more}; await never"));
+    let started = Instant::now();
+    let m = s.met(s.meet(&[&a, &b]));
+    assert!(started.elapsed() < Duration::from_secs(15));
+    assert_eq!((&m["state"], &m["minutes"]), (&json!("done"), &json!("end")), "{m}");
+    let t = &m["turns"];
+    assert_eq!((&t[0]["text"], &t[0]["cut"], &t[0]["error"]), (&json!("half"), &json!(true), &Value::Null));
+    assert_eq!((&t[1]["text"], &t[1]["error"]), (&json!(""), &json!("The answer was too long")));
+    let sum: i64 = t.as_array().unwrap().iter().map(|t| t["tokens"].as_i64().unwrap()).sum();
+    assert!(t[0]["tokens"].as_i64().unwrap() > 10_000 && m["tokens"] == sum + 110, "{m}");
+}
+
+/// AC5: whatever the turns report, the minutes are written and the cap holds.
+#[test]
+fn a_meeting_stays_under_its_cap() {
+    let s = with_password();
+    for (n, cap) in [(2, 120_000), (3, 168_000)] {
+        let bots: Vec<String> = ["Ann", "Ben", "Cat"][..n].iter().map(|b| s.talker(b, "reply ok 30000")).collect();
+        let ids: Vec<&str> = bots.iter().map(String::as_str).collect();
+        let plan = s.json("GET", &format!("/api/meetings/plan?bots={}", ids.join(",")), Value::Null);
+        assert_eq!((&plan["turns"], &plan["maxTokens"], &plan["maxCostUsd"]), (&json!(2 * n), &json!(cap), &Value::Null), "no model set: no price");
+        let m = s.met(s.meet(&ids));
+        assert_eq!((&m["state"], &m["minutes"]), (&json!("done"), &json!("ok")));
+        let (turns, tokens) = (m["turns"].as_array().unwrap().len(), m["tokens"].as_i64().unwrap());
+        assert!(turns < 2 * n && tokens <= cap && tokens == (turns as i64 + 1) * 30_100, "{m}");
+        assert!(m["reason"].as_str().unwrap().starts_with(&format!("{} of {} turns were left out", 2 * n - turns, 2 * n)), "{}", m["reason"]);
+    }
+}
+
+/// AC6: a stop in a turn, before anyone has spoken, and while the minutes are written.
+#[test]
+fn a_meeting_stops_with_or_without_its_minutes() {
+    let s = with_password();
+    // Each turn waits for its mark, `go-<who>`, if `slow-<who>` is there.
+    let sh = r#"if [ -e "$FAKE_DIR/slow-$WHO" ]; then rm "$FAKE_DIR/slow-$WHO"; clean; mark "at-$WHO"; await "go-$WHO"; fi; reply "text-$WHO" 100"#;
+    let stop = |id: i64, minutes: bool| s.http("POST", &format!("/api/meetings/{id}/stop"), json!({ "minutes": minutes })).0;
+    for (at, minutes, state, spoke, written) in [
+        ("a-1", true, "stopped", 0, false),
+        ("a-1", false, "stopped", 0, false),
+        ("b-1", true, "done", 1, true),
+        ("b-1", false, "stopped", 1, false),
+        ("b-2", true, "done", 3, true),
+        ("minutes", false, "stopped", 4, false),
+        ("minutes", true, "done", 4, true),
+    ] {
+        let (a, b) = (s.talker("Ann", sh), s.talker("Ben", sh));
+        let who = at.strip_prefix("a-").map(|n| format!("{a}-{n}")).or(at.strip_prefix("b-").map(|n| format!("{b}-{n}"))).unwrap_or(at.into());
+        s.mark(&format!("slow-{who}"));
+        let id = s.meet(&[&a, &b]);
+        s.await_mark(&format!("at-{who}"));
+        assert_eq!(s.meeting(id)["speaking"], if at == "minutes" { "minutes" } else if at.starts_with('a') { a.as_str() } else { b.as_str() });
+        assert_eq!(stop(id, minutes), 200, "{at} {minutes}");
+        if at == "minutes" && minutes {
+            assert_eq!(s.meeting(id)["state"], "running", "it changes nothing: they are being written");
+            s.mark("go-minutes");
+        }
+        let m = s.met(id);
+        assert_eq!((m["state"].as_str().unwrap(), m["turns"].as_array().unwrap().len(), m["minutes"].is_string()), (state, spoke, written), "{at} {minutes}: {m}");
+        assert_eq!((stop(id, minutes), stop(id + 1000, true)), (409, 404));
+        for f in ["at-minutes", "go-minutes"] {
+            let _ = std::fs::remove_file(s.dir.join(f));
+        }
+    }
+    // Asked for with minutes, then without, before they are ready: without.
+    let (a, b) = (s.talker("Ann", sh), s.talker("Ben", sh));
+    s.mark(&format!("slow-{b}-1"));
+    s.mark("slow-minutes");
+    let id = s.meet(&[&a, &b]);
+    s.await_mark(&format!("at-{b}-1"));
+    assert_eq!(stop(id, true), 200);
+    s.await_mark("at-minutes");
+    assert_eq!(stop(id, false), 200);
+    assert!([200, 409].contains(&stop(id, true)), "it may be over already");
+    let m = s.met(id);
+    assert_eq!((&m["state"], &m["minutes"]), (&json!("stopped"), &Value::Null));
+}
+
+/// AC6: stops that fall anywhere, also between two turns: always heard, never two at work, and the place is free after.
+#[test]
+fn a_stop_is_never_lost_between_two_turns() {
+    let s = with_password();
+    // Whoever starts looks for the ones before: one that was killed leaves no end in the log.
+    let sh = r#"for P in $(cat "$FAKE_DIR/pids"); do [ "$P" = $$ ] || ! kill -0 "$P" 2>/dev/null || mark two; done; reply x 10"#;
+    let (a, b) = (s.talker("Ann", sh), s.talker("Ben", sh));
+    for i in 0..24u64 {
+        let id = s.meet(&[&a, &b]);
+        std::thread::sleep(Duration::from_millis(i * 7));
+        let keep = i % 2 == 1;
+        let (code, _) = s.http("POST", &format!("/api/meetings/{id}/stop"), json!({ "minutes": keep }));
+        let m = s.met(id);
+        match code {
+            200 if !keep => assert_eq!((&m["state"], &m["minutes"]), (&json!("stopped"), &Value::Null), "after {} ms", i * 7),
+            200 => assert_eq!(m["state"] == "done", m["minutes"].is_string() && !m["turns"].as_array().unwrap().is_empty(), "{m}"),
+            _ => assert_eq!((code, &m["state"]), (409, &json!("done"))),
+        }
+    }
+    assert!(!s.dir.join("two").exists(), "one at a time");
+}
+
+/// AC7: a restart ends a meeting, keeps what was said, and starts nobody.
+#[test]
+fn a_restart_interrupts_a_meeting() {
+    for signal in ["KILL", "TERM"] {
+        let mut s = with_password();
+        let (a, b) = (s.talker("Ann", "reply first 10"), s.talker("Ben", "clean; mark at; await never"));
+        let id = s.meet(&[&a, &b]);
+        s.await_mark("at");
+        let started = Instant::now();
+        s.stop(signal);
+        assert!(started.elapsed() < Duration::from_secs(6), "{signal}: {:?}", started.elapsed());
+        s.start_again();
+        let m = s.met(id);
+        assert_eq!((&m["state"], &m["turns"][0]["text"], &m["speaking"]), (&json!("interrupted"), &json!("first"), &Value::Null), "{signal}: {m}");
+        assert!(m["endedAt"].is_i64());
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!((s.prompts(&a).len(), s.prompts(&b).len()), (1, 1), "{signal}: nobody speaks again");
+        until("its folder is gone", || !s.dir.join(format!("data/tmp/-{id}")).exists());
+        s.script(&b, &format!("{TALK}\nreply ok 10"));
+        assert_eq!(s.met(s.meet(&[&a, &b]))["state"], "done", "and another can begin");
+    }
+}
+
+/// AC8 and AC9: who may open one, and when; who speaks counts as at work, and a task that waited starts after.
+#[test]
+fn a_meeting_is_the_users_and_takes_a_place() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("MAX_WORKERS", "1")]);
+    let bearer = bot_auth(&s);
+    let (a, b) = (s.talker("Ann", "reply a 10"), s.talker("Ben", r#"case "$PROMPT" in *a-task*) mark task; await task-go; say ok;; *) clean; mark at; await go; reply b 10;; esac"#));
+    let (x, main) = (s.bot_on("Cod", "codex"), s.primary());
+    let open = json!({ "question": "Q?", "bots": [a, b] });
+    for (method, path, body) in [("GET", "", Value::Null), ("POST", "", open.clone()), ("GET", "/1", Value::Null), ("POST", "/1/stop", json!({ "minutes": true })), ("GET", "/plan?bots=a,b", Value::Null)] {
+        let path = format!("/api/meetings{path}");
+        assert_eq!((s.http_as(method, &path, &bearer, body.clone()).0, s.http_as(method, &path, "", body).0), (403, 401), "{method} {path}");
+    }
+    let refused = |v: Value| s.http("POST", "/api/meetings", v);
+    let long = "x".repeat(2001);
+    for bots in [json!([a]), json!([a, b, main, x]), json!([a, a]), json!([a, x]), json!([]), json!("a")] {
+        assert_eq!(refused(json!({ "question": "Q?", "bots": bots })).0, 400, "{bots}");
+    }
+    for v in [json!({ "question": " ", "bots": [a, b] }), json!({ "question": long, "bots": [a, b] }), json!({ "question": "Q?", "material": long.repeat(6), "bots": [a, b] })] {
+        assert_eq!(refused(v).0, 400);
+    }
+    assert_eq!(refused(json!({ "question": "Q?", "bots": [a, "nobody"] })).0, 404);
+    let talks: Vec<bool> = [&a, &x].iter().map(|id| s.json("GET", "/api/bots", Value::Null).as_array().unwrap().iter().find(|b| b["id"] == **id).unwrap()["talks"].as_bool().unwrap()).collect();
+    assert_eq!(talks, [true, false]);
+
+    // The only place is taken.
+    let task = s.delegate(&main, &["Ben", "a-task"]);
+    s.await_mark("task");
+    let (code, why) = refused(open.clone());
+    assert!(code == 409 && why.contains("place"), "{code} {why}");
+    s.mark("task-go");
+    s.delivered(&main, task);
+    assert_eq!(s.db().query_row("SELECT count(*) FROM meetings", [], |r| r.get::<_, i64>(0)).unwrap(), 0, "nothing refused is kept");
+    for f in ["task", "task-go"] {
+        std::fs::remove_file(s.dir.join(f)).unwrap();
+    }
+
+    let id = s.meet(&[&a, &b]);
+    s.await_mark("at");
+    assert_eq!((s.active(&a), s.active(&b)), (0, 1));
+    let runs = s.json("GET", "/api/day", Value::Null)["runs"].as_array().unwrap().clone();
+    let mine: Vec<_> = runs.iter().filter(|r| r["run"] == -id).map(|r| (r["bot"].as_str().unwrap(), r["to"].is_null())).collect();
+    assert_eq!(mine, [(a.as_str(), false), (b.as_str(), true)], "the day has its turns");
+    let now = |auth: &str| serde_json::from_str::<Value>(&s.http_as("GET", "/api/state", auth, Value::Null).1).unwrap()["meeting"].clone();
+    assert_eq!((now(USER), now(&bearer)), (json!({ "id": id, "turn": 2, "turns": 4 }), Value::Null));
+    let (code, why) = refused(open);
+    assert!(code == 409 && why.contains("Another meeting"), "{code} {why}");
+    let task = s.delegate(&main, &["Ben", "a-task"]);
+    s.mark("go");
+    // From here to the end somebody is always at work. Two reads can fall on both sides of a change of turn: only those in one turn count.
+    let turn = || s.json("GET", "/api/state", Value::Null)["meeting"]["turn"].clone();
+    let mut gaps = 0;
+    until("the meeting's end", || {
+        let at = turn();
+        gaps += i32::from(!at.is_null() && s.active(&a) + s.active(&b) == 0 && turn() == at);
+        s.meeting(id)["state"] != "running"
+    });
+    assert_eq!((gaps, &s.meeting(id)["state"]), (0, &json!("done")));
+    s.await_mark("task");
+    s.mark("task-go");
+    s.delivered(&main, task);
+    let order = s.overlaps();
+    assert!(order.iter().all(|at| at.len() == 1), "the task waited for the whole meeting: {order:?}");
+}
+
+/// AC10: at the plan's limit the harness rests, and nobody else speaks.
+#[test]
+fn a_meeting_ends_at_the_plans_limit() {
+    let s = with_password();
+    let (a, b) = (s.talker("Ann", "reply a 10"), s.talker("Ben", &format!("clean; {}", claude_limit(&quoted(CLAUDE_LIMIT)))));
+    let m = s.met(s.meet(&[&a, &b]));
+    assert_eq!((&m["state"], said(&m)), (&json!("failed"), vec![("Ann".into(), 1, true), ("Ben".into(), 1, false)]), "{m}");
+    assert!(m["reason"].as_str().unwrap().contains("5-hour limit") && s.paused()["claude"].is_i64());
+    assert_eq!((s.prompts(&a).len(), s.prompts(&b).len()), (1, 1));
+    let (code, why) = s.http("POST", "/api/meetings", json!({ "question": "Q?", "bots": [a, b] }));
+    assert!(code == 409 && why.contains("usage limit until"), "{code} {why}");
+}
+
+/// A turn that fails, takes too long, or whose Bot is deleted is left out, and the others go on.
+#[test]
+fn a_meeting_goes_on_without_who_cant_speak() {
+    let s = with_password();
+    let (a, b) = (s.talker("Ann", "reply a 10"), s.talker("Ben", "clean; echo broken >&2; exit 1"));
+    let c = s.talker("Cat", "clean; mark at; await never");
+    let id = s.meet(&[&a, &b, &c]);
+    s.await_mark("at");
+    s.json("DELETE", &format!("/api/bots/{c}"), Value::Null);
+    let m = s.met(id);
+    assert_eq!(m["state"], "done", "{m}");
+    assert_eq!(said(&m), [("Ann".into(), 1, true), ("Ben".into(), 1, false), ("Cat".into(), 1, false), ("Ann".into(), 2, true), ("Ben".into(), 2, false), ("Cat".into(), 2, false)]);
+    let why: Vec<_> = [1, 2, 5].iter().map(|i| m["turns"][*i]["error"].as_str().unwrap().to_string()).collect();
+    assert_eq!(why, ["broken", "The Bot was deleted.", "The Bot was deleted"]);
+    // The first Bot's gone: the next one's model writes the minutes. Nobody answers: no minutes.
+    let m = s.met(s.meet(&[&b, &s.talker("Dan", "clean; report 5")]));
+    assert_eq!((&m["state"], &m["reason"]), (&json!("failed"), &json!("Nobody answered")));
+}
+
+#[test]
+fn a_turn_that_takes_too_long_is_left_out() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("RUN_TIMEOUT_MINUTES", "0")]);
+    let (a, b) = (s.talker("Ann", "clean; await never"), s.talker("Ben", "clean; await never"));
+    let m = s.met(s.meet(&[&a, &b]));
+    assert_eq!((&m["state"], &m["reason"]), (&json!("failed"), &json!("Nobody answered")), "{m}");
+    assert!(m["turns"].as_array().unwrap().iter().all(|t| t["error"].as_str().unwrap().starts_with("It took longer than")), "{m}");
+}
+
+/// AC12: the confirmed /stop on Telegram.
+#[test]
+fn telegrams_stop_ends_a_meeting() {
+    let s = telegram_with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let (a, b) = (s.talker("Ann", "reply a 10"), s.talker("Ben", "clean; mark at; await never"));
+    let id = s.meet(&[&a, &b]);
+    s.await_mark("at");
+    let data = format!("stop:{}", db_now());
+    s.updates(json!([{ "update_id": 5, "callback_query": { "id": "q", "from": { "id": CHAT }, "data": data, "message": { "message_id": 9, "chat": { "id": CHAT } } } }]));
+    let m = s.met(id);
+    assert_eq!((&m["state"], &m["minutes"]), (&json!("stopped"), &Value::Null));
+    until("the answer", || s.read("curl-log").contains("riunione fermata"));
 }

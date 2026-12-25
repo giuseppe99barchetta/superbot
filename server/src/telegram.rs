@@ -867,7 +867,7 @@ fn stop_card() -> Reply {
     )])
 }
 
-/// The confirmed /stop: cancels every open task, as `botctl cancel` does, and switches the routines and night work off.
+/// The confirmed /stop: cancels every open task, as `botctl cancel` does, stops the meeting at work without its minutes, and switches the routines and night work off.
 fn stop_all(app: &Arc<App>) -> String {
     if crate::settings::get(&app.db, "night_mode") != 0 && app.save_settings(&[("night_mode", Some(0))]).is_ok() {
         crate::night::WAKE.notify_one(); // or it would start the next job
@@ -875,14 +875,15 @@ fn stop_all(app: &Arc<App>) -> String {
     }
     let open: Vec<_> = app.db.all_tasks(None).into_iter().filter(|t| t.finished_at.is_none()).collect();
     let stopped = open.iter().filter(|t| app.cancel(t.id).is_ok()).count();
+    let meeting = app.meeting().is_some_and(|m| app.stop_meeting(m.id, false));
     let mut routines = 0;
     for r in app.db.routines(None).into_iter().filter(|r| r.enabled) {
         app.db.update_routine(&r.id, None, None, None, Some(false), None);
         app.push_routine(&r.bot_id, &r.id);
         routines += 1;
     }
-    log(&format!("/stop: {stopped} tasks cancelled, {routines} routines paused"));
-    format!("Fermato: {stopped} task, {routines} routine sospese.")
+    log(&format!("/stop: {stopped} tasks cancelled, {routines} routines paused, meeting stopped: {meeting}"));
+    format!("Fermato: {stopped} task, {routines} routine sospese{}.", if meeting { ", riunione fermata" } else { "" })
 }
 
 /// Tokens and API-equivalent cost since midnight.

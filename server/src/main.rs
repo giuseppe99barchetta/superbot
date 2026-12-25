@@ -11,6 +11,7 @@ mod db;
 mod forecast;
 mod load;
 mod login;
+mod meeting;
 mod night;
 mod pending;
 mod health;
@@ -291,6 +292,10 @@ async fn main() {
         .route("/night/jobs", post(night::add))
         .route("/night/jobs/{id}", axum::routing::delete(night::remove))
         .route("/night/projects/{id}", axum::routing::put(night::allow))
+        .route("/meetings", get(meeting::list).post(meeting::open))
+        .route("/meetings/plan", get(meeting::plan))
+        .route("/meetings/{id}", get(meeting::show))
+        .route("/meetings/{id}/stop", post(meeting::stop))
         .route("/router", get(get_router).put(put_router))
         .route("/router/convert", post(convert_router))
         .route("/router/history/{id}/restore", post(restore_router))
@@ -602,6 +607,7 @@ async fn state(State(app): State<AppState>, Extension(User(user)): Extension<Use
         "defaultHarness": app.cfg.default_harness,
         "bots": bots,
         "paused": app.paused(),
+        "meeting": app.meeting().filter(|_| user).map(|m| json!({ "id": m.id, "turn": m.turn, "turns": m.turns })),
         "office": settings::get(&app.db, "office") == 1,
     }))
 }
