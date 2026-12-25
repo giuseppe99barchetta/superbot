@@ -5,6 +5,8 @@ const { chromium } = await import(process.env.PW ?? "playwright");
 const PASS = "pw-real-test", MARK = "zq7marker-value-0123456789", S = process.env.SHOTS ?? "shots", dist = new URL("../dist", import.meta.url).pathname; fs.mkdirSync(S, { recursive: true });
 let fails = 0; const ok = (c, m, x = "") => { if (!c) fails++; console.log(c ? "ok  " : "FAIL", m, c ? "" : x); };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Past the fade of a dialog, however long it takes here: halfway its colours have less contrast, and it moves under a tap. */
+const still = (p) => p.evaluate(() => Promise.all(document.getAnimations().filter((a) => a.effect.getComputedTiming().endTime !== Infinity).map((a) => a.finished.catch(() => {}))));
 const br = await chromium.launch();
 
 async function world(password = PASS) {
@@ -29,7 +31,7 @@ async function scene([w, h], scheme) {
   const c = await br.newContext({ viewport: { width: w, height: h }, colorScheme: scheme, hasTouch: touch, isMobile: touch, reducedMotion: "reduce" }), p = await c.newPage(); p.setDefaultTimeout(15000); p.on("pageerror", (e) => errors.push(String(e)));
   const d = p.locator("dialog.dlg[open]", { hasText: "Save a secret" }), nameF = d.getByLabel("Name"), valueF = d.getByLabel("Value"), go = d.locator("footer .dlg-go");
   const paste = (text) => valueF.evaluate((el, text) => { const t = new DataTransfer(); t.setData("text/plain", text); el.focus(); if (el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: t, bubbles: true, cancelable: true }))) document.execCommand("insertText", false, text); }, text);
-  const axe = async (what, on) => { if (!process.env.AXE) return; if (!(await p.evaluate(() => !!window.axe))) await p.addScriptTag({ path: process.env.AXE }); const v = await p.evaluate(async (on) => (await axe.run((on && document.querySelector(on)) ?? document.querySelector("dialog.dlg[open]") ?? document.querySelector("dialog[open]"))).violations.map((x) => `${x.id}: ${x.nodes[0].target}`), on); check(!v.length, `${what}: axe`, v.join("; ")); };
+  const axe = async (what, on) => { if (!process.env.AXE) return; await still(p); if (!(await p.evaluate(() => !!window.axe))) await p.addScriptTag({ path: process.env.AXE }); const v = await p.evaluate(async (on) => (await axe.run((on && document.querySelector(on)) ?? document.querySelector("dialog.dlg[open]") ?? document.querySelector("dialog[open]"))).violations.map((x) => `${x.id}: ${x.nodes[0].target}`), on); check(!v.length, `${what}: axe`, v.join("; ")); };
   const seen = (l) => l.evaluate((e) => { const r = e.getBoundingClientRect(), t = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return r.top >= 0 && r.bottom <= innerHeight && (e === t || e.contains(t)); });
   const wide = () => p.evaluate(() => { const x = document.querySelector("dialog.dlg[open]") ?? document.documentElement; return x.scrollWidth <= x.clientWidth && document.documentElement.scrollWidth <= innerWidth; });
   try {
@@ -99,7 +101,7 @@ async function late() { // the list of what is saved comes after the user has ch
     await p.locator(".composer textarea").fill("Look up a film"); await p.locator(".composer .send").click(); const enter = p.locator(".messages .ask").getByRole("button", { name: "Enter TMDB_KEY" });
     await hold(); await enter.click(); await d.waitFor(); release(); await told.waitFor(); ok(await ticked() === [ann, dev].sort().join(), "late list, nothing chosen: the Bots it has and the one that asks", await ticked());
     await p.keyboard.press("Escape"); await d.waitFor({ state: "detached" }); await hold(); await enter.click(); await d.waitFor();
-    await box("Assistant").click(); await box("Developer").click(); release(); await told.waitFor(); await wait(100); ok(await ticked() === dev, "late list: the Bot the user left out stays out", await ticked());
+    await still(p); await box("Assistant").uncheck(); await box("Developer").check(); const early = await told.count(); release(); await told.waitFor(); await wait(100); ok(!early && await ticked() === dev, "late list: the Bot the user left out stays out", `${early ? "the list came early; " : ""}${await ticked()}`);
     await d.getByLabel("Value").fill(MARK); await d.locator("footer .dlg-go").click(); await d.waitFor({ state: "detached" }); const saved = (await p.evaluate(() => fetch("/api/secrets").then((r) => r.json())))[0];
     ok(saved.bots.join() === dev, "saved only for the Bot chosen", saved.bots.join()); ok(await enter.isVisible(), "the card of the Bot left out still waits");
   } catch (e) { ok(false, "late list: stopped", e.message.split("\n")[0]); } finally { await c.close(); W.end(); }
