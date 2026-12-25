@@ -48,7 +48,9 @@
   const about = $derived(view ? things(view, { board: !!store.board, health: offline ? null : health.data, limits: store.limits, plans: store.plans }) : []);
   const pinned = $derived(about.find((x) => x.id === "#queue")?.rows.map((r) => view!.d.bots.find((b) => b.id === view!.d.tasks.find((k) => k.id === r.task)?.bot)?.color ?? "#6a6577") ?? []);
   const shown = $derived(!!view && !!store.peek && (store.peek === EVERYONE || !!view.st[store.peek] || about.some((x) => x.id === store.peek)));
-  $effect(() => { void clock; if (!frozen && due(store.plans) < Date.now() - 5000) void store.fetchPlans(); });
+  let asked = Date.now(); // at most once a minute: the server's clock may be behind this one, and would give the same time again
+  $effect(() => { void clock; const t = Date.now(); if (!frozen && t - asked > 60_000 && (!store.plans || due(store.plans) < t - 5000)) { asked = t; void store.fetchPlans(); } });
+  let mute = $state(false); // Esc hides the label under the pointer or the focus, until either leaves (WCAG 1.4.13)
   $effect(() => { const timer = setTimeout(refresh, seen ? wake(seen.d, seen.st) : 15_000); return () => clearTimeout(timer); });
 
   // ---- The stage ----
@@ -159,7 +161,7 @@
   function keydown(e: KeyboardEvent) {
     if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || (e.target as Element).closest?.("input, select, textarea") || document.querySelector("dialog[open]")) return;
     const by = ({ ArrowLeft: [60, 0], ArrowRight: [-60, 0], ArrowUp: [0, 60], ArrowDown: [0, -60] } as Record<string, [number, number]>)[e.key];
-    if (e.key === "Escape") { if (store.peek) store.closeSide(); else if (replay) toLive(); else if (full && !document.fullscreenElement) full = false; }
+    if (e.key === "Escape") { if (store.peek) store.closeSide(); else if (replay) toLive(); else if (full && !document.fullscreenElement) full = false; else mute = true; }
     else if (by) { if (box?.contains(e.target as Node) && !(e.target as Element).closest(".of-card, .of-tools")) { e.preventDefault(); cam?.pan(...by, true); } }
     else if (!main?.contains(e.target as Node)) return; // single keys only with the focus in here (WCAG 2.1.4)
     else if (e.key === "+" || e.key === "=") cam?.zoom(1);
@@ -207,7 +209,7 @@
     <div class="of-world" bind:this={world}>
       <canvas bind:this={cv} aria-hidden="true"></canvas>
       <div aria-hidden="true">{#each map?.rooms ?? [] as r (r.id)}<span class="of-sign" data-room={r.id} style:--x={r.X + EDGE + (r.X ? 3 : 0)} style:--y={r.Y + EDGE}>{r.name}</span>{/each}</div>
-      <ul aria-label="Things in the office">
+      <ul aria-label="Things in the office" class:mute onpointerout={() => (mute = false)} onfocusout={() => (mute = false)}>
         {#each map ? about : [] as x (x.id)}{@const at = map!.tells.find((o) => o.id === x.id)!}
           <li data-thing={x.id} style:--x={at.x + at.w / 2 + EDGE} style:--y={at.y + at.h / 2 + EDGE} {@attach (el) => { li[x.id] = el; return () => { delete li[x.id]; }; }}>
             <button type="button" class="thing" data-alert={x.alert || undefined} data-edge={at.x + at.w / 2 > map!.w - (map!.kind === "tall" ? 90 : 50) || undefined} style:--far={map!.w - at.x - at.w / 2} style:--tw={at.w} style:--th={at.h} aria-expanded={store.peek === x.id}><span class="tag">{#if x.alert}<Icon name="info" />{/if}<span>{x.label}</span></span></button>
@@ -294,7 +296,8 @@
   .tag { left: 50%; top: -4px; translate: -50% 0; } li[data-thing="#quota"] .tag { top: auto; bottom: -4px; } /* over the heads, but by the battery nobody sits */
   .thing[data-edge] .tag { left: auto; right: calc(50% - var(--s, 1) * var(--far) * 1px + 3px); translate: none; } /* never past the wall */
   .thing:not(:focus-visible, [aria-expanded="true"], [data-alert]) .tag { opacity: 0; pointer-events: none; }
-  @media (hover: hover) { .thing:hover .tag { opacity: 1; } } /* after a tap a finger would still "hover" */
+  @media (hover: hover) { .thing:hover .tag { opacity: 1; pointer-events: auto; } } /* after a tap a finger would still "hover" */
+  .mute .thing:not([aria-expanded="true"], [data-alert]) .tag { opacity: 0; pointer-events: none; }
   .thing[data-alert="high"] .tag { background: var(--amber); } .thing[data-alert="full"] .tag { color: var(--paper); background: var(--red); }
   @media (pointer: coarse) { .thing { min-width: 44px; min-height: 44px; } }
   .of-sign { padding: 1px 7px; border-radius: 0 0 5px 0; font-size: var(--t-xs); font-weight: var(--w-med); line-height: 16px; white-space: nowrap; color: var(--chalk); background: var(--wall); cursor: pointer; }

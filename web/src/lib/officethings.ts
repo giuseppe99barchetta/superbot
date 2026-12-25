@@ -23,7 +23,7 @@ const cut = (why: string) => why.charAt(0).toLowerCase() + why.slice(1).split(":
 function queue(d: Data, board: boolean): Thing {
   const rows = d.tasks.filter((k) => k.status === "queued").sort((a, b) => b.priority - a.priority || a.id - b.id).map((k) => {
     const bot = d.bots.find((b) => b.id === k.bot), first = d.tasks.find((x) => x.id === (k.waitsFor === undefined ? k.after : k.waitsFor) && (x.status === "queued" || x.status === "running")), until = d.paused[k.harness ?? bot?.harness ?? ""] ?? 0;
-    const why = first ? `after ${first.title || `task #${first.id}`}` : k.waitsWhy ? cut(WAITS_WHY[k.waitsWhy]) : until > d.t ? `out of usage until ${hhmm(until)}` : bot?.active ? "it has other work now" : "starts soon";
+    const why = first ? `after ${first.title || `task #${first.id}`}` : k.waitsWhy ? cut(WAITS_WHY[k.waitsWhy]) : until > d.t ? `out of usage until ${hhmm(until)}` : "waiting for a free slot or folder"; // the server doesn't tell which
     return { key: k.id, what: k.title || `Task #${k.id}`, more: `${named(d, k.bot)}, ${why}`, task: k.id }; // no title: its text is the prompt, and that stays out of here
   });
   return { id: "#queue", name: "Queue", label: !board ? "Queue: unknown" : rows.length ? `Queue: ${plural(rows.length, "job")}` : "Queue: empty", alert: "", rows, none: board ? "Nothing waits." : "The tasks couldn't be read." };
@@ -67,7 +67,7 @@ function next(d: Data, plans: Around["plans"]): Thing {
   const all = d.bots.flatMap((b) => (plans?.[b.id] ?? []).filter((r) => r.enabled).map((r) => ({ r, b }))), soon = all.filter(({ r }) => r.next_run_at).sort((x, y) => x.r.next_run_at! - y.r.next_run_at!);
   const bad = all.filter(({ r }) => lastRun(r)?.failed && r.last_run!.at > d.t - DAY).sort((x, y) => y.r.last_run!.at - x.r.last_run!.at), one = bad[0]?.r;
   return { id: "#next", name: "Routines", alert: one ? "high" : "", none: plans ? "No routine is planned." : "The routines couldn't be read.",
-    label: one ? `${one.name}: ${one.last_run!.status === "skipped" ? "missed" : "failed"}` : soon.length ? `Next: ${clock(soon[0].r.next_run_at!, d.t)} ${soon[0].r.name}` : plans ? "Nothing planned" : "Routines: unknown",
+    label: one ? `${one.last_run!.status === "skipped" ? "Missed" : "Failed"}: ${one.name}` : soon.length ? `Next: ${clock(soon[0].r.next_run_at!, d.t)} ${soon[0].r.name}` : plans ? "Nothing planned" : "Routines: unknown",
     rows: [...bad.map(({ r, b }) => ({ key: `!${r.id}`, what: r.name, more: `${b.name}, ${lastRun(r)!.text}` })), ...soon.slice(0, 6).map(({ r, b }) => ({ key: r.id, what: r.name, more: `${b.name}, ${clock(r.next_run_at!, d.t)}` }))] };
 }
 /** The earliest time in the plans: once it is past they are read again. */

@@ -22,7 +22,7 @@ test("nothing known: each says so, and none raises its voice", () => {
 test("the queue: in the order it starts, with the reason, never the prompt", () => {
   const x = all(view([task({ id: 1, status: "running", startedAt: T - H, title: "Build" }), task({ id: 2, bot: "b", after: 1 }), task({ id: 3, title: null, waitsFor: null, waitsWhy: "memory" }), task({ id: 4, priority: 5 }), task({ id: 5, waitsFor: null, after: 1 })]))["#queue"];
   assert.equal(x.label, "Queue: 4 jobs");
-  assert.deepEqual(x.rows.map((r) => [r.task, r.what, r.more]), [[4, "Job", "Developer, starts soon"], [2, "Job", "Reviewer, after Build"], [3, "Task #3", "Developer, waiting for free memory"], [5, "Job", "Developer, starts soon"]]);
+  assert.deepEqual(x.rows.map((r) => [r.task, r.what, r.more]), [[4, "Job", "Developer, waiting for a free slot or folder"], [2, "Job", "Reviewer, after Build"], [3, "Task #3", "Developer, waiting for free memory"], [5, "Job", "Developer, waiting for a free slot or folder"]]);
   assert.equal(all()["#queue"].label, "Queue: empty");
   assert.match(all(view([task({})], {}, { claude: T + H }))["#queue"].rows[0].more, /out of usage until 13:00/);
   assert.ok(!JSON.stringify(x).includes("SECRET"));
@@ -50,8 +50,8 @@ test("the calendar: the next routine that is on, and one that failed today", () 
   assert.equal(n(routine(), routine({ id: "s", name: "Off", enabled: false, next_run_at: T + H }), routine({ id: "t", name: "Later", next_run_at: T + 30 * H })).label, "Next: 18:00 Report", "not a paused one, nor a deleted Bot's");
   assert.equal(n().label, "Nothing planned"); assert.equal(n(routine({ next_run_at: null })).label, "Nothing planned");
   const bad = n(routine(), routine({ id: "t", name: "Sync", last_run: { at: T - H, status: "failed" } }));
-  assert.deepEqual([bad.label, bad.alert, bad.rows.length], ["Sync: failed", "high", 3]);
-  assert.equal(n(routine({ last_run: { at: T - H, status: "skipped" } })).label, "Report: missed"); assert.equal(n(routine({ last_run: { at: T - 25 * H, status: "failed" } })).alert, "", "a day later it is quiet again");
+  assert.deepEqual([bad.label, bad.alert, bad.rows.length], ["Failed: Sync", "high", 3]);
+  assert.equal(n(routine({ last_run: { at: T - H, status: "skipped" } })).label, "Missed: Report"); assert.equal(n(routine({ last_run: { at: T - 25 * H, status: "failed" } })).alert, "", "a day later it is quiet again");
   assert.equal(due({ a: [routine({ next_run_at: 5 }), routine({ next_run_at: 3, enabled: false })] }), 5); assert.equal(due(null), Infinity);
   assert.ok(!JSON.stringify(bad).includes("SECRET"));
 });
