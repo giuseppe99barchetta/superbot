@@ -114,7 +114,7 @@
     if (!stage || !map) return;
     Object.assign(stage, { still: held, calm: rests, links: lines || !!request, pick: request ? null : store.peek });
     if (!view) return;
-    stage.set({ bots: view.bots, st: view.st, wires, team: request?.team.size ? request.team : undefined, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, mail }, !fresh && (!view.past || view.past.walk));
+    stage.set({ bots: view.bots, st: view.st, wires, team: holder ? request?.team : undefined, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, mail }, !fresh && (!view.past || view.past.walk));
     // A passage is shown once, and only if it happened while you were looking.
     if (view.past) { if (view.past.walk && !fresh && view.d.t !== flown) for (const m of view.past.moves) { const way = passage(m, view.d.tasks); if (way) stage.fly(...way); } flown = view.d.t; }
     if (frozen || view.past) store.moved = [];

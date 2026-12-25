@@ -28,7 +28,7 @@ export function inOrder(queued: Task[]): Task[] {
 /** Why a job waits. */
 export function waits(k: Task, d: Data): string {
   const bot = d.bots.find((b) => b.id === k.bot), first = d.tasks.find((x) => x.id === (k.waitsFor === undefined ? k.after : k.waitsFor) && (x.status === "queued" || x.status === "running")), until = d.paused[k.harness ?? bot?.harness ?? ""] ?? 0;
-  return first ? `after ${first.title || `task #${first.id}`}` : k.waitsWhy ? cut(WAITS_WHY[k.waitsWhy]) : until > d.t ? `out of usage until ${hhmm(until)}` : "waiting for a free slot or folder"; // the server doesn't tell which
+  return first ? `after ${first.title || `task #${first.id}`}` : k.waitsWhy ? cut(WAITS_WHY[k.waitsWhy]) : until > d.t ? `out of usage until ${hhmm(until)}` : d.now.t === null ? "waiting for a free slot or folder" : "waiting"; // the server doesn't tell which; looking back, not even that is known
 }
 /** Who comes next and why it waits. */
 function queue(d: Data, board: boolean): Thing {

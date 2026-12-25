@@ -69,7 +69,7 @@
   const fell = $derived(b ? failures(d.now, [b]) : []), past = $derived(d.now.ended.filter((j) => j.bot === id).filter((j, i) => i < 5 || fell.includes(j))); // the last five, and all that failed
   const first = untrack(() => st), everyone = $derived(urgent(bots, first)); // in order when it opens: nobody moves while you read
   /** The requests it has something in with no job on show: only a question, or a job that waits. */
-  const more = $derived([...new Set([...d.now.open.filter((c) => c.bot === id), ...(d.now.bots[id]?.queued ?? [])].map((x) => x.thread))].filter((t) => !facts.some((j) => j?.thread === t)));
+  const more = $derived([...new Set([...d.now.open.filter((c) => c.bot === id), ...(d.now.bots[id]?.queued ?? [])].map((x) => x.thread))].filter((t) => t !== null && !facts.some((j) => j?.thread === t)));
   const project = (j?: Job) => store.projectName(store.projectOf(j?.thread)) ?? task(j?.task)?.project;
   const harness = $derived(mine?.route?.harness ?? mine?.harness ?? b?.harness ?? ""), model = $derived(mine?.route?.model ?? mine?.model ?? b?.model);
   const active = $derived(job ? d.doing[job.run ?? b?.run ?? 0]?.since ?? job.start : s?.last?.end);
