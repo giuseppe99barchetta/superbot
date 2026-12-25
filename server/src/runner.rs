@@ -507,9 +507,9 @@ impl App {
     /// Only the state lock and the database: never `waiters`, which `finish_task` takes before the state.
     fn bot_view_in(&self, st: &State, b: &Bot) -> Value {
         let last = self.db.last_message(&b.id);
-        // The run its answer was for, and when.
-        let failed = last.as_ref().filter(|m| m.role == "bot" && m.error).map(|m| (m.reply_to.unwrap_or(m.id), m.created_at));
-        let stopped = last.as_ref().is_some_and(|m| m.text == "Stopped."); // as `routine_runs` tells it
+        // The run its answer was for, and when, until the user dismisses it. A Stop is no failure: its text is the one `run` gives it.
+        let failed = last.as_ref().filter(|m| m.role == "bot" && m.error && m.text != "Stopped.").map(|m| (m.reply_to.unwrap_or(m.id), m.created_at));
+        let failed = failed.filter(|&(run, at)| !self.db.dismissed(&b.id, run, at));
         let preview = last.map(|m| {
             let t: String = m.text.chars().filter(|c| !"#*_`>[]".contains(*c)).collect();
             let t = adapters::short(&t);
@@ -521,15 +521,15 @@ impl App {
         });
         v["active"] = json!(st.active(&b.id));
         v["budgetUsd"] = json!(self.db.kv(&format!("budget:{}", b.id)).map(|c| c as f64 / 100.0));
-        // What the avatar shows: a card waits for the user, or the last answer was an error.
+        // What the avatar shows: a card waits for the user, or the last answer failed.
         let pending = self.db.open_cards(&b.id, now());
         if !pending.is_empty() {
             v["attention"] = json!("wait");
         } else if failed.is_some() {
             v["attention"] = json!("err");
         }
-        // For the Office, which tells of it for a time and until it is dismissed; `attention` stays until the next answer. A Stop is no failure.
-        if let Some((run, at)) = failed.filter(|&(run, at)| !stopped && !self.db.dismissed(&b.id, run, at)) {
+        // For the Office, which tells of it only for a time.
+        if let Some((run, at)) = failed {
             v["failed"] = json!({ "run": run, "at": at });
         }
         v["pending"] = json!(pending);
@@ -642,7 +642,7 @@ impl App {
         self.send(json!({ "type": "pending" }));
     }
 
-    /// Takes failed runs, as (Bot, run), out of the Office, on every open page. Their tasks and chats stay as they are.
+    /// Takes failed runs, as (Bot, run), out of the Office and off their Bots' mark, on every open page. Their tasks and chats stay as they are.
     pub fn dismiss_failed(&self, runs: &[(String, i64)]) -> rusqlite::Result<()> {
         self.db.dismiss_failed(runs, now())?;
         for bot in runs.iter().map(|(bot, _)| bot).collect::<std::collections::HashSet<_>>() {

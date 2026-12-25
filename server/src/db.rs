@@ -2798,11 +2798,13 @@ impl Db {
         s.query_map([since, until], |r| Ok(json!([r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?])))?.collect()
     }
 
-    /// Also what was dismissed: the Office shows a failure for a day, its replay for a week.
+    /// Also what was dismissed: the Office shows a failure for a day, its replay for a week. Not the one a Bot's chat still ends
+    /// with (`last_message`): its mark would come back.
     pub fn prune_activity(&self, before: i64) {
         let c = self.c();
         c.execute("DELETE FROM activity WHERE at < ?", [before]).unwrap();
-        c.execute("DELETE FROM dismissed WHERE at < ?", [before]).unwrap();
+        let last = format!("SELECT max(id) FROM messages WHERE role != 'routine' AND {IN_CHAT} GROUP BY bot_id");
+        c.execute(&format!("DELETE FROM dismissed WHERE at < ? AND run_id NOT IN (SELECT coalesce(reply_to, id) FROM messages WHERE id IN ({last}))"), [before]).unwrap();
     }
 
     /// Takes these failed runs, as (Bot, run), out of the Office: all or none.
@@ -4656,6 +4658,13 @@ mod tests {
             let db = Db::open(&path).unwrap();
             db.prune_activity(200);
             assert_eq!((db.dismissed("b", 7, 1), db.dismissed("b", 8, 1)), (true, false), "old ones go");
+            db.add_bubble("b", Some(7), "nope", None, true).unwrap();
+            db.prune_activity(201);
+            assert!(db.dismissed("b", 7, 1), "its chat still ends with that failure");
+            db.add_bubble("b", Some(9), "fine", None, false).unwrap();
+            db.prune_activity(201);
+            assert!(!db.dismissed("b", 7, 1), "it went on");
+            db.add_activity(7, "b", "end", 200);
             assert_eq!((n(&db, "SELECT count(*) FROM activity"), n(&db, "SELECT at FROM activity"), n(&db, "SELECT count(*) FROM messages WHERE id = 7")), (1, 200, 1));
         }
         std::fs::remove_file(&path).unwrap();

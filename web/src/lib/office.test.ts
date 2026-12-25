@@ -177,5 +177,7 @@ test("what was dismissed is nowhere in the Office, and still on the Bridge", () 
   assert.deepEqual(failures(now(tasks, true), [b]).map((j) => j.task), [2]); assert.deepEqual(now(tasks, false).ended.map((j) => j.key), ["ca-" + (T - 9000), "t1", "t2"]);
   assert.deepEqual([s(tasks).st, s(tasks).since], ["error", T - 10_000], "the one before is still there"); assert.equal(s([tasks[0]]).st, "idle");
   assert.equal(s([tasks[0], fail(3, { finishedAt: T - 100 })]).st, "error", "a new failure shows");
+  const mark = (t: number | null, l: Task[]) => at({ bots: [b], jobs: jobs(l, []), cards: [] }, t, 0).bots.a.st; // the Bridge with one project on show
+  assert.deepEqual([mark(null, [tasks[0]]), mark(null, [tasks[1]]), mark(T, [tasks[0]])], ["", "err", "err"], "no mark now; back then it had failed");
   assert.equal(at({ bots: [b], jobs: jobs([done({ dismissed: true })], []), cards: [] }, null, 0, botState, true).ended.length, 1, "only a failure can be");
 });

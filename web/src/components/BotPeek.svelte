@@ -68,5 +68,5 @@
   {/each}
   {#if today}<button type="button" class="btn-ghost all-t" onclick={() => store.bridge("tasks", { bot: bot.id })}>All its tasks today <span class="num">{today}</span><Icon name="right" /></button>{/if}
   {#if live}{#each unsent as run (run)}<Notes {run} {bot} running={store.aside(bot, run)} steers={store.aside(bot, run) && !!bot.steers} />{/each}{/if}
-  {#if s.last && s.last.st === "fail" && s.last.error && !s.jobs.length}<p class="notice"><Icon name="info" /><span>{s.last.error}</span></p>{/if}
+  {#if s.last && s.last.st === "fail" && !(live && s.last.dismissed) && s.last.error && !s.jobs.length}<p class="notice"><Icon name="info" /><span>{s.last.error}</span></p>{/if}
 </div>

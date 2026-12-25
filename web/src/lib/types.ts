@@ -32,7 +32,7 @@ export interface Bot {
   preview: string;
   working: boolean; // its chat runs
   active: number; // chat + tasks running
-  attention?: "wait" | "err"; // a card waits for the user, or the last answer was an error
+  attention?: "wait" | "err"; // a card waits for the user, or the last answer failed and the user has not dismissed that
   failed?: { run: number; at: number }; // that error, unless it was dismissed in the Office; an older server leaves it out
   pending: PendingCard[];
   status?: string; // while working

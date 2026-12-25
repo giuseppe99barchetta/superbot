@@ -10258,23 +10258,24 @@ fn a_failure_is_dismissed_by_the_user_only_and_nothing_is_lost() {
     assert_eq!(s.http("POST", path, json!({ "runs": [{ "bot": b, "run": one }, { "bot": "nobody", "run": 1 }] })).0, 404);
     assert_eq!(marked(&s), [] as [i64; 0], "all or none");
 
-    let kept = s.json("GET", &format!("/api/tasks/{one}"), Value::Null);
+    let (kept, said) = (s.json("GET", &format!("/api/tasks/{one}"), Value::Null), s.messages(&b));
     assert_eq!(s.http("POST", path, of(&[one])).0, 200);
+    assert_eq!(bot(&s)["attention"], json!("err"), "another failure's mark stays");
     assert_eq!(marked(&s), [one], "only that one");
     assert_eq!(s.http("POST", path, of(&[one, two, chat])).0, 200, "twice is fine");
     s.restart("KILL");
     assert_eq!((marked(&s), &run(&s)["dismissed"]), (vec![one, two], &json!(true)));
-    assert!(bot(&s)["failed"].is_null() && bot(&s)["attention"] == "err", "the chat keeps its mark");
+    assert!(bot(&s)["failed"].is_null() && bot(&s)["attention"].is_null(), "the Bot has no mark left");
     let mut now = s.json("GET", &format!("/api/tasks/{one}"), Value::Null);
     now["dismissed"] = json!(false);
-    assert_eq!(now, kept, "the task is as it was");
+    assert_eq!((now, s.messages(&b)), (kept, said), "the task and the chat are as they were");
 
     bot_auth(&s); // its token went with the restart
     let three = fail(&s, "three");
     assert!(!marked(&s).contains(&three), "a new failure shows");
     let again = s.user(&b, "hello again");
     s.idle();
-    assert_eq!(bot(&s)["failed"]["run"], json!(again));
+    assert_eq!((&bot(&s)["failed"]["run"], &bot(&s)["attention"]), (&json!(again), &json!("err")), "so does one in the chat");
     s.user(&b, "fine");
     s.idle();
     assert!(bot(&s)["failed"].is_null());
@@ -10284,7 +10285,7 @@ fn a_failure_is_dismissed_by_the_user_only_and_nothing_is_lost() {
     s.await_mark("started");
     s.json("POST", &format!("/api/bots/{b}/stop"), Value::Null);
     s.idle();
-    assert!(bot(&s)["failed"].is_null() && bot(&s)["attention"] == "err", "a Stop is no failure");
+    assert!(bot(&s)["failed"].is_null() && bot(&s)["attention"].is_null(), "a Stop is no failure");
 }
 
 // Runs that step aside (ADR 0032)

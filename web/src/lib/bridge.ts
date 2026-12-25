@@ -49,7 +49,7 @@ export interface Now {
   bots: Record<string, { st: BotState; jobs: Job[]; queued: Job[]; ask?: DayCard; last?: Job; out: number }>;
 }
 /** The Bridge at time `t`; null is live, where a Bot's state is the one the whole app shows (`state`; without it, what these jobs and
- *  cards say: with one project on show). `since`: from when what is over counts. `office`: without the failures dismissed there. */
+ *  cards say: with one project on show). `since`: from when what is over counts. `office`: without the failures dismissed there, which live are no Bot's state anywhere. */
 export function at(data: { bots: Bot[]; jobs: Job[]; cards: DayCard[] }, t: number | null, since: number, state?: (b: Bot) => BotState, office = false): Now {
   const T = t ?? Infinity, past = (x: number | null) => x !== null && x <= T;
   const running = data.jobs.filter((j) => (t === null ? j.st === "run" : past(j.start) && !past(j.end)));
@@ -60,7 +60,7 @@ export function at(data: { bots: Bot[]; jobs: Job[]; cards: DayCard[] }, t: numb
   for (const b of data.bots) {
     const mine = running.filter((j) => j.bot === b.id).sort((x, y) => Number(x.task === null) - Number(y.task === null)); // a task says more than "in its chat"
     const ask = open.find((c) => c.bot === b.id), last = ended.find((j) => j.bot === b.id);
-    const st = t === null && state ? state(b) : ask ? "wait" : mine.length ? "work" : last?.st === "fail" ? "err" : "";
+    const st = t === null && state ? state(b) : ask ? "wait" : mine.length ? "work" : last?.st === "fail" && !(t === null && last.dismissed) ? "err" : "";
     bots[b.id] = { st, jobs: mine, queued: queued.filter((j) => j.bot === b.id), ask, last, out: running.filter((j) => j.from === b.id).length };
   }
   return { t, running, queued, ended, open, spent: ended.reduce((n, j) => n + (j.cost ?? 0), 0), bots };
