@@ -651,3 +651,46 @@ fn a_short_value_counts_only_as_a_whole_word() {
     }
     assert!(has_secret("xx12345678xx", &["12345678".into()]), "from 8 on, anywhere");
 }
+
+/// ADR 0027: what was indexed before its secret was saved leaves the index at the next start; the rest stays.
+#[test]
+fn a_secret_saved_after_its_note_was_indexed_leaves_the_index_at_the_next_start() {
+    let t = T::new("saved-later", |d| vec![root("p", "*", &d.join("p"))]);
+    write(&t.dir.join("p/door.md"), "# Door\n\nPelican door opens with 135790.\n");
+    write(&t.dir.join("p/bird.md"), "# Bird\n\nToucan order 91357902.\n");
+    let words: Vec<String> = (0..400).map(|i| format!("heron{i}")).collect();
+    write(&t.dir.join("p/long.md"), &format!("# Long\n\n{}\n", words.join(" ")));
+    t.scan();
+    let texts = |w: &Connection, like: &str| -> Vec<String> {
+        w.prepare("SELECT text FROM chunk WHERE text LIKE ? ORDER BY src, n").unwrap().query_map([like], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    };
+    // A value cut between two chunks: neither holds the whole of it.
+    let long = texts(&t.w, "%heron%");
+    let cut = format!("{} {}", long[0].split(' ').next_back().unwrap(), long[1].split(' ').next().unwrap());
+    assert!(!long.iter().any(|c| c.contains(&cut)));
+    let mut c = conf(&t.data(), vec![root("p", "*", &t.dir.join("p"))]);
+    c.secrets.extend(["135790".into(), cut]);
+    let e = Engine::new(c);
+    let w = e.prepare(&t.db, false).unwrap();
+    for when in ["before the scan", "after it"] {
+        assert_eq!((texts(&w, "%135790.%").len(), texts(&w, "%toucan%").len()), (0, 1), "{when}");
+        assert!(!texts(&w, "%heron%").contains(&long[0]), "{when}");
+        e.scan(&w, &t.db).unwrap();
+    }
+}
+
+/// A search writes its count while the scan stores a source: the scan waits. It failed, and tried again only 5 minutes later.
+#[test]
+fn a_scan_waits_for_a_search_that_writes() {
+    let t = T::new("busy", |_| vec![]);
+    let (search, w) = (Connection::open(t.e.path()).unwrap(), t.e.open_writer().unwrap()); // new: FTS5 reads its settings inside its first transaction
+    search.execute_batch("BEGIN IMMEDIATE").unwrap();
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            search.execute_batch("COMMIT").unwrap();
+        });
+        let tx = w.unchecked_transaction().unwrap();
+        tx.execute("DELETE FROM chunk WHERE src = 1", []).unwrap();
+    });
+}

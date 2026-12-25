@@ -253,6 +253,7 @@ impl Engine {
             }
             None => {
                 let c = self.open_writer()?;
+                self.forget_secrets(&c)?;
                 let built = c.query_row("SELECT 1 FROM meta WHERE k = 'built'", [], |_| Ok(())).optional()?.is_some();
                 self.indexing.store(!built, Ordering::Relaxed);
                 Ok(c)
@@ -260,9 +261,36 @@ impl Engine {
         }
     }
 
+    /// What was indexed before one of today's secrets was saved: its sources go, and the scan reads them again.
+    fn forget_secrets(&self, c: &Connection) -> rusqlite::Result<()> {
+        let mut found = Vec::new();
+        {
+            let mut s = c.prepare("SELECT src, l1, l2, title, text FROM chunk ORDER BY src, n")?;
+            let mut rows = s.query([])?;
+            let mut last = (0, 0, String::new());
+            while let Some(r) = rows.next()? {
+                let (src, l1, l2, title, text): (i64, i64, i64, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?);
+                let secrets = &self.conf.secrets;
+                // As in `offer`: also a line cut between two chunks.
+                if has_secret(&text, secrets) || has_secret(&title, secrets) || (last.0, last.1) == (src, l1) && has_secret(&format!("{} {text}", last.2), secrets) {
+                    found.push(src);
+                }
+                last = (src, l2, text);
+            }
+        }
+        let tx = c.unchecked_transaction()?;
+        for src in found {
+            tx.execute("DELETE FROM chunk WHERE src = ?", [src])?;
+            tx.execute("DELETE FROM src WHERE id = ?", [src])?;
+        }
+        tx.commit()
+    }
+
     fn open_writer(&self) -> rusqlite::Result<Connection> {
-        let c = Connection::open(self.path())?;
+        let mut c = Connection::open(self.path())?;
         c.busy_timeout(Duration::from_secs(5))?;
+        // Takes the lock first, so it waits for a search that writes its count: FTS5 reads as it starts, and after a read SQLite doesn't wait, it fails.
+        c.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
         c.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA cache_size = -8000;")?;
         Ok(c)
     }
