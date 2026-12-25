@@ -292,7 +292,7 @@
     speech.speak(voice);
   }
   function contextMenu(e: MouseEvent) {
-    if (!(e.target instanceof Element) || e.target.closest("a, input, textarea, pre, button") || !window.getSelection()?.isCollapsed) return;
+    if (!(e.target instanceof Element) || e.target.closest("a, input, textarea, pre, button, dialog") || !window.getSelection()?.isCollapsed) return;
     const row = e.target.closest<HTMLElement>(".msg[data-mid]");
     if (!row) return;
     e.preventDefault();
@@ -317,7 +317,7 @@
     if (menu !== null && !el.closest(".menu, .more")) menu = null;
     if (el.closest(".msg-actions")) return; // taps inside the bar keep it open
     const touch = ("pointerType" in e && e.pointerType === "touch") || matchMedia("(hover: none)").matches;
-    const row = touch && !el.closest("button, a, input, select, textarea, summary") && window.getSelection()?.isCollapsed
+    const row = touch && !el.closest("button, a, input, select, textarea, summary, dialog") && window.getSelection()?.isCollapsed
       ? el.closest<HTMLElement>(".msg[data-mid]") : null;
     const id = row ? Number(row.dataset.mid) : null;
     tapped = tapped === id ? null : id;
@@ -505,7 +505,8 @@
 
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
     <section class="messages" class:empty-wrap={list && !list.length && !b.working} aria-label="Conversation with {b.name}" bind:this={scroller}
-      onscroll={() => (away = !atBottom())} ontouchmove={closeKeyboard} onclick={click} oncontextmenu={contextMenu}>
+      onscroll={() => (away = !atBottom())} ontouchmove={closeKeyboard} onclick={click} oncontextmenu={contextMenu}
+      onloadcapture={() => { if (!away && scroller) scroller.scrollTop = scroller.scrollHeight; }}>
       {#if store.loadError && !list}<p class="placeholder">Can't reach the server: {store.loadError}</p>
       {:else if !list}<div class="skeleton" role="status" aria-label="Loading conversation"></div>
       {:else if !list.length && !b.working}

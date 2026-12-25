@@ -15,9 +15,10 @@ const att = [
   [14, `Attachment: relazione finale.pdf\r\nFile path: /d/bots/b1/attachments/${B}/relazione_finale.pdf\r\n\r\nAttachment: dati.csv\r\nFile path: /d/bots/b1/attachments/${C}/dati.csv`],
   [15, "Attachment: syslog.txt\nFile path: /var/log/syslog.txt\nsolo testo dopo"],
 ].map(([id, text]) => ({ id, botId: "b1", role: "user", text, question: null, error: false, fromBot: null, replyTo: null, at: Date.now() - 1000 * (20 - id) }));
-const E = "e".repeat(32), F = "f".repeat(32), G = "1".repeat(32), H = "2".repeat(32);
+const E = "e".repeat(32), F = "f".repeat(32), G = "1".repeat(32), H = "2".repeat(32), P = "3".repeat(32);
+let SHOT; // a picture of real size, for the Bot: the 1x1 one above does not grow when it loads
 const docs = { [`${E}/note.md`]: "# Titolo\n\n**forte** <img src=x onerror=\"window.pwned=1\">", [`${F}/pagina.html`]: "<h1>Pagina</h1><script>parent.pwned=1;document.body.append('ESEGUITO')</script>" };
-const fromBot = { id: 16, botId: "b1", role: "bot", text: [`Fatto:`, `File path: /d/bots/b1/attachments/${A}/my_photo.png`, `File path: /d/bots/b1/attachments/${E}/note.md`, `File path: /d/bots/b1/attachments/${F}/pagina.html`, `File path: /d/bots/b1/attachments/${G}/dati.zip`, `File path: /d/bots/b1/attachments/${H}/perso.md`].join("\n"), question: null, error: false, fromBot: null, replyTo: null, at: Date.now() };
+const fromBot = { id: 16, botId: "b1", role: "bot", text: [`Fatto:`, `File path: /d/bots/b1/attachments/${P}/schermata.png`, `File path: /d/bots/b1/attachments/${E}/note.md`, `File path: /d/bots/b1/attachments/${F}/pagina.html`, `File path: /d/bots/b1/attachments/${G}/dati.zip`, `File path: /d/bots/b1/attachments/${H}/perso.md`].join("\n"), question: null, error: false, fromBot: null, replyTo: null, at: Date.now() };
 const thread = [...base, ...att, fromBot];
 const sizes = { [B]: ["relazione_finale.pdf", 2048000], [C]: ["dati.csv", 900], [G]: ["dati.zip", 900] };
 const json = (r, v) => r.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(v));
@@ -28,6 +29,7 @@ const srv = http.createServer((q_, r) => { const q = q_;
   if (u === "/api/state") return json(r, { me: { name: "G" }, harnesses: ["claude"], defaultHarness: "claude", bots: [bot], paused: {} });
   if (u === "/api/bots/b1/files") { const q = new URL(q_.url, "http://x").searchParams, p = q.get("path");
     if (p === `${A}/my_photo.png`) return r.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": "attachment", "x-content-type-options": "nosniff" }).end(PNG);
+    if (p === `${P}/schermata.png`) return void setTimeout(() => r.writeHead(200, { "content-type": "application/octet-stream" }).end(SHOT), 500); // after the chat has gone to the bottom
     if (docs[p]) return r.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": "attachment" }).end(docs[p]);
     if (sizes[p]) return json(r, { entries: [{ name: sizes[p][0], folder: false, size: sizes[p][1], modified: 1 }] });
     return r.writeHead(404).end(); }
@@ -42,10 +44,14 @@ const url = `http://127.0.0.1:${srv.address().port}/`;
 let fails = 0; const ok = (c, m) => { console.log(c ? "ok  " : "FAIL", m); if (!c) fails++; };
 const br = await chromium.launch();
 const loaded = (img) => img.evaluate((i) => i.decode().then(() => i.naturalWidth > 0, () => false)); // decode() waits for the file
+{ const p = await br.newPage(); await p.setContent("<body style=background:teal>"); SHOT = await p.screenshot(); await p.close(); }
 for (const [W, H, mobile] of [[1280, 800, false], [390, 844, true]]) {
   const ctx = await br.newContext({ colorScheme: process.env.SCHEME ?? "light", viewport: { width: W, height: H }, hasTouch: mobile, isMobile: mobile });
   const p = await ctx.newPage(); 
   await p.goto(url); await p.getByText("Ada").first().click(); await p.locator(".msg.you").last().waitFor(); await p.locator("a.chip", { hasText: "900 B" }).waitFor(); await p.waitForTimeout(600);
+  await loaded(p.locator('.msg.bot[data-mid="16"] .thumb img'));
+  const under = await p.locator(".messages").evaluate((s) => new Promise((done) => requestAnimationFrame(() => done(s.scrollHeight - s.scrollTop - s.clientHeight))));
+  ok(under < 2, `${W}: the chat stays at the bottom when a Bot's picture loads (${Math.round(under)}px under)`);
   const t = (await p.locator(".msg.you").allInnerTexts()).join("\n"); // a Bot's text is shown as it wrote it
   ok(!/Attachment:|File path:/.test(t), `${W}: no Attachment:/File path: lines in the chat`);
   ok(/guarda questa/.test(t) && /solo testo dopo/.test(t), `${W}: typed text stays`);

@@ -36,7 +36,8 @@
       if (blob.size > 1024 * 1024) throw Error("Download to view files larger than 1 MB.");
       const bytes = await blob.arrayBuffer();
       if (controller.signal.aborted) return;
-      try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { throw Error("Download to view: this is not a text file."); }
+      try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { /* not UTF-8 */ }
+      if (text === undefined || text.includes("\0")) { text = undefined; throw Error("Download to view: this is not a text file."); }
     }).catch((e) => { if (!controller.signal.aborted) failed = e.message; });
     return () => controller.abort();
   });
@@ -60,7 +61,7 @@
   {/each}
 </div>
 {#if big?.res}
-  <dialog class="dlg att-big" bind:this={dialog} aria-label={big.name} closedby="any" onclose={() => (big = undefined)} onclick={(e) => { if (e.target === dialog) dialog?.close(); }}>
+  <dialog class="dlg att-big" bind:this={dialog} aria-label={big.name} closedby="any" onclose={() => (big = undefined)} onclick={(e) => { if (e.target === dialog && window.getSelection()?.isCollapsed) dialog?.close(); }}>
     {#if kind === "image"}<img src={fileUrl(big.res)} alt={big.name} />
     {:else if failed}<p class="body" role="alert">{failed}</p>
     {:else if text === undefined}<div class="body skeleton" role="status" aria-label="Opening file"></div>
@@ -85,7 +86,8 @@
   .chip :global(.ic) { flex: none; width: 14px; height: 14px; }
   .n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .s { flex: none; color: var(--fg-dim); }
-  .att-big { max-width: min(92vw, 1000px); padding: 12px; }
+  .att-big { padding: 12px 12px max(12px, env(safe-area-inset-bottom)); }
+  @media (min-width: 721px) { dialog.att-big { width: min(92vw, 1000px); } }
   .att-big img { display: block; max-width: 100%; max-height: 75vh; margin: 0 auto; object-fit: contain; }
   .att-big .body { display: block; width: 100%; height: 70vh; margin: 0; border: 0; border-radius: var(--r-md); }
   iframe.body { background: white; }
