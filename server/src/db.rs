@@ -796,7 +796,7 @@ fn finish_task(c: &Connection, id: i64, status: &str, error: Option<&str>, reply
     }
     // The tasks that wait for this one start, or go down with it. In a line, done isn't approved.
     let stopped = match task.line {
-        Some(line) if status == "done" => !line_goes_on(c, &task)? && !line_end(c, line)?.0,
+        Some(line) if status == "done" => !line_goes_on(c, &task)? && !line_end(c, line, None)?.0,
         _ => false,
     };
     let done = status == "done" && !stopped;
@@ -861,24 +861,23 @@ fn line_open(c: &Connection, line: i64, not: Option<i64>) -> rusqlite::Result<Op
     c.query_row(sql, params![line, not], |r| r.get(0)).optional()
 }
 
-/// What to wait for, to start after a line: its last step so far, or the one it ended with. None: it ended without an approval.
-fn line_last(c: &Connection, line: i64) -> rusqlite::Result<Option<i64>> {
-    match line_open(c, line, None)? {
-        Some(id) => Ok(Some(id)),
-        None if line_end(c, line)?.0 => c.query_row("SELECT id FROM tasks WHERE line = ? AND status = 'done' ORDER BY finished_at DESC, id DESC LIMIT 1", [line], |r| r.get(0)),
-        None => Ok(None),
-    }
-}
-
 /// The task ?1 and those it waits for, however far up.
 const WAITS_FOR: &str = "WITH RECURSIVE up(id) AS (SELECT ?1 UNION SELECT t.after_id FROM tasks t JOIN up USING (id) WHERE t.after_id IS NOT NULL) SELECT id FROM up";
 
-/// `line_last` for task `me`, which came after step `after` of the line. A step that waits for `me` is work for later:
-/// what `me` was approved for still holds, and to wait for each other would be for ever.
-fn line_last_for(c: &Connection, line: i64, me: i64, after: i64) -> rusqlite::Result<Option<i64>> {
-    let last = line_last(c, line)?;
-    let later = last.map(|id| c.query_row(&format!("SELECT ?2 IN ({WAITS_FOR})"), [id, me], |r| r.get(0))).transpose()?.unwrap_or(false);
-    Ok(if later { Some(after) } else { last })
+/// `line_open` as task `me` sees it: a round that waits for `me` is work for later, and to wait for each other would be for ever.
+fn line_open_for(c: &Connection, line: i64, me: Option<i64>) -> rusqlite::Result<Option<i64>> {
+    let Some(open) = line_open(c, line, None)? else { return Ok(None) };
+    let later = me.map(|me| c.query_row(&format!("SELECT ?2 IN ({WAITS_FOR})"), [open, me], |r| r.get(0))).transpose()?.unwrap_or(false);
+    Ok((!later).then_some(open))
+}
+
+/// What to wait for, to start after a line: its last step so far, or the one it ended with. None: it ended without an approval.
+fn line_last(c: &Connection, line: i64, me: Option<i64>) -> rusqlite::Result<Option<i64>> {
+    match line_open_for(c, line, me)? {
+        Some(id) => Ok(Some(id)),
+        None if line_end(c, line, me)?.0 => c.query_row("SELECT id FROM tasks WHERE line = ? AND status = 'done' ORDER BY finished_at DESC, id DESC LIMIT 1", [line], |r| r.get(0)),
+        None => Ok(None),
+    }
 }
 
 /// Reviews of a line that ended with a verdict.
@@ -896,13 +895,13 @@ pub fn verdict_code(t: &Task) -> Option<&str> {
     t.verdict.as_ref()?["code"].as_str()
 }
 
-/// How a line stands: is it over and approved, and the words for whoever waited for it.
-fn line_end(c: &Connection, line: i64) -> rusqlite::Result<(bool, String)> {
-    if let Some(open) = line_open(c, line, None)? {
+/// How a line stands: is it over and approved, and the words for whoever waited for it. For task `me`, without the round that waits for it.
+fn line_end(c: &Connection, line: i64, me: Option<i64>) -> rusqlite::Result<(bool, String)> {
+    if let Some(open) = line_open_for(c, line, me)? {
         return Ok((false, format!("Line #{line} is still at work, on task #{open}.")));
     }
     // Its steps from the last one: what ran, and a review that never started.
-    let steps: Vec<Task> = c.prepare(&format!("{GET_TASK} WHERE t.line = ? ORDER BY t.id DESC"))?.query_map([line], task_row)?.collect::<rusqlite::Result<_>>()?;
+    let steps: Vec<Task> = c.prepare(&format!("{GET_TASK} WHERE t.line = ? AND t.status != 'queued' ORDER BY t.id DESC"))?.query_map([line], task_row)?.collect::<rusqlite::Result<_>>()?;
     let Some(last) = steps.iter().filter(|t| t.started_at.is_some()).max_by_key(|t| (t.finished_at, t.id)) else {
         return Ok((false, format!("Line #{line}: it never started.")));
     };
@@ -957,10 +956,7 @@ fn add_task(tx: &Connection, to: &str, from: &str, text: &str, origin: Option<i6
     // The server makes this work go on (the user's notes, a stronger model, the other harness).
     let old = o.continues.filter(|_| o.route.is_some() || !o.notes.is_empty());
     if let Some(line) = o.after.map(|id| line_of(tx, id)).transpose()?.flatten().filter(|l| o.line.is_none_or(|(mine, _)| mine != *l)) {
-        after = match (old, o.after) {
-            (Some(old), Some(after)) => line_last_for(tx, line, old, after)?,
-            _ => line_last(tx, line)?,
-        };
+        after = line_last(tx, line, old)?;
         if after.is_none() {
             return Err(format!("Line #{line} ended without an approval, so nothing can start after it").into());
         }
@@ -2009,8 +2005,8 @@ impl Db {
     }
 
     /// How a line stands, for whoever asked for it or waited for it.
-    pub fn line_text(&self, line: i64) -> String {
-        line_end(&self.c(), line).unwrap().1
+    pub fn line_text(&self, line: i64, me: Option<i64>) -> String {
+        line_end(&self.c(), line, me).unwrap().1
     }
 
     /// Keeps the verdict of a running step of a line; the last one counts. False if it ran no more.
@@ -2149,9 +2145,9 @@ impl Db {
             return Ok(false);
         }
         // The line it came after may have gone on since: the approval it started with doesn't cover the new work.
-        let line = "SELECT a.line, a.id FROM tasks t JOIN tasks a ON a.id = t.after_id WHERE t.id = ? AND a.line IS NOT NULL AND a.line IS NOT t.line";
-        if let Some((line, after)) = tx.query_row(line, [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()? {
-            let Some(last) = line_last_for(&tx, line, id, after)? else { return Ok(false) };
+        let line = "SELECT a.line FROM tasks t JOIN tasks a ON a.id = t.after_id WHERE t.id = ? AND a.line IS NOT NULL AND a.line IS NOT t.line";
+        if let Some(line) = tx.query_row(line, [id], |r| r.get(0)).optional()? {
+            let Some(last) = line_last(&tx, line, Some(id))? else { return Ok(false) };
             tx.execute("UPDATE tasks SET after_id = ? WHERE id = ?", [last, id])?;
         }
         tx.execute("UPDATE messages SET status = 'queued' WHERE id = ?", [id])?;
@@ -4030,7 +4026,7 @@ mod tests {
             let ready = db.ready().iter().any(|t| t.id == after);
             assert_eq!((ready, reply.is_some(), others.len()), (starts, told, 0), "{what}");
             assert_eq!(db.task(after).unwrap().status, if starts || (review && next) || (!review && next && code.is_none()) { "queued" } else { "cancelled" }, "{what}");
-            assert!(db.line_text(ids[0]).contains(says), "{what}: {}", db.line_text(ids[0]));
+            assert!(db.line_text(ids[0], None).contains(says), "{what}: {}", db.line_text(ids[0], None));
             if starts {
                 // The asker goes on with the line before that one found a place: the approval it had doesn't cover the new work.
                 // Nor one that had started, if a usage limit puts it back in the queue.
@@ -4091,6 +4087,36 @@ mod tests {
                 end(id, "done");
                 assert_eq!(db.ready().iter().map(|t| t.id).collect::<Vec<_>>(), [next], "{how}");
             }
+        }
+    }
+
+    /// While this was being published the line went on, and that round wasn't approved; the next one waits for it.
+    #[test]
+    fn a_round_nobody_approved_isnt_published() {
+        for approved in [true, false] {
+            let db = Db::open(Path::new(":memory:")).unwrap();
+            let (ann, ben) = two_bots(&db);
+            let [rev, cat] = ["Rev", "Cat"].map(|n| db.create_bot(n, "c", "s", "claude", None, false).id);
+            let steps = |text: &str, o: Options| db.add_steps(&ben, &ann, text, None, Path::new("/t"), &o, Some(&rev), None).unwrap().0.iter().map(|m| m.id).collect::<Vec<_>>();
+            let run = |id: i64, code: Option<&str>| {
+                db.start_task(id, "claude", "/t/w").unwrap();
+                if let Some(code) = code { db.set_verdict(id, &json!({ "code": code, "note": "", "at": 1 })); }
+                std::thread::sleep(std::time::Duration::from_millis(3));
+                db.finish_task(id, "done", None, true, false, false).unwrap().unwrap();
+            };
+            let ids = steps("build", Options { dir: Some("/t/w".into()), ..Default::default() });
+            run(ids[0], None);
+            run(ids[1], Some("approved"));
+            let publish = db.add_task(&cat, &ann, "publish", None, Path::new("/t"), &Options { after: Some(ids[1]), ..Default::default() }).unwrap().0.id;
+            db.start_task(publish, "claude", "/t/x").unwrap();
+            let on = |after| Options { dir: Some("/t/w".into()), continues: Some(ids[0]), after, line: Some((ids[0], false)), ..Default::default() };
+            let two = steps("two", on(None));
+            run(two[0], None);
+            run(two[1], Some(if approved { "approved" } else { "blocked" }));
+            steps("three", on(Some(publish)));
+            assert_eq!(db.requeue(publish, 3, true).unwrap(), approved);
+            assert_eq!(db.ready().iter().any(|t| t.id == publish), approved);
+            assert_eq!(db.line_text(ids[0], Some(publish)).contains(": approved after"), approved);
         }
     }
 

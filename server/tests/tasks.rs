@@ -11110,3 +11110,24 @@ fn a_task_that_changes_harness_waits_for_its_lines_new_approval() {
     std::thread::sleep(Duration::from_millis(500));
     assert!(!s.dir.join("published").exists());
 }
+
+/// A publication that found no place yet, and the line's next round after it: what it's told of the line is the approval it had.
+#[test]
+fn a_task_hears_of_the_approval_it_came_after() {
+    let s = Server::start();
+    let [a, _, _, hold] = line_bots(&s, "approved approved");
+    let d = s.bot("Dan");
+    s.script(&hold, "mark held; await free");
+    s.delegate(&a, &["--lock", "x", "Cat", "hold"]);
+    s.await_mark("held");
+    let line = s.delegate(&a, &["--repo", &s.repo("repo"), "--review", "Rev", "Ben", "build"]);
+    let publish = s.delegate(&a, &["--lock", "x", "--after", &line.to_string(), "Dan", "publish"]);
+    s.mark("go");
+    s.delivered_later(&a, line + 1);
+    let next = ["delegate", "--continue", &line.to_string(), "--review", "Rev", "--after", &publish.to_string(), "Ben", "more"];
+    until("the asker is done with the result", || s.botctl(&a, &next).output().unwrap().status.success());
+    s.mark("free");
+    s.delivered_later(&a, publish);
+    let heard = s.runs(&d)[0].clone();
+    assert!(heard.contains(&format!("Line #{line}: approved after 1 review")) && !heard.contains("still at work"), "{heard}");
+}

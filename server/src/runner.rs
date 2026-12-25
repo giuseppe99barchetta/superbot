@@ -1098,7 +1098,7 @@ impl App {
         // A continue that waited for the task it goes on with has its result in the session already.
         let before = task.as_ref().filter(|t| t.after_id != t.continues).and_then(|t| t.after_id).and_then(|id| self.db.task(id));
         let before = before.zip(task.as_ref()).map(|(t, me)| match self.db.same_request(t.origin_id, me.origin_id) {
-            true => format!("{}Result of task #{}, which this one waited for:\n{}\n\nYour task:\n", t.line.filter(|l| me.line != Some(*l)).map(|l| self.db.line_text(l) + "\n\n").unwrap_or_default(), t.id, reply_text(t.id, "done", t.result.as_deref().unwrap_or(""), None)),
+            true => format!("{}Result of task #{}, which this one waited for:\n{}\n\nYour task:\n", t.line.filter(|l| me.line != Some(*l)).map(|l| self.db.line_text(l, Some(me.id)) + "\n\n").unwrap_or_default(), t.id, reply_text(t.id, "done", t.result.as_deref().unwrap_or(""), None)),
             false => format!("Task #{}, which this one waited for, is done. Its result belongs to another request, so it isn't here.\n\nYour task:\n", t.id),
         });
         let prompt = match msg.role.as_str() {
@@ -1575,7 +1575,7 @@ impl App {
             return format!("(Reply from {from} to what you asked earlier. Tell the user what matters.)");
         };
         // Of a line they know only the first text: the others are the server's.
-        let line = task.line.map(|l| format!(" {}", self.db.line_text(l))).unwrap_or_default();
+        let line = task.line.map(|l| format!(" {}", self.db.line_text(l, None))).unwrap_or_default();
         if let Some(first) = task.line.and_then(|l| self.db.task(l)) {
             task.text = first.text;
         }
