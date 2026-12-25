@@ -365,7 +365,7 @@ fn slug(name: &str) -> String {
 async fn handle(app: &Arc<App>, tg: &Tg, update: i64, u: &Value, bridge_mid: i64) {
     if let Some(q) = u.get("callback_query") {
         // Deciding twice is harmless: the card is decided once, in the database.
-        let note = answer_button(app, tg, q);
+        let note = answer_button(app, tg, update, q);
         app.db.tg_deliver(update, None, &[]);
         if let Some(note) = note {
             let _ = call(tg, "answerCallbackQuery", &json!({ "callback_query_id": q["id"], "text": note }), 20).await;
@@ -631,10 +631,18 @@ fn route(app: &App, m: &Value, file: bool) -> (Option<(String, String)>, Option<
     let text = m["text"].as_str().or(m["caption"].as_str()).unwrap_or("").trim();
     let bots = app.db.bots();
     let (bot, text) = match text.strip_prefix('/') {
-        None => match bots.iter().find(|b| b.primary) {
-            Some(b) => (b, text),
-            None => return (None, None),
-        },
+        None => {
+            // A reply to a Bot's message is for that Bot; to anything else, for the main one.
+            let replied = m["reply_to_message"]["message_id"].as_i64().and_then(|id| app.db.tg_replied(id));
+            if replied.as_ref().is_some_and(|r| r.question.as_ref().is_some_and(|q| q["handoff"] == json!(true))) {
+                return (None, Some(Reply::Plain("Rispondi nell'app: schermo e chiavi non passano da Telegram.".into())));
+            }
+            let to = |b: &&crate::db::Bot| replied.as_ref().map_or(b.primary, |r| r.bot_id == b.id);
+            match bots.iter().find(to) {
+                Some(b) => (b, text),
+                None => return (None, None),
+            }
+        }
         Some(cmd) => {
             let (cmd, rest) = cmd.split_once(char::is_whitespace).unwrap_or((cmd, ""));
             let cmd = slug(cmd.split('@').next().unwrap_or(""));
@@ -927,8 +935,8 @@ fn recent(app: &App) -> String {
     if lines.is_empty() { "No finished tasks in the last 30 days.".into() } else { lines.join("\n") }
 }
 
-/// A button on an approval card: answers it. None if the press isn't the user's.
-fn answer_button(app: &Arc<App>, tg: &Tg, q: &Value) -> Option<String> {
+/// A button: /stop's, or one of a card, which it answers. None if the press isn't the user's.
+fn answer_button(app: &Arc<App>, tg: &Tg, update: i64, q: &Value) -> Option<String> {
     if q["from"]["id"].as_i64() != Some(tg.chat) || q["message"]["chat"]["id"].as_i64() != Some(tg.chat) {
         return None;
     }
@@ -936,8 +944,18 @@ fn answer_button(app: &Arc<App>, tg: &Tg, q: &Value) -> Option<String> {
     if let Some(at) = data.strip_prefix("stop:") {
         return Some(if at.parse::<i64>().is_ok_and(|at| (0..STOP_MS).contains(&(now() - at))) { stop_all(app) } else { "Expired: send /stop again".into() });
     }
-    let picked = data.strip_prefix("approval:").and_then(|d| d.split_once(':')).and_then(|(m, o)| Some((m.parse::<i64>().ok()?, o.parse::<u64>().ok()?)));
-    Some(match picked.and_then(|(mid, opt)| Some((app.db.message(mid)?, opt))) {
+    let card = |kind: &str| data.strip_prefix(kind).and_then(|d| d.split_once(':')).and_then(|(m, o)| Some((app.db.message(m.parse().ok()?)?, o.parse::<u64>().ok()?)));
+    if let Some((m, opt)) = card("answer:") {
+        // Screen and key cards are answered in the app: a waiting command, or a secret to save.
+        if m.question.as_ref().is_some_and(|q| q["handoff"] == json!(true)) {
+            return Some("Answer in the app".into());
+        }
+        return Some(match crate::answer_card(app, &m.bot_id, m.id, opt, Some(update)) {
+            Ok(_) => "Done".into(),
+            Err(e) => e.1,
+        });
+    }
+    Some(match card("approval:") {
         Some((m, opt)) => match app.answer_approval(&m.bot_id, m.id, opt) {
             Ok(_) => "Done".to_string(),
             Err(e) => e,
@@ -1058,6 +1076,8 @@ fn files_to_send(text: &str) -> (String, Vec<String>) {
 fn outgoing(app: &App, m: &Message, request: Option<&Message>) -> Option<(String, Option<Value>, Vec<String>)> {
     let q = m.question.as_ref();
     let approval = q.is_some_and(|q| q["approval"] == json!(true) && q["picked"].is_null());
+    // Screen and key cards (handoff) stay in the app.
+    let choice = q.filter(|q| q["approval"] != json!(true) && q["handoff"] != json!(true) && q["picked"].is_null()).and_then(|q| q["options"].as_array());
     let from_tg = request.is_some_and(|r| r.role == "user" && now() - r.created_at < FOLLOW_MS && app.db.came_from_telegram(r.id));
     if !from_tg && !(approval && settings::get(&app.db, "telegram_approvals") == 1) {
         return None;
@@ -1071,16 +1091,23 @@ fn outgoing(app: &App, m: &Message, request: Option<&Message>) -> Option<(String
         } else {
             let options = q["options"].as_array().into_iter().flatten().enumerate();
             let options: Vec<String> = options.map(|(i, o)| format!("{}. {}", i + 1, o.as_str().unwrap_or(""))).collect();
-            format!("{title}\n{}\n(Answer in the app.)", options.join("\n"))
+            let how = if choice.is_some() { "(Tap a choice, or reply to this message in your own words.)" } else { "(Answer in the app.)" };
+            format!("{title}\n{}\n{how}", options.join("\n"))
         }
     });
     let card = html::escape(card.as_deref().unwrap_or("").trim());
     let (said, files) = if from_tg { files_to_send(&m.text) } else { (m.text.clone(), vec![]) };
     let text = [html::to_html(said.trim()), card].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
-    let buttons = approval.then(|| {
-        let b = |i: usize, t: &str| json!({ "text": t, "callback_data": format!("approval:{}:{i}", m.id) });
-        json!({ "inline_keyboard": [[b(0, "Approve"), b(1, "Deny")]] })
-    });
+    let b = |kind: &str, i: usize, t: &str| json!({ "text": t, "callback_data": format!("{kind}:{}:{i}", m.id) });
+    let buttons = if approval {
+        Some(json!({ "inline_keyboard": [[b("approval", 0, "Approve"), b("approval", 1, "Deny")]] }))
+    } else {
+        // One a row, numbered as in the text: a long one is cut on screen.
+        choice.map(|o| {
+            let row = |(i, o): (usize, &Value)| json!([b("answer", i, &format!("{}. {}", i + 1, o.as_str().unwrap_or("").chars().take(60).collect::<String>()))]);
+            json!({ "inline_keyboard": o.iter().enumerate().map(row).collect::<Vec<_>>() })
+        })
+    };
     // Only files: no label alone.
     let text = if text.is_empty() { text } else { html::escape(&label) + &text };
     Some((text, buttons, files))
@@ -1116,7 +1143,7 @@ async fn send(app: &App, tg: &Tg, id: i64, text: String, markup: Option<String>,
 /// Records how sending part `id` went. Again later only when it surely didn't arrive; when unsure, never.
 async fn settle(app: &App, id: i64, result: Result<Value, Fail>, what: &str) {
     let f = match result {
-        Ok(_) => return app.db.tg_set(id, "sent"),
+        Ok(sent) => return app.db.tg_sent(id, sent["message_id"].as_i64().unwrap_or(0)),
         Err(f) => f,
     };
     app.db.tg_set(id, match f {
@@ -1428,7 +1455,7 @@ mod tests {
         let b = app.db.create_bot("Main", "#000", "circle", "pi", None, true);
         let r = app.db.add_routine(&b.id, "r", "0 9 * * *", "do", "always");
         let tg = Tg { token: String::new(), chat: 42, base: String::new(), stt: None };
-        let press = |from: i64, data: String| answer_button(&app, &tg, &json!({ "from": { "id": from }, "message": { "chat": { "id": 42 } }, "data": data }));
+        let press = |from: i64, data: String| answer_button(&app, &tg, 0, &json!({ "from": { "id": from }, "message": { "chat": { "id": 42 } }, "data": data }));
         assert!(press(7, format!("stop:{}", now())).is_none(), "only the user");
         assert!(press(42, format!("stop:{}", now() - STOP_MS - 1)).unwrap().starts_with("Expired"));
         assert!(press(42, "stop:x".into()).unwrap().starts_with("Expired"));
@@ -1894,5 +1921,85 @@ mod tests {
         let (msg, _) = handled(&app, &tg, update(3, json!({ "caption": "Approve", "document": { "file_id": "f", "file_name": "a.txt" } }))).await;
         assert!(msg.unwrap().text.starts_with(&format!("{PREFIX}Approve\nAttachment: a.txt")));
         assert!(app.db.open_cards(&b.id, now()).iter().any(|c| c["id"] == json!(card.id) && c["picked"].is_null()), "still open");
+    }
+
+    /// What arrives for a reply to the Telegram message `to`.
+    fn reply(id: i64, to: i64, text: &str) -> Value {
+        update(id, json!({ "text": text, "reply_to_message": { "message_id": to } }))
+    }
+
+    /// Queues a Bot's bubble and marks its parts as sent, as Telegram's message `mid`.
+    fn delivered(app: &App, m: &Message, mid: i64) {
+        app.db.tg_queue(m.id, &["x".into()], None, &[]);
+        let (id, ..) = app.db.tg_next().unwrap();
+        app.db.tg_sent(id, mid);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_choice_card_is_answered_by_a_button_once() {
+        let app = app("choice");
+        let b = app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        let (asked, _) = answered(&app, "hi");
+        let q = json!({ "title": "Which?", "options": ["A", "B"] });
+        let older = app.db.add_message(&b.id, "bot", "", Some(&q), false, None);
+        let card = app.db.add_bubble(&b.id, Some(asked.id), "", Some(&q), false).unwrap();
+        let (text, buttons, _) = outgoing(&app, &card, Some(&asked)).unwrap();
+        assert!(text.contains("1. A") && !text.contains("Answer in the app"), "{text}");
+        assert_eq!(buttons.unwrap()["inline_keyboard"][1][0]["callback_data"], format!("answer:{}:1", card.id));
+        let tg = Tg { token: String::new(), chat: 42, base: String::new(), stt: None };
+        let press = |update: i64, from: i64| {
+            app.db.tg_store(&[(update, "{}".into())], update + 1).unwrap();
+            answer_button(&app, &tg, update, &json!({ "from": { "id": from }, "message": { "chat": { "id": 42 } }, "data": format!("answer:{}:1", card.id) }))
+        };
+        assert!(press(5000, 7).is_none(), "only the user");
+        assert_eq!(press(5001, 42).unwrap(), "Done");
+        let answer = app.db.message(app.db.last_id()).unwrap();
+        let answer = (answer.id.saturating_sub(3)..=answer.id).rev().filter_map(|i| app.db.message(i)).find(|m| m.role == "user").unwrap();
+        assert_eq!((answer.text.as_str(), answer.reply_to, answer.thread), ("B", Some(card.id), card.thread));
+        assert!(app.db.came_from_telegram(answer.id), "what the Bot says next goes back to Telegram");
+        assert!(app.db.open_cards(&b.id, now()).iter().any(|c| c["id"] == json!(older.id) && c["picked"].is_null()), "the other card stays open");
+        assert_eq!(press(5002, 42).unwrap(), "This card was already answered");
+        assert_eq!(app.db.bots().len(), 1);
+    }
+
+    #[test]
+    fn screen_and_key_cards_stay_in_the_app() {
+        let app = app("handoff-card");
+        let b = app.db.create_bot("Main", "#000", "circle", "pi", None, true);
+        let (asked, _) = answered(&app, "hi");
+        for q in [json!({ "title": "Log in", "options": ["Done"], "handoff": true }), json!({ "title": "Key", "options": ["Saved"], "handoff": true, "secret": "K" })] {
+            let card = app.db.add_bubble(&b.id, Some(asked.id), "", Some(&q), false).unwrap();
+            let (text, buttons, _) = outgoing(&app, &card, Some(&asked)).unwrap();
+            assert!(buttons.is_none() && text.contains("(Answer in the app.)"), "{text}");
+            app.db.tg_store(&[(6000 + card.id, "{}".into())], 6001 + card.id).unwrap();
+            let tg = Tg { token: String::new(), chat: 42, base: String::new(), stt: None };
+            let press = json!({ "from": { "id": 42 }, "message": { "chat": { "id": 42 } }, "data": format!("answer:{}:0", card.id) });
+            assert_eq!(answer_button(&app, &tg, 6000 + card.id, &press).unwrap(), "Answer in the app");
+            delivered(&app, &card, 900 + card.id);
+            let (deliver, said) = route(&app, &json!({ "text": "sk-123", "reply_to_message": { "message_id": 900 + card.id } }), false);
+            assert!(deliver.is_none() && matches!(said, Some(Reply::Plain(_))), "a key typed there reaches no Bot");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reply_goes_to_the_bot_that_wrote_in_its_thread() {
+        let app = app("reply-to");
+        let main = app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        let other = app.db.create_bot("Other", "#000", "circle", "nope", None, false);
+        let q = json!({ "title": "Which?", "options": ["A", "B"] });
+        let card = app.db.add_message(&other.id, "bot", "", Some(&q), false, None);
+        delivered(&app, &card, 77);
+        let tg = Tg { token: String::new(), chat: 42, base: String::new(), stt: None };
+        let (msg, _) = handled(&app, &tg, reply(1, 77, "neither, do C")).await;
+        let msg = msg.unwrap();
+        assert_eq!((msg.bot_id.as_str(), msg.reply_to, msg.thread), (other.id.as_str(), Some(card.id), card.thread));
+        assert!(msg.text.ends_with("neither, do C") && app.db.came_from_telegram(msg.id));
+        assert!(!app.db.open_cards(&other.id, now()).iter().any(|c| c["id"] == json!(card.id) && c["picked"].is_null() && c["closedAt"].is_null()), "closed");
+        let (msg, _) = handled(&app, &tg, reply(2, 12345, "hello")).await;
+        let msg = msg.unwrap();
+        assert_eq!((msg.bot_id.as_str(), msg.reply_to, msg.thread), (main.id.as_str(), None, msg.id), "a reply to anything else is as before");
+        let (msg, _) = handled(&app, &tg, reply(3, 77, "/main you decide")).await;
+        let msg = msg.unwrap();
+        assert_eq!((msg.bot_id.as_str(), msg.reply_to), (main.id.as_str(), None), "a name wins");
     }
 }

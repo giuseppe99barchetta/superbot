@@ -711,7 +711,7 @@ pub(crate) const OPEN_CARD: &str = "m.role = 'bot' AND m.question IS NOT NULL AN
       WHEN m.id <= coalesce((SELECT value FROM kv WHERE key = 'threads_since'), 0)
         THEN NOT EXISTS (SELECT 1 FROM messages u WHERE u.bot_id = m.bot_id AND u.role = 'user' AND u.id > m.id)
       ELSE NOT EXISTS (SELECT 1 FROM messages u WHERE u.thread_id = m.thread_id AND u.id > m.id AND u.role = 'user' AND u.bot_id = m.bot_id)
-        AND NOT EXISTS (SELECT 1 FROM telegram_in t CROSS JOIN messages u ON u.id = t.message_id WHERE t.message_id > m.id AND u.bot_id = m.bot_id) END";
+        AND NOT EXISTS (SELECT 1 FROM telegram_in t CROSS JOIN messages u ON u.id = t.message_id WHERE t.message_id > m.id AND u.bot_id = m.bot_id AND u.reply_to IS NULL) END";
 
 /// How long an approval for a whole request lasts. The web says it too (`WORK` in confirm.svelte.ts).
 pub const WORK_DAYS: i64 = 3;
@@ -1265,6 +1265,9 @@ impl Db {
         // A file to send instead of the text; NULL on every older row, which stays text. A rollback ignores it.
         let _ = c.execute("ALTER TABLE telegram_out ADD COLUMN file TEXT", []);
         c.prepare("SELECT file FROM telegram_out LIMIT 0")?;
+        // Telegram's id of a sent part, to know what a reply is to. A rollback ignores it.
+        let _ = c.execute("ALTER TABLE telegram_out ADD COLUMN mid INTEGER", []);
+        c.prepare("SELECT mid FROM telegram_out LIMIT 0")?;
         // Tokens used, one row per harness run (chats too). No foreign keys: it outlives a deleted Bot.
         c.execute_batch(
             "CREATE TABLE IF NOT EXISTS usage (id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id TEXT NOT NULL, task_id INTEGER, harness TEXT NOT NULL,
@@ -2838,7 +2841,7 @@ impl Db {
             "WITH card AS (SELECT m.*, coalesce(json_extract(m.question, '$.answeredAt'), json_extract(m.question, '$.expiredAt')) AS over, {OPEN_CARD} AS open
                FROM messages m WHERE m.role = 'bot' AND m.question IS NOT NULL AND m.created_at <= ?3),
              done AS (SELECT *, CASE WHEN over IS NULL AND NOT open THEN coalesce((SELECT u.created_at FROM messages u WHERE u.bot_id = card.bot_id AND u.role = 'user' AND u.id > card.id
-                 AND (u.thread_id = card.thread_id OR card.id <= coalesce((SELECT value FROM kv WHERE key = 'threads_since'), 0) OR u.id IN (SELECT message_id FROM telegram_in)) ORDER BY u.id LIMIT 1),
+                 AND (u.thread_id = card.thread_id OR card.id <= coalesce((SELECT value FROM kv WHERE key = 'threads_since'), 0) OR (u.reply_to IS NULL AND u.id IN (SELECT message_id FROM telegram_in))) ORDER BY u.id LIMIT 1),
                  created_at) END AS closed FROM card)
              SELECT * FROM (SELECT id, bot_id, question, created_at, thread_id, closed FROM done WHERE coalesce(over, closed, ?2) >= ?2 AND {IN_CHAT} ORDER BY id DESC LIMIT 1000) ORDER BY id"
         ))?;
@@ -3043,7 +3046,12 @@ impl Db {
             return None;
         }
         let msg = msg.map(|(bot, text)| {
-            let m = insert_message(&t, &New { bot, role: "user", text, status: Some("queued"), ..Default::default() }).unwrap();
+            // A reply to a message of this Bot goes on in its thread.
+            let sql = "SELECT m.id FROM telegram_in i JOIN telegram_out o ON o.mid = json_extract(i.body, '$.message.reply_to_message.message_id')
+                JOIN messages m ON m.id = o.source WHERE i.update_id = ? AND m.bot_id = ?";
+            let reply_to: Option<i64> = t.query_row(sql, params![update, bot], |r| r.get(0)).optional().unwrap();
+            let thread = thread_of(&t, reply_to).unwrap();
+            let m = insert_message(&t, &New { bot, role: "user", text, status: Some("queued"), reply_to, thread, ..Default::default() }).unwrap();
             t.execute("UPDATE telegram_in SET message_id = ? WHERE update_id = ?", params![m.id, update]).unwrap();
             m
         });
@@ -3052,6 +3060,18 @@ impl Db {
         }
         t.commit().unwrap();
         Some(msg)
+    }
+
+    /// The message `id` is the user's, from this update: what follows from it goes back to Telegram.
+    pub fn tg_came(&self, update: i64, id: i64) {
+        self.c().execute("UPDATE telegram_in SET message_id = ? WHERE update_id = ?", params![id, update]).unwrap();
+    }
+
+    /// The Bot's message that Telegram's message `mid` shows.
+    pub fn tg_replied(&self, mid: i64) -> Option<Message> {
+        let c = self.c();
+        let id = c.query_row("SELECT source FROM telegram_out WHERE mid = ? AND source IS NOT NULL", [mid], |r| r.get(0)).optional().unwrap()?;
+        get_message(&c, id).ok()
     }
 
     /// Did this message come from Telegram?
@@ -3108,6 +3128,11 @@ impl Db {
     /// "sending", "sent", "uncertain" (may have arrived: check by hand), "failed" (refused), or back to "pending".
     pub fn tg_set(&self, id: i64, state: &str) {
         self.c().execute("UPDATE telegram_out SET state = ? WHERE id = ?", params![state, id]).unwrap();
+    }
+
+    /// Part `id` arrived, as Telegram's message `mid`.
+    pub fn tg_sent(&self, id: i64, mid: i64) {
+        self.c().execute("UPDATE telegram_out SET state = 'sent', mid = ? WHERE id = ?", params![mid, id]).unwrap();
     }
 
     /// At start: a part being sent when botd stopped may have arrived. Never sent again.

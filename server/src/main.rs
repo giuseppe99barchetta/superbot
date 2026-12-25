@@ -959,7 +959,8 @@ fn card_closed(q: &Value) -> ApiError {
 }
 
 /// Answers a choice or handoff card for the user: straight to the Bot that waits on it, else as a new message.
-fn answer_card(app: &AppState, bot: &str, mid: i64, option: u64) -> Result<db::Message, ApiError> {
+/// `update`: the Telegram button press that answers.
+fn answer_card(app: &AppState, bot: &str, mid: i64, option: u64, update: Option<i64>) -> Result<db::Message, ApiError> {
     let q = match app.db.pick_question(bot, mid, option) {
         Settle::Missing => return Err(bad("No such card or option")),
         Settle::Already(q) => return Err(card_closed(&q)),
@@ -969,6 +970,10 @@ fn answer_card(app: &AppState, bot: &str, mid: i64, option: u64) -> Result<db::M
     let text = q["options"][option as usize].as_str().unwrap_or_default().to_string();
     let waiter = app.take_handoff(mid);
     let msg = app.db.add_answer(bot, &text, mid, if waiter.is_some() { "done" } else { "queued" });
+    // Before the Bot starts, so that what it says goes back there.
+    if let Some(u) = update {
+        app.db.tg_came(u, msg.id);
+    }
     app.push_message(&msg);
     match waiter {
         Some(tx) => drop(tx.send(text)),
@@ -1029,7 +1034,7 @@ async fn send_message(State(app): State<AppState>, Path(id): Path<String>, Exten
         if option == 0 && app.db.message(mid).and_then(|m| m.question).is_some_and(|q| q["secret"].is_string()) {
             return Err(bad("Save the secret in the app: that answers this card"));
         }
-        return Ok((StatusCode::ACCEPTED, Json(json!(answer_card(&app, &id, mid, option)?))));
+        return Ok((StatusCode::ACCEPTED, Json(json!(answer_card(&app, &id, mid, option, None)?))));
     }
     let text = v["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("Text is required"))?;
     let text: String = text.chars().take(100_000).collect();
