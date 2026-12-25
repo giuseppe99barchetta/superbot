@@ -39,7 +39,7 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
   - **While its card is open only its people are lit**: the others fade in the drawing, never their words, and the lines are the request's own. With nothing open, or only a hidden Bot at it, nobody fades.
   - "Nothing is open" isn't "finished": the server doesn't say when a request is. What failed, or a review that asked for changes or a decision, is told until that Bot does something more of it, or somebody reviews it again.
   - It has no title: a request's title is the user's own words, and those stay in the chat.
-- **Wall mode, for a second monitor**: full screen with no commands, the time, and the view that goes slowly to who starts, waits, stops or ends (one at a time, who needs you first, 15 s each), then back to the whole office.
+- **Wall mode, for a second monitor**: full screen with no commands, the time, and the view that goes slowly to who starts, waits, stops or ends (one at a time, who needs you first, 15 s each), and back to the whole office for 15 s after each one.
   - **Only who works and who waits is on it**: names, rooms, bubbles. No titles, no words of anybody, no Bot's screen, no letters, no labels of the things, and the battery is empty as when it isn't known. Messages wait until you leave. A shortcut leaves it before it opens anything.
   - **Esc or a tap anywhere leaves**, and nothing in it acts. The button that says so hides after 5 s and comes back when the mouse moves or a key is pressed.
   - **It is a view, not a lock**: one tap and the whole app is there, signed in as you. On a tablet that others can reach it needs a read-only access first, which doesn't exist.

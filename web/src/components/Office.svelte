@@ -199,7 +199,7 @@
   let time = $state(""), hint = $state(false), hiding: ReturnType<typeof setTimeout> | undefined;
   /** The way out shows for a while, whenever somebody is there. */
   function stir() { hint = true; clearTimeout(hiding); hiding = setTimeout(() => (hint = false), 5000); }
-  function enterWall() { if (replay) toLive(); if (store.peek) store.closeSide(); wall = true; if (!full) void fullscreen(); }
+  function enterWall() { if (replay) toLive(); if (store.peek) store.closeSide(); wall = true; if (!full) void fullscreen().then(() => { if (!wall) leave(); }); } // left before the browser gave the full screen
   function leave() { wall = full = false; if (document.fullscreenElement) void document.exitFullscreen(); }
   $effect(() => {
     if (!wall) return;
@@ -218,16 +218,18 @@
   // The view goes slowly to who starts, waits, stops or ends, one at a time and who needs you first, then back to the whole office.
   let before: Record<string, Status> | null = null, scene: ReturnType<typeof setTimeout> | undefined;
   const wanted = new Set<string>();
+  let close = false; // between two Bots always the whole office: who waits for you is never out of sight for long
   function film() {
-    const id = view ? urgent(view.bots, view.st).find((b) => wanted.has(b.id) && !resting(view.st[b.id].st))?.id : undefined;
-    wanted.clear();
-    cam?.glide(() => (id ? cam!.near(id) : cam!.fit(true)));
-    scene = id ? setTimeout(film, 15_000) : undefined;
+    const back = close, id = !back && view ? urgent(view.bots, view.st).find((b) => wanted.has(b.id) && !resting(view.st[b.id].st))?.id : undefined;
+    if (!back) wanted.clear();
+    close = !!id;
+    if (id || back) cam?.glide(() => (id ? cam!.near(id) : cam!.fit(true)));
+    scene = id || back ? setTimeout(film, 15_000) : undefined;
   }
   $effect(() => {
     if (!wall || held || calm || !view) {
       before = null; wanted.clear();
-      if (scene) { clearTimeout(scene); scene = undefined; if (wall) cam?.fit(true); }
+      if (scene) { clearTimeout(scene); scene = undefined; close = false; if (wall) cam?.fit(true); }
       return;
     }
     const was = before;
@@ -319,6 +321,8 @@
   .of-clock { position: absolute; z-index: 5; right: max(20px, env(safe-area-inset-right)); bottom: max(14px, env(safe-area-inset-bottom)); margin: 0; padding: 4px 14px; border-radius: var(--r-sm); color: var(--paper); background: color-mix(in srgb, var(--ink) 85%, transparent); font-size: clamp(26px, 3cqi, 56px); font-weight: var(--w-bold); font-variant-numeric: tabular-nums; line-height: 1.2; pointer-events: none; }
   .of-leave { position: absolute; z-index: 5; left: max(20px, env(safe-area-inset-left)); bottom: max(14px, env(safe-area-inset-bottom)); min-height: var(--tap); height: auto; padding-block: 8px; display: grid; justify-items: start; line-height: 1.3; box-shadow: var(--float); transition: opacity var(--motion-enter); } .of-leave span { font-size: var(--t-xs); font-weight: var(--w-reg); }
   .is-idle .of-leave { opacity: 0; }
+  /* Read from further away: the words grow with the drawing. */
+  .is-wall :is(.nm, .bub) { scale: clamp(1, calc(var(--s, 1) / 2.4), 2); transform-origin: 50% 0; } .is-wall :is(.bub, li:global([data-up]) .nm) { transform-origin: 50% 100%; }
   .of-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; min-height: 60px; padding: 8px 12px 8px 24px; }
   .of-head h1 { margin: 0; font-size: var(--t-2xl); font-weight: var(--w-bold); letter-spacing: -.02em; line-height: var(--lh-tight); }
   .of-shift { margin: 0; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: var(--t-sm); color: var(--fg-dim); }
