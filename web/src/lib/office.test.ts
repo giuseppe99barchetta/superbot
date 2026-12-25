@@ -25,9 +25,9 @@ test("how long is told only after a quarter of an hour of the same work, never o
 });
 
 test("a job handed on: whose it was, how it ended and how to read it; with no title only its number", () => {
-  assert.equal(handOn(403, "Build bulk import", false, "Developer"), 'Go on from task #403, "Build bulk import", done by Developer. Read its result first: botctl task 403.');
-  assert.equal(handOn(403, "Build bulk import", true, "Developer"), 'Go on from task #403, "Build bulk import", which failed for Developer. Read why first: botctl task 403.');
-  assert.equal(handOn(403, null, false, "Developer"), "Go on from task #403, done by Developer. Read its result first: botctl task 403.");
+  assert.equal(handOn(403, "Build bulk import", false, "Developer"), 'Go on from task #403, "Build bulk import", done by Developer. Read its result first: botctl task 403');
+  assert.equal(handOn(403, "Build bulk import", true, "Developer"), 'Go on from task #403, "Build bulk import", which failed for Developer. Read why first: botctl task 403');
+  assert.equal(handOn(403, null, false, "Developer"), "Go on from task #403, done by Developer. Read its result first: botctl task 403");
 });
 
 test("a word of the server becomes a state; an unknown one is never coding", () => {

@@ -134,11 +134,12 @@
     const j = picked;
     store.handOn(x.id, handOn(j.task!, task(j.task)?.title, j.st === "fail", b!.name), store.projectOf(j.thread));
     taker = x.id;
+    store.leftChanges.start(); // from here: `close` comes later, and the second of a double tap may come first
     dialog?.close();
   }
   /** Its card opens only once the window is closed: on a phone the window has its own entry for Back, which goes first. */
   function shut() {
-    handing = null; hold.start();
+    handing = null; hold.start(); store.leftChanges.start();
     if (taker) { handed = taker; store.openCard(taker); }
   }
 

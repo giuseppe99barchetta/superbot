@@ -103,6 +103,8 @@
   $effect(() => {
     const s = (stage = new Stage(cv!, place)), c = (cam = new Camera(box!, world!, s, () => { zoom = [c.k, ...c.range]; place(); })), off = new AbortController(), { signal } = off;
     const drag = c.listen(signal, ".of-card, .of-tools, .is-wall *");
+    // The second of a double tap that closed a window of the card: it neither takes the focus nor closes or changes what came up.
+    for (const x of ["mousedown", "click"]) box!.addEventListener(x, (e) => { if (store.leftChanges.on) { e.preventDefault(); e.stopPropagation(); } }, { signal, capture: true });
     box!.addEventListener("click", (e) => {
       const on = e.target as Element;
       if (wall) return leave(); // the button too: it has no click of its own
