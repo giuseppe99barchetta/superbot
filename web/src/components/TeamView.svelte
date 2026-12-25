@@ -43,7 +43,7 @@
       </button>{/if}
       <div class="team-activity">
         {#if state === "wait"}<p>{s.ask?.title ?? "Waiting for your input"}</p>
-        {:else if state === "err"}<p>{s.last?.st === "fail" ? s.last.error || s.last.title : "Last answer failed"}</p>
+        {:else if state === "err"}<p>{s.last?.st === "fail" && (past || !s.last.dismissed) ? s.last.error || s.last.title : "Last answer failed"}</p>
         {:else if running.length}<p>{running[0].title}{!past && running[0].phase ? ` · ${running[0].phase}` : ""}</p>
         {:else if past || store.bridgeProject}<p>{s.jobs.length ? "In its chat" : s.last ? `Last: ${s.last.title}` : "Nothing yet"}</p>
         {:else}<p>{activity(bot) || bot.preview || "Ready for work"}</p>{/if}
