@@ -10255,6 +10255,7 @@ fn a_message_starts_beside_a_run_that_only_waits() {
     assert!(!s.ended(one), "it goes on");
     let view = s.view(&a);
     assert_eq!((&view["run"], &view["active"], &view["aside"][0]["run"], &view["aside"][0]["title"], &view["aside"][0]["status"]), (&json!(two), &json!(2), &json!(one), &json!("build it"), &json!("Waiting for a background command")));
+    assert!(view["aside"][0]["does"].is_string() && view["aside"][0]["doesSince"].as_i64() > Some(0), "a page opened now knows what it does: {}", view["aside"][0]);
     let args = &s.args(&a)[1];
     let copy = s.starts(&a)[1].1.clone();
     assert!(copy != first && args.contains(&format!("--resume {first} --fork-session --session-id {copy}")), "{args}");

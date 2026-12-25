@@ -1,6 +1,6 @@
 # 0030: The Office
 
-Date: 2026-12-24, amended 2026-12-25 (no longer read-only). Status: proposed (prototype). Off by default.
+Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot). Status: proposed (prototype). Off by default.
 
 ## Context
 
@@ -24,6 +24,12 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
   - **A file only waits in the draft or the note**, from the button or dropped on a person. Sending is always a gesture of its own.
   - **The screen is in the card and nowhere else**: it can show private things, so never in the scene. It is read every 15 s while the card is open; one that is off stays off until you press "Open screen".
   - The Bridge stays complete: the Office is never the only way to do something.
+- **Six things of the rooms tell something true** (`lib/officethings.ts`, pure, with tests): the board the queue, the battery the usage left, the racks the machine, the calendar the next routine, the little house the last backup, the bookcase the jobs finished in 24 hours. Six at most.
+  - **Quiet when all is well**: still and mute. The label shows by the pointer, the focus or a tap, and by itself only when something is wrong. A tap opens a card with the details and the way to the full view.
+  - **What isn't known is said to be unknown**: an empty battery, no estimate; a window that began again after its last reading isn't known either.
+  - **No new route and no new timer.** They use what the app already reads. Only the routines are asked for, once for each Bot when the Office opens, then when a routine changes or one is due; the CPU only while the card of the racks is open.
+  - Looking back (ADR 0034) only the queue and the finished jobs are there: the rest isn't kept.
+- **Each job of a Bot at work shows**: one word and one sign for each in its bubble (up to three; with more, two and "+2"), only the signs on a small screen; in the card each job has its own facts. A run that stepped aside (ADR 0032) tells what it does from the first load: `aside` in a Bot's view has `does` and `doesSince`.
 
 ## Limits
 
@@ -32,6 +38,8 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
 - On a small screen the names are cut to the first one, and where two lines don't fit the role is only in the card.
 - A short tool stays on for 0.9 s, or it could not be read.
 - Whom a Bot waits for is named only when there is one possible answer.
+- The machine's numbers are as old as the app's own look at them (a minute), the usage 5 minutes. A routine that failed or was missed calls for a day.
+- A person at the meeting table can stand in front of part of the board.
 - A failed job shows for an hour, then the Bot rests. A retry of the model's API shows as work, not as a limit.
 - Tokens of a job are known when it ends. The context is known for Claude only, with no percentage: its size isn't.
 - 17 desks (20 on a phone). More Bots than that stay in the lounge, and beyond its 7 places they stand on the same spot; "Everyone" lists them all.

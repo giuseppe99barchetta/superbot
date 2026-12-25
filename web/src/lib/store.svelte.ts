@@ -408,6 +408,7 @@ export class Store {
   usageOpen = $state(false);
   // The Office (ADR 0030): tasks that changed status while it was on show, and its card: `peek`, a Bot or EVERYONE.
   moved: Moved[] = [];
+  plans = $state<Record<string, Routine[]> | null>(null); // each Bot's routines, for its calendar; null: not read, or they couldn't be
   part = $state<Part>("map");
   taskFilter = $state<{ st: "" | "run" | "queued" | "fail" | "done"; bot: string; week: boolean }>({ st: "", bot: "", week: false });
   onlyProject = $state(""); // the project chosen on the Bridge, or "none"; not saved
@@ -539,6 +540,7 @@ export class Store {
         if (this.view === "bridge") this.refresh(this.fetchDay);
         break;
       case "routine": {
+        if (this.view === "office") void this.fetchPlans();
         if (e.botId !== this.details.bot) return;
         const known = this.details.routines?.find((r) => r.id === e.id);
         if (known) {
@@ -639,9 +641,10 @@ export class Store {
         this.harnesses = state.harnesses;
         this.defaultHarness = state.defaultHarness;
         this.bots = state.bots;
+        if (this.view === "office") void this.fetchPlans();
         this.paused = state.paused;
         this.#setOffice(!!state.office);
-        for (const b of state.bots) if (b.run && b.does) this.doing[b.run] = heard(undefined, { does: b.does, since: b.doesSince ?? 0 }, 0);
+        for (const b of state.bots) for (const r of [b, ...(b.aside ?? [])]) if (r.run && r.does) this.doing[r.run] = heard(undefined, { does: r.does, since: r.doesSince ?? 0 }, 0);
         ids.forEach((id, i) => { this.messages[id] = lists[i]; delete this.stops[`chat-${id}`]; });
         for (const m of lists.flat()) if (m.question?.picked != null) delete this.answering[m.id];
         for (const b of state.bots) this.drafts[b.id] = b.draft;
@@ -1376,8 +1379,14 @@ export class Store {
   /** When this browser last had SuperBot on show, if it was half an hour ago or more: "While you were away" starts there. */
   awayFrom = $state<number | null>(null);
   #cameBack() { const t = Number(ls.get("seen")); if (t && Date.now() - t >= 1_800_000) this.awayFrom = t; }
+  /** Never fails: without them the calendar says so. */
+  fetchPlans = async () => {
+    const n = ++this.#plansRead, ids = this.bots.map((b) => b.id), lists = await Promise.all(ids.map(api.getRoutines)).catch(() => null);
+    if (n === this.#plansRead) this.plans = ids.length && lists?.every(Array.isArray) ? Object.fromEntries(ids.map((id, i) => [id, lists[i]])) : null;
+  };
+  #plansRead = 0;
   /** What the Office needs when it opens; after that the updates keep it. */
-  async loadOffice() { this.moved = []; await Promise.all([this.loadBoard(), this.loadDay(), this.loadNight()]); }
+  async loadOffice() { this.moved = []; void this.fetchPlans(); await Promise.all([this.loadBoard(), this.loadDay(), this.loadNight()]); }
   /** Stops the job that runs and leaves night work off. */
   async stopNight() {
     try { await api.putSettings({ night_mode: 0 }); } catch (err) { this.toast(`Couldn't stop night work: ${message(err)}`); return false; }

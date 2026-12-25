@@ -5,18 +5,20 @@
   import { tick, untrack } from "svelte";
   import type { Attachment } from "svelte/attachments";
   import { store, EVERYONE } from "../lib/store.svelte.ts";
-  import { getUsage, patchBot } from "../lib/api.ts";
+  import { getLoad, getUsage, patchBot } from "../lib/api.ts";
   import { move } from "../lib/motion.ts";
   import { duration, HARNESS_NAMES, hhmm, modelName, shortly, tokens } from "../lib/format.ts";
   import { midnight } from "../lib/today.ts";
   import { newName } from "../lib/names.ts";
   import { Hold } from "../lib/hold.svelte.ts";
-  import { called, deptOf, inFull, noteRun, type View } from "../lib/office.ts";
+  import { called, deptOf, inFull, jobState, noteRun, STATES, type View } from "../lib/office.ts";
   import { person, sign } from "../lib/officeart.ts";
   import { ROOMS } from "../lib/officemap.ts";
   import { POSE } from "../lib/officestage.ts";
+  import { system, type Thing } from "../lib/officethings.ts";
+  import { health } from "../lib/health.svelte.ts";
   import type { Job } from "../lib/bridge.ts";
-  import type { Bot, UsageRow } from "../lib/types.ts";
+  import type { Bot, LoadView, UsageRow } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
   import Notes from "./Notes.svelte";
   import OfficeSay from "./OfficeSay.svelte";
@@ -24,22 +26,42 @@
   import RunActs from "./RunActs.svelte";
   import ScreenShot from "./ScreenShot.svelte";
 
-  let { id, view }: { id: string; view: View } = $props();
+  let { id, view, thing: told }: { id: string; view: View; /** What it says, when it is about a thing. */ thing?: Thing } = $props();
   const { d, bots, st } = $derived(view), gone = $derived(!!view.past); // looking back: what was, and nothing that acts
   const face = (b: Bot): Attachment<HTMLCanvasElement> => (c) => {
     const s = st[b.id].st, g = c.getContext("2d")!;
     g.clearRect(0, 0, 32, 32); g.drawImage(person(b, { gear: deptOf(b), lead: b.primary, eyes: POSE[s][1], off: s === "offline" }), 0, -4);
   };
 
+  // ---- A thing of the room ----
+  let load = $state<LoadView | null>(null);
+  $effect(() => { if (id === "#system" && health.data?.system) getLoad(1).then((v) => (load = v), () => (load = null)); }); // the CPU is only told there; again with the app's own look at the health
+  const thing = $derived(told?.id === "#system" ? system(health.data, load) : told);
+  /** The full view of it: the Office is never the only way. */
+  const whole = $derived.by((): [string, () => void] | null => {
+    switch (thing?.id) {
+      case "#queue": return ["Open Tasks", () => move("view", () => store.bridge("tasks", { st: "queued" }))];
+      case "#done": return ["Open Tasks", () => move("view", () => store.bridge("tasks", { st: "done" }))];
+      case "#quota": return ["Open today's usage", () => move("view", () => store.openUsage())];
+      case "#system": return health.data?.system ? ["Open System", () => store.openSettings("system")] : null;
+      case "#backup": return store.password ? ["Open Backup", () => store.openSettings("backup")] : null;
+      default: return null;
+    }
+  });
+
   const b = $derived(bots.find((x) => x.id === id)), s = $derived(st[id]);
   const task = (n: number | null | undefined) => d.tasks.find((k) => k.id === n);
   // A task with no title shows its number: its text is the prompt, and that stays out of here.
   const title = (j: Job) => (j.task === null ? "In its chat" : task(j.task)?.title || `Task #${j.task}`);
+  /** A chat run that stepped aside has the title of its request. */
+  const chat = (j: Job) => (j.task === null && b?.aside?.find((x) => x.run === j.run)?.title) || title(j);
   const known = (x: string | null | undefined) => bots.find((v) => v.id === x);
   const job = $derived(s?.job), shown = $derived(job ?? (s?.st === "completed" || (s?.st === "error" && s.last?.st === "fail") ? s.last : undefined)), mine = $derived(task(shown?.task));
-  const from = $derived(known(shown?.from)), helps = $derived([...new Set(d.now.running.filter((j) => j.from === id).map((j) => j.bot))].flatMap((x) => known(x) ?? []));
-  const next = $derived(job?.task != null ? d.now.queued.find((j) => j.after === job.task) : undefined), past = $derived(d.now.ended.filter((j) => j.bot === id).slice(0, 5));
-  const project = $derived(store.projectName(store.projectOf(shown?.thread)) ?? mine?.project);
+  /** Each of its jobs has its own facts; with none at work, the one that just ended. */
+  const facts = $derived((d.now.bots[id]?.jobs.length ?? 0) > 1 ? d.now.bots[id].jobs : [shown]);
+  const helps = $derived([...new Set(d.now.running.filter((j) => j.from === id).map((j) => j.bot))].flatMap((x) => known(x) ?? []));
+  const past = $derived(d.now.ended.filter((j) => j.bot === id).slice(0, 5));
+  const project = (j?: Job) => store.projectName(store.projectOf(j?.thread)) ?? task(j?.task)?.project;
   const harness = $derived(mine?.route?.harness ?? mine?.harness ?? b?.harness ?? ""), model = $derived(mine?.route?.model ?? mine?.model ?? b?.model);
   const active = $derived(job ? d.doing[job.run ?? b?.run ?? 0]?.since ?? job.start : s?.last?.end);
 
@@ -67,7 +89,7 @@
   const ended = $derived(s?.last?.key);
   $effect(() => { // again when a job ends: only then its tokens are known
     void ended;
-    if (id === EVERYONE || gone) return;
+    if (id === EVERYONE || id.startsWith("#") || gone) return;
     let old = false;
     getUsage(midnight(Date.now()), id).then((r) => { if (!old && Array.isArray(r)) usage = r; }, () => {}); // only a hint: "—"
     return () => { old = true; };
@@ -119,8 +141,14 @@
     <header><div><h2 id="card-t" tabindex="-1">Everyone</h2></div>{@render close()}</header>
     {#if !gone && bots.some((x) => !x.person)}<div class="body"><p class="dim">Your Bots can have a person's name in here. Elsewhere nothing changes.</p><div><button type="button" class="btn" onclick={nameAll}>Give everyone a name</button></div></div>{/if}
     <ul class="all">
-      {#each bots as x (x.id)}<li><button type="button" data-st={st[x.id].st} onclick={() => store.openCard(x.id)}><canvas width="32" height="32" aria-hidden="true" {@attach face(x)}></canvas><span><b>{called(x)}</b><small>{inFull(st[x.id], d)}</small></span>{@render mark(st[x.id].st)}</button></li>{/each}
+      {#each bots as x (x.id)}<li><button type="button" data-st={st[x.id].st} onclick={() => store.openCard(x.id)}><canvas width="32" height="32" aria-hidden="true" {@attach face(x)}></canvas><span><b>{called(x)}</b><small>{[inFull(st[x.id], d), ...st[x.id].others.map((o) => STATES[o][1])].join(", ")}</small></span>{@render mark(st[x.id].st)}</button></li>{/each}
     </ul>
+  {:else if thing}
+    <header><div><h2 id="card-t" tabindex="-1">{thing.name}</h2></div>{@render close()}</header>
+    <div class="body">
+      {#if thing.rows.length}<ul class="rows">{#each thing.rows as r (r.key)}<li>{#if r.task}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(r.task!))}>{r.what}</button>{:else}<b>{r.what}</b>{/if}<span class="dim">{r.more}</span></li>{/each}</ul>{:else}<p class="dim">{thing.none}</p>{/if}
+      {#if whole}<div><button type="button" class="btn" onclick={whole[1]}>{whole[0]}</button></div>{/if}
+    </div>
   {:else if b}
     <header><canvas width="32" height="32" aria-hidden="true" {@attach face(b)}></canvas><div><h2 id="card-t" tabindex="-1">{called(b)}</h2><p>{ROOMS[deptOf(b)].name}</p></div>{@render close()}</header>
     <div class="body">
@@ -132,7 +160,7 @@
           pile={{ off: offline || (!!c.approval && !store.password), ready: () => !hold.on, send: (k) => answer(c, k), dismiss: () => store.dismissCard(id, c.id) }} />{/each}
         {#if !store.password && cards.some((c) => c.approval)}<p class="dim">This server has no password, so approvals are answered in Telegram.</p>{/if}
         {#each jobs as j (j.key)}
-          {#if jobs.length > 1}<h3>{(j.task === null && b.aside?.find((x) => x.run === j.run)?.title) || title(j)}</h3>{/if}
+          {#if jobs.length > 1}<h3>{chat(j)}</h3><p class="dim does">{STATES[jobState(j, b, d)][1]}</p>{/if}
           <RunActs {j} bot={b} title={title(j)} hold={hold.on} />
         {/each}
         {#each unsent as run (run)}<Notes {run} bot={b} running={store.aside(b, run)} steers={store.aside(b, run) && !!b.steers} />{/each}
@@ -141,14 +169,16 @@
       </div>
       <ScreenShot bot={b} />
       {/if}
-      <dl>
-        <dt>Task</dt><dd>{#if !shown}—{:else if shown.task === null}In its chat{:else}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(shown.task!))}>{title(shown)}</button>{/if}{#if s.more}{" "}<span class="dim">and {s.more} more</span>{/if}</dd>
-        <dt>Project</dt><dd>{project ?? "—"}</dd>
-        <dt>Time</dt><dd>{shown?.start ? shortly((shown.end ?? d.t) - shown.start) : "—"}</dd>
+      {#if facts.length > 1}<h3 class="several">{facts.length} jobs at the same time</h3>{/if}
+      {#each facts as j, i (j?.key)}{@const from = known(j?.from)}{@const next = j?.task != null && !j.end ? d.now.queued.find((x) => x.after === j.task) : undefined}<dl>
+        <dt>Task</dt><dd>{#if !j}—{:else if j.task === null}{chat(j)}{:else}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(j.task!))}>{title(j)}</button>{/if}</dd>
+        {#if j && facts.length > 1}<dt>Doing</dt><dd>{STATES[jobState(j, b, d)][1]}</dd>{/if}
+        <dt>Project</dt><dd>{project(j) ?? "—"}</dd>
+        <dt>Time</dt><dd>{j?.start ? shortly((j.end ?? d.t) - j.start) : "—"}</dd>
         {#if from}<dt>From</dt><dd>{@render to(from)}</dd>{/if}
-        {#if helps.length}<dt>With</dt><dd>{#each helps as x, i (x.id)}{i ? ", " : ""}{@render to(x)}{/each}</dd>{/if}
+        {#if helps.length && !i}<dt>With</dt><dd>{#each helps as x, i (x.id)}{i ? ", " : ""}{@render to(x)}{/each}</dd>{/if}
         {#if next}{@const x = known(next.bot)}<dt>Next</dt><dd>{#if x}{@render to(x)}: {/if}{title(next)}</dd>{/if}
-      </dl>
+      </dl>{/each}
       {#if !gone}<dl>
         <dt>Runs on</dt><dd>{HARNESS_NAMES[harness] ?? harness}, {model ? modelName(model) : "its default model"}</dd>
         <dt>Tokens</dt><dd>{used === null ? (job ? "Known when it ends" : "—") : `${tokens(used)} today${job ? ", this job when it ends" : ""}`}</dd>
@@ -184,6 +214,7 @@
   .acts { gap: 10px; } .acts h3 { margin: 4px 0 0; overflow-wrap: anywhere; } .acts :global(.ask) { margin: 0; padding: 14px; } .acts :global(.ask-opts .opt) { flex: 1 1 auto; } .acts :global(.btn-ghost:disabled), .acts :global(:is(.btn, .opt):disabled) { opacity: .45; cursor: default; }
   dl { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 7px 12px; font-size: var(--t-sm); } dt, .dim, .past :is(time, .r) { color: var(--fg-dim); } dd { margin: 0; overflow-wrap: anywhere; }
   .nick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } .nick label { flex: 1 0 100%; font-size: var(--t-sm); font-weight: var(--w-semi); } .nick .input { flex: 1; min-width: 0; } .nick .input[aria-invalid="true"] { border-color: var(--fail-ink); } .nick p { flex: 1 0 100%; margin: 0; overflow-wrap: anywhere; } .bad { font-size: var(--t-sm); color: var(--fail-ink); }
+  .rows { display: grid; gap: 12px; } .rows li { display: grid; gap: 2px; overflow-wrap: anywhere; } .rows b { font-weight: var(--w-semi); } .several { margin-bottom: -6px; } .acts p.does { margin-top: -8px; }
   dl + dl, .nick, .past { padding-top: 14px; border-top: 1px solid var(--line); }
   h3 { margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); } ul { list-style: none; margin: 0; padding: 0; } .dim { margin: 0; font-size: var(--t-sm); } .acts :global(.dim) { margin: 0; font-size: var(--t-sm); color: var(--fg-dim); }
   .past ul { display: grid; gap: 6px; font-size: var(--t-sm); } .past li { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 8px; overflow-wrap: anywhere; }

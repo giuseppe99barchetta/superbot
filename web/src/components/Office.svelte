@@ -5,7 +5,9 @@
   import { MediaQuery } from "svelte/reactivity";
   import { store, botState, EVERYONE } from "../lib/store.svelte.ts";
   import { at, jobs, merge } from "../lib/bridge.ts";
-  import { bubble, deptOf, links, noteRun, passage, statusOf, wake, type Data, type Status, type View } from "../lib/office.ts";
+  import { bubble, deptOf, links, noteRun, passage, statusOf, wake, type Data, type Status, type View, STATES } from "../lib/office.ts";
+  import { due, things, tightest } from "../lib/officethings.ts";
+  import { health } from "../lib/health.svelte.ts";
   import { sign } from "../lib/officeart.ts";
   import { EDGE, ROOMS, type Building, type Seat } from "../lib/officemap.ts";
   import { Camera, Stage } from "../lib/officestage.ts";
@@ -42,6 +44,11 @@
     replay = false; then = null;
     void tick().then(() => { if (document.activeElement === document.body) document.getElementById("of-back")?.focus({ preventScroll: true }); });
   }
+  // The things that say something true (ADR 0030): from what the app reads anyway, and the routines, read again when one is due.
+  const about = $derived(view ? things(view, { board: !!store.board, health: offline ? null : health.data, limits: store.limits, plans: store.plans }) : []);
+  const pinned = $derived(about.find((x) => x.id === "#queue")?.rows.map((r) => view!.d.bots.find((b) => b.id === view!.d.tasks.find((k) => k.id === r.task)?.bot)?.color ?? "#6a6577") ?? []);
+  const shown = $derived(!!view && !!store.peek && (store.peek === EVERYONE || !!view.st[store.peek] || about.some((x) => x.id === store.peek)));
+  $effect(() => { void clock; if (!frozen && due(store.plans) < Date.now() - 5000) void store.fetchPlans(); });
   $effect(() => { const timer = setTimeout(refresh, seen ? wake(seen.d, seen.st) : 15_000); return () => clearTimeout(timer); });
 
   // ---- The stage ----
@@ -74,9 +81,10 @@
       const bot = on.closest<HTMLElement>("li[data-id]");
       const room = map?.rooms.find((r) => r.id === on.closest<HTMLElement>("[data-room]")?.dataset.room);
       if (room) c.center(room.X + room.W / 2 + EDGE, room.Y + room.H / 2 + EDGE); // no need to drag (WCAG 2.5.7)
-      if (bot) store.openCard(bot.dataset.id!); else if (!on.closest(".of-card, .of-tools, .of-note") && store.peek) store.closeSide();
+      const thing = on.closest<HTMLElement>("li[data-thing]");
+      if (bot || thing) store.openCard(bot?.dataset.id ?? thing!.dataset.thing!); else if (!on.closest(".of-card, .of-tools, .of-note") && store.peek) store.closeSide();
     }, { signal });
-    world!.addEventListener("focusin", (e) => { const el = e.target as Element; if (el.matches(":focus-visible")) { box!.scrollTo(0, 0); c.look(el.closest<HTMLElement>("li")!.dataset.id!); } }, { signal });
+    world!.addEventListener("focusin", (e) => { const el = e.target as Element; if (el.matches(":focus-visible")) { box!.scrollTo(0, 0); const { id, thing } = el.closest<HTMLElement>("li")!.dataset; c.look(id ?? thing!); } }, { signal });
     const size = new ResizeObserver(() => {
       if (!box!.clientWidth) return;
       const kind = box!.clientWidth < 700 ? "tall" : "wide";
@@ -96,7 +104,7 @@
     if (!stage || !map) return;
     Object.assign(stage, { still: held, calm: rests, links: lines, pick: store.peek });
     if (!view) return;
-    stage.set({ bots: view.bots, st: view.st, wires: view.wires, night: view.night?.bot ?? null, light, t: view.d.t }, !fresh && (!view.past || view.past.walk));
+    stage.set({ bots: view.bots, st: view.st, wires: view.wires, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned }, !fresh && (!view.past || view.past.walk));
     // A passage is shown once, and only if it happened while you were looking.
     if (view.past) { if (view.past.walk && !fresh && view.d.t !== flown) for (const m of view.past.moves) { const way = passage(m, view.d.tasks); if (way) stage.fly(...way); } flown = view.d.t; }
     if (frozen || view.past) store.moved = [];
@@ -116,7 +124,7 @@
       if (document.activeElement === document.body) (li[old!]?.querySelector("button") ?? document.getElementById("of-all"))?.focus({ preventScroll: true });
     });
   });
-  $effect(() => { if (view && store.peek && store.peek !== EVERYONE && !view.st[store.peek]) store.closeSide(); }); // that Bot is gone
+  $effect(() => { if (view && store.peek && !shown) store.closeSide(); }); // that Bot is gone, or looking back doesn't have that thing
   // Who can't see the bubbles hears of the two that matter, when they begin: not of every state.
   let told: Record<string, string> | undefined;
   $effect(() => {
@@ -129,7 +137,7 @@
   // ---- A file dropped on a person, or on its card: it waits in what you are writing to that Bot, nothing is sent ----
   let over = $state<string | null>(null);
   const el = (e: DragEvent) => (e.target instanceof Element ? e.target : (e.target as Text).parentElement!); // Firefox can drag over the text itself (bug 1709832)
-  const under = (e: DragEvent) => { const on = el(e), id = on.closest<HTMLElement>("li[data-id]")?.dataset.id ?? (on.closest(".of-card") ? store.peek : null); return offline || then || id === EVERYONE ? null : id; };
+  const under = (e: DragEvent) => { const on = el(e), id = on.closest<HTMLElement>("li[data-id]")?.dataset.id ?? (on.closest(".of-card") ? store.peek : null); return offline || then || !store.bot(id) ? null : id; };
   function dragover(e: DragEvent) {
     if (!e.dataTransfer?.types.includes("Files")) return;
     e.preventDefault(); // elsewhere too, or the browser would open the file
@@ -199,12 +207,20 @@
     <div class="of-world" bind:this={world}>
       <canvas bind:this={cv} aria-hidden="true"></canvas>
       <div aria-hidden="true">{#each map?.rooms ?? [] as r (r.id)}<span class="of-sign" data-room={r.id} style:--x={r.X + EDGE + (r.X ? 3 : 0)} style:--y={r.Y + EDGE}>{r.name}</span>{/each}</div>
+      <ul aria-label="Things in the office">
+        {#each map ? about : [] as x (x.id)}{@const at = map!.tells.find((o) => o.id === x.id)!}
+          <li data-thing={x.id} style:--x={at.x + at.w / 2 + EDGE} style:--y={at.y + at.h / 2 + EDGE} {@attach (el) => { li[x.id] = el; return () => { delete li[x.id]; }; }}>
+            <button type="button" class="thing" data-alert={x.alert || undefined} data-edge={at.x + at.w / 2 > map!.w - (map!.kind === "tall" ? 90 : 50) || undefined} style:--far={map!.w - at.x - at.w / 2} style:--tw={at.w} style:--th={at.h} aria-expanded={store.peek === x.id}><span class="tag">{#if x.alert}<Icon name="info" />{/if}<span>{x.label}</span></span></button>
+          </li>{/each}
+      </ul>
       <ul aria-label="Bots in the office">
         {#each (map && view?.bots) || [] as b (b.id)}{@const s = view!.st[b.id]}{@const word = bubble(s, view!.d)}
           <li data-id={b.id} class:is-over={over === b.id} {@attach (el) => { li[b.id] = el; untrack(place); return () => { delete li[b.id]; }; }}>
             <button type="button" class="bot" data-st={s.st} aria-expanded={store.peek === b.id}>
               <span class="nm">{#if b.person}{@const [first, ...more] = b.person.split(" ")}<b>{first}{#if more.length}<span class="more">{" "}{more.join(" ")}</span>{/if}</b>{/if}<span>{b.name}<span class="sr-only">, </span></span></span>
-              <span class="bub-wrap">{#if word}<span class="bub"><svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(s.st)} /></svg><b>{word}{#if s.more}{" "}<span class="num">+{s.more}</span>{/if}</b></span>{/if}</span>
+              <span class="bub-wrap">{#if word}<span class="bub"><svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(s.st)} /></svg><b>{word}</b>
+                {#each s.others.slice(0, s.others.length > 2 ? 1 : 2) as o, i (i)}<svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(o)} /></svg><b>{STATES[o][0]}</b>{/each}
+                {#if s.others.length > 2}<span class="num">+{s.others.length - 1}</span>{/if}</span>{/if}</span>
               <span class="sr-only">{word ? "" : "Idle"}{age(s)}. {ROOMS[deptOf(b)].name}</span>
             </button>
           </li>{/each}
@@ -217,7 +233,7 @@
       {:else if !view.bots.length}<p class="of-note">No Bots here yet.</p>{/if}
     </div>
     {#if map?.kind === "tall"}{@render tools()}{/if}
-    {#if store.peek && view && (store.peek === EVERYONE || view.st[store.peek])}{#key store.peek}<OfficeCard id={store.peek} {view} />{/key}{/if}
+    {#if store.peek && view && shown}{#key store.peek}<OfficeCard id={store.peek} {view} thing={about.find((x) => x.id === store.peek)} />{/key}{/if}
   </div>
   {#if replay}<OfficeTime {bots} still={calm} live={toLive} bind:view={then} bind:playing />{/if}
   <p class="sr-only" role="status">{said}</p>
@@ -260,14 +276,27 @@
   .bot[aria-expanded="true"] .nm { color: var(--ink); background: var(--paper); box-shadow: 0 0 0 2px var(--ink); font-weight: var(--w-bold); }
   li:global([data-up]) .nm { top: auto; bottom: calc(100% + 1px); }
   .bub-wrap { position: absolute; left: 0; right: 0; top: 0; height: 0; filter: drop-shadow(0 1px 0 color-mix(in srgb, var(--ink) 50%, transparent)); }
-  .bub { --bb: var(--paper); --bi: var(--ink); position: absolute; left: 50%; bottom: 0; translate: -50% 0; display: flex; align-items: center; gap: 5px; height: 26px; padding: 0 7px 4px; font-size: var(--t-xs); font-weight: var(--w-semi); white-space: nowrap; color: var(--bi); background: var(--bb);
+  .bub { --bb: var(--paper); --bi: var(--ink); position: absolute; left: 50%; bottom: 0; translate: -50% 0; display: grid; grid-template-columns: auto auto; align-items: center; column-gap: 5px; justify-items: start; line-height: 16px; padding: 3px 7px 7px; font-size: var(--t-xs); font-weight: var(--w-semi); white-space: nowrap; color: var(--bi); background: var(--bb);
     clip-path: polygon(3px 0, calc(100% - 3px) 0, calc(100% - 3px) 3px, 100% 3px, 100% calc(100% - 7px), calc(100% - 3px) calc(100% - 7px), calc(100% - 3px) calc(100% - 4px), calc(50% + 4px) calc(100% - 4px), calc(50% + 4px) 100%, 50% 100%, 50% calc(100% - 4px), 3px calc(100% - 4px), 3px calc(100% - 7px), 0 calc(100% - 7px), 0 3px, 3px 3px); }
   .bub b { font-weight: inherit; } .sign { width: 13.5px; height: 13.5px; fill: currentColor; flex: none; }
+  .bub .num { grid-column: 1 / -1; }
   .bot[data-st="waiting_user"] .bub { --bb: var(--amber); } .bot[data-st="error"] .bub { --bb: var(--red); --bi: var(--paper); } .bot:is([data-st="offline"], [data-st="limited"]) .bub { --bb: var(--ash); }
   /* No room for the role or the state: only out of sight. A Bot is called by its button's own words, so the screen and a voice always agree. */
   .of-stage:global([data-tiny]) .nm b + span, .of-stage:global([data-small]) li:global([data-spot]) .nm b + span,
   .of-stage:global([data-small]) .bot:not([data-st="waiting_user"], [data-st="error"], [aria-expanded="true"]) .bub b { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .of-stage:global([data-small]) .bub { padding-inline: 6px; }
+  /* A thing is mute until you point at it, reach it, open its card, or something is wrong. The label is always there for who listens. */
+  li:has(.thing:is(:hover, :focus-visible, [aria-expanded="true"])) { z-index: 4; }
+  .thing { position: absolute; left: 0; top: 0; translate: -50% -50%; width: max(24px, calc(var(--s, 1) * var(--tw) * 1px)); height: max(24px, calc(var(--s, 1) * var(--th) * 1px)); border-radius: var(--r-xs); cursor: pointer; }
+  .thing:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; box-shadow: 0 0 0 5px var(--paper); }
+  .tag { position: absolute; display: flex; align-items: center; gap: 5px; max-width: 24ch; padding: 1px 8px; border: 2px solid var(--ink); border-radius: 6px; font-size: var(--t-xs); font-weight: var(--w-semi); line-height: 20px; white-space: nowrap; color: var(--ink); background: var(--paper); }
+  .tag > span { overflow: hidden; text-overflow: ellipsis; } .tag :global(.ic) { width: 14px; height: 14px; flex: none; }
+  .tag { left: 50%; top: -4px; translate: -50% 0; } li[data-thing="#quota"] .tag { top: auto; bottom: -4px; } /* over the heads, but by the battery nobody sits */
+  .thing[data-edge] .tag { left: auto; right: calc(50% - var(--s, 1) * var(--far) * 1px + 3px); translate: none; } /* never past the wall */
+  .thing:not(:focus-visible, [aria-expanded="true"], [data-alert]) .tag { opacity: 0; pointer-events: none; }
+  @media (hover: hover) { .thing:hover .tag { opacity: 1; } } /* after a tap a finger would still "hover" */
+  .thing[data-alert="high"] .tag { background: var(--amber); } .thing[data-alert="full"] .tag { color: var(--paper); background: var(--red); }
+  @media (pointer: coarse) { .thing { min-width: 44px; min-height: 44px; } }
   .of-sign { padding: 1px 7px; border-radius: 0 0 5px 0; font-size: var(--t-xs); font-weight: var(--w-med); line-height: 16px; white-space: nowrap; color: var(--chalk); background: var(--wall); cursor: pointer; }
   .of-sign::after { content: ""; position: absolute; inset: -4px; } @media (pointer: coarse) { .of-sign::after { inset: -13px; } }
   .of-tools { position: absolute; left: 50%; bottom: max(14px, env(safe-area-inset-bottom)); translate: -50% 0; display: flex; gap: 2px; padding: 4px; border-radius: var(--r-md); background: var(--bg-raised); box-shadow: var(--float); cursor: default; }

@@ -465,7 +465,7 @@ impl App {
         v["pending"] = json!(pending);
         v["steers"] = json!(self.steers(&b.harness));
         let asides = st.chats.get(&b.id).into_iter().flat_map(|c| &c.asides);
-        v["aside"] = asides.map(|r| json!({ "run": r.message, "thread": self.db.message(r.message).map(|m| m.thread), "status": r.status, "since": r.since })).collect();
+        v["aside"] = asides.map(|r| json!({ "run": r.message, "thread": self.db.message(r.message).map(|m| m.thread), "status": r.status, "since": r.since, "does": r.does, "doesSince": r.does_since })).collect();
         if let Some(run) = st.chats.get(&b.id).and_then(|c| c.run.as_ref()) {
             v["working"] = json!(true);
             v["run"] = json!(run.message);

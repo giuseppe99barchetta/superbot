@@ -46,7 +46,7 @@ export interface Bot {
   budgetUsd?: number | null; // daily budget; an older server leaves it out
 }
 
-export interface Aside { run: number; thread: number | null; title?: string | null; status: string; since: number }
+export interface Aside { run: number; thread: number | null; title?: string | null; status: string; since: number; /** As Bot.does; an older server leaves both out. */ does?: string; doesSince?: number }
 
 export interface Question {
   title: string;

@@ -1,7 +1,7 @@
 // The only file of the Office (ADR 0030) that touches the canvas and time. It draws the whole office at 1:1; pan and zoom are CSS, so moving the view draws nothing.
 // Frames per second: 30 while somebody walks or a drone flies, 8 while somebody works, 2 with everybody idle, 0 when hidden, asleep, offline or saving power.
 import { cached, canvas, drone, FEET, folder, furn, person, screen, type Arms, type Eyes, type Face, type Paint, type Pic, type Pose } from "./officeart.ts";
-import { build, EDGE, paintBuilding, paintWindow, route, windowsOf, type Building, type Kind, type Light, type Place, type Seat } from "./officemap.ts";
+import { boardOf, build, EDGE, paintBuilding, paintWindow, route, windowsOf, type Building, type Kind, type Light, type Place, type Seat } from "./officemap.ts";
 import { deptOf, places, resting, seating, type Link, type State, type Status } from "./office.ts";
 import type { Bot } from "./types.ts";
 
@@ -25,7 +25,7 @@ const dot = (r: Paint, x: number, y: number, n: number, c: string) => { r(x - 1,
 
 export interface Walker { b: Bot; at: Place; x: number; y: number; band: number; path: [number, number][] | null; face?: Face; i: number; spr?: Pic; top: number }
 interface Flight { a: Walker; b: Walker; color: string; t: number }
-export interface Scene { bots: Bot[]; st: Record<string, Status>; wires: Link[]; /** The Bot on Night Shift. */ night: string | null; light: Light; t: number }
+export interface Scene { bots: Bot[]; st: Record<string, Status>; wires: Link[]; /** The Bot on Night Shift. */ night: string | null; light: Light; t: number; /** What the battery and the board show: the part left (null: not known), and the colour of who each waiting job is for. */ quota: number | null; queue: string[] }
 
 export class Stage {
   map!: Building;
@@ -59,7 +59,7 @@ export class Stage {
       if (w.at === to) return;
       Object.assign(w, walk ? { path: route(this.map, w.path ? { x: w.x, y: w.y, band: w.band } : w.at, to) } : { x: to.x, y: to.y }, { at: to, band: to.band });
     });
-    const key = JSON.stringify([s.light, s.night, s.wires, this.calm, this.links, this.pick, s.bots.map((b) => [b.id, b.name, b.color, b.shape, b.primary, s.st[b.id].st, s.st[b.id].on, this.#at[b.id].x, this.#at[b.id].y])]);
+    const key = JSON.stringify([s.light, s.night, Math.ceil((s.quota ?? 0) * 8), s.queue, s.wires, this.calm, this.links, this.pick, s.bots.map((b) => [b.id, b.name, b.color, b.shape, b.primary, s.st[b.id].st, s.st[b.id].on, this.#at[b.id].x, this.#at[b.id].y])]);
     if (key !== this.#key) { this.#key = key; this.kick(); }
     this.onmove();
   }
@@ -118,7 +118,9 @@ export class Stage {
     const r: Paint = (x, y, w, h, c) => { g.fillStyle = c; g.fillRect(Math.round(x), Math.round(y), w, h); }, put: Put = (img, x, y) => g.drawImage(img, Math.round(x), Math.round(y));
     g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, this.el.width, this.el.height); g.drawImage(this.#back.img!, 0, 0); g.translate(EDGE, EDGE);
     const owner = new Map(Object.entries(this.#seat).map(([id, seat]) => [seat, this.who.get(id)!])), lit: [Seat, Walker, State][] = [], all: { y: number; f: () => void }[] = [];
-    for (const t of map.things) all.push({ y: t.y, f: () => { r(t.x + 2, t.y - 1, t.w - 4, 2, "#1b182430"); put(furn(t.name), t.x, t.y - t.h); if (t.seat) this.#desk(t.seat, owner.get(t.seat), lit, beat, put, r); } });
+    const board = boardOf(map.rooms.find((q) => q.id === "meeting")!), left = Math.ceil((s.quota ?? 0) * 8);
+    s.queue.slice(0, 10).forEach((c, i) => { const x = board.x + 5 + (i % 5) * 13, y = board.y + (i > 4 ? 2 : 9); r(x, y, 10, 6, "#b9b4c2"); r(x, y, 10, 5, c); }); // the lower row first: on a phone the room's sign covers the other
+    for (const t of map.things) all.push({ y: t.y, f: () => { r(t.x + 2, t.y - 1, t.w - 4, 2, "#1b182430"); put(furn(t.name), t.x, t.y - t.h); if (t.is === "#quota") r(t.x + 5, t.y - 4 - left, 8, left, left > 2 ? "#7fe3f2" : left > 1 ? "#ffc55c" : "#ff6b6b"); if (t.seat) this.#desk(t.seat, owner.get(t.seat), lit, beat, put, r); } });
     for (const seat of map.seats) { const w = owner.get(seat); if (!w || w.at !== seat || w.path) all.push({ y: seat.y - 1, f: () => put(furn("chair"), seat.x - 9, seat.y - 19) }); }
     for (const w of walkers) { this.#pose(w, beat); all.push({ y: w.y + (w.at.z && !w.path ? 6 : 0), f: () => { if (w.path || !w.at.desk) r(w.x - 8, w.y - 1, 16, 3, "#1b182440"); put(w.spr!, w.x - 16, w.top - FEET); } }); }
     all.sort((a, b) => a.y - b.y).forEach((x) => x.f());
@@ -235,12 +237,12 @@ export class Camera {
   }
   resize() { if (this.#whole) this.fit(); else this.put(); }
   uncover() { if (this.#cover) { this.#cover = null; this.put(true); } }
-  /** Moves as little as it takes to show a Bot beside the card. */
+  /** Moves as little as it takes to show a Bot, or a thing, beside the card. */
   look(id: string) {
-    const w = this.stage.who.get(id), W = this.box.clientWidth, H = this.box.clientHeight, phone = W <= 620 && H >= 420;
-    if (!w) return;
+    const o = this.stage.map?.tells.find((t) => t.id === id), at = this.stage.who.get(id)?.at ?? (o && { x: o.x + o.w / 2, y: o.y + o.h }), W = this.box.clientWidth, H = this.box.clientHeight, phone = W <= 620 && H >= 420;
+    if (!at) return;
     const near = (v: number, a: number, b: number) => (v < a ? a - v : v > b ? b - v : 0);
-    const mx = near(this.x + (w.at.x + EDGE) * this.s, 70, (phone ? W : W - 354) - 90), my = near(this.y + (w.at.y + EDGE - 14) * this.s, 90, (phone ? H * 0.38 : H) - 60);
+    const mx = near(this.x + (at.x + EDGE) * this.s, o ? 90 : 70, /* a label is wider than a person */ (phone ? W : W - 354) - 90), my = near(this.y + (at.y + EDGE - 14) * this.s, 90, (phone ? H * 0.38 : H) - 60);
     if (!mx && !my) return;
     this.#cover = { x: this.x + mx, y: this.y + my }; this.put(true);
   }

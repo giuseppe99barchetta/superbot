@@ -1325,6 +1325,20 @@ test("a task's result that gets no answer ends in 'failed', with its Try again",
   finally { AbortSignal.timeout = real; globalThis.fetch = fetched; }
 });
 
+test("the Office: a run that stepped aside tells what it does from the first load, and the calendar is read again only when a routine changes", async () => {
+  const s = fresh(), r = (name: string) => [{ id: "r", name, enabled: true, next_run_at: 9 }], reads = () => asked.filter((u) => u.endsWith("/routines")).length, asked: string[] = [], fetched = globalThis.fetch;
+  routes["/api/state"] = { ...state([bot("p", { primary: true, working: true, active: 2, run: 5, does: "reading", doesSince: 3, aside: [{ run: 4, thread: null, status: "", since: 1, does: "testing", doesSince: 2 }] }), bot("b")]), office: true };
+  Object.assign(routes, { "/api/tasks?all=1&since=": [], "/api/day?since=": { runs: [], cards: [] }, "/api/bots/p/routines": r("One"), "/api/bots/b/routines": [] });
+  globalThis.fetch = ((u: string, i?: RequestInit) => { asked.push(String(u)); return fetched(u, i); }) as typeof fetch;
+  try {
+    await s.load(); s.connect(); assert.deepEqual([s.doing[5].does, s.doing[4].does, s.doing[4].since], ["reading", "testing", 2]);
+    s.go("office"); await s.loadOffice(); await flush(); assert.deepEqual([s.plans?.p[0].name, s.plans?.b, reads()], ["One", [], 2]);
+    FakeES.all[0].send({ type: "activity", bot: "p", run: 5, task: false, does: "coding", since: 6 }); await flush(); assert.equal(reads(), 2);
+    routes["/api/bots/p/routines"] = r("Two"); FakeES.all[0].send({ type: "routine", botId: "p", id: "r", enabled: true }); await flush(); await flush(); assert.equal(s.plans?.p[0].name, "Two");
+    routes["/api/bots/b/routines"] = { error: "a proxy's page" }; await s.fetchPlans(); assert.equal(s.plans, null, "one that can't be read: the next one isn't known");
+  } finally { globalThis.fetch = fetched; delete routes["/api/bots/p/routines"]; delete routes["/api/bots/b/routines"]; }
+});
+
 test("the Office: what a run does comes from the stream, and a task's change is heard once, whoever tells it first", async () => {
   const s = fresh(), job = (status: string) => ({ id: 7, bot: "b", asker: "p", status, createdAt: 1, startedAt: 1, finishedAt: null });
   routes["/api/state"] = { ...state([bot("p", { primary: true }), bot("b")]), office: true };

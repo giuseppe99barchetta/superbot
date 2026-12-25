@@ -1,0 +1,84 @@
+// What the things in the Office say (ADR 0030), as plain functions of (data, time): no DOM, no timer, no request. What isn't known is
+// said to be unknown, never guessed. `alert`: something is wrong, so its label shows by itself; a quiet thing is mute.
+import type { Data, View } from "./office.ts";
+import type { ThingId } from "./officemap.ts";
+import type { Health, HarnessLimits, Limits, LimitWindow, LoadView, Routine } from "./types.ts";
+import { gb, HARNESS_NAMES, hhmm, plural, WAITS_WHY } from "./format.ts";
+import { clock, level, relReset, resetAt, STALE_MS } from "./limits.ts";
+import { lastRun } from "./cron.ts";
+import { WARNING_TEXT } from "./health.svelte.ts";
+import { meters } from "./system.ts";
+
+export type Alert = "" | "high" | "full";
+export interface Thing { id: ThingId; name: string; label: string; alert: Alert; /** In its card. `task`: it opens it. */ rows: { key: string | number; what: string; more: string; task?: number }[]; /** With no rows. */ none: string }
+export interface Around { board: boolean; health: Health | null; limits: Limits; plans: Record<string, Routine[]> | null }
+
+/** On the label: it lies between people. The card has the whole sentence. */
+const WRONG = { disk_low: "Disk low", mem_low: "Memory low", telegram_down: "Telegram down", share_down: "SHARE_DIR down", backup_old: "", backup_failed: "" } satisfies Record<Health["warnings"][number], string>;
+const DAY = 86_400_000, short = (h: string) => (HARNESS_NAMES[h] ?? h).replace(/ Code$/, "");
+const named = (d: Data, id: string) => d.bots.find((b) => b.id === id)?.name ?? "A Bot";
+const cut = (why: string) => why.charAt(0).toLowerCase() + why.slice(1).split(":")[0];
+
+/** Who comes next and why it waits, in the order the server starts them. */
+function queue(d: Data, board: boolean): Thing {
+  const rows = d.tasks.filter((k) => k.status === "queued").sort((a, b) => b.priority - a.priority || a.id - b.id).map((k) => {
+    const bot = d.bots.find((b) => b.id === k.bot), first = d.tasks.find((x) => x.id === (k.waitsFor === undefined ? k.after : k.waitsFor) && (x.status === "queued" || x.status === "running")), until = d.paused[k.harness ?? bot?.harness ?? ""] ?? 0;
+    const why = first ? `after ${first.title || `task #${first.id}`}` : k.waitsWhy ? cut(WAITS_WHY[k.waitsWhy]) : until > d.t ? `out of usage until ${hhmm(until)}` : bot?.active ? "it has other work now" : "starts soon";
+    return { key: k.id, what: k.title || `Task #${k.id}`, more: `${named(d, k.bot)}, ${why}`, task: k.id }; // no title: its text is the prompt, and that stays out of here
+  });
+  return { id: "#queue", name: "Queue", label: !board ? "Queue: unknown" : rows.length ? `Queue: ${plural(rows.length, "job")}` : "Queue: empty", alert: "", rows, none: board ? "Nothing waits." : "The tasks couldn't be read." };
+}
+
+/** Finished in the period the view knows: 24 hours when live, the period on show when looking back. */
+function done(v: View, board: boolean): Thing {
+  const all = v.d.now.ended.filter((j) => j.task !== null && j.st === "done"), said = `${v.past ? "" : " in 24 hours"}`;
+  return { id: "#done", name: "Finished jobs", label: board ? `${all.length || "None"} done${said}` : "Finished: unknown", alert: "", none: board ? `Nothing finished${said}.` : "The tasks couldn't be read.",
+    rows: all.slice(0, 20).map((j) => ({ key: j.key, what: v.d.tasks.find((k) => k.id === j.task)?.title || `Task #${j.task}`, more: `${named(v.d, j.bot)}, ${clock(j.end!, v.d.t)}`, task: j.task! })) };
+}
+
+/** Percent left of a window; null once it began again after the last reading. */
+const left = (w: LimitWindow, t: number) => ((resetAt(w, t) ?? Infinity) <= t ? null : Math.max(0, 100 - Math.round(w.used_percent)));
+const windows = (l: HarnessLimits) => ([["5 hours", l.five_hour], ["week", l.week]] as const).flatMap(([name, w]) => (w ? [{ name, w, seen: w.seen_at ?? l.seen_at }] : []));
+/** The window with the least left, of all harnesses: what stops the work first. null: nothing is known. */
+export function tightest(limits: Limits, paused: Record<string, number>, t: number): { h: string; left: number; seen: number; until?: number } | null {
+  const all = Object.entries(limits).flatMap(([h, l]) => windows(l).flatMap(({ w, seen }) => { const n = left(w, t); return n === null ? [] : [{ h, left: n, seen }]; }));
+  const out = Object.entries(paused).filter(([, until]) => until > t).map(([h, until]) => ({ h, left: 0, seen: t, until }));
+  return [...out, ...all].sort((a, b) => a.left - b.left)[0] ?? null;
+}
+function quota({ paused, t }: Data, limits: Limits): Thing {
+  const least = tightest(limits, paused, t), lvl = least ? level(100 - least.left) : "ok", old = (seen: number) => (t - seen > STALE_MS ? `, at ${clock(seen, t)}` : "");
+  return { id: "#quota", name: "Usage left", alert: lvl === "ok" ? "" : lvl, none: "No harness has told its limits.",
+    label: !least ? "Usage: unknown" : least.until ? `${short(least.h)}: none until ${hhmm(least.until)}` : `${short(least.h)}: ${least.left}% left${old(least.seen)}`,
+    rows: Object.entries(limits).flatMap(([h, l]) => windows(l).map(({ name, w, seen }) => { const n = left(w, t), at = relReset(resetAt(w, t), t); return { key: h + name, what: `${short(h)}, ${name}`, more: n === null ? "— It began again, and wasn't read since" : `${n}% left${at ? `, resets ${at}` : ""}${old(seen)}` }; })) };
+}
+
+/** The machine. `load` is only read while its card is open. */
+export function system(h: Health | null, load: LoadView | null = null): Thing {
+  const bad = h?.warnings.filter((w) => !w.startsWith("backup")) ?? [];
+  const part = (key: string, x: { total: number } | null | undefined, free = 0) => (x ? [{ key, what: key, more: `${gb(free)} free of ${gb(x.total)}` }] : []);
+  return { id: "#system", name: "System", alert: !bad.length ? "" : bad.includes("disk_low") || bad.includes("telegram_down") ? "full" : "high", none: "The system's state couldn't be read.",
+    label: bad.length ? `${WRONG[bad[0]]}${bad.length > 1 ? ` +${bad.length - 1}` : ""}` : h?.mem ? `Memory: ${gb(h.mem.total - h.mem.available)} of ${gb(h.mem.total)}` : h ? "System: ok" : "System: unknown",
+    rows: [...bad.map((w) => ({ key: w, what: "Warning", more: WARNING_TEXT[w] })),
+      ...(load ? meters(load).map((m) => ({ key: m.name, what: m.name, more: [m.name === "CPU" ? `${Math.round(m.part * 100)}% used` : "", m.text, m.word].filter(Boolean).join(", ") })) : h ? [...part("Memory", h.mem, h.mem?.available), ...part("Disk", h.disk, h.disk?.free)] : [])] };
+}
+
+/** The next time each routine runs, the soonest first. One that failed or was missed in the last day is what is wrong. */
+function next(d: Data, plans: Around["plans"]): Thing {
+  const all = d.bots.flatMap((b) => (plans?.[b.id] ?? []).filter((r) => r.enabled).map((r) => ({ r, b }))), soon = all.filter(({ r }) => r.next_run_at).sort((x, y) => x.r.next_run_at! - y.r.next_run_at!);
+  const bad = all.filter(({ r }) => lastRun(r)?.failed && r.last_run!.at > d.t - DAY).sort((x, y) => y.r.last_run!.at - x.r.last_run!.at), one = bad[0]?.r;
+  return { id: "#next", name: "Routines", alert: one ? "high" : "", none: plans ? "No routine is planned." : "The routines couldn't be read.",
+    label: one ? `${one.name}: ${one.last_run!.status === "skipped" ? "missed" : "failed"}` : soon.length ? `Next: ${clock(soon[0].r.next_run_at!, d.t)} ${soon[0].r.name}` : plans ? "Nothing planned" : "Routines: unknown",
+    rows: [...bad.map(({ r, b }) => ({ key: `!${r.id}`, what: r.name, more: `${b.name}, ${lastRun(r)!.text}` })), ...soon.slice(0, 6).map(({ r, b }) => ({ key: r.id, what: r.name, more: `${b.name}, ${clock(r.next_run_at!, d.t)}` }))] };
+}
+/** The earliest time in the plans: once it is past they are read again. */
+export const due = (plans: Around["plans"]) => Math.min(...Object.values(plans ?? {}).flat().flatMap((r) => (r.enabled && r.next_run_at) || []));
+
+function backup(h: Health | null, t: number): Thing {
+  const at = h?.backup?.lastAt, failed = h?.warnings.includes("backup_failed"), old = h?.warnings.includes("backup_old"), when = at ? clock(at, t) : "";
+  return { id: "#backup", name: "Last backup", alert: failed ? "full" : old ? "high" : "", none: !h ? "The system's state couldn't be read." : h.backup ? "There is no backup yet." : "Backups are not set up.",
+    label: failed ? "Backup failed" : old ? `Last backup: ${when}` : at ? `Backup: ${when}` : h ? "No backup yet" : "Backup: unknown",
+    rows: [...(failed ? [{ key: "failed", what: "Last try", more: "Failed" }] : []), ...(at ? [{ key: "at", what: "Last good one", more: when }] : [])] };
+}
+
+/** At most six. Looking back only what is kept is there: the queue and what was finished. */
+export const things = (v: View, a: Around): Thing[] => (v.past ? [queue(v.d, true), done(v, true)] : [queue(v.d, a.board), quota(v.d, a.limits), system(a.health), next(v.d, a.plans), backup(a.health, v.d.t), done(v, a.board)]);

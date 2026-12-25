@@ -19,7 +19,7 @@ export const resting = (st: State) => st === "idle" || st === "offline";
 export interface Doing { does: string; since: number; seen: number; was?: { does: string; since: number; until: number } }
 export interface Data { bots: Bot[]; tasks: Task[]; now: Now; doing: Record<number, Doing>; harnesses: string[]; paused: Record<string, number>; t: number; /** How long "Just finished" stays, if not DONE_FOR: looking back, a minute may be no beat. */ doneFor?: number }
 export interface View { d: Data; /** On show, the primary first. */ bots: Bot[]; st: Record<string, Status>; wires: Link[]; night: { bot: string | null; title: string } | null; /** Looking back (replay.ts). */ past?: { name: string; walk: boolean; moves: Moved[] } }
-export interface Status { st: State; since: number | null; /** What it works on; null: nothing, or not read yet. */ job: Job | null; last?: Job; /** Other runs at the same time. */ more: number; until?: number; on?: string; error?: string }
+export interface Status { st: State; since: number | null; /** What it works on; null: nothing, or not read yet. */ job: Job | null; last?: Job; /** What its other runs do at the same time, one each. */ others: State[]; until?: number; on?: string; error?: string }
 
 export const HOLD = 900, DONE_FOR = 60_000, SEND_FOR = 2600, FAILED_FOR = 3_600_000, LOUNGE_AFTER = 600_000;
 
@@ -40,20 +40,29 @@ export function word(does: string, kind?: string | null): State {
 const CRAFT: Partial<Record<RoomId, State>> = { server: "configuring", homelab: "automating", creative: "designing" };
 export const craft = (st: State, room: RoomId): State => (room === "development" || (st !== "coding" && st !== "writing") ? st : CRAFT[room] ?? "writing");
 
+/** What one run does, and since when. */
+function says(doing: Doing | undefined, job: Job | null, b: Bot, d: Data): [State, number | null] {
+  const now = doing?.was && d.t < doing.was.until ? doing.was : doing;
+  return [craft(word(now?.does ?? "thinking", d.tasks.find((k) => k.id === job?.task)?.kind), deptOf(b)), now?.since ?? job?.start ?? null];
+}
+export const jobState = (j: Job, b: Bot, d: Data): State => says(d.doing[j.run ?? b.run ?? 0], j, b, d)[0];
+
 /** First match wins: offline, you, work, limit, error, done, idle. The same order as botState, so the Office never says otherwise. */
 export function statusOf(b: Bot, d: Data): Status {
   const mine = d.now.bots[b.id], { t } = d, last = mine?.last;
   const runs = (mine?.jobs ?? []).map((job) => ({ job, doing: d.doing[job.run ?? b.run ?? 0] })).sort((x, y) => (y.doing?.since ?? y.job.start ?? 0) - (x.doing?.since ?? x.job.start ?? 0));
-  const run = runs[0], job = run?.job ?? null, is = (st: State, since: number | null, o: Partial<Status> = {}): Status => ({ st, since, job, last, more: Math.max(0, b.active - 1), ...o });
+  // The bubble's first word is about the newest run; if you are asked, about the run that asks, or about none when that one is over. The others are told next to it.
+  const run = runs[0], job = run?.job ?? null, asks = runs.findIndex((r) => r.doing?.does === "waiting_user"), top = b.attention === "wait" ? asks : 0;
+  const rest = runs.filter((_, i) => i !== top).map((r) => jobState(r.job, b, d)), others = Array.from({ length: Math.max(0, b.active - (top < 0 ? 0 : 1)) }, (_, i) => rest[i] ?? "working"); // counted, but not read yet: only at work
+  const is = (st: State, since: number | null, o: Partial<Status> = {}): Status => ({ st, since, job, last, others, ...o });
   if (!d.harnesses.includes(b.harness)) return is("offline", null);
   if (b.attention === "wait") return is("waiting_user", d.now.open.find((c) => c.bot === b.id)?.at ?? null);
   if (b.working || b.active > 0) {
     if (d.tasks.some((k) => k.asker === b.id && k.bot !== b.id && k.createdAt > t - SEND_FOR)) return is("delegating", null);
-    const own = run?.doing ?? (b.working ? d.doing[b.run ?? 0] : undefined), now = own?.was && t < own.was.until ? own.was : own;
-    const st = craft(word(now?.does ?? "thinking", d.tasks.find((k) => k.id === job?.task)?.kind), deptOf(b));
-    if (st !== "waiting_agent") return is(st, now?.since ?? job?.start ?? null);
+    const [st, since] = says(run?.doing ?? (b.working ? d.doing[b.run ?? 0] : undefined), job, b, d);
+    if (st !== "waiting_agent") return is(st, since);
     const asked = d.tasks.filter((k) => k.asker === b.id && k.bot !== b.id && (k.status === "running" || k.status === "queued")), of = asked.filter((k) => k.nested && k.origin === job?.task), one = of.length ? of : asked;
-    return is(st, now?.since ?? null, one.length === 1 ? { on: one[0].bot } : {}); // more than one: which one isn't known
+    return is(st, since, one.length === 1 ? { on: one[0].bot } : {}); // more than one: which one isn't known
   }
   if ((d.paused[b.harness] ?? 0) > t) return is("limited", null, { until: d.paused[b.harness] });
   const fresh = (ms: number) => !!last && last.end! > t - ms, failed = last?.st === "fail";

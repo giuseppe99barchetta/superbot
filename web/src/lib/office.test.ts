@@ -53,10 +53,18 @@ test("how the last job ended shows for a while", () => {
   assert.equal(st(bot(), [done({ status: "failed", finishedAt: T - 2 * 3_600_000 })]).st, "idle");
   assert.equal(st(bot({ attention: "err" })).st, "error"); assert.equal(st(bot(), [done({ status: "cancelled" })]).st, "idle");
 });
-test("with more runs, the one that changed last; the others are counted", () => {
+test("with more runs, the one that changed last; each of the others is told too", () => {
   const b = bot({ active: 2, working: true, run: 9 }), o = { runs: [{ bot: "a", from: T - 9000, to: null, costUsd: null, thread: 1, failed: false }], doing: { 1: doing("testing", T - 3000), 9: doing("reading", T - 1000) } };
-  assert.deepEqual([st(b, [task()], o).st, st(b, [task()], o).more], ["reading", 1]);
+  assert.deepEqual([st(b, [task()], o).st, st(b, [task()], o).others], ["reading", ["testing"]]);
   assert.equal(st(b, [task()], { ...o, doing: { ...o.doing, 1: doing("testing", T - 500) } }).st, "testing");
+});
+test("several jobs of one Bot: what is counted but not read is only at work, and a question hides none of them", () => {
+  const two = [task(), task({ id: 2, startedAt: T - 40_000 })], doings = { 1: doing("testing"), 2: doing("coding", T - 1000) }, b = (o: Partial<Bot> = {}) => bot({ name: "Developer", active: 2, ...o });
+  assert.deepEqual([st(b(), two, { doing: doings }).st, st(b(), two, { doing: doings }).others], ["coding", ["testing"]]);
+  assert.deepEqual(st(b({ active: 3 }), two, { doing: doings }).others, ["testing", "working"]); assert.deepEqual(st(b({ active: 1 }), two, { doing: doings }).others, [], "one just ended");
+  assert.deepEqual(st(b({ attention: "wait" }), two, { doing: { ...doings, 1: doing("waiting_user") } }).others, ["coding"], "the job that asks is the first word");
+  assert.deepEqual(st(b({ attention: "wait" }), two, { doing: doings }).others, ["coding", "testing"], "the question is of a run that is over: both still work");
+  assert.deepEqual(st(bot(), []).others, []);
 });
 test("who it waits for is named only when it is certain", () => {
   const a = bot({ active: 1 }), ben = bot({ id: "b", name: "Ben" }), cat = bot({ id: "c", name: "Cat" }), d = (...tasks: Task[]) => data([a, ben, cat], tasks, { doing: { 1: doing("waiting_agent") } });

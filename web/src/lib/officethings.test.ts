@@ -1,0 +1,63 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { at, jobs } from "./bridge.ts";
+import { due, system, things, tightest, type Around } from "./officethings.ts";
+import type { View } from "./office.ts";
+import type { Bot, Health, Limits, Routine, Task } from "./types.ts";
+
+const T = new Date(2026, 11, 23, 12, 0).getTime(), H = 3_600_000;
+const bots = [["a", "Developer"], ["b", "Reviewer"]].map(([id, name]) => ({ id, name, harness: "claude", active: 0, pending: [] }) as unknown as Bot);
+const task = (o: Partial<Task>) => ({ id: 1, bot: "a", asker: "z", status: "queued", createdAt: T - H, startedAt: null, finishedAt: null, after: null, priority: 0, harness: null, title: "Job", text: "SECRET", ...o }) as Task;
+const view = (tasks: Task[] = [], o: Partial<View> = {}, paused = {}) => ({ d: { bots, tasks, now: at({ bots, jobs: jobs(tasks, []), cards: [] }, null, T - 24 * H, () => ""), doing: {}, harnesses: ["claude"], paused, t: T }, bots, st: {}, wires: [], night: null, ...o }) as View;
+const health = (o: Partial<Health> = {}) => ({ checkedAt: T, level: "ok", disk: { free: 60e9, total: 100e9 }, mem: { available: 3e9, total: 8e9 }, backup: { lastAt: T - 8 * H }, telegram: { on: false, lastOkAt: null }, warnings: [], ...o }) as Health;
+const routine = (o: Partial<Routine> = {}) => ({ id: "r", bot_id: "a", name: "Report", cron: "", instruction: "SECRET", enabled: true, last_run_at: null, next_run_at: T + 6 * H, created_at: 0, ...o }) as Routine;
+const all = (v = view(), a: Partial<Around> = {}) => Object.fromEntries(things(v, { board: true, health: health(), limits: {}, plans: {}, ...a }).map((x) => [x.id, x]));
+const window = (used: number, o = {}) => ({ used_percent: used, resets_at: T + H, ...o });
+
+test("nothing known: each says so, and none raises its voice", () => {
+  const x = all(view(), { board: false, health: null, limits: {}, plans: null });
+  assert.deepEqual(Object.values(x).map((t) => t.label), ["Queue: unknown", "Usage: unknown", "System: unknown", "Routines: unknown", "Backup: unknown", "Finished: unknown"]);
+  assert.ok(Object.values(x).every((t) => !t.alert && !t.rows.length && t.none)); assert.equal(Object.keys(x).length, 6);
+});
+test("the queue: in the order it starts, with the reason, never the prompt", () => {
+  const x = all(view([task({ id: 1, status: "running", startedAt: T - H, title: "Build" }), task({ id: 2, bot: "b", after: 1 }), task({ id: 3, title: null, waitsFor: null, waitsWhy: "memory" }), task({ id: 4, priority: 5 }), task({ id: 5, waitsFor: null, after: 1 })]))["#queue"];
+  assert.equal(x.label, "Queue: 4 jobs");
+  assert.deepEqual(x.rows.map((r) => [r.task, r.what, r.more]), [[4, "Job", "Developer, starts soon"], [2, "Job", "Reviewer, after Build"], [3, "Task #3", "Developer, waiting for free memory"], [5, "Job", "Developer, starts soon"]]);
+  assert.equal(all()["#queue"].label, "Queue: empty");
+  assert.match(all(view([task({})], {}, { claude: T + H }))["#queue"].rows[0].more, /out of usage until 13:00/);
+  assert.ok(!JSON.stringify(x).includes("SECRET"));
+});
+test("usage: the window with the least left; one that began again since is not known", () => {
+  const limits: Limits = { claude: { five_hour: window(38), week: window(20), seen_at: T }, codex: { week: window(10), seen_at: T } }, q = (l: Limits, p = {}) => all(view([], {}, p), { limits: l })["#quota"];
+  assert.deepEqual([q(limits).label, q(limits).alert, q(limits).rows.length], ["Claude: 62% left", "", 3]);
+  assert.deepEqual([q({ claude: { five_hour: window(80), seen_at: T } }).alert, q({ claude: { five_hour: window(95), seen_at: T } }).alert], ["high", "full"]);
+  assert.equal(q({ claude: { five_hour: window(95, { resets_at: T - 1 }), seen_at: T - 2 * H } }).label, "Usage: unknown");
+  assert.match(q({ claude: { five_hour: window(95, { resets_at: T - 1 }), seen_at: T } }).rows[0].more, /^—/);
+  assert.equal(q({ claude: { week: window(40), seen_at: T - 2 * H } }).label, "Claude: 60% left, at 10:00", "an old reading says when");
+  assert.deepEqual([q(limits, { codex: T + H }).label, q(limits, { codex: T + H }).alert], ["Codex: none until 13:00", "full"]);
+  assert.equal(tightest({}, { claude: T - 1 }, T), null);
+});
+test("the system and the backup speak up only for their own warnings", () => {
+  const x = (o: Partial<Health>) => { const y = all(view(), { health: health(o) }); return [y["#system"].label, y["#system"].alert, y["#backup"].label, y["#backup"].alert]; };
+  assert.deepEqual(x({}), ["Memory: 5.0 GB of 8.0 GB", "", "Backup: 04:00", ""]);
+  assert.deepEqual(x({ warnings: ["mem_low", "backup_failed"] }), ["Memory low", "high", "Backup failed", "full"]);
+  assert.deepEqual(x({ warnings: ["disk_low", "mem_low", "backup_old"], backup: { lastAt: new Date(2026, 11, 10, 4, 0).getTime() } }), ["Disk low +1", "full", "Last backup: Thu 10 Dec, 04:00", "high"]);
+  assert.deepEqual(x({ warnings: ["share_down"], backup: { lastAt: null } }), ["SHARE_DIR down", "high", "No backup yet", ""]);
+  assert.deepEqual(system(health()).rows.map((r) => r.more), ["3.0 GB free of 8.0 GB", "60.0 GB free of 100.0 GB"]);
+});
+test("the calendar: the next routine that is on, and one that failed today", () => {
+  const n = (...l: Routine[]) => all(view(), { plans: { a: l, gone: [routine({ next_run_at: T + 1 })] } })["#next"];
+  assert.equal(n(routine(), routine({ id: "s", name: "Off", enabled: false, next_run_at: T + H }), routine({ id: "t", name: "Later", next_run_at: T + 30 * H })).label, "Next: 18:00 Report", "not a paused one, nor a deleted Bot's");
+  assert.equal(n().label, "Nothing planned"); assert.equal(n(routine({ next_run_at: null })).label, "Nothing planned");
+  const bad = n(routine(), routine({ id: "t", name: "Sync", last_run: { at: T - H, status: "failed" } }));
+  assert.deepEqual([bad.label, bad.alert, bad.rows.length], ["Sync: failed", "high", 3]);
+  assert.equal(n(routine({ last_run: { at: T - H, status: "skipped" } })).label, "Report: missed"); assert.equal(n(routine({ last_run: { at: T - 25 * H, status: "failed" } })).alert, "", "a day later it is quiet again");
+  assert.equal(due({ a: [routine({ next_run_at: 5 }), routine({ next_run_at: 3, enabled: false })] }), 5); assert.equal(due(null), Infinity);
+  assert.ok(!JSON.stringify(bad).includes("SECRET"));
+});
+test("finished jobs; looking back, only what is kept", () => {
+  const v = view([task({ status: "done", finishedAt: T - H }), task({ id: 2, status: "failed", finishedAt: T - H }), task({ id: 3 })]);
+  assert.equal(all(v)["#done"].label, "1 done in 24 hours"); assert.equal(all()["#done"].label, "None done in 24 hours");
+  const past = all({ ...v, past: { name: "Yesterday", walk: false, moves: [] } });
+  assert.deepEqual(Object.values(past).map((x) => x.label), ["Queue: 1 job", "1 done"]);
+});
