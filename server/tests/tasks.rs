@@ -11126,6 +11126,9 @@ fn a_task_that_changes_harness_waits_for_its_lines_new_approval() {
     s.mark("go");
     s.await_mark("up");
     s.script(&b, "mark more; await never");
+    s.delivered_later(&a, line + 1);
+    // While it reads the result it is on that request, and the line belongs to another.
+    until("the asker is done with the result", || s.runs(&a).len() == 1 && s.json("GET", "/api/bots", Value::Null).as_array().unwrap().iter().any(|b| b["id"] == a.as_str() && b["active"] == 0));
     let more = s.delegate(&a, &["--continue", &line.to_string(), "--review", "Rev", "Ben", "more"]);
     s.await_mark("more");
     s.mark("full");
