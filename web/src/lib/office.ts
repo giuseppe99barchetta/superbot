@@ -71,6 +71,14 @@ export function statusOf(b: Bot, d: Data): Status {
   return is("idle", job ? t : last?.end ?? null); // a job still there: it just ended, and the list is being read again
 }
 
+/** The tasks that failed, of who is on show, the last one first. By the Bridge's count: an answer in the chat isn't one. */
+export const failures = (now: Pick<Now, "ended">, bots: Bot[]) => now.ended.filter((j) => j.st === "fail" && j.task !== null && bots.some((b) => b.id === j.bot));
+/** Who needs you first. A Bot that `st` doesn't know yet goes last. */
+export function urgent(bots: Bot[], st: Record<string, Status>): Bot[] {
+  const rank = (b: Bot) => { const s = st[b.id]?.st, last = ["limited", "completed", "idle", "offline", undefined].indexOf(s); return s === "waiting_user" ? 0 : s === "error" ? 1 : last + 3; }; // 2: at work
+  return [...bots].sort((x, y) => rank(x) - rank(y));
+}
+
 /** When time alone changes something next, in ms from now: a short word ends, "Just finished" too, or a minute passes. */
 export function wake(d: Data, st: Record<string, Status>): number {
   const ends = [...Object.values(d.doing).map((x) => x.was?.until ?? 0), ...d.tasks.map((k) => k.createdAt + SEND_FOR), ...Object.values(st).map((s) => (s.st === "completed" ? s.since! + DONE_FOR : s.until ?? 0))];

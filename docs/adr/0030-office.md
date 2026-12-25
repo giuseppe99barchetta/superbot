@@ -1,6 +1,6 @@
 # 0030: The Office
 
-Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot). Status: proposed (prototype). Off by default.
+Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot; what failed). Status: proposed (prototype). Off by default.
 
 ## Context
 
@@ -23,6 +23,8 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
   - **What you write goes where the card says before you send it**: to a Bot at work a note to that run, each of its runs with its own; to a Bot at rest a message, which answers its open question if there is one. Words that were there before the question came don't answer it. A Bot that can't take a note while another job waits for it gets a message too.
   - **A file only waits in the draft or the note**, from the button or dropped on a person. Sending is always a gesture of its own.
   - **The screen is in the card and nowhere else**: it can show private things, so never in the scene. It is read every 15 s while the card is open; one that is off stays off until you press "Open screen".
+  - **What failed is told for 24 hours**: the head counts the failed tasks by the Bridge's rule (no chat answers, no hidden Bots), and each press opens the card of the next Bot. Its card has all of them, with the first line of the reason, the way to the task and Retry (`POST /api/tasks/:id/retry`, with the same 0.4 s pause). A retried one stays counted, as on the Bridge.
+  - **What isn't known has no row** in the card. "Everyone" starts from who needs you, then who failed; the order is made when it opens and stays while you read.
   - The Bridge stays complete: the Office is never the only way to do something.
 - **Six things of the rooms tell something true** (`lib/officethings.ts`, pure, with tests): the board the queue, the battery the usage left, the racks the machine, the calendar the next routine, the little house the last backup, the bookcase the jobs finished in 24 hours. Six at most.
   - **Quiet when all is well**: still and mute. The label shows by the pointer, the focus or a tap, and by itself only when something is wrong. A tap opens a card with the details and the way to the full view.
@@ -40,7 +42,7 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
 - Whom a Bot waits for is named only when there is one possible answer.
 - The machine's numbers are as old as the app's own look at them (a minute), the usage 5 minutes. A routine that failed or was missed calls for a day.
 - A person at the meeting table can stand in front of part of the board.
-- A failed job shows for an hour, then the Bot rests. A retry of the model's API shows as work, not as a limit.
+- In the scene a failed job shows for an hour, then the Bot rests; the head and its card keep it. A retry of the model's API shows as work, not as a limit.
 - Tokens of a job are known when it ends. The context is known for Claude only, with no percentage: its size isn't.
 - 17 desks (20 on a phone). More Bots than that stay in the lounge, and beyond its 7 places they stand on the same spot; "Everyone" lists them all.
 - With one harness that doesn't tell the end of a tool, its last word would stay until the next one.

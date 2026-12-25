@@ -5,13 +5,14 @@
   import { MediaQuery } from "svelte/reactivity";
   import { store, botState, EVERYONE } from "../lib/store.svelte.ts";
   import { at, jobs, merge } from "../lib/bridge.ts";
-  import { bubble, deptOf, links, noteRun, passage, statusOf, wake, type Data, type Status, type View, STATES } from "../lib/office.ts";
+  import { bubble, deptOf, failures, links, noteRun, passage, statusOf, wake, type Data, type Status, type View, STATES } from "../lib/office.ts";
   import { due, things, tightest } from "../lib/officethings.ts";
   import { health } from "../lib/health.svelte.ts";
   import { sign } from "../lib/officeart.ts";
   import { EDGE, ROOMS, type Building, type Seat } from "../lib/officemap.ts";
   import { Camera, Stage } from "../lib/officestage.ts";
   import { hhmm, shortly } from "../lib/format.ts";
+  import type { Bot } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
   import OfficeCard from "./OfficeCard.svelte";
   import OfficeTime from "./OfficeTime.svelte";
@@ -135,6 +136,9 @@
     if (old && bots.some((b) => next[b.id] !== (old[b.id] ?? ""))) said = bots.filter((b) => next[b.id] && next[b.id] !== old[b.id]).map((b) => `${b.name} ${next[b.id]}`).join(", ");
   });
   const need = $derived(seen?.bots.filter((b) => seen!.st[b.id].st === "waiting_user") ?? []);
+  const failed = $derived(seen ? failures(seen.d.now, seen.bots) : []), fell = $derived(seen?.bots.filter((b) => failed.some((j) => j.bot === b.id)) ?? []);
+  /** The card of the first of them, and with each press of the next one. */
+  function next(of: Bot[]) { if (replay) toLive(); store.openCard(of[(of.findIndex((b) => b.id === store.peek) + 1) % of.length].id); }
 
   // ---- A file dropped on a person, or on its card: it waits in what you are writing to that Bot, nothing is sent ----
   let over = $state<string | null>(null);
@@ -202,7 +206,8 @@
     {#if view?.past}<p class="of-past"><Icon name="retry" /><b>Replay</b><span>{view.past.name}</span></p>{/if}
     {#if view?.night}<p class="of-shift"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M5 0h4v1H7v1H6v1H5v5h1v1h1v1h5v1h-1v1H4v-1H3v-1H2V9H1V4h1V3h1V2h1V1h1z" /></svg><b>Night Shift</b><span>{view.night.title}</span></p>{/if}
     {#if !replay}<button type="button" class="btn of-back" id="of-back" aria-label={store.awayFrom ? "While you were away" : "Replay"} title={store.awayFrom ? "While you were away" : "Replay the day"} disabled={!seen} onclick={() => (replay = true)}><Icon name="retry" /><span>{store.awayFrom ? "While you were away" : "Replay"}</span></button>{/if}
-    {#if need.length}<button type="button" class="btn of-need" onclick={() => { if (replay) toLive(); store.openCard(need[(need.findIndex((b) => b.id === store.peek) + 1) % need.length].id); }}><span class="dot" aria-hidden="true"></span><span>{need.length} need{need.length === 1 ? "s" : ""} you{#if then}<span class="now">{" "}now</span>{/if}</span></button>{/if}
+    {#if need.length}<button type="button" class="btn of-need" onclick={() => next(need)}><span class="dot" aria-hidden="true"></span><span>{need.length} need{need.length === 1 ? "s" : ""} you{#if then}<span class="now">{" "}now</span>{/if}</span></button>{/if}
+    {#if failed.length}<button type="button" class="btn of-need" title="Failed in the last 24 hours" onclick={() => next(fell)}><span class="dot" data-fail aria-hidden="true"></span><span>{failed.length} failed</span></button>{/if}
     {#if map?.kind === "wide"}{@render tools()}{/if}
   </header>
   <div class="of-stage" data-light={light} class:is-lost={offline && !then} class:is-past={!!then} bind:this={box}>
@@ -251,8 +256,8 @@
   .of-shift svg { flex: none; width: 16px; height: 16px; fill: var(--fg); } .of-shift b { white-space: nowrap; } .of-shift span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .of-past { margin: 0; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 6px 14px 6px 10px; border-radius: var(--r-sm); background: var(--signal); color: var(--on-signal); font-size: var(--t-md); } .of-past b { font-weight: var(--w-bold); letter-spacing: .02em; } .of-past span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .is-past::after { content: ""; position: absolute; inset: 0; border: 4px solid var(--signal); pointer-events: none; z-index: 1; }
-  .of-back { margin-left: auto; white-space: nowrap; } .of-back + .of-need { margin-left: 0; }
-  .of-need { margin-left: auto; white-space: nowrap; } .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--attn); }
+  .of-back { margin-left: auto; white-space: nowrap; } .of-back ~ .of-need, .of-need + .of-need { margin-left: 0; }
+  .of-need { margin-left: auto; white-space: nowrap; } .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--attn); } .dot[data-fail] { background: var(--fail); }
   .of-stage { position: relative; overflow: hidden; min-height: 0; touch-action: none; cursor: grab; container: stage / size; background: var(--wall); border-top: 1px solid var(--line); user-select: none; -webkit-user-select: none; }
   /* Around the rooms the walls go on, in the same light (LAMP in officestage.ts): the office fills the window, it isn't a box in it. */
   .of-stage[data-light="dusk"] { background: #181528; } .of-stage[data-light="night"] { background: #0d0e20; }
@@ -308,7 +313,7 @@
   .of-note { position: absolute; top: 14px; left: 50%; translate: -50% 0; margin: 0; display: flex; align-items: center; gap: 8px; width: max-content; max-width: calc(100% - 28px); padding: 9px 14px; border-radius: var(--r-sm); background: var(--bg-raised); box-shadow: var(--float); font-size: var(--t-sm); font-weight: var(--w-med); }
   .of-tools [aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--fg); }
   @container stage (max-width: 620px) { hr { display: none; } .of-tools { gap: 0; } } /* room for the zoom: pinching can't be the only way (WCAG 2.5.1) */
-  @media (max-width: 720px) { .of-head { gap: 8px; padding: 4px 12px 4px 4px; } .of-head h1 { font-size: var(--t-xl); } .of-shift span, .of-back span, .of-past :is(span, :global(.ic)), .now { display: none; } .of-past { padding: 5px 12px; } }
+  @media (max-width: 720px) { .of-need + .of-need, .of-need:has(+ .of-need) { padding-inline: 9px; gap: 6px; } .of-head:has(.of-need + .of-need) { column-gap: 5px; } .of-head { gap: 8px; padding: 4px 12px 4px 4px; } .of-head h1 { font-size: var(--t-xl); } .of-shift span, .of-back span, .of-past :is(span, :global(.ic)), .now { display: none; } .of-past { padding: 5px 12px; } }
   @media (pointer: coarse) { .of-need, .of-back { min-height: var(--tap); min-width: var(--tap); } }
   @media (forced-colors: active) { .bub { clip-path: none; border: 1px solid; } .nm, .of-sign, .of-tools { border: 1px solid; } .of-tools [aria-pressed="true"] { outline: 2px solid Highlight; } }
 </style>

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { at, jobs } from "./bridge.ts";
 import { botState } from "./store.svelte.ts";
-import { bubble, called, craft, deptOf, heard, HOLD, inFull, links, noteRun, passage, places, seating, STATES, statusOf, wake, word, type Data, type Status } from "./office.ts";
+import { bubble, called, craft, deptOf, failures, heard, HOLD, inFull, links, noteRun, passage, places, seating, STATES, statusOf, urgent, wake, word, type Data, type Status } from "./office.ts";
 import { sign } from "./officeart.ts";
 import type { Seat, Place } from "./officemap.ts";
 import type { Bot, Day, Task } from "./types.ts";
@@ -110,4 +110,16 @@ test("a note goes to a run at work; a Bot that can't read one while another job 
   assert.equal(run({}), 1); assert.equal(run({ nested: true }), null); assert.equal(run({ nested: true, steers: true }), 1);
   const chat = { ...data([bot({ active: 1 })], [task()]).now.bots.a.jobs[0], task: null, run: null };
   assert.equal(noteRun(bot({ run: 7 }), chat, []), 7); assert.equal(noteRun(bot({ run: 7 }), { ...chat, run: 5 }, []), 5, "one that stepped aside keeps its own"); assert.equal(noteRun(bot(), chat, []), null);
+});
+test("what failed stays told for the whole day: by the Bridge's count, only of who is on show", () => {
+  const old = task({ status: "failed", finishedAt: T - 5 * 3_600_000 }), b = bot(), bots = [b, bot({ id: "h", hidden: true })];
+  const d = data(bots, [old, task({ id: 2, status: "interrupted", finishedAt: T - 9000 }), task({ id: 3, status: "cancelled", finishedAt: T - 9000 }), done({ id: 4 }), task({ id: 5, bot: "h", status: "failed", finishedAt: T - 9000 }), task({ id: 6, status: "failed", finishedAt: T - 864e5 - 1 })],
+    { runs: [{ bot: "a", from: T - 9000, to: T - 8000, failed: true, costUsd: null, thread: 1 }] as Day["runs"] });
+  assert.deepEqual(failures(d.now, [b]).map((j) => j.task), [2, 1]);
+  assert.equal(st(b, [old]).st, "idle", "in the scene it rests after an hour");
+});
+test("Everyone: who needs you first, then failed, at work, limit, done, idle, offline; the same stay in their order", () => {
+  const of = (st: Status["st"]) => ({ st }) as Status, was = { a: of("idle"), b: of("offline"), c: of("completed"), d: of("coding"), e: of("limited"), f: of("error"), g: of("waiting_agent"), h: of("waiting_user"), i: of("idle") };
+  const bots = [..."abcdefghi", "new"].map((id) => bot({ id }));
+  assert.equal(urgent(bots, was).map((b) => b.id).join(" "), "h f d g e c a i b new"); assert.equal(bots[0].id, "a", "the list itself stays as it was");
 });
