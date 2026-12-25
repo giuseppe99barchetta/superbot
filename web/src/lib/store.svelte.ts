@@ -12,6 +12,7 @@ import { money, sumCost } from "./format.ts";
 import { WORK_DAYS } from "./confirm.svelte.ts";
 import { Hold } from "./hold.svelte.ts";
 import { taskDraft } from "./taskdraft.svelte.ts";
+import { keyOf, Talk, type Target } from "./voice.svelte.ts";
 import { away } from "./away.svelte.ts";
 import { importNews, oldProjects, type Project, type Step } from "./workspace.ts";
 import { backoffMs } from "./backoff.ts";
@@ -680,6 +681,7 @@ export class Store {
         this.#metAuto = Math.max(this.#metAuto, this.meeting?.id ?? 0);
         this.meetingRev++;
         this.#setOffice(!!state.office);
+        this.voice = !!state.voice;
         for (const b of state.bots) for (const r of [b, ...(b.aside ?? [])]) if (r.run && r.does) this.doing[r.run] = heard(undefined, { does: r.does, since: r.doesSince ?? 0 }, 0);
         ids.forEach((id, i) => { this.messages[id] = lists[i]; delete this.stops[`chat-${id}`]; });
         for (const m of lists.flat()) if (m.question?.picked != null) delete this.answering[m.id];
@@ -972,6 +974,35 @@ export class Store {
     if (id && this.sending[id]?.state !== "busy" && this.enterHeld !== id) this.inputs[id] = e.newValue ?? "";
   };
 
+  // ---- Speaking instead of typing: the words go in the draft it began in, wherever you are by then, and only you send them ----
+  voice = $state(false); // the server can write down what you say
+  talk = new Talk({
+    put: (t, words) => {
+      const old = (t.run === undefined ? this.draftOf(t.bot) : this.noteDrafts[t.run]?.text) ?? "", text = `${old}${!old || /\s$/.test(old) ? "" : " "}${words}`;
+      if (!this.bot(t.bot)) return "";
+      if (t.run === undefined) this.setDraft(t.bot, text);
+      else { this.openNote(t.run, t.bot, true); this.noteDrafts[t.run].text = text; this.noteEdited(t.run); }
+      return text;
+    },
+    drop: (t) => { if (t.aimed && !this.draftOf(t.bot).trim()) this.setTo(t.bot, null); },
+    away: (t) => {
+      const name = this.bot(t.bot)?.name;
+      if (!name) return;
+      const failed = t.phase === "failed", open = { label: "Open", run: () => move("view", () => this.openChat(t.bot)) };
+      this.toast(failed ? `What you said to ${name} isn't written down. ${t.error}` : `What you said goes in your ${t.run === undefined ? "draft" : "note"} to ${name}, not sent.`, open, "voice");
+    },
+    runs: (run) => this.runs(run),
+  });
+  /** Starts listening, unless something said elsewhere would be lost. True: it did. */
+  speak(t: Target) {
+    const other = this.talk.busy && this.bot(this.talk.now!.bot);
+    if (other) { this.toast(`First finish what you were saying to ${other.name}.`, { label: "Open", run: () => move("view", () => this.openChat(other.id)) }, "voice"); return false; }
+    void this.talk.start(t);
+    return true;
+  }
+  /** Words are on their way into this text, or just came: nobody has read them. */
+  #unread = (t: Target) => this.talk.active(keyOf(t)) || this.talk.hold.on;
+
   /** Uploaded files are references in the Bot's own draft, or in the note to `run`, including across view changes. */
   async attachFiles(id: string, files: File[], run?: number) {
     if (!this.bot(id) || !files.length) return;
@@ -996,6 +1027,7 @@ export class Store {
    *  True when the server took it; then only that text leaves the draft. Never sends twice at once. */
   async send(id = this.activeId, text = this.draftOf(id).trim(), again = false) {
     if (!id || !this.bot(id) || !text || this.draftOf(id).trim() !== text || this.sending[id]?.state === "busy" || this.uploading[id]) return false;
+    if (this.#unread({ bot: id })) return false;
     if (this.sending[id]?.state === "unsure" && this.sending[id]!.text === text && !again) return false; // it may have arrived: only Send again repeats it
     this.inputs[id] ??= this.draftOf(id); // a draft from before a reload is only in storage: without this, the field would keep it once sent
     const prev = this.sending[id]?.text === text ? this.sending[id] : undefined;
@@ -1053,6 +1085,8 @@ export class Store {
   }
   /** Why the page can't reload for an update yet, "" when it can. Only what can still be sent again or changed from the page counts, or it would wait forever. */
   get updateWait(): string {
+    const said = this.talk.busy && this.bot(this.talk.now!.bot);
+    if (said) return `Update waits: what you said to ${said.name} isn't written down yet`;
     for (const b of this.bots) {
       const s = this.sending[b.id], notes = Object.entries(this.noteDrafts).filter(([, d]) => d.bot === b.id);
       if (s?.state === "busy" || notes.some(([, d]) => d.busy)) return `Update waits: sending to ${b.name}`;
@@ -1160,7 +1194,7 @@ export class Store {
   /** True when the server has it. Else the text stays, and says why; after no answer the next try can't make a second note. */
   async sendNote(run: number, bot: string, mode: NoteMode) {
     const d = this.noteDrafts[run];
-    if (!d || d.busy || this.uploading[bot] || !d.text.trim()) return false;
+    if (!d || d.busy || this.uploading[bot] || !d.text.trim() || this.#unread({ bot, run })) return false;
     d.busy = true;
     delete d.error;
     d.clientId ??= newClientId();

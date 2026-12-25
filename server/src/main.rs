@@ -29,6 +29,7 @@ mod screen;
 mod secrets;
 mod router;
 mod settings;
+mod stt;
 mod telegram;
 mod threads;
 mod update;
@@ -241,6 +242,7 @@ async fn main() {
         .route("/folders", get(frontend::projects::folders))
         .route("/workflows/run", post(frontend::workflow::run))
         .route("/bots/{id}/attachments", post(frontend::upload).layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024)))
+        .route("/transcribe", post(stt::hear).layer(axum::extract::DefaultBodyLimit::max(stt::MAX_AUDIO)))
         .route("/bots/{id}/memory", post(remember).get(frontend::memory).put(frontend::edit_memory))
         .route("/bots/{id}/files", get(frontend::files))
         .route("/bots/{id}/read", post(mark_read))
@@ -611,6 +613,7 @@ async fn state(State(app): State<AppState>, Extension(User(user)): Extension<Use
         "paused": app.paused(),
         "meeting": app.meeting().filter(|_| user).map(|m| json!({ "id": m.id, "turn": m.turn, "turns": m.turns, "auto": m.auto })),
         "office": settings::get(&app.db, "office") == 1,
+        "voice": user && stt::command().is_some(),
     }))
 }
 

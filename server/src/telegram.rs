@@ -10,6 +10,7 @@ use crate::db::{now, Message};
 use crate::runner::App;
 use crate::NoSecrets;
 use crate::settings;
+use crate::stt;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -37,9 +38,6 @@ const STOP_MS: i64 = 10 * 60_000;
 const MAX_IN: u64 = 20 << 20;
 /// The longest voice message taken, in seconds.
 const MAX_VOICE_S: i64 = 180;
-/// How long TELEGRAM_STT_CMD may take, and how much it may print.
-const STT_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
-const STT_MAX: u64 = 8 << 10;
 /// The largest file sent: the Bot API's upload limit. A picture up to PHOTO_MAX goes as a photo.
 const MAX_OUT: u64 = 50 << 20;
 const PHOTO_MAX: u64 = 10 << 20;
@@ -156,8 +154,7 @@ pub fn start(app: Arc<App>) {
         if wait > 0 {
             tokio::time::sleep(Duration::from_millis(wait as u64)).await;
         }
-        let stt = std::env::var_os("TELEGRAM_STT_CMD").filter(|c| !c.is_empty()).map(PathBuf::from);
-        let tg = Tg { token, chat, base: "https://api.telegram.org".into(), stt };
+        let tg = Tg { token, chat, base: "https://api.telegram.org".into(), stt: stt::command() };
         let wake = Arc::new(Notify::new());
         tokio::spawn(send_loop(app.clone(), tg.clone(), wake.clone()));
         tokio::spawn(commands_loop(app.clone(), tg.clone()));
@@ -398,7 +395,10 @@ async fn handle(app: &Arc<App>, tg: &Tg, update: i64, u: &Value, bridge_mid: i64
         let lines = match got {
             Ok(path) if k == "voice" => {
                 let heard = match &tg.stt {
-                    Some(cmd) => transcribe(cmd, &path, STT_LIMIT).await,
+                    Some(cmd) => {
+                        let _one = app.stt.lock().await; // waits for the page's, at most stt::LIMIT
+                        stt::transcribe(cmd, &path, stt::LIMIT).await.map_err(|_| "trascrizione non riuscita")
+                    }
                     None => Err("trascrizione non configurata"),
                 };
                 let line = match heard {
@@ -562,39 +562,6 @@ async fn download(tg: &Tg, file_path: &str, data_dir: &std::path::Path, bot: &st
         let _ = at::unlink(&dir, &old, false);
     }
     Ok(())
-}
-
-/// The text of a voice file from `cmd <file>`: exit 0 within `limit`, at most STT_MAX bytes, on one line.
-/// Run in a group of its own, killed whole at the end; no shell, no secrets in its environment. Never logged.
-async fn transcribe(cmd: &std::path::Path, file: &std::path::Path, limit: Duration) -> Result<String, &'static str> {
-    use tokio::io::AsyncReadExt;
-    let failed = "trascrizione non riuscita";
-    let mut child = tokio::process::Command::new(cmd)
-        .no_secrets()
-        .arg(file)
-        .process_group(0)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|_| failed)?;
-    let pid = child.id().ok_or(failed)? as i32;
-    let mut out = child.stdout.take().ok_or(failed)?;
-    let run = async {
-        let mut buf = vec![];
-        (&mut out).take(STT_MAX + 1).read_to_end(&mut buf).await.ok()?;
-        if buf.len() as u64 > STT_MAX {
-            return None;
-        }
-        child.wait().await.ok().filter(|s| s.success()).map(|_| buf)
-    };
-    let got = tokio::time::timeout(limit, run).await.ok().flatten();
-    // SAFETY: a plain signal to the group the command leads; it may be gone already.
-    unsafe { libc::kill(-pid, libc::SIGKILL) };
-    let _ = child.wait().await;
-    let text = String::from_utf8_lossy(&got.ok_or(failed)?).split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.is_empty() { Err(failed) } else { Ok(text) }
 }
 
 /// Runs curl with `config`, token included, on stdin. `file`, if any, is open in curl as fd 3: what was
@@ -1224,7 +1191,7 @@ async fn send_file(app: &App, tg: &Tg, id: i64, path: &str, bot: &str) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1376,7 +1343,7 @@ mod tests {
         assert!(seen.lock().unwrap().is_empty(), "nothing downloaded");
     }
 
-    fn app(name: &str) -> Arc<App> {
+    pub(crate) fn app(name: &str) -> Arc<App> {
         let dir = std::env::temp_dir().join(format!("sb-tg-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("ws/tasks")).unwrap();
@@ -1620,7 +1587,7 @@ mod tests {
     }
 
     /// A stand-in STT command: a shell script in the app's folder.
-    fn script(app: &App, name: &str, body: &str) -> PathBuf {
+    pub(crate) fn script(app: &App, name: &str, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let p = app.cfg.data_dir.join(name);
         std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -1653,30 +1620,11 @@ mod tests {
             let (msg, r) = handled(&app, &tg, update(i, json!({ "voice": voice }))).await;
             assert!(msg.unwrap().text.ends_with("Transcript: non trascritto (trascrizione non riuscita)\n"), "{body}");
             assert_eq!(r, ["Vocale ricevuto, non trascritto (trascrizione non riuscita)."]);
-            assert!(started.elapsed() < STT_LIMIT + Duration::from_secs(5));
+            assert!(started.elapsed() < stt::LIMIT + Duration::from_secs(5));
         }
         // Too long a voice message: not downloaded.
         let (msg, r) = handled(&app, &tg, update(9, json!({ "voice": { "file_id": "v", "duration": 181 } }))).await;
         assert!(msg.is_none() && r == ["File non scaricato: vocale oltre 3 minuti. Rimandalo."], "{r:?}");
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_slow_transcription_is_cut_off_with_its_children() {
-        let dir = std::env::temp_dir().join(format!("sb-tg-stt-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let pid = dir.join("pid");
-        let cmd = dir.join("slow.sh");
-        std::fs::write(&cmd, format!("#!/bin/sh\nsleep 100 & echo $! > {}\nwait\n", pid.display())).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&cmd, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let started = std::time::Instant::now();
-        assert_eq!(transcribe(&cmd, &dir, Duration::from_millis(500)).await, Err("trascrizione non riuscita"));
-        assert!(started.elapsed() < Duration::from_secs(3));
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let pid: i32 = std::fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
-        // SAFETY: signal 0 only checks the process exists.
-        assert!(unsafe { libc::kill(pid, 0) } != 0, "the sleep is gone too");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A message from Telegram for the main Bot, and the Bot's answer to it with `answer`.

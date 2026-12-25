@@ -4,6 +4,8 @@
   import { store } from "../lib/store.svelte.ts";
   import type { Bot } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
+  import Voice from "./Voice.svelte";
+  import VoicePanel from "./VoicePanel.svelte";
 
   let { bot, hold, start = false, sent }: { bot: Bot; /** It opens with the cursor after what is written. */ start?: boolean; /** What is asked just changed, and with it where the text goes. */ hold: boolean; sent: () => void } = $props();
   const uid = $props.id();
@@ -11,8 +13,9 @@
   const out = $derived(store.sending[bot.id]), text = $derived(store.draftOf(bot.id)), uploading = $derived(!!store.uploading[bot.id]);
   const busy = $derived(out?.state === "busy"), unsure = $derived(out?.state === "unsure" && out.text === text.trim()), offline = $derived(!store.online || store.stale);
   // An open question takes as its answer what you write from here on, not words that were there before it, nor a draft with a thread of its own.
+  const talking = $derived(store.talk.active(bot.id));
   const question = $derived(store.questionOf(bot));
-  const to = $derived(unsure ? out!.thread ?? null : store.toOf(bot.id) ?? (text.trim() ? null : question?.thread ?? null));
+  const to = $derived(unsure ? out!.thread ?? null : store.toOf(bot.id) ?? (text.trim() || talking ? null : question?.thread ?? null)); // what you say goes where it would when you began
   const project = $derived(to === null ? store.projectName(unsure ? out!.project : store.toProjectOf(bot.id)) : undefined);
   const off = $derived(busy || unsure || uploading || offline);
 
@@ -49,19 +52,21 @@
     <p class="send-error" role="alert"><Icon name="off" /><span>{out.error}</span>
       {#if out.state !== "toolong"}<button type="button" class="btn-ghost sm" disabled={offline} onclick={async () => { if (await store.resend(bot.id)) sent(); }}><Icon name="retry" /><span>{unsure ? "Send again" : "Retry"}</span></button>{/if}</p>
   {/if}
-  <div class="say">
+  <div class="say" hidden={talking}>
     <textarea bind:this={area} rows="1" autocomplete="off" enterkeyhint="send" aria-label={question && to === question.thread ? `Answer ${bot.name} in your own words` : `Message ${bot.name}`} aria-describedby="{uid}-to" placeholder={question && to === question.thread ? "Or answer in your own words" : `Tell ${bot.name} something`}
       readonly={busy} value={text} oninput={(e) => write(e.currentTarget.value)} onkeydown={keydown}></textarea>
     <input type="file" multiple hidden bind:this={picker} onchange={attach} />
     <button type="button" class="btn-icon" aria-label="Attach files" title="Attach files" disabled={off} onclick={() => picker?.click()}><Icon name="attach" /></button>
+    <Voice bot={bot.id} {off} {hold} aim={() => (aimed = store.toQuestion(bot.id))} />
     <button type="submit" class="send" aria-label="Send" disabled={off || !text.trim()}><Icon name="up" /></button>
   </div>
+  {#if store.voice}<VoicePanel bot={bot.id} {off} />{/if}
   <p class="dest" id="{uid}-to" role="status">{#if uploading}Uploading…{:else if busy}Sending…{:else if question && to === question.thread}Answers “{question.title}”{:else if to !== null}Goes on in {store.requests[to] ? `“${store.requests[to].title}”` : "an earlier thread"}{:else}A new thread in its chat{project ? `, in ${project}` : ""}{/if}</p>
 </form>
 
 <style>
   form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; } .send-error { margin: 0; }
-  .say { display: flex; align-items: end; gap: 6px; }
+  .say { display: flex; align-items: end; gap: 6px; } .say[hidden] { display: none; }
   textarea { flex: 1; min-width: 0; min-height: 40px; max-height: calc(8 * 1.5em + 18px); field-sizing: content; resize: none; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--bg); line-height: 1.5; overflow-wrap: anywhere; }
   .send { flex: none; margin: 0; width: 40px; height: 40px; border-radius: var(--r-sm); } .send:disabled, .btn-icon:disabled { opacity: .4; cursor: default; transform: none; }
   .dest { margin: 0; font-size: var(--t-xs); color: var(--fg-dim); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }

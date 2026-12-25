@@ -286,6 +286,7 @@ export interface StateResponse {
   defaultHarness: string;
   bots: Bot[];
   paused: Record<string, number>; // harness -> until (ms)
+  voice?: boolean; // the server can write down what you say; an older server leaves it out
   office?: boolean; // the Office is on (Settings); an older server leaves it out
   meeting?: MeetingAt | null; // the one at work; an older server leaves it out
 }

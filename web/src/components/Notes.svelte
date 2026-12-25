@@ -9,6 +9,9 @@
   import Attachments from "./Attachments.svelte";
   import type { Bot } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
+  import Voice from "./Voice.svelte";
+  import VoicePanel from "./VoicePanel.svelte";
+  import { keyOf } from "../lib/voice.svelte.ts";
 
   let { run, bot, steers, running, nested = false, thread = null, chat = false }: { run: number; bot: Bot; steers: boolean; running: boolean; nested?: boolean; thread?: number | null; chat?: boolean } = $props();
   const uid = $props.id();
@@ -20,7 +23,7 @@
   const offline = $derived(!store.online || store.stale);
   let later = $state<"after" | "restart">("after");
   let area = $state<HTMLTextAreaElement>(), picker = $state<HTMLInputElement>();
-  const uploading = $derived(!!store.uploading[bot.id]);
+  const uploading = $derived(!!store.uploading[bot.id]), talking = $derived(store.talk.active(keyOf({ bot: bot.id, run })));
   let opener = $state<HTMLButtonElement>();
   $effect(() => { store.wantNotes(bot.id); });
 
@@ -68,7 +71,8 @@
     {#if d?.open || d?.late}
       <form data-run={run} onsubmit={(e) => { e.preventDefault(); send(); }}>
         <label for="{uid}-t">Note to {bot.name}</label>
-        <textarea id="{uid}-t" bind:this={area} bind:value={d.text} rows="2" maxlength={MAX_NOTE} readonly={d.busy} aria-describedby="{uid}-h" onkeydown={keydown} oninput={() => store.noteEdited(run)}></textarea>
+        <textarea id="{uid}-t" bind:this={area} bind:value={d.text} rows="2" maxlength={MAX_NOTE} hidden={talking} readonly={d.busy} aria-describedby="{uid}-h" onkeydown={keydown} oninput={() => store.noteEdited(run)}></textarea>
+        {#if store.voice}<VoicePanel bot={bot.id} {run} off={d.busy || offline} />{/if}
         {#if live || late}
           <p class="fine" id="{uid}-h">{late ? "It ended before your note." : "Reads it at its next step. It finishes the command it is running first."}</p>
         {:else}
@@ -80,11 +84,11 @@
           <p class="fine" id="{uid}-h">{d.choose && steers ? "It has already given its answer." : "It can't read notes while it works."}</p>
         {/if}
         {#if d.error}<p class="t-error" role="alert">{d.error}</p>{/if}
-        <div class="row-btns">
+        <div class="row-btns" hidden={talking}>
           {#if late}<button type="button" class="btn" disabled={d.busy} onclick={() => store.noteToMessage(bot.id, d.text, thread, run)}>Write it as a message</button>
           {:else}<button type="submit" class="btn n-send" disabled={!d.text.trim() || d.busy || uploading || offline}>{d.busy ? "Sending…" : live ? "Send note" : later === "after" ? "Leave note" : "Stop and restart…"}</button>{/if}
           <button type="button" class="btn-ghost" onclick={() => show(false)}>Close</button>
-          {#if !late}<input type="file" multiple hidden bind:this={picker} onchange={attach} /><button type="button" class="btn-icon n-att" aria-label="Attach files" title="Attach files" disabled={d.busy || uploading || offline} onclick={() => picker?.click()}><Icon name="attach" /></button>{/if}
+          {#if !late}<input type="file" multiple hidden bind:this={picker} onchange={attach} /><button type="button" class="btn-icon n-att" aria-label="Attach files" title="Attach files" disabled={d.busy || uploading || offline} onclick={() => picker?.click()}><Icon name="attach" /></button><Voice bot={bot.id} {run} off={d.busy || uploading || offline} />{/if}
           {#if uploading}<span class="fine" role="status">Uploading…</span>{/if}
         </div>
       </form>
@@ -106,6 +110,7 @@
   .n-st :global(.ic) { width: 14px; height: 14px; }
   li[data-st="missed"] .n-st > span { color: var(--fail-ink); }
   form { display: grid; gap: 8px; padding: 12px; border-radius: var(--r-md); background: var(--bg-sunken); }
+  form [hidden] { display: none; }
   form > label { font-size: var(--t-sm); font-weight: var(--w-med); }
   textarea { width: 100%; min-height: 4.2em; max-height: 30vh; field-sizing: content; resize: vertical; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--bg); overflow-wrap: anywhere; }
   fieldset { border: 0; display: grid; gap: 2px; font-size: var(--t-sm); }

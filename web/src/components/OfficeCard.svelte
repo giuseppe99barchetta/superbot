@@ -93,7 +93,7 @@
   const asksIt = (c: { id: number }) => (me?.of ? !!s?.cards?.includes(c.id) : !team.some((x) => st[x.id].cards?.includes(c.id)));
   const cards = $derived((b?.pending ?? []).filter(asksIt)), jobs = $derived(mineNow.filter((j) => !turnOf(j))) /* a turn is the meeting's: nothing to stop here */, offline = $derived(!store.online || store.stale);
   const takes = $derived(!!b && jobs.some((j) => noteRun(b, j, d.tasks) !== null)); // a note, so no message
-  $effect.pre(() => { if (!takes) saying = false; else if (store.draftOf(id).trim()) saying = true; });
+  $effect.pre(() => { if (!takes) saying = false; else if (store.draftOf(id).trim() || store.talk.active(id)) saying = true; });
   const unsent = $derived(b && !me?.of ? store.unsentNotes(b, d.now.bots[own]?.jobs ?? []) : []);
   // Buttons come under the finger when the card opens, a question comes or goes, a job starts or ends. A tap meant for what was
   // there before (the second of a double tap on the person) does nothing; a focus that was on what went away goes to the title.

@@ -431,6 +431,8 @@ pub struct App {
     waiters: Mutex<HashMap<i64, oneshot::Sender<String>>>,
     /// One worktree is made at a time.
     git: tokio::sync::Mutex<()>,
+    /// One transcription at a time, the page's and Telegram's (stt.rs).
+    pub stt: tokio::sync::Mutex<()>,
     closing: AtomicBool,
     /// Who uses the machine, and the history of it.
     pub meter: Meter,
@@ -446,7 +448,7 @@ pub fn today() -> (i64, i64) {
 impl App {
     pub fn new(db: Db, cfg: Config, screens: Option<Screens>) -> Arc<App> {
         let meter = Meter::new(&cfg.data_dir);
-        Arc::new(App { db, cfg, tx: broadcast::channel(1024).0, screens, state: Mutex::default(), waiters: Mutex::default(), git: Default::default(), closing: AtomicBool::new(false), meter })
+        Arc::new(App { db, cfg, tx: broadcast::channel(1024).0, screens, state: Mutex::default(), waiters: Mutex::default(), git: Default::default(), stt: Default::default(), closing: AtomicBool::new(false), meter })
     }
 
     /// Is something this Bot does using its screen?
@@ -3430,6 +3432,8 @@ impl App {
         for e in std::fs::read_dir(self.cfg.data_dir.join("tmp")).into_iter().flatten().flatten() {
             if let Some(id) = e.file_name().to_str().and_then(|n| n.parse().ok()) {
                 tokio::spawn(async move { clean_tmp(&e.path(), id).await });
+            } else if e.file_name().to_string_lossy().starts_with(crate::stt::PREFIX) {
+                let _ = std::fs::remove_file(e.path());
             }
         }
         // A limit still on: wait for it, as before the restart. Never longer than a week.

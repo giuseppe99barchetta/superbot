@@ -52,6 +52,14 @@ export interface SearchAll {
   memories: { botId: string; line: number; snippet: string }[];
 }
 export const searchAll = (text: string, signal?: AbortSignal) => api<SearchAll>("GET", `/api/search?q=${q(text)}`, undefined, signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : undefined);
+/** The words in a recording, written down on the server and sent nowhere. The server gives up after 60 s. */
+export async function transcribe(audio: Blob, signal: AbortSignal): Promise<string> {
+  const res = await fetch("/api/transcribe", { method: "POST", headers: { ...ours(), "content-type": "application/octet-stream" }, body: audio, signal: AbortSignal.any([signal, AbortSignal.timeout(75_000)]) });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) loggedOut();
+  if (!res.ok || typeof data.text !== "string") throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status });
+  return data.text;
+}
 export async function uploadAttachment(bot: string, file: File): Promise<{ path: string; name: string }> {
   const res = await fetch(`/api/bots/${q(bot)}/attachments?name=${q(file.name)}`, { method: "POST", headers: { ...ours(), "content-type": "application/octet-stream" }, body: file });
   const data = await res.json().catch(() => ({}));

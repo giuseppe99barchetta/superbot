@@ -1,6 +1,7 @@
 <script lang="ts">
   import { pastedFiles } from "../lib/paste.ts";
   import Voice from "./Voice.svelte";
+  import VoicePanel from "./VoicePanel.svelte";
   // Developer A: what you write to the Bot. Enter sends, Shift+Enter adds a line, the text is never lost.
   import { store } from "../lib/store.svelte.ts";
   import { HARNESS_NAMES } from "../lib/format.ts";
@@ -20,6 +21,7 @@
   const busy = $derived(out?.state === "busy");
   // After an unsure send the same text goes again only with "Send again", never with Enter or this button.
   const held = $derived(out?.state === "unsure" && out.text === store.input.trim());
+  const talking = $derived(!!b && store.talk.active(b.id)), offline = $derived(!store.online || store.stale);
   let picker = $state<HTMLInputElement>();
   const uploading = $derived(!!b && !!store.uploading[b.id]);
   async function attach(event: Event) {
@@ -42,6 +44,7 @@
   // Meanwhile the field is read-only, so a second Enter can't send it twice.
   async function submit(e?: SubmitEvent) {
     e?.preventDefault();
+    if (talking) return;
     if (b && !uploading) await store.send(b.id, store.input.trim()); // the text of this gesture, read once
     area?.focus();
   }
@@ -94,7 +97,7 @@
   const sizes = typeof CSS !== "undefined" && CSS.supports("field-sizing", "content");
   $effect(() => {
     void store.input;
-    if (sizes || !area) return;
+    if (sizes || talking || !area) return;
     area.style.height = "auto";
     area.style.height = `${area.scrollHeight}px`;
   });
@@ -142,16 +145,17 @@
   <p class="sr-only" role="status">{popOpen ? `${hits.length} saved ${hits.length === 1 ? "prompt" : "prompts"}. Arrow keys to choose, Enter to use.` : ""}</p>
   <form class="composer" bind:this={form} onsubmit={submit}>
     <div class="to-row">
-      <ThreadMenu mode="to" pick={aim} disabled={busy} />
-      {#if to !== null && store.only === null}<button type="button" class="btn-icon sm" aria-label="Start a new thread instead" title="Start a new thread instead" disabled={busy} onclick={() => aim(null)}><Icon name="close" /></button>{/if}
-      {#if store.only !== "routines"}<ProjectPick value={project} pick={file} thread={to !== null} disabled={busy} />{/if}
-      {#if question}<button type="button" class="to answer" title={question.title} disabled={busy} onclick={() => aim(question.thread!)}><Icon name="reply" /><span class="th-t">Answer: {question.title}</span></button>{/if}
+      <ThreadMenu mode="to" pick={aim} disabled={busy || talking} />
+      {#if to !== null && store.only === null}<button type="button" class="btn-icon sm" aria-label="Start a new thread instead" title="Start a new thread instead" disabled={busy || talking} onclick={() => aim(null)}><Icon name="close" /></button>{/if}
+      {#if store.only !== "routines"}<ProjectPick value={project} pick={file} thread={to !== null} disabled={busy || talking} />{/if}
+      {#if question}<button type="button" class="to answer" title={question.title} disabled={busy || talking} onclick={() => aim(question.thread!)}><Icon name="reply" /><span class="th-t">Answer: {question.title}</span></button>{/if}
     </div>
     <textarea bind:this={area} rows="1" role="combobox" aria-haspopup="listbox" aria-autocomplete="list" aria-expanded={popOpen} aria-controls="slash-list" aria-activedescendant={popOpen ? `slash-o-${pa}` : undefined} autocomplete="off" enterkeyhint="send" aria-label={to === null ? `Message ${b?.name ?? ""}` : `Message ${b?.name ?? ""}, reply in the thread ${store.threadTitle(to)}`} placeholder={to === null ? `Message ${b?.name ?? ""}…` : "Reply in this thread…"}
-      readonly={busy} bind:value={store.input} onpaste={paste} onkeydown={keydown} onkeyup={release} onblur={release}></textarea>
-    <div class="composer-bar">
+      hidden={talking} readonly={busy} bind:value={store.input} onpaste={paste} onkeydown={keydown} onkeyup={release} onblur={release}></textarea>
+    {#if b && store.voice}<VoicePanel bot={b.id} off={busy || held || offline} />{/if}
+    <div class="composer-bar" hidden={talking}>
       <input type="file" multiple hidden bind:this={picker} onchange={attach} />
-      {#if !busy && !held}<Voice />{/if}
+      {#if b}<Voice bot={b.id} browser off={busy || held || (store.voice && (uploading || offline))} />{/if}
       <button type="button" class="btn-icon" title="Attach files" aria-label="Attach files" disabled={busy || held || uploading} onclick={() => picker?.click()}><Icon name="attach" /></button>
       {#if uploading}<span class="fine" role="status">Uploading…</span>{/if}
       {#if b}{#key b.id}<ModelPicker bot={b} idp="cmp" chip />{/key}{/if}
