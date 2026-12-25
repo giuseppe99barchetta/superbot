@@ -14,12 +14,14 @@ const srv = http.createServer((q, r) => {
   if (u === "/api/session") return json(r, { password: false, ok: true });
   if (u === "/api/state") return json(r, { me: { name: "G" }, harnesses: ["claude"], defaultHarness: "claude", bots: [bot], paused: {} });
   if (u === "/fake") return r.writeHead(200, { "content-type": "text/html" }).end(fake);
+  if (u.endsWith("/screen/preview") && lit) return r.writeHead(200, { "content-type": "image/svg+xml" }).end('<svg xmlns="http://www.w3.org/2000/svg"/>');
   if (u.endsWith("/screen")) return json(r, { url: "/fake" });
   if (u.startsWith("/api/")) return json(r, []);
   const f = path.join(dist, u === "/" ? "index.html" : u);
   fs.readFile(f, (e, d) => e ? r.writeHead(404).end() : r.writeHead(200, { "content-type": types[path.extname(f)] ?? "application/octet-stream" }).end(d));
 }).listen(0);
 const url = `http://127.0.0.1:${srv.address().port}/`;
+let lit = false;
 let fails = 0; const ok = (c, m) => { console.log(c ? "ok  " : "FAIL", m); if (!c) fails++; };
 const br = await chromium.launch();
 for (const [name, vp] of [["desktop", { width: 1440, height: 900 }], ["mobile", { width: 390, height: 844 }]]) {
@@ -46,6 +48,15 @@ for (const [name, vp] of [["desktop", { width: 1440, height: 900 }], ["mobile", 
     }
     ok(await pg.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${name}: no horizontal scroll`);
   }
+  await pg.close();
+}
+{ // On a phone the chat's Screen button comes when the screen goes on halfway through a job.
+  bot.working = true; bot.active = 1;
+  const pg = await (await br.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })).newPage(), btn = pg.locator(".chat-tools").getByRole("button", { name: "Screen", exact: true });
+  await pg.clock.install(); await pg.goto(url); await pg.locator(".bot-row").first().click(); await pg.waitForSelector(".chat-head"); await pg.clock.runFor(16_000);
+  ok(!(await btn.isVisible()), "mobile, at work, screen off: no Screen button");
+  lit = true; await pg.clock.runFor(16_000);
+  ok(await btn.waitFor({ timeout: 5000 }).then(() => true, () => false), "mobile: it comes when the screen goes on, the job still running");
   await pg.close();
 }
 await br.close(); srv.close(); console.log(fails ? `${fails} FAILED` : "all ok"); process.exit(fails ? 1 : 0);

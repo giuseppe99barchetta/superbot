@@ -83,15 +83,17 @@
   const pins = $derived(store.pins.filter(p => p.bot === b?.id));
   let loading = $state(false);
   let dragging = $state(false);
-  // On a phone the header has Screen only when there is something on it, in the place of the star (Details has it too): asked when the chat opens and when a run starts or ends.
+  // On a phone the header has Screen only when there is something on it, in the place of the star (Details has it too): asked when the chat opens, when a run starts or ends, and now and then while one works: a screen comes on when a command first needs it.
   let lit = $state(false);
-  const working = $derived(!!b?.working), here = $derived(store.phone && store.chatVisible());
+  const runs = $derived(b?.active ?? 0), here = $derived(store.phone && store.chatVisible());
   $effect(() => {
-    void working;
-    if (!here || !bid) return;
+    const id = bid, busy = runs > 0;
+    if (!here || !id) return;
     let old = false;
-    screenOn(bid).then((on) => { if (!old) lit = on; });
-    return () => { old = true; };
+    const look = () => screenOn(id).then((on) => { if (!old) lit = on; });
+    look();
+    const timer = busy ? setInterval(() => { if (!document.hidden && !lit) look(); }, 15_000) : undefined;
+    return () => { old = true; clearInterval(timer); };
   });
   $effect(() => { void bid; lit = false; });
   function drag(e: DragEvent) {
