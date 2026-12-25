@@ -9,12 +9,13 @@ fs.mkdirSync(`${root}/bin`);
 const lib = `await() { n=0; while [ ! -e "$FAKE_DIR/$1" ] && [ $n -lt 2000 ]; do sleep 0.02; n=$((n+1)); done; }
 own() { sed '/^\\[New request\\. Only/d'; } # without the line about the recent threads`;
 fs.writeFileSync(`${root}/bin/claude`, `#!/bin/bash
+case "$*" in *"-p /usage"*) echo '{}'; exit;; esac
 ${lib}
 IFS= read -r L; P=$(printf %s "$L" | jq -r .message.content | own)
 say() { jq -nc --arg t "$1" '{type:"assistant",message:{content:[{type:"text",text:$t}]}}'; }
 tool() { jq -nc --arg t "$1" '{type:"assistant",message:{content:[{type:"tool_use",name:"Bash",input:{command:$t}}]}}'; }
 tool "run the long tests"
-while [ ! -e "$FAKE_DIR/end-$BOT_RUN" ]; do
+n=0; while [ ! -e "$FAKE_DIR/end-$BOT_RUN" ] && [ $n -lt 6000 ]; do n=$((n+1))
   if [ -e "$FAKE_DIR/step-$BOT_RUN" ] && read -t 0 && IFS= read -r N; then printf %s "$N" | jq -c '. + {isReplay: true}'; tool "following the note"; fi
   sleep 0.05
 done
@@ -30,6 +31,7 @@ await "end-$BOT_RUN"; jq -nc --arg t "Finished: $P" '{type:"item.completed",item
 `, { mode: 0o755 });
 const port = await new Promise((r) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });
 const botd = spawn(process.env.BOTD, [], { env: { PATH: `${root}/bin:/usr/bin:/bin`, HOME: root, FAKE_DIR: root, DATA_DIR: `${root}/data`, WORKSPACE_DIR: `${root}/ws`, LOAD_PROC_DIR: root, PORT: `${port}`, AUTH_PASSWORD: PASS, SCREENS: "off", BACKUP_HOURS: "0", WEB_DIR: new URL("../dist", import.meta.url).pathname }, stdio: "ignore" });
+process.on("exit", () => botd.kill()); // also when a step throws
 const url = `http://127.0.0.1:${port}`, auth = { authorization: "Basic " + Buffer.from(`user:${PASS}`).toString("base64") };
 const get = async (p) => (await fetch(url + p, { headers: auth })).json();
 const post = async (p, body) => (await fetch(url + p, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) })).json();

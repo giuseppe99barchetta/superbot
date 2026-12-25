@@ -7,6 +7,7 @@ const port = await new Promise((ok) => { const s = net.createServer().listen(0, 
 fs.mkdirSync(`${root}/bin`); for (const h of ["claude", "codex", "pi"]) { fs.writeFileSync(`${root}/bin/${h}`, "#!/bin/sh\nexit 0\n", { mode: 0o755 }); }
 const env = { PATH: `${root}/bin:/usr/bin:/bin`, HOME: root, DATA_DIR: `${root}/data`, WORKSPACE_DIR: `${root}/ws`, PORT: String(port), AUTH_PASSWORD: PASS, SCREENS: "off", BACKUP_HOURS: "0", WEB_DIR: new URL("../dist", import.meta.url).pathname }; // WEB_DIR: the page under test, whatever the binary embeds
 let botd = spawn(process.env.BOTD, [], { env, stdio: ["ignore", "ignore", fs.openSync(`${root}/stderr`, "a")] });
+process.on("exit", () => botd.kill()); // also when a step throws
 const base = `http://127.0.0.1:${port}`;
 for (let i = 0; i < 100; i++) { try { await fetch(base + "/api/session"); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
 let fails = 0; const ok = (c, m) => { console.log(c ? "ok  " : "FAIL", m); if (!c) fails++; };

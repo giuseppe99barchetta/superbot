@@ -10,6 +10,7 @@ fs.writeFileSync(`${root}/proj/decisioni.md`, "# Decisioni\n\nAbbiamo deciso che
 const env = { PATH: `${root}/bin:/usr/bin:/bin`, HOME: root, DATA_DIR: `${root}/data`, WORKSPACE_DIR: `${root}/ws`, PORT: String(port), AUTH_PASSWORD: PASS, SCREENS: "off", BACKUP_HOURS: "0",
   RECALL_ROOTS: `progetto=${root}/proj`, RECALL_SCAN_SECS: "60", WEB_DIR: new URL("../dist", import.meta.url).pathname };
 const botd = spawn(process.env.BOTD, [], { env, stdio: ["ignore", "ignore", fs.openSync(`${root}/stderr`, "a")] });
+process.on("exit", () => botd.kill()); // also when a step throws
 const base = `http://127.0.0.1:${port}`, auth = { authorization: "Basic " + Buffer.from(`:${PASS}`).toString("base64") };
 for (let i = 0; i < 100; i++) { try { await fetch(base + "/api/session"); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
 let fails = 0; const ok = (c, m) => { console.log(c ? "ok  " : "FAIL", m); if (!c) fails++; };

@@ -8,6 +8,7 @@ const until = async (what, f) => { for (let i = 0; i < 160; i++) { const v = awa
 fs.mkdirSync(`${root}/bin`);
 // Writes a word of its answer, then works until told to end; one that hears of a run aside is the second.
 fs.writeFileSync(`${root}/bin/claude`, `#!/bin/bash
+case "$*" in *"-p /usage"*) echo '{}'; exit;; esac
 IFS= read -r L; P=$(printf %s "$L" | jq -r .message.content | tail -n 1)
 say() { jq -nc --arg t "$1" '{type:"assistant",message:{content:[{type:"text",text:$t}]}}'; }
 jq -nc --arg t "Writing about $P" '{type:"stream_event",event:{type:"content_block_delta",delta:{type:"text_delta",text:$t}}}'
@@ -16,6 +17,7 @@ say "Finished: $P"; echo '{"type":"result","is_error":false}'
 `, { mode: 0o755 });
 const port = await new Promise((r) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });
 const botd = spawn(process.env.BOTD, [], { env: { PATH: `${root}/bin:/usr/bin:/bin`, HOME: root, FAKE_DIR: root, DATA_DIR: `${root}/data`, WORKSPACE_DIR: `${root}/ws`, LOAD_PROC_DIR: root, PORT: `${port}`, AUTH_PASSWORD: PASS, SCREENS: "off", BACKUP_HOURS: "0", PARALLEL_AFTER: "1", WEB_DIR: new URL("../dist", import.meta.url).pathname }, stdio: "ignore" });
+process.on("exit", () => botd.kill()); // also when a step throws
 const url = `http://127.0.0.1:${port}`, auth = { authorization: "Basic " + Buffer.from(`user:${PASS}`).toString("base64") };
 const get = async (p) => (await fetch(url + p, { headers: auth })).json();
 const post = async (p, body) => (await fetch(url + p, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) })).json();

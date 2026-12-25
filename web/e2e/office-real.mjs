@@ -8,6 +8,7 @@ const until = async (what, f) => { for (let i = 0; i < 200; i++) { const v = awa
 fs.mkdirSync(`${root}/bin`);
 // Each step waits for its file, 40 s at most: a test that dies leaves nobody behind.
 fs.writeFileSync(`${root}/bin/claude`, `#!/bin/bash
+case "$*" in *"-p /usage"*) echo '{}'; exit;; esac
 IFS= read -r L; case "$L" in *wake*) echo '{"type":"result","is_error":false}'; exit 0;; *"Ask me"*) jq -nc '{type:"assistant",message:{content:[{type:"text",text:"One thing.\\n\`\`\`question\\n{\\"title\\": \\"Which database?\\", \\"options\\": [\\"Postgres\\", \\"SQLite\\"]}\\n\`\`\`"}]}}'; echo '{"type":"result","is_error":false}'; exit 0;; esac
 at() { n=0; while [ ! -e "$FAKE_DIR/$1-$BOT_RUN" ]; do n=$((n+1)); [ $n -gt 2000 ] && exit 1; sleep 0.02; done; }
 use() { jq -nc --arg i "$1" --arg n "$2" --arg c "$3" '{type:"assistant",message:{id:$i,content:[{type:"tool_use",id:$i,name:$n,input:{command:$c,file_path:"/x/${MARK}"}}]}}'; }
@@ -20,6 +21,7 @@ const port = await new Promise((r) => { const s = net.createServer().listen(0, "
 const start = (bin) => spawn(bin, [], { env: { PATH: `${root}/bin:/usr/bin:/bin`, HOME: root, FAKE_DIR: root, DATA_DIR: `${root}/data`, WORKSPACE_DIR: `${root}/ws`, LOAD_PROC_DIR: root, PORT: `${port}`, AUTH_PASSWORD: PASS, SCREENS: "off", BACKUP_HOURS: "0", WEB_DIR: new URL("../dist", import.meta.url).pathname }, stdio: "ignore" });
 const stop = (b, sig) => new Promise((r) => { b.once("exit", r); b.kill(sig); });
 let botd = start(process.env.BOTD);
+process.on("exit", () => botd.kill()); // also when a step throws
 const url = `http://127.0.0.1:${port}`, auth = { authorization: "Basic " + Buffer.from(`user:${PASS}`).toString("base64") };
 const get = async (p) => (await fetch(url + p, { headers: auth })).json();
 const send = async (method, p, body) => { const r = await fetch(url + p, { method, headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) }), v = await r.json(); if (!r.ok) throw new Error(`${p}: ${v.error}`); return v; };
