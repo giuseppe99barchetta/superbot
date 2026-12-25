@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { at, jobs } from "./bridge.ts";
+import { hhmm } from "./format.ts";
 import { due, system, things, tightest, type Around } from "./officethings.ts";
 import type { View } from "./office.ts";
 import type { Bot, Health, Limits, Routine, Task } from "./types.ts";
@@ -24,7 +25,7 @@ test("the queue: in the order it starts, with the reason, never the prompt", () 
   assert.equal(x.label, "Queue: 4 jobs");
   assert.deepEqual(x.rows.map((r) => [r.task, r.what, r.more]), [[4, "Job", "Developer, waiting for a free slot or folder"], [2, "Job", "Reviewer, after Build"], [3, "Task #3", "Developer, waiting for free memory"], [5, "Job", "Developer, waiting for a free slot or folder"]]);
   assert.equal(all()["#queue"].label, "Queue: empty");
-  assert.match(all(view([task({})], {}, { claude: T + H }))["#queue"].rows[0].more, /out of usage until 13:00/);
+  assert.match(all(view([task({})], {}, { claude: T + H }))["#queue"].rows[0].more, new RegExp(`out of usage until ${hhmm(T + H)}`));
   assert.ok(!JSON.stringify(x).includes("SECRET"));
 });
 test("usage: the window with the least left; one that began again since is not known", () => {
@@ -34,7 +35,7 @@ test("usage: the window with the least left; one that began again since is not k
   assert.equal(q({ claude: { five_hour: window(95, { resets_at: T - 1 }), seen_at: T - 2 * H } }).label, "Usage: unknown");
   assert.match(q({ claude: { five_hour: window(95, { resets_at: T - 1 }), seen_at: T } }).rows[0].more, /^—/);
   assert.equal(q({ claude: { week: window(40), seen_at: T - 2 * H } }).label, "Claude: 60% left, at 10:00", "an old reading says when");
-  assert.deepEqual([q(limits, { codex: T + H }).label, q(limits, { codex: T + H }).alert], ["Codex: none until 13:00", "full"]);
+  assert.deepEqual([q(limits, { codex: T + H }).label, q(limits, { codex: T + H }).alert], [`Codex: none until ${hhmm(T + H)}`, "full"]);
   assert.equal(tightest({}, { claude: T - 1 }, T), null);
 });
 test("the system and the backup speak up only for their own warnings", () => {
