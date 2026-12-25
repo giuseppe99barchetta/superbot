@@ -2879,6 +2879,7 @@ fn telegram_markdown_with_nothing_visible_still_arrives() {
     s.updates(json!([text_update(1, CHAT, "img")]));
     until("the answer", || texts(&s).len() == 1);
     assert_eq!(texts(&s), ["![](https://example.org/a.png)"]);
+    s.idle(); // the answer goes before the run is over: a kill in between is told as an interruption
     s.stop("KILL");
     s.start_again();
     answer_with(&s, "[doc]: https://example.org");
