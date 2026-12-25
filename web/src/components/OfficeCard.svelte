@@ -1,3 +1,8 @@
+<script module lang="ts">
+  /** How each Retry went, by job. Kept when the card closes: what failed stays counted, and only this tells that it went again. */
+  const again: Record<string, { busy?: boolean; ok?: string; error?: string }> = $state({});
+</script>
+
 <script lang="ts">
   // The Office's card (ADR 0030): one Bot, or everyone as a list. Here you answer it, write to it, stop it and see its screen, with the
   // same parts and rules as the chat and the Bridge. Its own words never show what a Bot is writing, a command, a prompt or a path:
@@ -86,11 +91,11 @@
   // The card gets shorter at once, and what is under it moves up: the pause starts here, not at the server's news.
   async function answer(c: { id: number; options: string[] }, k: number) { hold.start(); if (await store.answer(id, c.id, k)) said = `${b?.name ?? "The Bot"} got your answer: ${c.options[k]}`; }
 
-  let again = $state<{ key: string; busy?: boolean; ok?: string; error?: string }>(); // the Retry last pressed. Its row says how it went: a message of the app would cover the card
+  // Its row says how a Retry went: a message of the app would cover the card.
   async function retry(j: Job) {
-    if (hold.on || again?.busy) return;
-    again = { key: j.key, busy: true };
-    try { again = { key: j.key, ok: (said = `Task #${(await retryTask(j.task!)).id} started.`) }; } catch (e) { again = { key: j.key, error: e instanceof Error ? e.message : String(e) }; }
+    if (hold.on || again[j.key]?.busy) return;
+    again[j.key] = { busy: true };
+    try { again[j.key] = { ok: (said = `Task #${(await retryTask(j.task!)).id} started.`) }; } catch (e) { again[j.key] = { error: e instanceof Error ? e.message : String(e) }; }
     hold.start();
   }
 
@@ -140,6 +145,12 @@
 
 {#snippet mark(k: string)}{#if k !== "idle"}<svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(k)} /></svg>{/if}{/snippet}
 {#snippet to(x: Bot)}<button type="button" class="lnk" onclick={() => store.openCard(x.id)}>{x.name}</button>{/snippet}
+<!-- With a Retry in it, it comes before the picture and the numbers: they arrive late, and would push it from under the finger. -->
+{#snippet day()}
+      <div class="past"><h3>{gone ? `Before ${hhmm(d.t)}` : "Last 24 hours"}</h3>
+        {#if past.length}<ul>{#each past as j (j.key)}{#if fell.includes(j)}<li class="fell"><time>{hhmm(j.end!)}</time><div><button type="button" class="lnk" onclick={() => move("view", () => store.openTask(j.task!))}>{title(j)}</button><p>Failed{j.error ? `: ${j.error.split("\n")[0]}` : ""}</p>{#if again[j.key]?.error}<p role="alert">Couldn't retry it: {again[j.key].error}</p>{:else if again[j.key]?.ok}<p class="dim">{again[j.key].ok}</p>{/if}</div>
+          {#if !gone}<button type="button" class="btn" aria-disabled={hold.on || again[j.key]?.busy} disabled={offline} onclick={() => retry(j)}><Icon name="retry" /><span>{again[j.key]?.busy ? "Starting…" : "Retry"}</span><span class="sr-only">: {title(j)}</span></button>{/if}</li>{:else}<li><time>{hhmm(j.end!)}</time><span>{title(j)}</span><span class="r">{j.st === "fail" ? "failed" : j.st === "stop" ? "stopped" : j.start ? duration(j.end! - j.start).replace(/ \d+s$/, "") : ""}</span></li>{/if}{/each}</ul>{:else}<p class="dim">Nothing finished.</p>{/if}</div>
+{/snippet}
 {#snippet close()}<button type="button" class="btn-icon" aria-label="Close" onclick={() => store.closeSide()}><Icon name="close" /></button>{/snippet}
 
 <svelte:window onresize={keep} />
@@ -159,7 +170,7 @@
       {#if whole}<div><button type="button" class="btn" onclick={whole[1]}>{whole[0]}</button></div>{/if}
     </div>
   {:else if b}
-    <header><canvas width="32" height="32" aria-hidden="true" {@attach face(b)}></canvas><div><h2 id="card-t" tabindex="-1">{called(b)}</h2><p>{ROOMS[deptOf(b)].name}</p></div>{#if !gone}<button type="button" class="btn-icon" aria-label="Open chat" title="Open chat" onclick={() => move("view", () => store.openChat(b.id))}><Icon name="chat" /></button>{/if}{@render close()}</header>
+    <header><canvas width="32" height="32" aria-hidden="true" {@attach face(b)}></canvas><div><h2 id="card-t" tabindex="-1">{called(b)}</h2><p>{ROOMS[deptOf(b)].name}</p></div>{#if !gone}<button type="button" class="btn-icon" aria-label="Open chat" title="Open chat" aria-disabled={hold.on} onclick={() => { if (!hold.on) move("view", () => store.openChat(b.id)); }}><Icon name="chat" /></button>{/if}{@render close()}</header>
     <div class="body">
       <p class="now" data-st={s.st}>{@render mark(s.st)}{inFull(s, d)}{#if s.since}<span class="num">{shortly(d.t - s.since)}</span>{/if}</p>
       {#if s.error}<p class="msg err">{s.error}</p>{/if}
@@ -176,6 +187,7 @@
         {#if !jobs.some((j) => noteRun(b, j, d.tasks) !== null)}<OfficeSay bot={b} hold={hold.on} sent={() => { said = `Sent to ${b.name}`; }} />{/if}
         <p class="sr-only" role="status">{said}</p>
       </div>
+      {#if fell.length}{@render day()}{/if}
       <ScreenShot bot={b} />
       {/if}
       {#if facts.length > 1}<h3 class="several">{facts.length} jobs at the same time</h3>{/if}
@@ -194,9 +206,7 @@
         {#if ctx}<dt>Context</dt><dd>{tokens(ctx)} at the last call</dd>{/if}
         {#if active}<dt>Last activity</dt><dd>{hhmm(active)}</dd>{/if}
       </dl>{/if}
-      <div class="past"><h3>{gone ? `Before ${hhmm(d.t)}` : "Last 24 hours"}</h3>
-        {#if past.length}<ul>{#each past as j (j.key)}{#if fell.includes(j)}<li class="fell"><time>{hhmm(j.end!)}</time><div><button type="button" class="lnk" onclick={() => move("view", () => store.openTask(j.task!))}>{title(j)}</button><p>Failed{j.error ? `: ${j.error.split("\n")[0]}` : ""}</p>{#if again?.error && again.key === j.key}<p role="alert">Couldn't retry it: {again.error}</p>{:else if again?.ok && again.key === j.key}<p class="dim">{again.ok}</p>{/if}</div>
-          {#if !gone}<button type="button" class="btn" aria-disabled={hold.on || again?.busy} disabled={offline} onclick={() => retry(j)}><Icon name="retry" /><span>{again?.busy && again.key === j.key ? "Starting…" : "Retry"}</span><span class="sr-only">: {title(j)}</span></button>{/if}</li>{:else}<li><time>{hhmm(j.end!)}</time><span>{title(j)}</span><span class="r">{j.st === "fail" ? "failed" : j.st === "stop" ? "stopped" : j.start ? duration(j.end! - j.start).replace(/ \d+s$/, "") : ""}</span></li>{/if}{/each}</ul>{:else}<p class="dim">Nothing finished.</p>{/if}</div>
+      {#if gone || !fell.length}{@render day()}{/if}
       {#if !gone}<form class="nick" onsubmit={(e) => { e.preventDefault(); void rename(nick.trim()); }}>
         <label for="of-nick">Name in the Office</label>
         <input class="input" id="of-nick" maxlength="40" autocomplete="off" placeholder="None" aria-invalid={!!refused} aria-describedby="of-nick-h" bind:value={nick} oninput={() => { refused = ""; }} />
