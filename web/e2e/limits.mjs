@@ -135,7 +135,7 @@ for (const scheme of ["dark", "light"]) {
   ok(sel.height >= 44 && sel.y >= lw.y + lw.height - 1 && sel.width >= 0.9 * lw.width, `${scheme}: select below the label, full width ${Math.round(sel.width)}x${Math.round(sel.height)}`);
   ok(await p.locator("#set-compact").evaluate((e) => e.getBoundingClientRect().height >= 24), `${scheme}: switch row unchanged (label left, control right)`);
   const hd = await p.locator(".set-head").boundingBox(), h3 = await p.locator(".set-head h3").boundingBox();
-  ok(h3.y >= 59, `${scheme}: title (y ${Math.round(h3.y)}) under the 59px status bar`);
+  ok(h3.y >= 59 && h3.y < 59 + 30, `${scheme}: title (y ${Math.round(h3.y)}) right under the 59px status bar, which counts once`);
   await p.locator(".set-body").evaluate((e) => (e.scrollTop = 200)); await p.waitForTimeout(100);
   ok((await p.locator(".set-head h3").boundingBox()).y >= 59 && await p.locator(".set-head").evaluate((e) => getComputedStyle(e).backgroundColor !== "rgba(0, 0, 0, 0)"), `${scheme}: after scrolling the header stays below the clock, opaque`);
   ok(await p.evaluate(() => getComputedStyle(document.body).position !== "fixed" && !document.documentElement.style.height && !document.body.style.height), `${scheme}: no fixed body, no JS height`);

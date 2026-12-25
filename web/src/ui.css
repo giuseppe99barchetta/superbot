@@ -393,7 +393,7 @@ html[data-kb] .dock { padding-bottom: 4px; } /* the keyboard covers the home bar
   .set-nav { background: var(--bg-raised); padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right)); padding-bottom: max(20px, env(safe-area-inset-bottom)); }
   .set-navhead { background: var(--bg-raised); }
   .set-body { padding: 0 max(16px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
-  .set-head { padding-top: max(8px, env(safe-area-inset-top)); }
+  .set-head { padding-top: 8px; } /* the phone dialog already clears the status bar */
   .set-head h3 { font-size: var(--t-lg); }
   .set-row { background: var(--bg-sunken); border-radius: 0; }
   .set-rows { gap: 1px; border-radius: var(--r-md); overflow: hidden; }
