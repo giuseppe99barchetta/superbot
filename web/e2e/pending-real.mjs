@@ -36,14 +36,16 @@ echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}
 
 async function scene([w, h], scheme) {
   const n = `${w}-${scheme}`, W = await world(), touch = w < 720, check = (c, m, x) => ok(c, `${n} ${m}`, x), errors = [];
-  const c = await br.newContext({ viewport: { width: w, height: h }, colorScheme: scheme, hasTouch: touch, isMobile: touch, reducedMotion: "reduce" }), p = await c.newPage(); p.setDefaultTimeout(15000); p.on("pageerror", (e) => errors.push(String(e)));
+  // no service worker: now and then Playwright doesn't see a request of a page it controls, and `route` can't hold it
+  const c = await br.newContext({ viewport: { width: w, height: h }, colorScheme: scheme, hasTouch: touch, isMobile: touch, reducedMotion: "reduce", serviceWorkers: "block" }), p = await c.newPage(); p.setDefaultTimeout(15000); p.on("pageerror", (e) => errors.push(String(e)));
   const main = async () => p.evaluate(() => document.querySelector("#main").clientWidth), sect = (k) => p.locator(`.pd [data-group="${k}"]`), row = (t) => p.locator(".pd li[data-row]", { hasText: t });
   const where = () => p.evaluate(() => { const a = document.activeElement; return a === document.body ? "body" : a.closest("li[data-row]") ? "row:" + a.closest("li[data-row]").innerText.slice(0, 30) : a.tagName + ":" + a.innerText.slice(0, 30); });
   const nums = async () => { const b = p.locator('.nums [data-k="todo"]'); return (await b.count()) ? +(await b.locator("b").innerText()) : 0; };
   const same = async (what) => { const rows = await sect("todo").locator("li").count(), k = await nums(); check(rows === k, `${what}: the number is the rows of To do`, `${k} ${rows}`); return rows; };
   const side = async (what) => check(await p.evaluate(() => { const b = document.querySelector(".pd").closest(".pd-wide, .br-decide"); return document.documentElement.scrollWidth <= innerWidth && b.scrollWidth <= b.clientWidth; }), `${what}: no sideways scroll`);
   const axe = async (what) => { if (!process.env.AXE) return; if (!(await p.evaluate(() => !!window.axe))) await p.addScriptTag({ path: process.env.AXE }); const v = await p.evaluate(async () => (await axe.run(document.querySelector(".pd"))).violations.map((x) => `${x.id}: ${x.nodes[0].target}`)); check(!v.length, `${what}: axe`, v.join("; ")); };
-  const press = async (l, on = p) => { await l.focus(); await on.keyboard.press("Enter"); };
+  /** Once the row is done with what it was doing: until then its buttons are off, and a key does nothing. */
+  const press = async (l, on = p) => { await l.and(on.locator(':not([aria-disabled="true"])')).focus(); await on.keyboard.press("Enter"); };
   const toast = (t) => p.locator(".toast", { hasText: t }).last();
   const go = async () => { await p.locator('.nums [data-k="todo"]').click(); await sect("todo").waitFor(); };
   try {
@@ -75,7 +77,7 @@ async function scene([w, h], scheme) {
     check((await sect("off").locator("li").first().innerText()).includes("Choose"), "by date"); await same("put off");
     await toast("Put off until").getByRole("button", { name: "Undo" }).click(); await sect("todo").getByText("Choose the new").waitFor(); check((await W.items()).find((i) => i.title.startsWith("Choose")).until === null, "undone");
     await press(row("Clean the old").getByRole("button", { name: "Later" })); await menu.getByRole("button", { name: "Tomorrow" }).click(); await toast("Put off until").getByRole("button", { name: "Undo" }).waitFor(); await wait(200);
-    check((await W.items()).find((i) => i.title.startsWith("Clean")).day === iso(1), "moved to tomorrow"); await toast("Put off until").getByRole("button", { name: "Undo" }).click(); await wait(400); check((await W.items()).find((i) => i.title.startsWith("Clean")).day === iso(9), "undone to the day it had");
+    check((await W.items()).find((i) => i.title.startsWith("Clean")).day === iso(1), "moved to tomorrow"); await toast("Put off until").getByRole("button", { name: "Undo" }).click(); let day; for (let i = 0; i < 100 && day !== iso(9); i++) { if (i) await wait(50); day = (await W.items()).find((x) => x.title.startsWith("Clean")).day; } check(day === iso(9), "undone to the day it had", day);
     await press(row("Clean the old").getByRole("button", { name: "Later" })); await menu.waitFor(); await p.keyboard.press("Escape"); await wait(100); check(!(await menu.isVisible()) && await p.locator(".pd").isVisible() && (await where()).startsWith("row:Clean"), "Esc closes the menu only", await where());
     await press(row("Clean the old").getByRole("button", { name: "Later" })); await menu.getByRole("button", { name: "Now" }).click(); await sect("todo").getByText("Clean the old").waitFor(); check((await where()) !== "body", "Now", await where());
 
@@ -102,7 +104,7 @@ async function scene([w, h], scheme) {
 
     check(await p.locator(".toast").count() <= 1, "one message at a time, however many changes", (await p.locator(".toast").allInnerTexts()).join(" | "));
     // Offline: the list stays, nothing can be pressed.
-    await c.setOffline(true); await p.getByText("Offline. You can act when").waitFor(); const drop = row("Choose the new").getByRole("button", { name: "Drop" }); check(await drop.getAttribute("aria-disabled") === "true", "offline: off"); await press(drop); await axe("offline");
+    await c.setOffline(true); await p.getByText("Offline. You can act when").waitFor(); const drop = row("Choose the new").getByRole("button", { name: "Drop" }); check(await drop.getAttribute("aria-disabled") === "true", "offline: off"); await drop.focus(); await p.keyboard.press("Enter"); await axe("offline");
     await c.setOffline(false); await p.waitForFunction(() => !document.querySelector('.pd [aria-disabled="true"]'), null, { timeout: 20000 }); check((await W.items()).find((i) => i.title.startsWith("Choose")).state === "open", "and it did nothing");
 
     // Withdraw, then the closed ones.

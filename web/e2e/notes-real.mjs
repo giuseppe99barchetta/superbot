@@ -15,7 +15,7 @@ say() { jq -nc --arg t "$1" '{type:"assistant",message:{content:[{type:"text",te
 tool() { jq -nc --arg t "$1" '{type:"assistant",message:{content:[{type:"tool_use",name:"Bash",input:{command:$t}}]}}'; }
 tool "run the long tests"
 while [ ! -e "$FAKE_DIR/end-$BOT_RUN" ]; do
-  if [ -e "$FAKE_DIR/step-$BOT_RUN" ] && IFS= read -r -t 0.05 N; then printf %s "$N" | jq -c '. + {isReplay: true}'; tool "following the note"; fi
+  if [ -e "$FAKE_DIR/step-$BOT_RUN" ] && read -t 0 && IFS= read -r N; then printf %s "$N" | jq -c '. + {isReplay: true}'; tool "following the note"; fi
   sleep 0.05
 done
 say "Finished: $P"; echo '{"type":"result","is_error":false}'
@@ -38,7 +38,8 @@ const br = await chromium.launch(), errors = [];
 const bot = (name) => get("/api/bots").then((l) => l.find((b) => b.name === name));
 const run = async (name, text) => { const b = await bot(name); const m = await post(`/api/bots/${b.id}/messages`, { text }); await until(`${name} at work`, async () => (await bot(name)).run === m.id); return m.id; };
 const page = async (o) => {
-  const c = await br.newContext(o), p = await c.newPage(); p.setDefaultTimeout(15000); p.on("pageerror", (e) => errors.push(String(e)));
+  // no service worker: now and then Playwright doesn't see a request of a page it controls, and `route` can't hold it
+  const c = await br.newContext({ ...o, serviceWorkers: "block" }), p = await c.newPage(); p.setDefaultTimeout(15000); p.on("pageerror", (e) => errors.push(String(e)));
   await p.goto(url); await p.locator("#login-password").fill(PASS); await p.locator("button.go").click(); await p.locator(".nav-item").first().waitFor(); return p;
 };
 const axe = async (p, what) => {

@@ -36,7 +36,8 @@ echo '{"type":"result","is_error":false}'
 
 async function scene([w, h], scheme) {
   const n = `${w}-${scheme}`, W = await world(), touch = w < 720, check = (c, m, x) => ok(c, `${n} ${m}`, x), errors = [];
-  const c = await br.newContext({ viewport: { width: w, height: h }, colorScheme: scheme, hasTouch: touch, isMobile: touch, reducedMotion: "reduce" }), p = await c.newPage(); p.setDefaultTimeout(15000); p.on("pageerror", (e) => errors.push(String(e)));
+  // no service worker: now and then Playwright doesn't see a request of a page it controls, and `route` can't hold it
+  const c = await br.newContext({ viewport: { width: w, height: h }, colorScheme: scheme, hasTouch: touch, isMobile: touch, reducedMotion: "reduce", serviceWorkers: "block" }), p = await c.newPage(); p.setDefaultTimeout(15000); p.on("pageerror", (e) => errors.push(String(e)));
   const sec = p.locator("#set-night"), line = sec.locator('.nl [role="status"]'), sure = p.locator("dialog.dlg-confirm[open]");
   const axe = async (what, on) => { if (!process.env.AXE) return; if (!(await p.evaluate(() => !!window.axe))) await p.addScriptTag({ path: process.env.AXE }); const v = await p.evaluate(async (on) => (await axe.run(document.querySelector(on))).violations.map((x) => `${x.id}: ${x.nodes.slice(0, 3).map((y) => y.target).join(" ")}`), on); check(!v.length, `${what}: axe`, v.join("; ")); };
   const wide = () => p.evaluate(() => { const b = document.querySelector(".set-body"); return document.documentElement.scrollWidth <= innerWidth && b.scrollWidth <= b.clientWidth; });

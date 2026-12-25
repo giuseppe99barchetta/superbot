@@ -40,7 +40,8 @@ echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}
 
 async function scene([w, h], scheme) {
   const n = `${w}-${scheme}`, W = await world(), touch = w < 720, check = (c, m, x) => ok(c, `${n} ${m}`, x), errors = [];
-  const c = await br.newContext({ viewport: { width: w, height: h }, colorScheme: scheme, hasTouch: touch, isMobile: touch, reducedMotion: "reduce" }), p = await c.newPage(); p.setDefaultTimeout(10000); p.on("pageerror", (e) => errors.push(String(e)));
+  // no service worker: now and then Playwright doesn't see a request of a page it controls, and `route` can't hold it
+  const c = await br.newContext({ viewport: { width: w, height: h }, colorScheme: scheme, hasTouch: touch, isMobile: touch, reducedMotion: "reduce", serviceWorkers: "block" }), p = await c.newPage(); p.setDefaultTimeout(10000); p.on("pageerror", (e) => errors.push(String(e)));
   const ch = p.locator("section.ch"), file = (t) => ch.locator("details", { hasText: t }), line = (t) => ch.locator("li", { has: p.locator("code", { hasText: t }) });
   const press = (l) => (touch ? l.tap() : l.click()), shot = (k) => p.screenshot({ path: `${S}/${k}-${n}.png` });
   const onCode = async (t) => { const l = line(t).locator("code"); await l.scrollIntoViewIfNeeded(); const b = await l.boundingBox(); await p.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2); };

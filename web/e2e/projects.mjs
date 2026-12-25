@@ -43,7 +43,8 @@ echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}
 }
 /** A device: its own storage (`keep` is there from before), logged in. */
 async function device(s, o = {}, keep = {}, before) {
-  const c = await br.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce", ...o }), p = await c.newPage(); p.setDefaultTimeout(15000);
+  // no service worker: now and then Playwright doesn't see a request of a page it controls, and `route` can't hold it
+  const c = await br.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce", serviceWorkers: "block", ...o }), p = await c.newPage(); p.setDefaultTimeout(15000);
   p.on("pageerror", (e) => errors.push(String(e)));
   await p.addInitScript((k) => { for (const [n, v] of Object.entries(k)) if (localStorage.getItem(n) === null) localStorage.setItem(n, v); }, keep);
   await before?.(p);
