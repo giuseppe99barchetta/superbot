@@ -41,6 +41,8 @@ export const getThreadMessages = (bot: string, thread: number) => get<Message[]>
 export const getThreads = (bot: string | null, since = 0) => get<Thread[]>(bot ? `/api/threads?bot=${q(bot)}` : `/api/threads?since=${since}`);
 /** Chat runs and cards from `since` (ms) to now, for the Bridge. */
 export const getDay = (since: number) => get<Day>(`/api/day?since=${since}`);
+/** What there is to look back at in the Office: the tasks, and the day with what each run did. */
+export const getPast = (since: number, until: number) => Promise.all([get<Task[]>(`/api/tasks?all=1&since=${since}&until=${until}`), get<Day>(`/api/day?since=${since}&until=${until}&activity=1`)]);
 export const messageContext = (bot: string, id: number) => get<Message[]>(`/api/bots/${q(bot)}/messages?around=${id}`);
 export const searchMessages = (text: string, bot?: string, before?: number) => get<Message[]>(`/api/messages/search?q=${q(text)}${bot ? `&bot=${q(bot)}` : ""}${before != null ? `&before=${before}` : ""}`);
 /** The palette's server search (messages by full-text index, tasks, MEMORY.md lines). Snippets mark hits with U+E000/U+E001. */

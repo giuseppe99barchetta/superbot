@@ -163,6 +163,7 @@ const SIGNS: Record<string, string[]> = {
   limited: [".........", "XXXXXXXX.", "X......X.", "X.X....XX", "X.X....XX", "X.X....XX", "X......X.", "XXXXXXXX.", "........."],
   error: ["XX.....XX", "XXX...XXX", ".XXX.XXX.", "..XXXXX..", "...XXX...", "..XXXXX..", ".XXX.XXX.", "XXX...XXX", "XX.....XX"],
   completed: [".........", "........X", ".......XX", "X.....XX.", "XX...XX..", ".XX.XX...", "..XXX....", "...X.....", "........."],
+  working: ["..XXXXX..", "..X...X..", "XXXXXXXXX", "X.......X", "X.......X", "XXXX.XXXX", "X..XXX..X", "X.......X", "XXXXXXXXX"],
   terminal: ["X........", "XX.......", ".XX......", "..XX.....", ".XX......", "XX.......", "X........", "....XXXXX", "....XXXXX"],
   tool: ["..XX.XX..", "..X...X..", "..X...X..", "..XXXXX..", "...XXX...", "...XXX...", "...XXX...", "...XXX...", "...XXX..."],
   offline: ["..XXX..X.", ".X....X..", "X....X..X", "X...X...X", "X..X....X", ".XX....X.", ".X....X..", "X..XXX...", "........."],

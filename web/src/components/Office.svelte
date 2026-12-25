@@ -12,6 +12,7 @@
   import { hhmm, shortly } from "../lib/format.ts";
   import Icon from "./Icon.svelte";
   import OfficeCard from "./OfficeCard.svelte";
+  import OfficeTime from "./OfficeTime.svelte";
 
   // ---- What there is to show ----
   let ready = $state(false), clock = $state(0);
@@ -32,9 +33,16 @@
     const d: Data = { bots: store.bots, tasks: store.board ?? [], now, doing: store.doing, harnesses: store.harnesses, paused: store.paused, t: Date.now() }, n = store.night?.now, on = n?.state === "working" || n?.state === "testing", job = d.tasks.find((k) => k.id === n?.taskId);
     return { d, bots, st: Object.fromEntries(bots.map((b) => [b.id, statusOf(b, d)])), wires: links(now, d.tasks, bots), night: on ? { bot: job?.bot ?? null, title: job?.title || (n!.jobId ? `Job #${n!.jobId}` : "") } : null };
   });
-  let view = $state.raw<View | null>(null);
-  $effect(() => { const v = live; if (!frozen) view = v; });
-  $effect(() => { const timer = setTimeout(refresh, view ? wake(view.d, view.st) : 15_000); return () => clearTimeout(timer); });
+  let seen = $state.raw<View | null>(null); // the live office, as last seen
+  $effect(() => { const v = live; if (!frozen) seen = v; });
+  // Looking back (ADR 0034): the same scene at a past time. It can't be taken for now: "Replay" stays on show, and nothing in it acts.
+  let replay = $state(false), then = $state.raw<View | null>(null), playing = $state(false);
+  const view = $derived(then ?? seen), held = $derived(frozen && !then);
+  function toLive() {
+    replay = false; then = null; store.awayFrom = null;
+    void tick().then(() => { if (document.activeElement === document.body) document.getElementById("of-back")?.focus({ preventScroll: true }); });
+  }
+  $effect(() => { const timer = setTimeout(refresh, seen ? wake(seen.d, seen.st) : 15_000); return () => clearTimeout(timer); });
 
   // ---- The stage ----
   let main = $state<HTMLElement>(), box = $state<HTMLElement>(), world = $state<HTMLElement>(), cv = $state<HTMLCanvasElement>();
@@ -42,7 +50,7 @@
   let map = $state.raw<Building | null>(null), zoom = $state([1, 1, 2]); // now, least, most
   let lines = $state(false), saving = $state(false), full = $state(false), said = $state("");
   const dark = new MediaQuery("prefers-color-scheme: dark"), less = new MediaQuery("prefers-reduced-motion: reduce");
-  const still = $derived(less.current || !store.motion), calm = $derived(still || saving);
+  const still = $derived(less.current || !store.motion), calm = $derived(still || saving), rests = $derived(calm || (!!then && !playing));
   const light = $derived(view?.night ? "night" : store.scheme === "dark" || (store.scheme === "light dark" && dark.current) ? "dusk" : "day");
   const li: Record<string, HTMLLIElement> = {};
   /** Names and bubbles follow the people: written by hand, 30 times a second while somebody walks. */
@@ -81,16 +89,19 @@
   $effect(() => { if (stage) stage.asleep = store.phone && store.pane !== "main"; });
   let fresh = true; // nobody is in place yet: no walking in
   let board: unknown; // the tasks last shown
+  let back = false, flown = 0; // looking back; the past time whose passages were shown
   $effect(() => {
-    if (frozen) fresh = true;
+    if (held || back !== !!then) fresh = true;
+    back = !!then;
     if (!stage || !map) return;
-    Object.assign(stage, { still: frozen, calm, links: lines, pick: store.peek });
+    Object.assign(stage, { still: held, calm: rests, links: lines, pick: store.peek });
     if (!view) return;
-    stage.set({ bots: view.bots, st: view.st, wires: view.wires, night: view.night?.bot ?? null, light, t: view.d.t }, !fresh);
+    stage.set({ bots: view.bots, st: view.st, wires: view.wires, night: view.night?.bot ?? null, light, t: view.d.t }, !fresh && (!view.past || view.past.walk));
     // A passage is shown once, and only if it happened while you were looking.
-    if (frozen) store.moved = [];
+    if (view.past) { if (view.past.walk && !fresh && view.d.t !== flown) for (const m of view.past.moves) { const way = passage(m, view.d.tasks); if (way) stage.fly(...way); } flown = view.d.t; }
+    if (frozen || view.past) store.moved = [];
     else if (view.d.tasks !== board) for (const s of store.moved.splice(0)) { const way = fresh ? null : passage(s, view.d.tasks); if (way) stage.fly(...way); }
-    if (!frozen) { board = view.d.tasks; fresh = false; }
+    if (!held) { board = view.d.tasks; fresh = false; }
   });
 
   // ---- The card ----
@@ -109,16 +120,16 @@
   // Who can't see the bubbles hears of the two that matter, when they begin: not of every state.
   let told: Record<string, string> | undefined;
   $effect(() => {
-    if (!view) return;
-    const { bots, st } = view, old = told, next = (told = Object.fromEntries(bots.map((b) => [b.id, st[b.id].st === "waiting_user" ? "needs you" : st[b.id].st === "error" ? "failed" : ""])));
+    if (!seen) return;
+    const { bots, st } = seen, old = told, next = (told = Object.fromEntries(bots.map((b) => [b.id, st[b.id].st === "waiting_user" ? "needs you" : st[b.id].st === "error" ? "failed" : ""])));
     if (old && bots.some((b) => next[b.id] !== (old[b.id] ?? ""))) said = bots.filter((b) => next[b.id] && next[b.id] !== old[b.id]).map((b) => `${b.name} ${next[b.id]}`).join(", ");
   });
-  const need = $derived(view?.bots.filter((b) => view!.st[b.id].st === "waiting_user") ?? []);
+  const need = $derived(seen?.bots.filter((b) => seen!.st[b.id].st === "waiting_user") ?? []);
 
   // ---- A file dropped on a person, or on its card: it waits in what you are writing to that Bot, nothing is sent ----
   let over = $state<string | null>(null);
   const el = (e: DragEvent) => (e.target instanceof Element ? e.target : (e.target as Text).parentElement!); // Firefox can drag over the text itself (bug 1709832)
-  const under = (e: DragEvent) => { const on = el(e), id = on.closest<HTMLElement>("li[data-id]")?.dataset.id ?? (on.closest(".of-card") ? store.peek : null); return offline || id === EVERYONE ? null : id; };
+  const under = (e: DragEvent) => { const on = el(e), id = on.closest<HTMLElement>("li[data-id]")?.dataset.id ?? (on.closest(".of-card") ? store.peek : null); return offline || then || id === EVERYONE ? null : id; };
   function dragover(e: DragEvent) {
     if (!e.dataTransfer?.types.includes("Files")) return;
     e.preventDefault(); // elsewhere too, or the browser would open the file
@@ -140,7 +151,7 @@
   function keydown(e: KeyboardEvent) {
     if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || (e.target as Element).closest?.("input, select, textarea") || document.querySelector("dialog[open]")) return;
     const by = ({ ArrowLeft: [60, 0], ArrowRight: [-60, 0], ArrowUp: [0, 60], ArrowDown: [0, -60] } as Record<string, [number, number]>)[e.key];
-    if (e.key === "Escape") { if (store.peek) store.closeSide(); else if (full && !document.fullscreenElement) full = false; }
+    if (e.key === "Escape") { if (store.peek) store.closeSide(); else if (replay) toLive(); else if (full && !document.fullscreenElement) full = false; }
     else if (by) { if (box?.contains(e.target as Node) && !(e.target as Element).closest(".of-card, .of-tools")) { e.preventDefault(); cam?.pan(...by, true); } }
     else if (!main?.contains(e.target as Node)) return; // single keys only with the focus in here (WCAG 2.1.4)
     else if (e.key === "+" || e.key === "=") cam?.zoom(1);
@@ -178,11 +189,13 @@
   <header class="of-head">
     <button type="button" class="btn-icon only-phone" aria-label="Back" onclick={() => store.back()}><Icon name="back" /></button>
     <h1>Office</h1>
+    {#if view?.past}<p class="of-past"><Icon name="retry" /><b>Replay</b><span>{view.past.name}</span></p>{/if}
     {#if view?.night}<p class="of-shift"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M5 0h4v1H7v1H6v1H5v5h1v1h1v1h5v1h-1v1H4v-1H3v-1H2V9H1V4h1V3h1V2h1V1h1z" /></svg><b>Night Shift</b><span>{view.night.title}</span></p>{/if}
-    {#if need.length}<button type="button" class="btn of-need" onclick={() => store.openCard(need[(need.findIndex((b) => b.id === store.peek) + 1) % need.length].id)}><span class="dot" aria-hidden="true"></span>{need.length} need{need.length === 1 ? "s" : ""} you</button>{/if}
+    {#if !replay}<button type="button" class="btn of-back" id="of-back" aria-label={store.awayFrom ? "While you were away" : "Replay"} title={store.awayFrom ? "While you were away" : "Replay the day"} disabled={!seen} onclick={() => (replay = true)}><Icon name="retry" /><span>{store.awayFrom ? "While you were away" : "Replay"}</span></button>{/if}
+    {#if need.length}<button type="button" class="btn of-need" onclick={() => { if (replay) toLive(); store.openCard(need[(need.findIndex((b) => b.id === store.peek) + 1) % need.length].id); }}><span class="dot" aria-hidden="true"></span><span>{need.length} need{need.length === 1 ? "s" : ""} you{#if then}<span class="now">{" "}now</span>{/if}</span></button>{/if}
     {#if map?.kind === "wide"}{@render tools()}{/if}
   </header>
-  <div class="of-stage" data-light={light} class:is-lost={offline} bind:this={box}>
+  <div class="of-stage" data-light={light} class:is-lost={offline && !then} class:is-past={!!then} bind:this={box}>
     <div class="of-world" bind:this={world}>
       <canvas bind:this={cv} aria-hidden="true"></canvas>
       <div aria-hidden="true">{#each map?.rooms ?? [] as r (r.id)}<span class="of-sign" data-room={r.id} style:--x={r.X + EDGE + (r.X ? 3 : 0)} style:--y={r.Y + EDGE}>{r.name}</span>{/each}</div>
@@ -198,7 +211,7 @@
       </ul>
     </div>
     <div role="status">
-      {#if offline && view && full}<p class="of-note"><Icon name="off" />Not connected. This is the office at {hhmm(gap ?? view.d.t)}.</p>
+      {#if offline && view && full && !then}<p class="of-note"><Icon name="off" />Not connected. This is the office at {hhmm(gap ?? view.d.t)}.</p>
       {:else if ready && store.boardFailed}<p class="of-note">The tasks couldn't be read.<button type="button" class="btn" onclick={load}>Try again</button></p>
       {:else if !view}<p class="of-note">Opening the office</p>
       {:else if !view.bots.length}<p class="of-note">No Bots here yet.</p>{/if}
@@ -206,17 +219,21 @@
     {#if map?.kind === "tall"}{@render tools()}{/if}
     {#if store.peek && view && (store.peek === EVERYONE || view.st[store.peek])}{#key store.peek}<OfficeCard id={store.peek} {view} />{/key}{/if}
   </div>
+  {#if replay}<OfficeTime {bots} still={calm} live={toLive} bind:view={then} bind:playing />{/if}
   <p class="sr-only" role="status">{said}</p>
 </main>
 
 <style>
   /* Names, bubbles and signs lie on the drawing, not on the theme: their colours are fixed (DESIGN.md, 8). */
-  .office { --ink: #1b1824; --paper: #fffdf8; --wall: #383444; --chalk: #f1eef6; --amber: #ffc55c; --red: #a8272f; --ash: #d9d5df; display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+  .office { --ink: #1b1824; --paper: #fffdf8; --wall: #383444; --chalk: #f1eef6; --amber: #ffc55c; --red: #a8272f; --ash: #d9d5df; display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); }
   .office.is-full:not(:fullscreen) { position: fixed; inset: 0; z-index: 50; padding-top: env(safe-area-inset-top); }
   .of-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; min-height: 60px; padding: 8px 12px 8px 24px; }
   .of-head h1 { margin: 0; font-size: var(--t-2xl); font-weight: var(--w-bold); letter-spacing: -.02em; line-height: var(--lh-tight); }
   .of-shift { margin: 0; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: var(--t-sm); color: var(--fg-dim); }
   .of-shift svg { flex: none; width: 16px; height: 16px; fill: var(--fg); } .of-shift b { white-space: nowrap; } .of-shift span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .of-past { margin: 0; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 6px 14px 6px 10px; border-radius: var(--r-sm); background: var(--signal); color: var(--on-signal); font-size: var(--t-md); } .of-past b { font-weight: var(--w-bold); letter-spacing: .02em; } .of-past span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .is-past::after { content: ""; position: absolute; inset: 0; border: 4px solid var(--signal); pointer-events: none; z-index: 1; }
+  .of-back { margin-left: auto; white-space: nowrap; } .of-back + .of-need { margin-left: 0; }
   .of-need { margin-left: auto; white-space: nowrap; } .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--attn); }
   .of-stage { position: relative; overflow: hidden; min-height: 0; touch-action: none; cursor: grab; container: stage / size; background: var(--wall); border-top: 1px solid var(--line); user-select: none; -webkit-user-select: none; }
   /* Around the rooms the walls go on, in the same light (LAMP in officestage.ts): the office fills the window, it isn't a box in it. */
@@ -254,12 +271,12 @@
   .of-sign { padding: 1px 7px; border-radius: 0 0 5px 0; font-size: var(--t-xs); font-weight: var(--w-med); line-height: 16px; white-space: nowrap; color: var(--chalk); background: var(--wall); cursor: pointer; }
   .of-sign::after { content: ""; position: absolute; inset: -4px; } @media (pointer: coarse) { .of-sign::after { inset: -13px; } }
   .of-tools { position: absolute; left: 50%; bottom: max(14px, env(safe-area-inset-bottom)); translate: -50% 0; display: flex; gap: 2px; padding: 4px; border-radius: var(--r-md); background: var(--bg-raised); box-shadow: var(--float); cursor: default; }
-  .of-head .of-tools { position: static; translate: none; margin-left: auto; padding: 0; background: none; box-shadow: none; } .of-head:has(.of-tools) .of-need { order: 1; margin-left: 0; }
+  .of-head .of-tools { position: static; translate: none; margin-left: auto; padding: 0; background: none; box-shadow: none; } .of-head:has(.of-tools) :is(.of-need, .of-back) { order: 1; margin-left: 0; }
   hr { width: 1px; margin: 6px 3px; border: 0; background: var(--line); } .of-tools .btn-icon:disabled { opacity: .4; cursor: default; }
   .of-note { position: absolute; top: 14px; left: 50%; translate: -50% 0; margin: 0; display: flex; align-items: center; gap: 8px; width: max-content; max-width: calc(100% - 28px); padding: 9px 14px; border-radius: var(--r-sm); background: var(--bg-raised); box-shadow: var(--float); font-size: var(--t-sm); font-weight: var(--w-med); }
   .of-tools [aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--fg); }
   @container stage (max-width: 620px) { hr { display: none; } .of-tools { gap: 0; } } /* room for the zoom: pinching can't be the only way (WCAG 2.5.1) */
-  @media (max-width: 720px) { .of-head { gap: 8px; padding: 4px 12px 4px 4px; } .of-head h1 { font-size: var(--t-xl); } .of-shift span { display: none; } }
-  @media (pointer: coarse) { .of-need { min-height: var(--tap); } }
+  @media (max-width: 720px) { .of-head { gap: 8px; padding: 4px 12px 4px 4px; } .of-head h1 { font-size: var(--t-xl); } .of-shift span, .of-back span, .of-past :is(span, :global(.ic)), .now { display: none; } .of-past { padding: 5px 12px; } }
+  @media (pointer: coarse) { .of-need, .of-back { min-height: var(--tap); min-width: var(--tap); } }
   @media (forced-colors: active) { .bub { clip-path: none; border: 1px solid; } .nm, .of-sign, .of-tools { border: 1px solid; } .of-tools [aria-pressed="true"] { outline: 2px solid Highlight; } }
 </style>

@@ -8802,7 +8802,16 @@ fn what_each_run_does_is_kept() {
         let rows: Vec<(String, i64, String)> = q.query_map([run], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect();
         assert_eq!(rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["thinking", "testing", "thinking", "reading", "thinking", "end"]);
         assert!(rows.is_sorted_by_key(|r| r.1) && rows.iter().all(|r| r.2 == *bot && r.1 > db_now() - 60_000), "{rows:?}");
+        // The Office's replay reads them, and only when it asks.
+        let day = s.json("GET", "/api/day?activity=1", Value::Null);
+        let told: Vec<&Value> = day["activity"].as_array().unwrap().iter().filter(|r| r[0] == json!(run)).collect();
+        assert_eq!(json!(told), json!(rows.iter().map(|r| json!([run, r.0, r.1])).collect::<Vec<_>>()));
+        assert!(!day.to_string().contains("MARK") && s.json("GET", "/api/day", Value::Null).get("activity").is_none());
     }
+    let made = s.json("GET", "/api/tasks?all=1", Value::Null)[0]["createdAt"].as_i64().unwrap();
+    let until = |t: i64| s.json("GET", &format!("/api/tasks?all=1&since=0&until={t}"), Value::Null).as_array().unwrap().len();
+    assert_eq!((until(made - 1), until(made)), (0, 1));
+    assert_eq!(s.http("GET", "/api/tasks?all=1&until=x", Value::Null).0, 400);
 }
 
 /// A task that goes up to a stronger model hasn't given its result yet: what waits for it waits for the one that goes on.

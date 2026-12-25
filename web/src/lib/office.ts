@@ -9,7 +9,7 @@ import { hhmm } from "./format.ts";
 export const STATES = {
   idle: ["", "Idle"], planning: ["Planning", "Planning"], thinking: ["Thinking", "Thinking"], reading: ["Reading", "Reading"], coding: ["Coding", "Coding"], writing: ["Writing", "Writing"], configuring: ["Configuring", "Configuring"], automating: ["Automating", "Automating"], designing: ["Designing", "Designing"], testing: ["Testing", "Testing"],
   reviewing: ["Reviewing", "Reviewing"], delegating: ["Delegating", "Handing over work"], waiting_agent: ["Waiting", "Waiting for a Bot"], waiting_user: ["Needs you", "Needs you"],
-  limited: ["Limit", "Out of usage"], error: ["Failed", "Last job failed"], completed: ["Done", "Just finished"], offline: ["Offline", "Offline"], terminal: ["Terminal", "At the terminal"], tool: ["Using a tool", "Using a tool"],
+  limited: ["Limit", "Out of usage"], error: ["Failed", "Last job failed"], completed: ["Done", "Just finished"], offline: ["Offline", "Offline"], working: ["At work", "At work"], terminal: ["Terminal", "At the terminal"], tool: ["Using a tool", "Using a tool"],
 } as const;
 export type State = keyof typeof STATES;
 /** At rest: no lamp, no bubble but "Offline". */
@@ -17,8 +17,8 @@ export const resting = (st: State) => st === "idle" || st === "offline";
 
 /** What a run does, as the server last told. `was`: the word before, if it came and went too fast to be read. */
 export interface Doing { does: string; since: number; seen: number; was?: { does: string; since: number; until: number } }
-export interface Data { bots: Bot[]; tasks: Task[]; now: Now; doing: Record<number, Doing>; harnesses: string[]; paused: Record<string, number>; t: number }
-export interface View { d: Data; /** On show, the primary first. */ bots: Bot[]; st: Record<string, Status>; wires: Link[]; night: { bot: string | null; title: string } | null }
+export interface Data { bots: Bot[]; tasks: Task[]; now: Now; doing: Record<number, Doing>; harnesses: string[]; paused: Record<string, number>; t: number; /** How long "Just finished" stays, if not DONE_FOR: looking back, a minute may be no beat. */ doneFor?: number }
+export interface View { d: Data; /** On show, the primary first. */ bots: Bot[]; st: Record<string, Status>; wires: Link[]; night: { bot: string | null; title: string } | null; /** Looking back (replay.ts). */ past?: { name: string; walk: boolean; moves: Moved[] } }
 export interface Status { st: State; since: number | null; /** What it works on; null: nothing, or not read yet. */ job: Job | null; last?: Job; /** Other runs at the same time. */ more: number; until?: number; on?: string; error?: string }
 
 export const HOLD = 900, DONE_FOR = 60_000, SEND_FOR = 2600, FAILED_FOR = 3_600_000, LOUNGE_AFTER = 600_000;
@@ -58,7 +58,7 @@ export function statusOf(b: Bot, d: Data): Status {
   if ((d.paused[b.harness] ?? 0) > t) return is("limited", null, { until: d.paused[b.harness] });
   const fresh = (ms: number) => !!last && last.end! > t - ms, failed = last?.st === "fail";
   if (b.attention === "err" || (failed && fresh(FAILED_FOR))) return is("error", failed ? last.end : null, { error: (failed && last.error?.split("\n")[0]) || undefined });
-  if (last?.st === "done" && fresh(DONE_FOR)) return is("completed", last.end);
+  if (last?.st === "done" && fresh(d.doneFor ?? DONE_FOR)) return is("completed", last.end);
   return is("idle", job ? t : last?.end ?? null); // a job still there: it just ended, and the list is being read again
 }
 

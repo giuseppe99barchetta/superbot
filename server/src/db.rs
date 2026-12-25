@@ -2036,14 +2036,19 @@ impl Db {
     /// Every open task, the oldest first, then the finished ones, the newest first: the last 50, or
     /// with `since` (ms) those finished since then, at most 1000.
     pub fn all_tasks(&self, since: Option<i64>) -> Vec<Task> {
+        self.tasks_between(since, i64::MAX)
+    }
+
+    /// The same, without those made after `until` (ms): a past day has its own 1000.
+    pub fn tasks_between(&self, since: Option<i64>, until: i64) -> Vec<Task> {
         let c = self.c();
         let sql = format!(
-            "{GET_TASK} WHERE t.finished_at IS NULL OR t.id IN
-              (SELECT id FROM tasks WHERE finished_at >= coalesce(?1, 0) ORDER BY finished_at DESC, id DESC LIMIT CASE WHEN ?1 IS NULL THEN 50 ELSE 1000 END)
+            "{GET_TASK} WHERE t.created_at <= ?2 AND t.finished_at IS NULL OR t.id IN
+              (SELECT id FROM tasks WHERE finished_at >= coalesce(?1, 0) AND created_at <= ?2 ORDER BY finished_at DESC, id DESC LIMIT CASE WHEN ?1 IS NULL THEN 50 ELSE 1000 END)
               ORDER BY t.finished_at IS NOT NULL, t.finished_at DESC, CASE WHEN t.finished_at IS NULL THEN t.id ELSE -t.id END"
         );
         let mut s = c.prepare(&sql).unwrap();
-        s.query_map([since], task_row).unwrap().filter_map(Result::ok).collect()
+        s.query_map(params![since, until], task_row).unwrap().filter_map(Result::ok).collect()
     }
 
     /// Open tasks of a Bot.
@@ -2732,6 +2737,18 @@ impl Db {
         if let Err(e) = self.c().execute("INSERT INTO activity (run_id, bot_id, does, at) VALUES (?, ?, ?, ?)", params![run, bot, does, at]) {
             eprintln!("runner: the activity of run {run} wasn't kept: {e}");
         }
+    }
+
+    /// The words of the runs in `since`..`until` (ms), the last 20,000, oldest first, as [run, word, time]. A run that was already
+    /// going at `since` also has the word it had then.
+    pub fn activity(&self, since: i64, until: i64) -> rusqlite::Result<Vec<Value>> {
+        let c = self.c();
+        let mut s = c.prepare(
+            "SELECT run_id, does, at FROM (SELECT run_id, does, max(at) AS at, 0 AS n FROM (SELECT * FROM activity WHERE at < ?1 AND at >= ?1 - 86400000 ORDER BY rowid) GROUP BY run_id
+               UNION ALL SELECT * FROM (SELECT run_id, does, at, rowid AS n FROM activity WHERE at >= ?1 AND at <= ?2 ORDER BY at DESC, n DESC LIMIT 20000))
+             WHERE n > 0 OR does <> 'end' ORDER BY at, n",
+        )?;
+        s.query_map([since, until], |r| Ok(json!([r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?])))?.collect()
     }
 
     pub fn prune_activity(&self, before: i64) {
@@ -4110,6 +4127,11 @@ mod tests {
         }
         let all = db.all_tasks(Some(0));
         assert_eq!((all.len(), all[5].id), (5 + 1000, *more.last().unwrap()), "at most 1000 finished, the newest");
+
+        // With `until`: none made after it, open or finished, so the older ones have room again.
+        db.c().execute("UPDATE tasks SET created_at = CASE WHEN id <= ?1 THEN 500 ELSE 2000 END", [ids[57]]).unwrap();
+        let listed: Vec<i64> = db.tasks_between(Some(1050), 1999).iter().map(|t| t.id).collect();
+        assert_eq!(listed, [&ids[55..58], &finished].concat());
     }
 
     #[test]
@@ -4428,6 +4450,17 @@ mod tests {
     }
 
     /// An older database gets the table empty, a second start keeps what is in it, and only what is past its time goes.
+    #[test]
+    fn the_activity_of_a_day_starts_with_what_was_going_on() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        let day = 86_400_000;
+        for (run, does, at) in [(1, "coding", 10), (2, "reading", 2 * day - 50), (2, "testing", 2 * day - 40), (3, "coding", 2 * day - 30), (3, "end", 2 * day - 20), (2, "thinking", 2 * day), (4, "thinking", 2 * day + 5), (4, "end", 2 * day + 5), (5, "coding", 2 * day + 11)] {
+            db.add_activity(run, "b", does, at);
+        }
+        // Not the one that was over, nor one with no word for a day (it was cut off).
+        assert_eq!(json!(db.activity(2 * day, 2 * day + 10).unwrap()), json!([[2, "testing", 2 * day - 40], [2, "thinking", 2 * day], [4, "thinking", 2 * day + 5], [4, "end", 2 * day + 5]]));
+    }
+
     #[test]
     fn an_older_database_gets_the_activity_history() {
         let path = std::env::temp_dir().join(format!("botd-activity-{}.sqlite", std::process::id()));

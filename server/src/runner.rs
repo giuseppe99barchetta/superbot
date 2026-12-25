@@ -555,10 +555,10 @@ impl App {
         self.db.tasks(bot, does).iter().map(|t| self.task_view(&st, t)).collect()
     }
 
-    /// See `Db::all_tasks`.
-    pub fn all_tasks(&self, since: Option<i64>) -> Vec<Value> {
+    /// See `Db::tasks_between`.
+    pub fn all_tasks(&self, since: Option<i64>, until: i64) -> Vec<Value> {
         let st = self.state();
-        self.db.all_tasks(since).iter().map(|t| self.task_view(&st, t)).collect()
+        self.db.tasks_between(since, until).iter().map(|t| self.task_view(&st, t)).collect()
     }
 
     /// Projects, or what is in them, changed: the pages read them again. Says nothing of them.

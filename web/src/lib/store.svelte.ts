@@ -1373,6 +1373,9 @@ export class Store {
     this.office = on;
     if (!on && this.view === "office") this.go("bridge"); // turned off elsewhere while it was on show
   }
+  /** When this browser last had SuperBot on show, if it was half an hour ago or more: "While you were away" starts there. */
+  awayFrom = $state<number | null>(null);
+  #cameBack() { const t = Number(ls.get("seen")); if (t && Date.now() - t >= 1_800_000) this.awayFrom = t; }
   /** What the Office needs when it opens; after that the updates keep it. */
   async loadOffice() { this.moved = []; await Promise.all([this.loadBoard(), this.loadDay(), this.loadNight()]); }
   /** Stops the job that runs and leaves night work off. */
@@ -1521,7 +1524,8 @@ export class Store {
     addEventListener("resize", syncViewport);
     addEventListener("focus", () => { this.focused = true; this.markRead(); if (this.auth === "in") this.checkUpdate(); });
     addEventListener("blur", () => { this.focused = false; });
-    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") this.resume(); });
+    this.#cameBack();
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { this.#cameBack(); this.resume(); } else ls.set("seen", `${Date.now()}`); });
     addEventListener("pageshow", (e) => { if ((e as PageTransitionEvent).persisted) { if (this.phone) this.followHistory(); setTimeout(() => this.resume(), 300); } }); // bfcache: show the entry, keep the state, new stream (after the first frames)
     addEventListener("online", () => this.resume());
     addEventListener("offline", () => { this.online = false; });

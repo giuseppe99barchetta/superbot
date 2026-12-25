@@ -115,6 +115,7 @@ export interface DayCard {
 export interface Day {
   runs: { bot: string; run?: number | null; from: number; to: number | null; costUsd: number | null; thread: number | null; failed: boolean }[];
   cards: DayCard[];
+  activity?: [run: number, does: string, at: number][]; // only when asked for
 }
 
 export type TaskStatus = "queued" | "running" | "done" | "failed" | "cancelled" | "interrupted";
@@ -158,6 +159,7 @@ export interface Task {
   costUnverifiedUsd?: number | null; // older runs, which counted a session's earlier runs again: at most this
   draft?: string | null; // the live answer tail, only while running
   kind?: string | null; // --kind, for the router
+  night?: number | null; // the night job it does
   verdict?: { code: string; note: string } | null; // of a step of a line (ADR 0033); an older server leaves it out
   route?: TaskRoute | null; // how the router picked its model; null/absent = it didn't
 }

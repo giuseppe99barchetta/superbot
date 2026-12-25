@@ -925,6 +925,7 @@ async fn list_threads(State(app): State<AppState>, Extension(User(user)): Extens
 }
 
 /// What happened besides the tasks between `since` and `until` (ms; default the last 24 hours), for the Bridge: chat runs and cards.
+/// With `activity` also what each run did, for the Office's replay (ADR 0034).
 async fn show_day(State(app): State<AppState>, Extension(User(user)): Extension<User>, headers: header::HeaderMap, Query(q): Query<HashMap<String, String>>) -> Res {
     if !user_view(user, &headers) {
         return Err(forbidden());
@@ -946,7 +947,11 @@ async fn show_day(State(app): State<AppState>, Extension(User(user)): Extension<
     let over = (runs.len() + live.len()).saturating_sub(1000).min(runs.len());
     runs.drain(..over);
     runs.append(&mut live);
-    Ok(Json(json!({ "runs": runs, "cards": app.db.day_cards(since, until, now).map_err(read)? })))
+    let mut day = json!({ "runs": runs, "cards": app.db.day_cards(since, until, now).map_err(read)? });
+    if q.contains_key("activity") {
+        day["activity"] = json!(app.db.activity(since, until).map_err(read)?);
+    }
+    Ok(Json(day))
 }
 
 fn card_closed(q: &Value) -> ApiError {
@@ -1130,8 +1135,8 @@ async fn ask(State(app): State<AppState>, Json(v): Json<Value>) -> Result<String
 
 async fn list_tasks(State(app): State<AppState>, Extension(User(user)): Extension<User>, headers: header::HeaderMap, Query(q): Query<HashMap<String, String>>) -> Res {
     let mut list = if q.contains_key("all") {
-        let since = q.get("since").map(|s| s.parse().map_err(|_| bad("since must be a time in milliseconds"))).transpose()?;
-        app.all_tasks(since)
+        let time = |k: &str| q.get(k).map(|s| s.parse().map_err(|_| bad("since and until must be times in milliseconds"))).transpose();
+        app.all_tasks(time("since")?, time("until")?.unwrap_or(i64::MAX))
     } else {
         let (bot, does) = match (q.get("from"), q.get("bot")) {
             (Some(from), _) => (from, false),

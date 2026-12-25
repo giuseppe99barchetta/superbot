@@ -7,7 +7,7 @@ import type { Bot } from "./types.ts";
 
 export const POSE: Record<State, [Arms, Eyes]> = {
   planning: ["up", "up"], thinking: ["rest", "up"], reading: ["rest", "scan"], coding: ["type", ""], writing: ["type", ""], configuring: ["type", ""], automating: ["type", ""], designing: ["type", ""], testing: ["rest", "scan"], reviewing: ["hold", "scan"], delegating: ["up", "joy"], waiting_agent: ["rest", "up"], waiting_user: ["up", "wait"],
-  limited: ["slump", "sleep"], error: ["slump", "err"], completed: ["up", "joy"], offline: ["slump", ""], terminal: ["type", ""], tool: ["hold", ""], idle: ["rest", "sleep"],
+  limited: ["slump", "sleep"], error: ["slump", "err"], completed: ["up", "joy"], offline: ["slump", ""], working: ["type", ""], terminal: ["type", ""], tool: ["hold", ""], idle: ["rest", "sleep"],
 };
 const LAMP: Record<Light, string> = { day: "", dusk: "#6d6796", night: "#3a4478" }; // "": no lamp needed
 const SPEED = 84; // px a second, on foot
@@ -49,7 +49,7 @@ export class Stage {
   set(s: Scene, live: boolean) {
     this.#s = s; this.#seat = seating(s.bots, this.map.seats); this.#at = places(s.bots, s.st, this.#seat, this.map.spots, this.#at, s.t);
     const walk = live && !this.calm && !this.#asleep && !document.hidden;
-    if (!live) this.#flights = [];
+    if (!walk) this.#flights = []; // nothing stays in mid-air
     for (const id of this.who.keys()) if (!s.bots.some((b) => b.id === id)) this.who.delete(id);
     s.bots.forEach((b, i) => {
       const to = this.#at[b.id], w = this.who.get(b.id);

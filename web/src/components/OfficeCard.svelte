@@ -25,7 +25,7 @@
   import ScreenShot from "./ScreenShot.svelte";
 
   let { id, view }: { id: string; view: View } = $props();
-  const { d, bots, st } = $derived(view);
+  const { d, bots, st } = $derived(view), gone = $derived(!!view.past); // looking back: what was, and nothing that acts
   const face = (b: Bot): Attachment<HTMLCanvasElement> => (c) => {
     const s = st[b.id].st, g = c.getContext("2d")!;
     g.clearRect(0, 0, 32, 32); g.drawImage(person(b, { gear: deptOf(b), lead: b.primary, eyes: POSE[s][1], off: s === "offline" }), 0, -4);
@@ -67,7 +67,7 @@
   const ended = $derived(s?.last?.key);
   $effect(() => { // again when a job ends: only then its tokens are known
     void ended;
-    if (id === EVERYONE) return;
+    if (id === EVERYONE || gone) return;
     let old = false;
     getUsage(midnight(Date.now()), id).then((r) => { if (!old && Array.isArray(r)) usage = r; }, () => {}); // only a hint: "—"
     return () => { old = true; };
@@ -117,7 +117,7 @@
 <section class="of-card" aria-labelledby="card-t">
   {#if id === EVERYONE}
     <header><div><h2 id="card-t" tabindex="-1">Everyone</h2></div>{@render close()}</header>
-    {#if bots.some((x) => !x.person)}<div class="body"><p class="dim">Your Bots can have a person's name in here. Elsewhere nothing changes.</p><div><button type="button" class="btn" onclick={nameAll}>Give everyone a name</button></div></div>{/if}
+    {#if !gone && bots.some((x) => !x.person)}<div class="body"><p class="dim">Your Bots can have a person's name in here. Elsewhere nothing changes.</p><div><button type="button" class="btn" onclick={nameAll}>Give everyone a name</button></div></div>{/if}
     <ul class="all">
       {#each bots as x (x.id)}<li><button type="button" data-st={st[x.id].st} onclick={() => store.openCard(x.id)}><canvas width="32" height="32" aria-hidden="true" {@attach face(x)}></canvas><span><b>{called(x)}</b><small>{inFull(st[x.id], d)}</small></span>{@render mark(st[x.id].st)}</button></li>{/each}
     </ul>
@@ -126,6 +126,7 @@
     <div class="body">
       <p class="now" data-st={s.st}>{@render mark(s.st)}{inFull(s, d)}{#if s.since}<span class="num">{shortly(d.t - s.since)}</span>{/if}</p>
       {#if s.error}<p class="msg err">{s.error}</p>{/if}
+      {#if gone}{#each d.now.open.filter((c) => c.bot === id) as c (c.id)}<p class="msg">{c.title}</p>{/each}{:else}
       <div class="acts" bind:this={doing}>
         {#each cards as c (c.id)}<QuestionCard botId={id} id={c.id} q={c} at={d.now.open.find((x) => x.id === c.id)?.at}
           pile={{ off: offline || (!!c.approval && !store.password), ready: () => !hold.on, send: (k) => answer(c, k), dismiss: () => store.dismissCard(id, c.id) }} />{/each}
@@ -139,6 +140,7 @@
         <p class="sr-only" role="status">{said}</p>
       </div>
       <ScreenShot bot={b} />
+      {/if}
       <dl>
         <dt>Task</dt><dd>{#if !shown}—{:else if shown.task === null}In its chat{:else}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(shown.task!))}>{title(shown)}</button>{/if}{#if s.more}{" "}<span class="dim">and {s.more} more</span>{/if}</dd>
         <dt>Project</dt><dd>{project ?? "—"}</dd>
@@ -147,22 +149,22 @@
         {#if helps.length}<dt>With</dt><dd>{#each helps as x, i (x.id)}{i ? ", " : ""}{@render to(x)}{/each}</dd>{/if}
         {#if next}{@const x = known(next.bot)}<dt>Next</dt><dd>{#if x}{@render to(x)}: {/if}{title(next)}</dd>{/if}
       </dl>
-      <dl>
+      {#if !gone}<dl>
         <dt>Runs on</dt><dd>{HARNESS_NAMES[harness] ?? harness}, {model ? modelName(model) : "its default model"}</dd>
         <dt>Tokens</dt><dd>{used === null ? (job ? "Known when it ends" : "—") : `${tokens(used)} today${job ? ", this job when it ends" : ""}`}</dd>
         <dt>Context</dt><dd>{ctx ? `${tokens(ctx)} at the last call` : "—"}</dd>
         <dt>Last activity</dt><dd>{active ? hhmm(active) : "—"}</dd>
-      </dl>
-      <div class="past"><h3>Last 24 hours</h3>
+      </dl>{/if}
+      <div class="past"><h3>{gone ? `Before ${hhmm(d.t)}` : "Last 24 hours"}</h3>
         {#if past.length}<ul>{#each past as j (j.key)}<li><time>{hhmm(j.end!)}</time><span>{title(j)}</span><span class="r">{j.st === "fail" ? "failed" : j.st === "stop" ? "stopped" : j.start ? duration(j.end! - j.start).replace(/ \d+s$/, "") : ""}</span></li>{/each}</ul>{:else}<p class="dim">Nothing finished.</p>{/if}</div>
-      <form class="nick" onsubmit={(e) => { e.preventDefault(); void rename(nick.trim()); }}>
+      {#if !gone}<form class="nick" onsubmit={(e) => { e.preventDefault(); void rename(nick.trim()); }}>
         <label for="of-nick">Name in the Office</label>
         <input class="input" id="of-nick" maxlength="40" autocomplete="off" placeholder="None" aria-invalid={!!refused} aria-describedby="of-nick-h" bind:value={nick} oninput={() => { refused = ""; }} />
         <button type="button" class="btn-icon" aria-label="Another name" title="Another name" onclick={() => rename(newName(taken()))}><Icon name="retry" /></button>
         <button type="submit" class="btn">Save</button>
         <p class={refused ? "bad" : "dim"} id="of-nick-h" aria-live="polite">{refused || "Leave it empty for no name."}</p>
       </form>
-      <div><button type="button" class="btn" onclick={() => move("view", () => store.openChat(b.id))}>Open chat</button></div>
+      <div><button type="button" class="btn" onclick={() => move("view", () => store.openChat(b.id))}>Open chat</button></div>{/if}
     </div>
   {/if}
 </section>
