@@ -25,7 +25,7 @@
       if (r.beats.length) { playing = true; said = `Replaying: ${of.name}`; } else said = "Nothing happened";
     } catch { if (n === seq) { p = null; phase = "failed"; } }
   }
-  onMount(() => { play?.focus({ preventScroll: true }); void load(); return () => { seq = -1; view = null; playing = false; }; });
+  onMount(() => { store.awayFrom = null; /* offered once; a later absence has its own */ play?.focus({ preventScroll: true }); void load(); return () => { seq = -1; view = null; playing = false; }; });
   $effect(() => { const v = p && office(p, team.all, team.shown, t, walk); untrack(() => (view = v)); });
 
   const from = $derived(p?.of.from ?? 0), to = $derived(p?.of.to ?? 1), clock = $derived(to - from > 86_400_000 + 3_600_000 ? dayTime : hhmm); // a day can have 25 hours

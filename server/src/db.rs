@@ -2744,7 +2744,7 @@ impl Db {
     pub fn activity(&self, since: i64, until: i64) -> rusqlite::Result<Vec<Value>> {
         let c = self.c();
         let mut s = c.prepare(
-            "SELECT run_id, does, at FROM (SELECT run_id, does, max(at) AS at, 0 AS n FROM (SELECT * FROM activity WHERE at < ?1 AND at >= ?1 - 86400000 ORDER BY rowid) GROUP BY run_id
+            "SELECT run_id, does, at FROM (SELECT run_id, does, at, 0 AS n FROM activity WHERE rowid IN (SELECT max(rowid) FROM activity WHERE at < ?1 AND at >= ?1 - 86400000 GROUP BY run_id)
                UNION ALL SELECT * FROM (SELECT run_id, does, at, rowid AS n FROM activity WHERE at >= ?1 AND at <= ?2 ORDER BY at DESC, n DESC LIMIT 20000))
              WHERE n > 0 OR does <> 'end' ORDER BY at, n",
         )?;
@@ -4454,7 +4454,7 @@ mod tests {
     fn the_activity_of_a_day_starts_with_what_was_going_on() {
         let db = Db::open(std::path::Path::new(":memory:")).unwrap();
         let day = 86_400_000;
-        for (run, does, at) in [(1, "coding", 10), (2, "reading", 2 * day - 50), (2, "testing", 2 * day - 40), (3, "coding", 2 * day - 30), (3, "end", 2 * day - 20), (2, "thinking", 2 * day), (4, "thinking", 2 * day + 5), (4, "end", 2 * day + 5), (5, "coding", 2 * day + 11)] {
+        for (run, does, at) in [(1, "coding", 10), (2, "reading", 2 * day - 50), (2, "testing", 2 * day - 40), (3, "coding", 2 * day - 30), (3, "end", 2 * day - 30), (2, "thinking", 2 * day), (4, "thinking", 2 * day + 5), (4, "end", 2 * day + 5), (5, "coding", 2 * day + 11)] {
             db.add_activity(run, "b", does, at);
         }
         // Not the one that was over, nor one with no word for a day (it was cut off).

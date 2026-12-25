@@ -48,7 +48,7 @@
   const unsent = $derived(b ? store.unsentNotes(b, jobs) : []);
   // Buttons come under the finger when the card opens, a question comes or goes, a job starts or ends. A tap meant for what was
   // there before (the second of a double tap on the person) does nothing; a focus that was on what went away goes to the title.
-  const hold = new Hold(), acts = $derived([...cards.map((c) => c.id), ...jobs.map((j) => j.key)].join());
+  const hold = new Hold(), acts = $derived([gone, ...cards.map((c) => c.id), ...jobs.map((j) => j.key)].join()); // gone: back to now, Stop comes under the finger
   let doing = $state<HTMLElement>(), said = $state("");
   let inside = false; // the last focus was in there: a button that is off, or gone, has already lost it
   $effect.pre(() => {

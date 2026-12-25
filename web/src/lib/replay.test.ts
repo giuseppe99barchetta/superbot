@@ -28,6 +28,8 @@ test("a past moment has the words of then, not what the Bots do now", () => {
 test("a run whose words weren't kept is at work, never at something", () => {
   const p = past(of, [task(1, "dev", 10, 60)], day({ activity: undefined }));
   assert.equal(st(p, "dev", 30).st, "working"); assert.equal(st(past(of, [task(1, "dev", 10, 60)], day({ activity: [[1, "end", m(29)]] })), "dev", 30).st, "working");
+  const chat = (b: string) => ({ bot: b, run: null, from: m(10), to: m(60), costUsd: null, thread: null, failed: false }), old = past(of, [], day({ runs: [chat("dev"), chat("rev")] }));
+  assert.deepEqual(["dev", "rev"].map((b) => [st(old, b, 30).st, st(old, b, 30).since]), [["working", m(10)], ["working", m(10)]], "a chat run from before they had a number");
 });
 test("where you were needed, what failed, and night work", () => {
   const card = { id: 7, bot: "dev", kind: "approval" as const, title: "Drop it?", at: m(20), thread: 1, answer: "Yes", answeredAt: m(30) };

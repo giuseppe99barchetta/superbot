@@ -21,7 +21,7 @@ export function periods(now: number, away: number | null): Period[] {
 export interface Past { of: Period; tasks: Task[]; jobs: Job[]; cards: DayCard[]; words: Map<number, [does: string, at: number][]>; log: Event[]; beats: number[] }
 /** `tasks`: those made before its end and open or over after its start. */
 export function past(of: Period, tasks: Task[], day: Day): Past {
-  const words: Past["words"] = new Map(), all = jobs(tasks.map((t) => ({ ...t, text: null })), day.runs); // a task with no title is a number here: its text is the prompt
+  const words: Past["words"] = new Map(), all = jobs(tasks.map((t) => ({ ...t, text: null })), day.runs.map((r, i) => ({ ...r, run: r.run ?? -1 - i }))); // a task with no title is a number here: its text is the prompt; an old chat run has no number, and is still "at work"
   for (const [run, does, t] of day.activity ?? []) { const l = words.get(run); if (l) l.push([does, t]); else words.set(run, [[does, t]]); }
   const log = events(all.map((j) => ({ ...j, error: null })), day.cards, of.from).filter((e) => e.t <= of.to); // the reason of a failure is in the card
   const changes = [...words.values()].flat().map(([, t]) => t).filter((t) => t > of.from && t <= of.to);

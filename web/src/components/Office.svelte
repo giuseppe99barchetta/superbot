@@ -39,7 +39,7 @@
   let replay = $state(false), then = $state.raw<View | null>(null), playing = $state(false);
   const view = $derived(then ?? seen), held = $derived(frozen && !then);
   function toLive() {
-    replay = false; then = null; store.awayFrom = null;
+    replay = false; then = null;
     void tick().then(() => { if (document.activeElement === document.body) document.getElementById("of-back")?.focus({ preventScroll: true }); });
   }
   $effect(() => { const timer = setTimeout(refresh, seen ? wake(seen.d, seen.st) : 15_000); return () => clearTimeout(timer); });
