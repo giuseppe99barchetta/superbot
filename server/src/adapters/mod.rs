@@ -42,7 +42,8 @@ pub enum AgentEvent {
     /// None: the model answers again. Not activity: nothing ran.
     Retrying(Option<Retry>),
     /// How much of a usage window is used, as the harness reports it with a run. `utilization` is 0 to 1, `resets_at` seconds.
-    RateLimit { window: String, utilization: f64, resets_at: i64, status: String },
+    /// `extra`: the plan is used up, but the run goes on with paid credits.
+    RateLimit { window: String, utilization: f64, resets_at: i64, status: String, extra: bool },
     /// The harness compacted the conversation. Claude Code then records the system prompt of this run as its new one.
     Compacted,
     /// Tokens this run used: `input` counts every input token, `cached` the part of it read from cache.

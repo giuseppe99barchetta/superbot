@@ -11030,3 +11030,83 @@ fn comments_wait_for_the_review_of_a_line() {
     assert_eq!(fix().0, 201);
     s.idle();
 }
+
+const TOOL: &str = r#"printf '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}\n'"#;
+
+/// The session it goes on in has the note: the user isn't told that it got lost.
+#[test]
+fn a_note_read_before_the_limit_stays_read() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    let limit = claude_limit(r#"Claude AI usage limit reached|'$(($(date +%s) + 2))'"#);
+    s.script(&b, &format!(r#"{NOTES} begin; if [ ! -e "$FAKE_DIR/hit" ]; then {TOOL}; mark hit; next; {limit}; fi; say ben"#));
+    let id = s.delegate(&a, &["Ben", "one"]);
+    s.await_mark("hit");
+    assert_eq!(s.note(id, "live", "blue").0, 201);
+    assert_eq!(s.delivered_later(&a, id), "ben");
+    let state: String = s.db().query_row("SELECT state FROM notes WHERE run_id = ?", [id], |r| r.get(0)).unwrap();
+    assert_eq!((s.runs(&b).len(), state.as_str()), (2, "read"));
+}
+
+/// Cancelled while it waits to go on, a task had started; stopped with a note once it goes on, it doesn't get its request again.
+#[test]
+fn a_task_that_waits_to_go_on_had_started() {
+    let s = Server::start();
+    let (a, b, d) = (s.primary(), s.bot("Ben"), s.bot_on("Dan", "codex"));
+    let limit = claude_limit(r#"Claude AI usage limit reached|'$(($(date +%s) + 3))'"#);
+    s.script(&b, &format!(r#"case "$PROMPT" in *"stopped you to give"*) say ok;; *"Go on from where"*) mark again; await never;; *) {TOOL}; {limit};; esac"#));
+    let id = s.delegate(&a, &["Ben", "paint the fence"]);
+    s.await_mark("again");
+    assert_eq!(s.note(id, "restart", "in blue").0, 201);
+    until("the note's task", || s.runs(&b).len() == 3);
+    let last = s.runs(&b).pop().unwrap();
+    assert!(last.contains("in blue") && !last.contains("paint the fence"), "{last}");
+
+    s.script(&d, &format!(r#"echo '{{"type":"thread.started","thread_id":"cx-1"}}'; echo '{{"type":"item.completed","item":{{"id":"i","type":"command_execution","command":"x","exit_code":0,"status":"completed"}}}}'; echo '{{"type":"turn.failed","error":{{"message":"{}"}}}}'; exit 1"#, quoted("usage limit reached")));
+    let id = s.delegate(&a, &["Dan", "two"]);
+    until("back in the queue", || s.attempts(id) == 1);
+    s.ok(&a, &["cancel", &id.to_string()]);
+    assert_eq!(s.delivered_later(&a, id), "Task cancelled: Cancelled while it waited to go on after a usage limit.");
+}
+
+/// Paid credits: the plan's window says "rejected" while Claude works, so a passing error doesn't wait for its reset.
+#[test]
+fn a_passing_limit_on_credits_is_a_short_pause() {
+    for (extra, hours) in [(false, 71), (true, 0)] {
+        let s = Server::start();
+        let (a, b) = (s.primary(), s.bot("Ben"));
+        let reset = db_now() / 1000 + 72 * 3600;
+        let event = json!({ "type": "rate_limit_event", "rate_limit_info": { "isUsingOverage": extra, "unifiedWindows": { "seven_day": { "utilization": 1.0, "resetsAt": reset, "status": "rejected" } } } });
+        s.script(&b, &format!("echo '{event}'; {}", claude_limit("API Error: 429 Too Many Requests")));
+        let id = s.delegate(&a, &["Ben", "one"]);
+        until("back in the queue", || s.attempts(id) == 1);
+        assert_eq!((s.paused()["claude"].as_i64().unwrap() - db_now()) / 3_600_000, hours, "{extra}");
+    }
+}
+
+/// A task that came after an approved line moves to the other harness at a limit: if the line went on meanwhile, it waits for the new approval.
+#[test]
+fn a_task_that_changes_harness_waits_for_its_lines_new_approval() {
+    let s = Server::with(dir_with_codex(), &[]);
+    let [a, b, _, _] = line_bots(&s, "approved approved");
+    let d = s.bot("Dan");
+    s.router(&routing_v2(r#""Dan""#).replacen("[fallback]\nenabled = false", "[fallback]\nenabled = true\n[fallback.harnesses]\nclaude = [\"codex\"]", 1));
+    s.calm();
+    let long = claude_limit(r#"Claude AI usage limit reached|'$(($(date +%s) + 18000))'"#);
+    s.script(&d, &format!(r#"case "$0" in *codex) mark published;; *) mark up; await full; {TOOL}; {long};; esac"#));
+    let repo = s.repo("repo");
+    let line = s.delegate(&a, &["--repo", &repo, "--review", "Rev", "Ben", "build"]);
+    let publish = s.delegate(&a, &["--after", &line.to_string(), "Dan", "publish"]);
+    s.mark("go");
+    s.await_mark("up");
+    s.script(&b, "mark more; await never");
+    let more = s.delegate(&a, &["--continue", &line.to_string(), "--review", "Rev", "Ben", "more"]);
+    s.await_mark("more");
+    s.mark("full");
+    s.delivered_later(&a, publish);
+    let next = continues(&s, publish)[0];
+    let t = s.json_task(next);
+    assert_eq!((&t["status"], &t["after"], &t["runHarness"]), (&json!("queued"), &json!(more + 1), &json!("codex")));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!s.dir.join("published").exists());
+}

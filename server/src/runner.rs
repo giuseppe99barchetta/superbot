@@ -170,7 +170,6 @@ const MAX_ATTEMPTS: i64 = 3;
 /// What a task hears when it goes on in its session after a limit, in place of its request.
 const GO_ON: &str = "The usage limit stopped you after you had started this task. What it asks is earlier in this session. Go on from where you stopped: \
     check the real state first, since a command may have been cut short, and don't repeat what is already done.";
-const CHANGED: &str = "Its folder was moved or replaced while it waited, so it didn't run.";
 /// A task's draft goes out at most this often (ms), and only its end: every open page gets every one.
 const DRAFT_EVERY: i64 = 300;
 const DRAFT_TAIL: usize = 8000;
@@ -846,8 +845,14 @@ impl App {
     /// Called whenever something that could make room, or a new task, comes up.
     pub fn schedule(self: &Arc<Self>) {
         for id in self.start_ready() {
-            self.finish_task(id, ("failed", Some(CHANGED.into())), true);
+            self.finish_task(id, ("failed", Some(self.changed(id))), true);
         }
+    }
+
+    /// Why a task whose folder isn't the one it was given any more ends.
+    fn changed(&self, id: i64) -> String {
+        let end = if self.db.task(id).is_some_and(|t| t.resume) { "couldn't go on" } else { "didn't run" };
+        format!("Its folder was moved or replaced while it waited, so it {end}.")
     }
 
     /// Returns the tasks whose folder isn't the one they were given any more.
@@ -972,7 +977,7 @@ impl App {
         let end = match self.make_dirs(msg.id, &dir).await {
             Ok(()) if unchanged(&dir) => self.work(&msg.bot_id, &msg, Some(&dir), abort).await,
             made => {
-                let e = made.err().unwrap_or(CHANGED.into());
+                let e = made.err().unwrap_or_else(|| self.changed(msg.id));
                 let _ = std::fs::remove_dir_all(self.run_tmp(msg.id));
                 ("failed", Some(e))
             }
@@ -1066,6 +1071,9 @@ impl App {
         self.init_bot_files(&bot);
         let night = task.as_ref().is_some_and(|t| t.night.is_some());
         let resume = task.as_ref().is_some_and(|t| t.resume);
+        if resume {
+            self.with_run(msg.id, |r| r.told = true); // its session has the request
+        }
         let from = || msg.from_bot.as_deref().and_then(|id| self.db.bot(id)).map(|b| format!("{} (id {})", b.name, b.id)).unwrap_or("another Bot".into());
         let route = match task.as_ref().map(|t| self.route(&bot, t, &msg.text)) {
             Some(Err(why)) => return self.fail(&bot.id, msg.id, "failed", why), // over the chain's hard budget: nothing ran
@@ -1344,8 +1352,10 @@ impl App {
                     saw_usage = true;
                 }
                 AgentEvent::Detail(d) => detail = Some(d),
-                AgentEvent::RateLimit { window, utilization, resets_at, status } => {
-                    if status == "rejected" && ["five_hour", "seven_day"].contains(&window.as_str()) {
+                AgentEvent::RateLimit { window, utilization, resets_at, status, extra } => {
+                    if extra {
+                        full = None; // paid credits: a limit now is a passing one
+                    } else if status == "rejected" && ["five_hour", "seven_day"].contains(&window.as_str()) {
                         full = full.max(Some(resets_at));
                     }
                     self.db.add_rate_limit(&bot.harness, &window, utilization, resets_at, &status, now());
@@ -2592,7 +2602,7 @@ impl App {
         if why == Some("shutdown") {
             return vec![]; // the next start tells
         }
-        let again = status == "queued"; // at its limit before it did anything: it starts over, without what it read
+        let again = status == "queued"; // at its limit: it starts over without what it read, or goes on
         let list = if again { self.db.unread_notes(id) } else { self.db.open_notes(id) };
         let goes = |n: &Note| !again && n.mode != "live" && match why {
             None => status == "done" || n.mode == "restart",
@@ -3033,7 +3043,11 @@ impl App {
 
     /// Cancels an open task. If it's running, its outcome is delivered once the harness has exited.
     pub fn cancel(self: &Arc<Self>, id: i64) -> Result<(), String> {
-        self.end_task(id, "stopped", ("cancelled", Some("Cancelled before it started.".into())))
+        let why = match self.db.task(id).is_some_and(|t| t.resume) {
+            true => "Cancelled while it waited to go on after a usage limit.",
+            false => "Cancelled before it started.",
+        };
+        self.end_task(id, "stopped", ("cancelled", Some(why.into())))
     }
 
     /// Stops a running task, or ends a queued one with `end`.
@@ -3263,10 +3277,18 @@ fn limit_hit(errors: &[String]) -> bool {
     })
 }
 
+/// "You've hit your Opus limit": the plan still has room for the other models.
+fn model_limit(text: &str) -> bool {
+    let of = text.split("hit your ").skip(1).filter_map(|s| s.split_once(" limit")).map(|(of, _)| of);
+    of.into_iter().any(|of| ["opus", "sonnet", "haiku", "fable"].iter().any(|m| of.contains(m)))
+}
+
 /// When the harness takes work again, in ms: the time its error names, else `full` (seconds), else after `pause`. At most a week away.
+/// The pause is the whole harness's, so the time of one model's limit doesn't count.
 fn resume_at(errors: &[String], full: Option<i64>, now: DateTime<Local>, pause: Duration) -> i64 {
     let (text, now_ms) = (errors.join("\n").to_lowercase(), now.timestamp_millis());
-    match epoch(&text).or_else(|| clock(&text, now)).or(full.map(|s| s.saturating_mul(1000))) {
+    let named = if model_limit(&text) { None } else { epoch(&text).or_else(|| clock(&text, now)) };
+    match named.or(full.map(|s| s.saturating_mul(1000))) {
         Some(at) if at > now_ms => at.min(now_ms + 7 * 24 * 3_600_000),
         _ => now_ms + pause.as_millis() as i64,
     }
@@ -3280,7 +3302,7 @@ fn epoch(text: &str) -> Option<i64> {
     })
 }
 
-/// "resets 7:40pm", "try again at 3:15 pm", "try again at dec 19th, 2026 3:15 pm", "resets dec 28, 3pm", "resets 20:05": local time,
+/// "resets 7:40pm", "try again at 3:15 pm", "try again at dec 19th, 2026 3:15 pm", "resets dec 28, 3pm", "resets jan 1, 2027, 3pm", "resets 20:05": local time,
 /// tomorrow if today's has passed, next year if the date has.
 fn clock(text: &str, now: DateTime<Local>) -> Option<i64> {
     let after = ["resets ", "try again at "].iter().find_map(|k| text.find(k).map(|i| &text[i + k.len()..]))?;
@@ -3292,13 +3314,12 @@ fn clock(text: &str, now: DateTime<Local>) -> Option<i64> {
     let (date, rest) = match NaiveDate::parse_and_remainder(&s, "%b %d, %Y ") {
         Ok((d, rest)) if d.year() >= 2000 => (Some(d), rest), // "dec 28, 3 pm": the 3 is no year
         _ => match NaiveDate::parse_and_remainder(&dated, "%Y %b %d") {
-            Ok((d, rest)) => {
-                let rest = rest.trim_start_matches([',', ' ']);
-                (if d < now.date_naive() { d.with_year(d.year() + 1) } else { Some(d) }, rest.strip_prefix("at ").unwrap_or(rest))
-            }
+            Ok((d, rest)) => (if d < now.date_naive() { d.with_year(d.year() + 1) } else { Some(d) }, rest),
             Err(_) => (None, s.as_str()),
         },
     };
+    let rest = rest.trim_start_matches([',', ' ']);
+    let rest = rest.strip_prefix("at ").unwrap_or(rest);
     let time = ["%I:%M %p", "%I %p", "%H:%M"].iter().find_map(|f| {
         let mut p = Parsed::new();
         format::parse_and_remainder(&mut p, rest, StrftimeItems::new(f)).ok()?;
@@ -3560,7 +3581,15 @@ mod tests {
         }
         let eve = Local.with_ymd_and_hms(2026, 12, 30, 19, 6, 0).unwrap();
         assert_eq!(resume_at(&["You've hit your weekly limit \u{b7} resets Jan 2, 3pm".into()], None, eve, pause), at(2027, 1, 2, 15, 0), "next year");
+        for e in ["resets Jan 1, 2027, 3pm (Europe/Rome)", "resets Jan 1, 2027 at 3pm", "resets Jan 1, 3pm"] {
+            assert_eq!(resume_at(&[format!("You've hit your weekly limit \u{b7} {e}")], None, eve, pause), at(2027, 1, 1, 15, 0), "{e}");
+        }
         let full = at(2026, 12, 20, 9, 0);
+        for m in ["Opus", "Sonnet", "Fable"] {
+            let e = [format!("You've hit your {m} limit \u{b7} resets Dec 20, 3pm (Europe/Rome)")];
+            assert_eq!(resume_at(&e, None, now, pause), now.timestamp_millis() + 30 * 60_000, "{m}: the other models have room");
+            assert_eq!(resume_at(&e, Some(full / 1000), now, pause), full, "{m}: and the plan is full too");
+        }
         assert_eq!(resume_at(&["Quota exceeded.".into()], Some(full / 1000), now, pause), full, "no time in the text: the window's");
         assert_eq!(resume_at(&[CLAUDE.into()], Some(full / 1000), now, pause), at(2026, 12, 17, 19, 40), "the text first");
         assert_eq!(r("try again at soon"), now.timestamp_millis() + 30 * 60_000);

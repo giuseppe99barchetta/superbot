@@ -213,9 +213,10 @@ impl Adapter for Claude {
             }
             "rate_limit_event" => {
                 // Native: every run says how much of the 5 hour and 7 day windows is used. Costs nothing, so it is kept as history.
+                let extra = e["rate_limit_info"]["isUsingOverage"] == true;
                 for (window, w) in e["rate_limit_info"]["unifiedWindows"].as_object().into_iter().flatten() {
                     if let (Some(utilization), Some(resets_at)) = (w["utilization"].as_f64(), w["resetsAt"].as_i64()) {
-                        out.push(AgentEvent::RateLimit { window: window.clone(), utilization, resets_at, status: str_of(w, "status").into() });
+                        out.push(AgentEvent::RateLimit { window: window.clone(), utilization, resets_at, status: str_of(w, "status").into(), extra });
                     }
                 }
             }
