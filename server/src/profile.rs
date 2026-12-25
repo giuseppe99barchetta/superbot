@@ -20,7 +20,7 @@ pub const NAMES: [&str; 4] = ["full", "developer", "coordinator", "chat"];
 pub fn get(name: &str) -> Option<Profile> {
     let p = |tools: &[&'static str], skills| Profile { tools: Some(tools.to_vec()), mcp: false, skills };
     match name {
-        "developer" => Some(p(&["Bash", "Read", "Edit", "Write", "Glob", "Grep", "WebFetch", "WebSearch"], true)),
+        "developer" => Some(p(&["Bash", "Read", "Edit", "Write", "Glob", "Grep", "WebFetch", "WebSearch", "Agent"], true)),
         "coordinator" => Some(p(&["Bash", "Read", "Glob", "Grep"], false)),
         "chat" => Some(p(&["Bash", "Read", "WebFetch", "WebSearch"], false)),
         _ => None,
@@ -53,5 +53,7 @@ mod tests {
             assert!(p.tools.is_some() && !p.mcp, "{n}");
             assert!(p.tools.unwrap().contains(&"Bash"), "{n}: botctl runs through Bash");
         }
+        // Its sub-agents get no tool outside this list. With Agent, Claude Code gives WebFetch to them only.
+        assert!(get("developer").unwrap().tools.unwrap().contains(&"Agent"));
     }
 }
