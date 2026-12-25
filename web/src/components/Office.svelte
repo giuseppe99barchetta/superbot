@@ -1,11 +1,11 @@
 <script lang="ts">
-  // The Office (ADR 0030): every Bot as a person at its desk, doing what it really does now. A tap on a person only opens its card:
+  // The Office (ADR 0030): every Bot as a person at its desk, and one more of it for each other job it has, doing what it really does now. A tap on a person only opens its card:
   // what acts on a Bot is a button in there. What each Bot does is a pure function of the store's data (lib/office.ts); the drawing is lib/officestage.ts.
   import { tick, untrack } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
   import { store, botState, EVERYONE } from "../lib/store.svelte.ts";
   import { at, jobs, merge, type Job } from "../lib/bridge.ts";
-  import { bubble, chatRuns, deptOf, failures, lasting, links, noteRun, passage, resting, statusOf, turned, urgent, wake, type Data, type Status, type Talk, type View, STATES } from "../lib/office.ts";
+  import { bubble, chatRuns, deptOf, failures, lasting, links, named, noteRun, passage, resting, staff, turned, urgent, wake, whose, type Body, type Crew, type Data, type Status, type Talk, type View, STATES } from "../lib/office.ts";
   import { due, things, tightest } from "../lib/officethings.ts";
   import { flow, threadOf } from "../lib/officeflow.ts";
   import { health } from "../lib/health.svelte.ts";
@@ -49,10 +49,12 @@
 
   const bots = $derived([...store.bots.filter((b) => b.primary), ...store.bots.filter((b) => !b.primary && !b.hidden)]);
   const now = $derived.by(() => { void clock; const t = Date.now(); return at({ bots: store.bots, jobs: jobs(store.board ?? [], chatRuns(store.day?.runs ?? [], store.bots)), cards: merge(store.day?.cards ?? [], store.cards, t) }, null, t - 864e5, botState, true); });
+  let has: Crew = {}; // who had which job a moment ago: it stays with them
   const live = $derived.by((): View => {
     void clock;
-    const d: Data = { bots: store.bots, tasks: store.board ?? [], now, doing: store.doing, harnesses: store.harnesses, paused: store.paused, talk, t: Date.now() }, n = store.night?.now, on = n?.state === "working" || n?.state === "testing", job = d.tasks.find((k) => k.id === n?.taskId);
-    return { d, bots, st: Object.fromEntries(bots.map((b) => [b.id, statusOf(b, d)])), wires: links(now, d.tasks, bots), night: on ? { bot: job?.bot ?? null, title: job?.title || (n!.jobId ? `Job #${n!.jobId}` : "") } : null };
+    const d: Data = { bots: store.bots, tasks: store.board ?? [], now, doing: store.doing, harnesses: store.harnesses, paused: store.paused, talk, t: Date.now() }, n = store.night?.now, on = n?.state === "working" || n?.state === "testing", job = d.tasks.find((k) => k.id === n?.taskId), team = staff(bots, d, has), who = whose(team);
+    has = team.crew;
+    return { d, bots, ...team, wires: links(now, d.tasks, bots, who), night: on ? { bot: job ? who(job.bot, job.id) : null, title: job?.title || (n!.jobId ? `Job #${n!.jobId}` : "") } : null };
   });
   let seen = $state.raw<View | null>(null); // the live office, as last seen
   $effect(() => { const v = live; if (!frozen) seen = v; });
@@ -70,8 +72,10 @@
   const mail = $derived(view && !view.past && !wall ? view.bots.filter((b) => b.unread).map((b) => b.id) : []); // looking back: what was unread then isn't kept
   // The request you follow: its people stay lit, the others fade, and the lines are its own.
   const thread = $derived(threadOf(store.peek)), request = $derived(view && thread !== null ? flow(thread, view.d) : null);
-  const wires = $derived.by(() => { if (!view || !request) return view?.wires ?? []; const { now, tasks } = view.d, of = (j: Job) => j.thread === thread; return links({ ...now, running: now.running.filter(of), queued: now.queued.filter(of) }, tasks, view.bots); });
-  const holder = $derived([...(request?.team ?? [])].find((x) => view?.st[x]) ?? null);
+  const wires = $derived.by(() => { if (!view || !request) return view?.wires ?? []; const { now, tasks } = view.d, of = (j: Job) => j.thread === thread; return links({ ...now, running: now.running.filter(of), queued: now.queued.filter(of) }, tasks, view.bots, whose(view)); });
+  /** Of a Bot with more jobs, only who has this one; the Bot itself if it is only next. */
+  const lit = $derived.by(() => { const { people = [], st = {} } = view ?? {}, on = (x: Body) => st[x.id].job?.thread === thread; return new Set([...(request?.team ?? [])].flatMap((id) => { const all = people.filter((x) => (x.of ?? x.id) === id), of = all.filter(on); return (of.length ? of : all.slice(0, 1)).map((x) => x.id); })); });
+  const holder = $derived([...lit][0] ?? null);
   $effect(() => { if (holder) { const id = holder; void tick().then(() => cam?.look(id)); } }); // who has it stays in sight, also when it passes on
   const shown = $derived(!!view && !!store.peek && (store.peek === EVERYONE || !!view.st[store.peek] || !!request || about.some((x) => x.id === store.peek)));
   let asked = Date.now(); // at most once a minute: the server's clock may be behind this one, and would give the same time again
@@ -93,11 +97,12 @@
     if (!box || !cam) return;
     const small = cam.s < 1.7, tiny = cam.s < 1.2;
     box.toggleAttribute("data-small", small); box.toggleAttribute("data-tiny", tiny);
-    for (const w of stage?.who.values() ?? []) {
-      const el = li[w.b.id], down = !!w.path || !w.at.desk;
+    const all = [...(stage?.who.values() ?? [])], tight = new Set(all.flatMap((w) => (small && w.b.n && w.at.desk ? w.at.room : []))); // a name with a number is wider than a desk: the names of that room go on two rows
+    for (const w of all) {
+      const el = li[w.b.id], near = tiny || tight.has(w.at.room), down = !!w.path || !w.at.desk;
       if (!el) continue;
-      for (const [k, v] of [["--x", w.x + EDGE], ["--y", w.y + EDGE], ["--drop", down ? 1 + (small && !w.path ? w.at.low ?? 0 : 0) : tiny && map!.seats.indexOf(w.at as Seat) % 2 ? 29 : 14]] as const) el.style.setProperty(k, String(v));
-      el.toggleAttribute("data-spot", !w.at.desk); el.toggleAttribute("data-walk", !!w.path); el.toggleAttribute("data-up", !!w.at.up && !w.path);
+      for (const [k, v] of [["--x", w.x + EDGE], ["--y", w.y + EDGE], ["--drop", down ? 1 + (small && !w.path ? w.at.low ?? 0 : 0) : near && map!.seats.indexOf(w.at as Seat) % 2 ? 29 : 14]] as const) el.style.setProperty(k, String(v));
+      el.toggleAttribute("data-spot", !w.at.desk); el.toggleAttribute("data-near", near && !down); el.toggleAttribute("data-walk", !!w.path); el.toggleAttribute("data-up", !!w.at.up && !w.path);
     }
   }
   $effect(() => {
@@ -135,11 +140,11 @@
     if (!stage || !map) return;
     Object.assign(stage, { still: held, calm: rests, links: lines || !!request, pick: request ? null : store.peek });
     if (!view) return;
-    stage.set({ bots: view.bots, st: view.st, wires, team: holder ? request?.team : undefined, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past || wall ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, mail }, !fresh && (!view.past || view.past.walk));
+    stage.set({ people: view.people, st: view.st, wires, team: holder ? lit : undefined, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past || wall ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, mail }, !fresh && (!view.past || view.past.walk));
     // A passage is shown once, and only if it happened while you were looking.
-    if (view.past) { if (view.past.walk && !fresh && view.d.t !== flown) for (const m of view.past.moves) { const way = passage(m, view.d.tasks); if (way) stage.fly(...way); } flown = view.d.t; }
+    if (view.past) { if (view.past.walk && !fresh && view.d.t !== flown) for (const m of view.past.moves) { const way = passage(m, view.d.tasks, whose(view)); if (way) stage.fly(...way); } flown = view.d.t; }
     if (frozen || view.past) store.moved = [];
-    else if (view.d.tasks !== board) for (const s of store.moved.splice(0)) { const way = fresh ? null : passage(s, view.d.tasks); if (way) stage.fly(...way); }
+    else if (view.d.tasks !== board) for (const s of store.moved.splice(0)) { const way = fresh ? null : passage(s, view.d.tasks, whose(view)); if (way) stage.fly(...way); }
     if (!held) { board = view.d.tasks; fresh = false; }
   });
 
@@ -155,15 +160,16 @@
       if (document.activeElement === document.body) (li[old!]?.querySelector("button") ?? document.getElementById("of-all"))?.focus({ preventScroll: true });
     });
   });
-  $effect(() => { if (view && store.peek && !shown) store.closeSide(); }); // that Bot is gone, or looking back doesn't have that thing
+  // That Bot is gone, or looking back doesn't have that thing. One more person of a Bot goes with its job: then the Bot's own card, where that job is now.
+  $effect(() => { if (!view || !store.peek || shown) return; const bot = store.peek.replace(/#\d+$/, ""); if (bot !== store.peek && view.st[bot]) store.openCard(bot); else store.closeSide(); });
   // Who can't see the bubbles hears of the two that matter, when they begin: not of every state.
   let told: Record<string, string> | undefined;
   $effect(() => {
     if (!seen) return;
-    const { bots, st } = seen, old = told, next = (told = Object.fromEntries(bots.map((b) => [b.id, st[b.id].st === "waiting_user" ? "needs you" : st[b.id].st === "error" ? "failed" : ""])));
-    if (old && bots.some((b) => next[b.id] !== (old[b.id] ?? ""))) said = bots.filter((b) => next[b.id] && next[b.id] !== old[b.id]).map((b) => `${b.name} ${next[b.id]}`).join(", ");
+    const { people, st } = seen, old = told, next = (told = Object.fromEntries(people.map((b) => [b.id, st[b.id].st === "waiting_user" ? "needs you" : st[b.id].st === "error" ? "failed" : ""])));
+    if (old && people.some((b) => next[b.id] !== (old[b.id] ?? ""))) said = people.filter((b) => next[b.id] && next[b.id] !== old[b.id]).map((b) => `${named(b)} ${next[b.id]}`).join(", ");
   });
-  const need = $derived(seen?.bots.filter((b) => seen!.st[b.id].st === "waiting_user") ?? []);
+  const need = $derived(seen?.people.filter((b) => seen!.st[b.id].st === "waiting_user") ?? []);
   const failed = $derived(seen ? failures(seen.d.now, seen.bots) : []), fell = $derived(seen?.bots.filter((b) => failed.some((j) => j.bot === b.id)) ?? []);
   /** The card of the first of them, and with each press of the next one. */
   function next(of: Bot[]) { if (replay) toLive(); store.openCard(of[(of.findIndex((b) => b.id === store.peek) + 1) % of.length].id); }
@@ -171,7 +177,7 @@
   // ---- A file dropped on a person, or on its card: it waits in what you are writing to that Bot, nothing is sent ----
   let over = $state<string | null>(null);
   const el = (e: DragEvent) => (e.target instanceof Element ? e.target : (e.target as Text).parentElement!); // Firefox can drag over the text itself (bug 1709832)
-  const under = (e: DragEvent) => { const on = el(e), id = on.closest<HTMLElement>("li[data-id]")?.dataset.id ?? (on.closest(".of-card") ? store.peek : null); return offline || then || wall || !store.bot(id) ? null : id; };
+  const under = (e: DragEvent) => { const on = el(e), id = on.closest<HTMLElement>("li[data-id]")?.dataset.id ?? (on.closest(".of-card") ? store.peek : null); return offline || then || wall || !view?.st[id ?? ""] ? null : id; };
   function dragover(e: DragEvent) {
     if (!e.dataTransfer?.types.includes("Files")) return;
     e.preventDefault(); // elsewhere too, or the browser would open the file
@@ -181,11 +187,11 @@
   function drop(e: DragEvent) {
     if (!e.dataTransfer?.types.includes("Files")) return;
     e.preventDefault();
-    const b = store.bot(under(e));
+    const to = view?.people.find((x) => x.id === under(e)), b = store.bot(to?.of ?? to?.id ?? null);
     over = null;
-    if (!b || !view) return;
-    const files = Array.from(e.dataTransfer.files), note = el(e).closest<HTMLElement>("[data-run]")?.dataset.run, run = note ? +note : view.d.now.bots[b.id].jobs.map((j) => noteRun(b, j, view!.d.tasks)).find((x) => x !== null);
-    if (store.peek !== b.id) store.openCard(b.id);
+    if (!to || !b || !view) return;
+    const files = Array.from(e.dataTransfer.files), note = el(e).closest<HTMLElement>("[data-run]")?.dataset.run, job = view.st[to.id].job, run = note ? +note : job && noteRun(b, job, view.d.tasks), at = run == null ? b.id : to.id; // a message goes to the Bot itself
+    if (store.peek !== at) store.openCard(at);
     if (run == null) store.toQuestion(b.id);
     void store.attachFiles(b.id, files, run ?? undefined);
   }
@@ -239,7 +245,7 @@
   const wanted = new Set<string>();
   let close = false; // between two Bots always the whole office: who waits for you is never out of sight for long
   function film() {
-    const back = close, id = !back && view ? urgent(view.bots, view.st).find((b) => wanted.has(b.id) && !resting(view.st[b.id].st))?.id : undefined;
+    const back = close, id = !back && view ? urgent(view.people, view.st).find((b) => wanted.has(b.id) && !resting(view.st[b.id].st))?.id : undefined;
     if (!back) wanted.clear();
     close = !!id;
     if (id || back) cam?.glide(() => (id ? cam!.near(id) : cam!.fit(true)));
@@ -253,7 +259,7 @@
     }
     const was = before;
     before = view.st;
-    if (was) for (const b of view.bots) if (turned(was[b.id], view.st[b.id])) wanted.add(b.id);
+    if (was) for (const b of view.people) if (turned(was[b.id], view.st[b.id])) wanted.add(b.id);
     if (wanted.size && !scene) film();
   });
   $effect(() => () => clearTimeout(scene));
@@ -301,10 +307,10 @@
           </li>{/each}
       </ul>
       <ul aria-label="Bots in the office">
-        {#each (map && view?.bots) || [] as b (b.id)}{@const s = view!.st[b.id]}{@const word = bubble(s, view!.d)}{@const long = lasting(s, view!.d.t)}
-          <li data-id={b.id} class:is-over={over === b.id} class:is-team={request?.team.has(b.id)} {@attach (el) => { li[b.id] = el; untrack(place); return () => { delete li[b.id]; }; }}>
+        {#each (map && view?.people) || [] as b (b.id)}{@const s = view!.st[b.id]}{@const word = bubble(s, view!.d)}{@const long = lasting(s, view!.d.t)}
+          <li data-id={b.id} class:is-over={over === b.id} class:is-team={lit.has(b.id)} {@attach (el) => { li[b.id] = el; untrack(place); return () => { delete li[b.id]; }; }}>
             <svelte:element this={wall ? "div" : "button"} type={wall ? undefined : "button"} class="bot" data-st={s.st} aria-expanded={wall ? undefined : store.peek === b.id}>
-              <span class="nm">{#if b.person}{@const [first, ...more] = b.person.split(" ")}<b>{first}{#if more.length}<span class="more">{" "}{more.join(" ")}</span>{/if}</b>{/if}<span>{b.name}<span class="sr-only">, </span></span></span>
+              <span class="nm">{#if b.person}{@const [first, ...more] = b.person.split(" ")}<b class:nth={b.n}><span>{first}{#if more.length}<span class="more">{" "}{more.join(" ")}</span>{/if}</span>{#if b.n}{" "}<span>{b.n}</span>{/if}</b>{/if}<span class:nth={b.n}><span>{b.name}</span>{#if b.n}{" "}<span>{b.n}</span>{/if}<span class="sr-only">, </span></span></span>
               <span class="bub-wrap">{#if word}<span class="bub"><svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(s.st)} /></svg><span><b>{word}</b>{#if long}{" "}<span class="long">{long}</span>{/if}</span>
                 {#each s.others.slice(0, s.others.length > 2 ? 1 : 2) as o, i (i)}<svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(o)} /></svg><b>{STATES[o][0]}</b>{/each}
                 {#if s.others.length > 2}<span class="num">+{s.others.length - 1}</span>{/if}</span>{/if}</span>
@@ -367,7 +373,7 @@
   .bot:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; box-shadow: 0 0 0 5px var(--paper); }
   .is-over .bot { outline: 3px dashed var(--paper); box-shadow: 0 0 0 3px var(--ink); background: color-mix(in srgb, var(--paper) 25%, transparent); }
   .nm { position: absolute; left: 50%; top: calc(100% + var(--drop, 0) * var(--s, 1) * 1px); translate: -50% 0; padding: 1px 6px; border-radius: 4px; font-size: var(--t-xs); font-weight: var(--w-semi); line-height: 16px; white-space: nowrap; max-width: 14ch; color: var(--paper); background: color-mix(in srgb, var(--ink) 85%, transparent); }
-  .nm > * { display: block; overflow: hidden; text-overflow: ellipsis; text-align: center; } .nm b { font-weight: var(--w-bold); } .nm b + span { font-weight: var(--w-reg); }
+  .nm > * { display: block; overflow: hidden; text-overflow: ellipsis; text-align: center; } .nm .nth { display: flex; justify-content: center; gap: .3em; } .nth > :first-child { overflow: hidden; text-overflow: ellipsis; } /* the number is never cut */ .nm b { font-weight: var(--w-bold); } .nm b + span { font-weight: var(--w-reg); }
   /* Where people are close to each other the first name is enough, and where there is no room for two lines it stands alone: the card says it all. */
   .of-stage:global([data-small]) .more, li:global([data-spot]) .more { display: none; }
   .of-stage:global([data-small]) .nm b, li:global([data-spot]) .nm b { max-width: 7ch; margin-inline: auto; } /* no wider than the next chair is far */
@@ -382,7 +388,7 @@
   .bub .num { grid-column: 1 / -1; }
   .bot[data-st="waiting_user"] .bub { --bb: var(--amber); } .bot[data-st="error"] .bub { --bb: var(--red); --bi: var(--paper); } .bot:is([data-st="offline"], [data-st="limited"]) .bub { --bb: var(--ash); }
   /* No room for the role or the state: only out of sight. A Bot is called by its button's own words, so the screen and a voice always agree. */
-  .of-stage:global([data-tiny]) .nm b + span, .of-stage:global([data-small]) li:global([data-spot]) .nm b + span,
+  .of-stage:global([data-tiny]) .nm b + span, li:global([data-near]) .nm b + span, .of-stage:global([data-small]) li:global([data-spot]) .nm b + span,
   .of-stage:global([data-small]) .bot:not([data-st="waiting_user"], [data-st="error"], [aria-expanded="true"]) .bub b { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .of-stage:global([data-tiny]) .bot:not([data-st="waiting_user"], [aria-expanded="true"]) .long { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .of-stage:global([data-small]) .bub { padding-inline: 6px; }

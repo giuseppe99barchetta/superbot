@@ -2,8 +2,7 @@
 // Frames per second: 30 while somebody walks or a drone flies, 8 while somebody works, 2 with everybody idle, 0 when hidden, asleep, offline or saving power.
 import { cached, canvas, drone, envelope, FEET, folder, furn, person, screen, type Arms, type Eyes, type Face, type Paint, type Pic, type Pose } from "./officeart.ts";
 import { boardOf, build, EDGE, paintBuilding, paintWindow, route, windowsOf, type Building, type Kind, type Light, type Place, type Seat } from "./officemap.ts";
-import { deptOf, places, resting, seating, type Link, type State, type Status } from "./office.ts";
-import type { Bot } from "./types.ts";
+import { deptOf, looks, places, resting, seating, type Link, type Body, type State, type Status } from "./office.ts";
 
 export const POSE: Record<State, [Arms, Eyes]> = {
   planning: ["up", "up"], thinking: ["rest", "up"], reading: ["rest", "scan"], coding: ["type", ""], writing: ["type", ""], configuring: ["type", ""], automating: ["type", ""], designing: ["type", ""], testing: ["rest", "scan"], reviewing: ["hold", "scan"], delegating: ["up", "joy"], waiting_agent: ["rest", "up"], waiting_user: ["up", "wait"], speaking: ["up", ""], meeting: ["rest", ""],
@@ -23,16 +22,16 @@ const pool = (rx: number, ry: number, color: string) => cached(`pool-${rx}-${ry}
 /** A dot of a line, with a dark edge: it must show on every floor. */
 const dot = (r: Paint, x: number, y: number, n: number, c: string) => { r(x - 1, y, n + 2, n, "#1b182455"); r(x, y - 1, n, n + 2, "#1b182455"); r(x, y, n, n, c); };
 
-export interface Walker { b: Bot; at: Place; x: number; y: number; band: number; path: [number, number][] | null; face?: Face; i: number; spr?: Pic; top: number }
+export interface Walker { b: Body; at: Place; x: number; y: number; band: number; path: [number, number][] | null; face?: Face; i: number; spr?: Pic; top: number }
 interface Flight { a: Walker; b: Walker; color: string; t: number }
-export interface Scene { bots: Bot[]; st: Record<string, Status>; wires: Link[]; /** Who has the request you follow, or will: the others fade. */ team?: Set<string>; /** The Bot on Night Shift. */ night: string | null; light: Light; t: number; /** What the battery and the board show: the part left (null: not known), and the colour of who each waiting job is for. */ quota: number | null; queue: string[]; /** Who wrote to you, and you haven't read it. */ mail: string[] }
+export interface Scene { people: Body[]; st: Record<string, Status>; wires: Link[]; /** Who has the request you follow, or will: the others fade. */ team?: Set<string>; /** The Bot on Night Shift. */ night: string | null; light: Light; t: number; /** What the battery and the board show: the part left (null: not known), and the colour of who each waiting job is for. */ quota: number | null; queue: string[]; /** Who wrote to you, and you haven't read it. */ mail: string[] }
 
 export class Stage {
   map!: Building;
   who = new Map<string, Walker>();
   frames = 0;
   #g: CanvasRenderingContext2D; #s: Scene | null = null; #seat: Record<string, Seat> = {}; #at: Record<string, Place> = {}; #flights: Flight[] = [];
-  #shade!: Pic; #back = { key: "", img: null as Pic | null }; #t0 = performance.now(); #last = 0; #timer: ReturnType<typeof setTimeout> | undefined; #raf = 0; #key = "";
+  #shade!: Pic; #shaded = ""; #back = { key: "", img: null as Pic | null }; #t0 = performance.now(); #last = 0; #timer: ReturnType<typeof setTimeout> | undefined; #raf = 0; #key = "";
   /** Only when something changes: no loop, nobody walks. */ calm = false;
   /** Not live: it stays as it is. */ still = false;
   /** Nobody can see it. */ #asleep = false;
@@ -43,15 +42,15 @@ export class Stage {
   destroy() { document.removeEventListener("visibilitychange", this.kick); this.#stop(); this.#s = null; }
   layout(kind: Kind) {
     this.map = build(kind); this.el.width = this.map.w + 2 * EDGE; this.el.height = this.map.h + EDGE + 22;
-    this.#shade = canvas(this.el.width, this.el.height); this.who.clear(); this.#flights = []; this.#at = {}; this.#key = "";
+    this.#shade = canvas(this.el.width, this.el.height); this.#shaded = ""; this.who.clear(); this.#flights = []; this.#at = {}; this.#key = "";
   }
   /** New data. `live`: it happened while you watch, so people walk; otherwise they are already there. */
   set(s: Scene, live: boolean) {
-    this.#s = s; this.#seat = seating(s.bots, this.map.seats); this.#at = places(s.bots, s.st, this.#seat, this.map.spots, this.#at, s.t);
+    this.#s = s; this.#seat = seating(s.people, this.map.seats, this.#seat); this.#at = places(s.people, s.st, this.#seat, this.map.spots, this.#at, s.t);
     const walk = live && !this.calm && !this.#asleep && !document.hidden;
     if (!walk) this.#flights = []; // nothing stays in mid-air
-    for (const id of this.who.keys()) if (!s.bots.some((b) => b.id === id)) this.who.delete(id);
-    s.bots.forEach((b, i) => {
+    for (const id of this.who.keys()) if (!s.people.some((b) => b.id === id)) this.who.delete(id);
+    s.people.forEach((b, i) => {
       const to = this.#at[b.id], w = this.who.get(b.id);
       if (!w) return void this.who.set(b.id, { b, at: to, x: to.x, y: to.y, band: to.band, path: null, i, top: 0 });
       w.b = b;
@@ -59,7 +58,7 @@ export class Stage {
       if (w.at === to) return;
       Object.assign(w, walk ? { path: route(this.map, w.path ? { x: w.x, y: w.y, band: w.band } : w.at, to) } : { x: to.x, y: to.y }, { at: to, band: to.band });
     });
-    const key = JSON.stringify([s.light, s.night, Math.ceil((s.quota ?? 0) * 8), s.queue, s.mail, s.wires, [...s.team ?? "*"], this.calm, this.links, this.pick, s.bots.map((b) => [b.id, b.name, b.color, b.shape, b.primary, s.st[b.id].st, s.st[b.id].on, this.#at[b.id].x, this.#at[b.id].y])]);
+    const key = JSON.stringify([s.light, s.night, Math.ceil((s.quota ?? 0) * 8), s.queue, s.mail, s.wires, [...s.team ?? "*"], this.calm, this.links, this.pick, s.people.map((b) => [b.id, b.name, b.color, b.shape, b.primary, s.st[b.id].st, s.st[b.id].on, this.#at[b.id].x, this.#at[b.id].y])]);
     if (key !== this.#key) { this.#key = key; this.kick(); }
     this.onmove();
   }
@@ -72,7 +71,7 @@ export class Stage {
   get fps() {
     if (document.hidden || this.#asleep || this.still || this.calm || !this.#s) return 0;
     if (this.#flights.length || [...this.who.values()].some((w) => w.path)) return 30;
-    return this.#s.bots.some((b) => !resting(this.#s!.st[b.id].st)) ? 8 : 2;
+    return this.#s.people.some((b) => !resting(this.#s!.st[b.id].st)) ? 8 : 2;
   }
   #stop() { clearTimeout(this.#timer); cancelAnimationFrame(this.#raf); }
   /** Draws now, then goes on only as long as something moves. */
@@ -101,13 +100,13 @@ export class Stage {
   #pose(w: Walker, beat: number) {
     const s = this.#st(w), o: Pose = { gear: deptOf(w.b), lead: w.b.primary, off: s === "offline" };
     w.top = w.y;
-    if (w.path) return void (w.spr = person(w.b, { ...o, face: w.face, step: beat % 4 }));
+    if (w.path) return void (w.spr = person(looks(w.b), { ...o, face: w.face, step: beat % 4 }));
     const [arms, eyes] = POSE[s], spot = w.at, slow = (beat + w.i * 3) >> 1;
     Object.assign(o, { face: spot.face, arms, eyes, beat: arms === "up" ? (slow >> 1) % 2 : slow % 2 });
     if (s === "idle") Object.assign(o, { beat: 0, eyes: spot.mug || spot.face === "back" ? "happy" : "sleep" }, spot.mug && { arms: "mug", beat: (slow >> 3) % 4 === 0 ? 1 : 0 });
     if (s === "thinking" || s === "limited" || s === "error") o.beat = 0;
     if (s === "completed" && slow % 4 === 0) w.top -= 1;
-    w.spr = person(w.b, o);
+    w.spr = person(looks(w.b), o);
   }
   #draw(dt: number) {
     const s = this.#s, g = this.#g, { map } = this;
@@ -120,8 +119,8 @@ export class Stage {
     const owner = new Map(Object.entries(this.#seat).map(([id, seat]) => [seat, this.who.get(id)!])), lit: [Seat, Walker, State][] = [], all: { y: number; f: () => void }[] = [];
     const board = boardOf(map.rooms.find((q) => q.id === "meeting")!), left = Math.ceil((s.quota ?? 0) * 8);
     s.queue.slice(0, 10).forEach((c, i) => { const x = board.x + 5 + (i % 5) * 13, y = board.y + (i > 4 ? 2 : 9); r(x, y, 10, 6, "#b9b4c2"); r(x, y, 10, 5, c); }); // the lower row first: on a phone the room's sign covers the other
-    for (const t of map.things) all.push({ y: t.y, f: () => { r(t.x + 2, t.y - 1, t.w - 4, 2, "#1b182430"); put(furn(t.name), t.x, t.y - t.h); if (t.is === "#quota") r(t.x + 5, t.y - 4 - left, 8, left, left > 2 ? "#7fe3f2" : left > 1 ? "#ffc55c" : "#ff6b6b"); if (t.seat) this.#desk(t.seat, owner.get(t.seat), lit, beat, put, r); } });
-    for (const seat of map.seats) { const w = owner.get(seat); if (!w || w.at !== seat || w.path) all.push({ y: seat.y - 1, f: () => put(furn("chair"), seat.x - 9, seat.y - 19) }); }
+    for (const t of map.things) if (!t.seat || owner.has(t.seat)) all.push({ y: t.y, f: () => { r(t.x + 2, t.y - 1, t.w - 4, 2, "#1b182430"); put(furn(t.name), t.x, t.y - t.h); if (t.is === "#quota") r(t.x + 5, t.y - 4 - left, 8, left, left > 2 ? "#7fe3f2" : left > 1 ? "#ffc55c" : "#ff6b6b"); if (t.seat) this.#desk(t.seat, owner.get(t.seat)!, lit, beat, put, r); } });
+    for (const seat of map.seats) { const w = owner.get(seat); if (w && (w.at !== seat || w.path)) all.push({ y: seat.y - 1, f: () => put(furn("chair"), seat.x - 9, seat.y - 19) }); }
     for (const w of walkers) { this.#pose(w, beat); all.push({ y: w.y + (w.at.z && !w.path ? 6 : 0), f: () => { if (w.path || !w.at.desk) r(w.x - 8, w.y - 1, 16, 3, "#1b182440"); g.globalAlpha = near(w) ? 1 : .35; put(w.spr!, w.x - 16, w.top - FEET); g.globalAlpha = 1; } }); }
     all.sort((a, b) => a.y - b.y).forEach((x) => x.f());
     if (dark) this.#night(owner, dark);
@@ -144,10 +143,9 @@ export class Stage {
       return c;
     });
   }
-  /** The desk of a Bot: its colour, its screen, the folders on it. A dark screen is a Bot that isn't working here. */
-  #desk(s: Seat, w: Walker | undefined, lit: [Seat, Walker, State][], beat: number, put: Put, r: Paint) {
+  /** The desk of a Bot. Without somebody it isn't there: one more job brings its own, and takes it away. Its colour, its screen, the folders on it. A dark screen is a Bot that isn't working here. */
+  #desk(s: Seat, w: Walker, lit: [Seat, Walker, State][], beat: number, put: Put, r: Paint) {
     r(s.desk + 22, s.top - 14, 22, 16, "#3b3540"); r(s.desk + 31, s.top + 2, 4, 2, "#3b3540"); put(screen("off", 0), s.desk + 23, s.top - 13);
-    if (!w) return;
     const st = this.#st(w), here = w.at === s && !w.path;
     if (here && !resting(st)) lit.push([s, w, st]);
     r(s.desk + 3, s.top + 11, 38, 3, st === "offline" ? "#8d8899" : w.b.color); r(s.desk + 3, s.top + 13, 38, 1, "#1b182433");
@@ -170,17 +168,20 @@ export class Stage {
     if (s === "reading") { r(x - 13, y - 14, 10, 7, "#fffdf7"); r(x - 8, y - 14, 1, 7, "#b9b4c2"); for (let i = 0; i < 2; i++) { r(x - 12, y - 12 + i * 2, 3, 1, "#9db0c0"); r(x - 6, y - 12 + i * 2, 2, 1, "#9db0c0"); } }
   }
   #night(owner: Map<Seat, Walker>, dark: string) {
+    const m = this.#g, on = [...owner].filter(([s, w]) => w.at === s && !w.path && !resting(this.#st(w))), busy = new Set([...this.who.values()].filter((w) => !w.path && !resting(this.#st(w))).map((w) => w.at.room)), key = JSON.stringify([dark, [...busy], on.map(([s, w]) => [s.x, s.y, this.#st(w)])]);
+    if (key !== this.#shaded) { this.#shaded = key; this.#lamps(on, busy, dark); }
+    m.setTransform(1, 0, 0, 1, 0, 0); m.globalCompositeOperation = "multiply"; m.drawImage(this.#shade, 0, 0); m.globalCompositeOperation = "destination-in"; m.drawImage(this.#back.img!, 0, 0); m.globalCompositeOperation = "source-over"; m.translate(EDGE, EDGE);
+  }
+  /** The dark and the lamps in it: painted again only when one goes on or off, not at each frame. */
+  #lamps(on: [Seat, Walker][], busy: Set<string>, dark: string) {
     const g = this.#shade.getContext("2d")!, { map } = this, moon = this.#s!.light === "night";
     g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = "source-over"; g.fillStyle = dark; g.fillRect(0, 0, this.#shade.width, this.#shade.height); g.translate(EDGE, EDGE); g.globalCompositeOperation = "lighter";
-    const busy = new Set([...this.who.values()].filter((w) => !w.path && !resting(this.#st(w))).map((w) => w.at.room));
     if (moon) for (const w of windowsOf(map)) { g.fillStyle = "#1c2748"; for (let i = 0; i < 60; i++) g.fillRect(Math.round(w.x + 2 + i * 0.55), w.floor + i, w.w - 4, 1); }
     else for (const q of map.rooms) if (busy.has(q.id)) { g.fillStyle = "#352a1c"; g.fillRect(q.X + 3, q.Y, q.W - 6, q.H); } // its ceiling light is on: somebody works in it
-    for (const [s, w] of owner) {
+    for (const [s, w] of on) {
       const st = this.#st(w), special: Partial<Record<State, string>> = { error: "#260d0d", waiting_user: "#241b08", limited: "#0c0c0c" };
-      if (w.at === s && !w.path && !resting(st)) g.drawImage(pool(44, 34, special[st] ?? (moon ? "#221c13" : "#101517")), s.x - 32, s.top - 34);
+      g.drawImage(pool(44, 34, special[st] ?? (moon ? "#221c13" : "#101517")), s.x - 32, s.top - 34);
     }
-    const m = this.#g;
-    m.setTransform(1, 0, 0, 1, 0, 0); m.globalCompositeOperation = "multiply"; m.drawImage(this.#shade, 0, 0); m.globalCompositeOperation = "destination-in"; m.drawImage(this.#back.img!, 0, 0); m.globalCompositeOperation = "source-over"; m.translate(EDGE, EDGE);
   }
   /** Night Shift has its own sign, a neon moon in the room of the Bot on duty: an evening never looks like night work. */
   #moon(r: Paint) {
@@ -194,7 +195,7 @@ export class Stage {
   #lines(beat: number, r: Paint) {
     for (const l of this.#s!.wires) {
       const from = this.#s!.st[l.from], a = this.who.get(l.from)!, b = this.who.get(l.to)!;
-      if (this.pick ? l.from !== this.pick && l.to !== this.pick : !this.links && !(from.st === "waiting_agent" && from.on === l.to && !l.next)) continue;
+      if (this.pick ? l.from !== this.pick && l.to !== this.pick : !this.links && !(from.st === "waiting_agent" && from.on === (b.b.of ?? l.to) && !l.next)) continue;
       const ax = a.x, ay = a.y - 9, bx = b.x, by = b.y - 9, far = Math.hypot(bx - ax, by - ay), n = Math.floor(far / 7), run = this.calm || l.next ? 0 : (beat % 7) / 7;
       if (far >= 30) for (let i = 2; i < n - 1; i++) { const k = (i + run) / n; dot(r, ax + (bx - ax) * k, ay + (by - ay) * k - Math.sin(k * Math.PI) * Math.min(26, far / 6), l.next ? 1 : 2, l.next ? "#6a6577" : a.b.color); }
     }

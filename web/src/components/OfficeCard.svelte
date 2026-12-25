@@ -6,7 +6,7 @@
 </script>
 
 <script lang="ts">
-  // The Office's card (ADR 0030): one Bot, or everyone as a list. Here you answer it, write to it, stop it and see its screen, with the
+  // The Office's card (ADR 0030): one Bot, one more person of it with its own job, or everyone as a list. Here you answer it, write to it, stop it and see its screen, with the
   // same parts and rules as the chat and the Bridge. Its own words never show what a Bot is writing, a command, a prompt or a path:
   // only titles, times, numbers and the reason of a failure. The screen shows what it shows, so it is in here and never in the scene.
   import { tick, untrack } from "svelte";
@@ -18,7 +18,7 @@
   import { midnight } from "../lib/today.ts";
   import { newName } from "../lib/names.ts";
   import { Hold } from "../lib/hold.svelte.ts";
-  import { called, deptOf, handOn, inFull, jobState, noteRun, STATES, urgent, type View } from "../lib/office.ts";
+  import { called, deptOf, handOn, inFull, jobState, looks, named, noteRun, STATES, urgent, whose, type Body, type View } from "../lib/office.ts";
   import { person, sign } from "../lib/officeart.ts";
   import { ROOMS } from "../lib/officemap.ts";
   import { POSE } from "../lib/officestage.ts";
@@ -37,10 +37,10 @@
   import ScreenShot from "./ScreenShot.svelte";
 
   let { id, view, thing: told, request, last }: { id: string; view: View; /** What it says, when it is about a thing. */ thing?: Thing; /** How it stands, when it is about a request. */ request?: Flow | null; /** The meeting at work, or the last one. */ last?: MeetingRow | null } = $props();
-  const { d, bots, st } = $derived(view), gone = $derived(!!view.past); // looking back: what was, and nothing that acts
-  const face = (b: Bot): Attachment<HTMLCanvasElement> => (c) => {
+  const { d, bots, people, st } = $derived(view), gone = $derived(!!view.past); // looking back: what was, and nothing that acts
+  const face = (b: Body): Attachment<HTMLCanvasElement> => (c) => {
     const s = st[b.id].st, g = c.getContext("2d")!;
-    g.clearRect(0, 0, 32, 32); g.drawImage(person(b, { gear: deptOf(b), lead: b.primary, eyes: POSE[s][1], off: s === "offline" }), 0, -4);
+    g.clearRect(0, 0, 32, 32); g.drawImage(person(looks(b), { gear: deptOf(b), lead: b.primary, eyes: POSE[s][1], off: s === "offline" }), 0, -4);
   };
 
   // ---- A thing of the room ----
@@ -60,7 +60,9 @@
     }
   });
 
-  const b = $derived(bots.find((x) => x.id === id)), s = $derived(st[id]);
+  /** Whose card it is, and its Bot: one more person has only its job and its questions, the rest is the Bot's. */
+  const me = $derived(people.find((x) => x.id === id)), own = $derived(me?.of ?? id), b = $derived(bots.find((x) => x.id === own)), s = $derived(st[id]);
+  const team = $derived(people.filter((x) => (x.of ?? x.id) === own && x.id !== id)), who = $derived(whose(view));
   const task = (n: number | null | undefined) => d.tasks.find((k) => k.id === n);
   /** Its turn in a meeting. Looking back, an old chat run has such a number too. */
   const turnOf = (j: Job) => !gone && (j.run ?? 0) < 0;
@@ -68,16 +70,18 @@
   const title = (j: Job) => (j.task === null ? (turnOf(j) ? "In a meeting" : "In its chat") : task(j.task)?.title || `Task #${j.task}`);
   /** A chat run that stepped aside has the title of its request. */
   const chat = (j: Job) => (j.task === null && b?.aside?.find((x) => x.run === j.run)?.title) || title(j);
-  const known = (x: string | null | undefined) => bots.find((v) => v.id === x);
+  const known = (x: string | null | undefined) => people.find((v) => v.id === x);
   const job = $derived(s?.job), shown = $derived(job ?? (s?.st === "completed" || (s?.st === "error" && s.last?.st === "fail") ? s.last : undefined)), mine = $derived(task(shown?.task));
-  /** Each of its jobs has its own facts; with none at work, the one that just ended. */
-  const facts = $derived((d.now.bots[id]?.jobs.length ?? 0) > 1 ? d.now.bots[id].jobs : [shown]);
-  const helps = $derived([...new Set(d.now.running.filter((j) => j.from === id).map((j) => j.bot))].flatMap((x) => known(x) ?? []));
+  /** Its own job. The Bot itself has those with no desk too, so none is without a card. */
+  const mineNow = $derived((d.now.bots[own]?.jobs ?? []).filter((j) => (me?.of ? j.key === job?.key : !team.some((x) => st[x.id].job?.key === j.key))));
+  /** Each has its own facts; with none at work, the one that just ended. */
+  const facts = $derived(mineNow.length > 1 ? mineNow : [shown]);
+  const helps = $derived([...new Set(d.now.running.filter((j) => j.from === own && who(own, task(j.task)?.origin) === id).map((j) => who(j.bot, j.run)))].flatMap((x) => known(x) ?? []));
   /** All that failed, answers in a chat too, of who is on show; and of this Bot. */
   const bad = $derived(d.now.ended.filter((j) => j.st === "fail" && known(j.bot))), fell = $derived(bad.filter((j) => j.bot === id)), past = $derived(d.now.ended.filter((j) => j.bot === id).filter((j, i) => i < 5 || fell.includes(j))); // the last five, and all that failed
-  const first = untrack(() => st), everyone = $derived(urgent(bots, first)); // in order when it opens: nobody moves while you read
+  const first = untrack(() => st), everyone = $derived(urgent(people, first)); // in order when it opens: nobody moves while you read
   /** The requests it has something in with no job on show: only a question, or a job that waits. */
-  const more = $derived([...new Set([...d.now.open.filter((c) => c.bot === id), ...(d.now.bots[id]?.queued ?? [])].map((x) => x.thread))].filter((t) => t !== null && !facts.some((j) => j?.thread === t)));
+  const more = $derived(me?.of ? [] : [...new Set([...d.now.open.filter((c) => c.bot === id && !team.some((x) => st[x.id].cards?.includes(c.id))), ...(d.now.bots[id]?.queued ?? [])].map((x) => x.thread))].filter((t) => t !== null && !facts.some((j) => j?.thread === t)));
   /** What the job that just ended left to look at: its own changes, or for a review those of the work it looked at. */
   const left = (j?: Job) => { const dir = !gone && store.password && j?.end ? task(j.task)?.dir : null; return dir ? changed(d.tasks, (t) => t.dir === dir)[0] : undefined; };
   const project = (j?: Job) => store.projectName(store.projectOf(j?.thread)) ?? task(j?.task)?.project;
@@ -86,10 +90,11 @@
 
   // ---- What you can do ----
   let saying = $state(false); // at work, but what you are writing to it is a message: its field stays until it is sent, also when you empty it
-  const cards = $derived(b?.pending ?? []), jobs = $derived((d.now.bots[id]?.jobs ?? []).filter((j) => !turnOf(j))) /* a turn is the meeting's: nothing to stop here */, offline = $derived(!store.online || store.stale);
+  const asksIt = (c: { id: number }) => (me?.of ? !!s?.cards?.includes(c.id) : !team.some((x) => st[x.id].cards?.includes(c.id)));
+  const cards = $derived((b?.pending ?? []).filter(asksIt)), jobs = $derived(mineNow.filter((j) => !turnOf(j))) /* a turn is the meeting's: nothing to stop here */, offline = $derived(!store.online || store.stale);
   const takes = $derived(!!b && jobs.some((j) => noteRun(b, j, d.tasks) !== null)); // a note, so no message
   $effect.pre(() => { if (!takes) saying = false; else if (store.draftOf(id).trim()) saying = true; });
-  const unsent = $derived(b ? store.unsentNotes(b, jobs) : []);
+  const unsent = $derived(b && !me?.of ? store.unsentNotes(b, d.now.bots[own]?.jobs ?? []) : []);
   // Buttons come under the finger when the card opens, a question comes or goes, a job starts or ends. A tap meant for what was
   // there before (the second of a double tap on the person) does nothing; a focus that was on what went away goes to the title.
   const hold = new Hold(), acts = $derived([gone, ...cards.map((c) => c.id), ...jobs.map((j) => j.key), ...bad.map((j) => j.key), !!b?.unread, !!store.changesOf, saying].join()); // gone: back to now, Stop comes under the finger; so it does when the window of the changes closes
@@ -105,7 +110,7 @@
   /** The keyboard came up and the card got shorter: what you are writing in stays in sight. */
   function keep() { const on = document.activeElement; if (doing?.contains(on)) (on!.closest("form") ?? on)!.scrollIntoView({ block: "nearest" }); }
   // The card gets shorter at once, and what is under it moves up: the pause starts here, not at the server's news.
-  async function answer(c: { id: number; options: string[] }, k: number) { hold.start(); if (await store.answer(id, c.id, k)) said = `${b?.name ?? "The Bot"} got your answer: ${c.options[k]}`; }
+  async function answer(c: { id: number; options: string[] }, k: number) { hold.start(); if (await store.answer(own, c.id, k)) said = `${(me && named(me)) ?? "The Bot"} got your answer: ${c.options[k]}`; }
 
   // Its row says how a Retry went: a message of the app would cover the card.
   async function retry(j: Job) {
@@ -159,7 +164,7 @@
   const ended = $derived(s?.last?.key);
   $effect(() => { // again when a job ends: only then its tokens are known
     void ended;
-    if (id === EVERYONE || id.startsWith("#") || gone) return;
+    if (id === EVERYONE || id.startsWith("#") || gone || me?.of) return;
     let old = false;
     getUsage(midnight(Date.now()), id).then((r) => { if (!old && Array.isArray(r)) usage = r; }, () => {}); // only a hint: nothing is shown
     return () => { old = true; };
@@ -200,9 +205,9 @@
 </script>
 
 {#snippet mark(k: string)}{#if k !== "idle"}<svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(k)} /></svg>{/if}{/snippet}
-{#snippet to(x: Bot)}<button type="button" class="lnk" onclick={() => store.openCard(x.id)}>{x.name}</button>{/snippet}
+{#snippet to(x: Body)}<button type="button" class="lnk" onclick={() => store.openCard(x.id)}>{named(x)}</button>{/snippet}
 {#snippet follow(thread: number | null | undefined)}{@const f = thread == null ? null : flow(thread, d)}{#if f}<dt>Request</dt><dd><button type="button" class="lnk" onclick={() => store.openCard(cardOf(thread!))}><span class="sr-only">Follow it: </span>{f.said}</button></dd>{/if}{/snippet}
-{#snippet steps(name: string, l: Step[])}{#if l.length}<div class="steps"><h3>{name}</h3><ol>{#each l as s (s.key)}{@const x = known(s.bot)}<li><div>{#if x}{@render to(x)}{:else}<b>{store.bot(s.bot)?.name ?? "A Bot"}</b>{/if}<span class="dim">{s.more}</span></div>{#if s.task === null}<span>{s.what}</span>{:else}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(s.task!))}>{s.what}</button>{/if}</li>{/each}</ol></div>{/if}{/snippet}
+{#snippet steps(name: string, l: Step[])}{#if l.length}<div class="steps"><h3>{name}</h3><ol>{#each l as s (s.key)}{@const x = people.find((v) => st[v.id].job?.key === s.key) ?? known(s.bot)}<li><div>{#if x}{@render to(x)}{:else}<b>{store.bot(s.bot)?.name ?? "A Bot"}</b>{/if}<span class="dim">{s.more}</span></div>{#if s.task === null}<span>{s.what}</span>{:else}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(s.task!))}>{s.what}</button>{/if}</li>{/each}</ol></div>{/if}{/snippet}
 <!-- With a Retry in it, it comes before the picture and the numbers: they arrive late, and would push it from under the finger. -->
 {#snippet day()}
       <div class="past"><h3>{gone ? `Before ${hhmm(d.t)}` : "Last 24 hours"}</h3>
@@ -242,31 +247,32 @@
       {#if request.earlier}<p class="dim">And {request.earlier} more before.</p>{/if}
       {#if whole && !gone}<div><button type="button" class="btn" onclick={() => move("view", () => store.openThread(whole.id))}><Icon name="chat" />Open its chat</button></div>{/if}
     </div>
-  {:else if b}
-    <header><canvas width="32" height="32" aria-hidden="true" {@attach face(b)}></canvas><div><h2 id="card-t" tabindex="-1">{called(b)}</h2><p>{ROOMS[deptOf(b)].name}</p></div>{#if !gone}<button type="button" class="btn-icon" aria-label="Open chat" title="Open chat" aria-disabled={hold.on} onclick={() => { if (!hold.on) move("view", () => store.openChat(b.id)); }}><Icon name="chat" /></button>{/if}{@render close()}</header>
+  {:else if b && me}
+    <header><canvas width="32" height="32" aria-hidden="true" {@attach face(me)}></canvas><div><h2 id="card-t" tabindex="-1">{called(me)}</h2><p>{ROOMS[deptOf(b)].name}</p></div>{#if !gone}<button type="button" class="btn-icon" aria-label="Open chat" title="Open chat" aria-disabled={hold.on} onclick={() => { if (!hold.on) move("view", () => store.openChat(b.id)); }}><Icon name="chat" /></button>{/if}{@render close()}</header>
     <div class="body">
       <p class="now" data-st={s.st}>{@render mark(s.st)}{inFull(s, d)}{#if s.since}<span class="num">{shortly(d.t - s.since)}</span>{/if}</p>
       {#if s.error}<p class="msg err">{s.error}</p>{/if}
-      {#if gone}{#each d.now.open.filter((c) => c.bot === id) as c (c.id)}<p class="msg">{c.title}</p>{/each}{:else}
+      {#if gone}{#each d.now.open.filter((c) => c.bot === own && asksIt(c)) as c (c.id)}<p class="msg">{c.title}</p>{/each}{:else}
       <div class="acts" bind:this={doing}>
-        {#each cards as c (c.id)}<QuestionCard botId={id} id={c.id} q={c} at={d.now.open.find((x) => x.id === c.id)?.at}
-          pile={{ off: offline || (!!c.approval && !store.password), ready: () => !hold.on, send: (k) => answer(c, k), dismiss: () => store.dismissCard(id, c.id) }} />{/each}
+        {#each cards as c (c.id)}<QuestionCard botId={own} id={c.id} q={c} at={d.now.open.find((x) => x.id === c.id)?.at}
+          pile={{ off: offline || (!!c.approval && !store.password), ready: () => !hold.on, send: (k) => answer(c, k), dismiss: () => store.dismissCard(own, c.id) }} />{/each}
         {#if !store.password && cards.some((c) => c.approval)}<p class="dim">This server has no password, so approvals are answered in Telegram.</p>{/if}
-        {#if b.unread}<div><button type="button" class="btn" aria-disabled={hold.on} onclick={() => { if (!hold.on) move("view", () => store.openChat(b.id)); }}><Icon name="chat" />Read its reply</button></div>{/if}
-        {#if d.talk?.bots.some((x) => x.id === id)}<div><button type="button" class="btn" onclick={() => store.openMeeting(d.talk!.id)}>Open the meeting</button></div>{/if}
+        {#if b.unread && !me.of}<div><button type="button" class="btn" aria-disabled={hold.on} onclick={() => { if (!hold.on) move("view", () => store.openChat(b.id)); }}><Icon name="chat" />Read its reply</button></div>{/if}
+        {#if me.of ? s.job && turnOf(s.job) : d.talk?.bots.some((x) => x.id === id)}<div><button type="button" class="btn" onclick={() => store.openMeeting(d.talk!.id)}>Open the meeting</button></div>{/if}
         {#each jobs as j (j.key)}
           {#if jobs.length > 1}<h3>{chat(j)}</h3><p class="dim does">{STATES[jobState(j, b, d)][1]}</p>{/if}
           <RunActs {j} bot={b} title={title(j)} hold={hold.on} />
         {/each}
         {#each unsent as run (run)}<Notes {run} bot={b} running={store.aside(b, run)} steers={store.aside(b, run) && !!b.steers} />{/each}
-        {#if !takes || saying}<OfficeSay bot={b} hold={hold.on} {start} sent={() => { said = `Sent to ${b.name}`; saying = false; }} />{/if}
+        {#if !me.of && (!takes || saying)}<OfficeSay bot={b} hold={hold.on} {start} sent={() => { said = `Sent to ${b.name}`; saying = false; }} />{/if}
         <p class="sr-only" role="status">{said}</p>
       </div>
       {#if fell.length}{@render day()}{/if}
-      <ScreenShot bot={b} />
+      {#if !me.of}<ScreenShot bot={b} />{/if}
       {/if}
+      {#if team.length}<dl><dt>Also</dt><dd>{#each team as x, i (x.id)}{i ? ", " : ""}{@render to(x)}{/each}</dd></dl>{/if}
       {#if facts.length > 1}<h3 class="several">{facts.length} jobs at the same time</h3>{/if}
-      {#each facts as j, i (j?.key)}{@const from = known(j?.from)}{@const next = j?.task != null && !j.end ? d.now.queued.find((x) => x.after === j.task) : undefined}{#if j || helps.length}<dl>
+      {#each facts as j, i (j?.key)}{@const from = j?.from ? known(who(j.from, task(j.task)?.origin)) : undefined}{@const next = j?.task != null && !j.end ? d.now.queued.find((x) => x.after === j.task) : undefined}{#if j || helps.length}<dl>
         {#if j}<dt>Task</dt><dd>{#if j.task === null}{chat(j)}{:else}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(j.task!))}>{title(j)}</button>{/if}</dd>{/if}
         {#if j && facts.length > 1}<dt>Doing</dt><dd>{STATES[jobState(j, b, d)][1]}</dd>{/if}
         {#if project(j)}<dt>Project</dt><dd>{project(j)}</dd>{/if}
@@ -279,12 +285,12 @@
       {#if more.length}<dl>{#each more as t (t)}{@render follow(t)}{/each}</dl>{/if}
       {#if !gone}<dl>
         <dt>Runs on</dt><dd>{HARNESS_NAMES[harness] ?? harness}, {model ? modelName(model) : "its default model"}</dd>
-        {#if used !== null || job}<dt>Tokens</dt><dd>{used === null ? "Known when it ends" : `${tokens(used)} today${job ? ", this job when it ends" : ""}`}</dd>{/if}
+        {#if !me.of && (used !== null || job)}<dt>Tokens</dt><dd>{used === null ? "Known when it ends" : `${tokens(used)} today${job ? ", this job when it ends" : ""}`}</dd>{/if}
         {#if ctx}<dt>Context</dt><dd>{tokens(ctx)} at the last call</dd>{/if}
         {#if active}<dt>Last activity</dt><dd>{hhmm(active)}</dd>{/if}
       </dl>{/if}
-      {#if gone || !fell.length}{@render day()}{/if}
-      {#if !gone}<form class="nick" onsubmit={(e) => { e.preventDefault(); void rename(nick.trim()); }}>
+      {#if !me.of && (gone || !fell.length)}{@render day()}{/if}
+      {#if !gone && !me.of}<form class="nick" onsubmit={(e) => { e.preventDefault(); void rename(nick.trim()); }}>
         <label for="of-nick">Name in the Office</label>
         <input class="input" id="of-nick" maxlength="40" autocomplete="off" placeholder="None" aria-invalid={!!refused} aria-describedby="of-nick-h" bind:value={nick} oninput={() => { refused = ""; }} />
         <button type="button" class="btn-icon" aria-label="Another name" title="Another name" onclick={() => rename(newName(taken()))}><Icon name="retry" /></button>

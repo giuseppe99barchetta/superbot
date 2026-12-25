@@ -6,6 +6,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), "office-")), PASS = "pw-real-
 let fails = 0; const ok = (c, m, x = "") => { if (!c) fails++; console.log(c ? "ok  " : "FAIL", m, c ? "" : JSON.stringify(x)?.slice(0, 900)); };
 const until = async (what, f) => { for (let i = 0; i < 200; i++) { const v = await f(); if (v) return v; await new Promise((r) => setTimeout(r, 50)); } throw new Error("timed out: " + what); };
 fs.mkdirSync(`${root}/bin`);
+fs.writeFileSync(`${root}/meminfo`, "MemTotal: 99999999 kB\nMemAvailable: 60000000 kB\n"); // room for two tasks, whatever this machine has
 // Each step waits for its file, 40 s at most: a test that dies leaves nobody behind.
 fs.writeFileSync(`${root}/bin/claude`, `#!/bin/bash
 case "$*" in *"-p /usage"*) echo '{}'; exit;; esac
@@ -52,6 +53,10 @@ try {
   step(4, run); step(5, run); await until("two tools", () => told(run).at(-1)?.does !== "thinking" && told(run).length > 4); const two = told(run).length; step(6, run); await new Promise((r) => setTimeout(r, 400)); ok(told(run).slice(two).every((e) => e.does !== "thinking"), "one of two tools ended: not thinking yet", told(run)); step(7, run); await until("thinking", () => told(run).at(-1).does === "thinking"); ok(true, "both ended: thinking");
   const all = told(run).map((e) => e.does); ok(["testing", "thinking", "reading", "thinking"].every((x, i) => all.filter((y, j) => j || y !== "thinking")[i] === x), "testing, thinking, reading, thinking", all);
   step(8, run); await is("SuperBot", "completed");
+  // A second task of the same Bot: one more person of it, with what that run does; it ends, and only the Bot is left
+  const more = await delegate(boss.id, dev.id, "Write the exporter"), one = p.locator(`li[data-id="${dev.id}"] .bot`), other = p.locator(`li[data-id="${dev.id}#2"] .bot`), does = (l) => l.getAttribute("data-st"); await other.waitFor(); step(1, more); step(2, more); step(3, more); await until("each its own word", async () => (await does(other)) === "reading" && (await does(one)) === "testing"); ok(true, "two tasks of one Bot: two people, each with its own run's word"); if (shots) await p.screenshot({ path: `${shots}/real-two-1280-dark.png` });
+  for (const k of [4, 5, 6, 7, 8]) step(k, more); await other.waitFor({ state: "detached" }); ok((await does(one)) === "testing" && (await get("/api/bots")).length === 4, "it ends: that person goes, the Bot works on, and there was never another Bot");
+  const answer = await until("the answer goes to who asked", async () => { const b = await bot("SuperBot"); return b.run !== run && b.run; }); for (let k = 1; k < 9; k++) step(k, answer); await is("SuperBot", "completed");
   // AC17
   const acts = lines.filter((l) => l.includes('"type":"activity"')); ok(acts.length > 6 && acts.every((l) => !l.includes(MARK) && Object.keys(JSON.parse(l)).sort().join() === "bot,does,run,since,task,type"), "an activity is a word and a time: no command, no path", acts); ok(!(await p.locator("#main").evaluate((e, m) => e.outerHTML.includes(m), MARK)), "nor is there any in the page");
   // AC18: botd dies in the middle of the task

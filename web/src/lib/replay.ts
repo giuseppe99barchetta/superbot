@@ -1,8 +1,8 @@
 // Looking back in the Office (ADR 0034): the office at a past time, as plain functions of (what the server keeps, time). No timer, no LLM.
-// It goes through the same code as the live one (`at`, `statusOf`): a past Bot is a Bot whose data stop at that time. What isn't kept
+// It goes through the same code as the live one (`at`, `staff`): a past Bot is a Bot whose data stop at that time. What isn't kept
 // (limits, a harness that was missing) isn't shown, and a run whose words aren't known is only "at work".
 import { at, events, jobs, type Event, type Job } from "./bridge.ts";
-import { links, statusOf, type Data, type Doing, type Moved, type View } from "./office.ts";
+import { links, staff, whose, type Crew, type Data, type Doing, type Moved, type View } from "./office.ts";
 import type { Bot, Day, DayCard, Task } from "./types.ts";
 
 const HOUR = 3_600_000, DAYS = 6; // /api/day gives 7 days at most in one go
@@ -55,8 +55,8 @@ const asOf = (tasks: Task[], t: number): Task[] => tasks.filter((k) => k.created
   return { ...k, status: over ? k.status : k.startedAt !== null && k.startedAt <= t ? "running" : "queued", finishedAt: over ? k.finishedAt : null, waitsFor: undefined, waitsWhy: null }; // why it waits is only known of now: `after` says the rest
 });
 
-/** The office at `t`. `bots`: every Bot, `shown`: those with a place in it. `walk`: it goes on from the beat before, so people walk and work is handed over. */
-export function office(p: Past, bots: Bot[], shown: Bot[], t: number, walk: boolean): View {
+/** The office at `t`. `bots`: every Bot, `shown`: those with a place in it. `walk`: it goes on from the beat before, so people walk and work is handed over. `was`: who had which job there. */
+export function office(p: Past, bots: Bot[], shown: Bot[], t: number, walk: boolean, was?: Crew): View {
   const now = at({ bots, jobs: p.jobs, cards: p.cards }, t, p.of.from, undefined, true), prev = before(p, t), tasks = asOf(p.tasks, t), doing: Record<number, Doing> = {};
   for (const j of now.running) if (j.run !== null) {
     const w = p.words.get(j.run)?.filter(([, at]) => at <= t).at(-1), known = w && w[0] !== "end";
@@ -66,5 +66,6 @@ export function office(p: Past, bots: Bot[], shown: Bot[], t: number, walk: bool
   const d: Data = { bots: bots.map(then), tasks, now, doing, harnesses: bots.map((b) => b.harness), paused: {}, t, doneFor: Math.max(60_000, t - prev) };
   const show = d.bots.filter((b) => shown.some((x) => x.id === b.id)), night = tasks.find((k) => k.night != null && k.status === "running");
   const moves: Moved[] = !walk ? [] : tasks.filter((k) => (k.finishedAt ?? k.startedAt ?? 0) > prev).map((k) => ({ id: k.id, status: k.status }));
-  return { d, bots: shown.map((b) => show.find((x) => x.id === b.id)!), st: Object.fromEntries(show.map((b) => [b.id, statusOf(b, d)])), wires: links(now, tasks, show), night: night ? { bot: night.bot, title: night.title || `Task #${night.id}` } : null, past: { name: p.of.name, walk, moves } };
+  const on = shown.map((b) => show.find((x) => x.id === b.id)!), team = staff(on, d, was), who = whose(team);
+  return { d, bots: on, ...team, wires: links(now, tasks, show, who), night: night ? { bot: who(night.bot, night.id), title: night.title || `Task #${night.id}` } : null, past: { name: p.of.name, walk, moves } };
 }

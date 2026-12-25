@@ -9,7 +9,7 @@ Date: 2026-12-25. Status: proposed. Part of the Office (ADR 0030), so off by def
 ## Decision
 
 - **A time bar under the scene**, opened by "Replay" in the head: today, last night (22 to 8), yesterday and the five days before, or "While you were away" when this browser last showed SuperBot half an hour ago or more. Play, pause, the moment before and after, a slider, and amber and red marks where you were asked and where it failed.
-- **The same code as live.** `lib/replay.ts` rebuilds the data as they were at a time and gives them to the same functions (`at`, `statusOf`), so both offices, and the counts of the Bridge, agree. It is pure and has tests. No model is called.
+- **The same code as live.** `lib/replay.ts` rebuilds the data as they were at a time and gives them to the same functions (`at`, `staff`), so both offices, and the counts of the Bridge, agree. It is pure and has tests. No model is called.
 - **What happens gives the pace, not the clock.** The replay goes from moment to moment, two a second. Things close in time share one, empty hours take none, and a question or a failure always has its own. A day has at most 180 moments, so it lasts a minute and a half; only more questions and failures than that make it longer.
 - **It can't be taken for now.** "Replay" and a frame stay on show, live news doesn't change the scene, the card has nothing that acts, and files can't be dropped. Who needs you now is still told in the head; that button goes back to now.
 - **No new route.** `/api/day` gives the words only when asked (`activity=1`), so the Bridge doesn't carry them; `/api/tasks?all=1` takes `until`, so a past day has its own 1000 tasks. Both are only for the user, as before.

@@ -2,16 +2,18 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { at, jobs } from "./bridge.ts";
 import { botState } from "./store.svelte.ts";
-import { bubble, called, chatRuns, craft, deptOf, failures, handOn, heard, HOLD, inFull, lasting, links, LONG, noteRun, passage, places, seating, STATES, statusOf, turned, urgent, wake, word, type Data, type Status } from "./office.ts";
+import { bubble, called, chatRuns, craft, crew, deptOf, DESKS, failures, handOn, heard, HOLD, inFull, lasting, links, LONG, noteRun, passage, places, seating, staff, STATES, turned, urgent, wake, whose, word, type Data, type Status } from "./office.ts";
 import { sign } from "./officeart.ts";
-import type { Seat, Place } from "./officemap.ts";
+import { build, type Seat, type Place } from "./officemap.ts";
 import type { Bot, Day, Task } from "./types.ts";
 
+(globalThis as any).document = { createElement: () => ({ getContext: () => ({ fillRect() {} }) }) }; // only the sizes of the drawings count here
 const T = 1_800_000_000_000;
 const bot = (o: Partial<Bot> = {}) => ({ id: "a", name: "A", harness: "claude", active: 0, working: false, pending: [], primary: false, hidden: false, ...o }) as Bot;
 const task = (o: Partial<Task> = {}) => ({ id: 1, bot: "a", asker: "z", status: "running", createdAt: T - 60_000, startedAt: T - 50_000, finishedAt: null, after: null, continues: null, origin: null, nested: false, kind: null, error: null, title: "Job", text: "SECRET", thread: 1, ...o }) as Task;
 const data = (bots: Bot[], tasks: Task[] = [], o: Partial<Data> & { runs?: Day["runs"] } = {}): Data =>
   ({ bots, tasks, now: at({ bots, jobs: jobs(tasks, o.runs ?? []), cards: [] }, null, T - 864e5, botState), doing: {}, harnesses: ["claude"], paused: {}, t: T, ...o });
+const statusOf = (b: Bot, d: Data) => staff([b], d).st[b.id];
 const st = (b: Bot, tasks: Task[] = [], o: Partial<Data> & { runs?: Day["runs"] } = {}) => statusOf(b, data([b], tasks, o));
 const doing = (does: string, since = T - 5000) => ({ does, since, seen: since });
 const done = (o: Partial<Task> = {}) => task({ status: "done", finishedAt: T - 5000, ...o });
@@ -49,7 +51,7 @@ test("a meeting: who speaks, who sits there, and who has work of its own meanwhi
   assert.deepEqual(s({ active: 1 }, [], { speaking: "b" }), ["meeting", T - 9000, ""], "its turn just ended"); assert.equal(s({ active: 1 }, [], { speaking: null })[0], "meeting", "the minutes are nobody's turn");
   assert.equal(s({ id: "b" })[0], "meeting"); assert.equal(s({ id: "c" })[0], "idle", "not in it");
   assert.deepEqual(s({ id: "b", active: 1 }, [task({ bot: "b" })]), ["thinking", T - 50_000, ""], "it has work of its own: at its desk");
-  assert.deepEqual(s({ active: 2 }, [task()]), ["speaking", T - 4000, "thinking"]); assert.deepEqual([s({ active: 1, attention: "wait" })[0], s({ active: 1, attention: "wait" })[2]], ["waiting_user", "speaking"]);
+  const both = staff([bot({ active: 2 })], data([bot({ active: 2 })], [task()], { runs: [turn], talk })).st; assert.deepEqual([both.a.st, both["a#2"].st], ["thinking", "speaking"], "its work goes on at its desk, and one more of it speaks"); assert.deepEqual([s({ active: 1, attention: "wait" })[0], s({ active: 1, attention: "wait" })[2]], ["waiting_user", "speaking"]);
   assert.equal(st(bot({ active: 1 }), [], { runs: [turn] }).st, "thinking", "who is in it isn't read yet");
   assert.equal(noteRun(bot({ steers: true }), jobs([], [turn])[0], []), null, "no note goes into a turn");
   assert.deepEqual([turned({ st: "meeting" } as Status, { st: "speaking" } as Status), turned({ st: "idle" } as Status, { st: "meeting" } as Status)], [false, true], "on a wall the view goes there once, not at each turn");
@@ -87,18 +89,42 @@ test("how the last job ended shows for a while", () => {
   assert.equal(st(bot(), [done({ status: "failed", finishedAt: T - 2 * 3_600_000 })]).st, "idle");
   assert.equal(st(bot({ attention: "err" })).st, "idle", "the app's mark stays until the next answer, the Office's doesn't"); assert.equal(st(bot(), [done({ status: "cancelled" })]).st, "idle");
 });
-test("with more runs, the one that changed last; each of the others is told too", () => {
-  const b = bot({ active: 2, working: true, run: 9 }), o = { runs: [{ bot: "a", from: T - 9000, to: null, costUsd: null, thread: 1, failed: false }], doing: { 1: doing("testing", T - 3000), 9: doing("reading", T - 1000) } };
-  assert.deepEqual([st(b, [task()], o).st, st(b, [task()], o).others], ["reading", ["testing"]]);
-  assert.equal(st(b, [task()], { ...o, doing: { ...o.doing, 1: doing("testing", T - 500) } }).st, "testing");
+const team = (b: Bot, tasks: Task[], o: Partial<Data> & { runs?: Day["runs"] } = {}, was?: Record<string, (string | null)[]>) => staff([b], data([b], tasks, o), was);
+const told = ({ people, st }: ReturnType<typeof staff>) => people.map((x) => [x.id, st[x.id].job?.key ?? null, st[x.id].st, ...st[x.id].others].join(" "));
+test("as many people as jobs, each with its own state; the Bot first, and always there", () => {
+  const b = (o: Partial<Bot> = {}) => bot({ name: "Developer", active: 2, ...o }), two = [task({ startedAt: T - 9000 }), task({ id: 2, startedAt: T - 8000 })], doings = { 1: doing("testing"), 2: doing("coding", T - 1000) };
+  assert.deepEqual(told(team(b(), two, { doing: doings })), ["a t1 testing", "a#2 t2 coding"]); assert.deepEqual(told(team(bot(), [])), ["a  idle"]);
+  const [, x] = team(b({ person: "Ada" }), two).people; assert.deepEqual([called(x), called({ ...x, person: null }), x.of, deptOf(x)], ["Ada 2 · Developer 2", "Developer 2", "a", "development"]);
+  assert.deepEqual(told(team(b({ working: true, run: 9 }), [two[0]], { runs: [{ bot: "a", run: 9, from: T - 7000, to: null, costUsd: null, thread: 1, failed: false }], doing: { 1: doing("testing"), 9: doing("reading") } })), ["a t1 testing", `a#2 ca-${T - 7000} reading`], "its chat is a job too");
+  assert.deepEqual(told(team(b({ active: 3 }), two, { doing: doings })), ["a t1 testing working", "a#2 t2 coding"], "counted but not read yet: only at work, and no person made up");
+  assert.deepEqual(told(team(b({ active: 1 }), two, { doing: { 2: doings[2] } })), ["a t2 coding"], "one just ended, before the list is read again"); assert.deepEqual(told(team(b({ active: 0 }), two)).length, 1, "both did");
+  assert.deepEqual(told(team(b({ harness: "gone" }), two)), ["a t1 offline", "a#2 t2 offline"]); assert.equal(st(b({ active: 1 }), [], {}).others.length, 0, "the only one, not read yet, is the Bot itself");
 });
-test("several jobs of one Bot: what is counted but not read is only at work, and a question hides none of them", () => {
-  const two = [task(), task({ id: 2, startedAt: T - 40_000 })], doings = { 1: doing("testing"), 2: doing("coding", T - 1000) }, b = (o: Partial<Bot> = {}) => bot({ name: "Developer", active: 2, ...o });
-  assert.deepEqual([st(b(), two, { doing: doings }).st, st(b(), two, { doing: doings }).others], ["coding", ["testing"]]);
-  assert.deepEqual(st(b({ active: 3 }), two, { doing: doings }).others, ["testing", "working"]); assert.deepEqual(st(b({ active: 1 }), two, { doing: doings }).others, [], "one just ended");
-  assert.deepEqual(st(b({ attention: "wait" }), two, { doing: { ...doings, 1: doing("waiting_user") } }).others, ["coding"], "the job that asks is the first word");
-  assert.deepEqual(st(b({ attention: "wait" }), two, { doing: doings }).others, ["coding", "testing"], "the question is of a run that is over: both still work");
-  assert.deepEqual(st(bot(), []).others, []);
+test("a job stays with who has it; when the Bot's own ends, the next one's comes to its desk, and that person goes", () => {
+  const l = [1, 2, 3, 4].map((id) => jobs([task({ id, startedAt: T - 9000 + id })], [])[0]), go = (was: (string | null)[], ...ids: number[]) => crew([{ id: "a" }], { a: ids.map((i) => l[i - 1]) }, { a: was }).a;
+  const all = go([], 3, 1, 2); assert.deepEqual(all, ["t1", "t2", "t3"]); assert.deepEqual(go(all, 1, 3), ["t1", null, "t3"]); assert.deepEqual(go(all, 2, 3), ["t2", null, "t3"]);
+  assert.deepEqual(go(["t2", null, "t3"], 2, 3, 4), ["t2", "t4", "t3"], "a new one takes the free number"); assert.deepEqual(go(["t2", null, "t3"], 3), ["t3", null, null]); assert.equal(go(all).findIndex(Boolean), -1);
+  assert.deepEqual(go(["t2", null, "t3"], 2, 3), ["t2", null, "t3"], "asked again, the same");
+});
+test("no more people than desks: who has one keeps it, and the Bot tells the jobs left over", () => {
+  const bots = [bot({ id: "a", active: 3 }), bot({ id: "b", active: 2 })], work = { a: jobs([task(), task({ id: 2 }), task({ id: 3 })], []), b: jobs([task({ id: 4, bot: "b" }), task({ id: 5, bot: "b" })], []) };
+  assert.deepEqual(crew(bots, work, {}, 3), { a: ["t1", "t2"], b: ["t4"] }); assert.deepEqual(crew(bots, work, { b: ["t4", "t5"] }, 3), { a: ["t1"], b: ["t4", "t5"] }); assert.deepEqual(crew(bots, work, {}, 1), { a: ["t1"], b: ["t4"] }, "a Bot is always there");
+  const b = bot({ active: DESKS + 2 }), many = team(b, Array.from({ length: DESKS + 2 }, (_, i) => task({ id: i + 1, startedAt: T - 9000 + i }))); assert.deepEqual([many.people.length, many.st.a.others], [DESKS, ["thinking", "thinking"]]);
+});
+test("a question is of who waits with it; of the Bot itself when that run is over", () => {
+  const b = bot({ name: "Developer", active: 2, attention: "wait" }), two = [task({ startedAt: T - 9000 }), task({ id: 2, startedAt: T - 8000, thread: 5 })], card = (id: number, thread: number, at = T - 500) => ({ id, bot: "a", kind: "approval", title: "Ok?", at, answer: null, thread }) as Day["cards"][0];
+  const ask = (doing: Data["doing"], ...cards: Day["cards"]) => { const d = data([b], two, { doing }); return staff([b], { ...d, now: { ...d.now, open: cards } }); }, see = (v: ReturnType<typeof ask>) => [told(v), v.st.a.cards, v.st["a#2"].cards];
+  assert.deepEqual(see(ask({ 1: doing("testing"), 2: doing("waiting_user") }, card(7, 5))), [["a t1 testing", "a#2 t2 waiting_user"], [], [7]]);
+  assert.deepEqual(see(ask({ 1: doing("testing"), 2: doing("coding") }, card(7, 5))), [["a t1 waiting_user testing", "a#2 t2 coding"], [7], []], "nobody waits with it: the Bot has it, and still tells its work");
+  assert.deepEqual(see(ask({ 1: doing("testing"), 2: doing("waiting_user") }, card(6, 5, T - 9000), card(7, 5))), [["a t1 waiting_user testing", "a#2 t2 waiting_user"], [6], [7]], "each question is somewhere, once");
+});
+test("who handed work over, and whom it waits for, is the person whose job asked", () => {
+  const b = bot({ active: 2 }), c = bot({ id: "c", name: "Cat" }), two = [task({ startedAt: T - 9000 }), task({ id: 2, startedAt: T - 8000 })], sub = task({ id: 3, asker: "a", bot: "c", origin: 2, nested: true }), run = (o: Partial<Task>, doings: Data["doing"]) => { const tasks = [...two, { ...sub, ...o }], d = data([b, c], tasks, { doing: doings }), v = staff([b, c], d); return { v, tasks, d }; };
+  assert.deepEqual(told(run({ createdAt: T - 100 }, {}).v).slice(0, 2), ["a t1 thinking", "a#2 t2 delegating"]);
+  const { v, tasks, d } = run({}, { 1: doing("waiting_agent"), 2: doing("waiting_agent") }); assert.deepEqual([v.st.a.on, v.st["a#2"].on], [undefined, "c"]);
+  assert.deepEqual(links(d.now, tasks, [b, c], whose(v)).filter((l) => l.to === "c"), [{ from: "a#2", to: "c", next: false }]);
+  assert.deepEqual(passage({ id: 3, status: "running" }, tasks, whose(v)), ["a#2", "c"]); assert.deepEqual(passage({ id: 2, status: "running" }, tasks, whose(v)), ["z", "a#2"]);
+  assert.deepEqual(passage({ id: 3, status: "done" }, [...two, { ...sub, status: "done", finishedAt: T }], whose(v)), ["c", "a#2"]);
 });
 test("who it waits for is named only when it is certain", () => {
   const a = bot({ active: 1 }), ben = bot({ id: "b", name: "Ben" }), cat = bot({ id: "c", name: "Cat" }), d = (...tasks: Task[]) => data([a, ben, cat], tasks, { doing: { 1: doing("waiting_agent") } });
@@ -125,6 +151,14 @@ test("rooms and desks come from the name; nobody is left out, nobody moves for n
   assert.deepEqual([first.Reviewer, first.Architect, first.Zork], [sofa[0], seats[0], seats[2]]);
   const later = places(team, { ...idle, Architect: { ...idle.Architect, since: T - 601_000 } }, seat, sofa, first, T);
   assert.deepEqual([later.Reviewer, later.Architect], [sofa[0], sofa[1]]);
+});
+test("10 Bots and 5 more people: everybody has a desk of their own, and a Bot never gives its up", () => {
+  const names = ["SuperBot", "Architect", "Developer", "Reviewer", "Designer", "SysAdmin", "Home", "Research", "Business", "Personal"], bots = names.map((name, i) => bot({ id: name, name, primary: !i })), more = ["Developer", "Developer", "Reviewer", "Architect", "SuperBot"].map((of, i) => ({ ...bots.find((b) => b.id === of)!, id: `${of}#${i + 2}`, of, n: i + 2 }));
+  for (const kind of ["wide", "tall"] as const) {
+    const { seats } = build(kind), alone = seating(bots, seats), all = seating([...bots, ...more], seats, alone); assert.ok(seats.length >= DESKS); assert.equal(new Set(Object.values(all)).size, 15, kind);
+    for (const b of bots) assert.equal(all[b.id], alone[b.id], b.id); assert.equal(all["Developer#2"].room, "development", "next to its own");
+    const left = seating([...bots, ...more.slice(1)], seats, all); for (const x of more.slice(1)) assert.equal(left[x.id], all[x.id], "one goes, the others stay where they are");
+  }
 });
 test("work passes on: asked, next in line, back for a fix, and the answer", () => {
   const spec = done({ id: 1, asker: "lead", bot: "arch" }), dev = task({ id: 2, asker: "lead", bot: "dev", after: 1 }), rev = task({ id: 3, asker: "lead", bot: "rev", after: 2, status: "queued" });

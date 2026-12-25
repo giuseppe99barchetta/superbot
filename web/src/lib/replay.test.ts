@@ -66,3 +66,8 @@ test("work that passes on between two beats is shown, once, and only going forwa
   assert.deepEqual(office(p, bots, bots, m(30), false).wires, [{ from: "lead", to: "dev", next: false }, { from: "dev", to: "rev", next: true }]);
   assert.equal(st(p, "dev", 61).st, "completed", "done since the beat before, even if a minute has gone"); assert.equal(office(p, bots, bots.slice(0, 2), m(61), false).bots.length, 2);
 });
+test("looking back, two jobs of one Bot are two people, and each keeps its own from one moment to the next", () => {
+  const p = past(of, [task(1, "dev", 10, 60), task(2, "dev", 20, 90), task(3, "dev", 30, 95)], day()), who = (v: ReturnType<typeof office>) => v.people.filter((x) => (x.of ?? x.id) === "dev").map((x) => `${x.id} ${v.st[x.id].job?.task ?? "-"}`);
+  const a = office(p, bots, bots, m(40), true), b = office(p, bots, bots, m(70), true, a.crew), c = office(p, bots, bots, m(92), true, b.crew);
+  assert.deepEqual([who(a), who(b), who(c)], [["dev 1", "dev#2 2", "dev#3 3"], ["dev 2", "dev#3 3"], ["dev 3"]]); assert.deepEqual(who(office(p, bots, bots, m(99), true, c.crew)), ["dev -"]);
+});

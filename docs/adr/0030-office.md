@@ -1,6 +1,6 @@
 # 0030: The Office
 
-Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot; what failed; how long; unread replies; follow a request; wall mode; meetings; dismissing what failed). Status: proposed (prototype). Off by default.
+Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot; what failed; how long; unread replies; follow a request; wall mode; meetings; dismissing what failed; one person for each job). Status: proposed (prototype). Off by default.
 
 ## Context
 
@@ -35,7 +35,12 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
   - **What isn't known is said to be unknown**: an empty battery, no estimate; a window that began again after its last reading isn't known either.
   - **No new route and no new timer.** They use what the app already reads. Only the routines are asked for, once for each Bot when the Office opens, then when a routine changes or one is due; the CPU only while the card of the racks is open.
   - Looking back (ADR 0034) only the queue and the finished jobs are there: the rest isn't kept.
-- **Each job of a Bot at work shows**: one word and one sign for each in its bubble (up to three; with more, two and "+2"), only the signs on a small screen; in the card each job has its own facts. A run that stepped aside (ADR 0032) tells what it does from the first load: `aside` in a Bot's view has `does` and `doesSince`.
+- **One person for each job** (2026-12-25; until then one bubble had a word for each job): a Bot with three jobs is three people, with the same looks and a number ("Developer 2"), each at its own desk with its own word, question and card. They aren't Bots: `staff` in `lib/office.ts` makes them from the jobs the page already has, and nothing outside the Office knows of them. No new data from the server.
+  - **A job stays with who has it.** When it ends, that person and its desk go. When the Bot's own ends, the next one's goes on at the Bot's desk, and a card that was open follows it: the last to stay is always the Bot. After a reload the oldest job is the Bot's own.
+  - **A desk is there only if it is somebody's**, so one more job brings its own and takes it away. The Bots sit first, so nobody loses a desk. 17 people at most, on a phone too: a job with no desk left is told in the Bot's bubble and card, as before.
+  - **The card of one more person has only its job**: what it asks, notes, Stop, facts. The screen, messages, the day and the name are the Bot's, one tap away ("Also"). A question whose run is over is the Bot's.
+  - A turn in a meeting is a job too: who has work goes on with it at its desk, and one more of it speaks at the table.
+- A run that stepped aside (ADR 0032) tells what it does from the first load: `aside` in a Bot's view has `does` and `doesSince`.
 - **How long shows once it is long**: after 15 minutes at the same word, or waiting, the bubble says "Testing 48m". Only the time, no judgement, and never of a Bot that rests, ended or failed. On a small screen the time takes the place of the hidden word; at the smallest size only the sign is left.
 - **A letter on the desk of who wrote to you**, while the Bot's `unread` is on: the same mark as in the sidebar, which a phone doesn't show here. The button of the person says "unread reply", the card has "Read its reply", which opens the chat; only that marks it as read. Not one word of the reply is in the Office. Looking back there are no letters: what was unread then isn't kept.
 - **Follow a request**: one card says who has it, who comes next and why it waits, what came before, and in one line where it stands: "Developer has it, then Reviewer", "Reviewer waits for you", "Nothing is open. Developer failed at 10:32". You get there from a Bot's card and from the queue.
@@ -43,7 +48,7 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
   - **While its card is open only its people are lit**: the others fade in the drawing, never their words, and the lines are the request's own. With nothing open, or only a hidden Bot at it, nobody fades.
   - "Nothing is open" isn't "finished": the server doesn't say when a request is. What failed, or a review that asked for changes or a decision, is told until that Bot does something more of it, or somebody reviews it again.
   - It has no title: a request's title is the user's own words, and those stay in the chat.
-- **A meeting (ADR 0035) is held at the table of the meeting room**: its Bots walk there, only who speaks has a bubble, and nobody speaks while the minutes are written. A Bot with work of its own does it at its desk, and comes when it speaks. While it lasts, who waits for another Bot waits at its own desk.
+- **A meeting (ADR 0035) is held at the table of the meeting room**: its Bots walk there, only who speaks has a bubble, and nobody speaks while the minutes are written. A Bot with work of its own does it at its desk, and one more of it comes to speak. While it lasts, who waits for another Bot waits at its own desk.
   - **The table says who speaks and which turn it is**, then when the last meeting was. Its card, and that of each Bot in the meeting, open the meeting's own window: there you read the minutes and there you stop it. The question and what is said are never in the Office.
   - No new route: `GET /api/meetings/{id}` once when it begins, the list when none is at work, no timer. Who speaks comes with the turn (`meeting` events): they go round in their order. A message to who is in a meeting goes to its chat, never into the turn.
   - Looking back there are no meetings: when each turn was isn't kept.
@@ -68,5 +73,6 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
 - A request shows what is open and what ended in 24 hours. A job tied to the wrong thread shows in the wrong request. Why a job waited isn't kept: looking back, only what it comes after is told.
 - Tokens of a job are known when it ends. The context is known for Claude only, with no percentage: its size isn't.
 - On a phone lower than 844 points the last rooms stay under the tools even at the smallest size: smaller, the names would cover each other.
+- Two jobs of one Bot in the same request that ask you something at the same moment: each question shows once, but maybe at the other one's desk. The server doesn't say which run a question is of.
 - 17 desks (20 on a phone). More Bots than that stay in the lounge, and beyond its 7 places they stand on the same spot; "Everyone" lists them all.
 - With one harness that doesn't tell the end of a tool, its last word would stay until the next one.
