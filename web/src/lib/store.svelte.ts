@@ -2,7 +2,7 @@
 // Ported from the old web/app.js: same reads, same order rules, same retries.
 import * as api from "./api.ts";
 import type { BotPatch } from "./api.ts";
-import type { Bot, Day, Grant, PendingAct, PendingItem, TaskStatus, Limits, Message, Note, PendingCard, Routine, ServerEvent, Task, TaskDetail, Thread } from "./types.ts";
+import type { Bot, Day, Grant, MeetingAt, PendingAct, PendingItem, TaskStatus, Limits, Message, Note, PendingCard, Routine, ServerEvent, Task, TaskDetail, Thread } from "./types.ts";
 import { move, settle } from "./motion.ts";
 import type { NoteDraft, NoteMode } from "./notes.ts";
 import type { Job } from "./bridge.ts";
@@ -103,6 +103,8 @@ export class Store {
   limitsState = $state<"loading" | "ok" | "error">("loading");
   night = $state<NightView | null>(null);
   nightFailed = $state("");
+  meeting = $state<MeetingAt | null>(null); // the one at work
+  meetingRev = $state(0); // +1 when one may have changed: the window reads again
   office = $state(false); // the Office is on: a setting of the server
   doing = $state<Record<number, Doing>>({}); // run (message or task) -> what it does now
   settingsRev = $state(0); // +1 on every "settings" update: SettingsView reads again
@@ -152,6 +154,11 @@ export class Store {
   lastProject = $state<string | null>(null); // the one Files and Workflows are about
   projectThreads = $state<{ id: string; list: Thread[] | "failed" } | null>(null); // the open one's requests
   newProject = $state<{ done: (id: string) => void } | null>(null); // the New project window, and what to do with the project
+  meetingOpen = $state(false); // the Meeting window
+  meetingId = $state<number | null>(null); // the one it shows; null: the form
+  meetingDraft = $state<{ question: string; material: string; bots: string[] }>({ question: "", material: "", bots: [] }); // kept when the window closes
+  /** The one at work if none is named, else the form. */
+  openMeeting(id = this.meeting?.id ?? null) { this.meetingId = id; this.meetingOpen = true; }
   fromBrowser = $state<string[]>([]); // what became of the projects this browser kept
   /** Past requests that worked in a folder just chosen, to add only if the user says so. `again`: the project changed since. */
   earlier = $state<Record<string, { count: number | null; folder: string; revision: number; again: boolean } | undefined>>({});
@@ -558,6 +565,13 @@ export class Store {
       case "budget": this.toast(`Budget alert: ${this.bot(e.botId)?.name ?? "A Bot"} used ${money(e.spentUsd)} of API-equivalent cost today, over its ${money(e.budgetUsd)} daily budget. A subscription is not billed this way.`); break;
       case "settings": this.settingsRev++; this.refresh(this.fetchOffice); if (this.showsNight()) this.refresh(this.fetchNight); break;
       case "night": if (this.showsNight()) this.refresh(this.fetchNight); break;
+      case "meeting":
+        this.meetingRev++;
+        if (this.showsDay()) this.refresh(this.fetchDay); // who speaks now
+        if (e.state === "running") { this.meeting = { id: e.id, turn: e.turn, turns: e.turns }; break; }
+        if (this.meeting?.id === e.id) this.meeting = null;
+        if (!this.meetingOpen || this.meetingId !== e.id) this.toast(e.state === "done" ? "The meeting's minutes are ready." : "The meeting ended without minutes.", { label: "Open", run: () => this.openMeeting(e.id) }, "meeting");
+        break;
       case "projects": this.refresh(this.fetchProjects); break;
       case "pending": if (this.view === "bridge") this.refresh(this.fetchPending); break;
       case "threads": this.#regroup(e.moved); break;
@@ -649,6 +663,8 @@ export class Store {
         this.bots = state.bots;
         if (this.view === "office") void this.fetchPlans();
         this.paused = state.paused;
+        this.meeting = state.meeting ?? null;
+        this.meetingRev++;
         this.#setOffice(!!state.office);
         for (const b of state.bots) for (const r of [b, ...(b.aside ?? [])]) if (r.run && r.does) this.doing[r.run] = heard(undefined, { does: r.does, since: r.doesSince ?? 0 }, 0);
         ids.forEach((id, i) => { this.messages[id] = lists[i]; delete this.stops[`chat-${id}`]; });

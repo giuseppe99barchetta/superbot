@@ -43,6 +43,10 @@ test("each run of a chat is its own: a note or a Stop goes to that one", () => {
   const run = (id: number | null, from: number) => ({ bot: "b", run: id, from, to: null, costUsd: null, thread: 1, failed: false });
   assert.deepEqual(jobs([task(4, "b", h(1), null)], [run(7, h(2)), run(9, h(3)), run(null, h(4))]).map((j) => [j.task, j.run]), [[4, 4], [null, 7], [null, 9], [null, null]]);
 });
+test("a turn in a meeting isn't the Bot's chat", () => {
+  const run = (id: number) => ({ bot: "b", run: id, from: h(1), to: null, costUsd: null, thread: null, failed: false });
+  assert.deepEqual(jobs([], [run(-3), run(3)]).map((j) => j.title), ["In a meeting", "In its chat"]);
+});
 test("a card outlives its stopped task: the retry after it, and a task next to it, didn't ask", () => {
   const day = [card(20, "a", h(2))], old = task(1, "a", h(1), h(3), { status: "cancelled" });
   assert.equal(askedBy(20, jobs([old, task(9, "a", h(4), null)], []), day)?.task, 1);

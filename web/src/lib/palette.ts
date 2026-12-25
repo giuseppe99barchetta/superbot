@@ -24,6 +24,8 @@ export interface Ctx {
   answer(botId: string, id: number, option: number): unknown;
   task(id: number): unknown;
   newBot(): unknown;
+  /** The server has a password, so the user can hold one. */
+  meeting?: () => unknown;
   theme(): unknown;
 }
 
@@ -71,6 +73,7 @@ export function items(c: Ctx): Item[] {
   for (const t of [...(c.board ?? [])].sort((a, b) => b.id - a.id).slice(0, 50))
     out.push({ id: `task:${t.id}`, group: "Actions", label: `Go to task #${t.id} ${t.title || t.text || ""}`.trim(), run: () => c.task(t.id) });
   out.push({ id: "new", group: "Actions", label: "New Bot", run: () => c.newBot() }, { id: "theme", group: "Actions", label: "Toggle theme", run: () => c.theme() });
+  if (c.meeting) out.push({ id: "meeting", group: "Actions", label: "Ask in a meeting…", match: "Meeting ask Bots together minutes", run: c.meeting });
   if (c.save) out.push({ id: "save", group: "Actions", label: "Save message as prompt…", run: c.save });
   return out;
 }

@@ -1357,3 +1357,26 @@ test("the Office: what a run does comes from the stream, and a task's change is 
   assert.equal(s.doing[7], undefined, "over: nothing is left of it");
   await flush();
 });
+
+test("a meeting: where it is comes with the state and the updates; its end is told, unless it's on show", async () => {
+  const s = fresh();
+  routes["/api/state"] = { ...state([bot("p", { primary: true })]), meeting: { id: 7, turn: 2, turns: 4 } };
+  await s.load();
+  s.connect();
+  assert.deepEqual({ ...s.meeting }, { id: 7, turn: 2, turns: 4 }, "also after a reload");
+  const send = (e: object) => FakeES.all[0].send({ type: "meeting", id: 7, turns: 4, ...e }), rev = s.meetingRev;
+  send({ state: "running", turn: 3 });
+  assert.equal(s.meeting?.turn, 3);
+  assert.equal(s.meetingRev, rev + 1, "the window reads again");
+  s.openMeeting();
+  assert.deepEqual([s.meetingOpen, s.meetingId], [true, 7]);
+  send({ state: "done", turn: 5 });
+  assert.equal(s.meeting, null);
+  assert.equal(s.toasts.length, 0);
+  s.meetingOpen = false;
+  send({ state: "running", turn: 1 });
+  send({ state: "done", turn: 5 });
+  assert.equal(s.toasts[0].action?.label, "Open");
+  s.toasts[0].action?.run();
+  assert.deepEqual([s.meetingOpen, s.meetingId], [true, 7]);
+});

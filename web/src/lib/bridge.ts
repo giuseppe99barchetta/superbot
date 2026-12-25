@@ -20,7 +20,7 @@ export function jobs(tasks: Task[], runs: Day["runs"]): Job[] {
       queued: t.createdAt, start: t.startedAt, end: t.finishedAt, st: ST[t.status], cost: t.costUsd ?? null, after: t.after, thread: t.thread ?? null, error: t.error, phase: t.phase, review: t.kind === "review",
     })),
     ...runs.map((r): Job => ({
-      key: `c${r.bot}-${r.from}`, task: null, run: r.run ?? null, bot: r.bot, from: null, title: "In its chat",
+      key: `c${r.bot}-${r.from}`, task: null, run: r.run ?? null, bot: r.bot, from: null, title: (r.run ?? 0) < 0 ? "In a meeting" : "In its chat",
       queued: r.from, start: r.from, end: r.to, st: r.to === null ? "run" : r.failed ? "fail" : "done", cost: r.costUsd, after: null, thread: r.thread, error: null, phase: null, review: false,
     })),
   ].sort((a, b) => (a.start ?? a.queued) - (b.start ?? b.queued));

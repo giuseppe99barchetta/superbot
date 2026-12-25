@@ -309,3 +309,7 @@
 .pd-later { width: min(280px, calc(100vw - 32px)); } .pd-later .th-s { margin-left: auto; color: var(--fg-dim); }
 .pd-later form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 8px; margin-top: 6px; padding: 10px; border-top: 1px solid var(--line); } .pd-later label { grid-column: 1 / -1; font-size: var(--t-sm); color: var(--fg-dim); }
 @media (pointer: coarse) { .pd :is(.btn, .btn-ghost, .link, .input), .bridge .pd summary { min-height: var(--tap); } }
+
+/* ---------- Meeting (Meeting.svelte) ---------- */
+.br-meet { flex: none; white-space: nowrap; } .view-head > .br-meet ~ .seg { margin-left: 0; }
+@media (pointer: coarse) { .br-meet { min-height: var(--tap); } }

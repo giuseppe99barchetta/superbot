@@ -1,5 +1,5 @@
 // The server's HTTP API, typed. Errors throw with the server's message and `status`; none when no answer came.
-import type { Changes, Patch, RouterView, Away, BackupItem, BackupList, BackupReport, Bot, Day, Grant, Health, Limits, LoadView, Message, Model, Note, PendingAct, PendingItem, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Thread, Tools, UpdateState, UsageRow, VersionView, Stats } from "./types.ts";
+import type { Changes, Patch, RouterView, Away, BackupItem, BackupList, BackupReport, Bot, Day, Grant, Health, Limits, LoadView, Meeting, MeetingPlan, MeetingRow, Message, Model, Note, PendingAct, PendingItem, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Thread, Tools, UpdateState, UsageRow, VersionView, Stats } from "./types.ts";
 import type { Imported, Project, Step } from "./workspace.ts";
 import type { Secret } from "./secrets.ts";
 import type { NightView } from "./night.ts";
@@ -77,6 +77,12 @@ export const withdraw = (message: number) => api<void>("POST", `/api/messages/${
 export const getSecrets = () => get<Secret[]>("/api/secrets");
 export const putSecret = (name: string, body: { value: string; bots: string[]; replace: boolean }) => api<void>("PUT", `/api/secrets/${q(name)}`, body, AbortSignal.timeout(15000));
 export const deleteSecret = (name: string) => api<void>("DELETE", `/api/secrets/${q(name)}`, undefined, AbortSignal.timeout(15000));
+// Meetings (ADR 0035). 409 with why: another one, a limit, no room; or, for a stop, it is over.
+export const getMeetings = () => get<{ meetings: MeetingRow[] }>("/api/meetings");
+export const getMeeting = (id: number) => get<Meeting>(`/api/meetings/${id}`);
+export const planMeeting = (bots: string[]) => get<MeetingPlan>(`/api/meetings/plan?bots=${bots.map(q).join(",")}`);
+export const openMeeting = (body: { question: string; material: string; bots: string[] }) => api<{ id: number }>("POST", "/api/meetings", body, AbortSignal.timeout(15000));
+export const stopMeeting = (id: number, minutes: boolean) => api<void>("POST", `/api/meetings/${id}/stop`, { minutes }, AbortSignal.timeout(15000));
 // Projects (ADR 0023), the same on every device. `threads`: which project each decided request is in.
 export const getProjects = () => get<{ projects: Project[]; threads: Record<string, string> }>("/api/projects");
 export const createProject = (name: string) => api<Project>("POST", "/api/projects", { name }, AbortSignal.timeout(15000));

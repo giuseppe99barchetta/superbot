@@ -10,6 +10,7 @@
   import { midnight, nextMidnight } from "../lib/today.ts";
   import type { UsageRow } from "../lib/types.ts";
   import { groups } from "../lib/pending.ts";
+  import { meetingLine } from "../lib/meeting.ts";
   import { at, dayStart, events, inProject, jobs, merge, over, pile, type Event } from "../lib/bridge.ts";
   import Avatar from "./Avatar.svelte";
   import BotPeek from "./BotPeek.svelte";
@@ -181,6 +182,7 @@
         </div>
       {:else}<p class="view-sub">{failed ? "Couldn't load" : "Loading"}</p>{/if}
     </div>
+    {#if store.password}<button type="button" class="btn br-meet" onclick={() => store.openMeeting()}><Icon name="users" />{store.meeting ? meetingLine(store.meeting) : "Meeting"}</button>{/if}
     {#if store.openProjects.length}<select class="br-proj" data-on={!!show} aria-label="Project" value={show} onchange={(e) => choose(e.currentTarget.value)}>
       <option value="">All projects</option>{#each store.openProjects as p (p.id)}<option value={p.id}>{p.name}</option>{/each}<option value="none">No project</option></select>{/if}
     <div class="seg" role="group" aria-label="Show">

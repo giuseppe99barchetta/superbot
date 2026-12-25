@@ -43,6 +43,7 @@ export interface Bot {
   run?: number; // while working: the message its chat works on
   aside?: Aside[]; // its chat's runs that stepped aside for a newer message (ADR 0032); an older server leaves it out
   steers?: boolean; // its harness reads notes while it works; an older server leaves it out
+  talks?: boolean; // its harness can run with no tools, so it can sit in a meeting (ADR 0035); an older server leaves it out
   budgetUsd?: number | null; // daily budget; an older server leaves it out
 }
 
@@ -281,7 +282,27 @@ export interface StateResponse {
   bots: Bot[];
   paused: Record<string, number>; // harness -> until (ms)
   office?: boolean; // the Office is on (Settings); an older server leaves it out
+  meeting?: MeetingAt | null; // the one at work; an older server leaves it out
 }
+
+/** Where a meeting is (ADR 0035). `turn` over `turns`: the minutes are being written. */
+export interface MeetingAt { id: number; turn: number; turns: number }
+export interface MeetingRow {
+  id: number;
+  question: string;
+  bots: { id: string; name: string }[]; // as they were: one may be deleted since
+  state: "running" | "done" | "stopped" | "failed" | "interrupted";
+  reason: string | null;
+  tokens: number;
+  costUsd: number | null;
+  createdAt: number;
+  endedAt: number | null;
+}
+export interface MeetingTurn { bot: string; name: string; round: number; text: string; /** It said more than was kept. */ cut: boolean; /** Why it said nothing. */ error: string | null; tokens: number; costUsd: number | null }
+/** GET /api/meetings/{id} */
+export interface Meeting extends MeetingRow { material: string; turns: MeetingTurn[]; minutes: string | null; maxTokens: number; speaking: string | "minutes" | null }
+/** The most a meeting may use; no cost: a model isn't set, or its price isn't known. */
+export interface MeetingPlan { turns: number; maxTokens: number; maxCostUsd: number | null }
 
 /** GET /api/bots/{id}/away: what happened since the last visit; null when there is nothing to tell. */
 export interface Away {
@@ -379,6 +400,7 @@ export type ServerEvent =
   | { type: "projects" }
   | { type: "pending" }
   | { type: "night" }
+  | ({ type: "meeting"; state: MeetingRow["state"] } & MeetingAt)
   | { type: "ping" } // every 30 s: the stream is alive
   | { type: "resync" };
 

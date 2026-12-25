@@ -15,6 +15,7 @@
   import SettingsView from "./components/SettingsView.svelte";
   import CommandPalette from "./components/CommandPalette.svelte";
   import NewProject from "./components/NewProject.svelte";
+  import Meeting from "./components/Meeting.svelte";
   import Toasts from "./components/Toasts.svelte";
   import TitleBar from "./components/TitleBar.svelte";
   import Login from "./components/Login.svelte";
@@ -41,6 +42,7 @@
 <SettingsView />
 <CommandPalette />
 <NewProject />
+<Meeting />
 <SecretDialog bind:this={secret} />
 {/if}
 <ConfirmDialog />

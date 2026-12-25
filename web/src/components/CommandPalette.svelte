@@ -29,6 +29,7 @@
     stop: (id) => store.stopRun(`chat-${id}`),
     answer: async (b, id, k) => { const c = store.cards.find((x) => x.id === id); if (c && (k !== 0 || await askApprove(store.bot(b)?.name ?? "the Bot", c))) await store.answer(b, id, k); },
     task: (id) => move("view", () => store.openTask(id)),
+    meeting: store.password ? () => store.openMeeting() : undefined,
     newBot: () => (store.newBotOpen = true),
     theme: () => move("theme", () => store.toggleTheme()),
   });

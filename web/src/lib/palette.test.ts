@@ -78,3 +78,7 @@ test("remote: Messages, Tasks, Memories in that order, each opening the right th
   out.forEach((i) => i.run());
   assert.deepEqual(calls, ["chat l 5", "task 9", "memory a"]);
 });
+test("a meeting is offered only when the server can hold one", () => {
+  const has = (o: Partial<Ctx>) => items(ctx(o)).some((i) => i.id === "meeting");
+  assert.deepEqual([has({}), has({ meeting: () => {} })], [false, true]);
+});
