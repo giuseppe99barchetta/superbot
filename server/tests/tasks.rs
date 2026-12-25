@@ -11803,9 +11803,11 @@ fn meetings_by_themselves_leave_the_plan_room() {
 #[test]
 fn however_a_meeting_ends_the_work_starts_once() {
     let mut x = auto();
-    let slow = format!("mark at; await go; {MEET}");
+    // With `one`, only the first turn gets said: the next one waits until the stop kills it.
+    let hold = r#"case $WHO in minutes) ;; *) if [ -e "$FAKE_DIR/one" ]; then [ -e "$FAKE_DIR/spoke" ] && await never; mark spoke; fi;; esac"#;
+    let slow = format!("mark at; await go; {hold}\n{MEET}");
     let reset = |x: &Auto, meet: &str| {
-        for f in ["at", "go"] {
+        for f in ["at", "go", "one", "spoke"] {
             let _ = std::fs::remove_file(x.s.dir.join(f));
         }
         x.forget();
@@ -11821,6 +11823,7 @@ fn however_a_meeting_ends_the_work_starts_once() {
         ("stopped", "Its meeting was stopped", &|x, _| stop(x, false)),
         ("stopped with minutes", "minutes", &|x, _| {
             let id = x.meetings()[0]["id"].as_i64().unwrap();
+            x.s.mark("one");
             x.s.mark("go");
             until("someone spoke", || !x.s.meeting(id)["turns"].as_array().unwrap().is_empty() || x.s.meeting(id)["state"] != "running");
             let _ = x.s.http("POST", &format!("/api/meetings/{id}/stop"), json!({ "minutes": true }));
