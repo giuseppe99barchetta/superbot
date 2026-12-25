@@ -1,6 +1,6 @@
 # 0030: The Office
 
-Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot; what failed). Status: proposed (prototype). Off by default.
+Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot; what failed; how long; unread replies). Status: proposed (prototype). Off by default.
 
 ## Context
 
@@ -32,6 +32,9 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
   - **No new route and no new timer.** They use what the app already reads. Only the routines are asked for, once for each Bot when the Office opens, then when a routine changes or one is due; the CPU only while the card of the racks is open.
   - Looking back (ADR 0034) only the queue and the finished jobs are there: the rest isn't kept.
 - **Each job of a Bot at work shows**: one word and one sign for each in its bubble (up to three; with more, two and "+2"), only the signs on a small screen; in the card each job has its own facts. A run that stepped aside (ADR 0032) tells what it does from the first load: `aside` in a Bot's view has `does` and `doesSince`.
+- **How long shows once it is long**: after 15 minutes at the same word, or waiting, the bubble says "Testing 48m". Only the time, no judgement, and never of a Bot that rests, ended or failed. On a small screen the time takes the place of the hidden word; at the smallest size only the sign is left.
+- **A letter on the desk of who wrote to you**, while the Bot's `unread` is on: the same mark as in the sidebar, which a phone doesn't show here. The button of the person says "unread reply", the card has "Read its reply", which opens the chat; only that marks it as read. Not one word of the reply is in the Office. Looking back there are no letters: what was unread then isn't kept.
+- **"Whole office" on a phone goes from the whole width to all the rooms, and back.** All the rooms means the smallest size, one screen point per pixel: at 390 x 844 all the Bots of a normal day are in sight.
 
 ## Limits
 
@@ -44,5 +47,6 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
 - A person at the meeting table can stand in front of part of the board.
 - In the scene a failed job shows for an hour, then the Bot rests; the head and its card keep it. A retry of the model's API shows as work, not as a limit.
 - Tokens of a job are known when it ends. The context is known for Claude only, with no percentage: its size isn't.
+- On a phone lower than 844 points the last rooms stay under the tools even at the smallest size: smaller, the names would cover each other.
 - 17 desks (20 on a phone). More Bots than that stay in the lounge, and beyond its 7 places they stand on the same spot; "Everyone" lists them all.
 - With one harness that doesn't tell the end of a tool, its last word would stay until the next one.

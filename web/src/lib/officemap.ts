@@ -25,7 +25,7 @@ export const ROOMS: Record<RoomId, { name: string; floor: string; paint: string 
 // [room, cells wide, free on the left, free on the right]: the free side is where the door comes down
 const LAYOUTS: Record<Kind, { cols: number; bands: [number, ...[RoomId, number, number?, number?][]][]; doors: number[][] }> = {
   wide: { cols: 31, bands: [[8, ["direction", 9], ["development", 13], ["server", 9]], [7, ["meeting", 10], ["lounge", 12], ["homelab", 9]], [7, ["creative", 10], ["business", 11, 28], ["open", 10, 0, 28]]], doors: [[11, 21], [11.1, 29.9]] },
-  tall: { cols: 18, bands: [[8, ["direction", 9], ["server", 9]], [8, ["development", 18, 28]], [7, ["lounge", 18]], [8, ["meeting", 9], ["homelab", 9]], [8, ["creative", 9, 0, 28], ["business", 9]], [8, ["open", 18, 28]]], doors: [[1.1], [1, 17], [0.9], [7.9], [1.1]] },
+  tall: { cols: 18, bands: [[8, ["direction", 9], ["server", 9]], [8, ["development", 18, 28]], [8, ["lounge", 18]], [8, ["meeting", 9], ["homelab", 9]], [8, ["creative", 9, 0, 28], ["business", 9]], [8, ["open", 18, 28]]], doors: [[1.1], [1, 17], [0.9], [7.9], [1.1]] },
 };
 export function build(kind: Kind): Building {
   const L = LAYOUTS[kind], rooms: Room[] = [], seats: Seat[] = [], spots: Place[] = [], things: Thing[] = [], tells: Spot[] = [], aisles: number[] = [];
@@ -48,8 +48,9 @@ export function build(kind: Kind): Building {
         const room = r.W - 12 - left - right, n = Math.floor(room / 46), pitch = room / n, top = r.F + (h === 8 ? 37 : 28), x0 = r.X + 6 + left, gap = (i: number) => 6 + left + pitch * i;
         for (let i = 0; i < n; i++) { const cx = Math.round(x0 + pitch * (i + 0.5)); seats.push({ room: id, band, x: cx - 9, y: top + 7, via: Math.round(Math.max(r.X + 10, x0 + pitch * i)), top, desk: cx - 22 }); things.push({ name: "desk", x: cx - 22, y: top + 21, w: 0, h: 0, seat: seats.at(-1) }); }
         const low = h === 8 ? 92 : 77;
-        if (id === "direction") { put("shelf", gap(1) - 18, 14, "#done"); put("plant", 6, low); }
-        if (id === "development") { for (let i = 1; i < n; i++) if (i % 2) put("plant", gap(i) - 9, 10); else put("cabinet", gap(i) - 9, 10); }
+        if (id === "direction") { put("shelf", gap(1) - 18, 14, "#done"); put("plant", -24, low); } // not on the left: the name of who leads is there
+        if (id === "development" && !band) { put("plant", 53, 10); put("cabinet", 135, 10); } // between its windows
+        else if (id === "development") { for (let i = 1; i < n; i++) if (i % 2) put("plant", gap(i) - 9, 10); else put("cabinet", gap(i) - 9, 10); }
         if (id === "server") { put("rack", 2, 17); put("rack", gap(1) - 23, 17, "#system"); put("rack", gap(1) - 1, 17, "#system"); put("rack", r.W - 25, 17); put("battery", -26, low, "#quota"); }
         if (id === "homelab") { put("house", gap(1) - 21, 12, "#backup"); put("lamp", 4, 12); put("cactus", -20, low); }
         if (id === "creative") { put("plotter", gap(1) - 20, 10); put("easel", 6, 10); if (r.W > 150) put("plant", -28, 11); }

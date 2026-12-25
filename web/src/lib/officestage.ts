@@ -1,6 +1,6 @@
 // The only file of the Office (ADR 0030) that touches the canvas and time. It draws the whole office at 1:1; pan and zoom are CSS, so moving the view draws nothing.
 // Frames per second: 30 while somebody walks or a drone flies, 8 while somebody works, 2 with everybody idle, 0 when hidden, asleep, offline or saving power.
-import { cached, canvas, drone, FEET, folder, furn, person, screen, type Arms, type Eyes, type Face, type Paint, type Pic, type Pose } from "./officeart.ts";
+import { cached, canvas, drone, envelope, FEET, folder, furn, person, screen, type Arms, type Eyes, type Face, type Paint, type Pic, type Pose } from "./officeart.ts";
 import { boardOf, build, EDGE, paintBuilding, paintWindow, route, windowsOf, type Building, type Kind, type Light, type Place, type Seat } from "./officemap.ts";
 import { deptOf, places, resting, seating, type Link, type State, type Status } from "./office.ts";
 import type { Bot } from "./types.ts";
@@ -25,7 +25,7 @@ const dot = (r: Paint, x: number, y: number, n: number, c: string) => { r(x - 1,
 
 export interface Walker { b: Bot; at: Place; x: number; y: number; band: number; path: [number, number][] | null; face?: Face; i: number; spr?: Pic; top: number }
 interface Flight { a: Walker; b: Walker; color: string; t: number }
-export interface Scene { bots: Bot[]; st: Record<string, Status>; wires: Link[]; /** The Bot on Night Shift. */ night: string | null; light: Light; t: number; /** What the battery and the board show: the part left (null: not known), and the colour of who each waiting job is for. */ quota: number | null; queue: string[] }
+export interface Scene { bots: Bot[]; st: Record<string, Status>; wires: Link[]; /** The Bot on Night Shift. */ night: string | null; light: Light; t: number; /** What the battery and the board show: the part left (null: not known), and the colour of who each waiting job is for. */ quota: number | null; queue: string[]; /** Who wrote to you, and you haven't read it. */ mail: string[] }
 
 export class Stage {
   map!: Building;
@@ -59,7 +59,7 @@ export class Stage {
       if (w.at === to) return;
       Object.assign(w, walk ? { path: route(this.map, w.path ? { x: w.x, y: w.y, band: w.band } : w.at, to) } : { x: to.x, y: to.y }, { at: to, band: to.band });
     });
-    const key = JSON.stringify([s.light, s.night, Math.ceil((s.quota ?? 0) * 8), s.queue, s.wires, this.calm, this.links, this.pick, s.bots.map((b) => [b.id, b.name, b.color, b.shape, b.primary, s.st[b.id].st, s.st[b.id].on, this.#at[b.id].x, this.#at[b.id].y])]);
+    const key = JSON.stringify([s.light, s.night, Math.ceil((s.quota ?? 0) * 8), s.queue, s.mail, s.wires, this.calm, this.links, this.pick, s.bots.map((b) => [b.id, b.name, b.color, b.shape, b.primary, s.st[b.id].st, s.st[b.id].on, this.#at[b.id].x, this.#at[b.id].y])]);
     if (key !== this.#key) { this.#key = key; this.kick(); }
     this.onmove();
   }
@@ -130,6 +130,7 @@ export class Stage {
     if (dark) for (const t of map.things) if (t.y - t.h < 26 && !t.seat) put(this.#dim(t.name, dark), t.x, t.y - t.h);
     if (s.light === "night") this.#moon(r);
     for (const [seat, w, st] of lit) put(screen(st, beat + w.i), seat.desk + 23, seat.top - 13);
+    for (const [seat, w] of owner) if (s.mail.includes(w.b.id)) put(envelope(), seat.desk + 4, seat.top - 1); // after the dark, like the screens: it must be seen at night too
     // the screen lights the face, and only the face: a larger box would cut headphones and hair in two
     if (dark) for (const w of walkers) if (!resting(this.#st(w)) && w.face !== "back") { const y = Math.round(w.top) - FEET; g.drawImage(w.spr!, 10, 16, 12, 9, Math.round(w.x) - 6, y + 16, 12, 9); }
     for (const w of walkers) this.#air(w, beat, r);
@@ -207,7 +208,7 @@ export class Stage {
 /** The view over the drawing. Zooming goes by whole device pixels per pixel of it; only the whole wide office takes any size, to fill the window. */
 export class Camera {
   k = 0; x = 0; y = 0;
-  /** Nobody moved it since `fit()`: a window of another size fits it again. */ #whole = false;
+  /** Nobody moved it since `fit()`: a window of another size fits it again. */ #whole = false; #small = false;
   /** Past its edge, so that the card doesn't cover the Bot it is about. */
   #cover: { x: number; y: number } | null = null;
   constructor(private box: HTMLElement, private world: HTMLElement, private stage: Stage, private onzoom: () => void) {}
@@ -229,13 +230,15 @@ export class Camera {
   pan(dx: number, dy: number, ease = false) { this.#whole = false; this.#cover = null; this.x += dx; this.y += dy; this.put(ease); }
   /** Brings a point of the drawing to the middle. */
   center(x: number, y: number) { this.#whole = false; this.#cover = null; this.x = this.box.clientWidth / 2 - x * this.s; this.y = this.box.clientHeight / 2 - y * this.s; this.put(true); }
-  /** The whole office; on a phone its whole width. Too wide for that: from its left side, where the rooms' signs are. */
-  fit() {
+  /** At its smallest: on a phone, all the rooms and not only their whole width. */
+  get least() { return this.k <= this.range[0]; }
+  /** The whole office; on a phone its whole width, or with `small` as many rooms as fit. Too wide for that: from its left side, where the rooms' signs are. */
+  fit(small = false) {
     const W = this.box.clientWidth, H = this.box.clientHeight, { width, height } = this.stage.el, d = devicePixelRatio || 1, tall = this.stage.map.kind === "tall", across = (W / (width - 2 * EDGE)) * d, whole = Math.floor(across);
-    this.#whole = true; this.#cover = null; this.k = Math.max(this.range[0], tall ? (whole / d < 1.3 ? Math.round(across) : whole) : Math.max(Math.ceil(1.5 * d), Math.min(this.range[1], Math.min(W / (width - 2 * EDGE), (H - 12) / (height - 36)) * d)));
-    this.x = tall ? Math.max((W - width * this.s) / 2, -EDGE * this.s) : (W - width * this.s) / 2; this.y = tall ? 12 : Math.max(H - height * this.s, -EDGE * this.s); this.put(); this.onzoom();
+    this.#whole = true; this.#small = small; this.#cover = null; this.k = Math.max(this.range[0], tall ? (small ? 0 : whole / d < 1.3 ? Math.round(across) : whole) : Math.max(Math.ceil(1.5 * d), Math.min(this.range[1], Math.min(W / (width - 2 * EDGE), (H - 12) / (height - 36)) * d)));
+    this.x = tall ? Math.max((W - width * this.s) / 2, -EDGE * this.s) : (W - width * this.s) / 2; this.y = tall && !small ? 12 : tall ? -EDGE * this.s : Math.max(H - height * this.s, -EDGE * this.s); this.put(); this.onzoom();
   }
-  resize() { if (this.#whole) this.fit(); else this.put(); }
+  resize() { if (this.#whole) this.fit(this.#small); else this.put(); }
   uncover() { if (this.#cover) { this.#cover = null; this.put(true); } }
   /** Moves as little as it takes to show a Bot, or a thing, beside the card. */
   look(id: string) {

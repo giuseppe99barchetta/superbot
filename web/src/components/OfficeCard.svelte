@@ -76,7 +76,7 @@
   const unsent = $derived(b ? store.unsentNotes(b, jobs) : []);
   // Buttons come under the finger when the card opens, a question comes or goes, a job starts or ends. A tap meant for what was
   // there before (the second of a double tap on the person) does nothing; a focus that was on what went away goes to the title.
-  const hold = new Hold(), acts = $derived([gone, ...cards.map((c) => c.id), ...jobs.map((j) => j.key), ...fell.map((j) => j.key)].join()); // gone: back to now, Stop comes under the finger
+  const hold = new Hold(), acts = $derived([gone, ...cards.map((c) => c.id), ...jobs.map((j) => j.key), ...fell.map((j) => j.key), !!b?.unread].join()); // gone: back to now, Stop comes under the finger
   let doing = $state<HTMLElement>(), said = $state("");
   let inside = false; // the last focus was in there: a button that is off, or gone, has already lost it
   $effect.pre(() => {
@@ -179,6 +179,7 @@
         {#each cards as c (c.id)}<QuestionCard botId={id} id={c.id} q={c} at={d.now.open.find((x) => x.id === c.id)?.at}
           pile={{ off: offline || (!!c.approval && !store.password), ready: () => !hold.on, send: (k) => answer(c, k), dismiss: () => store.dismissCard(id, c.id) }} />{/each}
         {#if !store.password && cards.some((c) => c.approval)}<p class="dim">This server has no password, so approvals are answered in Telegram.</p>{/if}
+        {#if b.unread}<div><button type="button" class="btn" aria-disabled={hold.on} onclick={() => { if (!hold.on) move("view", () => store.openChat(b.id)); }}><Icon name="chat" />Read its reply</button></div>{/if}
         {#each jobs as j (j.key)}
           {#if jobs.length > 1}<h3>{chat(j)}</h3><p class="dim does">{STATES[jobState(j, b, d)][1]}</p>{/if}
           <RunActs {j} bot={b} title={title(j)} hold={hold.on} />

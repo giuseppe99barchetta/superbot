@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { at, jobs } from "./bridge.ts";
 import { botState } from "./store.svelte.ts";
-import { bubble, called, craft, deptOf, failures, heard, HOLD, inFull, links, noteRun, passage, places, seating, STATES, statusOf, urgent, wake, word, type Data, type Status } from "./office.ts";
+import { bubble, called, craft, deptOf, failures, heard, HOLD, inFull, lasting, links, LONG, noteRun, passage, places, seating, STATES, statusOf, urgent, wake, word, type Data, type Status } from "./office.ts";
 import { sign } from "./officeart.ts";
 import type { Seat, Place } from "./officemap.ts";
 import type { Bot, Day, Task } from "./types.ts";
@@ -15,6 +15,14 @@ const data = (bots: Bot[], tasks: Task[] = [], o: Partial<Data> & { runs?: Day["
 const st = (b: Bot, tasks: Task[] = [], o: Partial<Data> & { runs?: Day["runs"] } = {}) => statusOf(b, data([b], tasks, o));
 const doing = (does: string, since = T - 5000) => ({ does, since, seen: since });
 const done = (o: Partial<Task> = {}) => task({ status: "done", finishedAt: T - 5000, ...o });
+
+test("how long is told only after a quarter of an hour of the same work, never of a rest or an end", () => {
+  const s = (st: Status["st"], since: number | null): Status => ({ st, since, job: null, others: [] });
+  assert.equal(lasting(s("testing", T - LONG + 1), T), ""); assert.equal(lasting(s("testing", T - LONG), T), "15m");
+  assert.equal(lasting(s("waiting_user", T - 48 * 60_000), T), "48m"); assert.equal(lasting(s("waiting_agent", T - 66 * 60_000), T), "1h 6m");
+  for (const st of ["idle", "offline", "error", "completed"] as const) assert.equal(lasting(s(st, T - 2 * LONG), T), "", st);
+  assert.equal(lasting(s("limited", null), T), "");
+});
 
 test("a word of the server becomes a state; an unknown one is never coding", () => {
   assert.equal(word("browsing"), "reading"); assert.equal(word("something new"), "terminal"); assert.equal(word("toString"), "terminal");

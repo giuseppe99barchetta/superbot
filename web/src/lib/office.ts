@@ -3,7 +3,7 @@
 import type { Job, Now } from "./bridge.ts";
 import type { Bot, Task, TaskStatus } from "./types.ts";
 import type { Place, RoomId, Seat } from "./officemap.ts";
-import { hhmm } from "./format.ts";
+import { hhmm, shortly } from "./format.ts";
 
 /** [on the bubble, in the card] */
 export const STATES = {
@@ -21,7 +21,7 @@ export interface Data { bots: Bot[]; tasks: Task[]; now: Now; doing: Record<numb
 export interface View { d: Data; /** On show, the primary first. */ bots: Bot[]; st: Record<string, Status>; wires: Link[]; night: { bot: string | null; title: string } | null; /** Looking back (replay.ts). */ past?: { name: string; walk: boolean; moves: Moved[] } }
 export interface Status { st: State; since: number | null; /** What it works on; null: nothing, or not read yet. */ job: Job | null; last?: Job; /** What its other runs do at the same time, one each. */ others: State[]; until?: number; on?: string; error?: string }
 
-export const HOLD = 900, DONE_FOR = 60_000, SEND_FOR = 2600, FAILED_FOR = 3_600_000, LOUNGE_AFTER = 600_000;
+export const HOLD = 900, DONE_FOR = 60_000, SEND_FOR = 2600, FAILED_FOR = 3_600_000, LOUNGE_AFTER = 600_000, LONG = 900_000;
 
 /** The next word of a run. Most tools last less than a blink: such a word stays HOLD, or it would only flicker. */
 export function heard(old: Doing | undefined, e: { does: string; since: number }, t: number): Doing {
@@ -90,6 +90,9 @@ const name = (d: Pick<Data, "bots">, id: string) => d.bots.find((b) => b.id === 
 export const called = (b: Pick<Bot, "name" | "person">) => (b.person ? `${b.person} · ${b.name}` : b.name);
 export const bubble = (s: Status, d: Pick<Data, "bots">) => (s.st === "limited" ? `Until ${hhmm(s.until!)}` : s.on ? `Waits for ${name(d, s.on)}` : STATES[s.st][0]);
 export const inFull = (s: Status, d: Pick<Data, "bots">) => (s.st === "limited" ? `Out of usage until ${hhmm(s.until!)}` : s.on ? `Waiting for ${name(d, s.on)}` : STATES[s.st][1]);
+
+/** How long it has been at the same word, or waiting, once that is long: who may be stuck shows without opening ten cards. Only the time, no judgement. */
+export const lasting = (s: Status, t: number) => (s.since === null || t - s.since < LONG || resting(s.st) || s.st === "error" || s.st === "completed" ? "" : shortly(t - s.since));
 
 /** The run of a job at work that a note can go to; null: this Bot can't take one now, so what you write is a message. */
 export function noteRun(b: Pick<Bot, "run" | "steers">, j: Job, tasks: Task[]): number | null {

@@ -5,7 +5,7 @@
   import { MediaQuery } from "svelte/reactivity";
   import { store, botState, EVERYONE } from "../lib/store.svelte.ts";
   import { at, jobs, merge } from "../lib/bridge.ts";
-  import { bubble, deptOf, failures, links, noteRun, passage, statusOf, wake, type Data, type Status, type View, STATES } from "../lib/office.ts";
+  import { bubble, deptOf, failures, lasting, links, noteRun, passage, statusOf, wake, type Data, type Status, type View, STATES } from "../lib/office.ts";
   import { due, things, tightest } from "../lib/officethings.ts";
   import { health } from "../lib/health.svelte.ts";
   import { sign } from "../lib/officeart.ts";
@@ -48,6 +48,7 @@
   // The things that say something true (ADR 0030): from what the app reads anyway, and the routines, read again when one is due.
   const about = $derived(view ? things(view, { board: !!store.board, health: offline ? null : health.data, limits: store.limits, plans: store.plans }) : []);
   const pinned = $derived(about.find((x) => x.id === "#queue")?.rows.map((r) => view!.d.bots.find((b) => b.id === view!.d.tasks.find((k) => k.id === r.task)?.bot)?.color ?? "#6a6577") ?? []);
+  const mail = $derived(view && !view.past ? view.bots.filter((b) => b.unread).map((b) => b.id) : []); // looking back: what was unread then isn't kept
   const shown = $derived(!!view && !!store.peek && (store.peek === EVERYONE || !!view.st[store.peek] || about.some((x) => x.id === store.peek)));
   let asked = Date.now(); // at most once a minute: the server's clock may be behind this one, and would give the same time again
   $effect(() => { void clock; const t = Date.now(); if (!frozen && t - asked > 60_000 && (!store.plans || due(store.plans) < t - 5000)) { asked = t; void store.fetchPlans(); } });
@@ -107,7 +108,7 @@
     if (!stage || !map) return;
     Object.assign(stage, { still: held, calm: rests, links: lines, pick: store.peek });
     if (!view) return;
-    stage.set({ bots: view.bots, st: view.st, wires: view.wires, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned }, !fresh && (!view.past || view.past.walk));
+    stage.set({ bots: view.bots, st: view.st, wires: view.wires, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, mail }, !fresh && (!view.past || view.past.walk));
     // A passage is shown once, and only if it happened while you were looking.
     if (view.past) { if (view.past.walk && !fresh && view.d.t !== flown) for (const m of view.past.moves) { const way = passage(m, view.d.tasks); if (way) stage.fly(...way); } flown = view.d.t; }
     if (frozen || view.past) store.moved = [];
@@ -170,15 +171,17 @@
     else if (!main?.contains(e.target as Node)) return; // single keys only with the focus in here (WCAG 2.1.4)
     else if (e.key === "+" || e.key === "=") cam?.zoom(1);
     else if (e.key === "-") cam?.zoom(-1);
-    else if (e.key === "0") cam?.fit();
+    else if (e.key === "0") whole();
   }
+  /** On a phone it goes from the whole width to all the rooms, and back. */
+  const whole = () => cam?.fit(map?.kind === "tall" && !cam.least);
   /** Where there is no Fullscreen API (iPhone) the view covers the window. */
   async function fullscreen() {
     if (document.fullscreenElement) return void document.exitFullscreen();
     if (full) { full = false; return; }
     try { await main!.requestFullscreen(); } catch { full = true; }
   }
-  const age = (s: Status) => (s.since && s.st !== "idle" ? `, ${shortly(view!.d.t - s.since)}` : "");
+  const age = (s: Status) => (s.since && s.st !== "idle" && !lasting(s, view!.d.t) ? `, ${shortly(view!.d.t - s.since)}` : "");
 </script>
 
 {#snippet tools()}
@@ -187,7 +190,7 @@
       <hr />
       <button type="button" class="btn-icon wide" aria-label="Zoom out" title="Zoom out" disabled={zoom[0] <= zoom[1]} onclick={() => cam?.zoom(-1)}><Icon name="minus" /></button>
       <button type="button" class="btn-icon wide" aria-label="Zoom in" title="Zoom in" disabled={zoom[0] >= zoom[2]} onclick={() => cam?.zoom(1)}><Icon name="plus" /></button>
-      <button type="button" class="btn-icon" aria-label="Whole office" title="Whole office" onclick={() => cam?.fit()}><Icon name="fit" /></button>
+      <button type="button" class="btn-icon" aria-label="Whole office" title="Whole office" aria-pressed={map?.kind === "tall" ? zoom[0] <= zoom[1] : undefined} onclick={whole}><Icon name="fit" /></button>
       <hr />
       <button type="button" class="btn-icon" aria-label="Lines between Bots" title="Lines between Bots" aria-pressed={lines} onclick={() => (lines = !lines)}><Icon name="links" /></button>
       <button type="button" class="btn-icon" aria-label="Low power" title={still ? "Low power: animations are off on this device" : "Low power"} aria-pressed={calm} disabled={still} onclick={() => { saving = !saving; said = saving ? "Low power on: the office moves only when something changes" : "Low power off"; }}><Icon name="battery" /></button>
@@ -221,14 +224,14 @@
           </li>{/each}
       </ul>
       <ul aria-label="Bots in the office">
-        {#each (map && view?.bots) || [] as b (b.id)}{@const s = view!.st[b.id]}{@const word = bubble(s, view!.d)}
+        {#each (map && view?.bots) || [] as b (b.id)}{@const s = view!.st[b.id]}{@const word = bubble(s, view!.d)}{@const long = lasting(s, view!.d.t)}
           <li data-id={b.id} class:is-over={over === b.id} {@attach (el) => { li[b.id] = el; untrack(place); return () => { delete li[b.id]; }; }}>
             <button type="button" class="bot" data-st={s.st} aria-expanded={store.peek === b.id}>
               <span class="nm">{#if b.person}{@const [first, ...more] = b.person.split(" ")}<b>{first}{#if more.length}<span class="more">{" "}{more.join(" ")}</span>{/if}</b>{/if}<span>{b.name}<span class="sr-only">, </span></span></span>
-              <span class="bub-wrap">{#if word}<span class="bub"><svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(s.st)} /></svg><b>{word}</b>
+              <span class="bub-wrap">{#if word}<span class="bub"><svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(s.st)} /></svg><span><b>{word}</b>{#if long}{" "}<span class="long">{long}</span>{/if}</span>
                 {#each s.others.slice(0, s.others.length > 2 ? 1 : 2) as o, i (i)}<svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(o)} /></svg><b>{STATES[o][0]}</b>{/each}
                 {#if s.others.length > 2}<span class="num">+{s.others.length - 1}</span>{/if}</span>{/if}</span>
-              <span class="sr-only">{word ? "" : "Idle"}{age(s)}. {ROOMS[deptOf(b)].name}</span>
+              <span class="sr-only">{word ? "" : "Idle"}{age(s)}{mail.includes(b.id) ? ", unread reply" : ""}. {ROOMS[deptOf(b)].name}</span>
             </button>
           </li>{/each}
       </ul>
@@ -291,6 +294,7 @@
   /* No room for the role or the state: only out of sight. A Bot is called by its button's own words, so the screen and a voice always agree. */
   .of-stage:global([data-tiny]) .nm b + span, .of-stage:global([data-small]) li:global([data-spot]) .nm b + span,
   .of-stage:global([data-small]) .bot:not([data-st="waiting_user"], [data-st="error"], [aria-expanded="true"]) .bub b { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .of-stage:global([data-tiny]) .bot:not([data-st="waiting_user"], [aria-expanded="true"]) .long { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .of-stage:global([data-small]) .bub { padding-inline: 6px; }
   /* A thing is mute until you point at it, reach it, open its card, or something is wrong. The label is always there for who listens. */
   li:has(.thing:is(:hover, :focus-visible, [aria-expanded="true"])) { z-index: 4; }

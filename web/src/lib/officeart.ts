@@ -173,6 +173,8 @@ export const sign = (k: string) => (SIGNS[k] ?? []).flatMap((row, y) => [...row]
 
 // ---------- Things that are not Bots: courier drone, folder, small effects ----------
 export const folder = (color: string, ghost: boolean) => cached(`folder-${color}-${ghost}`, () => sprite(13, 10, (r) => { if (ghost) { r(1, 2, 11, 7, "#cfcad6"); r(2, 3, 9, 5, "#8d8899"); } else { r(2, 1, 5, 2, mix(color, INK, 0.2)); r(1, 3, 11, 6, color); r(2, 2, 9, 2, "#ffffff"); r(1, 3, 11, 1, mix(color, "#ffffff", 0.4)); r(1, 8, 11, 1, mix(color, INK, 0.25)); } }, mix(color, INK, 0.75)));
+/** A letter for you. */
+export const envelope = () => cached("envelope", () => sprite(15, 11, (r) => { r(1, 1, 13, 9, "#fffdf8"); for (let i = 0; i < 5; i++) { r(2 + i, 2 + i, 1, 1, "#8d8899"); r(12 - i, 2 + i, 1, 1, "#8d8899"); } r(6, 5, 3, 3, "#e5484d"); }));
 export const drone = (beat: number) => cached(`drone-${beat}`, () => sprite(24, 12, (r) => { r(7, 5, 10, 5, "#efece6"); r(7, 9, 10, 1, "#b9b4c2"); r(9, 6, 6, 3, "#14121c"); r(10, 7, 1, 1, "#7fe3f2"); r(13, 7, 1, 1, "#7fe3f2"); r(4, 5, 3, 1, "#6a6577"); r(17, 5, 3, 1, "#6a6577"); r(4, 3, 1, 2, "#6a6577"); r(19, 3, 1, 2, "#6a6577"); r(beat ? 1 : 3, 2, beat ? 7 : 3, 1, "#c9c4d4"); r(beat ? 16 : 18, 2, beat ? 7 : 3, 1, "#c9c4d4"); }));
 
 // ---------- Furniture ----------

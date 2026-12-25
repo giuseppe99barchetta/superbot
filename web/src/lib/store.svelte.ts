@@ -40,6 +40,11 @@ const ls = {
   get(k: string): string | null { try { return localStorage.getItem(k); } catch { return null; } },
   set(k: string, v: string | null) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* not kept */ } },
 };
+/** Of this tab only: another window may stay on another view. */
+const tab = {
+  get(): string | null { try { return sessionStorage.getItem("view"); } catch { return null; } },
+  set(v: string) { try { sessionStorage.setItem("view", v); } catch { /* not kept */ } },
+};
 const isPhone = () => typeof matchMedia === "function" && matchMedia("(max-width: 720px)").matches;
 /** 0 the list, 1 a view, 2 the panel or the screen over it. Phone only. */
 const depth = (): number => hist.state?.depth || 0;
@@ -622,6 +627,7 @@ export class Store {
     this.#loadRetry = setTimeout(() => this.load(), 2000);
   };
 
+  #reopen: string | null = null; // a wide window has no history entries: the view it had before a reload
   async load() {
     clearTimeout(this.#loadRetry);
     this.#waiting.length = 0; // older than what comes now
@@ -661,7 +667,12 @@ export class Store {
       this.activeId = this.bot(this.activeId)?.id ?? this.primary?.id ?? null;
       void this.sendOldProjects();
       if (this.phone) this.followHistory(); // a reload keeps its entry
-      else if (depth()) hist.go(-depth());
+      else {
+        if (depth()) hist.go(-depth());
+        const v = this.#reopen;
+        this.#reopen = null; // once: a start may load twice, and by the second the user may have gone elsewhere
+        if (this.view === "chat" && (v === "bridge" || v === "office" || v === "workspace" || v === "search")) this.go(v === "office" && !this.office ? "bridge" : v);
+      }
     }
     if (this.#toOpen) this.openChat(this.#toOpen);
     else if (first || !this.bot(this.activeId)) await this.open(this.activeId);
@@ -1541,7 +1552,9 @@ export class Store {
     this.focused = document.hasFocus();
     if (this.phone && depth()) this.pane = "main"; // a reload starts where it was
     nav.sentinel();
+    this.#reopen = tab.get();
     $effect.root(() => {
+      $effect(() => { if (this.syncedAt) tab.set(this.view); }); // not before the first load: it reads what was there
       $effect(() => {
         const n = this.attentionCount;
         document.title = n ? `(${n}) SuperBot` : "SuperBot";
