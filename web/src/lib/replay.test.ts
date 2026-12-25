@@ -31,6 +31,12 @@ test("a run whose words weren't kept is at work, never at something", () => {
   const chat = (b: string) => ({ bot: b, run: null, from: m(10), to: m(60), costUsd: null, thread: null, failed: false }), old = past(of, [], day({ runs: [chat("dev"), chat("rev")] }));
   assert.deepEqual(["dev", "rev"].map((b) => [st(old, b, 30).st, st(old, b, 30).since]), [["working", m(10)], ["working", m(10)]], "a chat run from before they had a number");
 });
+test("a dismissed failure isn't in the replay, the work is", () => {
+  const p = past(of, [task(1, "dev", 10, 60, { status: "failed", dismissed: true }), task(2, "rev", 20, 60, { status: "failed" })], day());
+  assert.deepEqual(p.log.map((e) => `${e.bot} ${e.kind}`).sort(), ["dev start", "rev fail", "rev start"]);
+  assert.deepEqual([st(p, "dev", 30).st, st(p, "dev", 60).st, st(p, "rev", 60).st], ["working", "idle", "error"]);
+  assert.deepEqual(office(p, bots, bots, m(80), false).d.now.ended.map((j) => j.task), [2]);
+});
 test("where you were needed, what failed, and night work", () => {
   const card = { id: 7, bot: "dev", kind: "approval" as const, title: "Drop it?", at: m(20), thread: 1, answer: "Yes", answeredAt: m(30) };
   const p = past(of, [task(1, "dev", 10, 60, { status: "failed", error: "Broke\nmore", night: 4 })], day({ cards: [card] }));

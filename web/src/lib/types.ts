@@ -33,6 +33,7 @@ export interface Bot {
   working: boolean; // its chat runs
   active: number; // chat + tasks running
   attention?: "wait" | "err"; // a card waits for the user, or the last answer was an error
+  failed?: { run: number; at: number }; // that error, unless it was dismissed in the Office; an older server leaves it out
   pending: PendingCard[];
   status?: string; // while working
   does?: string; // while working: what its chat run does, one word of server/src/activity.rs, and since when; an older server leaves both out
@@ -114,7 +115,7 @@ export interface DayCard {
   answeredAt?: number; expiredAt?: number; closedAt?: number; // none of the three: still open
 }
 export interface Day {
-  runs: { bot: string; run?: number | null; from: number; to: number | null; costUsd: number | null; thread: number | null; failed: boolean }[];
+  runs: { bot: string; run?: number | null; from: number; to: number | null; costUsd: number | null; thread: number | null; failed: boolean; /** Its failure was taken out of the Office; an older server leaves it out. */ dismissed?: boolean }[];
   cards: DayCard[];
   activity?: [run: number, does: string, at: number][]; // only when asked for
 }
@@ -162,6 +163,7 @@ export interface Task {
   kind?: string | null; // --kind, for the router
   night?: number | null; // the night job it does
   verdict?: { code: string; note: string } | null; // of a step of a line (ADR 0033); an older server leaves it out
+  dismissed?: boolean; // its failure was taken out of the Office; an older server leaves it out
   route?: TaskRoute | null; // how the router picked its model; null/absent = it didn't
 }
 /** The fields after `step` come from router v2; null on a v1 decision, absent on an older server. */
@@ -389,6 +391,7 @@ export type ServerEvent =
   | { type: "activity"; bot: string; run: number; task: boolean; does: string; since: number }
   | { type: "harness_paused"; harness: string; until: number | null }
   | { type: "task"; id: number; bot: string; status: TaskStatus; thread?: number }
+  | { type: "dismissed" } // failures were taken out of the Office
   | { type: "taskDraft"; id: number; bot: string; text: string }
   | { type: "budget"; botId: string; spentUsd: number; budgetUsd: number }
   | { type: "routine"; botId: string; id: string; enabled: boolean | null }

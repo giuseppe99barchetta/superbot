@@ -1,7 +1,7 @@
 // What each Bot does in the Office (ADR 0030), as plain functions of (data, time): no DOM, no timer, no LLM. Nothing is guessed: no data, no state.
 // Who works, and what came before, is the Bridge's own answer (bridge.ts); here it only gets a place and a pose.
 import type { Job, Now } from "./bridge.ts";
-import type { Bot, Task, TaskStatus } from "./types.ts";
+import type { Bot, Day, Task, TaskStatus } from "./types.ts";
 import type { Place, RoomId, Seat } from "./officemap.ts";
 import { hhmm, shortly } from "./format.ts";
 
@@ -51,7 +51,7 @@ function says(doing: Doing | undefined, job: Job | null, b: Bot, d: Data): [Stat
 }
 export const jobState = (j: Job, b: Bot, d: Data): State => says(d.doing[j.run ?? b.run ?? 0], j, b, d)[0];
 
-/** First match wins: offline, you, a meeting, work, limit, error, done, idle. The same order as botState, so the Office never says otherwise. */
+/** First match wins: offline, you, a meeting, work, limit, error, done, idle. The same order as botState, but a failure is told for an hour, not until the next answer. */
 export function statusOf(b: Bot, d: Data): Status {
   const mine = d.now.bots[b.id], { t } = d, last = mine?.last;
   // Its turn in a meeting is no work of its own: with nothing else to do it sits there also between its turns.
@@ -75,10 +75,14 @@ export function statusOf(b: Bot, d: Data): Status {
   }
   if ((d.paused[b.harness] ?? 0) > t) return is("limited", null, { until: d.paused[b.harness] });
   const fresh = (ms: number) => !!last && last.end! > t - ms, failed = last?.st === "fail";
-  if (b.attention === "err" || (failed && fresh(FAILED_FOR))) return is("error", failed ? last.end : null, { error: (failed && last.error?.split("\n")[0]) || undefined });
+  if (failed && fresh(FAILED_FOR)) return is("error", last.end, { error: last.error?.split("\n")[0] || undefined });
   if (last?.st === "done" && fresh(d.doneFor ?? DONE_FOR)) return is("completed", last.end);
   return is("idle", job ? t : last?.end ?? null); // a job still there: it just ended, and the list is being read again
 }
+
+/** The chat runs of the day, and the last failure of a chat when it isn't one of them: it never started, or the day is still being read. */
+export const chatRuns = (runs: Day["runs"], bots: Bot[]): Day["runs"] =>
+  [...runs, ...bots.flatMap(({ id, failed: f }) => (f && !runs.some((r) => r.bot === id && r.run === f.run && r.failed) ? [{ bot: id, run: f.run, from: f.at, to: f.at, costUsd: null, thread: null, failed: true }] : []))];
 
 /** The tasks that failed, of who is on show, the last one first. By the Bridge's count: an answer in the chat isn't one. */
 export const failures = (now: Pick<Now, "ended">, bots: Bot[]) => now.ended.filter((j) => j.st === "fail" && j.task !== null && bots.some((b) => b.id === j.bot));

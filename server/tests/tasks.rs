@@ -10232,6 +10232,54 @@ fn a_person_name_is_the_users_and_only_for_show() {
     assert!(shown(&a)["person"].is_null());
 }
 
+/// ADR 0030: a failure taken out of the Office is marked for every page, also after a restart; the task and the chat stay, and a new failure isn't.
+#[test]
+fn a_failure_is_dismissed_by_the_user_only_and_nothing_is_lost() {
+    let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let (a, b) = (s.bot("Ann"), s.bot("Ben"));
+    let bearer = bot_auth(&s);
+    s.script(&b, r#"case "$PROMPT" in *fine) say ok;; *) echo nope >&2; exit 1;; esac"#);
+    let fail = |s: &Server, text: &str| { let id = task_id(&s.ok(&a, &["delegate", "Ben", text])); s.idle(); assert_eq!(s.task(id).0, "failed"); id };
+    let (one, two) = (fail(&s, "one"), fail(&s, "two"));
+    let chat = s.user(&b, "hello");
+    s.idle();
+    let marked = |s: &Server| { let mut l: Vec<i64> = s.json("GET", "/api/tasks?all=1", Value::Null).as_array().unwrap().iter().filter(|t| t["dismissed"] == true).map(|t| t["id"].as_i64().unwrap()).collect(); l.sort(); l };
+    let run = |s: &Server| s.json("GET", "/api/day", Value::Null)["runs"].as_array().unwrap().iter().find(|r| r["run"] == json!(chat)).unwrap().clone();
+    let bot = |s: &Server| s.json("GET", "/api/bots", Value::Null).as_array().unwrap().iter().find(|x| x["id"] == json!(b)).unwrap().clone();
+    assert_eq!((marked(&s), &run(&s)["failed"], &run(&s)["dismissed"]), (vec![], &json!(true), &json!(false)));
+    assert_eq!((&bot(&s)["failed"]["run"], &bot(&s)["attention"]), (&json!(chat), &json!("err")));
+
+    let path = "/api/failed/dismiss";
+    let of = |runs: &[i64]| json!({ "runs": runs.iter().map(|r| json!({ "bot": b, "run": r })).collect::<Vec<_>>() });
+    assert_eq!((s.http_as("POST", path, &bearer, of(&[one])).0, s.http_as("POST", path, "", of(&[one])).0), (403, 401));
+    for wrong in [json!({}), json!({ "runs": [] }), json!({ "runs": [{ "bot": b }] }), json!({ "runs": [{ "bot": b, "run": one }, { "bot": 1, "run": two }] })] {
+        assert_eq!(s.http("POST", path, wrong.clone()).0, 400, "{wrong}");
+    }
+    assert_eq!(s.http("POST", path, json!({ "runs": [{ "bot": b, "run": one }, { "bot": "nobody", "run": 1 }] })).0, 404);
+    assert_eq!(marked(&s), [] as [i64; 0], "all or none");
+
+    let kept = s.json("GET", &format!("/api/tasks/{one}"), Value::Null);
+    assert_eq!(s.http("POST", path, of(&[one])).0, 200);
+    assert_eq!(marked(&s), [one], "only that one");
+    assert_eq!(s.http("POST", path, of(&[one, two, chat])).0, 200, "twice is fine");
+    s.restart("KILL");
+    assert_eq!((marked(&s), &run(&s)["dismissed"]), (vec![one, two], &json!(true)));
+    assert!(bot(&s)["failed"].is_null() && bot(&s)["attention"] == "err", "the chat keeps its mark");
+    let mut now = s.json("GET", &format!("/api/tasks/{one}"), Value::Null);
+    now["dismissed"] = json!(false);
+    assert_eq!(now, kept, "the task is as it was");
+
+    bot_auth(&s); // its token went with the restart
+    let three = fail(&s, "three");
+    assert!(!marked(&s).contains(&three), "a new failure shows");
+    let again = s.user(&b, "hello again");
+    s.idle();
+    assert_eq!(bot(&s)["failed"]["run"], json!(again));
+    s.user(&b, "fine");
+    s.idle();
+    assert!(bot(&s)["failed"].is_null());
+}
+
 // Runs that step aside (ADR 0032)
 
 /// For scripts: a command left in the background begins, or none is left.

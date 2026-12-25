@@ -273,6 +273,7 @@ async fn main() {
         .route("/tasks/{id}/messages", get(task_messages))
         .route("/tasks/{id}/cancel", post(cancel_task))
         .route("/tasks/{id}/retry", post(retry_task))
+        .route("/failed/dismiss", post(dismiss_failed))
         .route("/tasks/{id}/changes", get(changes::show))
         .route("/tasks/{id}/changes/file", get(changes::file))
         .route("/tasks/{id}/fix", post(changes::fix))
@@ -1467,6 +1468,18 @@ async fn retry_task(State(app): State<AppState>, Path(id): Path<i64>, Extension(
     };
     let new = app.retry_task(&task, text).map_err(bad)?;
     Ok((StatusCode::CREATED, Json(json!({ "id": new }))))
+}
+
+/// Takes failures out of the Office: `{runs: [{bot, run}]}`, `run` a task or the message a chat answered. Only the user.
+async fn dismiss_failed(State(app): State<AppState>, Extension(user): Extension<User>, Json(v): Json<Value>) -> Res {
+    user_only(user)?;
+    let runs: Option<Vec<_>> = v["runs"].as_array().filter(|l| (1..=1000).contains(&l.len())).and_then(|l| l.iter().map(|x| Some((x["bot"].as_str()?.to_string(), x["run"].as_i64()?))).collect());
+    let runs = runs.ok_or_else(|| bad("runs must be 1 to 1000 of {bot, run}"))?;
+    if let Some((bot, _)) = runs.iter().find(|(bot, _)| app.db.bot(bot).is_none()) {
+        return Err(not_found(&format!("Bot {bot}")));
+    }
+    app.dismiss_failed(&runs).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't save: {e}")))?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 /// The Bot running a routed task asks for a stronger model: `botctl escalate`. Once per task; the task goes on one

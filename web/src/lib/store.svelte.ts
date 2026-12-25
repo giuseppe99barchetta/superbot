@@ -555,6 +555,7 @@ export class Store {
         if (this.view === "bridge" || this.view === "workspace") this.refresh(this.fetchBoard);
         if (this.view === "bridge") this.refresh(this.fetchDay);
         break;
+      case "dismissed": if (this.view === "office") { this.refresh(this.fetchBoard); this.refresh(this.fetchDay); } break;
       case "routine": {
         if (this.view === "office") void this.fetchPlans();
         if (e.botId !== this.details.bot) return;
@@ -587,7 +588,7 @@ export class Store {
   upsertBot(b: Bot) {
     const i = this.bots.findIndex((x) => x.id === b.id);
     for (const { run } of this.bots[i]?.aside ?? []) if (!b.aside?.some((x) => x.run === run)) { delete this.stops[run]; delete this.doing[run]; if (this.showsDay()) this.refresh(this.fetchDay); }
-    if (i >= 0) this.bots[i] = { ...this.bots[i], ...b, attention: b.attention, thread: b.thread, run: b.run, retryAt: b.retryAt }; // left out by the server when nothing waits, or it is idle
+    if (i >= 0) this.bots[i] = { ...this.bots[i], ...b, attention: b.attention, failed: b.failed, thread: b.thread, run: b.run, retryAt: b.retryAt }; // left out by the server when nothing waits, or it is idle
     else this.bots.push(b);
   }
 
@@ -1340,6 +1341,14 @@ export class Store {
     const { id: n } = await api.retryTask(id, text);
     this.toast(`Task #${n} started.`);
     return n;
+  }
+
+  /** Takes failed jobs out of the Office; elsewhere they stay. Back once they are gone from here too. Throws the message. */
+  async dismissFailed(l: Job[]) {
+    await api.dismissFailed(l.map((j) => ({ bot: j.bot, run: j.run! })));
+    for (const b of this.bots) if (l.some((j) => j.bot === b.id && j.run === b.failed?.run)) b.failed = undefined;
+    this.refresh(this.fetchBoard); this.refresh(this.fetchDay); // with the live update's own, one read
+    await this.#reads;
   }
 
   /** key: a task id, or "chat-" and the Bot's id. */

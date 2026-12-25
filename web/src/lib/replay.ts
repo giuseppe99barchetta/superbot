@@ -23,7 +23,8 @@ export interface Past { of: Period; tasks: Task[]; jobs: Job[]; cards: DayCard[]
 export function past(of: Period, tasks: Task[], day: Day): Past {
   const words: Past["words"] = new Map(), all = jobs(tasks.map((t) => ({ ...t, text: null })), day.runs.map((r, i) => ({ ...r, run: r.run ?? -1 - i }))); // a task with no title is a number here: its text is the prompt; an old chat run has no number, and is still "at work"
   for (const [run, does, t] of day.activity ?? []) { const l = words.get(run); if (l) l.push([does, t]); else words.set(run, [[does, t]]); }
-  const log = events(all.map((j) => ({ ...j, error: null })), day.cards, of.from).filter((e) => e.t <= of.to); // the reason of a failure is in the card
+  const gone = (e: Event) => e.kind === "fail" && all.some((j) => j.dismissed && j.bot === e.bot && j.end === e.t); // the work shows, its failure was dismissed
+  const log = events(all.map((j) => ({ ...j, error: null })), day.cards, of.from).filter((e) => e.t <= of.to && !gone(e)); // the reason of a failure is in the card
   const changes = [...words.values()].flat().map(([, t]) => t).filter((t) => t > of.from && t <= of.to);
   return { of, tasks, jobs: all, cards: day.cards, words, log, beats: beats(log, changes) };
 }
@@ -56,12 +57,12 @@ const asOf = (tasks: Task[], t: number): Task[] => tasks.filter((k) => k.created
 
 /** The office at `t`. `bots`: every Bot, `shown`: those with a place in it. `walk`: it goes on from the beat before, so people walk and work is handed over. */
 export function office(p: Past, bots: Bot[], shown: Bot[], t: number, walk: boolean): View {
-  const now = at({ bots, jobs: p.jobs, cards: p.cards }, t, p.of.from), prev = before(p, t), tasks = asOf(p.tasks, t), doing: Record<number, Doing> = {};
+  const now = at({ bots, jobs: p.jobs, cards: p.cards }, t, p.of.from, undefined, true), prev = before(p, t), tasks = asOf(p.tasks, t), doing: Record<number, Doing> = {};
   for (const j of now.running) if (j.run !== null) {
     const w = p.words.get(j.run)?.filter(([, at]) => at <= t).at(-1), known = w && w[0] !== "end";
     doing[j.run] = { does: known ? w[0] : "working", since: known ? w[1] : j.start!, seen: 0 };
   }
-  const then = (b: Bot): Bot => ({ ...b, attention: now.bots[b.id].ask ? "wait" : undefined, working: false, active: now.bots[b.id].jobs.length, run: undefined, pending: [] });
+  const then = (b: Bot): Bot => ({ ...b, attention: now.bots[b.id].ask ? "wait" : undefined, working: false, active: now.bots[b.id].jobs.length, run: undefined, pending: [], failed: undefined });
   const d: Data = { bots: bots.map(then), tasks, now, doing, harnesses: bots.map((b) => b.harness), paused: {}, t, doneFor: Math.max(60_000, t - prev) };
   const show = d.bots.filter((b) => shown.some((x) => x.id === b.id)), night = tasks.find((k) => k.night != null && k.status === "running");
   const moves: Moved[] = !walk ? [] : tasks.filter((k) => (k.finishedAt ?? k.startedAt ?? 0) > prev).map((k) => ({ id: k.id, status: k.status }));

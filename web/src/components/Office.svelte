@@ -5,7 +5,7 @@
   import { MediaQuery } from "svelte/reactivity";
   import { store, botState, EVERYONE } from "../lib/store.svelte.ts";
   import { at, jobs, merge, type Job } from "../lib/bridge.ts";
-  import { bubble, deptOf, failures, lasting, links, noteRun, passage, resting, statusOf, turned, urgent, wake, type Data, type Status, type Talk, type View, STATES } from "../lib/office.ts";
+  import { bubble, chatRuns, deptOf, failures, lasting, links, noteRun, passage, resting, statusOf, turned, urgent, wake, type Data, type Status, type Talk, type View, STATES } from "../lib/office.ts";
   import { due, things, tightest } from "../lib/officethings.ts";
   import { flow, threadOf } from "../lib/officeflow.ts";
   import { health } from "../lib/health.svelte.ts";
@@ -48,7 +48,7 @@
   const frozen = $derived(!ready || gap !== null);
 
   const bots = $derived([...store.bots.filter((b) => b.primary), ...store.bots.filter((b) => !b.primary && !b.hidden)]);
-  const now = $derived.by(() => { void clock; const t = Date.now(); return at({ bots: store.bots, jobs: jobs(store.board ?? [], store.day?.runs ?? []), cards: merge(store.day?.cards ?? [], store.cards, t) }, null, t - 864e5, botState); });
+  const now = $derived.by(() => { void clock; const t = Date.now(); return at({ bots: store.bots, jobs: jobs(store.board ?? [], chatRuns(store.day?.runs ?? [], store.bots)), cards: merge(store.day?.cards ?? [], store.cards, t) }, null, t - 864e5, botState, true); });
   const live = $derived.by((): View => {
     void clock;
     const d: Data = { bots: store.bots, tasks: store.board ?? [], now, doing: store.doing, harnesses: store.harnesses, paused: store.paused, talk, t: Date.now() }, n = store.night?.now, on = n?.state === "working" || n?.state === "testing", job = d.tasks.find((k) => k.id === n?.taskId);

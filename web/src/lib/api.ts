@@ -161,6 +161,7 @@ export const logout = () => api("POST", "/api/logout");
 
 // Ondata 4: contracts of 01-specifica-ondata4.md §2. An older server answers 404: the callers cope.
 /** A task of its own from a finished one: the same text, or `text` changed. The new task's id. */
+export const dismissFailed = (runs: { bot: string; run: number }[]) => api("POST", "/api/failed/dismiss", { runs });
 export const retryTask = (id: number, text?: string) => api<{ id: number }>("POST", `/api/tasks/${id}/retry`, text == null ? {} : { text });
 export const getChanges = (id: number) => get<Changes>(`/api/tasks/${id}/changes`);
 export const getPatch = (id: number, path: string) => get<Patch>(`/api/tasks/${id}/changes/file?path=${q(path)}`);

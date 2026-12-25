@@ -18,7 +18,7 @@
   import { midnight } from "../lib/today.ts";
   import { newName } from "../lib/names.ts";
   import { Hold } from "../lib/hold.svelte.ts";
-  import { called, deptOf, failures, handOn, inFull, jobState, noteRun, STATES, urgent, type View } from "../lib/office.ts";
+  import { called, deptOf, handOn, inFull, jobState, noteRun, STATES, urgent, type View } from "../lib/office.ts";
   import { person, sign } from "../lib/officeart.ts";
   import { ROOMS } from "../lib/officemap.ts";
   import { POSE } from "../lib/officestage.ts";
@@ -73,7 +73,8 @@
   /** Each of its jobs has its own facts; with none at work, the one that just ended. */
   const facts = $derived((d.now.bots[id]?.jobs.length ?? 0) > 1 ? d.now.bots[id].jobs : [shown]);
   const helps = $derived([...new Set(d.now.running.filter((j) => j.from === id).map((j) => j.bot))].flatMap((x) => known(x) ?? []));
-  const fell = $derived(b ? failures(d.now, [b]) : []), past = $derived(d.now.ended.filter((j) => j.bot === id).filter((j, i) => i < 5 || fell.includes(j))); // the last five, and all that failed
+  /** All that failed, answers in a chat too, of who is on show; and of this Bot. */
+  const bad = $derived(d.now.ended.filter((j) => j.st === "fail" && known(j.bot))), fell = $derived(bad.filter((j) => j.bot === id)), past = $derived(d.now.ended.filter((j) => j.bot === id).filter((j, i) => i < 5 || fell.includes(j))); // the last five, and all that failed
   const first = untrack(() => st), everyone = $derived(urgent(bots, first)); // in order when it opens: nobody moves while you read
   /** The requests it has something in with no job on show: only a question, or a job that waits. */
   const more = $derived([...new Set([...d.now.open.filter((c) => c.bot === id), ...(d.now.bots[id]?.queued ?? [])].map((x) => x.thread))].filter((t) => t !== null && !facts.some((j) => j?.thread === t)));
@@ -112,6 +113,17 @@
     again[j.key] = { busy: true };
     try { again[j.key] = { ok: (said = `Task #${(await retryTask(j.task!)).id} started.`) }; } catch (e) { again[j.key] = { error: e instanceof Error ? e.message : String(e) }; }
     hold.start();
+  }
+
+  // Out of the Office, here and on every device. Its row goes away, so the focus goes to the title.
+  let clearing = $state(false), kept = $state("");
+  async function dismiss(l: Job[]) {
+    if (hold.on || clearing) return;
+    clearing = true; kept = "";
+    try { await store.dismissFailed(l); said = "Dismissed"; } catch (e) { kept = e instanceof Error ? e.message : String(e); }
+    clearing = false; hold.start();
+    await tick();
+    if (document.activeElement === document.body) document.getElementById("card-t")?.focus({ preventScroll: true });
   }
 
   // ---- Hand on a job: a draft for another Bot, in its own card. Nothing is sent here ----
@@ -194,9 +206,14 @@
 <!-- With a Retry in it, it comes before the picture and the numbers: they arrive late, and would push it from under the finger. -->
 {#snippet day()}
       <div class="past"><h3>{gone ? `Before ${hhmm(d.t)}` : "Last 24 hours"}</h3>
-        {#if past.length}<ul>{#each past as j (j.key)}{#if fell.includes(j)}<li class="fell"><time>{hhmm(j.end!)}</time><div><button type="button" class="lnk" onclick={() => move("view", () => store.openTask(j.task!))}>{title(j)}</button><p>Failed{j.error ? `: ${j.error.split("\n")[0]}` : ""}</p>{#if again[j.key]?.error}<p role="alert">Couldn't retry it: {again[j.key].error}</p>{:else if again[j.key]?.ok}<p class="dim">{again[j.key].ok}</p>{/if}</div>
-          {#if !gone}<button type="button" class="btn" aria-disabled={hold.on || again[j.key]?.busy} disabled={offline} onclick={() => retry(j)}><Icon name="retry" /><span>{again[j.key]?.busy ? "Starting…" : "Retry"}</span><span class="sr-only">: {title(j)}</span></button>{/if}</li>{:else}<li><time>{hhmm(j.end!)}</time><span>{title(j)}</span><span class="r">{j.st === "fail" ? "failed" : j.st === "stop" ? "stopped" : j.start ? duration(j.end! - j.start).replace(/ \d+s$/, "") : ""}</span></li>{/if}{/each}</ul>{:else}<p class="dim">Nothing finished.</p>{/if}
+        {#if past.length}<ul>{#each past as j (j.key)}{#if fell.includes(j)}<li class="fell"><time>{hhmm(j.end!)}</time><div>{#if j.task === null}{title(j)}{:else}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(j.task!))}>{title(j)}</button>{/if}<p>Failed{j.error ? `: ${j.error.split("\n")[0]}` : ""}</p>{#if again[j.key]?.error}<p role="alert">Couldn't retry it: {again[j.key].error}</p>{:else if again[j.key]?.ok}<p class="dim">{again[j.key].ok}</p>{/if}</div>
+          {#if !gone}<div class="btns">{#if j.task !== null}<button type="button" class="btn" aria-disabled={hold.on || again[j.key]?.busy} disabled={offline} onclick={() => retry(j)}><Icon name="retry" /><span>{again[j.key]?.busy ? "Starting…" : "Retry"}</span><span class="sr-only">: {title(j)}</span></button>{/if}{#if j.run !== null}<button type="button" class="btn-ghost" title="Take it out of the Office. Its task and chat stay" aria-disabled={hold.on || clearing} disabled={offline} onclick={() => dismiss([j])}><Icon name="close" /><span>Dismiss</span><span class="sr-only">: {title(j)}</span></button>{/if}</div>{/if}</li>{:else}<li><time>{hhmm(j.end!)}</time><span>{title(j)}</span><span class="r">{j.st === "stop" ? "stopped" : j.start ? duration(j.end! - j.start).replace(/ \d+s$/, "") : ""}</span></li>{/if}{/each}</ul>{:else}<p class="dim">Nothing finished.</p>{/if}
+        {#if fell.length}{@render clear()}{/if}
         {#if over.length}<button type="button" class="btn" aria-haspopup="dialog" onclick={openHand}>Hand on a job…</button>{/if}</div>
+{/snippet}
+{#snippet clear()}{@const l = bad.filter((j) => j.run !== null)}{#if !gone}
+        {#if l.length > 1}<div><button type="button" class="btn" title="Of every Bot, out of the Office. Their tasks and chats stay" aria-disabled={hold.on || clearing} disabled={offline} onclick={() => dismiss(l)}>Dismiss all {l.length} failed</button></div>{/if}
+        {#if kept}<p class="bad" role="alert">Couldn't dismiss: {kept}</p>{/if}{/if}
 {/snippet}
 {#snippet close()}<button type="button" class="btn-icon" aria-label="Close" onclick={() => store.closeSide()}><Icon name="close" /></button>{/snippet}
 
@@ -209,6 +226,7 @@
     <ul class="all">
       {#each everyone as x (x.id)}<li><button type="button" data-st={st[x.id].st} onclick={() => store.openCard(x.id)}><canvas width="32" height="32" aria-hidden="true" {@attach face(x)}></canvas><span><b>{called(x)}</b><small>{[inFull(st[x.id], d), ...st[x.id].others.map((o) => STATES[o][1])].join(", ")}</small></span>{@render mark(st[x.id].st)}</button></li>{/each}
     </ul>
+    {#if !gone}<p class="sr-only" role="status">{said}</p>{#if bad.length > 1 || kept}<div class="body">{@render clear()}</div>{/if}{/if}
     {#if !gone && bots.some((x) => !x.person)}<div class="body"><p class="dim">Your Bots can have a person's name in here. Elsewhere nothing changes.</p><div><button type="button" class="btn" onclick={nameAll}>Give everyone a name</button></div></div>{/if}
   {:else if thing}
     <header><div><h2 id="card-t" tabindex="-1">{thing.name}</h2></div>{@render close()}</header>
@@ -252,7 +270,7 @@
         {#if j}<dt>Task</dt><dd>{#if j.task === null}{chat(j)}{:else}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(j.task!))}>{title(j)}</button>{/if}</dd>{/if}
         {#if j && facts.length > 1}<dt>Doing</dt><dd>{STATES[jobState(j, b, d)][1]}</dd>{/if}
         {#if project(j)}<dt>Project</dt><dd>{project(j)}</dd>{/if}
-        {#if j?.start}<dt>Time</dt><dd>{shortly((j.end ?? d.t) - j.start)}</dd>{/if}
+        {#if j?.start && j.start !== j.end}<dt>Time</dt><dd>{shortly((j.end ?? d.t) - j.start)}</dd>{/if}
         {#if from}<dt>From</dt><dd>{@render to(from)}</dd>{/if}
         {#if helps.length && !i}<dt>With</dt><dd>{#each helps as x, i (x.id)}{i ? ", " : ""}{@render to(x)}{/each}</dd>{/if}
         {#if next}{@const x = known(next.bot)}<dt>Next</dt><dd>{#if x}{@render to(x)}: {/if}{title(next)}</dd>{/if}
@@ -308,7 +326,7 @@
   .steps li { display: grid; gap: 2px; font-size: var(--t-sm); overflow-wrap: anywhere; } .steps li + li { margin-top: 10px; } .steps li > div { display: flex; flex-wrap: wrap; column-gap: 8px; } .steps li > div > :first-child { font-weight: var(--w-semi); }
   dl + dl, .body > :global(.see + dl), .nick, .past { padding-top: 14px; border-top: 1px solid var(--line); }
   h3 { margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); } :is(ul, ol) { list-style: none; margin: 0; padding: 0; } .dim { margin: 0; font-size: var(--t-sm); } .acts :global(.dim) { margin: 0; font-size: var(--t-sm); color: var(--fg-dim); }
-  .past ul { display: grid; gap: 6px; font-size: var(--t-sm); } .past li { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 8px; overflow-wrap: anywhere; } .past .fell { align-items: start; } .fell div { color: var(--fail-ink); } .fell p { margin: 0; } .fell .btn:disabled { opacity: .45; cursor: default; }
+  .past ul { display: grid; gap: 6px; font-size: var(--t-sm); } .past li { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 8px; overflow-wrap: anywhere; } .past .fell { align-items: start; } .fell > div:not(.btns) { grid-column: 2 / -1; color: var(--fail-ink); } .btns { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 4px 8px; } .btns .btn-ghost:first-child { margin-left: -10px; } .fell p { margin: 0; } .past :is(.btn, .btn-ghost):disabled, .body > div > .btn:disabled { opacity: .45; cursor: default; } .bad { margin: 0; }
   .lnk { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-strong); text-align: left; }
   .all { padding: 0 8px 12px; } .all button { width: 100%; display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 52px; padding: 4px 10px 4px 6px; border-radius: var(--r-sm); text-align: left; }
   .all button:hover { background: var(--bg-hover); } .all span { display: grid; min-width: 0; } .all b { font-weight: var(--w-semi); overflow-wrap: anywhere; } small { font-size: var(--t-sm); }
@@ -318,5 +336,5 @@
   /* A keyboard is open, or the phone lies on its side: the card takes what is left. */
   @container stage (max-width: 620px) and (max-height: 419.98px) { .of-card { inset: 0; width: 100%; max-height: 100%; border-radius: 0; animation: none; } }
   @media (max-width: 720px) { .nick .input { font-size: 16px; } } /* no zoom on iOS focus */
-  @media (pointer: coarse) { .acts :global(kbd) { display: none; } :is(.btn, .nick .input) { min-height: var(--tap); } .lnk { min-height: var(--tap); display: inline-flex; align-items: center; margin-block: -12px; } .rows:has(.dim.lnk) { gap: 24px; } .rows li:has(.dim.lnk), .steps li { gap: 5px; } .steps li + li { margin-top: 24px; } .steps li > div { display: contents; } .steps li .lnk { justify-self: start; } } /* one under the other: no target covers the next */
+  @media (pointer: coarse) { .acts :global(kbd) { display: none; } :is(.btn, .btn-ghost, .nick .input) { min-height: var(--tap); } .lnk { min-height: var(--tap); display: inline-flex; align-items: center; margin-block: -12px; } .rows:has(.dim.lnk) { gap: 24px; } .rows li:has(.dim.lnk), .steps li { gap: 5px; } .steps li + li { margin-top: 24px; } .steps li > div { display: contents; } .steps li .lnk { justify-self: start; } } /* one under the other: no target covers the next */
 </style>

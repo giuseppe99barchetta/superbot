@@ -507,7 +507,8 @@ impl App {
     /// Only the state lock and the database: never `waiters`, which `finish_task` takes before the state.
     fn bot_view_in(&self, st: &State, b: &Bot) -> Value {
         let last = self.db.last_message(&b.id);
-        let failed = last.as_ref().is_some_and(|m| m.role == "bot" && m.error);
+        // The run its answer was for, and when.
+        let failed = last.as_ref().filter(|m| m.role == "bot" && m.error).map(|m| (m.reply_to.unwrap_or(m.id), m.created_at));
         let preview = last.map(|m| {
             let t: String = m.text.chars().filter(|c| !"#*_`>[]".contains(*c)).collect();
             let t = adapters::short(&t);
@@ -523,8 +524,12 @@ impl App {
         let pending = self.db.open_cards(&b.id, now());
         if !pending.is_empty() {
             v["attention"] = json!("wait");
-        } else if failed {
+        } else if failed.is_some() {
             v["attention"] = json!("err");
+        }
+        // For the Office, which tells of it for a time and until it is dismissed; `attention` stays until the next answer.
+        if let Some((run, at)) = failed.filter(|&(run, at)| !self.db.dismissed(&b.id, run, at)) {
+            v["failed"] = json!({ "run": run, "at": at });
         }
         v["pending"] = json!(pending);
         v["steers"] = json!(self.steers(&b.harness));
@@ -634,6 +639,16 @@ impl App {
     /// The pending list changed: the pages read it again. Says nothing of it.
     pub(crate) fn push_pending(&self) {
         self.send(json!({ "type": "pending" }));
+    }
+
+    /// Takes failed runs, as (Bot, run), out of the Office, on every open page. Their tasks and chats stay as they are.
+    pub fn dismiss_failed(&self, runs: &[(String, i64)]) -> rusqlite::Result<()> {
+        self.db.dismiss_failed(runs, now())?;
+        for bot in runs.iter().map(|(bot, _)| bot).collect::<std::collections::HashSet<_>>() {
+            self.push_bot(bot);
+        }
+        self.send(json!({ "type": "dismissed" }));
+        Ok(())
     }
 
     pub(crate) fn push_task(&self, id: i64) {

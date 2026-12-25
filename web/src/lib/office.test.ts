@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { at, jobs } from "./bridge.ts";
 import { botState } from "./store.svelte.ts";
-import { bubble, called, craft, deptOf, failures, handOn, heard, HOLD, inFull, lasting, links, LONG, noteRun, passage, places, seating, STATES, statusOf, turned, urgent, wake, word, type Data, type Status } from "./office.ts";
+import { bubble, called, chatRuns, craft, deptOf, failures, handOn, heard, HOLD, inFull, lasting, links, LONG, noteRun, passage, places, seating, STATES, statusOf, turned, urgent, wake, word, type Data, type Status } from "./office.ts";
 import { sign } from "./officeart.ts";
 import type { Seat, Place } from "./officemap.ts";
 import type { Bot, Day, Task } from "./types.ts";
@@ -85,7 +85,7 @@ test("how the last job ended shows for a while", () => {
   const failed = st(bot(), [done({ status: "interrupted", error: "Restarted\nline two" })]);
   assert.deepEqual([failed.st, failed.error], ["error", "Restarted"]);
   assert.equal(st(bot(), [done({ status: "failed", finishedAt: T - 2 * 3_600_000 })]).st, "idle");
-  assert.equal(st(bot({ attention: "err" })).st, "error"); assert.equal(st(bot(), [done({ status: "cancelled" })]).st, "idle");
+  assert.equal(st(bot({ attention: "err" })).st, "idle", "the app's mark stays until the next answer, the Office's doesn't"); assert.equal(st(bot(), [done({ status: "cancelled" })]).st, "idle");
 });
 test("with more runs, the one that changed last; each of the others is told too", () => {
   const b = bot({ active: 2, working: true, run: 9 }), o = { runs: [{ bot: "a", from: T - 9000, to: null, costUsd: null, thread: 1, failed: false }], doing: { 1: doing("testing", T - 3000), 9: doing("reading", T - 1000) } };
@@ -161,4 +161,21 @@ test("a wall goes to who starts, waits, stops or ends; not to each new word, nor
   const go = (a: Status["st"] | undefined, b: Status["st"]) => turned(a && ({ st: a } as Status), { st: b } as Status);
   for (const [a, b] of [["idle", "thinking"], [undefined, "coding"], ["offline", "coding"], ["coding", "waiting_user"], ["waiting_user", "coding"], ["coding", "waiting_agent"], ["testing", "error"], ["testing", "completed"], ["coding", "limited"]] as const) assert.equal(go(a, b), true, `${a} > ${b}`);
   for (const [a, b] of [["reading", "coding"], ["thinking", "delegating"], ["completed", "idle"], ["coding", "idle"], ["idle", "offline"], [undefined, "idle"], ["waiting_user", "waiting_user"]] as const) assert.equal(go(a, b), false, `${a} > ${b}`);
+});
+
+test("a failed answer in a chat is told for an hour, and once: from the day, or from the Bot when the day hasn't it", () => {
+  const b = (at: number) => bot({ attention: "err", failed: { run: 7, at } }), run = (o = {}) => ({ bot: "a", run: 7, from: T - 9000, to: T - 5000, costUsd: null, thread: 1, failed: true, ...o });
+  const s = (at: number) => st(b(at), [], { runs: chatRuns([], [b(at)]) });
+  assert.deepEqual([s(T - 5000).st, s(T - 5000).since, s(T - 3_600_001).st], ["error", T - 5000, "idle"]);
+  assert.equal(chatRuns([run()], [b(T - 5000)]).length, 1); assert.equal(chatRuns([run({ run: 6 })], [b(T - 5000)]).length, 2); assert.equal(chatRuns([run({ failed: false })], [b(T - 5000)]).length, 2, "it ended, but couldn't answer");
+  assert.equal(chatRuns([run()], [bot()]).length, 1);
+});
+
+test("what was dismissed is nowhere in the Office, and still on the Bridge", () => {
+  const b = bot(), fail = (id: number, o: Partial<Task> = {}) => task({ id, status: "failed", finishedAt: T - 5000 * id, ...o }), tasks = [fail(1, { dismissed: true }), fail(2)], runs: Day["runs"] = [{ bot: "a", run: 9, from: T - 9000, to: T - 1000, costUsd: null, thread: 1, failed: true, dismissed: true }];
+  const now = (l: Task[], office: boolean) => at({ bots: [b], jobs: jobs(l, runs), cards: [] }, null, T - 864e5, botState, office), s = (l: Task[]) => statusOf(b, { ...data([b], l), now: now(l, true) });
+  assert.deepEqual(failures(now(tasks, true), [b]).map((j) => j.task), [2]); assert.deepEqual(now(tasks, false).ended.map((j) => j.key), ["ca-" + (T - 9000), "t1", "t2"]);
+  assert.deepEqual([s(tasks).st, s(tasks).since], ["error", T - 10_000], "the one before is still there"); assert.equal(s([tasks[0]]).st, "idle");
+  assert.equal(s([tasks[0], fail(3, { finishedAt: T - 100 })]).st, "error", "a new failure shows");
+  assert.equal(at({ bots: [b], jobs: jobs([done({ dismissed: true })], []), cards: [] }, null, 0, botState, true).ended.length, 1, "only a failure can be");
 });

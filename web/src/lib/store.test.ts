@@ -802,6 +802,19 @@ test("retryTask: posts the new text (or {}), toasts, and leaves what is open alo
   assert.equal(s.tasksSel, 7);
 });
 
+test("dismissFailed: the Bot's own failure goes at once, the day and the tasks are read again; a refusal throws its message", async () => {
+  const s = fresh();
+  await s.load();
+  s.bots[0].failed = { run: 7, at: 1 };
+  const j = { bot: s.bots[0].id, run: 7 } as Parameters<typeof s.dismissFailed>[0][0];
+  routes["/api/failed/dismiss"] = refuse(403, "Only the user");
+  await assert.rejects(s.dismissFailed([j]), /Only the user/);
+  assert.ok(s.bots[0].failed);
+  Object.assign(routes, { "/api/failed/dismiss": { ok: true }, "/api/day?since=": { runs: [], cards: [] }, "/api/tasks?all=1&since=": [{ id: 7, status: "failed", dismissed: true }] });
+  await s.dismissFailed([j]);
+  assert.equal(s.bots[0].failed, undefined); assert.equal(s.board?.[0].dismissed, true);
+});
+
 test("budget: PUT updates the Bot (also clearing to null); the budget event is a toast with the Bot's name", async () => {
   const s = fresh();
   await s.load();

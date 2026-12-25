@@ -10,6 +10,7 @@ export interface Job {
   bot: string; from: string | null; title: string;
   queued: number; start: number | null; end: number | null; st: "queued" | "run" | "done" | "fail" | "stop";
   cost: number | null; after: number | null; thread: number | null; error: string | null; phase: string | null; review: boolean;
+  dismissed?: boolean; // it failed, and that was taken out of the Office
 }
 
 const ST = { queued: "queued", running: "run", done: "done", failed: "fail", interrupted: "fail", cancelled: "stop" } as const;
@@ -17,11 +18,11 @@ export function jobs(tasks: Task[], runs: Day["runs"]): Job[] {
   return [
     ...tasks.map((t): Job => ({
       key: `t${t.id}`, task: t.id, run: t.id, bot: t.bot, from: t.asker === t.bot ? null : t.asker, title: t.title || t.text?.split("\n")[0] || `Task #${t.id}`,
-      queued: t.createdAt, start: t.startedAt, end: t.finishedAt, st: ST[t.status], cost: t.costUsd ?? null, after: t.after, thread: t.thread ?? null, error: t.error, phase: t.phase, review: t.kind === "review",
+      queued: t.createdAt, start: t.startedAt, end: t.finishedAt, st: ST[t.status], cost: t.costUsd ?? null, after: t.after, thread: t.thread ?? null, error: t.error, phase: t.phase, review: t.kind === "review", dismissed: t.dismissed,
     })),
     ...runs.map((r): Job => ({
       key: `c${r.bot}-${r.from}`, task: null, run: r.run ?? null, bot: r.bot, from: null, title: (r.run ?? 0) < 0 ? "In a meeting" : "In its chat",
-      queued: r.from, start: r.from, end: r.to, st: r.to === null ? "run" : r.failed ? "fail" : "done", cost: r.costUsd, after: null, thread: r.thread, error: null, phase: null, review: false,
+      queued: r.from, start: r.from, end: r.to, st: r.to === null ? "run" : r.failed ? "fail" : "done", cost: r.costUsd, after: null, thread: r.thread, error: null, phase: null, review: false, dismissed: r.dismissed,
     })),
   ].sort((a, b) => (a.start ?? a.queued) - (b.start ?? b.queued));
 }
@@ -48,13 +49,13 @@ export interface Now {
   bots: Record<string, { st: BotState; jobs: Job[]; queued: Job[]; ask?: DayCard; last?: Job; out: number }>;
 }
 /** The Bridge at time `t`; null is live, where a Bot's state is the one the whole app shows (`state`; without it, what these jobs and
- *  cards say: with one project on show). `since`: from when what is over counts. */
-export function at(data: { bots: Bot[]; jobs: Job[]; cards: DayCard[] }, t: number | null, since: number, state?: (b: Bot) => BotState): Now {
+ *  cards say: with one project on show). `since`: from when what is over counts. `office`: without the failures dismissed there. */
+export function at(data: { bots: Bot[]; jobs: Job[]; cards: DayCard[] }, t: number | null, since: number, state?: (b: Bot) => BotState, office = false): Now {
   const T = t ?? Infinity, past = (x: number | null) => x !== null && x <= T;
   const running = data.jobs.filter((j) => (t === null ? j.st === "run" : past(j.start) && !past(j.end)));
   const queued = data.jobs.filter((j) => (t === null ? j.st === "queued" : j.queued <= t && !past(j.start) && !past(j.end)));
   const open = data.cards.filter((c) => c.at <= T && !past(over(c)));
-  const ended = data.jobs.filter((j) => past(j.end) && j.end! >= since).sort((a, b) => b.end! - a.end!);
+  const ended = data.jobs.filter((j) => past(j.end) && j.end! >= since && !(office && j.st === "fail" && j.dismissed)).sort((a, b) => b.end! - a.end!);
   const bots: Now["bots"] = {};
   for (const b of data.bots) {
     const mine = running.filter((j) => j.bot === b.id).sort((x, y) => Number(x.task === null) - Number(y.task === null)); // a task says more than "in its chat"

@@ -163,6 +163,8 @@ pub struct Task {
     pub line: Option<i64>,
     /// In a line: does it review, or do the work?
     pub review: bool,
+    /// It failed, and the user took that out of the Office (`dismiss_failed`).
+    pub dismissed: bool,
     /// What `botctl verdict` said while it ran: {code, note, head, dirty, at}.
     pub verdict: Option<Value>,
     /// How the router picked its model: {level, model, effort, source, cap, step}. None before it starts, or not routed.
@@ -482,6 +484,7 @@ fn task_row(r: &Row) -> rusqlite::Result<Task> {
         night: r.get("night")?,
         line: r.get("line")?,
         review: r.get("review")?,
+        dismissed: r.get("dismissed")?,
         verdict: r.get::<_, Option<String>>("verdict")?.and_then(|j| serde_json::from_str(&j).ok()),
         route: r.get::<_, Option<String>>("route")?.and_then(|j| serde_json::from_str(&j).ok()),
     })
@@ -572,6 +575,7 @@ pub(crate) fn get_message(c: &Connection, id: i64) -> rusqlite::Result<Message> 
 const GET_TASK: &str = "SELECT t.*, m.text, coalesce(m.thread_id, (SELECT o.thread_id FROM messages o WHERE o.id = t.origin_id)) AS thread_id, b.name AS bot_name, t.origin_id IS NOT NULL AND t.origin_id IN (SELECT id FROM tasks) AS nested,
     (SELECT SUM(u.cost_run) FROM usage u WHERE u.task_id = t.id) AS cost_usd,
     (SELECT SUM(u.cost_usd) FROM usage u WHERE u.task_id = t.id AND u.cost_basis IS NULL) AS cost_unverified_usd,
+    EXISTS (SELECT 1 FROM dismissed d WHERE d.bot_id = t.bot_id AND d.run_id = t.id AND d.at >= t.finished_at) AS dismissed,
     (SELECT json_object('harness', r.harness, 'level', r.level, 'model', r.model, 'effort', r.effort, 'source', r.source, 'cap', r.cap, 'step', r.step,
       'reason', r.reason, 'caps', json(r.caps), 'signals', json(r.signals), 'ctxMode', r.ctx_mode, 'switchedFrom', r.switched_from, 'budget', json(r.budget),
       'shadow', CASE WHEN r.shadow_source IS NULL THEN NULL ELSE json_object('level', r.shadow_level, 'model', r.shadow_model, 'effort', r.shadow_effort,
@@ -1306,6 +1310,9 @@ impl Db {
             "CREATE TABLE IF NOT EXISTS activity (run_id INTEGER NOT NULL, bot_id TEXT NOT NULL, does TEXT NOT NULL, at INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS activity_time ON activity(at);",
         )?;
+        // The failures the user took out of the Office, and when (ms): the same run failing later shows again. `run_id` as in
+        // `activity`; the history of the task or the chat stays as it is. Its own table: a rollback ignores it.
+        c.execute_batch("CREATE TABLE IF NOT EXISTS dismissed (bot_id TEXT NOT NULL, run_id INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (bot_id, run_id));")?;
         // The id the browser gives a message, so a repeated post makes no second one. Its own table: a rollback ignores it.
         c.execute_batch(
             "CREATE TABLE IF NOT EXISTS client_ids (bot_id TEXT NOT NULL, client_id TEXT NOT NULL,
@@ -2791,8 +2798,26 @@ impl Db {
         s.query_map([since, until], |r| Ok(json!([r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?])))?.collect()
     }
 
+    /// Also what was dismissed: the Office shows a failure for a day, its replay for a week.
     pub fn prune_activity(&self, before: i64) {
-        self.c().execute("DELETE FROM activity WHERE at < ?", [before]).unwrap();
+        let c = self.c();
+        c.execute("DELETE FROM activity WHERE at < ?", [before]).unwrap();
+        c.execute("DELETE FROM dismissed WHERE at < ?", [before]).unwrap();
+    }
+
+    /// Takes these failed runs, as (Bot, run), out of the Office: all or none.
+    pub fn dismiss_failed(&self, runs: &[(String, i64)], at: i64) -> rusqlite::Result<()> {
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        for (bot, run) in runs {
+            tx.execute("INSERT INTO dismissed (bot_id, run_id, at) VALUES (?1, ?2, ?3) ON CONFLICT (bot_id, run_id) DO UPDATE SET at = max(at, ?3)", params![bot, run, at])?;
+        }
+        tx.commit()
+    }
+
+    /// Was the failure of this run at `at` (ms) dismissed?
+    pub fn dismissed(&self, bot: &str, run: i64, at: i64) -> bool {
+        self.c().query_row("SELECT EXISTS (SELECT 1 FROM dismissed WHERE bot_id = ? AND run_id = ? AND at >= ?)", params![bot, run, at], |r| r.get(0)).unwrap()
     }
 
     /// Drops the per-call rows older than `before` (ms). The run rows stay.
@@ -2823,13 +2848,14 @@ impl Db {
     pub fn chat_runs(&self, since: i64, until: i64) -> rusqlite::Result<Vec<Value>> {
         let c = self.c();
         let mut s = c.prepare(
-            "SELECT * FROM (SELECT u.id, u.bot_id, u.created_at - u.ms AS start, u.created_at, u.cost_run, m.thread_id, coalesce(u.end_reason IN ('error', 'timeout', 'lost_session'), 0) AS failed, u.msg_id
+            "SELECT * FROM (SELECT u.id, u.bot_id, u.created_at - u.ms AS start, u.created_at, u.cost_run, m.thread_id, coalesce(u.end_reason IN ('error', 'timeout', 'lost_session'), 0) AS failed, u.msg_id,
+               EXISTS (SELECT 1 FROM dismissed d WHERE d.bot_id = u.bot_id AND d.run_id = u.msg_id AND d.at >= u.created_at) AS dismissed
                FROM usage u LEFT JOIN messages m ON m.id = u.msg_id
                WHERE u.task_id IS NULL AND u.created_at >= ?1 AND u.created_at - u.ms <= ?2 ORDER BY u.id DESC LIMIT 1000) ORDER BY id",
         )?;
         s.query_map([since, until], |r| {
             Ok(json!({ "bot": r.get::<_, String>(1)?, "run": r.get::<_, Option<i64>>(7)?, "from": r.get::<_, i64>(2)?, "to": r.get::<_, i64>(3)?, "costUsd": r.get::<_, Option<f64>>(4)?,
-                "thread": r.get::<_, Option<i64>>(5)?, "failed": r.get::<_, bool>(6)? }))
+                "thread": r.get::<_, Option<i64>>(5)?, "failed": r.get::<_, bool>(6)?, "dismissed": r.get::<_, bool>(8)? }))
         })?
         .collect()
     }
@@ -4622,9 +4648,14 @@ mod tests {
             assert_eq!(n(&db, "SELECT count(*) FROM activity"), 0);
             db.add_activity(7, "b", "thinking", 100);
             db.add_activity(7, "b", "end", 200);
+            // The same run failing later than it was dismissed shows again.
+            db.dismiss_failed(&[("b".into(), 7), ("b".into(), 8)], 150).unwrap();
+            db.dismiss_failed(&[("b".into(), 7)], 200).unwrap();
+            assert_eq!((db.dismissed("b", 7, 200), db.dismissed("b", 7, 201), db.dismissed("c", 7, 1)), (true, false, false));
             drop(db);
             let db = Db::open(&path).unwrap();
             db.prune_activity(200);
+            assert_eq!((db.dismissed("b", 7, 1), db.dismissed("b", 8, 1)), (true, false), "old ones go");
             assert_eq!((n(&db, "SELECT count(*) FROM activity"), n(&db, "SELECT at FROM activity"), n(&db, "SELECT count(*) FROM messages WHERE id = 7")), (1, 200, 1));
         }
         std::fs::remove_file(&path).unwrap();
