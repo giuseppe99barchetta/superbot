@@ -12073,5 +12073,6 @@ fn telegrams_stop_ends_meetings_by_themselves() {
     assert_eq!(x.s.met(x.meetings()[0]["id"].as_i64().unwrap())["state"], "stopped");
     until("the work's end", || x.s.task(t).0 == "cancelled");
     assert_eq!(setting(&x.s, "meeting_auto")["value"], json!(0));
+    assert_eq!(x.s.json_task(t)["startedAt"], Value::Null, "a stop starts nothing");
     assert_eq!(x.s.runs(&x.b).iter().filter(|p| p.starts_with("(Task #")).count(), 0);
 }
