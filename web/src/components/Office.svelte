@@ -14,34 +14,38 @@
   import { Camera, Stage } from "../lib/officestage.ts";
   import { hhmm, shortly } from "../lib/format.ts";
   import { getMeeting, getMeetings } from "../lib/api.ts";
-  import type { Bot, Meeting, MeetingRow } from "../lib/types.ts";
+  import type { Bot, MeetingRow } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
   import OfficeCard from "./OfficeCard.svelte";
   import OfficeTime from "./OfficeTime.svelte";
 
   // ---- What there is to show ----
-  let ready = $state(false), clock = $state(0);
-  const refresh = () => (clock = Date.now());
-  const load = () => store.loadOffice().then(() => { ready = true; });
-  $effect(() => { untrack(load); });
-  const offline = $derived(!store.online || store.stale);
-  // From the moment something may have been missed (no connection, or the page slept) until the next full load, the office stays as it was
-  // last seen: what happened meanwhile is not acted out, people are simply where they are now.
-  let gap = $state<number | null>(null);
-  $effect(() => { if (offline) gap ??= Date.now(); else if (gap !== null && (store.syncedAt ?? 0) >= gap) gap = null; });
-  const frozen = $derived(!ready || gap !== null);
-
-  // The meeting at work, or the last one (ADR 0035): read when the Office opens and at each turn, never on a timer.
-  let met = $state.raw<Meeting | MeetingRow | null | undefined>(undefined), wants = 0;
+  // The meeting at work, or the last one (ADR 0035): read when the Office opens, when one begins and when it ends, never on a timer.
+  let met = $state.raw<{ /** The one asked for; none: the last one. */ of?: number; /** Left out: it couldn't be read. */ m?: MeetingRow | null }>(), wants = 0;
   $effect(() => {
     void store.meetingRev;
     const id = store.meeting?.id, n = ++wants;
-    (id === undefined ? getMeetings().then((r) => r.meetings[0] ?? null) : getMeeting(id)).then((m) => { if (n === wants) met = m; }, () => { if (n === wants) met = undefined; });
+    if (id !== undefined && untrack(() => met?.of === id && met.m)) return; // who is in it doesn't change
+    (id === undefined ? getMeetings().then((r) => r.meetings[0] ?? null) : getMeeting(id)).catch(() => undefined).then((m) => { if (n === wants) met = { of: id, m }; });
   });
+  const read = $derived(!!met && met.of === store.meeting?.id);
+  // Who speaks comes with the turn: they go round in their order (meeting.rs), so no read can be late for it.
   const talk = $derived.by((): Talk | null => {
-    const now = store.meeting, m = met;
-    return now && m?.id === now.id && "speaking" in m && m.state === "running" ? { ...now, bots: m.bots, speaking: m.speaking === "minutes" ? null : m.speaking, since: m.createdAt } : null;
+    const now = store.meeting, m = met?.m;
+    return now && m?.id === now.id ? { ...now, bots: m.bots, speaking: now.turn > now.turns ? null : m.bots[(now.turn - 1) % m.bots.length].id, since: m.createdAt } : null;
   });
+
+  let loaded = $state(false), ready = $state(false), clock = $state(0);
+  const refresh = () => (clock = Date.now());
+  const load = () => store.loadOffice().then(() => { loaded = true; });
+  $effect(() => { untrack(load); });
+  $effect(() => { if (loaded && read) ready = true; });
+  const offline = $derived(!store.online || store.stale);
+  // From the moment something may have been missed (no connection, or the page slept) until the next full load, the office stays as it was
+  // last seen: what happened meanwhile is not acted out, people are simply where they are now, also at the table.
+  let gap = $state<number | null>(null);
+  $effect(() => { if (offline) gap ??= Date.now(); else if (gap !== null && read && (store.syncedAt ?? 0) >= gap) gap = null; });
+  const frozen = $derived(!ready || gap !== null);
 
   const bots = $derived([...store.bots.filter((b) => b.primary), ...store.bots.filter((b) => !b.primary && !b.hidden)]);
   const now = $derived.by(() => { void clock; const t = Date.now(); return at({ bots: store.bots, jobs: jobs(store.board ?? [], store.day?.runs ?? []), cards: merge(store.day?.cards ?? [], store.cards, t) }, null, t - 864e5, botState); });
@@ -61,7 +65,7 @@
     void tick().then(() => { if (document.activeElement === document.body) document.getElementById("of-back")?.focus({ preventScroll: true }); });
   }
   // The things that say something true (ADR 0030): from what the app reads anyway, and the routines, read again when one is due.
-  const about = $derived(view ? things(view, { board: !!store.board, health: offline ? null : health.data, limits: store.limits, plans: store.plans, meeting: met }) : []);
+  const about = $derived(view ? things(view, { board: !!store.board, health: offline ? null : health.data, limits: store.limits, plans: store.plans, meeting: met?.m }) : []);
   const pinned = $derived(about.find((x) => x.id === "#queue")?.rows.map((r) => view!.d.bots.find((b) => b.id === view!.d.tasks.find((k) => k.id === r.task)?.bot)?.color ?? "#6a6577") ?? []);
   const mail = $derived(view && !view.past && !wall ? view.bots.filter((b) => b.unread).map((b) => b.id) : []); // looking back: what was unread then isn't kept
   // The request you follow: its people stay lit, the others fade, and the lines are its own.
@@ -317,7 +321,7 @@
       <p class="of-clock"><time>{time}</time></p>
       <button type="button" class="btn of-leave" id="of-leave">Leave wall mode<span>Esc, or a tap anywhere</span></button>
     {:else if map?.kind === "tall"}{@render tools()}{/if}
-    {#if store.peek && view && shown && !wall}{#key store.peek}<OfficeCard id={store.peek} {view} thing={about.find((x) => x.id === store.peek)} {request} last={met} />{/key}{/if}
+    {#if store.peek && view && shown && !wall}{#key store.peek}<OfficeCard id={store.peek} {view} thing={about.find((x) => x.id === store.peek)} {request} last={met?.m} />{/key}{/if}
   </div>
   {#if replay}<OfficeTime {bots} still={calm} live={toLive} bind:view={then} bind:playing />{/if}
   <p class="sr-only" role="status">{said}</p>
