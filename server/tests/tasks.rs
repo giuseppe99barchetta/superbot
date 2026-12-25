@@ -10278,6 +10278,13 @@ fn a_failure_is_dismissed_by_the_user_only_and_nothing_is_lost() {
     s.user(&b, "fine");
     s.idle();
     assert!(bot(&s)["failed"].is_null());
+
+    s.script(&b, "say half; mark started; await never");
+    s.user(&b, "stop this");
+    s.await_mark("started");
+    s.json("POST", &format!("/api/bots/{b}/stop"), Value::Null);
+    s.idle();
+    assert!(bot(&s)["failed"].is_null() && bot(&s)["attention"] == "err", "a Stop is no failure");
 }
 
 // Runs that step aside (ADR 0032)

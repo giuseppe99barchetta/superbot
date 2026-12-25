@@ -509,6 +509,7 @@ impl App {
         let last = self.db.last_message(&b.id);
         // The run its answer was for, and when.
         let failed = last.as_ref().filter(|m| m.role == "bot" && m.error).map(|m| (m.reply_to.unwrap_or(m.id), m.created_at));
+        let stopped = last.as_ref().is_some_and(|m| m.text == "Stopped."); // as `routine_runs` tells it
         let preview = last.map(|m| {
             let t: String = m.text.chars().filter(|c| !"#*_`>[]".contains(*c)).collect();
             let t = adapters::short(&t);
@@ -527,8 +528,8 @@ impl App {
         } else if failed.is_some() {
             v["attention"] = json!("err");
         }
-        // For the Office, which tells of it for a time and until it is dismissed; `attention` stays until the next answer.
-        if let Some((run, at)) = failed.filter(|&(run, at)| !self.db.dismissed(&b.id, run, at)) {
+        // For the Office, which tells of it for a time and until it is dismissed; `attention` stays until the next answer. A Stop is no failure.
+        if let Some((run, at)) = failed.filter(|&(run, at)| !stopped && !self.db.dismissed(&b.id, run, at)) {
             v["failed"] = json!({ "run": run, "at": at });
         }
         v["pending"] = json!(pending);
