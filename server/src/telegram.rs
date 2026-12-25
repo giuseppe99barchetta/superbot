@@ -26,7 +26,7 @@ const FOLLOW_MS: i64 = 24 * 3_600_000;
 pub static ON: AtomicBool = AtomicBool::new(false);
 /// When getUpdates last answered (ms), 0 never: for the health check.
 pub static LAST_OK: AtomicI64 = AtomicI64::new(0);
-const HELP: &str = "Write a message for the main Bot, or /name text for another Bot. /bots lists them.\n\
+const HELP: &str = "Write a message for the main Bot, or /name text for another Bot (/bots lists them). Reply to a Bot's message to write to that Bot.\n\
 Read only: /oggi (summary), /stato (/status), /approvazioni (pending, with buttons), /limiti (/limits), /costi (limits and use today), /salute (health), /task [id] (/tasks), /ultimi (last 5 finished).\n\
 /stop cancels every open task and pauses the routines, after a confirmation button.\n\
 These names win over a Bot's.\n\
@@ -2001,5 +2001,10 @@ mod tests {
         let (msg, _) = handled(&app, &tg, reply(3, 77, "/main you decide")).await;
         let msg = msg.unwrap();
         assert_eq!((msg.bot_id.as_str(), msg.reply_to), (main.id.as_str(), None), "a name wins");
+        // Another bot's token: Telegram's ids start again, and the newest is the one on the user's screen.
+        let newer = app.db.add_message(&main.id, "bot", "hi", None, false, None);
+        delivered(&app, &newer, 77);
+        let (msg, _) = handled(&app, &tg, reply(4, 77, "hello")).await;
+        assert_eq!(msg.unwrap().reply_to, Some(newer.id));
     }
 }

@@ -2670,6 +2670,32 @@ fn approval_buttons_in_telegram() {
 }
 
 #[test]
+fn a_choice_in_telegram_is_answered_by_a_reply_or_a_button() {
+    let s = telegram();
+    let ben = s.bot("Ben");
+    s.script(&ben, r#"case "$PROMPT" in *ask*) say 'Pick\n```question\n{\"title\":\"Which?\",\"options\":[\"A\",\"B\"]}\n```';; *) say "heard: $PROMPT";; esac"#);
+    let cards = || s.sent("sendMessage").into_iter().filter(|m| m.get("reply_markup").is_some()).collect::<Vec<_>>();
+    let heard = |t: &str| s.sent("sendMessage").iter().any(|m| m["text"].as_str().unwrap().starts_with(&format!("[Ben] heard: {t}")));
+    s.updates(json!([text_update(1, CHAT, "/ben ask")]));
+    until("the card in Telegram", || cards().len() == 1);
+    s.idle();
+    // The fake API gives every message the id 9: the reply finds Ben only if the id of what was sent is kept.
+    let mut reply = text_update(2, CHAT, "neither");
+    reply["message"]["reply_to_message"] = json!({ "message_id": 9 });
+    until("sent", || s.db().query_row("SELECT count(*) FROM telegram_out WHERE mid = 9", [], |r| r.get::<_, i64>(0)).unwrap() == 1);
+    s.updates(json!([reply]));
+    until("Ben answers the reply", || heard("[da Telegram] neither"));
+    s.updates(json!([text_update(3, CHAT, "/ben ask")]));
+    until("another card", || cards().len() == 2);
+    let data = cards()[1]["reply_markup"]["inline_keyboard"][1][0]["callback_data"].clone();
+    let press = |id: i64| json!({ "update_id": id, "callback_query": { "id": "q", "from": { "id": CHAT }, "data": data, "message": { "message_id": 9, "chat": { "id": CHAT } } } });
+    s.updates(json!([press(4), press(5)]));
+    until("both told", || s.sent("answerCallbackQuery").len() == 2);
+    until("Ben answers the button", || heard("B"));
+    assert_eq!(s.role(&ben, "user").iter().filter(|m| m["text"] == json!("B")).count(), 1, "the second press does nothing");
+}
+
+#[test]
 fn approvals_need_the_logged_in_user() {
     // Without a password nobody is identified: an anonymous post can't approve.
     let s = Server::start();

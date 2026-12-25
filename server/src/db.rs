@@ -701,8 +701,8 @@ pub(crate) fn thread_title(m: &Message) -> String {
 }
 
 /// `messages m`, with the time as ?1: a card still waiting for the user. An approval before its deadline; a question or
-/// handoff the user hasn't answered, dismissed, or written after in its thread, or from Telegram, where no thread can be
-/// chosen. A card from before threads: written after at all. A handoff whose run still goes on stays open whatever they
+/// handoff the user hasn't answered, dismissed, or written after in its thread, or from Telegram without replying to a
+/// Bot's message, where no thread is chosen. A card from before threads: written after at all. A handoff whose run still goes on stays open whatever they
 /// wrote: its Bot may be waiting on it. The same rule lists the cards and decides whether one can still be answered.
 /// CROSS JOIN: few rows come from Telegram, many messages follow an old card. Use it before `IN_CHAT`, which reads every row.
 pub(crate) const OPEN_CARD: &str = "m.role = 'bot' AND m.question IS NOT NULL AND json_extract(m.question, '$.picked') IS NULL
@@ -3048,7 +3048,7 @@ impl Db {
         let msg = msg.map(|(bot, text)| {
             // A reply to a message of this Bot goes on in its thread.
             let sql = "SELECT m.id FROM telegram_in i JOIN telegram_out o ON o.mid = json_extract(i.body, '$.message.reply_to_message.message_id')
-                JOIN messages m ON m.id = o.source WHERE i.update_id = ? AND m.bot_id = ?";
+                JOIN messages m ON m.id = o.source WHERE i.update_id = ? AND m.bot_id = ? ORDER BY o.id DESC LIMIT 1";
             let reply_to: Option<i64> = t.query_row(sql, params![update, bot], |r| r.get(0)).optional().unwrap();
             let thread = thread_of(&t, reply_to).unwrap();
             let m = insert_message(&t, &New { bot, role: "user", text, status: Some("queued"), reply_to, thread, ..Default::default() }).unwrap();
@@ -3067,10 +3067,10 @@ impl Db {
         self.c().execute("UPDATE telegram_in SET message_id = ? WHERE update_id = ?", params![id, update]).unwrap();
     }
 
-    /// The Bot's message that Telegram's message `mid` shows.
+    /// The Bot's message that Telegram's message `mid` shows. The newest: with another bot's token, ids start again from 1.
     pub fn tg_replied(&self, mid: i64) -> Option<Message> {
         let c = self.c();
-        let id = c.query_row("SELECT source FROM telegram_out WHERE mid = ? AND source IS NOT NULL", [mid], |r| r.get(0)).optional().unwrap()?;
+        let id = c.query_row("SELECT source FROM telegram_out WHERE mid = ? AND source IS NOT NULL ORDER BY id DESC LIMIT 1", [mid], |r| r.get(0)).optional().unwrap()?;
         get_message(&c, id).ok()
     }
 
