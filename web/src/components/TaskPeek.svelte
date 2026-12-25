@@ -16,11 +16,13 @@
   import { taskDraft } from "../lib/taskdraft.svelte.ts";
   import { routeBadge } from "../lib/router.ts";
   import { askedBy, type Job } from "../lib/bridge.ts";
+  import { changed } from "../lib/changes.ts";
   import type { Task, TaskDetail } from "../lib/types.ts";
   import Avatar from "./Avatar.svelte";
   import Changes from "./Changes.svelte";
   import Icon from "./Icon.svelte";
   import Notes from "./Notes.svelte";
+  import SeeChanges from "./SeeChanges.svelte";
   import RouteDetail from "./RouteDetail.svelte";
   import TextDialog from "./TextDialog.svelte";
 
@@ -35,6 +37,8 @@
   const th = $derived(task?.thread ? store.requests[task.thread] : undefined);
   const project = $derived(store.projects?.find((p) => p.id === store.projectOf(task?.thread)));
   const card = $derived(task?.status === "running" ? store.cards.find((c) => askedBy(c.id, all, store.day?.cards)?.task === id) : undefined);
+  /** A review works in the folder of another task: the changes are of that one. */
+  const looked = $derived(detail?.changes === false && task?.startedAt ? changed(store.board ?? [], (t) => t.dir === task!.dir)[0] : undefined);
   const titleOf = (n: number) => all.find((j) => j.task === n)?.title ?? `#${n}`;
   $effect(() => { if (!store.results[id]) store.loadResult(id); });
   $effect(() => { if (!store.taskMessages[id]) store.loadTaskMessages(id); });
@@ -124,7 +128,7 @@
       {#if typeof store.stops[id] === "string"}<p class="t-error" role="alert">Couldn't stop it: {store.stops[id]}</p>{/if}
     {/if}
 
-    {#if !past && detail?.changes && task.startedAt}{#key id}<Changes {id} ended={!!task.finishedAt} onfix={follow} />{/key}{/if}
+    {#if !past && detail?.changes && task.startedAt}{#key id}<Changes {id} ended={!!task.finishedAt} onfix={follow} />{/key}{:else if !past && looked}<SeeChanges t={looked} />{/if}
 
     <dl class="facts">
       {#if th}<dt>For</dt><dd class="th-link" style:--th="var(--th-{store.threadColors[th.id] ?? 1})"><i class="knot" aria-hidden="true"></i><button type="button" class="link" onclick={() => move("view", () => store.openThread(th.id))}>{th.title}</button></dd>{/if}

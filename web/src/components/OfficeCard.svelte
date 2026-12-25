@@ -22,6 +22,7 @@
   import { POSE } from "../lib/officestage.ts";
   import { system, type Thing } from "../lib/officethings.ts";
   import { cardOf, flow, threadOf, type Flow, type Step } from "../lib/officeflow.ts";
+  import { changed } from "../lib/changes.ts";
   import { health } from "../lib/health.svelte.ts";
   import type { Job } from "../lib/bridge.ts";
   import type { Bot, LoadView, MeetingRow, UsageRow } from "../lib/types.ts";
@@ -30,6 +31,7 @@
   import OfficeSay from "./OfficeSay.svelte";
   import QuestionCard from "./QuestionCard.svelte";
   import RunActs from "./RunActs.svelte";
+  import SeeChanges from "./SeeChanges.svelte";
   import ScreenShot from "./ScreenShot.svelte";
 
   let { id, view, thing: told, request, last }: { id: string; view: View; /** What it says, when it is about a thing. */ thing?: Thing; /** How it stands, when it is about a request. */ request?: Flow | null; /** The meeting at work, or the last one. */ last?: MeetingRow | null } = $props();
@@ -73,6 +75,8 @@
   const first = untrack(() => st), everyone = $derived(urgent(bots, first)); // in order when it opens: nobody moves while you read
   /** The requests it has something in with no job on show: only a question, or a job that waits. */
   const more = $derived([...new Set([...d.now.open.filter((c) => c.bot === id), ...(d.now.bots[id]?.queued ?? [])].map((x) => x.thread))].filter((t) => t !== null && !facts.some((j) => j?.thread === t)));
+  /** What the job that just ended left to look at: its own changes, or for a review those of the work it looked at. */
+  const left = (j?: Job) => { const dir = !gone && store.password && j?.end ? task(j.task)?.dir : null; return dir ? changed(d.tasks, (t) => t.dir === dir)[0] : undefined; };
   const project = (j?: Job) => store.projectName(store.projectOf(j?.thread)) ?? task(j?.task)?.project;
   const harness = $derived(mine?.route?.harness ?? mine?.harness ?? b?.harness ?? ""), model = $derived(mine?.route?.model ?? mine?.model ?? b?.model);
   const active = $derived(job ? d.doing[job.run ?? b?.run ?? 0]?.since ?? job.start : s?.last?.end);
@@ -82,7 +86,7 @@
   const unsent = $derived(b ? store.unsentNotes(b, jobs) : []);
   // Buttons come under the finger when the card opens, a question comes or goes, a job starts or ends. A tap meant for what was
   // there before (the second of a double tap on the person) does nothing; a focus that was on what went away goes to the title.
-  const hold = new Hold(), acts = $derived([gone, ...cards.map((c) => c.id), ...jobs.map((j) => j.key), ...fell.map((j) => j.key), !!b?.unread].join()); // gone: back to now, Stop comes under the finger
+  const hold = new Hold(), acts = $derived([gone, ...cards.map((c) => c.id), ...jobs.map((j) => j.key), ...fell.map((j) => j.key), !!b?.unread, !!store.changesOf].join()); // gone: back to now, Stop comes under the finger; so it does when the window of the changes closes
   let doing = $state<HTMLElement>(), said = $state("");
   let inside = false; // the last focus was in there: a button that is off, or gone, has already lost it
   $effect.pre(() => {
@@ -218,7 +222,7 @@
         {#if helps.length && !i}<dt>With</dt><dd>{#each helps as x, i (x.id)}{i ? ", " : ""}{@render to(x)}{/each}</dd>{/if}
         {#if next}{@const x = known(next.bot)}<dt>Next</dt><dd>{#if x}{@render to(x)}: {/if}{title(next)}</dd>{/if}
         {@render follow(j?.thread)}
-      </dl>{/if}{/each}
+      </dl>{/if}{@const work = left(j)}{#if work}<SeeChanges t={work} ready={() => !hold.on} />{/if}{/each}
       {#if more.length}<dl>{#each more as t (t)}{@render follow(t)}{/each}</dl>{/if}
       {#if !gone}<dl>
         <dt>Runs on</dt><dd>{HARNESS_NAMES[harness] ?? harness}, {model ? modelName(model) : "its default model"}</dd>
@@ -255,7 +259,7 @@
   .nick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } .nick label { flex: 1 0 100%; font-size: var(--t-sm); font-weight: var(--w-semi); } .nick .input { flex: 1; min-width: 0; } .nick .input[aria-invalid="true"] { border-color: var(--fail-ink); } .nick p { flex: 1 0 100%; margin: 0; overflow-wrap: anywhere; } .bad { font-size: var(--t-sm); color: var(--fail-ink); }
   .rows { display: grid; gap: 12px; } .rows li { display: grid; gap: 2px; overflow-wrap: anywhere; } .rows b { font-weight: var(--w-semi); } .several { margin-bottom: -6px; } .acts p.does { margin-top: -8px; }
   .steps li { display: grid; gap: 2px; font-size: var(--t-sm); overflow-wrap: anywhere; } .steps li + li { margin-top: 10px; } .steps li > div { display: flex; flex-wrap: wrap; column-gap: 8px; } .steps li > div > :first-child { font-weight: var(--w-semi); }
-  dl + dl, .nick, .past { padding-top: 14px; border-top: 1px solid var(--line); }
+  dl + dl, .body > :global(.see + dl), .nick, .past { padding-top: 14px; border-top: 1px solid var(--line); }
   h3 { margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); } :is(ul, ol) { list-style: none; margin: 0; padding: 0; } .dim { margin: 0; font-size: var(--t-sm); } .acts :global(.dim) { margin: 0; font-size: var(--t-sm); color: var(--fg-dim); }
   .past ul { display: grid; gap: 6px; font-size: var(--t-sm); } .past li { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 8px; overflow-wrap: anywhere; } .past .fell { align-items: start; } .fell div { color: var(--fail-ink); } .fell p { margin: 0; } .fell .btn:disabled { opacity: .45; cursor: default; }
   .lnk { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-strong); text-align: left; }

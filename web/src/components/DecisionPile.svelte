@@ -20,7 +20,7 @@
   const offline = $derived(!store.online || store.stale);
   const kindOf = (c: Card): DayCard["kind"] => (c.approval ? "approval" : c.handoff ? "handoff" : "question");
 
-  // The card on top stays there while it is in use (a finger on it, the focus in it, its confirm open), even if a more urgent one comes.
+  // The card on top stays there while it is in use (a finger on it, the focus in it, its confirm or the changes open), even if a more urgent one comes.
   let topId = $state<number>();
   let box = $state<HTMLElement>(), card = $state<QuestionCard>(), heading = $state<HTMLElement>();
   let drag = $state<{ id: number; card: Card; x: number; y: number; w: number; dx: number; on: boolean } | null>(null);
@@ -32,7 +32,7 @@
   $effect.pre(() => {
     const ids = list.map((c) => c.id);
     untrack(() => {
-      if (topId !== undefined && ids.includes(topId) && (topId === chosen || drag || confirmState.req || box?.contains(document.activeElement))) return;
+      if (topId !== undefined && ids.includes(topId) && (topId === chosen || drag || confirmState.req || store.changesOf || box?.contains(document.activeElement))) return;
       put(ids[0]);
     });
   });

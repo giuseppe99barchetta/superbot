@@ -1,16 +1,18 @@
 <script lang="ts">
   // Developer A: a question, an approval, a handoff or a request for a secret from a Bot. In its chat, and (with `pile`) on the Bridge and in the Office.
   // The answer goes through store.answer: shown at once, put back with a toast if it couldn't be sent, never sent twice.
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import type { Snippet } from "svelte";
   import { store } from "../lib/store.svelte.ts";
   import { dayTime, hhmm } from "../lib/format.ts";
   import { calm, move } from "../lib/motion.ts";
   import { askApprove, WORK } from "../lib/confirm.svelte.ts";
+  import { changed } from "../lib/changes.ts";
   import type { Bot, Question } from "../lib/types.ts";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
   import WorkNote from "./WorkNote.svelte";
+  import SeeChanges from "./SeeChanges.svelte";
 
   let { botId, id, q, at, from, fresh = false, closed = false, pile }: { botId: string; id: number; q: Question; at?: number; from?: { bot: Bot; where: string }; fresh?: boolean; closed?: boolean;
     /** Where cards come and go under the finger: `off` turns the answers off (not Later); `ready` is false right after the card came up; `send` posts instead of store.answer. `later` and `facts`: only in the pile. */
@@ -22,6 +24,11 @@
   const dropped = $derived(!!q.expired && !q.approval && q.options[0] === "Dismissed");
   const kind = $derived(q.approval ? "Approval" : q.secret ? "Secret" : q.handoff ? "Handoff" : "Question");
   const KEYS = "ABCDEF";
+
+  // The work of its request, to look at before the answer. Which of it the approval is about, nobody knows: the card doesn't say it does.
+  const thread = $derived(q.approval && phase === "wait" && store.password ? store.cards.find((c) => c.id === id)?.thread : undefined);
+  const work = $derived(thread ? changed(store.board ?? [], (t) => t.thread === thread) : []);
+  $effect(() => { void store.syncedAt; if (thread && store.view === "chat") untrack(() => store.loadBoard()); }); // also after a lost connection; the other views read it themselves
 
   // Expiry ring: what is left of the time between the card and its deadline.
   let now = $state(Date.now());
@@ -66,8 +73,9 @@
       if (inside && (!document.activeElement || document.activeElement === document.body)) card?.focus({ preventScroll: true });
     }
   }
+  const ready = () => !store.leftChanges.on && (pile?.ready() ?? true);
   export const pick = (k: number) => once(async () => {
-    if (pile && (pile.off || !pile.ready())) return;
+    if (pile?.off || !ready()) return;
     if (q.secret && k === 0) { store.wantSecret = { name: q.secret, bot: botId }; return; } // saving it answers the card
     // Approve (option 0) always asks first; Deny never does.
     if (q.approval && k === 0) {
@@ -79,7 +87,7 @@
     if (pile) return pile.send(k);
     await send(k);
   });
-  const dismiss = () => once(() => (!pile ? store.dismissCard(botId, id) : !pile.off && pile.ready() ? pile.dismiss() : undefined));
+  const dismiss = () => once(() => (pile?.off || !ready() ? undefined : pile ? pile.dismiss() : store.dismissCard(botId, id)));
   async function send(k: number) {
     // The card settles in place with a view transition where movement is allowed; elsewhere it just changes.
     if (!calm()) await document.startViewTransition(async () => { store.answer(botId, id, k); await tick(); }).updateCallbackDone;
@@ -88,7 +96,7 @@
   // A to F pick an option while the focus is inside the card (never a bare key elsewhere).
   function keydown(e: KeyboardEvent) {
     if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || e.repeat || phase !== "wait") return; // a key held down answers one card, not the next ones too
-    if (pile?.later && e.key.toLowerCase() === "l") { e.preventDefault(); if (pile.ready()) pile.later(); return; }
+    if (pile?.later && e.key.toLowerCase() === "l") { e.preventDefault(); if (ready()) pile.later(); return; }
     const k = KEYS.indexOf(e.key.toUpperCase());
     if (e.key.length === 1 && k >= 0 && k < q.options.length) { e.preventDefault(); pick(k); }
   }
@@ -106,13 +114,19 @@
   <p class="ask-q" id="ask-{id}">{q.title}</p>
   {#if q.work && phase === "wait"}<WorkNote text={WORK} />{/if}
   {@render pile?.facts?.()}
+  {#if work.length}
+    <section class="ask-work" aria-labelledby="ask-{id}-w"><h3 id="ask-{id}-w">Work in this request</h3>
+      {#each work.slice(0, 3) as t (t.id)}<SeeChanges {t} {ready} />{/each}
+      {#if work.length > 3}<button type="button" class="link" onclick={() => ready() && move("view", () => store.openThread(thread!))}>and {work.length - 3} more</button>{/if}
+    </section>
+  {/if}
   {#if phase === "wait"}
     {#if q.handoff && !q.secret}<div class="row-btns"><button type="button" class="btn" onclick={() => { if (store.activeId !== botId || store.view !== "chat") store.openChat(botId); store.openScreen(); }}><Icon name="monitor" /><span>Open screen</span></button></div>{/if}
     <div class="ask-opts" role="group" aria-label="Answer" aria-busy={busy}>
       {#each q.options as o, k (k)}
         <button type="button" class="opt" class:primary={(q.approval || q.secret) && k === 0} aria-haspopup={q.secret && k === 0 ? "dialog" : undefined} aria-keyshortcuts={KEYS[k]} disabled={busy || pile?.off} onclick={() => pick(k)}><kbd aria-hidden="true">{KEYS[k]}</kbd><span>{q.secret && k === 0 ? `Enter ${q.secret}` : o}</span></button>
       {/each}
-      {#if pile?.later}<button type="button" class="btn-ghost later" disabled={busy} aria-keyshortcuts="L" title="To the back of the pile, on this device; it still expires" onclick={() => pile.ready() && pile.later?.()}><span>Later</span><kbd aria-hidden="true">L</kbd></button>{/if}
+      {#if pile?.later}<button type="button" class="btn-ghost later" disabled={busy} aria-keyshortcuts="L" title="To the back of the pile, on this device; it still expires" onclick={() => ready() && pile.later?.()}><span>Later</span><kbd aria-hidden="true">L</kbd></button>{/if}
       {#if !q.approval}<button type="button" class="btn-ghost" disabled={busy || pile?.off} title="No longer needed: close it without an answer" onclick={dismiss}><Icon name="close" /><span>Dismiss</span></button>{/if}
     </div>
   {:else if grant}
@@ -134,3 +148,9 @@
     <p class="ask-result"><Icon name="clock" /><span>Expired{q.expiresAt ? ` at ${hhmm(q.expiresAt)}` : ""}. {from?.bot.name ?? store.bot(botId)?.name ?? "The Bot"} was told “no answer”.</span></p>
   {/if}
 </article>
+
+<style>
+  .ask-work { display: grid; gap: 8px; justify-items: start; padding-top: 12px; border-top: 1px solid var(--line); }
+  .ask-work h3 { margin: 0; font-size: var(--t-sm); font-weight: var(--w-semi); }
+  .ask-work .link { font-size: var(--t-sm); } @media (pointer: coarse) { .ask-work .link { min-height: var(--tap); } }
+</style>

@@ -10,6 +10,7 @@ import { quote } from "./msg.ts";
 import { colors, ordered, stateOf, titleOf } from "./threads.ts";
 import { money, sumCost } from "./format.ts";
 import { WORK_DAYS } from "./confirm.svelte.ts";
+import { Hold } from "./hold.svelte.ts";
 import { taskDraft } from "./taskdraft.svelte.ts";
 import { away } from "./away.svelte.ts";
 import { importNews, oldProjects, type Project, type Step } from "./workspace.ts";
@@ -154,6 +155,9 @@ export class Store {
   lastProject = $state<string | null>(null); // the one Files and Workflows are about
   projectThreads = $state<{ id: string; list: Thread[] | "failed" } | null>(null); // the open one's requests
   newProject = $state<{ done: (id: string) => void } | null>(null); // the New project window, and what to do with the project
+  /** The task whose changes are on show in their window (ChangesDialog); `leftChanges` is on for a moment after it closed: a second tap must not answer what was under it. */
+  changesOf = $state.raw<Task | null>(null);
+  leftChanges = new Hold();
   meetingOpen = $state(false); // the Meeting window
   meetingId = $state<number | null>(null); // the one it shows; null: the form
   meetingDraft = $state<{ question: string; material: string; bots: string[] }>({ question: "", material: "", bots: [] }); // kept when the window closes
@@ -543,7 +547,7 @@ export class Store {
         break;
       case "taskDraft": taskDraft[e.id] = e.text; break; // "" (the answer is final) replaces too: a stale tail never comes back
       case "task":
-        if (this.#nowIs(e) && this.view === "office") this.refresh(this.fetchBoard); // the same status again is only a tool: `activity` tells that
+        if (this.#nowIs(e) && (this.view === "office" || (this.view === "chat" && this.cards.some((c) => c.approval)))) this.refresh(this.fetchBoard); // the same status again is only a tool: `activity` tells that. In a chat: for the work an approval names
         if (e.status === "done") this.lastSuccess[e.bot] = Date.now();
         if (e.status !== "running" && e.status !== "queued") { delete taskDraft[e.id]; delete this.doing[e.id]; }
         this.refresh(this.fetchThreads);

@@ -1,7 +1,7 @@
 <script lang="ts">
   // What a task changed, file by file, as git tells it. Once it has ended, a line takes a comment, and Fix sends them all to
   // the same Bot, which goes on in the same folder. Remounted for each task: the comments live in lib/drafts.svelte.ts.
-  import { tick, untrack } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
   import { store } from "../lib/store.svelte.ts";
   import * as api from "../lib/api.ts";
   import { ask } from "../lib/confirm.svelte.ts";
@@ -38,6 +38,7 @@
   }
   // It ended: what was read while it worked is old.
   $effect(() => { void ended; untrack(load); });
+  onDestroy(keep); // closed in the middle of a comment
 
   const is = (path: string, l: ChangeLine) => editing?.path === path && editing.line === l;
   async function edit(path: string, line: ChangeLine) {
@@ -81,7 +82,7 @@
     if (sending || !comments.length) return;
     sending = true; error = "";
     const of = id;
-    try { const { id: n } = await api.fixTask(of, text); delete lineComments[of]; store.toast(`Task #${n} started.`); onfix(n); }
+    try { const { id: n } = await api.fixTask(of, text); delete lineComments[of]; if (store.view !== "office") store.toast(`Task #${n} started.`); onfix(n); } // it would stay on the Office's card: there the line under the button says it
     catch (e) { error = e instanceof Error ? (e.name === "TimeoutError" ? "No answer. It may have started: look at the tasks before you send it again." : e.message) : String(e); }
     sending = false;
   }
