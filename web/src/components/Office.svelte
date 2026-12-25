@@ -161,7 +161,16 @@
     });
   });
   // That Bot is gone, or looking back doesn't have that thing. One more person of a Bot goes with its job: then the Bot's own card, where that job is now.
-  $effect(() => { if (!view || !store.peek || shown) return; const bot = store.peek.replace(/#\d+$/, ""); if (bot !== store.peek && view.st[bot]) store.openCard(bot); else store.closeSide(); });
+  // `pre`: the note you are writing goes with its job, so the cursor is read before that card goes, and put back where it was.
+  $effect.pre(() => {
+    if (!view || !store.peek || shown) return;
+    const bot = store.peek.replace(/#\d+$/, ""), on = document.activeElement, run = on instanceof HTMLTextAreaElement && on.closest<HTMLElement>(".of-card [data-run]")?.dataset.run;
+    if (bot === store.peek || !view.st[bot]) return store.closeSide();
+    store.openCard(bot);
+    if (!run) return;
+    const { selectionStart, selectionEnd } = on;
+    void tick().then(() => { const e = box?.querySelector<HTMLTextAreaElement>(`.of-card [data-run="${run}"] textarea`); e?.focus({ preventScroll: true }); e?.setSelectionRange(selectionStart, selectionEnd); });
+  });
   // Who can't see the bubbles hears of the two that matter, when they begin: not of every state.
   let told: Record<string, string> | undefined;
   $effect(() => {
