@@ -21,6 +21,7 @@
   import { ROOMS } from "../lib/officemap.ts";
   import { POSE } from "../lib/officestage.ts";
   import { system, type Thing } from "../lib/officethings.ts";
+  import { cardOf, flow, threadOf, type Flow, type Step } from "../lib/officeflow.ts";
   import { health } from "../lib/health.svelte.ts";
   import type { Job } from "../lib/bridge.ts";
   import type { Bot, LoadView, UsageRow } from "../lib/types.ts";
@@ -31,7 +32,7 @@
   import RunActs from "./RunActs.svelte";
   import ScreenShot from "./ScreenShot.svelte";
 
-  let { id, view, thing: told }: { id: string; view: View; /** What it says, when it is about a thing. */ thing?: Thing } = $props();
+  let { id, view, thing: told, request }: { id: string; view: View; /** What it says, when it is about a thing. */ thing?: Thing; /** How it stands, when it is about a request. */ request?: Flow | null } = $props();
   const { d, bots, st } = $derived(view), gone = $derived(!!view.past); // looking back: what was, and nothing that acts
   const face = (b: Bot): Attachment<HTMLCanvasElement> => (c) => {
     const s = st[b.id].st, g = c.getContext("2d")!;
@@ -67,6 +68,8 @@
   const helps = $derived([...new Set(d.now.running.filter((j) => j.from === id).map((j) => j.bot))].flatMap((x) => known(x) ?? []));
   const fell = $derived(b ? failures(d.now, [b]) : []), past = $derived(d.now.ended.filter((j) => j.bot === id).filter((j, i) => i < 5 || fell.includes(j))); // the last five, and all that failed
   const first = untrack(() => st), everyone = $derived(urgent(bots, first)); // in order when it opens: nobody moves while you read
+  /** The requests it has something in with no job on show: only a question, or a job that waits. */
+  const more = $derived([...new Set([...d.now.open.filter((c) => c.bot === id), ...(d.now.bots[id]?.queued ?? [])].map((x) => x.thread))].filter((t) => !facts.some((j) => j?.thread === t)));
   const project = (j?: Job) => store.projectName(store.projectOf(j?.thread)) ?? task(j?.task)?.project;
   const harness = $derived(mine?.route?.harness ?? mine?.harness ?? b?.harness ?? ""), model = $derived(mine?.route?.model ?? mine?.model ?? b?.model);
   const active = $derived(job ? d.doing[job.run ?? b?.run ?? 0]?.since ?? job.start : s?.last?.end);
@@ -145,6 +148,8 @@
 
 {#snippet mark(k: string)}{#if k !== "idle"}<svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(k)} /></svg>{/if}{/snippet}
 {#snippet to(x: Bot)}<button type="button" class="lnk" onclick={() => store.openCard(x.id)}>{x.name}</button>{/snippet}
+{#snippet follow(thread: number | null | undefined)}{@const f = thread == null ? null : flow(thread, d)}{#if f}<dt>Request</dt><dd><button type="button" class="lnk" onclick={() => store.openCard(cardOf(thread!))}><span class="sr-only">Follow it: </span>{f.said}</button></dd>{/if}{/snippet}
+{#snippet steps(name: string, l: Step[])}{#if l.length}<div class="steps"><h3>{name}</h3><ol>{#each l as s (s.key)}{@const x = known(s.bot)}<li><div>{#if x}{@render to(x)}{:else}<b>{store.bot(s.bot)?.name ?? "A Bot"}</b>{/if}<span class="dim">{s.more}</span></div>{#if s.task === null}<span>{s.what}</span>{:else}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(s.task!))}>{s.what}</button>{/if}</li>{/each}</ol></div>{/if}{/snippet}
 <!-- With a Retry in it, it comes before the picture and the numbers: they arrive late, and would push it from under the finger. -->
 {#snippet day()}
       <div class="past"><h3>{gone ? `Before ${hhmm(d.t)}` : "Last 24 hours"}</h3>
@@ -166,8 +171,16 @@
   {:else if thing}
     <header><div><h2 id="card-t" tabindex="-1">{thing.name}</h2></div>{@render close()}</header>
     <div class="body">
-      {#if thing.rows.length}<ul class="rows">{#each thing.rows as r (r.key)}<li>{#if r.task}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(r.task!))}>{r.what}</button>{:else}<b>{r.what}</b>{/if}<span class="dim">{r.more}</span></li>{/each}</ul>{:else}<p class="dim">{thing.none}</p>{/if}
+      {#if thing.rows.length}<ul class="rows">{#each thing.rows as r (r.key)}<li>{#if r.task}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(r.task!))}>{r.what}</button>{:else}<b>{r.what}</b>{/if}<span class="dim">{r.more}</span>{#if r.thread != null}<button type="button" class="lnk dim" onclick={() => store.openCard(cardOf(r.thread!))}>Follow the request<span class="sr-only"> of {r.what}</span></button>{/if}</li>{/each}</ul>{:else}<p class="dim">{thing.none}</p>{/if}
       {#if whole}<div><button type="button" class="btn" onclick={whole[1]}>{whole[0]}</button></div>{/if}
+    </div>
+  {:else if request}{@const whole = store.requests[threadOf(id)!]}
+    <header><div><h2 id="card-t" tabindex="-1">Request</h2></div>{@render close()}</header>
+    <div class="body">
+      <p class="now" data-st={request.tone === "you" ? "waiting_user" : request.tone === "fail" ? "error" : undefined} role="status">{request.said}</p>
+      {@render steps("Now", request.now)}{@render steps("Next", request.next)}{@render steps("Before", request.done)}
+      {#if request.earlier}<p class="dim">And {request.earlier} more before.</p>{/if}
+      {#if whole && !gone}<div><button type="button" class="btn" onclick={() => move("view", () => store.openThread(whole.id))}><Icon name="chat" />Open its chat</button></div>{/if}
     </div>
   {:else if b}
     <header><canvas width="32" height="32" aria-hidden="true" {@attach face(b)}></canvas><div><h2 id="card-t" tabindex="-1">{called(b)}</h2><p>{ROOMS[deptOf(b)].name}</p></div>{#if !gone}<button type="button" class="btn-icon" aria-label="Open chat" title="Open chat" aria-disabled={hold.on} onclick={() => { if (!hold.on) move("view", () => store.openChat(b.id)); }}><Icon name="chat" /></button>{/if}{@render close()}</header>
@@ -200,7 +213,9 @@
         {#if from}<dt>From</dt><dd>{@render to(from)}</dd>{/if}
         {#if helps.length && !i}<dt>With</dt><dd>{#each helps as x, i (x.id)}{i ? ", " : ""}{@render to(x)}{/each}</dd>{/if}
         {#if next}{@const x = known(next.bot)}<dt>Next</dt><dd>{#if x}{@render to(x)}: {/if}{title(next)}</dd>{/if}
+        {@render follow(j?.thread)}
       </dl>{/if}{/each}
+      {#if more.length}<dl>{#each more as t (t)}{@render follow(t)}{/each}</dl>{/if}
       {#if !gone}<dl>
         <dt>Runs on</dt><dd>{HARNESS_NAMES[harness] ?? harness}, {model ? modelName(model) : "its default model"}</dd>
         {#if used !== null || job}<dt>Tokens</dt><dd>{used === null ? "Known when it ends" : `${tokens(used)} today${job ? ", this job when it ends" : ""}`}</dd>{/if}
@@ -235,8 +250,9 @@
   dl { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 7px 12px; font-size: var(--t-sm); } dt, .dim, .past :is(time, .r) { color: var(--fg-dim); } dd { margin: 0; overflow-wrap: anywhere; }
   .nick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } .nick label { flex: 1 0 100%; font-size: var(--t-sm); font-weight: var(--w-semi); } .nick .input { flex: 1; min-width: 0; } .nick .input[aria-invalid="true"] { border-color: var(--fail-ink); } .nick p { flex: 1 0 100%; margin: 0; overflow-wrap: anywhere; } .bad { font-size: var(--t-sm); color: var(--fail-ink); }
   .rows { display: grid; gap: 12px; } .rows li { display: grid; gap: 2px; overflow-wrap: anywhere; } .rows b { font-weight: var(--w-semi); } .several { margin-bottom: -6px; } .acts p.does { margin-top: -8px; }
+  .steps li { display: grid; gap: 2px; font-size: var(--t-sm); overflow-wrap: anywhere; } .steps li + li { margin-top: 10px; } .steps li > div { display: flex; flex-wrap: wrap; column-gap: 8px; } .steps li > div > :first-child { font-weight: var(--w-semi); }
   dl + dl, .nick, .past { padding-top: 14px; border-top: 1px solid var(--line); }
-  h3 { margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); } ul { list-style: none; margin: 0; padding: 0; } .dim { margin: 0; font-size: var(--t-sm); } .acts :global(.dim) { margin: 0; font-size: var(--t-sm); color: var(--fg-dim); }
+  h3 { margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); } :is(ul, ol) { list-style: none; margin: 0; padding: 0; } .dim { margin: 0; font-size: var(--t-sm); } .acts :global(.dim) { margin: 0; font-size: var(--t-sm); color: var(--fg-dim); }
   .past ul { display: grid; gap: 6px; font-size: var(--t-sm); } .past li { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 8px; overflow-wrap: anywhere; } .past .fell { align-items: start; } .fell div { color: var(--fail-ink); } .fell p { margin: 0; } .fell .btn:disabled { opacity: .45; cursor: default; }
   .lnk { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-strong); text-align: left; }
   .all { padding: 0 8px 12px; } .all button { width: 100%; display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 52px; padding: 4px 10px 4px 6px; border-radius: var(--r-sm); text-align: left; }
@@ -245,5 +261,5 @@
   /* A keyboard is open, or the phone lies on its side: the card takes what is left. */
   @container stage (max-width: 620px) and (max-height: 419.98px) { .of-card { inset: 0; width: 100%; max-height: 100%; border-radius: 0; animation: none; } }
   @media (max-width: 720px) { .nick .input { font-size: 16px; } } /* no zoom on iOS focus */
-  @media (pointer: coarse) { .acts :global(kbd) { display: none; } :is(.btn, .nick .input) { min-height: var(--tap); } .lnk { min-height: var(--tap); display: inline-flex; align-items: center; margin-block: -12px; } }
+  @media (pointer: coarse) { .acts :global(kbd) { display: none; } :is(.btn, .nick .input) { min-height: var(--tap); } .lnk { min-height: var(--tap); display: inline-flex; align-items: center; margin-block: -12px; } .rows:has(.dim.lnk) { gap: 24px; } .rows li:has(.dim.lnk), .steps li { gap: 5px; } .steps li + li { margin-top: 24px; } .steps li > div { display: contents; } .steps li .lnk { justify-self: start; } } /* one under the other: no target covers the next */
 </style>

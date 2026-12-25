@@ -51,7 +51,7 @@ export const before = (p: Past, t: number) => p.beats.filter((b) => b < t).at(-1
 /** The tasks as they were at `t`. */
 const asOf = (tasks: Task[], t: number): Task[] => tasks.filter((k) => k.createdAt <= t).map((k) => {
   const over = k.finishedAt !== null && k.finishedAt <= t;
-  return { ...k, status: over ? k.status : k.startedAt !== null && k.startedAt <= t ? "running" : "queued", finishedAt: over ? k.finishedAt : null };
+  return { ...k, status: over ? k.status : k.startedAt !== null && k.startedAt <= t ? "running" : "queued", finishedAt: over ? k.finishedAt : null, waitsFor: undefined, waitsWhy: null }; // why it waits is only known of now: `after` says the rest
 });
 
 /** The office at `t`. `bots`: every Bot, `shown`: those with a place in it. `walk`: it goes on from the beat before, so people walk and work is handed over. */

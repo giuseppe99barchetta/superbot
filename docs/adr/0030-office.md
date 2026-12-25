@@ -1,6 +1,6 @@
 # 0030: The Office
 
-Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot; what failed; how long; unread replies). Status: proposed (prototype). Off by default.
+Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot; what failed; how long; unread replies; follow a request). Status: proposed (prototype). Off by default.
 
 ## Context
 
@@ -34,6 +34,11 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
 - **Each job of a Bot at work shows**: one word and one sign for each in its bubble (up to three; with more, two and "+2"), only the signs on a small screen; in the card each job has its own facts. A run that stepped aside (ADR 0032) tells what it does from the first load: `aside` in a Bot's view has `does` and `doesSince`.
 - **How long shows once it is long**: after 15 minutes at the same word, or waiting, the bubble says "Testing 48m". Only the time, no judgement, and never of a Bot that rests, ended or failed. On a small screen the time takes the place of the hidden word; at the smallest size only the sign is left.
 - **A letter on the desk of who wrote to you**, while the Bot's `unread` is on: the same mark as in the sidebar, which a phone doesn't show here. The button of the person says "unread reply", the card has "Read its reply", which opens the chat; only that marks it as read. Not one word of the reply is in the Office. Looking back there are no letters: what was unread then isn't kept.
+- **Follow a request**: one card says who has it, who comes next and why it waits, what came before, and in one line where it stands: "Developer has it, then Reviewer", "Reviewer waits for you", "Nothing is open. Developer failed at 10:32". You get there from a Bot's card and from the queue.
+  - **A request is its thread** (ADR 0020): the server says of each job, chat run and question which one it belongs to. `lib/officeflow.ts` puts them in order, pure, with tests. No new route, request or timer, and it acts on nothing.
+  - **While its card is open only its people are lit**: the others fade in the drawing, never their words, and the lines are the request's own. With nothing open nobody fades.
+  - "Nothing is open" isn't "finished": the server doesn't say when a request is. What failed, or a review that asked for changes or a decision, is told until that Bot does something more of it.
+  - It has no title: a request's title is the user's own words, and those stay in the chat.
 - **"Whole office" on a phone goes from the whole width to all the rooms, and back.** All the rooms means the smallest size, one screen point per pixel: at 390 x 844 all the Bots of a normal day are in sight.
 
 ## Limits
@@ -46,6 +51,7 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
 - The machine's numbers are as old as the app's own look at them (a minute), the usage 5 minutes. A routine that failed or was missed calls for a day.
 - A person at the meeting table can stand in front of part of the board.
 - In the scene a failed job shows for an hour, then the Bot rests; the head and its card keep it. A retry of the model's API shows as work, not as a limit.
+- A request shows what is open and what ended in 24 hours. A job tied to the wrong thread shows in the wrong request. Why a job waited isn't kept: looking back, only what it comes after is told.
 - Tokens of a job are known when it ends. The context is known for Claude only, with no percentage: its size isn't.
 - On a phone lower than 844 points the last rooms stay under the tools even at the smallest size: smaller, the names would cover each other.
 - 17 desks (20 on a phone). More Bots than that stay in the lounge, and beyond its 7 places they stand on the same spot; "Everyone" lists them all.

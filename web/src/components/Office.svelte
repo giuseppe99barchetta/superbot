@@ -4,9 +4,10 @@
   import { tick, untrack } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
   import { store, botState, EVERYONE } from "../lib/store.svelte.ts";
-  import { at, jobs, merge } from "../lib/bridge.ts";
+  import { at, jobs, merge, type Job } from "../lib/bridge.ts";
   import { bubble, deptOf, failures, lasting, links, noteRun, passage, statusOf, wake, type Data, type Status, type View, STATES } from "../lib/office.ts";
   import { due, things, tightest } from "../lib/officethings.ts";
+  import { flow, threadOf } from "../lib/officeflow.ts";
   import { health } from "../lib/health.svelte.ts";
   import { sign } from "../lib/officeart.ts";
   import { EDGE, ROOMS, type Building, type Seat } from "../lib/officemap.ts";
@@ -49,7 +50,12 @@
   const about = $derived(view ? things(view, { board: !!store.board, health: offline ? null : health.data, limits: store.limits, plans: store.plans }) : []);
   const pinned = $derived(about.find((x) => x.id === "#queue")?.rows.map((r) => view!.d.bots.find((b) => b.id === view!.d.tasks.find((k) => k.id === r.task)?.bot)?.color ?? "#6a6577") ?? []);
   const mail = $derived(view && !view.past ? view.bots.filter((b) => b.unread).map((b) => b.id) : []); // looking back: what was unread then isn't kept
-  const shown = $derived(!!view && !!store.peek && (store.peek === EVERYONE || !!view.st[store.peek] || about.some((x) => x.id === store.peek)));
+  // The request you follow: its people stay lit, the others fade, and the lines are its own.
+  const thread = $derived(threadOf(store.peek)), request = $derived(view && thread !== null ? flow(thread, view.d) : null);
+  const wires = $derived.by(() => { if (!view || !request) return view?.wires ?? []; const { now, tasks } = view.d, of = (j: Job) => j.thread === thread; return links({ ...now, running: now.running.filter(of), queued: now.queued.filter(of) }, tasks, view.bots); });
+  const holder = $derived([...(request?.team ?? [])].find((x) => view?.st[x]) ?? null);
+  $effect(() => { if (holder) { const id = holder; void tick().then(() => cam?.look(id)); } }); // who has it stays in sight, also when it passes on
+  const shown = $derived(!!view && !!store.peek && (store.peek === EVERYONE || !!view.st[store.peek] || !!request || about.some((x) => x.id === store.peek)));
   let asked = Date.now(); // at most once a minute: the server's clock may be behind this one, and would give the same time again
   $effect(() => { void clock; const t = Date.now(); if (!frozen && t - asked > 60_000 && (!store.plans || due(store.plans) < t - 5000)) { asked = t; void store.fetchPlans(); } });
   let mute = $state(false); // Esc hides the label under the pointer or the focus, until either leaves (WCAG 1.4.13)
@@ -92,7 +98,7 @@
     const size = new ResizeObserver(() => {
       if (!box!.clientWidth) return;
       const kind = box!.clientWidth < 700 ? "tall" : "wide";
-      if (map?.kind === kind) { c.resize(); if (store.peek && store.peek !== EVERYONE) c.look(store.peek); return place(); }
+      if (map?.kind === kind) { c.resize(); if (store.peek && store.peek !== EVERYONE) c.look(holder ?? store.peek); return place(); }
       s.layout(kind); fresh = true; map = s.map; c.fit();
     });
     size.observe(box!);
@@ -106,9 +112,9 @@
     if (held || back !== !!then) fresh = true;
     back = !!then;
     if (!stage || !map) return;
-    Object.assign(stage, { still: held, calm: rests, links: lines, pick: store.peek });
+    Object.assign(stage, { still: held, calm: rests, links: lines || !!request, pick: request ? null : store.peek });
     if (!view) return;
-    stage.set({ bots: view.bots, st: view.st, wires: view.wires, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, mail }, !fresh && (!view.past || view.past.walk));
+    stage.set({ bots: view.bots, st: view.st, wires, team: request?.team.size ? request.team : undefined, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, mail }, !fresh && (!view.past || view.past.walk));
     // A passage is shown once, and only if it happened while you were looking.
     if (view.past) { if (view.past.walk && !fresh && view.d.t !== flown) for (const m of view.past.moves) { const way = passage(m, view.d.tasks); if (way) stage.fly(...way); } flown = view.d.t; }
     if (frozen || view.past) store.moved = [];
@@ -225,7 +231,7 @@
       </ul>
       <ul aria-label="Bots in the office">
         {#each (map && view?.bots) || [] as b (b.id)}{@const s = view!.st[b.id]}{@const word = bubble(s, view!.d)}{@const long = lasting(s, view!.d.t)}
-          <li data-id={b.id} class:is-over={over === b.id} {@attach (el) => { li[b.id] = el; untrack(place); return () => { delete li[b.id]; }; }}>
+          <li data-id={b.id} class:is-over={over === b.id} class:is-team={request?.team.has(b.id)} {@attach (el) => { li[b.id] = el; untrack(place); return () => { delete li[b.id]; }; }}>
             <button type="button" class="bot" data-st={s.st} aria-expanded={store.peek === b.id}>
               <span class="nm">{#if b.person}{@const [first, ...more] = b.person.split(" ")}<b>{first}{#if more.length}<span class="more">{" "}{more.join(" ")}</span>{/if}</b>{/if}<span>{b.name}<span class="sr-only">, </span></span></span>
               <span class="bub-wrap">{#if word}<span class="bub"><svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(s.st)} /></svg><span><b>{word}</b>{#if long}{" "}<span class="long">{long}</span>{/if}</span>
@@ -243,7 +249,7 @@
       {:else if !view.bots.length}<p class="of-note">No Bots here yet.</p>{/if}
     </div>
     {#if map?.kind === "tall"}{@render tools()}{/if}
-    {#if store.peek && view && shown}{#key store.peek}<OfficeCard id={store.peek} {view} thing={about.find((x) => x.id === store.peek)} />{/key}{/if}
+    {#if store.peek && view && shown}{#key store.peek}<OfficeCard id={store.peek} {view} thing={about.find((x) => x.id === store.peek)} {request} />{/key}{/if}
   </div>
   {#if replay}<OfficeTime {bots} still={calm} live={toLive} bind:view={then} bind:playing />{/if}
   <p class="sr-only" role="status">{said}</p>
@@ -283,7 +289,7 @@
   .of-stage:global([data-small]) .more, li:global([data-spot]) .more { display: none; }
   .of-stage:global([data-small]) .nm b, li:global([data-spot]) .nm b { max-width: 7ch; margin-inline: auto; } /* no wider than the next chair is far */
   .bot:is([data-st="idle"], [data-st="offline"]) .nm { font-weight: var(--w-reg); color: var(--chalk); background: color-mix(in srgb, var(--ink) 65%, transparent); }
-  .bot[aria-expanded="true"] .nm { color: var(--ink); background: var(--paper); box-shadow: 0 0 0 2px var(--ink); font-weight: var(--w-bold); }
+  :is(.bot[aria-expanded="true"], .is-team .bot) .nm { color: var(--ink); background: var(--paper); box-shadow: 0 0 0 2px var(--ink); font-weight: var(--w-bold); }
   li:global([data-up]) .nm { top: auto; bottom: calc(100% + 1px); }
   .bub-wrap { position: absolute; left: 0; right: 0; top: 0; height: 0; filter: drop-shadow(0 1px 0 color-mix(in srgb, var(--ink) 50%, transparent)); }
   .bub { --bb: var(--paper); --bi: var(--ink); position: absolute; left: 50%; bottom: 0; translate: -50% 0; display: grid; grid-template-columns: auto auto; align-items: center; column-gap: 5px; justify-items: start; line-height: 16px; padding: 3px 7px 7px; font-size: var(--t-xs); font-weight: var(--w-semi); white-space: nowrap; color: var(--bi); background: var(--bb);

@@ -2,7 +2,7 @@
 // said to be unknown, never guessed. `alert`: something is wrong, so its label shows by itself; a quiet thing is mute.
 import type { Data, View } from "./office.ts";
 import type { ThingId } from "./officemap.ts";
-import type { Health, HarnessLimits, Limits, LimitWindow, LoadView, Routine } from "./types.ts";
+import type { Health, HarnessLimits, Limits, LimitWindow, LoadView, Routine, Task } from "./types.ts";
 import { gb, HARNESS_NAMES, hhmm, plural, WAITS_WHY } from "./format.ts";
 import { clock, level, relReset, resetAt, STALE_MS } from "./limits.ts";
 import { lastRun } from "./cron.ts";
@@ -10,7 +10,7 @@ import { WARNING_TEXT } from "./health.svelte.ts";
 import { meters } from "./system.ts";
 
 export type Alert = "" | "high" | "full";
-export interface Thing { id: ThingId; name: string; label: string; alert: Alert; /** In its card. `task`: it opens it. */ rows: { key: string | number; what: string; more: string; task?: number }[]; /** With no rows. */ none: string }
+export interface Thing { id: ThingId; name: string; label: string; alert: Alert; /** In its card. `task`: it opens it. */ rows: { key: string | number; what: string; more: string; task?: number; /** The request it belongs to. */ thread?: number | null }[]; /** With no rows. */ none: string }
 export interface Around { board: boolean; health: Health | null; limits: Limits; plans: Record<string, Routine[]> | null }
 
 /** On the label: it lies between people. The card has the whole sentence. */
@@ -19,13 +19,20 @@ const DAY = 86_400_000, short = (h: string) => (HARNESS_NAMES[h] ?? h).replace(/
 const named = (d: Data, id: string) => d.bots.find((b) => b.id === id)?.name ?? "A Bot";
 const cut = (why: string) => why.charAt(0).toLowerCase() + why.slice(1).split(":")[0];
 
-/** Who comes next and why it waits, in the order the server starts them. */
+/** Waiting jobs in the order the server starts them; nobody comes before what it waits for. */
+export function inOrder(queued: Task[]): Task[] {
+  const left = [...queued].sort((a, b) => b.priority - a.priority || a.id - b.id), out: Task[] = [];
+  while (left.length) out.push(...left.splice(Math.max(0, left.findIndex((k) => !left.some((x) => x.id === k.after))), 1));
+  return out;
+}
+/** Why a job waits. */
+export function waits(k: Task, d: Data): string {
+  const bot = d.bots.find((b) => b.id === k.bot), first = d.tasks.find((x) => x.id === (k.waitsFor === undefined ? k.after : k.waitsFor) && (x.status === "queued" || x.status === "running")), until = d.paused[k.harness ?? bot?.harness ?? ""] ?? 0;
+  return first ? `after ${first.title || `task #${first.id}`}` : k.waitsWhy ? cut(WAITS_WHY[k.waitsWhy]) : until > d.t ? `out of usage until ${hhmm(until)}` : "waiting for a free slot or folder"; // the server doesn't tell which
+}
+/** Who comes next and why it waits. */
 function queue(d: Data, board: boolean): Thing {
-  const rows = d.tasks.filter((k) => k.status === "queued").sort((a, b) => b.priority - a.priority || a.id - b.id).map((k) => {
-    const bot = d.bots.find((b) => b.id === k.bot), first = d.tasks.find((x) => x.id === (k.waitsFor === undefined ? k.after : k.waitsFor) && (x.status === "queued" || x.status === "running")), until = d.paused[k.harness ?? bot?.harness ?? ""] ?? 0;
-    const why = first ? `after ${first.title || `task #${first.id}`}` : k.waitsWhy ? cut(WAITS_WHY[k.waitsWhy]) : until > d.t ? `out of usage until ${hhmm(until)}` : "waiting for a free slot or folder"; // the server doesn't tell which
-    return { key: k.id, what: k.title || `Task #${k.id}`, more: `${named(d, k.bot)}, ${why}`, task: k.id }; // no title: its text is the prompt, and that stays out of here
-  });
+  const rows = inOrder(d.tasks.filter((k) => k.status === "queued")).map((k) => ({ key: k.id, what: k.title || `Task #${k.id}`, more: `${named(d, k.bot)}, ${waits(k, d)}`, task: k.id, thread: k.thread })); // no title: its text is the prompt, and that stays out of here
   return { id: "#queue", name: "Queue", label: !board ? "Queue: unknown" : rows.length ? `Queue: ${plural(rows.length, "job")}` : "Queue: empty", alert: "", rows, none: board ? "Nothing waits." : "The tasks couldn't be read." };
 }
 
