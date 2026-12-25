@@ -92,8 +92,8 @@ export class Talk {
   retry() {
     const t = this.now;
     if (t?.phase !== "failed") return;
+    if (this.key === t.bot) t.run = undefined; // before both: the note's place is gone with its run, and it would listen with nothing on the screen
     if (!t.audio) return void this.start(t);
-    if (this.key === t.bot) t.run = undefined;
     void this.#write();
   }
   /** Its place is on the screen, until the function it gives is called. Called with nobody else showing it, listening ends there. */

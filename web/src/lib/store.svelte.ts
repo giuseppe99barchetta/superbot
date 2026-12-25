@@ -903,7 +903,10 @@ export class Store {
     if (typeof v === "number") {
       this.setTo(id, v);
       this.read(this.fetchOnly).catch(() => this.toast("Couldn't load the older messages of this thread."));
-    } else if (!this.draftOf(id).trim()) this.setTo(id, null); // a draft keeps the thread it was written for
+    } else if (!this.draftOf(id).trim()) { // a draft keeps the thread it was written for, and so do words on their way into it: until they come, or don't (drop)
+      if (this.talk.busy && this.talk.now!.bot === id && this.talk.now!.run === undefined) this.talk.now!.aimed = true;
+      else this.setTo(id, null);
+    }
   }
 
   /** The server moved these messages (id -> thread): what this page holds follows. */
@@ -984,7 +987,7 @@ export class Store {
       else { this.openNote(t.run, t.bot, true); this.noteDrafts[t.run].text = text; this.noteEdited(t.run); }
       return text;
     },
-    drop: (t) => { if (t.aimed && !this.draftOf(t.bot).trim()) this.setTo(t.bot, null); },
+    drop: (t) => { if (t.aimed && !this.draftOf(t.bot).trim() && !(this.only !== null && this.activeId === t.bot)) this.setTo(t.bot, null); },
     away: (t) => {
       const name = this.bot(t.bot)?.name;
       if (!name) return;

@@ -158,3 +158,31 @@ test("it ends by itself at 90 seconds, and when the phone takes the microphone a
   s.speak({ bot: "b" }); await beat(); clock += 3000; Recorder.last.stop(); await beat();
   assert.equal(s.draftOf("b"), "Cut");
 });
+
+test("a note whose run ended, with no words: Try again listens in the Bot's chat, where it shows", async () => {
+  const s = store();
+  answers = [refuses(422)];
+  await speak(s, { bot: "a", run: 9 });
+  s.talk.retry(); await beat();
+  assert.deepEqual([s.talk.key, s.talk.active("a"), lights], ["a", true, 1]);
+  s.talk.cancel();
+});
+
+test("begun in a thread, the words stay for it when the chat leaves it halfway; without words it is let go", async () => {
+  const s = store();
+  s.activeId = "a";
+  s.showThread(7);
+  answers = [refuses(429), says("For seven")];
+  s.speak({ bot: "a" }); await beat(); clock += 2000;
+  s.showThread(null);
+  s.talk.stop(); await beat();
+  s.talk.retry(); await beat();
+  assert.deepEqual([s.draftOf("a"), s.toOf("a")], ["For seven", 7]);
+  s.setDraft("a", ""); s.showThread(7);
+  s.speak({ bot: "a" }); await beat(); s.showThread(null);
+  s.talk.cancel();
+  assert.equal(s.toOf("a"), null);
+  s.showThread(7); s.speak({ bot: "a" }); await beat(); s.showThread(null); s.showThread(7);
+  s.talk.cancel();
+  assert.equal(s.toOf("a"), 7, "back in the thread: that is where it goes");
+});
