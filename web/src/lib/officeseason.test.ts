@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { about, DECOR, easter, season } from "./officeseason.ts";
-import { build, route, strung, windowsOf } from "./officemap.ts";
+import { about, DECOR, easter, outside, season, type Look } from "./officeseason.ts";
+import { build, route, strung, windowsOf, type Light } from "./officemap.ts";
 
 // Only the sizes of the drawings count here.
 (globalThis as any).document = { createElement: () => ({ getContext: () => ({ fillRect() {} }) }) };
@@ -38,6 +38,16 @@ test("every day of 25 years, by the clock and across the changes of the hour", (
 test("the note says the end of this period, or what comes next", () => {
   assert.deepEqual([[2026, 12, 26], [2026, 12, 31], [2027, 1, 5], [2027, 1, 7], [2027, 2, 9], [2027, 2, 10], [2037, 2, 13], [2037, 2, 14], [2027, 2, 15], [2027, 8, 15], [2027, 9, 1], [2027, 11, 1]].map(([y, m, d]) => about(at(y, m, d))),
     ["Christmas, until 6 January", "Christmas, until 6 January", "Christmas, until 6 January", "Next: Carnival, 4 February", "Carnival, until 9 February", "Valentine's Day, until 14 February", "Carnival, until 17 February", "Valentine's Day, until 14 February", "Next: Women's Day, 8 March", "Summer, until 31 August", "Next: Halloween, 24 October", "Next: Christmas, 8 December"]);
+});
+
+test("after dark on New Year's Eve no snow falls in front of the fireworks", () => {
+  const falls = (look: Look, light: Light) => { let n = 0; outside((_x, _y, _w, _h, c) => { if (c === "#f2f7ff") n++; }, windowsOf(build("wide"))[0], light, look, 3); return n > 0; }; // the second white of a falling flake
+  assert.deepEqual([falls("newyear", "dusk"), falls("newyear", "night"), falls("newyear", "day"), falls("christmas", "dusk")], [false, false, true, true]);
+});
+
+test("in the lounge the string hangs higher, so the bar hides less of it", () => {
+  const map = build("wide"), top = (id: string) => { const q = map.rooms.find((v) => v.id === id)!; return Math.min(...strung(map).filter((s) => s.x > q.X && s.x < q.X + q.W && s.y > q.Y && s.y < q.F).map((s) => s.y - q.Y)); };
+  assert.equal(top("development") - top("lounge"), 3);
 });
 
 for (const [name, map] of [["wide", build("wide")], ["tall", build("tall")], ["full staff", build("wide", { development: 9 })], ["full staff, tall", build("tall", { development: 9 })]] as const) test(`${name}: nobody walks through the big piece, and the string is clear of the doorways`, () => {

@@ -101,7 +101,7 @@ export function paintBuilding(map: Building, light: Light, dressed = false): Pic
     // wall: face, skirting, shadow on the floor
     const face = mix(floor, "#fdf8ef", 0.66); r(X, Y, W, WALL, face); r(X, Y + 5, W, 2, mix(face, INK, 0.22)); r(X, Y + 7, W, 1, mix(face, INK, 0.1)); r(X, F - 4, W, 4, mix(face, INK, 0.32)); r(X, F - 4, W, 1, mix(face, "#ffffff", 0.4)); r(X, F, W, 3, mix(floor, INK, 0.24)); r(X, Y, W, 5, CAP); r(X, Y, W, 1, "#5d576c");
     if (!dressed || q.id !== "lounge") hang(r, q);
-    if (dressed && STRUNG.has(q.id)) for (let i = 0; i < W - 8; i++) r(X + 4 + i, Y + 8 + sag(i), 1, 1, "#5d576c");
+    if (dressed && STRUNG.has(q.id)) for (let i = 0; i < W - 8; i++) r(X + 4 + i, Y + (q.id === "lounge" ? 5 : 8) + sag(i), 1, 1, "#5d576c");
   }
   // walls between the rooms of a band, open at the aisle
   for (const q of map.rooms) if (q.X) { const y1 = q.Y + q.H - 44; r(q.X - 3, q.Y, 6, y1 - q.Y, CAP); r(q.X - 3, q.Y, 1, y1 - q.Y, "#5d576c"); r(q.X - 3, y1, 6, 13, "#b8afa8"); r(q.X - 3, y1 + 11, 6, 2, "#7b7480"); r(q.X + 3, q.Y + WALL, 2, y1 - q.Y - WALL + 10, "#1b182433"); }
@@ -122,9 +122,10 @@ export function paintWindow(r: Paint, w: Pane, light: Light, glass = false, out?
   out?.(); r(w.x + 16, w.y, 2, w.h, "#46414f"); if (!glass) r(w.x - 2, w.y + w.h, w.w + 4, 2, "#fdf8ef");
 }
 // The string of a season: along the walls of the rooms with windows and of the lounge, hanging a little every 16 px.
-const STRUNG = new Set<RoomId>(["direction", "development", "lounge"]), sag = (i: number) => [0, 1, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 1, 0][i % 16];
+const STRUNG = new Set<RoomId>(["direction", "development", "lounge"]);
+export const sag = (i: number) => [0, 1, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 1, 0][i % 16];
 /** Where its pieces hang, one every 8 px but in a doorway. `z`: the foot of their wall, behind all that is in the room. */
-export const strung = (map: Building): { x: number; y: number; z: number }[] => map.rooms.filter((q) => STRUNG.has(q.id)).flatMap((q) => Array.from({ length: Math.floor((q.W - 12) / 8) }, (_, i) => ({ x: q.X + 7 + i * 8, y: q.Y + 9 + sag(3 + i * 8), z: q.F })).filter((s) => !map.doors[q.band - 1]?.some((d) => Math.abs(d - s.x - 1) < 19)));
+export const strung = (map: Building): { x: number; y: number; z: number }[] => map.rooms.filter((q) => STRUNG.has(q.id)).flatMap((q) => Array.from({ length: Math.floor((q.W - 12) / 8) }, (_, i) => ({ x: q.X + 7 + i * 8, y: q.Y + (q.id === "lounge" ? 6 : 9) + sag(3 + i * 8), z: q.F })).filter((s) => !map.doors[q.band - 1]?.some((d) => Math.abs(d - s.x - 1) < 19)));
 /** What hangs on the wall of each room. */
 function hang(r: Paint, { id, X, Y, W }: Room) {
   const y = Y + 9, m = X + W / 2, frame = (x: number, w: number, h: number, v: string) => { r(x - 1, y - 1, w + 2, h + 2, "#46414f"); r(x, y, w, h, v); };

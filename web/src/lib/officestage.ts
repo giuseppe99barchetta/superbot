@@ -1,7 +1,7 @@
 // The only file of the Office (ADR 0030) that touches the canvas and time. It draws the whole office at 1:1; pan and zoom are CSS, so moving the view draws nothing.
 // Frames per second: 30 while somebody walks or a drone flies, 8 while somebody works, 2 with everybody idle, 0 when hidden, asleep, offline or saving power.
 import { cached, canvas, drone, envelope, FEET, folder, furn, grid, person, screen, solid, sprite, type Arms, type Eyes, type Face, type Paint, type Pic, type Pose } from "./officeart.ts";
-import { boardOf, build, EDGE, paintBuilding, paintWindow, route, strung, windowsOf, type Building, type Kind, type Light, type Place, type Seat } from "./officemap.ts";
+import { boardOf, build, EDGE, paintBuilding, paintWindow, route, sag, strung, windowsOf, type Building, type Kind, type Light, type Place, type Seat } from "./officemap.ts";
 import { bulb, BULB, DECOR, outside, type Look, type Shine } from "./officeseason.ts";
 import { deptOf, looks, places, resting, seating, type Link, type Body, type State, type Status } from "./office.ts";
 
@@ -130,6 +130,8 @@ export class Stage {
     all.sort((a, b) => a.y - b.y).forEach((x) => x.f());
     if (dark) this.#night(owner, dark);
     for (const w of windowsOf(map)) paintWindow(r, w, s.light, true, s.season ? () => outside(r, w, s.light, s.season!, step) : undefined);
+    // the glass is painted over the wall, and its string with it: put back, paler after dark
+    if (s.season) for (const w of windowsOf(map)) { const q = map.rooms.find((q) => q.band === 0 && w.x >= q.X && w.x < q.X + q.W)!; for (let i = -1; i <= w.w; i++) r(w.x + i, q.Y + 8 + sag(w.x + i - q.X - 4), 1, 1, s.light === "day" ? "#5d576c" : "#8d86a0"); }
     // the windows glow, so what stands in front of them is put back, in the dark unless it shines
     if (dark) for (const { t, key, img, x, y, on } of stands) if (y - img.height < 26 && !t.seat) put(on.length ? img : this.#dim(key, img, dark), x, y - img.height);
     if (s.season) this.#shine(stands, walkers, step, r);
@@ -151,7 +153,8 @@ export class Stage {
   }
   /** The lights of the season: after the dark, like the screens, and not where a person or a thing further forward covers them. */
   #shine(stands: Stand[], walkers: Walker[], step: number, r: Paint) {
-    const { string: [shape, colors] } = DECOR[this.#s!.season!], moon = this.#moonAt();
+    const { string: [shape, colors], out } = DECOR[this.#s!.season!], moon = this.#moonAt();
+    const sky = out.includes("fireworks") && this.#s!.light !== "day" ? windowsOf(this.map) : []; // the windows where no light of the string hangs
     const front = [...stands.map(({ img, x, y }) => ({ img, x, y: y - img.height, z: y })), ...walkers.map((w) => ({ img: w.spr!, x: Math.round(w.x) - 16, y: Math.round(w.top) - FEET, z: w.y }))];
     /** With its soft edge. */
     const free = (x: number, y: number, w: number, h: number, z: number) => !front.some((f) => {
@@ -162,7 +165,7 @@ export class Stage {
     const rests = (i: number) => !this.calm && (step + i) % 4 === 0;
     strung(this.map).forEach(({ x, y, z }, i) => {
       const c = colors[i % colors.length], w = shape[0].length, h = shape.length;
-      if ((moon && Math.abs(x + 1 - moon.x - 6) < 13 && Math.abs(y - moon.y) < 24) || !free(x, y, w, h, z)) return; // the sign of Night Shift stays clear
+      if ((moon && Math.abs(x + 1 - moon.x - 6) < 13 && Math.abs(y - moon.y) < 24) || !free(x, y, w, h, z) || sky.some((p) => x + w > p.x && x < p.x + p.w && y + h > p.y && y < p.y + p.h)) return; // the sign of Night Shift stays clear, and so does the sky of the fireworks
       if (shape === BULB) bulb(r, [x, y, w, h, c], rests(i)); else grid(r, shape, x, y, { X: c, W: "#fffaf0" });
     });
     for (const { on, img, x, y } of stands) on.forEach(([a, b, w, h, c, turn], i) => { const px = x + a, py = y - img.height + b; if (free(px, py, w, h, y)) bulb(r, [px, py, w, h, c], !!turn && rests(i)); });

@@ -124,11 +124,11 @@ export function bulb(r: Paint, [x, y, w, h, c]: Shine, rests: boolean) {
 }
 
 /** What is outside a window. `f` goes on twice a second. */
-const VIEW: Record<Outside, (r: Paint, w: Pane, light: Light, f: number) => void> = {
-  snow(r, w, light, f) {
+const VIEW: Record<Outside, (r: Paint, w: Pane, light: Light, f: number, quiet?: boolean) => void> = {
+  snow(r, w, light, f, quiet) {
     if (light === "day") r(w.x, w.y, w.w, 8, "#b4c5d6"); // white doesn't show on a light sky
     for (let i = 0; i < 6; i++) r(w.x + i * 6 - 1, w.y + w.h - 4 - Math.round(noise(i, w.i) * 7), 5, 2, { day: "#ffffff", dusk: "#e6dcf2", night: "#b9c6ea" }[light]); // on the roofs of paintWindow
-    fall(r, w, f, 15, ["#ffffff", "#f2f7ff"]); r(w.x, w.y + w.h - 2, w.w, 2, light === "day" ? "#ffffff" : "#e3e6fa"); r(w.x + 3, w.y + w.h - 3, 9, 1, "#ffffff"); r(w.x + 22, w.y + w.h - 3, 7, 1, "#ffffff");
+    if (!quiet) fall(r, w, f, 15, ["#ffffff", "#f2f7ff"]); r(w.x, w.y + w.h - 2, w.w, 2, light === "day" ? "#ffffff" : "#e3e6fa"); r(w.x + 3, w.y + w.h - 3, 9, 1, "#ffffff"); r(w.x + 22, w.y + w.h - 3, 7, 1, "#ffffff");
   },
   confetti: (r, w, _, f) => fall(r, w, f, 16, [RED, GOLD, VIOLET, TEAL, CYAN]),
   petals(r, w, _, f) {
@@ -153,14 +153,14 @@ const VIEW: Record<Outside, (r: Paint, w: Pane, light: Light, f: number) => void
   shooting(r, w, light, f) { const s = (f + w.i * 5) % 12; if (light !== "day" && s < 4) ["#ffffff", "#dfe6ffcc", "#dfe6ff99", "#dfe6ff66", "#dfe6ff33"].forEach((c, i) => r(w.x + 28 - s * 5 + i * 2, w.y + 1 + s * 2 - i, 2, 1, c)); },
   fireworks(r, w, light, f) {
     if (light !== "day") for (let i = 0; i < 2; i++) {
-      const s = (f + i * 4 + w.i * 3) % 8, x = w.x + 8 + i * 17 + (w.i % 3), y = w.y + 6 + i * 2, [c, hot] = [[GOLD, "#fff6cf"], [PINK, "#ffffff"], [CYAN, "#ffffff"]][(i + w.i) % 3], far = Math.min(5, s + 1);
+      const s = (f + i * 4 + w.i * 3) % 8, x = w.x + 8 + i * 17 + (w.i % 3), y = w.y + 7 + i * 2, [c, hot] = [[GOLD, "#fff6cf"], [PINK, "#ffffff"], [CYAN, "#ffffff"]][(i + w.i) % 3], far = Math.min(7, s + 2);
       if (!s) r(x, y + 4, 1, 4, hot); // it goes up, then opens
-      else if (s < 6) for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7]]) { r(Math.round(x + a * far), Math.round(y + b * far), 1, 1, c); if (s < 5) r(Math.round(x + a * (far - 2)), Math.round(y + b * (far - 2)), 1, 1, hot); }
+      else if (s < 7) for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7]]) for (let k = Math.max(1, far - 3); k <= far; k++) r(Math.round(x + a * k), Math.round(y + b * k), k === far ? 2 : 1, k === far ? 2 : 1, k === far ? c : hot);
     }
   },
 };
 const fall = (r: Paint, w: Pane, f: number, n: number, colors: string[]) => { for (let i = 0; i < n; i++) r(w.x + Math.floor(noise(i, w.i + 20) * w.w) + ((f + i) % 4 < 2 ? 0 : 1), w.y + (Math.floor(noise(i, w.i + 30) * 40 + f * (i % 3 ? 1 : 2)) % (w.h + 1)), i % 4 ? 1 : 2, 1, colors[i % colors.length]); };
 export function outside(r: Paint, w: Pane, light: Light, look: Look, f: number) {
   const inside: Paint = (x, y, a, b, c) => { const x0 = Math.max(w.x, x), y0 = Math.max(w.y, y), x1 = Math.min(w.x + w.w, x + a), y1 = Math.min(w.y + w.h, y + b); if (x1 > x0 && y1 > y0) r(x0, y0, x1 - x0, y1 - y0, c); };
-  for (const k of DECOR[look].out) VIEW[k](inside, w, light, f);
+  for (const k of DECOR[look].out) VIEW[k](inside, w, light, f, look === "newyear" && light !== "day");
 }
