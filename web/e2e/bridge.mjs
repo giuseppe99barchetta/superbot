@@ -67,7 +67,7 @@ function world({ n = 10, quiet = false, password = true, busy = false, many = 0,
       if (m?.[2] === "/messages") return json(r, !t ? [] : [{ id: 1, botId: t.bot, role: "bot", text: "First step done", question: null, error: false, fromBot: null, replyTo: t.id, progress: true, thread: 1, at: t.createdAt }]);
       if (m?.[2] === "/retry") { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { w.posts.push([u, b]); w.tasks.push({ ...t, id: 950 + w.tasks.filter((x) => x.id >= 950).length, status: "running", startedAt: NOW, finishedAt: null, text: JSON.parse(b).text ?? t.text }); const id = w.tasks.at(-1).id; setTimeout(() => json(r, { id }, 202), w.slowRetry); w.send({ type: "task", id, bot: t.bot, status: "running" }); }); return; } }
     if (u === "/api/day") return json(r, { runs: w.runs, cards: w.cards });
-    if (u === "/api/update" && w.update) return json(r, w.update, w.update.error ? 503 : 200);
+    if (u === "/api/update" && w.update) return json(r, w.update, w.update.phase ? 200 : 503);
     { const m = u.match(/^\/api\/bots\/(\w+)\/routines$/); if (m && w.routines) return w.routines === "down" ? json(r, { error: "x" }, 500) : json(r, w.routines[m[1]] ?? []); }
     if (u === "/api/pending") return json(r, { items: w.pending ?? [], grants: [] });
     if (u === "/api/threads") return json(r, w.threads);
@@ -345,7 +345,7 @@ GROUPS.task = async () => {
 GROUPS.now = async () => {
   const R = (id, name, t, o = {}) => ({ id, name, cron: "0 18 * * *", instruction: "SECRET-INSTRUCTION", enabled: true, condition: "always", next_run_at: t, last_run_at: null, ...o });
   const plan = () => ({ home: [R("r1", "Evening energy check", hm("18:00"), { condition: "idle" }), R("r2", "Tomorrow's report", hm("14:32") + 864e5), R("r3", "Paused one", hm("19:00"), { enabled: false })], sys: [R("r4", "Look at the disks", hm("15:00"), { cron: "0 * * * *" })] });
-  const armed = (n) => ({ phase: "armed", commit: "0123456", count: n, commits: Array.from({ length: Math.min(n, 50) }, (_, i) => ({ sha: `${i}`.padStart(40, "0"), subject: `the Bridge: change number ${i} with a subject long enough to take a second line on a phone` })) });
+  const armed = (n, o = {}) => ({ phase: "armed", commit: "0123456", ...o, armed: { commit: "0123456", count: n, commits: Array.from({ length: Math.min(n, 50) }, (_, i) => ({ sha: `${i}`.padStart(40, "0"), subject: `the Bridge: change number ${i} with a subject long enough to take a second line on a phone` })) } });
   const now = (p) => p.locator('.nums [data-k="now"]'), rows = (p, id) => p.locator(`section[aria-labelledby="nw-${id}"] .tl-row1`), sect = (p, id) => p.locator(`section[aria-labelledby="nw-${id}"]`);
   await Promise.all([["1440", WIDE, "dark"], ["1280", SMALL, "light"], ["390", PHONE, "dark"], ["390", PHONE, "light"], ["320", { width: 320, height: 700 }, "light"]].map(async ([n, vp, scheme]) => {
     const w = world(); w.routines = plan(); w.update = armed(12); const { p } = await open(w, vp, { scheme }), phone = vp.width < 720, at = `${n} ${scheme}`;
@@ -371,8 +371,14 @@ GROUPS.now = async () => {
   { const w = world(); w.routines = "down"; w.update = { phase: "idle", commit: null }; const { p } = await open(w); await goAt(p, "10:30"); await now(p).click(); await p.locator(".nw", { hasText: "routines couldn't be read" }).waitFor();
     ok(await p.locator("#main").getAttribute("data-live") === "true" && /No update is waiting/.test(await sect(p, "up").innerText()), "looking back, it goes back to now"); w.routines = plan(); await p.locator(".nw .link", { hasText: "Try again" }).click(); await rows(p, "later").first().waitFor();
     const calls = () => w.calls.filter((c) => /routines|api\/update/.test(c)).length, before = calls(); await p.waitForTimeout(3000); ok(calls() === before, "read once, not over and over", `${calls() - before}`);
-    w.update = { phase: "armed", commit: "0123456" }; await p.clock.runFor(31_000); await p.locator(".nw", { hasText: "What it brings couldn't be read" }).waitFor(); ok(true, "an update armed meanwhile shows by itself");
+    w.update = { phase: "armed", commit: "0123456", armed: { commit: "0123456" } }; await p.clock.runFor(31_000); await p.locator(".nw", { hasText: "What it brings couldn't be read" }).waitFor(); ok(true, "an update armed meanwhile shows by itself");
     w.routines.home.push({ ...plan().sys[0], id: "r9", name: "Made just now", next_run_at: hm("16:00") }); w.send({ type: "routine", botId: "home", id: "r9", enabled: true }); await rows(p, "later").filter({ hasText: "Made just now" }).waitFor(); ok(true, "and so does a new routine"); }
+  { const w = world(); w.routines = plan(); w.update = armed(1, { phase: "failed", commit: "f".repeat(40), error: "the tests" }); const { p } = await open(w), live = () => p.locator("#main").getAttribute("data-live");
+    await goAt(p, "10:30"); await p.keyboard.press("Control+k"); await p.keyboard.type("happening"); await p.keyboard.press("Enter"); await rows(p, "run").first().waitFor(); await p.waitForTimeout(300); ok(await live() === "true", "from the palette too it goes back to now");
+    let t = await sect(p, "up").innerText(); ok(/installs as soon as no Bot is working/.test(t) && /1 change:/.test(t) && !/No update/.test(t), "a newer one failed: the older one, still armed, is told", t);
+    w.update = armed(1, { phase: "preparing", commit: "f".repeat(40) }); await p.clock.runFor(31_000); await p.locator(".nw", { hasText: "Preparing" }).waitFor(); t = await sect(p, "up").innerText(); ok(/an earlier one is ready/.test(t) && /1 change:/.test(t), "and while a newer one is prepared", t);
+    await rows(p, "run").filter({ hasText: "Release 2.4" }).click(); await p.locator(".tk h2", { hasText: "Release 2.4" }).waitFor(); ok(!/looking back/i.test(await p.locator(".br-bot").innerText()), "its jobs open live");
+    await p.keyboard.press("Escape"); await now(p).click(); await rows(p, "run").first().waitFor(); await goAt(p, "10:30"); await p.locator(".nw").waitFor({ state: "detached" }); ok(await live() === "false", "looking back closes it"); }
 };
 
 // Today's usage, and what came back.

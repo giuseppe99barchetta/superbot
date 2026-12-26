@@ -4157,8 +4157,8 @@ fn only_the_user_starts_an_update() {
     until("armed", || s.json("GET", "/api/update", Value::Null)["phase"] == json!("armed"));
     assert_eq!(s.read("update-calls"), format!("prepare --expect {tip}\ndeploy \n"));
     let v = s.json("GET", "/api/update", Value::Null);
-    assert_eq!((&v["phase"], &v["commit"], &v["count"]), (&json!("armed"), &json!(tip[..7]), &json!(2)), "{v}");
-    assert_eq!(v["commits"], up["commits"], "what it brings");
+    assert_eq!((&v["phase"], &v["commit"]), (&json!("armed"), &json!(tip[..7])), "{v}");
+    assert_eq!(v["armed"], json!({ "commit": tip[..7], "count": 2, "commits": up["commits"] }), "what it brings");
     assert_eq!(s.http("POST", "/api/update", json!({ "expect": tip })).0, 409, "never over an armed deploy");
     assert_eq!(s.json("GET", "/api/update", Value::Null)["phase"], json!("armed"));
     std::fs::write(s.dir.join("state/run.json"), json!({ "phase": "done", "commit": tip[..7] }).to_string()).unwrap();
@@ -4178,15 +4178,18 @@ fn a_newer_commit_replaces_an_armed_deploy() {
     run("wait", &tip[..7]);
     assert_eq!(start(), 409, "the same commit is already armed");
     run("wait", "0000000");
-    assert_eq!(s.json("GET", "/api/update", Value::Null), json!({ "phase": "armed", "commit": "0000000" }), "git doesn't know it: no contents, no error");
+    assert_eq!(s.json("GET", "/api/update", Value::Null), json!({ "phase": "armed", "commit": "0000000", "armed": { "commit": "0000000" } }), "git doesn't know it: no contents, no error");
     assert_eq!(s.read("update-calls"), "", "nothing ran");
 
     // The new build fails: the older one is still armed, so no restore over it, and the user can try again.
-    run("wait", "0000000");
+    let older = s.json("GET", "/api/version", Value::Null)["update"]["commits"][1].clone();
+    run("wait", &older["sha"].as_str().unwrap()[..7]);
     s.mark("prepare-go");
     s.mark("prepare-fail");
     assert_eq!(start(), 202);
     until("failed", || phase() == json!("failed"));
+    let v = s.json("GET", "/api/update", Value::Null);
+    assert_eq!((&v["commit"], &v["armed"]["count"], &v["armed"]["commits"]), (&json!(tip), &json!(1), &json!([older])), "the older one is still told: {v}");
     assert_eq!(s.http("POST", "/api/backups/upload", Value::Null).0, 409, "a deploy is still armed");
     std::fs::remove_file(s.dir.join("prepare-fail")).unwrap();
     std::fs::remove_file(s.dir.join("prepare-go")).unwrap();

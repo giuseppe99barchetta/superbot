@@ -274,15 +274,21 @@ impl Updater {
         Ok((count, commits))
     }
 
-    /// Adds what an armed update brings, `count` and `commits`, as git tells it here: nothing is fetched.
-    pub async fn add_contents(&self, v: &mut Value) {
-        let Some(sha) = v["commit"].as_str().filter(|c| v["phase"] == "armed" && is_sha(c, 7)) else { return };
-        if let Ok(inst) = self.installed().await
+    /// The update that is armed, whatever the phase: while a newer one is prepared, or when that failed, the older one still installs.
+    /// `{commit, count, commits}`, what it brings as git tells it here (nothing is fetched), or just `{commit}`.
+    pub async fn armed(&self) -> Option<Value> {
+        let run = self.run_json();
+        if from_run(&run) != "armed" {
+            return None;
+        }
+        let commit = &run["commit"];
+        if let Some(sha) = commit.as_str().filter(|c| is_sha(c, 7))
+            && let Ok(inst) = self.installed().await
             && let Ok((count, commits)) = self.commits(&inst, sha).await
         {
-            v["count"] = json!(count);
-            v["commits"] = json!(commits);
+            return Some(json!({ "commit": commit, "count": count, "commits": commits }));
         }
+        Some(json!({ "commit": commit }))
     }
 
     /// The update state folder (deploy.py's STATE): its pre-deploy copies tell the last backup.

@@ -429,9 +429,8 @@ export interface UpdateState {
   log?: string;
   /** While preparing: how far the build and tests are, 0-100, rough. */
   progress?: number;
-  /** While armed, from GET /api/update: what it brings, the newest 50 commits, and how many in all. Left out when git can't tell. */
-  count?: number;
-  commits?: { sha: string; subject: string }[];
+  /** Only from GET /api/update: the one that waits to install, whatever the phase. The newest 50 commits it brings, and how many in all; left out when git can't tell. */
+  armed?: { commit: string; count?: number; commits?: { sha: string; subject: string }[] };
 }
 export interface VersionView {
   commit: string; // "dev" for a build by hand

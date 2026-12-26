@@ -1779,7 +1779,9 @@ async fn version(State(app): State<AppState>, Extension(User(user)): Extension<U
 async fn update_state(State(app): State<AppState>, Extension(User(user)): Extension<User>) -> Res {
     let up = updater()?;
     let mut v = update_view(&app, up, user);
-    up.add_contents(&mut v).await;
+    if let Some(armed) = up.armed().await {
+        v["armed"] = armed;
+    }
     Ok(Json(v))
 }
 

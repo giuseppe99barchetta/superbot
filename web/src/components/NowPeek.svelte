@@ -32,7 +32,7 @@
     const timer = setInterval(() => { if (document.visibilityState === "visible") read(); }, 30_000);
     return () => clearInterval(timer);
   });
-  const coming = $derived(!!update && BUSY.includes(update.phase));
+  const armed = $derived(update?.armed), moving = $derived(!!update && update.phase !== "armed" && BUSY.includes(update.phase));
 
   function routines(b: Bot) { move("view", () => { store.openChat(b.id); if (store.panel !== "details") store.openDetails(); store.setTab("activity"); }); }
   let title = $state<HTMLElement>();
@@ -68,13 +68,14 @@
   {#if updateState === "failed" || updateState === "ok"}
     <section aria-labelledby="nw-up">{@render head("up", "SuperBot update")}
       {#if updateState === "failed"}<p class="dim" role="status">It couldn't be read. <button type="button" class="link" onclick={read}>Try again</button></p>
-      {:else if update && coming}
-        <p>{PHASE[update.phase]}</p>
-        {#if update.phase === "armed"}
-          {#if update.commits}
-            <p class="dim">{update.count ? `It brings ${plural(update.count, "change")}:` : "It brings no new change."}</p>
-            <ul class="up">{#each update.commits.slice(0, 10) as c (c.sha)}<li>{c.subject}</li>{/each}</ul>
-            {#if (update.count ?? 0) > 10}<p class="dim">And {update.count! - 10} older ones.</p>{/if}
+      {:else if armed || moving}
+        {#if moving}<p>{PHASE[update!.phase]}</p>{/if}
+        {#if armed}
+          <p>{moving ? "Until then an earlier one is ready: it installs as soon as no Bot is working." : PHASE.armed}</p>
+          {#if armed.commits}
+            <p class="dim">{armed.count ? `It brings ${plural(armed.count, "change")}:` : "It brings no new change."}</p>
+            <ul class="up">{#each armed.commits.slice(0, 10) as c (c.sha)}<li>{c.subject}</li>{/each}</ul>
+            {#if (armed.count ?? 0) > 10}<p class="dim">And {armed.count! - 10} older ones.</p>{/if}
           {:else}<p class="dim">What it brings couldn't be read.</p>{/if}
         {/if}
         <button type="button" class="btn-ghost all-t" onclick={() => store.openSettings("updates")}>Open Updates<Icon name="right" /></button>
