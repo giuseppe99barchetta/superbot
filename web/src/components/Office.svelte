@@ -5,7 +5,8 @@
   import { MediaQuery } from "svelte/reactivity";
   import { store, botState, EVERYONE } from "../lib/store.svelte.ts";
   import { at, jobs, merge, type Job } from "../lib/bridge.ts";
-  import { bubble, chatRuns, deptOf, failures, festive, lasting, links, named, needs, news, noteRun, passage, resting, staff, turned, urgent, wake, whose, type Body, type Crew, type Data, type Marks, type Status, type Talk, type View, STATES } from "../lib/office.ts";
+  import { bubble, chatRuns, deptOf, failures, lasting, links, named, needs, news, noteRun, passage, resting, staff, turned, urgent, wake, whose, type Body, type Crew, type Data, type Marks, type Status, type Talk, type View, STATES } from "../lib/office.ts";
+  import { season } from "../lib/officeseason.ts";
   import { due, things, tightest, trophy } from "../lib/officethings.ts";
   import { flow, threadOf } from "../lib/officeflow.ts";
   import { health } from "../lib/health.svelte.ts";
@@ -151,7 +152,7 @@
     if (!stage || !map) return;
     Object.assign(stage, { still: held, calm: rests, links: lines || !!request, pick: request ? null : store.peek });
     if (!view) return;
-    stage.set({ people: view.people, st: view.st, wires, team: holder ? lit : undefined, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past || wall ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, mail, tree: store.officeTree && festive(view.d.t), trophy: trophy(miles, view.d.t) }, !fresh && (!view.past || view.past.walk));
+    stage.set({ people: view.people, st: view.st, wires, team: holder ? lit : undefined, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past || wall ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, mail, season: store.officeTree ? season(view.d.t)?.look ?? null : null, trophy: trophy(miles, view.d.t) }, !fresh && (!view.past || view.past.walk));
     // A passage is shown once, and only if it happened while you were looking.
     if (view.past) { if (view.past.walk && !fresh && view.d.t !== flown) for (const m of view.past.moves) { const way = passage(m, view.d.tasks, whose(view)); if (way) stage.fly(...way); } flown = view.d.t; }
     if (frozen || view.past) store.moved = [];
@@ -303,7 +304,7 @@
       <button type="button" class="btn-icon wide" aria-label="Zoom out" title="Zoom out" disabled={zoom[0] <= zoom[1]} onclick={() => cam?.zoom(-1)}><Icon name="minus" /></button>
       <button type="button" class="btn-icon wide" aria-label="Zoom in" title="Zoom in" disabled={zoom[0] >= zoom[2]} onclick={() => cam?.zoom(1)}><Icon name="plus" /></button>
       <button type="button" class="btn-icon" aria-label="Whole office" title="Whole office" aria-pressed={map?.kind === "tall" ? zoom[0] <= zoom[1] : undefined} onclick={whole}><Icon name="fit" /></button>
-      <OfficeView bind:lines bind:saving {still} {full} sounds={(on) => { store.setOfficeSounds(on); if (on) chime.play("need"); else chime.close(); }} {fullscreen} wall={enterWall} postcard={() => (posting = true)} />
+      <OfficeView t={view?.d.t ?? Date.now()} bind:lines bind:saving {still} {full} sounds={(on) => { store.setOfficeSounds(on); if (on) chime.play("need"); else chime.close(); }} {fullscreen} wall={enterWall} postcard={() => (posting = true)} />
     </div>
 {/snippet}
 

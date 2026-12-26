@@ -9,7 +9,7 @@ export type Light = "day" | "dusk" | "night";
 export interface Place { room: RoomId; band: number; x: number; y: number; via: number; desk?: number; top?: number; spot?: boolean; face?: Face; sit?: boolean; up?: boolean; mug?: boolean; z?: number; low?: number }
 export type Seat = Place & { desk: number; top: number };
 interface Room { id: RoomId; band: number; X: number; Y: number; W: number; H: number; /** Where its floor begins. */ F: number; name: string; floor: string; paint: string }
-interface Thing { name: string; x: number; y: number; w: number; h: number; seat?: Seat; is?: ThingId; /** A tree stands in its place in the season. */ fir?: boolean }
+interface Thing { name: string; x: number; y: number; w: number; h: number; seat?: Seat; is?: ThingId; /** The big piece of the season stands here. */ corner?: boolean }
 /** The things that tell something (lib/officethings.ts). As a card's id they can't be taken for a Bot. */
 export type ThingId = "#queue" | "#quota" | "#system" | "#next" | "#backup" | "#done" | "#meeting";
 export interface Spot { id: ThingId; x: number; y: number; w: number; h: number }
@@ -41,7 +41,7 @@ export function build(kind: Kind, need?: Partial<Record<RoomId, number>>): Build
       const put = (name: string, dx: number, dy: number, is?: ThingId) => things.push({ name, x: dx < 0 ? r.X + r.W + dx : r.X + dx, y: r.F + dy, w: 0, h: 0, is });
       const spot = (dx: number, dy: number, o: Partial<Place>) => spots.push({ room: id, spot: true, band, x: r.X + dx, y: r.F + dy, ...o, via: r.X + (o.via ?? dx) });
       if (id === "lounge") { const m = r.W / 2 - 4;
-        put("bar", m - 64, 10); put("arcade", m + 12, 14); put("plant", m + 40, 12); things.at(-1)!.fir = true; put("sofa", m - 62, 57); put("beanbag", m + 14, 58); put("beanbag", m + 46, 56);
+        put("bar", m - 64, 10); put("arcade", m + 12, 14); put("plant", m + 40, 12); things.at(-1)!.corner = true; put("sofa", m - 62, 57); put("beanbag", m + 14, 58); put("beanbag", m + 46, 56);
         if (r.W > 200) { put("shelf", 34, 8); put("lamp", -56, 12); put("cactus", -34, 12); }
         spot(m - 46, 53, { sit: true, z: 1 }); spot(m - 14, 53, { sit: true, z: 1, low: 16 }); spot(m + 27, 53, { sit: true, z: 1 }); spot(m + 59, 53, { sit: true, z: 1, low: 16 }); spot(m - 41, 24, { mug: true, up: true, via: m - 72 }); if (r.W > 200) spot(-46 + r.W, 26, { mug: true, up: true }); else spot(m - 9, 24, { mug: true, up: true, via: m + 8 }); spot(m + 24, 27, { face: "back", up: true, via: m + 8 });
       } else if (id === "meeting") { const m = r.W / 2 + 4, d = h === 8 ? 12 : 0;
@@ -79,8 +79,10 @@ export function route(map: Building, a: Pick<Place, "x" | "y" | "band"> & { via?
 }
 
 // ---------- The empty building: floors, walls, what hangs on them. Painted once per layout and light ----------
-const CAP = "#383444", noise = (x: number, y: number) => { const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return n - Math.floor(n); };
-export function paintBuilding(map: Building, light: Light): Pic {
+const CAP = "#383444";
+export const noise = (x: number, y: number) => { const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return n - Math.floor(n); };
+/** `dressed`: the string of the season is up, in place of the one of the lounge. */
+export function paintBuilding(map: Building, light: Light, dressed = false): Pic {
   const c = canvas(map.w + 2 * EDGE, map.h + EDGE + 22), g = c.getContext("2d")!, r: Paint = (x, y, w, h, v) => { g.fillStyle = v; g.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); };
   g.translate(EDGE, EDGE);
   r(-EDGE + 2, map.h + 4, map.w + 2 * EDGE - 4, 14, "#262330"); r(-8, -6, map.w + 16, map.h + 16, CAP); r(-8, map.h + 10, map.w + 16, 5, "#4d4859"); r(-8, -6, map.w + 16, 1, "#5d576c");
@@ -98,7 +100,8 @@ export function paintBuilding(map: Building, light: Light): Pic {
     if (q.id === "lounge") { const m = X + W / 2 - 4; r(m - 74, F + 26, 158, 36, "#a65a52"); r(m - 76, F + 29, 162, 30, "#a65a52"); r(m - 72, F + 29, 154, 30, "#bb6d62"); for (let x = m - 68; x < m + 78; x += 8) { r(x, F + 31, 4, 1, "#f0c9a8"); r(x, F + 57, 4, 1, "#f0c9a8"); } }
     // wall: face, skirting, shadow on the floor
     const face = mix(floor, "#fdf8ef", 0.66); r(X, Y, W, WALL, face); r(X, Y + 5, W, 2, mix(face, INK, 0.22)); r(X, Y + 7, W, 1, mix(face, INK, 0.1)); r(X, F - 4, W, 4, mix(face, INK, 0.32)); r(X, F - 4, W, 1, mix(face, "#ffffff", 0.4)); r(X, F, W, 3, mix(floor, INK, 0.24)); r(X, Y, W, 5, CAP); r(X, Y, W, 1, "#5d576c");
-    hang(r, q);
+    if (!dressed || q.id !== "lounge") hang(r, q);
+    if (dressed && STRUNG.has(q.id)) for (let i = 0; i < W - 8; i++) r(X + 4 + i, Y + 8 + sag(i), 1, 1, "#5d576c");
   }
   // walls between the rooms of a band, open at the aisle
   for (const q of map.rooms) if (q.X) { const y1 = q.Y + q.H - 44; r(q.X - 3, q.Y, 6, y1 - q.Y, CAP); r(q.X - 3, q.Y, 1, y1 - q.Y, "#5d576c"); r(q.X - 3, y1, 6, 13, "#b8afa8"); r(q.X - 3, y1 + 11, 6, 2, "#7b7480"); r(q.X + 3, q.Y + WALL, 2, y1 - q.Y - WALL + 10, "#1b182433"); }
@@ -108,15 +111,20 @@ export function paintBuilding(map: Building, light: Light): Pic {
   for (const w of windowsOf(map)) paintWindow(r, w, light);
   return c;
 }
-interface Pane { x: number; y: number; w: number; h: number; floor: number; i: number }
+export interface Pane { x: number; y: number; w: number; h: number; floor: number; i: number }
 export const windowsOf = (map: Building): Pane[] => map.rooms.filter((q) => q.band === 0 && q.id !== "server").flatMap((q) => { const n = Math.floor(q.W / 66); return Array.from({ length: n }, (_, i) => ({ x: Math.round(q.X + (q.W / n) * (i + 0.5) - 17), y: q.Y + 8, w: 34, h: 18, floor: q.F, i })); });
 const SKY: Record<Light, string[]> = { day: ["#a9d8ea", "#c4e5ee", "#e2f1ee", "#8fb4c4", "#a7c6d1"], dusk: ["#3a3468", "#7a4f86", "#e58a6c", "#2b2547", "#3a3160"], night: ["#0e1330", "#141b42", "#1d2756", "#090c20", "#0c112b"] };
-export function paintWindow(r: Paint, w: Pane, light: Light, glass = false) {
+/** `out`: what the season puts outside. */
+export function paintWindow(r: Paint, w: Pane, light: Light, glass = false, out?: () => void) {
   const [a, b, c, d, e] = SKY[light]; if (!glass) r(w.x - 1, w.y - 1, w.w + 2, w.h + 2, "#46414f"); r(w.x, w.y, w.w, 7, a); r(w.x, w.y + 7, w.w, 5, b); r(w.x, w.y + 12, w.w, 6, c);
   for (let i = 0; i < 6; i++) { const h = 3 + Math.round(noise(i, w.i) * 7), x = w.x + i * 6 - 1; r(Math.max(w.x, x), w.y + w.h - h, 5, h, i % 2 ? d : e); if (light !== "day" && noise(i, w.i + 9) > 0.4) r(Math.max(w.x, x) + 2, w.y + w.h - h + 2, 1, 1, "#ffd58a"); }
   if (light === "night") { for (let i = 0; i < 5; i++) r(w.x + 2 + noise(i, w.i + 3) * 30, w.y + 1 + noise(i, w.i + 5) * 8, 1, 1, "#dfe6ff"); if (w.i === 1) { r(w.x + 21, w.y + 2, 5, 5, "#f4f0d8"); r(w.x + 20, w.y + 3, 7, 3, "#f4f0d8"); r(w.x + 20, w.y + 2, 4, 3, a); } }
-  r(w.x + 16, w.y, 2, w.h, "#46414f"); if (!glass) r(w.x - 2, w.y + w.h, w.w + 4, 2, "#fdf8ef");
+  out?.(); r(w.x + 16, w.y, 2, w.h, "#46414f"); if (!glass) r(w.x - 2, w.y + w.h, w.w + 4, 2, "#fdf8ef");
 }
+// The string of a season: along the walls of the rooms with windows and of the lounge, hanging a little every 16 px.
+const STRUNG = new Set<RoomId>(["direction", "development", "lounge"]), sag = (i: number) => [0, 1, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 1, 0][i % 16];
+/** Where its pieces hang, one every 8 px but in a doorway. `z`: the foot of their wall, behind all that is in the room. */
+export const strung = (map: Building): { x: number; y: number; z: number }[] => map.rooms.filter((q) => STRUNG.has(q.id)).flatMap((q) => Array.from({ length: Math.floor((q.W - 12) / 8) }, (_, i) => ({ x: q.X + 7 + i * 8, y: q.Y + 9 + sag(3 + i * 8), z: q.F })).filter((s) => !map.doors[q.band - 1]?.some((d) => Math.abs(d - s.x - 1) < 19)));
 /** What hangs on the wall of each room. */
 function hang(r: Paint, { id, X, Y, W }: Room) {
   const y = Y + 9, m = X + W / 2, frame = (x: number, w: number, h: number, v: string) => { r(x - 1, y - 1, w + 2, h + 2, "#46414f"); r(x, y, w, h, v); };

@@ -15,18 +15,21 @@ export const INK = "#1b1824";
 const CACHE = new Map<string, Pic>();
 export const cached = (key: string, make: () => Pic): Pic => { let s = CACHE.get(key); if (!s) CACHE.set(key, (s = make())); return s; };
 
-function sprite(w: number, h: number, paint: (r: Paint) => void, outline = INK): Pic {
+const SOLID = new WeakMap<Pic, Uint8Array>();
+/** Is a sprite painted there? Its own pixels, outline included, not its box. */
+export const solid = (p: Pic, x: number, y: number) => x >= 0 && y >= 0 && x < p.width && y < p.height && !!SOLID.get(p)?.[y * p.width + x];
+export function sprite(w: number, h: number, paint: (r: Paint) => void, outline = INK): Pic {
   const px: (string | null)[] = new Array(w * h).fill(null), at = (x: number, y: number) => (x < 0 || y < 0 || x >= w || y >= h ? null : px[y * w + x]);
   paint((x, y, rw, rh, c) => { for (let j = y; j < y + rh; j++) for (let i = x; i < x + rw; i++) if (i >= 0 && j >= 0 && i < w && j < h) px[j * w + i] = c; });
-  const out = canvas(w, h), g = out.getContext("2d")!;
+  const out = canvas(w, h), g = out.getContext("2d")!, full = new Uint8Array(w * h); SOLID.set(out, full);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const c = at(x, y) ?? (outline && (at(x - 1, y) || at(x + 1, y) || at(x, y - 1) || at(x, y + 1)) ? outline : null);
-    if (c) { g.fillStyle = c; g.fillRect(x, y, 1, 1); }
+    if (c) { g.fillStyle = c; g.fillRect(x, y, 1, 1); full[y * w + x] = 1; }
   }
   return out;
 }
 /** Rows of text to pixels: one letter per colour. */
-const grid = (r: Paint, rows: string[], x: number, y: number, pal: Record<string, string>) => rows.forEach((row, j) => [...row].forEach((ch, i) => pal[ch] && r(x + i, y + j, 1, 1, pal[ch])));
+export const grid = (r: Paint, rows: string[], x: number, y: number, pal: Record<string, string>) => rows.forEach((row, j) => [...row].forEach((ch, i) => pal[ch] && r(x + i, y + j, 1, 1, pal[ch])));
 
 // ---------- People. Invented: nobody real, and nothing about a person is read from the role ----------
 // The avatar's shape picks the haircut and the clothes, the Bot's colour is on the clothes, the id picks skin and hair colour. Same Bot, same person, until the user picks another look.
@@ -185,13 +188,14 @@ export const envelope = () => cached("envelope", () => sprite(15, 11, (r) => { r
 export const drone = (beat: number) => cached(`drone-${beat}`, () => sprite(24, 12, (r) => { r(7, 5, 10, 5, "#efece6"); r(7, 9, 10, 1, "#b9b4c2"); r(9, 6, 6, 3, "#14121c"); r(10, 7, 1, 1, "#7fe3f2"); r(13, 7, 1, 1, "#7fe3f2"); r(4, 5, 3, 1, "#6a6577"); r(17, 5, 3, 1, "#6a6577"); r(4, 3, 1, 2, "#6a6577"); r(19, 3, 1, 2, "#6a6577"); r(beat ? 1 : 3, 2, beat ? 7 : 3, 1, "#c9c4d4"); r(beat ? 16 : 18, 2, beat ? 7 : 3, 1, "#c9c4d4"); }));
 
 // ---------- Furniture ----------
-const LEAF = ["#3f7a5c", "#5a9b72", "#82bd8a"];
+export const LEAF = ["#3f7a5c", "#5a9b72", "#82bd8a"];
+/** The leaves of a plant: the seasons put flowers on them. */
+export const bush = (r: Paint) => { [[8, 1, 4, 9], [3, 5, 5, 6], [12, 4, 5, 7], [1, 11, 7, 5], [12, 11, 7, 5], [6, 8, 8, 13]].forEach(([x, y, w, h], i) => { r(x, y, w, h, LEAF[i % 2]); r(x, y, Math.max(1, w >> 1), 2, LEAF[2]); }); r(9, 9, 1, 12, LEAF[0]); };
 const books = (r: Paint) => { r(1, 1, 34, 38, "#6d5a60"); r(1, 1, 34, 2, "#8c757b"); const c = ["#d9745c", "#e8c26a", "#6f9ec4", "#efe8dc", "#8f7ab8", "#5f9d8f"]; for (let j = 0; j < 3; j++) { r(3, 4 + j * 12, 30, 9, "#41343c"); let x = 4; for (let i = 0; x < 30; i++) { const w = 2 + ((i * 7 + j * 3) % 3), h = 6 + ((i * 5 + j) % 3); if ((i + j) % 6 === 5) { x += 3; continue; } r(x, 13 + j * 12 - h, w, h, c[(i + j * 2) % 6]); x += w; } } };
 const FURN: Record<string, () => Pic> = {
   desk: () => sprite(44, 24, (r) => { r(1, 1, 42, 9, "#efe8dc"); r(1, 1, 42, 1, "#fffaf0"); r(1, 9, 42, 1, "#d3c9ba"); r(1, 10, 42, 5, "#b9ad9c"); r(3, 15, 3, 7, "#8d8274"); r(38, 15, 3, 7, "#8d8274"); r(6, 15, 32, 2, "#9a8e7f"); r(4, 3, 14, 4, "#d8d0c4"); for (let i = 0; i < 6; i++) r(5 + i * 2, 4, 1, 2, "#a79e92"); }, "#3b3540"),
   chair: () => sprite(18, 20, (r) => { r(3, 1, 12, 11, "#4a4658"); r(4, 2, 10, 2, "#5f5a70"); r(8, 12, 2, 4, "#35323f"); r(4, 16, 10, 2, "#35323f"); }),
-  plant: () => sprite(20, 32, (r) => { const L = [[8, 1, 4, 9], [3, 5, 5, 6], [12, 4, 5, 7], [1, 11, 7, 5], [12, 11, 7, 5], [6, 8, 8, 13]]; L.forEach(([x, y, w, h], i) => { r(x, y, w, h, LEAF[i % 2]); r(x, y, Math.max(1, w >> 1), 2, LEAF[2]); }); r(9, 9, 1, 12, LEAF[0]); r(5, 21, 10, 9, "#e9e2d6"); r(5, 21, 10, 2, "#fffaf0"); r(12, 23, 3, 7, "#c5bbab"); }, "#25332e"),
-  tree: () => sprite(20, 38, (r) => { [[9, 2], [7, 6], [5, 10], [8, 4], [5, 10], [3, 14], [6, 8], [3, 14], [1, 18]].forEach(([x, w], i) => { const y = 4 + i * 3; r(x, y, w, 3, LEAF[i % 3 ? 0 : 1]); r(x, y, w >> 1, 1, LEAF[2]); }); [[7, 9, 0], [12, 12, 1], [8, 17, 2], [13, 20, 0], [5, 21, 1], [10, 25, 0], [4, 28, 2], [15, 28, 1]].forEach(([x, y, c]) => r(x, y, 2, 2, ["#ff6b6b", "#ffc55c", "#7fe3f2"][c])); r(9, 1, 2, 4, "#ffdc86"); r(8, 2, 4, 2, "#ffdc86"); r(8, 31, 4, 3, "#6e503c"); r(5, 33, 10, 4, "#c25642"); r(5, 33, 10, 1, "#f0927d"); }, "#25332e"),
+  plant: () => sprite(20, 32, (r) => { bush(r); r(5, 21, 10, 9, "#e9e2d6"); r(5, 21, 10, 2, "#fffaf0"); r(12, 23, 3, 7, "#c5bbab"); }, "#25332e"),
   cactus: () => sprite(14, 20, (r) => { r(5, 1, 4, 12, LEAF[1]); r(5, 1, 1, 12, LEAF[2]); r(1, 4, 3, 2, LEAF[1]); r(1, 3, 2, 4, LEAF[1]); r(9, 7, 4, 2, LEAF[0]); r(11, 4, 2, 4, LEAF[0]); r(3, 13, 8, 6, "#e0785a"); r(3, 13, 8, 1, "#f5a083"); }, "#25332e"),
   rack: () => sprite(22, 44, (r) => { r(1, 1, 20, 42, "#343846"); r(1, 1, 20, 2, "#565c70"); for (let i = 0; i < 6; i++) { r(3, 5 + i * 6, 16, 4, "#1c1f2a"); r(4, 6 + i * 6, 7, 1, "#474d61"); r(4, 8 + i * 6, 7, 1, "#2b3040"); r(14, 6 + i * 6, 2, 1, i % 3 ? "#5fd4e6" : "#ffc55c"); r(17, 6 + i * 6, 1, 1, "#8e95ad"); } }),
   shelf: () => sprite(36, 40, books),

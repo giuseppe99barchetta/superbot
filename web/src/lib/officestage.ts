@@ -1,7 +1,8 @@
 // The only file of the Office (ADR 0030) that touches the canvas and time. It draws the whole office at 1:1; pan and zoom are CSS, so moving the view draws nothing.
 // Frames per second: 30 while somebody walks or a drone flies, 8 while somebody works, 2 with everybody idle, 0 when hidden, asleep, offline or saving power.
-import { cached, canvas, drone, envelope, FEET, folder, furn, person, screen, type Arms, type Eyes, type Face, type Paint, type Pic, type Pose } from "./officeart.ts";
-import { boardOf, build, EDGE, paintBuilding, paintWindow, route, windowsOf, type Building, type Kind, type Light, type Place, type Seat } from "./officemap.ts";
+import { cached, canvas, drone, envelope, FEET, folder, furn, grid, person, screen, solid, sprite, type Arms, type Eyes, type Face, type Paint, type Pic, type Pose } from "./officeart.ts";
+import { boardOf, build, EDGE, paintBuilding, paintWindow, route, strung, windowsOf, type Building, type Kind, type Light, type Place, type Seat } from "./officemap.ts";
+import { bulb, BULB, DECOR, outside, type Look, type Shine } from "./officeseason.ts";
 import { deptOf, looks, places, resting, seating, type Link, type Body, type State, type Status } from "./office.ts";
 
 export const POSE: Record<State, [Arms, Eyes]> = {
@@ -23,8 +24,10 @@ const pool = (rx: number, ry: number, color: string) => cached(`pool-${rx}-${ry}
 const dot = (r: Paint, x: number, y: number, n: number, c: string) => { r(x - 1, y, n + 2, n, "#1b182455"); r(x, y - 1, n, n + 2, "#1b182455"); r(x, y, n, n, c); };
 
 export interface Walker { b: Body; at: Place; x: number; y: number; band: number; path: [number, number][] | null; face?: Face; i: number; spr?: Pic; top: number }
+/** A thing as it is drawn now: in a season some are another piece, and `on` is what shines on it. */
+interface Stand { t: Building["things"][number]; key: string; img: Pic; x: number; y: number; on: Shine[]; dressed: boolean }
 interface Flight { a: Walker; b: Walker; color: string; t: number }
-export interface Scene { people: Body[]; st: Record<string, Status>; wires: Link[]; /** Who has the request you follow, or will: the others fade. */ team?: Set<string>; /** The Bot on Night Shift. */ night: string | null; light: Light; t: number; /** What the battery and the board show: the part left (null: not known), and the colour of who each waiting job is for. */ quota: number | null; queue: string[]; /** Who wrote to you, and you haven't read it. */ mail: string[]; /** The tree is up. */ tree: boolean; /** One stands on the bookcase. */ trophy?: boolean }
+export interface Scene { people: Body[]; st: Record<string, Status>; wires: Link[]; /** Who has the request you follow, or will: the others fade. */ team?: Set<string>; /** The Bot on Night Shift. */ night: string | null; light: Light; t: number; /** What the battery and the board show: the part left (null: not known), and the colour of who each waiting job is for. */ quota: number | null; queue: string[]; /** Who wrote to you, and you haven't read it. */ mail: string[]; /** What the office is decorated for. */ season: Look | null; /** One stands on the bookcase. */ trophy?: boolean }
 
 export class Stage {
   map!: Building;
@@ -59,7 +62,7 @@ export class Stage {
       if (w.at === to) return;
       Object.assign(w, walk ? { path: route(this.map, w.path ? { x: w.x, y: w.y, band: w.band } : w.at, to) } : { x: to.x, y: to.y }, { at: to, band: to.band });
     });
-    const key = JSON.stringify([s.light, s.night, Math.ceil((s.quota ?? 0) * 8), s.queue, s.mail, s.tree, s.trophy, s.wires, [...s.team ?? "*"], this.calm, this.links, this.pick, s.people.map((b) => [b.id, b.name, b.color, b.shape, b.look, b.primary, s.st[b.id].st, s.st[b.id].on, this.#at[b.id].x, this.#at[b.id].y])]);
+    const key = JSON.stringify([s.light, s.night, Math.ceil((s.quota ?? 0) * 8), s.queue, s.mail, s.season, s.trophy, s.wires, [...s.team ?? "*"], this.calm, this.links, this.pick, s.people.map((b) => [b.id, b.name, b.color, b.shape, b.look, b.primary, s.st[b.id].st, s.st[b.id].on, this.#at[b.id].x, this.#at[b.id].y])]);
     if (key !== this.#key) { this.#key = key; this.kick(); }
     this.onmove();
   }
@@ -113,22 +116,23 @@ export class Stage {
     const s = this.#s, g = this.#g, { map } = this;
     if (!s || !map) return;
     this.frames++; this.#move(dt);
-    const beat = this.calm ? 3 : Math.floor((performance.now() - this.#t0) / 125), key = `${map.kind}-${s.light}`, dark = LAMP[s.light], walkers = [...this.who.values()], near = (w: Walker) => !s.team || s.team.has(w.b.id);
-    if (this.#back.key !== key) this.#back = { key, img: paintBuilding(map, s.light) };
+    const beat = this.calm ? 3 : Math.floor((performance.now() - this.#t0) / 125), key = `${map.kind}-${s.light}-${!!s.season}`, dark = LAMP[s.light], walkers = [...this.who.values()], near = (w: Walker) => !s.team || s.team.has(w.b.id);
+    if (this.#back.key !== key) this.#back = { key, img: paintBuilding(map, s.light, !!s.season) };
     const r: Paint = (x, y, w, h, c) => { g.fillStyle = c; g.fillRect(Math.round(x), Math.round(y), w, h); }, put: Put = (img, x, y) => g.drawImage(img, Math.round(x), Math.round(y));
     g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, this.el.width, this.el.height); g.drawImage(this.#back.img!, 0, 0); g.translate(EDGE, EDGE);
     const owner = new Map(Object.entries(this.#seat).map(([id, seat]) => [seat, this.who.get(id)!])), lit: [Seat, Walker, State][] = [], all: { y: number; f: () => void }[] = [];
-    const name = (t: Building["things"][number]) => (t.fir && s.tree ? "tree" : t.is === "#done" && s.trophy ? "won" : t.name);
+    const stands = map.things.filter((t) => !t.seat || owner.has(t.seat)).map((t) => this.#stand(t)), step = this.calm ? 12 : beat >> 2; // calm: a moment with something in every window
     const board = boardOf(map.rooms.find((q) => q.id === "meeting")!), left = Math.ceil((s.quota ?? 0) * 8);
     s.queue.slice(0, 10).forEach((c, i) => { const x = board.x + 5 + (i % 5) * 13, y = board.y + (i > 4 ? 2 : 9); r(x, y, 10, 6, "#b9b4c2"); r(x, y, 10, 5, c); }); // the lower row first: on a phone the room's sign covers the other
-    for (const t of map.things) if (!t.seat || owner.has(t.seat)) all.push({ y: t.y, f: () => { r(t.x + 2, t.y - 1, t.w - 4, 2, "#1b182430"); const f = furn(name(t)); put(f, t.x, t.y - f.height); if (t.is === "#quota") r(t.x + 5, t.y - 4 - left, 8, left, left > 2 ? "#7fe3f2" : left > 1 ? "#ffc55c" : "#ff6b6b"); if (t.seat) this.#desk(t.seat, owner.get(t.seat)!, lit, beat, put, r); } });
+    for (const { t, img, x, y } of stands) all.push({ y, f: () => { r(x + 2, y - 1, img.width - 4, 2, "#1b182430"); put(img, x, y - img.height); if (t.is === "#quota") r(t.x + 5, t.y - 4 - left, 8, left, left > 2 ? "#7fe3f2" : left > 1 ? "#ffc55c" : "#ff6b6b"); if (t.seat) this.#desk(t.seat, owner.get(t.seat)!, lit, beat, put, r); } });
     for (const seat of map.seats) { const w = owner.get(seat); if (w && (w.at !== seat || w.path)) all.push({ y: seat.y - 1, f: () => put(furn("chair"), seat.x - 9, seat.y - 19) }); }
     for (const w of walkers) { this.#pose(w, beat); all.push({ y: w.y + (w.at.z && !w.path ? 6 : 0), f: () => { if (w.path || !w.at.desk) r(w.x - 8, w.y - 1, 16, 3, "#1b182440"); g.globalAlpha = near(w) ? 1 : .35; put(w.spr!, w.x - 16, w.top - FEET); g.globalAlpha = 1; } }); }
     all.sort((a, b) => a.y - b.y).forEach((x) => x.f());
     if (dark) this.#night(owner, dark);
-    for (const w of windowsOf(map)) paintWindow(r, w, s.light, true);
-    // the windows glow, so what stands in front of them is put back, in the dark
-    if (dark) for (const t of map.things) if (t.y - t.h < 26 && !t.seat) { const f = this.#dim(name(t), dark); put(f, t.x, t.y - f.height); }
+    for (const w of windowsOf(map)) paintWindow(r, w, s.light, true, s.season ? () => outside(r, w, s.light, s.season!, step) : undefined);
+    // the windows glow, so what stands in front of them is put back, in the dark unless it shines
+    if (dark) for (const { t, key, img, x, y, on } of stands) if (y - img.height < 26 && !t.seat) put(on.length ? img : this.#dim(key, img, dark), x, y - img.height);
+    if (s.season) this.#shine(stands, walkers, step, r);
     if (s.light === "night") this.#moon(r);
     for (const [seat, w, st] of lit) put(screen(st, beat + w.i), seat.desk + 23, seat.top - 13);
     for (const [seat, w] of owner) if (s.mail.includes(w.b.id)) put(envelope(), seat.desk + 4, seat.top - 1); // after the dark, like the screens: it must be seen at night too
@@ -138,9 +142,34 @@ export class Stage {
     this.#lines(beat, r);
     for (const f of this.#flights) this.#drone(f, beat, put, r);
   }
-  #dim(name: string, dark: string) {
+  /** The big piece of a season is wider than the plant it stands for, and comes forward. */
+  #stand(t: Building["things"][number]): Stand {
+    const { season, trophy } = this.#s!, d = season && DECOR[season], slot = t.corner && d?.corner ? "corner" : t.name === "plant" || t.name === "box" ? t.name : null, p = slot && d?.[slot];
+    if (!p) { const name = t.is === "#done" && trophy ? "won" : t.name; return { t, key: name, img: furn(name), x: t.x, y: t.y, on: [], dressed: false }; }
+    const key = `${season}-${slot}`, img = cached(key, () => sprite(p.w, p.h, p.paint, p.line));
+    return { t, key, img, ...(slot === "corner" ? { x: t.x - 2, y: t.y + 14 } : { x: t.x + ((t.w - p.w) >> 1), y: t.y }), on: p.on ?? [], dressed: true };
+  }
+  /** The lights of the season: after the dark, like the screens, and not where a person or a thing further forward covers them. */
+  #shine(stands: Stand[], walkers: Walker[], step: number, r: Paint) {
+    const { string: [shape, colors] } = DECOR[this.#s!.season!], moon = this.#moonAt();
+    const front = [...stands.map(({ img, x, y }) => ({ img, x, y: y - img.height, z: y })), ...walkers.map((w) => ({ img: w.spr!, x: Math.round(w.x) - 16, y: Math.round(w.top) - FEET, z: w.y }))];
+    /** With its soft edge. */
+    const free = (x: number, y: number, w: number, h: number, z: number) => !front.some((f) => {
+      if (f.z <= z || x > f.x + f.img.width || x + w < f.x || y > f.y + f.img.height || y + h < f.y) return false;
+      for (let j = y - 1; j <= y + h; j++) for (let i = x - 1; i <= x + w; i++) if (solid(f.img, i - f.x, j - f.y)) return true;
+      return false;
+    });
+    const rests = (i: number) => !this.calm && (step + i) % 4 === 0;
+    strung(this.map).forEach(({ x, y, z }, i) => {
+      const c = colors[i % colors.length], w = shape[0].length, h = shape.length;
+      if ((moon && Math.abs(x + 1 - moon.x - 6) < 13 && Math.abs(y - moon.y) < 24) || !free(x, y, w, h, z)) return; // the sign of Night Shift stays clear
+      if (shape === BULB) bulb(r, [x, y, w, h, c], rests(i)); else grid(r, shape, x, y, { X: c, W: "#fffaf0" });
+    });
+    for (const { on, img, x, y } of stands) on.forEach(([a, b, w, h, c, turn], i) => { const px = x + a, py = y - img.height + b; if (free(px, py, w, h, y)) bulb(r, [px, py, w, h, c], !!turn && rests(i)); });
+  }
+  #dim(name: string, f: Pic, dark: string) {
     return cached(`dim-${name}-${dark}`, () => {
-      const f = furn(name), c = canvas(f.width, f.height), g = c.getContext("2d")!;
+      const c = canvas(f.width, f.height), g = c.getContext("2d")!;
       g.drawImage(f, 0, 0); g.globalCompositeOperation = "multiply"; g.fillStyle = dark; g.fillRect(0, 0, c.width, c.height); g.globalCompositeOperation = "destination-in"; g.drawImage(f, 0, 0);
       return c;
     });
@@ -170,7 +199,7 @@ export class Stage {
     if (s === "reading") { r(x - 13, y - 14, 10, 7, "#fffdf7"); r(x - 8, y - 14, 1, 7, "#b9b4c2"); for (let i = 0; i < 2; i++) { r(x - 12, y - 12 + i * 2, 3, 1, "#9db0c0"); r(x - 6, y - 12 + i * 2, 2, 1, "#9db0c0"); } }
   }
   #night(owner: Map<Seat, Walker>, dark: string) {
-    const m = this.#g, on = [...owner].filter(([s, w]) => w.at === s && !w.path && !resting(this.#st(w))), busy = new Set([...this.who.values()].filter((w) => !w.path && !resting(this.#st(w))).map((w) => w.at.room)), key = JSON.stringify([dark, [...busy], on.map(([s, w]) => [s.x, s.y, this.#st(w)])]);
+    const m = this.#g, on = [...owner].filter(([s, w]) => w.at === s && !w.path && !resting(this.#st(w))), busy = new Set([...this.who.values()].filter((w) => !w.path && !resting(this.#st(w))).map((w) => w.at.room)), key = JSON.stringify([dark, this.#s!.season, [...busy], on.map(([s, w]) => [s.x, s.y, this.#st(w)])]);
     if (key !== this.#shaded) { this.#shaded = key; this.#lamps(on, busy, dark); }
     m.setTransform(1, 0, 0, 1, 0, 0); m.globalCompositeOperation = "multiply"; m.drawImage(this.#shade, 0, 0); m.globalCompositeOperation = "destination-in"; m.drawImage(this.#back.img!, 0, 0); m.globalCompositeOperation = "source-over"; m.translate(EDGE, EDGE);
   }
@@ -180,16 +209,23 @@ export class Stage {
     g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = "source-over"; g.fillStyle = dark; g.fillRect(0, 0, this.#shade.width, this.#shade.height); g.translate(EDGE, EDGE); g.globalCompositeOperation = "lighter";
     if (moon) for (const w of windowsOf(map)) { g.fillStyle = "#1c2748"; for (let i = 0; i < 60; i++) g.fillRect(Math.round(w.x + 2 + i * 0.55), w.floor + i, w.w - 4, 1); }
     else for (const q of map.rooms) if (busy.has(q.id)) { g.fillStyle = "#352a1c"; g.fillRect(q.X + 3, q.Y, q.W - 6, q.H); } // its ceiling light is on: somebody works in it
+    const glow = this.#s!.season && DECOR[this.#s!.season].pool;
+    if (glow) for (const t of map.things) {
+      const { img, x, y, on, dressed } = this.#stand(t), big = t.corner, [rx, ry] = big ? [58, 50] : [24, 20], q = map.rooms.find((q) => t.x >= q.X && t.x < q.X + q.W && t.y >= q.Y && t.y < q.Y + q.H)!;
+      if (!dressed || (!big && !on.length)) continue;
+      g.save(); g.beginPath(); g.rect(q.X, q.Y, q.W, q.H); g.clip(); g.drawImage(pool(rx, ry, glow), x + (img.width >> 1) - rx, y - (big ? 28 : 10) - ry); g.restore(); // not through the walls
+    }
     for (const [s, w] of on) {
       const st = this.#st(w), special: Partial<Record<State, string>> = { error: "#260d0d", waiting_user: "#241b08", limited: "#0c0c0c" };
       g.drawImage(pool(44, 34, special[st] ?? (moon ? "#221c13" : "#101517")), s.x - 32, s.top - 34);
     }
   }
+  #moonAt() { const s = this.#s!.light === "night" && this.#seat[this.#s!.night ?? ""]; return s ? { x: s.x - 6, y: this.map.rooms.find((q) => q.id === s.room)!.Y + 9 } : null; }
   /** Night Shift has its own sign, a neon moon in the room of the Bot on duty: an evening never looks like night work. */
   #moon(r: Paint) {
-    const s = this.#seat[this.#s!.night ?? ""];
-    if (!s) return;
-    const x = s.x - 6, y = this.map.rooms.find((q) => q.id === s.room)!.Y + 9;
+    const at = this.#moonAt();
+    if (!at) return;
+    const { x, y } = at;
     for (const [a, b, w] of [[4, 0, 4], [2, 1, 4], [1, 2, 4], [0, 3, 4], [0, 4, 4], [0, 5, 4], [0, 6, 4], [1, 7, 4], [2, 8, 5], [4, 9, 6]]) r(x + a, y + b, w, 1, "#ffe9a8");
     r(x + 10, y + 2, 1, 3, "#7fe3f2"); r(x + 9, y + 3, 3, 1, "#7fe3f2");
   }

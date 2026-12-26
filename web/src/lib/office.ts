@@ -168,8 +168,6 @@ export function news({ people, st, bots, d }: Pick<View, "people" | "st" | "bots
   const ends = d.now.ended.filter((j) => j.task !== null), marks = { ask: Math.max(was?.ask ?? 0, ...people.flatMap((b) => st[b.id].cards ?? [])), end: Math.max(was?.end ?? 0, ...ends.map((j) => j.end!)) };
   return { marks, ring: !was ? null : marks.ask > was.ask ? "need" : ends.some((j) => j.st === "done" && j.end! > was.end && bots.some((b) => b.id === j.bot)) ? "done" : null };
 }
-/** From 8 December to 6 January there is a tree in the lounge. Only dates: which season it is here nobody knows. */
-export const festive = (t: number) => { const d = new Date(t), day = (d.getMonth() + 1) * 100 + d.getDate(); return day >= 1208 || day <= 106; };
 
 /** When time alone changes something next, in ms from now: a short word ends, "Just finished" too, or a minute passes. */
 export function wake(d: Data, st: Record<string, Status>): number {

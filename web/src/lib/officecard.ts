@@ -1,6 +1,7 @@
 // Today's postcard (ADR 0030): the office as it is, in the evening light, the date and three numbers. Drawn here and never sent anywhere.
 import { canvas } from "./officeart.ts";
-import { festive, needs, type View } from "./office.ts";
+import { needs, type View } from "./office.ts";
+import type { Look } from "./officeseason.ts";
 import { Stage } from "./officestage.ts";
 import type { Tally } from "./today.ts";
 
@@ -9,12 +10,12 @@ export const lines = (n: Tally): [number, string][] => [[n.done, n.done === 1 ? 
 export const dated = (t: number) => new Date(t).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" }).replace(",", "");
 
 /** No names, titles, projects, costs or tokens: the drawing has none, and what could tell more stays out of the scene (the board, the battery, the letters, the lines). */
-export async function postcard(v: View, staff: number, tree: boolean, n: Tally, t: number): Promise<File> {
+export async function postcard(v: View, staff: number, season: Look | null, n: Tally, t: number): Promise<File> {
   // A stage of its own: always the wide building, also on a phone, and without who you picked or follow.
   const el = canvas(1, 1), stage = new Stage(el, () => {});
   stage.calm = true; // one frame, and no loop
   stage.layout("wide", needs(v.people.filter((x) => (x.place ?? 1) <= staff)));
-  stage.set({ people: v.people, st: v.st, wires: [], night: null, light: "dusk", t, quota: null, queue: [], mail: [], tree: tree && festive(t) }, false);
+  stage.set({ people: v.people, st: v.st, wires: [], night: null, light: "dusk", t, quota: null, queue: [], mail: [], season }, false);
   stage.destroy();
   const big = canvas(el.width * 2, el.height * 2), b = big.getContext("2d")!, c = canvas(1080, 1080), g = c.getContext("2d")!;
   b.imageSmoothingEnabled = false; b.drawImage(el, 0, 0, big.width, big.height);

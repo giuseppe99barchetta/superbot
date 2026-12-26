@@ -1,9 +1,10 @@
 <script lang="ts">
   // The Office's "View" menu (ADR 0030): what used to be icons without a name. A native popover, as ThreadMenu: the bar can't cut it.
   import { store } from "../lib/store.svelte.ts";
+  import { about } from "../lib/officeseason.ts";
   import Icon from "./Icon.svelte";
 
-  let { lines = $bindable(), saving = $bindable(), still, full, sounds, fullscreen, wall, postcard }: { lines: boolean; saving: boolean; /** Animations are off on this device: low power stays on. */ still: boolean; full: boolean; sounds: (on: boolean) => void; fullscreen: () => void; wall: () => void; postcard: () => void } = $props();
+  let { t, lines = $bindable(), saving = $bindable(), still, full, sounds, fullscreen, wall, postcard }: { /** The time on show. */ t: number; lines: boolean; saving: boolean; /** Animations are off on this device: low power stays on. */ still: boolean; full: boolean; sounds: (on: boolean) => void; fullscreen: () => void; wall: () => void; postcard: () => void } = $props();
   let btn = $state<HTMLButtonElement>(), pop = $state<HTMLElement>();
   const items = () => [...pop!.querySelectorAll<HTMLElement>("input:enabled, button")];
   /** Under its button, or over it where the bar is at the bottom; always inside the window. */
@@ -30,7 +31,7 @@
 <div class="th-menu" id="of-view-pop" popover="auto" role="dialog" aria-label="View" tabindex="-1" bind:this={pop} onbeforetoggle={(e) => { if (e.newState === "open") place(); }} ontoggle={(e) => { if (e.newState === "open") items()[0].focus(); }} onkeydown={arrows}>
   {@render item("links", "lines", "Lines between Bots", "", lines, (on) => (lines = on))}
   {@render item("battery", "power", "Low power", still ? "Animations are off on this device" : "Moves only when something changes", still || saving, (on) => (saving = on), still)}
-  {@render item("star", "tree", "Seasonal decorations", "A tree in the lounge, 8 December to 6 January", store.officeTree, (on) => store.setOfficeTree(on))}
+  {@render item("star", "tree", "Seasonal decorations", about(t), store.officeTree, (on) => store.setOfficeTree(on))}
   {@render item("bell", "sounds", "Sounds", "Only in the Office: when one needs you, and when a job is done", store.officeSounds, sounds)}
   <hr />
   <button type="button" onclick={() => go(postcard)}><Icon name="download" /><span>Today's postcard</span></button>

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { at, jobs } from "./bridge.ts";
 import { botState } from "./store.svelte.ts";
-import { bubble, called, chatRuns, craft, crew, deptOf, DESKS, failures, festive, handOn, heard, HOLD, inFull, lasting, links, LONG, looks, named, needs, news, noteRun, passage, places, seating, staff, STATES, turned, urgent, wake, whose, word, type Body, type Data, type Status } from "./office.ts";
+import { bubble, called, chatRuns, craft, crew, deptOf, DESKS, failures, handOn, heard, HOLD, inFull, lasting, links, LONG, looks, named, needs, news, noteRun, passage, places, seating, staff, STATES, turned, urgent, wake, whose, word, type Body, type Data, type Status } from "./office.ts";
 import { CUTS, sign, TONES, wears } from "./officeart.ts";
 import { Chime } from "./officesound.ts";
 import { build, route, type Seat, type Place } from "./officemap.ts";
@@ -280,12 +280,6 @@ test("a sound: a new question before a job that is done, and never for what was 
   assert.equal(go([done(), done(late)], [], [], []), null, "nobody on show");
   assert.equal(go([done()], [], [{ bot: "a", run: 50, from: T - 4000, to: T - 1000, costUsd: null, thread: 1, failed: false }]), null, "an answer in a chat is no job");
   assert.equal(news(see([], []), first.marks).marks.ask, 7, "an answered question doesn't make the next one older");
-});
-
-test("the tree is up from 8 December to 6 January, by the clock of who looks", () => {
-  const on = (m: number, d: number, h = 0, min = 0) => festive(new Date(2026, m - 1, d, h, min).getTime());
-  assert.deepEqual([on(12, 7, 23, 59), on(12, 8), on(12, 31), on(1, 1), on(1, 6, 23, 59), on(1, 7), on(7, 15), on(11, 30)], [false, true, true, true, true, false, false, false]);
-  for (const kind of ["wide", "tall"] as const) for (const need of [undefined, { development: 9 }]) assert.deepEqual(build(kind, need).things.filter((t) => t.fir).map((t) => t.name), ["plant"], "one, in the lounge, also with the full staff");
 });
 
 test("a question that waits for its turn is not lost to a job that ends just then", (t) => {
