@@ -1,8 +1,14 @@
 # Builds the desktop installers when a tag `desktop-v*` is pushed and publishes them on the release of that tag.
+# Run by hand with a tag, it builds only the macOS files and adds them to the release that tag already has.
 name: desktop
 on:
   push:
     tags: ["desktop-v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release to add the macOS build to (desktop-v*)"
+        required: true
 permissions:
   contents: write
 jobs:
@@ -10,10 +16,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest, macos-latest]
+        # macOS on Intel, cross-compiling for Apple silicon: the arm64 runners are often never acquired.
+        os: ${{ fromJSON(inputs.tag && '["macos-15-intel"]' || '["ubuntu-22.04","windows-latest","macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: refs/tags/${{ env.TAG }}
       - name: Linux libraries
         if: runner.os == 'Linux'
         run: |
@@ -22,18 +33,27 @@ jobs:
       - name: The tag must match the app version
         shell: bash
         run: |
-          test "${GITHUB_REF_NAME#desktop-v}" = "$(sed -n 's/^  "version": "\(.*\)",/\1/p' desktop/app/tauri.conf.json)"
+          test "${TAG#desktop-v}" = "$(sed -n 's/^  "version": "\(.*\)",/\1/p' desktop/app/tauri.conf.json)"
       # The version's section of desktop/CHANGELOG.md: the text of the release and of latest.json.
+      # By hand: the release's own text, which latest.json would otherwise lose (an old tag may have no changelog).
       - name: Release notes
         id: notes
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BY_HAND: ${{ inputs.tag }}
         run: |
-          notes="$(bash desktop/release-notes.sh "${GITHUB_REF_NAME#desktop-v}")"
+          if [ -n "$BY_HAND" ]; then
+            notes="$(gh release view "$TAG" --json body --jq .body)"
+          else
+            notes="$(bash desktop/release-notes.sh "${TAG#desktop-v}")"
+          fi
           printf 'body<<END_OF_NOTES\n%s\nEND_OF_NOTES\n' "$notes" >> "$GITHUB_OUTPUT"
       # A commit of master, as its README asks: those of the `stable` branch get garbage-collected.
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
         with:
           toolchain: stable
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin' || '' }}
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop
@@ -63,10 +83,10 @@ jobs:
           # The only place updates may come from: this repository's releases (fixed in the binary).
           SUPERBOT_UPDATE_REPO: ${{ github.repository }}
         with:
-          args: ${{ steps.updater.outputs.args }}
+          args: ${{ runner.os == 'macOS' && '--target aarch64-apple-darwin' || '' }} ${{ steps.updater.outputs.args }}
           projectPath: desktop/app
           tauriScript: tauri
-          tagName: ${{ github.ref_name }}
-          releaseName: "SuperBot desktop ${{ github.ref_name }}"
+          tagName: ${{ env.TAG }}
+          releaseName: "SuperBot desktop ${{ env.TAG }}"
           releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
