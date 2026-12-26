@@ -2,6 +2,10 @@
 
 One `## <version> - <date>` section per release: CI publishes it as the release notes. Changes to the web interface come with the server, not with this app.
 
+## 0.1.7 - 2026-12-27
+- **macOS:** downloads work: files of the Bots, deliveries, backup exports and the Office postcard are saved in the Downloads folder, and the app tells you when they are done.
+- **macOS:** a click on the Dock icon brings back the window closed with the red button.
+
 ## 0.1.6 - 2026-12-24
 - **macOS:** the window title bar now follows the theme picked in SuperBot's Settings (light, dark or auto), instead of always following the system.
 
