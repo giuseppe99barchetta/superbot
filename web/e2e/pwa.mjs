@@ -140,6 +140,20 @@ const sections = {
     await q.reload(); await q.getByText(text).first().waitFor(); await sleep(500); ok((await field.inputValue()) === "" && (await q.locator(".send-error").count()) === 0, `${how}: settled, nothing comes back`);
     await q.context().close();
   })),
+  /** Browser storage full: the id can't be kept, so the message doesn't go; with room again Retry sends it, once. */
+  async full() {
+    const n = await line(), p = await open(n), box = p.locator(".composer textarea"), text = "only once, full", copies = async () => (await get("/api/bots/t0000005/messages")).filter((m) => m.role === "user" && m.text === text).length;
+    await chat(p, "Designer"); await box.fill(text);
+    await p.evaluate(() => { let s = "x".repeat(1 << 20), i = 0; while (s) try { localStorage.setItem(`fill${i++}`, s); } catch { s = s.slice(s.length >> 1 || 1); } });
+    await p.locator(".send").tap();
+    ok(await within(5000, () => p.getByText("storage is full").isVisible()) !== null && (await box.inputValue()) === text && (await copies()) === 0, `full: it says why, keeps the text and sends nothing (${await copies()} on the server)`); await shot(p, "10-full");
+    await p.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("fill")).forEach((k) => localStorage.removeItem(k)));
+    n.mode = "lost"; await p.getByRole("button", { name: "Retry" }).tap({ timeout: 3000 }).catch(() => {}); await within(10_000, async () => (await copies()) === 1);
+    n.mode = "ok"; const q = await p.context().newPage(); await p.close(); await q.goto(n.base); await q.locator(".bot-row").first().waitFor(); await chat(q, "Designer");
+    await q.getByRole("button", { name: "Send again" }).tap({ timeout: 5000 }).catch(() => {});
+    ok(await within(10_000, async () => (await q.locator(".composer textarea").inputValue()) === "") !== null && (await copies()) === 1, `full: with room again, closed and opened: ${await copies()} on the server`);
+    await q.context().close();
+  },
   /** The same from every view: what has no answer yet holds Update wherever you go, is still there when you come back, and goes again only once. */
   views: () => Promise.all([
     ["chat", "Update waits: check Developer's chat", async (p) => { await chat(p, "Developer"); await p.locator(".composer textarea").fill("one from the chat"); await p.locator(".send").tap(); },

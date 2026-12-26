@@ -487,6 +487,105 @@ test("two tabs on the same draft: the second never posts what the first has on i
   assert.deepEqual([b.input, b.sending.p], ["", undefined]);
 });
 
+const BIG = "x".repeat(100_001), UPLOAD = "/api/bots/p/attachments?name=pasted";
+
+test("two tabs on the same long draft: one id from before the upload, and the one botd turns away knows it arrived", async () => {
+  const a = fresh();
+  await a.load();
+  a.input = BIG;
+  const b = await reopen(), slow = deferred<unknown>();
+  bodies.length = 0;
+  routes[UPLOAD] = slow.promise;
+  const going = a.send(), second = b.send();
+  slow.resolve({ path: "/f/a.txt" });
+  taken();
+  assert.equal(await second, false);
+  assert.equal(b.sending.p?.state, "unsure");
+  assert.equal(await going, true);
+  assert.equal(bodies.length, 1);
+  b.followDraft({ key: "draft:p", newValue: null } as StorageEvent);
+  // The user presses Send again in the second while the first still uploads: botd has one message, with the other file.
+  a.input = BIG; b.input = BIG;
+  const slow2 = deferred<unknown>();
+  routes[UPLOAD] = slow2.promise;
+  const late = a.send();
+  routes[UPLOAD] = { path: "/f/b.txt" };
+  await b.send();
+  assert.equal(await b.resend("p"), true);
+  routes["/api/bots/p/messages"] = refuse(409, "This clientId was already used for another message");
+  slow2.resolve({ path: "/f/a.txt" });
+  assert.equal(await late, true, "it is there");
+  assert.equal(bodies.at(-1).clientId, bodies.at(-2).clientId);
+  assert.deepEqual([a.input, a.sending.p, saved.has("sent:p")], ["", undefined, false]);
+});
+
+test("two tabs on the same long draft: an upload that fails in one never forgets what the other sent", async () => {
+  const a = fresh();
+  await a.load();
+  a.input = BIG;
+  const b = await reopen(), slow = deferred<unknown>();
+  bodies.length = 0;
+  routes[UPLOAD] = slow.promise;
+  const going = a.send();
+  await b.send();
+  routes[UPLOAD] = { path: "/f/b.txt" };
+  lost();
+  assert.equal(await b.resend("p"), false);
+  slow.resolve(refuse(500));
+  assert.equal(await going, false);
+  assert.equal(a.sending.p?.state, "failed");
+  assert.equal(await a.send(), false);
+  assert.deepEqual([bodies.length, a.sending.p?.state, a.sending.p?.clientId], [1, "unsure", bodies[0].clientId]);
+  assert.equal((await reopen()).sending.p?.clientId, bodies[0].clientId);
+});
+
+test("an upload that fails on Send again leaves the message unsure; on a first try nothing opens unsure", async () => {
+  const s = fresh();
+  await s.load();
+  s.input = BIG;
+  routes[UPLOAD] = refuse(500);
+  await s.send();
+  assert.equal(s.sending.p?.state, "failed");
+  assert.equal((await reopen()).sending.p, undefined);
+  routes[UPLOAD] = new Promise(() => {}); // closed while it uploads
+  void s.resend("p");
+  const t = await reopen();
+  assert.equal(t.sending.p?.state, "unsure");
+  routes[UPLOAD] = refuse(500);
+  await t.resend("p");
+  assert.deepEqual([t.sending.p?.state, saved.has("sent:p")], ["unsure", true]);
+});
+
+test("browser storage full: a draft that would come back without its id isn't sent, and Retry sends it once there is room", async () => {
+  const s = fresh(), store = globalThis.localStorage, set = store.setItem;
+  await s.load();
+  bodies.length = 0;
+  s.input = "deploy now";
+  taken();
+  store.setItem = () => { throw new Error("QuotaExceededError"); };
+  try {
+    assert.equal(await s.send(), false);
+    assert.equal(await s.resend("p"), false);
+    assert.deepEqual([bodies.length, s.input, s.sending.p?.state], [0, "deploy now", "failed"]);
+    assert.match(s.sending.p!.error, /storage is full/);
+  } finally { store.setItem = set; }
+  assert.equal(await s.resend("p"), true);
+  assert.equal(bodies.length, 1);
+  // Nothing can be kept, the draft neither: nothing comes back, so it goes.
+  store.setItem = () => { throw new Error("SecurityError"); };
+  try { s.input = "hello"; assert.equal(await s.send(), true); } finally { store.setItem = set; }
+});
+
+test("once it arrived the draft leaves the storage before its id: closed in between, it opens unsure", async () => {
+  const s = fresh(), gone: string[] = [], store = globalThis.localStorage, remove = store.removeItem;
+  await s.load();
+  s.input = "deploy now";
+  taken();
+  store.removeItem = (k) => { gone.push(k); remove(k); };
+  try { await s.send(); } finally { store.removeItem = remove; }
+  assert.deepEqual(gone.filter((k) => /^(draft|sent):/.test(k)), ["draft:p", "sent:p"]);
+});
+
 test("Send again stops before botd forgets the id: it would make a second message", async () => {
   let s = fresh();
   await s.load();

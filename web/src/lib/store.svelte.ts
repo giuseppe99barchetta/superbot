@@ -922,15 +922,15 @@ export class Store {
   /** `sent:<bot>` is the message whose answer this browser still waits for, written before it goes. If it is the draft, the draft is unsure:
    *  also after the app was closed, or in another tab. */
   #recall(id: string) {
-    const text = this.draftOf(id).trim(), raw = text && !this.sending[id] && ls.get(`sent:${id}`);
+    const text = this.draftOf(id).trim(), s = this.sending[id]?.state, raw = text && s !== "busy" && s !== "unsure" && ls.get(`sent:${id}`); // over "failed" too: another tab may have sent it since
     if (!raw) return;
     try {
       const { sum: of, ...sent } = JSON.parse(raw);
       if (of === sum(text)) this.sending[id] = { ...sent, text, state: "unsure", error: UNSURE };
     } catch { /* not ours */ }
   }
-  /** Forgets it, unless another tab has sent something else since. */
-  #forget(id: string, clientId: string) { if (ls.get(`sent:${id}`)?.includes(clientId)) ls.set(`sent:${id}`, null); }
+  /** Forgets it if it is still this message (its clientId) or this very try (its `by`): another tab may have written since. */
+  #forget(id: string, mark: string) { if (ls.get(`sent:${id}`)?.includes(mark)) ls.set(`sent:${id}`, null); }
   // ---- Threads: which one shows alone, and where what you write goes ----
   fetchThreads = async (id = this.activeId) => {
     const list = id && await api.getThreads(id).catch(() => null); // a hint: without it the chat stays as it was
@@ -1118,6 +1118,16 @@ export class Store {
     const clientId = (prev?.thread === thread && prev?.project === project && prev?.clientId) || newClientId();
     const at = (prev?.clientId === clientId && prev.at) || Date.now();
     let { path, name } = prev ?? ({} as Sending);
+    const by = newClientId(), maybe = prev?.state === "unsure"; // an earlier try may have arrived
+    // Before anything is awaited, so another tab on this draft takes the same id. False: the draft would come back without its id, and go twice.
+    const keep = () => {
+      ls.set(`sent:${id}`, JSON.stringify({ sum: sum(text), by, clientId, thread, project, path, name, at }));
+      return !!ls.get(`sent:${id}`)?.includes(clientId) || ls.get(`draft:${id}`) === null;
+    };
+    if (!keep()) {
+      this.sending[id] = { text, state: maybe ? "unsure" : "failed", error: `Not sent${maybe ? " again" : ""}: this browser's storage is full, and the message could go twice. Clear another long draft, then try again. Your message is still here.`, clientId, thread, project, path, name, at };
+      return false;
+    }
     this.sending[id] = { text, state: "busy", error: "", clientId, thread, project, path, name, at };
     let body = text.startsWith("//") ? text.slice(1) : text; // "//x" sends "/x" as written
     const parts = splitDraft(text); // a long text goes as a file without the lines of the files already attached
@@ -1129,35 +1139,38 @@ export class Store {
           path = (await api.uploadAttachment(id, new File([parts.text], name, { type: "text/plain" }))).path;
         }
       } catch (err) {
-        this.sending[id] = { text, state: "failed", error: `Couldn't upload the text as a file: ${message(err)}. Your message is still here.`, clientId, thread, project };
+        this.sending[id] = { text, state: maybe ? "unsure" : "failed", error: `Couldn't upload the text as a file: ${message(err)}. ${maybe ? "The first try may have arrived: check the chat. " : ""}Your message is still here.`, clientId, thread, project, at };
+        if (!maybe) this.#forget(id, by);
         return false;
       }
       this.sending[id] = { ...this.sending[id]!, path, name };
+      keep(); // with its file, for Send again
       body = `Attachment: ${name}\nFile path: ${path}\nThis long text (over ${MAX_TEXT.toLocaleString("en")} characters) was sent as a text file. Start:\n${[...parts.text].slice(0, 300).join("")}`;
       body = joinDraft(body, parts.atts);
     }
-    ls.set(`sent:${id}`, JSON.stringify({ sum: sum(text), clientId, thread, project, path, name, at }));
     try {
       // botd confirms with the queued message (202); anything else, e.g. a proxy's 200 login page, isn't a confirmation.
       const m = (await api.sendMessage(id, body, undefined, clientId, thread, project)) as Partial<Message> | null; // "//x" sends "/x" as written
       if (typeof m?.id !== "number" || m.botId !== id) throw new Error("no confirmation");
     } catch (err) {
       const s = status(err), refused = !!s && s < 500;
+      // botd has this id with another file: another tab's try got there first, so the message is there.
+      const there = s === 409 && /clientId/.test(message(err));
       // Refused now, but the first try may have arrived: still unsure.
-      this.sending[id] = refused && prev?.state === "unsure"
+      if (!there) this.sending[id] = refused && maybe
         ? { text, state: "unsure", error: `Couldn't send it again: ${message(err)}. The first try may have arrived: check the chat. Your message is still here.`, clientId, thread, project, path, name, at }
         : refused
         ? { text, state: "failed", error: `Couldn't send: ${message(err)}. Your message is still here.`, clientId, thread, project, path, name, at }
         : { text, state: "unsure", error: UNSURE, clientId, thread, project, path, name, at };
-      if (this.sending[id]!.state === "failed") this.#forget(id, clientId); // it never arrived
-      return false;
+      if (this.sending[id]!.state === "failed") this.#forget(id, by); // it never arrived
+      if (!there) return false;
     }
     delete this.sending[id];
-    this.#forget(id, clientId);
     if (long) this.toast(`Text over ${MAX_TEXT.toLocaleString("en")} characters sent as a text file`);
     // Memory and storage apart: another tab may have written a new draft for this Bot meanwhile.
     if (this.inputs[id]?.trim() === text) delete this.inputs[id]; // then the field shows what storage holds
     if (ls.get(`draft:${id}`)?.trim() === text) ls.set(`draft:${id}`, null);
+    this.#forget(id, clientId); // after the draft: closed in between, it must not come back as a new one
     // With everything shown the next message opens a new thread again; a thread shown alone keeps its own.
     const alone = id === this.activeId && this.only !== null;
     if (!alone && (again || this.toOf(id) === (thread ?? null))) this.setTo(id, null);
