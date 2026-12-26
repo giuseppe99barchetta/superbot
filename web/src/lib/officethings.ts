@@ -119,7 +119,7 @@ function meeting({ talk, t }: Data, last: Around["meeting"]): Thing {
 
 /** The parcel in the server room: only while there is an update that isn't installed. The armed one first: it is what installs next. */
 function parcel(u: Around["update"]): Thing[] {
-  const armed = u?.state.armed, of = armed ?? (u?.fresh?.available ? u.fresh : null);
+  const waiting = u?.state.armed, armed = waiting && !u!.fresh?.installed?.startsWith(waiting.commit) ? waiting : undefined, of = armed ?? (u?.fresh?.available ? u.fresh : null);
   if (!of) return [];
   const { count, commits } = of, phase = u!.state.phase, more = armed ? "It installs as soon as no Bot is working" : phase === "preparing" ? "Being built and tested" : phase === "installing" ? "Being installed" : "It waits for you to start it";
   return [{ id: "#update", name: "SuperBot update", label: `Update ${armed ? "ready" : "available"}${count ? `: ${plural(count, "change")}` : ""}`, alert: "", none: "",

@@ -76,8 +76,10 @@ import { past, periods, type Past } from "../lib/replay.ts";
   const unpack = $derived(store.peek === "#update");
   async function look() {
     looked = Date.now();
-    try { const state = await getUpdate(), { update: fresh } = await getVersion(); update = fresh ? { fresh, state } : null; } // the phase first: if the update ends in between, what is left to install is read after it
-    catch (e) { if ((e as { status?: number }).status === 503) update = null; /* updates are off; else what was read stays */ }
+    try {
+      const state = await getUpdate().catch((e) => { if (e.status === 503) update = null; /* updates are off */ throw e; }), { update: fresh } = await getVersion(); // the phase first: if the update ends in between, what is left to install is read after it
+      update = fresh ? { fresh, state } : null;
+    } catch { /* else what was read stays */ }
   }
   $effect(() => { void store.syncedAt; if (!frozen) untrack(look); });
   $effect(() => { if (unpack) untrack(look); });

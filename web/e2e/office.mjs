@@ -988,6 +988,10 @@ G.parcel = () => each(LOOKS, async ([vp, scheme]) => {
   for (const left of [0, 1]) { w.fresh = { ...w.fresh, available: true, count: 2, commits: commits.slice(0, 2) }; w.phase = "installing"; let first = true; const both = /\/api\/(version|update)$/;
     await p.route(both, async (r) => { const a = await r.fetch(); if (first) { first = false; w.fresh = { ...w.fresh, available: !!left, count: left, commits: commits.slice(0, left) }; w.phase = "done"; } await r.fulfill({ response: a }); });
     await again(); for (let i = 0; first && i < 150; i++) await wait(100); await wait(700); ok(!first && (left ? (await box.innerText()).trim() === "Update available: 1 change" : !(await box.count())), `${n}: installed between the two answers, ${left ? "the newer one is there" : "it is gone"}`, await box.allInnerTexts()); await p.unroute(both); }
+  // The comparison fails for a moment: the parcel that was read stays.
+  w.fresh = { ...w.fresh, available: true, count: 2, commits: commits.slice(0, 2) }; w.phase = undefined; await again(); await box.waitFor();
+  let failed = false; await p.route(/\/api\/version$/, (r) => { failed = true; return r.fulfill({ status: 503, contentType: "application/json", body: "{}" }); }); await again(); for (let i = 0; !failed && i < 150; i++) await wait(100); await wait(700);
+  ok(failed && (await box.count()) === 1, `${n}: a 503 from the comparison keeps it`);
   await end(); });
 const want = (n) => !args.length || args.includes(n);
 await Promise.all(Object.keys(G).filter(want).map((n) => G[n]().catch((e) => ok(false, `${n} stopped`, String(e.stack).split("\n").slice(0, 4).join(" | "))))); await br.close(); if (want("cpu")) await cpu();

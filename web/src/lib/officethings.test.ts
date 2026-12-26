@@ -34,6 +34,9 @@ test("an update that isn't installed is a parcel, with what it brings; without o
   assert.deepEqual([a.label, a.alert, a.rows.length, a.rows[0].more, a.rows[1].what, a.rows.at(-1)!.what], ["Update available: 12 changes", "", 12, "It waits for you to start it", "Change 0", "And 2 older"]);
   const b = x({ fresh, state: { phase: "preparing", commit: "f", armed: { commit: "e", count: 1, commits: commits.slice(3, 4) } } });
   assert.deepEqual([b.label, b.rows.map((r) => r.what)], ["Update ready: 1 change", ["Ready", "Change 3"]], "the armed one is what installs next");
+  const done = { ...fresh, available: false, count: 0, commits: [], installed: "abcdef1".padEnd(40, "0") }, armed = { commit: "abcdef1", count: 1, commits: commits.slice(3, 4) };
+  assert.equal(x({ fresh: done, state: { ...state, armed } }), undefined, "armed, then installed by the second answer: gone");
+  assert.equal(x({ fresh: { ...done, available: true, count: 2, commits: commits.slice(0, 2) }, state: { ...state, armed } }).label, "Update available: 2 changes", "a newer one stays");
   assert.deepEqual(x({ fresh: null, state: { ...state, armed: { commit: "e" } } }).rows.map((r) => r.more), ["It installs as soon as no Bot is working", "It couldn't be read"]);
 });
 test("the queue: in the order it starts, with the reason, never the prompt", () => {
