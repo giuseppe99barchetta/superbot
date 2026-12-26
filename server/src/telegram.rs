@@ -807,7 +807,7 @@ async fn commands_loop(app: Arc<App>, tg: Tg) {
 /// An approval card as text. One tap answers it here, so it says when a yes covers more than one step.
 fn approval_text(who: &str, q: &Value) -> String {
     let work = if q["work"] == json!(true) { format!("\n\nApproval for the whole request: every Bot on it, for {} days. Only what is written here.", crate::db::WORK_DAYS) } else { String::new() };
-    format!("Approval needed{who}: {}{work}", q["title"].as_str().unwrap_or(""))
+    format!("Approval needed{who}: {}{work}", card_text(q["title"].as_str().unwrap_or("")))
 }
 
 /// /approvazioni: each pending approval, with the same buttons as when it arrived.
@@ -1050,19 +1050,33 @@ fn files_to_send(text: &str) -> (String, Vec<String>) {
     (text, files)
 }
 
-/// The Bot's text without its "File path: /path" lines, and the names of those files. However the line is written (in a
-/// list, bold, a quote, a code block): unlike "Send file:" examples, none may show a path of the server's.
+/// The Bot's text without its "File path: /path" lines, and those paths. However the line is written (in a list, bold,
+/// a quote, a code block): unlike "Send file:" examples, none may show a path of the server's.
 fn without_paths(text: &str) -> (String, Vec<&str>) {
-    let (mut keep, mut names) = (vec![], vec![]);
+    let (mut keep, mut paths) = (vec![], vec![]);
     for line in text.lines() {
-        let start = line.trim_start_matches(|c: char| c.is_whitespace() || c.is_ascii_digit() || ">-*+_`#.)".contains(c));
-        let path = start.strip_prefix(FILE_PATH).map(|p| p.trim_start_matches([' ', '\t', '*', '_', '`']).trim_end_matches([' ', '\t', '\r', '*', '`']));
-        match path.filter(|p| p.starts_with('/')) {
-            Some(path) => names.extend(path.rsplit('/').find(|n| !n.is_empty())),
+        // Only marks around the words: a letter (but the x of "- [x]") makes it a sentence.
+        let path = line.split_once(FILE_PATH.trim_end_matches(':')).and_then(|(before, rest)| {
+            let (marks, _) = rest.split_once('/')?;
+            let own = !before.contains(|c: char| c.is_alphabetic() && c != 'x' && c != 'X') && marks.contains(':') && !marks.contains(char::is_alphanumeric);
+            own.then(|| rest[marks.len()..].trim_end_matches(|c: char| c.is_whitespace() || "*`~|".contains(c)))
+        });
+        match path {
+            Some(path) => paths.push(path),
             None => keep.push(line),
         }
     }
-    (keep.join("\n"), names)
+    (keep.join("\n"), paths)
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').find(|n| !n.is_empty()).unwrap_or("file")
+}
+
+/// A card's title or choice: the names of the files its "File path:" lines name, never the paths.
+fn card_text(text: &str) -> String {
+    let (kept, paths) = without_paths(text);
+    [kept.as_str()].into_iter().filter(|t| !t.is_empty()).chain(paths.into_iter().map(file_name)).collect::<Vec<_>>().join("\n")
 }
 
 /// What goes to Telegram for a Bot bubble, as HTML: answers to a request from Telegram, up to a
@@ -1081,20 +1095,22 @@ fn outgoing(app: &App, m: &Message, request: Option<&Message>) -> Option<(String
     let bot = app.db.bot(&m.bot_id)?;
     let label = if bot.primary { String::new() } else { format!("[{}] ", bot.name) };
     let card = q.map(|q| {
-        let title = q["title"].as_str().unwrap_or("");
+        let title = card_text(q["title"].as_str().unwrap_or(""));
         if approval {
             approval_text("", q)
         } else {
             let options = q["options"].as_array().into_iter().flatten().enumerate();
-            let options: Vec<String> = options.map(|(i, o)| format!("{}. {}", i + 1, o.as_str().unwrap_or(""))).collect();
+            let options: Vec<String> = options.map(|(i, o)| format!("{}. {}", i + 1, card_text(o.as_str().unwrap_or("")))).collect();
             let how = if choice.is_some() { "(Tap a choice, or reply to this message in your own words.)" } else { "(Answer in the app.)" };
             format!("{title}\n{}\n{how}", options.join("\n"))
         }
     });
     let card = html::escape(card.as_deref().unwrap_or("").trim());
-    let (shown, mut names) = without_paths(&m.text);
-    let (said, files) = if from_tg { files_to_send(&shown) } else { (shown, vec![]) };
-    names.retain(|n| !files.iter().any(|f| f.rsplit('/').next() == Some(*n))); // sent: the user sees it
+    // The files first, from the text as written: a line taken out could make an example a file to send.
+    let (said, files) = if from_tg { files_to_send(&m.text) } else { (m.text.clone(), vec![]) };
+    let (said, paths) = without_paths(&said);
+    // One that is sent, the user sees; another one called the same is told.
+    let names: Vec<&str> = paths.into_iter().filter(|p| !files.iter().any(|f| f == p)).map(file_name).collect();
     let named = if names.is_empty() { String::new() } else { html::escape(&format!("In SuperBot: {}", names.join(", "))) };
     let text = [html::to_html(said.trim()), named, card].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
     let b = |kind: &str, i: usize, t: &str| json!({ "text": t, "callback_data": format!("{kind}:{}:{i}", m.id) });
@@ -1103,7 +1119,7 @@ fn outgoing(app: &App, m: &Message, request: Option<&Message>) -> Option<(String
     } else {
         // One a row, numbered as in the text: a long one is cut on screen.
         choice.map(|o| {
-            let row = |(i, o): (usize, &Value)| json!([b("answer", i, &format!("{}. {}", i + 1, o.as_str().unwrap_or("").chars().take(60).collect::<String>()))]);
+            let row = |(i, o): (usize, &Value)| json!([b("answer", i, &format!("{}. {}", i + 1, card_text(o.as_str().unwrap_or("")).chars().take(60).collect::<String>()))]);
             json!({ "inline_keyboard": o.iter().enumerate().map(row).collect::<Vec<_>>() })
         })
     };
@@ -1796,15 +1812,35 @@ pub(crate) mod tests {
         // Nothing else in the answer: the names, not silence.
         let (asked, answer) = answered(&app, "File path: /srv/x/r <1>.pdf\nFile path: /srv/x/b.md");
         assert_eq!(outgoing(&app, &answer, Some(&asked)).unwrap().0, "In SuperBot: r &lt;1&gt;.pdf, b.md");
-        // With other text the name stays too, but not of a file that is sent.
-        let (asked, answer) = answered(&app, &format!("Ecco\nFile path: /srv/x/r.pdf\nFile path: /srv/x/a.png\nSend file: {}", ws.join("a.png").display()));
+        // With other text the name stays too, but not of a file that is sent: another one called the same is told.
+        let (asked, answer) = answered(&app, &format!("Ecco\nFile path: /srv/x/a.png\nFile path: {0}\nSend file: {0}", ws.join("a.png").display()));
         let (text, _, files) = outgoing(&app, &answer, Some(&asked)).unwrap();
-        assert_eq!((text.as_str(), files.len()), ("Ecco\n\nIn SuperBot: r.pdf", 1));
+        assert_eq!((text.as_str(), files.len()), ("Ecco\n\nIn SuperBot: a.png", 1));
         // However the line is written, also as an example.
         for line in ["- File path: /srv/x/r.pdf", "1. File path: /srv/x/r.pdf", "**File path:** `/srv/x/r.pdf`", "`File path: /srv/x/r.pdf`", "> File path: /srv/x/r.pdf", "    File path: /srv/x/r.pdf", "```\nFile path: /srv/x/r.pdf\n```", "File path: /srv/x/r.pdf\r"] {
             let (kept, names) = without_paths(line);
-            assert!(!kept.contains("File path") && !kept.contains("/srv") && names == ["r.pdf"], "{line:?}: {kept:?} {names:?}");
+            assert!(!kept.contains("File path") && !kept.contains("/srv") && names.iter().all(|n| n.ends_with("/r.pdf")) && names.len() == 1, "{line:?}: {kept:?} {names:?}");
         }
+        // As it leaves: nothing of the path, the name instead.
+        for line in ["- [ ] File path: /srv/x/r.pdf", "- [x] File path: /srv/x/r.pdf", "File path:\u{a0}/srv/x/r.pdf", "**File path**: /srv/x/r.pdf", "| File path: | /srv/x/r.pdf |"] {
+            let (asked, answer) = answered(&app, line);
+            send_answer(&app, &tg, &asked, &answer).await;
+            let s = sent(&seen);
+            assert!(s.len() == 1 && s[0].1.contains("\"In SuperBot: r.pdf\"") && !s[0].1.contains("/srv"), "{line:?}: {s:?}");
+        }
+        // A line taken out never makes a file of an example.
+        let (asked, answer) = answered(&app, &format!("```File path: /srv/x/r.pdf\nSend file: {}\n```", ws.join("a.png").display()));
+        assert_eq!(send_answer(&app, &tg, &asked, &answer).await, ["sent"]);
+        assert_eq!(sent(&seen)[0].0, "sendMessage");
+        // Cards: the text, the buttons and /approvazioni; the choices keep their numbers.
+        let (asked, mut card) = answered(&app, "");
+        card.question = Some(json!({ "title": "Which?\nFile path: /srv/x/t.pdf", "options": ["File path: /srv/x/r.pdf", "None"] }));
+        let (text, buttons, _) = outgoing(&app, &card, Some(&asked)).unwrap();
+        assert!(text.starts_with("Which?\nt.pdf\n1. r.pdf\n2. None\n"), "{text}");
+        let rows = buttons.unwrap();
+        assert_eq!(rows["inline_keyboard"][0][0], json!({ "text": "1. r.pdf", "callback_data": format!("answer:{}:0", card.id) }));
+        assert_eq!(rows["inline_keyboard"][1][0]["callback_data"], format!("answer:{}:1", card.id));
+        assert_eq!(approval_text("", &json!({ "title": "Send?\nFile path: /srv/x/r.pdf" })), "Approval needed: Send?\nr.pdf");
         // No path of the server's.
         let other = "File path: below\nthe File path: /c";
         assert_eq!(without_paths(other), (other.into(), vec![]));
