@@ -166,7 +166,7 @@
   const ended = $derived(s?.last?.key);
   $effect(() => { // again when a job ends: only then its tokens are known
     void ended;
-    if (id === EVERYONE || id.startsWith("#") || gone || me?.of) return;
+    if (id === EVERYONE || id.startsWith("#") || gone || own !== id) return;
     let old = false;
     getUsage(midnight(Date.now()), id).then((r) => { if (!old && Array.isArray(r)) usage = r; }, () => {}); // only a hint: nothing is shown
     return () => { old = true; };
