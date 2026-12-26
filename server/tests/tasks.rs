@@ -1422,6 +1422,27 @@ fn one_run_of_a_bot_has_the_screen() {
     let _ = std::fs::remove_file("/tmp/.X11-unix/X971");
 }
 
+/// Without a session bus some programs start one that nobody ends: a run hears there is none, and a screen's is its own.
+#[test]
+fn a_run_never_looks_for_a_bus_to_start() {
+    for has_bus in [false, true] {
+        let dir = new_dir();
+        fake_screen_tools(&dir);
+        if has_bus {
+            std::fs::write(dir.join("bus"), "").unwrap();
+        }
+        let runtime: &'static str = Box::leak(dir.display().to_string().into_boxed_str());
+        let s = Server::with(dir, &[("SCREENS", "on"), ("SCREEN_BASE", "960"), ("MAX_SCREENS", "1"), ("XDG_RUNTIME_DIR", runtime)]);
+        let a = s.primary();
+        s.script(&a, r#"echo "$DBUS_SESSION_BUS_ADDRESS" > "$FAKE_DIR/bus-run"; botctl screen sh -c 'echo $DBUS_SESSION_BUS_ADDRESS' > "$FAKE_DIR/bus-screen"; say ok"#);
+        s.user(&a, "go");
+        s.idle();
+        assert_eq!(s.read("bus-run").trim(), if has_bus { "" } else { "disabled:" });
+        assert!(s.read("bus-screen").trim().ends_with("/screens/bus-961"), "{}", s.read("bus-screen"));
+        let _ = std::fs::remove_file("/tmp/.X11-unix/X961");
+    }
+}
+
 #[test]
 fn a_screen_starts_when_a_command_needs_it() {
     let dir = new_dir();

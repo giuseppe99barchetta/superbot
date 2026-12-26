@@ -1284,6 +1284,7 @@ impl App {
             if dir.is_some() {
                 env.insert("TMPDIR".into(), self.run_tmp(msg.id).display().to_string());
             }
+            env.extend(screen::no_bus());
             // The screen starts when a command first needs it (`botctl screen`), not with the run.
             let screen = self.screens.is_some() && self.with_run(msg.id, |r| r.screen);
             if screen {

@@ -225,6 +225,15 @@ pub fn bot_env(bot_id: &str, bot_dir: &Path) -> HashMap<String, String> {
     ])
 }
 
+/// For a machine without a session bus: a run's programs hear there is none. Not told, `gh` starts
+/// one at every call, for its keyring, and nothing ever ends it. On a screen `Info::env` gives the real one.
+pub fn no_bus() -> Option<(String, String)> {
+    const BUS: &str = "DBUS_SESSION_BUS_ADDRESS";
+    // SAFETY: getuid always succeeds.
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(|| format!("/run/user/{}", unsafe { libc::getuid() }).into(), PathBuf::from);
+    (!crate::inherited(BUS) && !dir.join("bus").exists()).then(|| (BUS.into(), "disabled:".into()))
+}
+
 impl Info {
     /// What a command needs to draw on this screen: `botctl screen` sets it, one line each, KEY=value.
     pub fn env(&self) -> String {

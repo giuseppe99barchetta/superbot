@@ -4,7 +4,7 @@ Each Bot gets its own screen on the server, with a real browser. You can watch i
 
 ## How it works
 
-- **Screen:** a virtual display (Xvfb) with a window manager (Openbox) and its own D-Bus session. `botd` starts it the first time a command of the Bot needs it (`agent-browser`, `agent-desktop`, or `botctl screen <command>`), or when you open the live view, and stops it after `SCREEN_IDLE_MINUTES` without use. Code: `server/src/screen.rs`.
+- **Screen:** a virtual display (Xvfb) with a window manager (Openbox) and its own D-Bus session. `botd` starts it the first time a command of the Bot needs it (`agent-browser`, `agent-desktop`, or `botctl screen <command>`), or when you open the live view, and stops it after `SCREEN_IDLE_MINUTES` without use. A run outside a screen gets `DBUS_SESSION_BUS_ADDRESS=disabled:` when the machine has no session bus: otherwise `gh` starts a `dbus-daemon` at each call, and nobody ends it. Code: `server/src/screen.rs`.
 - **Browser:** [agent-browser](https://github.com/vercel-labs/agent-browser). Each Bot has its own session and Chrome profile in `DATA_DIR/bots/<id>/browser`, so sign-ins persist. Chrome runs headed on the Bot's screen.
 - **Desktop apps:** [agent-desktop](https://github.com/vercel-labs/agent-desktop) reads apps through the screen's accessibility bus.
 - **Live view:** [voxl](https://github.com/tembo/voxl) streams each screen. `GET /api/bots/<id>/screen` returns `/screen/<port>/?token=...`. The page is view-only until you click **Take over**.
