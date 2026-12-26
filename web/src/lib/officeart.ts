@@ -217,4 +217,6 @@ const FURN: Record<string, () => Pic> = {
   lamp: () => sprite(18, 42, (r) => { r(3, 1, 12, 9, "#fff1c9"); r(3, 1, 12, 2, "#fffaf0"); r(2, 7, 14, 3, "#f3d99a"); r(8, 10, 2, 27, "#4a4658"); r(4, 37, 10, 3, "#4a4658"); }),
   box: () => sprite(20, 18, (r) => { r(1, 3, 18, 14, "#c99d6c"); r(1, 3, 18, 3, "#e2bb8c"); r(8, 3, 4, 14, "#efe0c4"); }),
 };
+/** A beanbag in the colour of a Bot. */
+export const pouf = (c: string) => cached(`pouf-${c}`, () => sprite(26, 18, (r) => { r(6, 1, 14, 4, c); r(3, 4, 20, 6, c); r(1, 9, 24, 7, mix(c, INK, 0.18)); r(6, 2, 7, 2, mix(c, "#ffffff", 0.35)); r(5, 8, 16, 3, mix(c, INK, 0.32)); }));
 export const furn = (name: string) => cached(`f-${name}`, FURN[name]);

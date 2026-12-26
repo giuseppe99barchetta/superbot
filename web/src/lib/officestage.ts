@@ -1,6 +1,6 @@
 // The only file of the Office (ADR 0030) that touches the canvas and time. It draws the whole office at 1:1; pan and zoom are CSS, so moving the view draws nothing.
 // Frames per second: 30 while somebody walks or a drone flies, 8 while somebody works, 2 with everybody idle, 0 when hidden, asleep, offline or saving power.
-import { cached, canvas, drone, envelope, FEET, folder, furn, grid, person, screen, solid, sprite, type Arms, type Eyes, type Face, type Paint, type Pic, type Pose } from "./officeart.ts";
+import { cached, canvas, drone, envelope, FEET, folder, furn, grid, mix, person, pouf, screen, solid, sprite, type Arms, type Eyes, type Face, type Paint, type Pic, type Pose } from "./officeart.ts";
 import { boardOf, build, EDGE, paintBuilding, paintWindow, route, sag, strung, windowsOf, type Building, type Kind, type Light, type Place, type Seat } from "./officemap.ts";
 import { bulb, BULB, DECOR, outside, type Look, type Shine } from "./officeseason.ts";
 import { deptOf, places, resting, seating, type Link, type Body, type State, type Status } from "./office.ts";
@@ -20,6 +20,10 @@ const pool = (rx: number, ry: number, color: string) => cached(`pool-${rx}-${ry}
   for (const k of [1, 0.86, 0.72, 0.58, 0.44, 0.3]) for (let h = Math.round(ry * k) - 1, y = -h; y <= h; y++) { const w = Math.round(Math.round(rx * k) * Math.sqrt(1 - (y * y) / (h * h))); if (w) g.fillRect(rx - w, ry + y, 2 * w, 1); }
   return c;
 });
+/** In the shade, whatever the light: who works of the full staff stands out from who rests. After dark the lamps do it. */
+const SHADE = new WeakMap<Pic, Pic>();
+const shaded = (p: Pic) => { let c = SHADE.get(p); if (!c) SHADE.set(p, (c = tinted(p, "#a7a2bd"))); return c; };
+const tinted = (f: Pic, by: string) => { const c = canvas(f.width, f.height), g = c.getContext("2d")!; g.drawImage(f, 0, 0); g.globalCompositeOperation = "multiply"; g.fillStyle = by; g.fillRect(0, 0, c.width, c.height); g.globalCompositeOperation = "destination-in"; g.drawImage(f, 0, 0); return c; };
 /** A dot of a line, with a dark edge: it must show on every floor. */
 const dot = (r: Paint, x: number, y: number, n: number, c: string) => { r(x - 1, y, n + 2, n, "#1b182455"); r(x, y - 1, n, n + 2, "#1b182455"); r(x, y, n, n, c); };
 
@@ -120,13 +124,15 @@ export class Stage {
     if (this.#back.key !== key) this.#back = { key, img: paintBuilding(map, s.light, !!s.season) };
     const r: Paint = (x, y, w, h, c) => { g.fillStyle = c; g.fillRect(Math.round(x), Math.round(y), w, h); }, put: Put = (img, x, y) => g.drawImage(img, Math.round(x), Math.round(y));
     g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, this.el.width, this.el.height); g.drawImage(this.#back.img!, 0, 0); g.translate(EDGE, EDGE);
-    const owner = new Map(Object.entries(this.#seat).map(([id, seat]) => [seat, this.who.get(id)!])), lit: [Seat, Walker, State][] = [], all: { y: number; f: () => void }[] = [];
-    const stands = map.things.filter((t) => !t.seat || owner.has(t.seat)).map((t) => this.#stand(t)), step = this.calm ? 12 : beat >> 2; // calm: a moment with something in every window
+    const owner = new Map(Object.entries(this.#seat).map(([id, seat]) => [seat, this.who.get(id)!])), lit: [Seat, Walker, State][] = [], all: { y: number; f: () => void }[] = [], off = (seat: Seat) => owner.get(seat)!.at === seat.rest; // no desk where one of the full staff rests
+    const stands = map.things.filter((t) => !t.seat || (owner.has(t.seat) && !off(t.seat))).map((t) => this.#stand(t)), step = this.calm ? 12 : beat >> 2; // calm: a moment with something in every window
     const board = boardOf(map.rooms.find((q) => q.id === "meeting")!), left = Math.ceil((s.quota ?? 0) * 8);
     s.queue.slice(0, 10).forEach((c, i) => { const x = board.x + 5 + (i % 5) * 13, y = board.y + (i > 4 ? 2 : 9); r(x, y, 10, 6, "#b9b4c2"); r(x, y, 10, 5, c); }); // the lower row first: on a phone the room's sign covers the other
     for (const { t, img, x, y } of stands) all.push({ y, f: () => { r(x + 2, y - 1, img.width - 4, 2, "#1b182430"); put(img, x, y - img.height); if (t.is === "#quota") r(t.x + 5, t.y - 4 - left, 8, left, left > 2 ? "#7fe3f2" : left > 1 ? "#ffc55c" : "#ff6b6b"); if (t.seat) this.#desk(t.seat, owner.get(t.seat)!, lit, beat, put, r); } });
-    for (const seat of map.seats) { const w = owner.get(seat); if (w && (w.at !== seat || w.path)) all.push({ y: seat.y - 1, f: () => put(furn("chair"), seat.x - 9, seat.y - 19) }); }
-    for (const w of walkers) { this.#pose(w, beat); all.push({ y: w.y + (w.at.z && !w.path ? 6 : 0), f: () => { if (w.path || !w.at.desk) r(w.x - 8, w.y - 1, 16, 3, "#1b182440"); g.globalAlpha = near(w) ? 1 : .35; put(w.spr!, w.x - 16, w.top - FEET); g.globalAlpha = 1; } }); }
+    for (const seat of map.seats) { const w = owner.get(seat); if (w && !off(seat) && (w.at !== seat || w.path)) all.push({ y: seat.y - 1, f: () => put(furn("chair"), seat.x - 9, seat.y - 19) }); }
+    // The people of a Bot stand on a mat of its colour, and who rests has a seat of that colour: whose they are shows from afar.
+    for (const [seat, w] of owner) if (w.b.stays) { r(seat.desk - 2, seat.top + 24, 48, 4, mix(w.b.color, "#1b1824", 0.3)); if (off(seat) && w.at.sit) all.push({ y: seat.rest!.y - 1, f: () => put(pouf(w.b.color), seat.rest!.x - 13, seat.rest!.y - 13) }); }
+    for (const w of walkers) { this.#pose(w, beat); all.push({ y: w.y + (w.at.z && !w.path ? 6 : 0), f: () => { if (w.path || !w.at.desk) r(w.x - 8, w.y - 1, 16, 3, "#1b182440"); g.globalAlpha = near(w) ? 1 : .35; put(w.b.stays && s.light === "day" && resting(this.#st(w)) && !w.path ? shaded(w.spr!) : w.spr!, w.x - 16, w.top - FEET); g.globalAlpha = 1; } }); }
     all.sort((a, b) => a.y - b.y).forEach((x) => x.f());
     if (dark) this.#night(owner, dark);
     for (const w of windowsOf(map)) paintWindow(r, w, s.light, true, s.season ? () => outside(r, w, s.light, s.season!, step) : undefined);
@@ -171,11 +177,7 @@ export class Stage {
     for (const { on, img, x, y } of stands) on.forEach(([a, b, w, h, c, turn], i) => { const px = x + a, py = y - img.height + b; if (free(px, py, w, h, y)) bulb(r, [px, py, w, h, c], !!turn && rests(i)); });
   }
   #dim(name: string, f: Pic, dark: string) {
-    return cached(`dim-${name}-${dark}`, () => {
-      const c = canvas(f.width, f.height), g = c.getContext("2d")!;
-      g.drawImage(f, 0, 0); g.globalCompositeOperation = "multiply"; g.fillStyle = dark; g.fillRect(0, 0, c.width, c.height); g.globalCompositeOperation = "destination-in"; g.drawImage(f, 0, 0);
-      return c;
-    });
+    return cached(`dim-${name}-${dark}`, () => tinted(f, dark));
   }
   /** The desk of a Bot. Without somebody it isn't there: one more job brings its own, and takes it away. Its colour, its screen, the folders on it. A dark screen is a Bot that isn't working here. */
   #desk(s: Seat, w: Walker, lit: [Seat, Walker, State][], beat: number, put: Put, r: Paint) {
@@ -192,7 +194,7 @@ export class Stage {
     if (w.path) return;
     const s = this.#st(w), x = Math.round(w.x), y = Math.round(w.y), b = (beat + w.i * 5) % 24;
     const z = (px: number, py: number, n: number, c: string) => { r(px, py, n, 1, c); for (let i = 1; i < n - 1; i++) r(px + n - 1 - i, py + i, 1, 1, c); r(px, py + n - 1, n, 1, c); };
-    if (s === "idle" && !w.at.mug && w.at.face !== "back") { const k = b >> 3; z(x + 9, y - 33 - k, 3, "#8d8899"); if (k) z(x + 13, y - 38 - k, 4, "#aaa5b5"); }
+    if (s === "idle" && !(w.b.stays && w.b.of) && !w.at.mug && w.at.face !== "back") { const k = b >> 3; z(x + 9, y - 33 - k, 3, "#8d8899"); if (k) z(x + 13, y - 38 - k, 4, "#aaa5b5"); }
     if (s === "completed") for (let i = 0; i < 6; i++) { const k = (b + i * 4) % 12; r(x - 14 + i * 5, y - 40 + k, 2, 2, ["#ffc55c", "#7fe3f2", "#ff8fb4"][i % 3]); }
     if (s === "error") for (let i = 0; i < 3; i++) { const k = (b + i * 8) % 24; r(x - 4 + i * 3 + (k >> 3), y - 36 - (k >> 1), 3 + (k >> 3), 3, k > 16 ? "#8d889966" : "#6a6577"); }
     if (s === "limited") { r(x - 18, y - 6, 8, 1, "#2b2838"); r(x - 19, y - 11, 3, 5, "#f4f1f7"); r(x - 18, y - 9, 1, 2, "#ffc55c"); }

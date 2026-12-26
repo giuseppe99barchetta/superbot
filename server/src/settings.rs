@@ -75,7 +75,7 @@ pub const ALL: [Setting; 37] = [
     flag("night_report", 0),
     // The Office (ADR 0030) is in the menu.
     flag("office", 0),
-    // Everybody a Bot may have at work is always in the Office, each with a name, a look and a desk of its own.
+    // Everybody a Bot may have at work is always in the Office, each with a name and a look of its own.
     flag("office_staff", 0),
     // Meetings that start by themselves (meeting.rs, ADR 0036), off unless the user turns them on: before big or important work, and when work is stuck.
     flag("meeting_auto", 0),
