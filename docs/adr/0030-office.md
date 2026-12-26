@@ -74,7 +74,7 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
   - **At most 16 at rest, the Bots included** (`RESTS`): there are that many places, on a phone too, and one is kept for each Bot, so nobody has to go when a Bot comes to rest. Who has no place is out, and comes by car like who drives (`car` in `staff`); with every stall taken, through the door. It is the same number whoever works, so nobody comes or goes without a job.
   - **The building is the usual one**, parking place included. The open space alone changes: on a wide screen it has a floor of its own, with places to rest next to its desks; on a phone they take the place of three desks, and the room is a little deeper. So a phone shows the rooms as large as with the full staff off.
   - Who rests has no name on show, but the Bot does (the pointer, the focus and a tap show it, "Everyone" lists it). A Bot rests at its own desk for ten minutes, then goes to the lounge, as always.
-  - 17 people with a desk at most, as above, and who works comes first: with no desk left the Bot tells that job, or the failure of who had to go.
+  - 17 people with a desk at most, as above, and who works comes first: with no desk left the Bot tells that job, or the failure of who had to go. Who went comes back only for a new job, also when a desk gets free.
   - A limit is told once for each Bot, by the Bot.
   - "At the same time" caps all Bots together. It hides nobody: the setting only says it.
 - A run that stepped aside (ADR 0032) tells what it does from the first load: `aside` in a Bot's view has `does` and `doesSince`.

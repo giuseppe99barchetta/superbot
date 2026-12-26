@@ -98,7 +98,7 @@ function cast(shown: Bot[], bots: Bot[], last: number): Map<string, Pick<Body, "
 /** Who of the more people of a Bot comes by car from outside, and not on foot from the lounge. With the full staff also who finds no place to rest in here: see `staff`. By who it is, so always the same, on every device. */
 export const drives = (id: string) => ([...id].reduce((n, c) => Math.imul(n ^ c.charCodeAt(0), 16777619) >>> 0, 2166136261) >>> 7) % 2 > 0;
 
-/** Everybody in the office and what each one does. `held`: the place of who did each job, as you saw it. A job read later than it began would count otherwise. */
+/** Everybody in the office and what each one does. `held`: the place of who did each job, as you saw it; below 0 once who did it had to leave its desk. A job read later than it began would count otherwise. */
 export function staff(bots: Bot[], d: Data, was?: Crew, held: Record<string, number> = {}): Pick<View, "people" | "st" | "crew"> & { held: Record<string, number> } {
   const work = Object.fromEntries(bots.map((b) => {
     const l = d.now.bots[b.id]?.jobs ?? []; let over = l.length - Math.max(1, b.active); // one just ended and the list is being read again: it is the one with no word any more
@@ -109,7 +109,7 @@ export function staff(bots: Bot[], d: Data, was?: Crew, held: Record<string, num
   const had: Crew = Object.fromEntries(bots.map((b) => [b.id, was?.[b.id] ?? did[b.id].reduce<(string | null)[]>((l, { job, row }) => { while (l.length <= row) l.push(null); if (work[b.id].includes(job)) l[row] = job.key; return l; }, [])]));
   const team = crew(bots, work, had), seen = Object.fromEntries(Object.entries(held).slice(-500)); // the latest are enough: a page can stay open for weeks
   for (const b of bots) {
-    for (const o of did[b.id]) if (!work[b.id].includes(o.job) && held[o.job.key]) o.row = held[o.job.key] - 1;
+    for (const o of did[b.id]) if (!work[b.id].includes(o.job) && held[o.job.key]) o.row = Math.abs(held[o.job.key]) - 1;
     team[b.id].forEach((k, i) => { if (k) seen[k] = i + 1; });
   }
   const extras = cast(bots, d.bots, Math.max(full, ...Object.values(team).map((l) => l.length), ...Object.values(did).flat().map((o) => o.row + 1)));
@@ -124,8 +124,10 @@ export function staff(bots: Bot[], d: Data, was?: Crew, held: Record<string, num
     // With no desk left for it, the failure of one more stays told by the Bot, also while it does something else.
     let lost = free.find((j) => (row.get(j) ?? 1) > 1 && fell(j, d.t));
     const l = Array.from({ length: Math.max(1, full, team[b.id].length, ...row.values()) }, (_, i) => ({ n: i + 1, job: all.find((j) => j.key === team[b.id][i]) ?? null, last: d.atWork && !i ? ownLast : lastOf(i + 1), cards: [] as number[], at: null as number | null, stays: false, car: false })).filter((x) => { const id = `${b.id}#${x.n}`, rests = home.has(id), failed = fell(x.last, d.t); x.car = full ? !rests : drives(id);
-      if (x.n === 1 || x.job || !d.atWork && ((failed && (!full || room-- > 0)) /* who failed stays while it is told */ || (room > 0 && !!x.last && x.last.end! > d.t - (rests || x.car ? UP_AFTER : HOME_AFTER) && room-- > 0))) return true; // and who is done, for a while
-      if (failed && !d.atWork) { lost ??= x.last; return false; }
+      if (x.n === 1 || x.job) return true;
+      const ended = !d.atWork && !!x.last && (failed || x.last.end! > d.t - (rests || x.car ? UP_AFTER : HOME_AFTER)); // who failed stays while it is told, and who is done for a while
+      if (ended && !(full && held[x.last!.key] < 0) && ((failed && !full) || room > 0)) { if (full || !failed) room--; return true; }
+      if (ended && full) { seen[x.last!.key] = -x.n; if (failed) { lost ??= x.last; x.last = undefined; } } // the Bot tells it from now on: a desk that gets free brings nobody back without a job
       return !d.atWork && (x.stays = rests); });
     if (!d.atWork && lost && !fell(l[0].last, d.t)) l[0].last = lost;
     // A question is of who waits with it, the newest first; with nobody waiting, the run that asked is over, and the Bot itself has it.
