@@ -125,6 +125,21 @@ const sections = {
     ok(await within(20_000, async () => (await box.inputValue()) === "") !== null, "a draft from before a reload leaves the field once sent");
     await p.context().close();
   },
+  /** The app closed before the answer came, or after it was lost: it opens unsure, Send doesn't repeat it, Send again makes no second copy. */
+  reopened: () => Promise.all([["lost", "Home", 8], ["closed", "Personal", 7]].map(async ([how, name, i]) => {
+    const n = await line(), p = await open(n), box = p.locator(".composer textarea"), text = `only once, ${how}`, copies = async () => (await get(`/api/bots/t000000${i}/messages`)).filter((m) => m.role === "user" && m.text === text).length;
+    await chat(p, name); await box.fill(text); n.mode = "lost"; await p.locator(".send").tap();
+    ok(await within(15_000, async () => (await copies()) === 1) !== null, `${how}: the server has it, its answer is lost`);
+    if (how === "lost") ok(await within(35_000, () => p.locator(".send-error").isVisible()) !== null, `${how}: not sure it was sent`);
+    n.mode = "ok"; const q = await p.context().newPage(); await p.close(); // the app is closed, then opened
+    await q.goto(n.base); await q.locator(".bot-row").first().waitFor(); await chat(q, name); const field = q.locator(".composer textarea");
+    ok(await within(5000, () => q.getByText("Not sure it was sent").isVisible()) !== null && (await field.inputValue()) === text, `${how}: opened again, the text is there and the warning too`);
+    ok(await q.locator(".send").isDisabled(), `${how}: Send is off`); await field.press("Enter"); await shot(q, `9-reopened-${how}`);
+    await q.getByRole("button", { name: "Send again" }).tap({ timeout: 3000 }).catch(() => q.locator(".send").tap({ timeout: 3000 })).catch(() => {});
+    ok(await within(10_000, async () => (await field.inputValue()) === "") !== null && (await copies()) === 1 && (await q.locator(".send-error").count()) === 0, `${how}: Send again: ${await copies()} on the server`);
+    await q.reload(); await q.getByText(text).first().waitFor(); await sleep(500); ok((await field.inputValue()) === "" && (await q.locator(".send-error").count()) === 0, `${how}: settled, nothing comes back`);
+    await q.context().close();
+  })),
   /** The same from every view: what has no answer yet holds Update wherever you go, is still there when you come back, and goes again only once. */
   views: () => Promise.all([
     ["chat", "Update waits: check Developer's chat", async (p) => { await chat(p, "Developer"); await p.locator(".composer textarea").fill("one from the chat"); await p.locator(".send").tap(); },

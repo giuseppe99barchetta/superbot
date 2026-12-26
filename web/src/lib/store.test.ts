@@ -385,6 +385,126 @@ test("Send again posts the same clientId, so botd keeps one message; a new messa
   assert.notEqual(bodies.at(-1).clientId, ids[0], "the same words later are another message");
 });
 
+/** The app closed and opened again: only what the browser stores is left. */
+const reopen = async () => {
+  const path = "/api/bots/p/messages", was = routes[path];
+  routes[path] = [msg(1)]; // the load reads the same path: it must not fail, or it tries again for ever
+  const s = new Store(); s.activeId = "p"; await s.load();
+  routes[path] = was;
+  return s;
+};
+const lost = () => (routes["/api/bots/p/messages"] = new TypeError("Failed to fetch"));
+const taken = () => (routes["/api/bots/p/messages"] = msg(9, "p", { role: "user", text: "deploy now" }));
+
+test("app closed after an unsure send: it opens unsure again, and Send again posts the same id", async () => {
+  let s = fresh();
+  await s.load();
+  bodies.length = 0;
+  s.input = "deploy now";
+  lost();
+  await s.send();
+  taken();
+  for (let i = 0; i < 2; i++) {
+    s = await reopen();
+    assert.equal(s.sending.p?.state, "unsure");
+    assert.match(s.sending.p!.error, /Not sure it was sent/);
+    assert.equal(await s.send(), false, "Send alone never repeats it");
+  }
+  assert.equal(bodies.length, 1);
+  assert.equal(await s.resend("p"), true);
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[1].clientId, bodies[0].clientId);
+  s = await reopen();
+  assert.deepEqual([s.input, s.sending.p, saved.has("sent:p")], ["", undefined, false], "settled: nothing comes back");
+});
+
+test("app closed while the message is on its way: unsure when it opens, same id", async () => {
+  let s = fresh();
+  await s.load();
+  bodies.length = 0;
+  s.input = "deploy now";
+  routes["/api/bots/p/messages"] = new Promise(() => {}); // no answer before it closes
+  void s.send();
+  await tick();
+  taken();
+  s = await reopen();
+  assert.equal(s.sending.p?.state, "unsure");
+  assert.equal(await s.resend("p"), true);
+  assert.deepEqual([bodies.length, bodies[1].clientId], [2, bodies[0].clientId]);
+});
+
+test("a message refused for sure, or never sent, doesn't open unsure", async () => {
+  let s = fresh();
+  await s.load();
+  s.input = "deploy now";
+  assert.equal((await reopen()).sending.p, undefined, "only a draft");
+  routes["/api/bots/p/messages"] = refuse(400);
+  await s.send();
+  assert.equal(s.sending.p?.state, "failed");
+  s = await reopen();
+  assert.deepEqual([s.input, s.sending.p], ["deploy now", undefined]);
+  for (const bad of ["{", "null", "7", '{"sum":1}']) { saved.set("sent:p", bad); assert.equal((await reopen()).sending.p, undefined, bad); }
+});
+
+test("an unsure text changed is another message; changed back it is the unsure one again; emptied it is forgotten", async () => {
+  let s = fresh();
+  await s.load();
+  bodies.length = 0;
+  s.input = "deploy now";
+  lost();
+  await s.send();
+  s.input = "deploy now!";
+  assert.ok(!("p" in s.sending));
+  s = await reopen();
+  assert.ok(!("p" in s.sending));
+  s.input = "deploy now";
+  assert.deepEqual([s.sending.p?.state, s.sending.p?.clientId], ["unsure", bodies[0].clientId]);
+  s.input = ""; s.input = "deploy now";
+  assert.equal(s.sending.p, undefined, "written anew: another message");
+  taken();
+  assert.equal(await s.send(), true);
+  assert.notEqual(bodies[1].clientId, bodies[0].clientId);
+});
+
+test("two tabs on the same draft: the second never posts what the first has on its way, and its warning goes when that arrives", async () => {
+  const a = fresh();
+  await a.load();
+  const b = await reopen();
+  bodies.length = 0;
+  a.input = "deploy now";
+  b.followDraft({ key: "draft:p", newValue: "deploy now" } as StorageEvent);
+  const slow = deferred<unknown>();
+  routes["/api/bots/p/messages"] = slow.promise;
+  const going = a.send();
+  const second = b.send();
+  await tick();
+  assert.equal(bodies.length, 1, "one POST");
+  assert.equal(await second, false);
+  assert.deepEqual([bodies.length, b.sending.p?.state, b.sending.p?.clientId], [1, "unsure", bodies[0].clientId]);
+  slow.resolve(msg(9, "p", { role: "user", text: "deploy now" }));
+  assert.equal(await going, true);
+  b.followDraft({ key: "draft:p", newValue: null } as StorageEvent);
+  assert.deepEqual([b.input, b.sending.p], ["", undefined]);
+});
+
+test("Send again stops before botd forgets the id: it would make a second message", async () => {
+  let s = fresh();
+  await s.load();
+  s.input = "deploy now";
+  lost();
+  await s.send();
+  taken();
+  const n = bodies.length;
+  mock.timers.enable({ apis: ["Date"], now: Date.now() + 6.5 * 86_400_000 });
+  try {
+    s = await reopen();
+    assert.equal(await s.resend("p"), false);
+    assert.equal(bodies.length, n);
+    assert.equal(s.sending.p?.state, "unsure");
+    assert.match(s.sending.p!.error, /too long ago/);
+  } finally { mock.timers.reset(); }
+});
+
 test("two tabs: the confirmed send clears only what still holds the sent text", async () => {
   const s = fresh();
   await s.load();
