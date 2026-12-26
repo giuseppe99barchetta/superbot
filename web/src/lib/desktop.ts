@@ -75,10 +75,14 @@ const tauri = () => (globalThis as { __TAURI__?: Tauri }).__TAURI__;
 
 export const wantsTitleBar = () => showTitleBar(!!tauri()?.window, (navigator as { userAgentData?: { platform: string } }).userAgentData?.platform ?? navigator.platform);
 export const appWindow = () => tauri()!.window!.getCurrentWindow();
-/** macOS keeps its native bar, which follows the system: give it the theme picked in Settings (Auto = back to the system). */
+/** What the shell answered to the last theme (macOS app only), shown in Settings > Diagnostics > Layout panel. */
+export const nativeTheme = { last: "" };
+/** macOS keeps its native bar: its text and buttons get the theme picked in Settings (Auto = back to the system). Its background is the page's (ui.css, body). */
 export async function followTheme(scheme: string) {
   if (!tauri()?.window || wantsTitleBar()) return;
-  try { await appWindow().setTheme(scheme === "light" || scheme === "dark" ? scheme : null); } catch { /* an app before 0.1.6 refuses: its bar stays as it was */ }
+  const theme = scheme === "light" || scheme === "dark" ? scheme : null, name = theme ?? "auto";
+  try { await appWindow().setTheme(theme); nativeTheme.last = `${name} accepted`; }
+  catch (e) { nativeTheme.last = `${name} refused: ${e instanceof Error ? e.message : String(e)}`; } // an app before 0.1.6
 }
 /** Asks the shell to drop the native bar; the custom one is drawn only if this succeeds (never a window without controls). */
 export const titleBarReady = () => tauri()!.core!.invoke("titlebar_ready");

@@ -12,6 +12,10 @@ body {
   -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
   scrollbar-color: color-mix(in oklch, var(--fg) 22%, transparent) transparent;
 }
+/* macOS app: WebKit (macOS 26) paints the strip behind the native title bar with the colour of a fixed box along the top edge, taken
+   once and kept until a reload, so the bar stayed on the theme the app was opened with. With no such box it follows the background of
+   <html>. Same box as fixed, since the page never scrolls; tablets (coarse pointer) keep fixed, for their on-screen keyboard. */
+@media (pointer: fine) { body { position: absolute; } }
 /* Phone and installed app (iOS PWA, black-translucent): plain flow, html and body 100% tall, body at least the large viewport.
    Variant D of /lab, the one that reaches the screen bottom on a real iPhone: there innerHeight and 100dvh are short by the
    status bar (WebKit 313800), and a fixed body is not painted below them. The keyboard resizes the layout viewport, so the

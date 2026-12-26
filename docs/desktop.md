@@ -11,7 +11,7 @@ Type the address of your server: `https://…` (plain `http://` only for `localh
 
 ## Use
 - Closing the window hides it; the tray icon menu has **Open**, **Start with the system** and **Quit**.
-- On Windows and Linux the window has its own thin title bar (drawn by the web UI, same look and themes): drag it to move, double-click to maximize or restore, Minimize/Maximize/Close on the right (Close hides to the tray). macOS keeps its native bar, which follows the theme picked in Settings (app 0.1.6 or newer; Auto follows the system). The bar is drawn first and the native one is removed only after it is on screen; if the shell refuses, the bar is hidden again. The window never has neither.
+- On Windows and Linux the window has its own thin title bar (drawn by the web UI, same look and themes): drag it to move, double-click to maximize or restore, Minimize/Maximize/Close on the right (Close hides to the tray). macOS keeps its native bar, which follows the theme picked in Settings (app 0.1.6 or newer; Auto follows the system). On macOS 26 the background of that bar comes from the page: keep opaque `fixed` or `sticky` boxes off the top edge of the window, or WebKit freezes its colour until a reload. What the app answered to the last theme is in Settings > Diagnostics > Layout panel. The bar is drawn first and the native one is removed only after it is on screen; if the shell refuses, the bar is hidden again. The window never has neither.
 - `Ctrl/Cmd+Shift+Space` shows or hides the window.
 - A Bot that needs you or replies while the window is in the background gives a system notification. Clicking it is not detected on desktop: when you bring the window back within 10 minutes, it opens that Bot's chat.
 

@@ -71,6 +71,27 @@ for (const [width, height] of [[390, 844], [1280, 800]]) { const p = await (awai
   await p.goto(url); await p.locator(".bot-row").first().waitFor(); await p.waitForTimeout(150);
   const a = await state(p); await p.evaluate(() => { localStorage.setItem("color-scheme", "dark"); applyScheme("dark"); }); await p.waitForTimeout(300);
   const b = await state(p); ok(a.meta[0] !== b.meta[0] && b.body === b.meta[0] && b.meta[0] === b.pane, `${width}px, theme switched in app: ${a.meta} -> ${b.meta} (body ${b.body})`); }
+// macOS app (mocked shell): WebKit paints the strip behind the native bar. A fixed or sticky opaque box along the top edge gives it
+// a colour it never samples again; with none it uses the background of <html>. Theme picked with real clicks in Settings.
+{ const p = await (await br.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "light" })).newPage();
+  await p.addInitScript(() => { window.themes = []; localStorage.setItem("color-scheme", "dark");
+    Object.defineProperty(navigator, "userAgentData", { get: () => undefined }); Object.defineProperty(navigator, "platform", { get: () => "MacIntel" });
+    window.__TAURI__ = { core: { invoke: async () => {} }, window: { getCurrentWindow: () => ({ setTheme: async (t) => { themes.push(t); } }) } }; });
+  await p.goto(url); await p.locator(".bot-row").first().waitFor(); await p.waitForTimeout(150);
+  const edge = () => p.evaluate(() => { const out = [];
+    for (let e = document.elementFromPoint(innerWidth / 2, 4); e; e = e.parentElement) { const c = getComputedStyle(e);
+      if (/fixed|sticky/.test(c.position) && c.backdropFilter === "none" && e.getBoundingClientRect().width >= innerWidth * .9) out.push(e.tagName + "." + e.className); }
+    const b = document.body.getBoundingClientRect();
+    return { out, html: getComputedStyle(document.documentElement).backgroundColor, fills: b.top === 0 && b.left === 0 && b.width === innerWidth && b.height === innerHeight && document.documentElement.scrollHeight === innerHeight }; });
+  const a = await edge(); ok(!a.out.length && a.fills, `macOS app: nothing fixed along the top edge (${a.out}), body fills the window ${a.fills}`);
+  await p.locator(".bot-row").nth(3).click(); await p.waitForTimeout(300); await p.evaluate(() => document.querySelector('[aria-label*="ollapse"]')?.click()); await p.waitForTimeout(300);
+  const c = await edge(); ok(!c.out.length && c.fills, `macOS app: same with a chat open (${c.out})`);
+  await p.getByRole("button", { name: "Settings" }).click(); await p.locator('.theme-opt[data-v="light"]').click(); await p.waitForTimeout(300);
+  const b = await edge(); ok(a.html !== b.html, `macOS app: the background of <html> follows the pick (${a.html} -> ${b.html})`);
+  const t = await p.evaluate(() => themes.join()); ok(t === "dark,light", `macOS app: a pick in Settings reaches the shell (${t})`);
+  await p.evaluate(() => document.querySelector("#set-debug").click());
+  const d = await p.locator(".dbg pre").textContent(); ok(/native theme light accepted .* body absolute/.test(d), `macOS app: Diagnostics shows the shell's answer (${d.split("\n").pop()})`);
+  await p.close(); }
 // iPhone PWA 440x956, black-translucent: safe area 59/34, visualViewport.height 59px short (WebKit reports it without the
 // status bar). In every view and sheet, scrolled, nothing is drawn under the status bar, and the views reach the bottom edge
 // (no strip under the composer). Panning the visual viewport is the browser's job now: plain flow, no JS follows it.

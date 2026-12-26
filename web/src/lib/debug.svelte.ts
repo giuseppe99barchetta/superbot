@@ -1,3 +1,4 @@
+import { nativeTheme } from "./desktop.ts";
 import { lastVV } from "./viewport.ts";
 // Hidden layout diagnostics (Settings → Diagnostics, or ?debug=1). Off by default, never saved, nothing leaves the page.
 export const debug = $state({ on: typeof location !== "undefined" && new URLSearchParams(location.search).get("debug") === "1" });
@@ -35,5 +36,6 @@ export function snapshot(win: Window = window, doc: Document = document): string
     `composer ${box(composer)}`,
     `last msg ${box(msgs[msgs.length - 1])}`,
     `gap composer→bottom: layout ${px(bottom === undefined ? undefined : win.innerHeight - bottom)}  visual ${px(bottom === undefined || !vv ? undefined : vv.offsetTop + vv.height - bottom)}  screen ${px(bottom === undefined ? undefined : win.screen.height - bottom)}`,
+    ...(nativeTheme.last ? [`native theme ${nativeTheme.last}  html ${win.getComputedStyle(root).backgroundColor}  body ${win.getComputedStyle(doc.body).position}`] : []),
   ].join("\n");
 }
