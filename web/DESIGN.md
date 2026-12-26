@@ -90,7 +90,7 @@ The motion system. Tokens: `--motion-*` in `tokens.css`. Only `transform` and `o
 - Swipe (the Bridge's pile): touch and pen only, each gesture has a button and a key. No gesture, key or button approves on its own: Approve always opens `askApprove()`, with the whole text. Deny goes at once. The card in use never changes under the finger or the focus.
 - Confirmations: `ask()` from `lib/confirm.svelte.ts`, never the browser's `confirm()`. The title is the question, the button names the action ("Delete Bot"), `danger` for what cannot be undone.
 - Icons: one set, `Icon.svelte`. Do not add a second icon set.
-- Avatars: `Avatar.svelte`, the only place that chooses between the robot, the person of the Office ("People instead of robots", off) and the square with the initial (Characters: `Status only`), for this device. Outside Characters: `People` a face has no mood. Ring, dot and words of a state are the same for both. A light colour gets an outline so it shows on a light surface.
+- Avatars: `Avatar.svelte`, the only place that chooses between the robot, the person of the Office ("People instead of robots", off) and the square with the initial (Characters: `Status only`), for this device. Outside Characters: `People` a face has no mood. Ring, dot and words of a state are the same for both, and at work both move: a robot's eyes `scan`, a person takes turns with the Office's two typing frames (`glance`). A light colour gets an outline so it shows on a light surface.
 
 ## 9. Checks
 

@@ -13,7 +13,7 @@
   import type { Attachment } from "svelte/attachments";
   import { store, botState, type BotState } from "../lib/store.svelte.ts";
   import { deptOf } from "../lib/office.ts";
-  import { person } from "../lib/officeart.ts";
+  import { person, type Pose } from "../lib/officeart.ts";
   import type { Bot } from "../lib/types.ts";
   type Look = Pick<Bot, "name" | "color" | "shape"> & Partial<Pick<Bot, "id" | "look" | "primary" | "attention" | "working" | "active">>;
   // `state` overrides the Bot's own (e.g. "" for the small one next to a message). `label` false: decorative.
@@ -43,17 +43,19 @@
   const eyes = $derived(happy ? "joy" : sleeping ? "sleep" : st === "wait" || st === "err" ? st : "");
   const eyed = $derived(moods ? st : "");
   const FACE = 28; // the head and shoulders of the sprite, hats included; whole pixels first, then the browser makes it smaller: every pixel looks the same size
-  const face: Attachment<HTMLCanvasElement> = (c) => {
+  const face = (pose: Pose): Attachment<HTMLCanvasElement> => (c) => {
     const { id, name, color, shape, look, primary } = bot, g = c.getContext("2d")!, k = Math.ceil((size * devicePixelRatio) / FACE);
     c.width = c.height = FACE * k; g.imageSmoothingEnabled = false;
-    g.drawImage(person({ id: id!, color, shape, look }, { gear: deptOf({ name, primary: !!primary }), lead: primary, eyes }), 2, 3, FACE, FACE, 0, 0, c.width, c.height);
+    g.drawImage(person({ id: id!, color, shape, look }, { gear: deptOf({ name, primary: !!primary }), lead: primary, ...pose }), 2, 3, FACE, FACE, 0, 0, c.width, c.height);
   };
   const aria = $derived(`${bot.name}${status ? `, ${status}` : ""}${n ? `, ${bot.active} workers` : ""}`);
 </script>
 
 <span class="av" data-st={st || "idle"} style:--s="{size}px" role={label ? "img" : undefined} aria-label={label ? aria : undefined} aria-hidden={label ? undefined : "true"}>
   <span class="av-ring"></span>
-  {#if human}<canvas aria-hidden="true" {@attach face}></canvas>{/if}
+  {#if human}<canvas aria-hidden="true" {@attach face({ eyes })}></canvas>
+    <!-- At work: the Office's own two frames (typing, eyes left and right) over the still one. The CSS shows them in turn, next to the robot's `scan`. -->
+    {#if st === "work"}{#each [0, 1] as beat (beat)}<canvas class="av-busy" aria-hidden="true" {@attach face({ arms: "type", eyes: "scan", beat })}></canvas>{/each}{/if}{/if}
   {#if store.cast === "none"}<span class="av-tile" style:--c={bot.color} style:--ink={inkOn(bot.color)} aria-hidden="true">{[...bot.name][0]}</span>{:else}
   <svg viewBox="0 0 48 48" aria-hidden="true" style:--c={bot.color}>
     {#if !human}
