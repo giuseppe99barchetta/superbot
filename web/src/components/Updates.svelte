@@ -1,23 +1,8 @@
-<script lang="ts">
-  // Settings → Updates: the running version, the new commits on origin/main, and the Update button (user only).
-  // The server builds and tests the exact sha shown here, then arms deploy/update; this view polls the phase.
-  import * as api from "../lib/api.ts";
-  import type { UpdateState, VersionView } from "../lib/types.ts";
-  import Icon from "./Icon.svelte";
+<script module lang="ts">
+  import type { UpdateState } from "../lib/types.ts";
 
-  let { active }: { active: boolean } = $props();
-  let v = $state<VersionView | null>(null);
-  let st = $state<UpdateState | null>(null);
-  let error = $state<string | null>(null);
-  let startError = $state<string | null>(null);
-  let confirm: HTMLDialogElement;
-
-  const BUSY = ["preparing", "armed", "installing", "rolling_back"];
-  const busy = $derived(!!st && BUSY.includes(st.phase));
-  // An older commit that is armed and still waits can be replaced by the latest one.
-  const replaces = $derived(st?.phase === "armed" && !!st.commit && !!v?.update?.tip && !v.update.tip.startsWith(st.commit));
-  const short = (sha?: string | null) => (sha ?? "").slice(0, 7);
-  const PHASE: Record<UpdateState["phase"], string> = {
+  export const BUSY = ["preparing", "armed", "installing", "rolling_back"];
+  export const PHASE: Record<UpdateState["phase"], string> = {
     idle: "",
     preparing: "Preparing: building and testing the new version. This takes 10–20 minutes.",
     armed: "Ready: installs as soon as no Bot is working.",
@@ -28,6 +13,26 @@
     failed: "The update stopped",
     up_to_date: "Already up to date.",
   };
+</script>
+
+<script lang="ts">
+  // Settings → Updates: the running version, the new commits on origin/main, and the Update button (user only).
+  // The server builds and tests the exact sha shown here, then arms deploy/update; this view polls the phase.
+  import * as api from "../lib/api.ts";
+  import type { VersionView } from "../lib/types.ts";
+  import Icon from "./Icon.svelte";
+
+  let { active }: { active: boolean } = $props();
+  let v = $state<VersionView | null>(null);
+  let st = $state<UpdateState | null>(null);
+  let error = $state<string | null>(null);
+  let startError = $state<string | null>(null);
+  let confirm: HTMLDialogElement;
+
+  const busy = $derived(!!st && BUSY.includes(st.phase));
+  // An older commit that is armed and still waits can be replaced by the latest one.
+  const replaces = $derived(st?.phase === "armed" && !!st.commit && !!v?.update?.tip && !v.update.tip.startsWith(st.commit));
+  const short = (sha?: string | null) => (sha ?? "").slice(0, 7);
 
   async function load() {
     error = null;

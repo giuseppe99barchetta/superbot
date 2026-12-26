@@ -2,7 +2,7 @@
 // Nothing is guessed: jobs are tasks and chat runs, a cost shows only once its job is over, no LLM is called.
 import type { Bot, Day, DayCard, Task } from "./types.ts";
 import type { BotState, Card } from "./store.svelte.ts";
-import { duration, money } from "./format.ts";
+import { WAITS_WHY, duration, money } from "./format.ts";
 
 export interface Job {
   key: string; task: number | null; // null: a run of the Bot's chat
@@ -73,6 +73,13 @@ export function askedBy(id: number, jobs: Job[], day: DayCard[] = []): Job | und
   if (!c) return undefined;
   const all = jobs.filter((j) => j.bot === c.bot && j.thread === (c.thread ?? null) && j.start !== null && j.start <= c.at && (j.end === null || j.end >= c.at)), tasks = all.filter((j) => j.task !== null), l = tasks.length ? tasks : all;
   return l.length === 1 ? l[0] : undefined;
+}
+
+/** Why a job hasn't started at `clock`. `why`: the server's word for it, only known of now. */
+export function waitNote(j: Job, all: Job[], clock: number, why?: Task["waitsWhy"]): string {
+  const before = j.after === null ? undefined : all.find((x) => x.task === j.after);
+  if (before && (before.end === null || before.end > clock)) return `after ${before.title}`;
+  return why ? WAITS_WHY[why] : "waits for a free slot";
 }
 
 /** Where the day starts: midnight, or an hour ago right after it; then up to the hour of the first thing that happened. */

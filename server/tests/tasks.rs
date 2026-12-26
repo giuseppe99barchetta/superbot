@@ -4156,7 +4156,9 @@ fn only_the_user_starts_an_update() {
     s.mark("prepare-go");
     until("armed", || s.json("GET", "/api/update", Value::Null)["phase"] == json!("armed"));
     assert_eq!(s.read("update-calls"), format!("prepare --expect {tip}\ndeploy \n"));
-    assert_eq!(s.json("GET", "/api/update", Value::Null), json!({ "phase": "armed", "commit": tip[..7] }));
+    let v = s.json("GET", "/api/update", Value::Null);
+    assert_eq!((&v["phase"], &v["commit"], &v["count"]), (&json!("armed"), &json!(tip[..7]), &json!(2)), "{v}");
+    assert_eq!(v["commits"], up["commits"], "what it brings");
     assert_eq!(s.http("POST", "/api/update", json!({ "expect": tip })).0, 409, "never over an armed deploy");
     assert_eq!(s.json("GET", "/api/update", Value::Null)["phase"], json!("armed"));
     std::fs::write(s.dir.join("state/run.json"), json!({ "phase": "done", "commit": tip[..7] }).to_string()).unwrap();
@@ -4175,6 +4177,8 @@ fn a_newer_commit_replaces_an_armed_deploy() {
     }
     run("wait", &tip[..7]);
     assert_eq!(start(), 409, "the same commit is already armed");
+    run("wait", "0000000");
+    assert_eq!(s.json("GET", "/api/update", Value::Null), json!({ "phase": "armed", "commit": "0000000" }), "git doesn't know it: no contents, no error");
     assert_eq!(s.read("update-calls"), "", "nothing ran");
 
     // The new build fails: the older one is still armed, so no restore over it, and the user can try again.

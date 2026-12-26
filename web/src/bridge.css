@@ -199,6 +199,7 @@
 .nums button:hover { background: var(--bg-hover); }
 .nums [data-k="wait"], .nums [data-k="wait"] b { color: var(--attn-ink); } .nums [data-k="fail"], .nums [data-k="fail"] b { color: var(--fail-ink); }
 .nums [aria-pressed="true"]:is(*, :hover) { background: var(--signal); color: var(--on-signal); } .nums [aria-pressed="true"] b { color: inherit; }
+.nums [data-k="now"] { display: inline-flex; align-items: center; gap: 6px; color: var(--fg); font-weight: var(--w-med); } .now-s { display: none; } .nums [data-k="now"] .ic { width: 15px; height: 15px; } .nums [data-k="now"][aria-pressed="true"] { color: var(--on-signal); }
 .nums [data-k="cost"] { position: relative; margin-left: 8px; } .nums [data-k="cost"]::before { content: ""; position: absolute; left: -5px; top: 8px; bottom: 8px; width: 1px; background: var(--line-strong); }
 .br-paused { flex: none; margin: 0 28px 10px; }
 .nav-item .nav-meta + .count { margin-left: 4px; }
@@ -271,7 +272,8 @@
 @container main (max-width: 859.98px) {
   .bridge .seg button { padding-inline: 6px; }
   .bridge .hd { row-gap: 0; } .nums { max-width: calc(100% + 18px); overflow-x: auto; scrollbar-width: none; }
-  .bridge:not([data-tab="tasks"]) .nums button:not([data-k="run"], [data-k="wait"], [data-k="todo"], [data-k="cost"]) { display: none; }
+  .now-w { display: none; } .now-s { display: inline; }
+  .bridge:not([data-tab="tasks"]) .nums button:not([data-k="now"], [data-k="run"], [data-k="wait"], [data-k="todo"], [data-k="cost"]) { display: none; }
   .bridge[data-tab="tasks"] .br-body { grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); }
   .bridge[data-tab="tasks"] .strip, .bridge[data-tab="tasks"][data-live="true"] .br-time { display: none; }
   .tl { padding-inline: 16px; padding-bottom: max(16px, env(safe-area-inset-bottom)); }

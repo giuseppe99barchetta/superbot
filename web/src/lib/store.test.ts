@@ -998,15 +998,16 @@ test("the chat without the threads list works as before", async () => {
 });
 
 test("the Bridge shows one panel at a time, and a part of it with none", () => {
-  const s = new Store(), open = () => [s.view, s.peek, s.tasksSel, s.usageOpen];
+  const s = new Store(), open = () => [s.view, s.peek, s.tasksSel, s.usageOpen, s.nowOpen];
   s.loadBoard = s.loadDay = async () => {};
-  s.openTask(5); assert.deepEqual(open(), ["bridge", null, 5, false]);
-  s.openPeek("a"); assert.deepEqual(open(), ["bridge", "a", null, false]);
-  s.openUsage(); assert.deepEqual(open(), ["bridge", null, null, true]);
-  s.bridge("tasks", { st: "fail" }); assert.deepEqual([...open(), s.part, s.taskFilter], ["bridge", null, null, false, "tasks", { st: "fail", bot: "", week: false }]);
+  s.openTask(5); assert.deepEqual(open(), ["bridge", null, 5, false, false]);
+  s.openPeek("a"); assert.deepEqual(open(), ["bridge", "a", null, false, false]);
+  s.openUsage(); assert.deepEqual(open(), ["bridge", null, null, true, false]);
+  s.openNow(); assert.deepEqual(open(), ["bridge", null, null, false, true]);
+  s.bridge("tasks", { st: "fail" }); assert.deepEqual([...open(), s.part, s.taskFilter], ["bridge", null, null, false, false, "tasks", { st: "fail", bot: "", week: false }]);
   s.taskFilter = { st: "fail", bot: "a", week: true };
   s.bridge("tasks", { st: "done" }); assert.deepEqual(s.taskFilter, { st: "done", bot: "", week: false }, "a number shows what it counts: every Bot, today");
-  s.openTask(6); s.go("chat"); assert.deepEqual(open(), ["chat", null, null, false]);
+  s.openTask(6); s.go("chat"); assert.deepEqual(open(), ["chat", null, null, false, false]);
   s.decisions(); assert.deepEqual([s.view, s.part, s.wantDecisions], ["bridge", "decide", true]);
 });
 

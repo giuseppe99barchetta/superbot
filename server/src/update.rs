@@ -252,15 +252,37 @@ impl Updater {
     async fn fetch(&self) -> Result<Value, &'static str> {
         self.git(&["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"]).await.map_err(|_| "Couldn't fetch origin/main")?;
         let tip = self.git(&["rev-parse", "--verify", "refs/remotes/origin/main^{commit}"]).await.map_err(|_| "No origin/main")?;
+        let inst = self.installed().await?;
+        self.git(&["merge-base", "--is-ancestor", &inst, &tip]).await.map_err(|_| "origin/main does not descend from the installed commit")?;
+        let (count, commits) = self.commits(&inst, &tip).await?;
+        Ok(json!({ "available": count > 0, "installed": inst, "tip": tip, "count": count, "commits": commits }))
+    }
+
+    /// The full sha of the installed commit.
+    async fn installed(&self) -> Result<String, &'static str> {
         let inst = std::fs::read_to_string(self.state.join("installed.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
         let inst = inst.as_ref().and_then(|v| v["commit"].as_str()).filter(|c| is_sha(c, 7)).ok_or("No installed version recorded (installed.json)")?;
-        let inst = self.git(&["rev-parse", "--verify", &format!("{inst}^{{commit}}")]).await.map_err(|_| "The installed commit is not in the source checkout")?;
-        self.git(&["merge-base", "--is-ancestor", &inst, &tip]).await.map_err(|_| "origin/main does not descend from the installed commit")?;
-        let range = format!("{inst}..{tip}");
+        self.git(&["rev-parse", "--verify", &format!("{inst}^{{commit}}")]).await.map_err(|_| "The installed commit is not in the source checkout")
+    }
+
+    /// What `to` has and `from` hasn't: how many commits, and the newest 50.
+    async fn commits(&self, from: &str, to: &str) -> Result<(u64, Vec<Value>), &'static str> {
+        let range = format!("{from}..{to}");
         let count: u64 = self.git(&["rev-list", "--count", &range]).await.ok().and_then(|n| n.parse().ok()).ok_or("Couldn't count the commits")?;
         let log = self.git(&["log", "-n", "50", "--format=%H%x09%s", &range]).await.map_err(|_| "Couldn't list the commits")?;
-        let commits: Vec<Value> = log.lines().filter_map(|l| l.split_once('\t')).map(|(sha, subject)| json!({ "sha": sha, "subject": subject })).collect();
-        Ok(json!({ "available": count > 0, "installed": inst, "tip": tip, "count": count, "commits": commits }))
+        let commits = log.lines().filter_map(|l| l.split_once('\t')).map(|(sha, subject)| json!({ "sha": sha, "subject": subject })).collect();
+        Ok((count, commits))
+    }
+
+    /// Adds what an armed update brings, `count` and `commits`, as git tells it here: nothing is fetched.
+    pub async fn add_contents(&self, v: &mut Value) {
+        let Some(sha) = v["commit"].as_str().filter(|c| v["phase"] == "armed" && is_sha(c, 7)) else { return };
+        if let Ok(inst) = self.installed().await
+            && let Ok((count, commits)) = self.commits(&inst, sha).await
+        {
+            v["count"] = json!(count);
+            v["commits"] = json!(commits);
+        }
     }
 
     /// The update state folder (deploy.py's STATE): its pre-deploy copies tell the last backup.

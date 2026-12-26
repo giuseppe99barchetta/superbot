@@ -3,8 +3,8 @@
   // "7 days" reads its own list of what is over. One line per task; it opens on the right.
   import { store } from "../lib/store.svelte.ts";
   import * as api from "../lib/api.ts";
-  import { WAITS_WHY, hhmm, money, shortly } from "../lib/format.ts";
-  import { askedBy, jobs, type Job, type Now } from "../lib/bridge.ts";
+  import { hhmm, money, shortly } from "../lib/format.ts";
+  import { askedBy, jobs, waitNote, type Job, type Now } from "../lib/bridge.ts";
   import type { DayCard, Task } from "../lib/types.ts";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
@@ -33,11 +33,7 @@
   function note(j: Job, k: string) {
     if (k === "fail") return j.error?.split("\n")[0] || "Failed";
     if (k === "run") return live ? j.phase ?? "" : "";
-    if (k !== "queued") return "";
-    const before = j.after === null ? undefined : all.find((x) => x.task === j.after);
-    if (before && (before.end === null || before.end > clock)) return `after ${before.title}`;
-    const why = live ? store.board?.find((t) => t.id === j.task)?.waitsWhy : null;
-    return why ? WAITS_WHY[why] : "waits for a free slot";
+    return k === "queued" ? waitNote(j, all, clock, live ? store.board?.find((t) => t.id === j.task)?.waitsWhy : null) : "";
   }
 </script>
 

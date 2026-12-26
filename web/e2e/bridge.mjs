@@ -1,5 +1,5 @@
 // The Bridge: mock API + SSE over the built app, an invented day at a fixed clock. Needs `npm run build`; Playwright via env PW, axe-core via env AXE (optional).
-// Screenshots to $SHOTS. Run: node e2e/bridge.mjs [dark|light|times|pile|swipe|keys|approve|states|tasks|task|usage|project|phone|races|many|fit ...]   (no group = all, side by side)
+// Screenshots to $SHOTS. Run: node e2e/bridge.mjs [dark|light|times|pile|swipe|keys|approve|states|tasks|task|usage|now|project|phone|races|many|fit ...]   (no group = all, side by side)
 import http from "node:http"; import fs from "node:fs"; import path from "node:path";
 const { chromium } = await import(process.env.PW ?? "playwright");
 const dist = new URL("../dist/", import.meta.url).pathname, shots = process.env.SHOTS ?? "shots"; fs.mkdirSync(shots, { recursive: true });
@@ -63,10 +63,12 @@ function world({ n = 10, quiet = false, password = true, busy = false, many = 0,
     if (u === "/api/projects" && w.projects) return json(r, { projects: w.projects, threads: w.belongs });
     if (u === "/api/limits") return json(r, { claude: { five_hour: { used_percent: 42, resets: "Dec 22, 9pm" }, week: { used_percent: 18 }, seen_at: NOW } });
     { const m = u.match(/^\/api\/tasks\/(\d+)(\/\w+)?$/), t = m && [...w.tasks, ...w.week, ...(w.old ?? [])].find((x) => x.id === +m[1]);
-      if (m && !m[2]) return t ? json(r, { ...t, text: `Do this: ${t.title}`, result: t.status === "done" ? RESULT : null, draft: t.finishedAt ? undefined : "What it writes **now**", usage: { input: 1000, output: 50, costUsd: t.costUsd, costUnknownRuns: 1 } }) : json(r, { error: "no such task" }, 404);
+      if (m && !m[2]) return t ? json(r, { ...t, text: `Do this: ${t.title}`, result: t.status === "done" ? RESULT : null, draft: t.finishedAt ? undefined : "What it writes **now**", usage: { input: 1000, output: 50, costUsd: t.costUsd, costUnknownRuns: 1, ms: 1000 } }) : json(r, { error: "no such task" }, 404);
       if (m?.[2] === "/messages") return json(r, !t ? [] : [{ id: 1, botId: t.bot, role: "bot", text: "First step done", question: null, error: false, fromBot: null, replyTo: t.id, progress: true, thread: 1, at: t.createdAt }]);
       if (m?.[2] === "/retry") { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { w.posts.push([u, b]); w.tasks.push({ ...t, id: 950 + w.tasks.filter((x) => x.id >= 950).length, status: "running", startedAt: NOW, finishedAt: null, text: JSON.parse(b).text ?? t.text }); const id = w.tasks.at(-1).id; setTimeout(() => json(r, { id }, 202), w.slowRetry); w.send({ type: "task", id, bot: t.bot, status: "running" }); }); return; } }
     if (u === "/api/day") return json(r, { runs: w.runs, cards: w.cards });
+    if (u === "/api/update" && w.update) return json(r, w.update, w.update.error ? 503 : 200);
+    { const m = u.match(/^\/api\/bots\/(\w+)\/routines$/); if (m && w.routines) return w.routines === "down" ? json(r, { error: "x" }, 500) : json(r, w.routines[m[1]] ?? []); }
     if (u === "/api/pending") return json(r, { items: w.pending ?? [], grants: [] });
     if (u === "/api/threads") return json(r, w.threads);
     if (u.endsWith("/messages") && q.method === "POST") { let b = ""; q.on("data", (d) => (b += d)).on("end", async () => { b = JSON.parse(b); w.posts.push([b.answer?.messageId, b.answer?.dismiss ? "dismiss" : b.answer?.option]); await wait(w.slow);
@@ -337,6 +339,40 @@ GROUPS.task = async () => {
   { const w = world(); w.old = [{ ...J(12, "lead", "dev", "A task of last week", "09:00", "09:30", .2), createdAt: hm("09:00") - 7 * 864e5, startedAt: hm("09:00") - 7 * 864e5, finishedAt: hm("09:30") - 7 * 864e5 }]; const { p } = await open(w); // a notification's link, for a task that is not on the board
     await p.goto(`${w.url}?task=12`); await p.locator(".tk h2", { hasText: "A task of last week" }).waitFor(); ok(await p.locator(".stage").isVisible() && !/\?/.test(p.url()), "?task= opens it on the Bridge"); await p.goto(`${w.url}?task=99999`); await p.locator(".toast", { hasText: "No task #99999" }).waitFor(); await p.waitForTimeout(100); ok(await p.locator(".br-bot").count() === 0, "one that isn't there says so"); }
   { const { p, w } = await open(); await p.locator(".chip:visible", { hasText: "#412" }).first().click(); await p.locator(".tk h2").waitFor(); w.down = true; w.sse.forEach((r) => r.destroy()); await p.locator(".tm-clock", { hasText: "Last seen" }).waitFor(); ok(await p.locator(".tk .btn", { hasText: "Stop" }).isDisabled(), "offline: Stop is off"); }
+};
+
+// What's happening now: the numbers of the head as rows, the routines still to run, the update that waits. Every row leads somewhere, nothing is sent.
+GROUPS.now = async () => {
+  const R = (id, name, t, o = {}) => ({ id, name, cron: "0 18 * * *", instruction: "SECRET-INSTRUCTION", enabled: true, condition: "always", next_run_at: t, last_run_at: null, ...o });
+  const plan = () => ({ home: [R("r1", "Evening energy check", hm("18:00"), { condition: "idle" }), R("r2", "Tomorrow's report", hm("14:32") + 864e5), R("r3", "Paused one", hm("19:00"), { enabled: false })], sys: [R("r4", "Look at the disks", hm("15:00"), { cron: "0 * * * *" })] });
+  const armed = (n) => ({ phase: "armed", commit: "0123456", count: n, commits: Array.from({ length: Math.min(n, 50) }, (_, i) => ({ sha: `${i}`.padStart(40, "0"), subject: `the Bridge: change number ${i} with a subject long enough to take a second line on a phone` })) });
+  const now = (p) => p.locator('.nums [data-k="now"]'), rows = (p, id) => p.locator(`section[aria-labelledby="nw-${id}"] .tl-row1`), sect = (p, id) => p.locator(`section[aria-labelledby="nw-${id}"]`);
+  await Promise.all([["1440", WIDE, "dark"], ["1280", SMALL, "light"], ["390", PHONE, "dark"], ["390", PHONE, "light"], ["320", { width: 320, height: 700 }, "light"]].map(async ([n, vp, scheme]) => {
+    const w = world(); w.routines = plan(); w.update = armed(12); const { p } = await open(w, vp, { scheme }), phone = vp.width < 720, at = `${n} ${scheme}`;
+    ok(await now(p).evaluate((e) => { const b = e.getBoundingClientRect(); return b.left >= 0 && b.right <= innerWidth; }), `${at}: its button is in sight`); if (vp === PHONE) ok(await p.locator('.nums [data-k=cost]').evaluate((e) => e.getBoundingClientRect().right <= innerWidth), `${at}: and so is the cost, still`); await shot(p, `now-head-${n}-${scheme}`);
+    await now(p).click(); await rows(p, "later").first().waitFor(); await p.waitForTimeout(400);
+    ok(await p.evaluate(() => document.activeElement.textContent) === "What's happening now", `${at}: the focus is on its title`);
+    for (const [id, k] of [["wait", "wait"], ["run", "run"], ["next", "queued"]]) ok(await rows(p, id).count() === await num(p, k) && await rows(p, id).count() > 0, `${at}: ${id}: as many rows as the head says`, `${await rows(p, id).count()} ${await num(p, k)}`);
+    ok((await rows(p, "later").locator("b").allInnerTexts()).join() === "Look at the disks,Evening energy check", `${at}: the routines of today, the soonest first`, await sect(p, "later").innerText());
+    ok(/Only if it is idle/.test(await rows(p, "later").nth(1).innerText()) && !/SECRET/.test(await p.locator("#main").innerText()), `${at}: when it runs, never its instruction`);
+    ok(/after Spec for CSV export/.test(await rows(p, "next").first().innerText()), `${at}: why a job waits`);
+    const up = await sect(p, "up").innerText(); ok(/installs as soon as no Bot is working/.test(up) && /12 changes/.test(up) && /2 older ones/.test(up) && await sect(p, "up").locator("li").count() === 10, `${at}: the armed update and what it brings`, up);
+    ok(!(await overflow(p)), `${at}: no sideways scroll`); await a11y(p, `${at} now`); await shot(p, `now-${n}-${scheme}`); await sect(p, "up").scrollIntoViewIfNeeded(); await shot(p, `now-end-${n}-${scheme}`);
+    ok(!phone || await p.locator(".nw button").evaluateAll((l) => l.every((e) => e.offsetHeight >= 44)), `${at}: rows and buttons are tall enough for a finger`);
+    if (phone) { await p.goBack(); await p.locator(".nw").waitFor({ state: "detached" }); ok(await p.locator(".stage").isVisible(), `${at}: Back closes it, on the Bridge`); }
+    else { await p.keyboard.press("Escape"); await p.locator(".nw").waitFor({ state: "detached" }); ok(await now(p).evaluate((e) => e === document.activeElement), `${at}: Esc closes it, the focus goes back to its button`); }
+    await now(p).click(); await rows(p, "wait").filter({ hasText: "Which price" }).click(); await p.waitForTimeout(700); ok((await title(p)).startsWith("Which price") && await p.locator(".nw").count() === 0, `${at}: a question leads to its card`);
+    if (phone) await seg(p, "Map"); await now(p).click(); await rows(p, "run").filter({ hasText: "Release 2.4" }).click(); await p.locator(".tk h2", { hasText: "Release 2.4" }).waitFor(); await p.keyboard.press("Escape"); await p.locator(".br-bot").waitFor({ state: "detached" });
+    await now(p).click(); await rows(p, "later").first().click(); await p.locator("#d-routines").waitFor(); ok(true, `${at}: a job leads to its task, a routine to its Bot's`);
+    ok(!w.posts.length, `${at}: nothing is sent`, JSON.stringify(w.posts)); await p.context().close();
+  }));
+  { const w = world({ quiet: true }); w.routines = {}; w.update = { error: "off" }; const { p } = await open(w); await now(p).click(); await p.locator(".nw", { hasText: "No routine runs" }).waitFor(); await p.waitForTimeout(300); const t = await p.locator(".nw").innerText();
+    ok(/Nothing needs you/.test(t) && /No Bot is working/.test(t) && /queue is empty/.test(t) && !/update/i.test(t), "nothing going on: each part says so, and with updates off there is no word of them", t); await shot(p, "now-quiet"); }
+  { const w = world(); w.routines = "down"; w.update = { phase: "idle", commit: null }; const { p } = await open(w); await goAt(p, "10:30"); await now(p).click(); await p.locator(".nw", { hasText: "routines couldn't be read" }).waitFor();
+    ok(await p.locator("#main").getAttribute("data-live") === "true" && /No update is waiting/.test(await sect(p, "up").innerText()), "looking back, it goes back to now"); w.routines = plan(); await p.locator(".nw .link", { hasText: "Try again" }).click(); await rows(p, "later").first().waitFor();
+    const calls = () => w.calls.filter((c) => /routines|api\/update/.test(c)).length, before = calls(); await p.waitForTimeout(3000); ok(calls() === before, "read once, not over and over", `${calls() - before}`);
+    w.update = { phase: "armed", commit: "0123456" }; await p.clock.runFor(31_000); await p.locator(".nw", { hasText: "What it brings couldn't be read" }).waitFor(); ok(true, "an update armed meanwhile shows by itself");
+    w.routines.home.push({ ...plan().sys[0], id: "r9", name: "Made just now", next_run_at: hm("16:00") }); w.send({ type: "routine", botId: "home", id: "r9", enabled: true }); await rows(p, "later").filter({ hasText: "Made just now" }).waitFor(); ok(true, "and so does a new routine"); }
 };
 
 // Today's usage, and what came back.

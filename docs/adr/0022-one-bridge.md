@@ -12,6 +12,7 @@ Four places told the same day: Today, the Bridge, Tasks (list, board, timeline) 
 - Every number comes from the same jobs, at the same time, as the map, the lanes and the list (`lib/bridge.ts`). A number shows exactly the rows it counts. Live, the cost is `/usage` since midnight; looking back, it is what was over by then.
 - A Bot, a task and the usage open in one panel, in the place of the decisions. Every link to a task leads there. On a phone the panel is the page, with one history entry: Back closes it.
 - Looking back answers, stops and retries nothing.
+- "What's happening" is one more such panel: what waits for you, who works, what is queued, the routines still to run today and an armed update with what it brings. It is always about now, and only links to where you act.
 
 ## Consequences
 

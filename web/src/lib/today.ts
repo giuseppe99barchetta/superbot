@@ -1,4 +1,4 @@
-import type { DayCard, Task, UsageRow } from "./types.ts";
+import type { Bot, DayCard, Routine, Task, UsageRow } from "./types.ts";
 import { at, jobs } from "./bridge.ts";
 import { sumCost } from "./format.ts";
 
@@ -26,3 +26,7 @@ export function usageSummary(rows: UsageRow[]) {
   const bots = [...by.values()].sort((a, b) => (b.cost ?? 0) - (a.cost ?? 0) || b.tokens - a.tokens);
   return { tokens: bots.reduce((s, e) => s + e.tokens, 0), cost: sumCost(bots.map((e) => e.cost)), bots };
 }
+
+/** The routines that still run before midnight, each once with its next time, the soonest first. */
+export const laterToday = (bots: Bot[], plans: Record<string, Routine[]>, now = Date.now()) =>
+  bots.flatMap((bot) => (plans[bot.id] ?? []).flatMap((r) => (r.enabled && r.next_run_at && r.next_run_at > now && r.next_run_at < nextMidnight(now) ? [{ bot, r, at: r.next_run_at }] : []))).sort((a, b) => a.at - b.at);

@@ -16,7 +16,7 @@ export interface Ctx {
   chat(id: string, mid?: number): unknown;
   /** The Bot's panel, on its Memory tab. */
   memory(botId: string): unknown;
-  view(v: "chat" | "decisions" | "tasks" | "bridge" | "office" | "search" | "workspace"): unknown;
+  view(v: "chat" | "decisions" | "tasks" | "bridge" | "office" | "search" | "workspace" | "now"): unknown;
   /** The Office is on. */
   office?: boolean;
   settings(): unknown;
@@ -60,7 +60,7 @@ export function items(c: Ctx): Item[] {
   const bots = [...c.bots.filter((b) => b.primary), ...c.bots.filter((b) => !b.primary && !b.hidden), ...c.bots.filter((b) => !b.primary && b.hidden)];
   for (const b of bots) out.push({ id: `chat:${b.id}`, group: "Bots", label: `Open chat: ${b.name}${b.hidden ? " (hidden)" : ""}`, match: b.name, run: () => c.chat(b.id) });
   out.push({ id: "v:chat", group: "Views", label: "Chat", run: () => c.view("chat") }, { id: "v:decisions", group: "Views", label: "Bridge: decisions", match: "Decisions Today Needs you approvals Bridge", run: () => c.view("decisions") },
-    { id: "v:bridge", group: "Views", label: "Bridge", match: "Bridge Team map day", run: () => c.view("bridge") }, { id: "v:search", group: "Views", label: "Search chats", run: () => c.view("search") },
+    { id: "v:bridge", group: "Views", label: "Bridge", match: "Bridge Team map day", run: () => c.view("bridge") }, { id: "v:now", group: "Views", label: "Bridge: what's happening now", match: "What's happening now queue routines update Bridge", run: () => c.view("now") }, { id: "v:search", group: "Views", label: "Search chats", run: () => c.view("search") },
     { id: "v:workspace", group: "Views", label: "Workspace", run: () => c.view("workspace") },
     { id: "v:tasks", group: "Views", label: "Bridge: tasks", match: "Tasks Bridge", run: () => c.view("tasks") }, { id: "v:settings", group: "Views", label: "Settings", run: () => c.settings() });
   if (c.office) out.push({ id: "v:office", group: "Views", label: "Office", run: () => c.view("office") });

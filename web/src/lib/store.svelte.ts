@@ -451,6 +451,7 @@ export class Store {
   // Its right column shows one panel at a time over the decisions: a Bot (peek), a task (tasksSel) or today's usage.
   peek = $state<string | null>(null);
   usageOpen = $state(false);
+  nowOpen = $state(false); // "What's happening now"
   // The Office (ADR 0030): tasks that changed status while it was on show, and its card: `peek`, a Bot or EVERYONE.
   moved: Moved[] = [];
   plans = $state<Record<string, Routine[]> | null>(null); // each Bot's routines, for its calendar; null: not read, or they couldn't be
@@ -586,7 +587,7 @@ export class Store {
         break;
       case "dismissed": if (this.showsDay()) { this.refresh(this.fetchBoard); this.refresh(this.fetchDay); } break;
       case "routine": {
-        if (this.view === "office") void this.fetchPlans();
+        if (this.view === "office" || this.nowOpen) void this.fetchPlans();
         if (e.botId !== this.details.bot) return;
         const known = this.details.routines?.find((r) => r.id === e.id);
         if (known) {
@@ -702,7 +703,7 @@ export class Store {
         this.harnesses = state.harnesses;
         this.defaultHarness = state.defaultHarness;
         this.bots = state.bots;
-        if (this.view === "office") void this.fetchPlans();
+        if (this.view === "office" || this.nowOpen) void this.fetchPlans();
         this.paused = state.paused;
         this.meeting = state.meeting ?? null;
         this.#metAuto = Math.max(this.#metAuto, this.meeting?.id ?? 0);
@@ -756,7 +757,7 @@ export class Store {
 
   /** Phone: shows what the history entry says. True when the pane changed. */
   followHistory() {
-    const { depth: level = 0, panel = null, view: saved, task = null, thread = null, peek = null, usage = false, project = null, tab = "Projects", memory = null } = hist.state ?? {};
+    const { depth: level = 0, panel = null, view: saved, task = null, thread = null, peek = null, usage = false, now = false, project = null, tab = "Projects", memory = null } = hist.state ?? {};
     const view = ["team", "inbox", "tasks"].includes(saved) || (saved === "office" && !this.office) ? "bridge" : saved; // an entry from before there was one Bridge
     const was = this.pane;
     this.pane = PANES[level] ?? "panel";
@@ -764,6 +765,7 @@ export class Store {
     this.tasksSel = task;
     this.peek = peek;
     this.usageOpen = usage;
+    this.nowOpen = now;
     if (view === "workspace") { this.memoryBot = memory; this.project = project; this.workspaceTab = tab; if (project) this.lastProject = project; }
     if (level < 2) this.#setOnly(thread);
     if ((view === "bridge" || view === "workspace") && this.board === null) this.loadBoard();
@@ -783,20 +785,21 @@ export class Store {
   #closeOr(hide: () => void) { if (this.phone && depth() === 2) this.back(); else hide(); } // back(): it slides like the Back button
 
   /** The Bridge, with one panel open. On a phone it has one history entry, whichever panel it is: Back closes it. */
-  #openPanel(p: { peek?: string; task?: number; usage?: true }, view: View = "bridge") {
+  #openPanel(p: { peek?: string; task?: number; usage?: true; now?: true }, view: View = "bridge") {
     if (this.view !== view || (this.phone && this.pane !== "main")) this.go(view);
-    this.peek = p.peek ?? null; this.tasksSel = p.task ?? null; this.usageOpen = !!p.usage;
+    this.peek = p.peek ?? null; this.tasksSel = p.task ?? null; this.usageOpen = !!p.usage; this.nowOpen = !!p.now;
     if (this.phone) nav.write(!this.#onPanel(), { depth: 1, panel: null, view, ...p });
   }
-  #onPanel = () => { const s = hist.state; return s?.peek != null || s?.task != null || !!s?.usage; };
+  #onPanel = () => { const s = hist.state; return s?.peek != null || s?.task != null || !!s?.usage || !!s?.now; };
   /** Even a task that is not on the board: its detail is read. */
   openTask(id: number) { this.#openPanel({ task: id }); }
   openPeek(id: string) { this.#openPanel({ peek: id }); }
   /** The Office's card: a Bot, or EVERYONE. */
   openCard(id: string) { this.#openPanel({ peek: id }, "office"); }
   openUsage() { this.#openPanel({ usage: true }); }
+  openNow() { this.#openPanel({ now: true }); }
   closeSide() {
-    this.peek = null; this.tasksSel = null; this.usageOpen = false;
+    this.peek = null; this.tasksSel = null; this.usageOpen = false; this.nowOpen = false;
     if (this.phone && this.#onPanel()) this.back();
   }
   /** The Bridge at one of its parts, with no panel over it. */
@@ -818,7 +821,7 @@ export class Store {
     if (this.panel === "details") this.hideDetails();
     if (this.panel === "screen") this.hideScreen();
     this.view = view;
-    this.peek = null; this.tasksSel = null; this.usageOpen = false;
+    this.peek = null; this.tasksSel = null; this.usageOpen = false; this.nowOpen = false;
     this.goTo(1);
     if (view === "bridge" || view === "workspace") this.loadBoard();
     if (view === "bridge") { this.loadDay(); this.loadPending(); }

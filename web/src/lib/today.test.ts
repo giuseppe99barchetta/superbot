@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { midnight, nextMidnight, tally, usageSummary } from "./today.ts";
-import type { DayCard, Task, UsageRow } from "./types.ts";
+import { laterToday, midnight, nextMidnight, tally, usageSummary } from "./today.ts";
+import type { Bot, DayCard, Routine, Task, UsageRow } from "./types.ts";
 
 const u = (botId: string, input: number, output: number, costUsd: number | null, o = {}) => ({ botId, botName: botId, harness: "claude", runs: 1, input, output, costUsd, ...o }) as UsageRow;
 
@@ -26,4 +26,11 @@ test("the postcard's numbers: tasks that ended and answers you gave, from midnig
   const tasks = [T(1, "done", day), T(2, "done", now), T(3, "done", day - 1), T(4, "failed", day + 5), T(5, "interrupted", day + 6, { dismissed: true }), T(6, "failed", day - 1), T(7, "cancelled", now), T(8, "running", null), T(9, "queued", null)];
   assert.deepEqual(tally(tasks, [C(1, { answeredAt: day }), C(2, { answeredAt: day - 1 }), C(3, { expiredAt: now }), C(4, { closedAt: now }), C(5, {})], now), { done: 2, failed: 2, answers: 1 });
   assert.deepEqual(tally([], [], now), { done: 0, failed: 0, answers: 0 });
+});
+
+test("later today: what still runs before midnight, the soonest first", () => {
+  const now = new Date(2026, 11, 26, 16, 0).getTime(), h = 3_600_000, r = (id: string, next_run_at: number | null, enabled = true) => ({ id, next_run_at, enabled }) as Routine;
+  const bots = [{ id: "a" }, { id: "b" }, { id: "c" }] as Bot[];
+  const plans = { a: [r("late", now + 7 * h), r("off", now + h, false), r("past", now), r("midnight", nextMidnight(now))], b: [r("soon", now + 1), r("never", null)], gone: [r("deleted", now + h)] };
+  assert.deepEqual(laterToday(bots, plans, now).map((x) => [x.bot.id, x.r.id]), [["b", "soon"], ["a", "late"]]);
 });

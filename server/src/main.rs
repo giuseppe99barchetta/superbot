@@ -1777,7 +1777,10 @@ async fn version(State(app): State<AppState>, Extension(User(user)): Extension<U
 }
 
 async fn update_state(State(app): State<AppState>, Extension(User(user)): Extension<User>) -> Res {
-    Ok(Json(update_view(&app, updater()?, user)))
+    let up = updater()?;
+    let mut v = update_view(&app, up, user);
+    up.add_contents(&mut v).await;
+    Ok(Json(v))
 }
 
 /// The phase; for the user also why it failed: the log may hold paths, so it isn't for a Bot's token.
