@@ -7,16 +7,17 @@
   let fresh = $state<{ path: string; token: string }>(), sure = $state<"" | "new" | "off">(""), busy = $state(false), error = $state(""), copied = $state(""), title = $state<HTMLElement>();
   const url = $derived(fresh ? location.origin + fresh.path : ""), at = $derived(store.feeder?.at);
   const curl = $derived(fresh ? `curl -X POST '${url}' \\\n  -H 'Authorization: Bearer ${fresh.token}'` : "");
-  $effect(() => { if (!store.settingsOpen) { fresh = undefined; copied = error = sure = ""; } }); // the window stays in the page when it closes: the token doesn't
+  let closed = 0; // times: an answer that comes after a close must not bring the token back, not even in a window opened again
+  $effect(() => { if (!store.settingsOpen) { closed++; fresh = undefined; copied = error = sure = ""; } }); // the window stays in the page when it closes: the token doesn't
   async function run(f: () => Promise<unknown>) {
     if (busy) return;
     busy = true; error = copied = sure = "";
-    try { await f(); await store.fetchOffice(); } catch (e) { error = e instanceof Error ? e.message : String(e); }
+    try { await f(); await store.read(store.fetchOffice); /* in line: a meal told meanwhile stays */ } catch (e) { error = e instanceof Error ? e.message : String(e); }
     busy = false;
     await tick();
     if (document.activeElement === document.body) title?.focus({ preventScroll: true }); // the button that was pressed may be gone
   }
-  const make = () => (store.feeder && sure !== "new" ? void (sure = "new") : run(async () => { fresh = await newFeeder(); }));
+  const make = () => (store.feeder && sure !== "new" ? void (sure = "new") : run(async () => { const was = closed, made = await newFeeder(); if (was === closed) fresh = made; }));
   const off = () => (sure !== "off" ? void (sure = "off") : run(async () => { await deleteFeeder(); fresh = undefined; }));
   async function copy(text: string, what: string) {
     try { await navigator.clipboard.writeText(text); copied = `${what} copied`; } catch { copied = `Couldn't copy: select the ${what.toLowerCase()} and copy it by hand`; }

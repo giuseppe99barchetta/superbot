@@ -81,6 +81,7 @@ import { past, periods, type Past } from "../lib/replay.ts";
   $effect(() => { void store.syncedAt; if (!frozen) untrack(look); });
   $effect(() => { if (unpack) untrack(look); });
   $effect(() => { void clock; if (!frozen && Date.now() - looked > 600_000) untrack(look); });
+  $effect(() => { if (frozen || update?.state.phase !== "installing") return; const timer = setTimeout(look, 10_000); return () => clearTimeout(timer); }); // the new server answers a little before the update is written down as installed
   // The cats, if they are on. They eat for a while after the feeder told a meal, and for no other reason.
   const cats = $derived.by(() => { void clock; return !store.officeCats ? null : eats(store.feeder, Date.now()) ? "eat" : "rest"; });
   $effect(() => { if (cats !== "eat") return; const timer = setTimeout(refresh, Math.max(0, store.feeder!.at! + MEAL - Date.now()) + 50); return () => clearTimeout(timer); });

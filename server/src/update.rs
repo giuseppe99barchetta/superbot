@@ -29,9 +29,17 @@ pub struct Updater {
     dir: PathBuf,
     src: PathBuf,
     state: PathBuf,
-    /// The last check and when it ran: at most one an hour.
-    check: tokio::sync::Mutex<Option<(i64, Value)>>,
+    check: tokio::sync::Mutex<Option<Check>>,
     job: Mutex<Job>,
+}
+
+/// The last check. Its fetch is good for an hour, its answer only while `installed` is what installed.json says:
+/// a new botd answers before deploy.py writes there.
+struct Check {
+    at: i64,
+    fetched: Result<(), &'static str>,
+    installed: Option<String>,
+    answer: Value,
 }
 
 enum Job {
@@ -238,19 +246,27 @@ impl Updater {
     /// `{available, tip, count, commits: [{sha, subject}], checked_at, error}`. Fetches at most once an hour.
     pub async fn check(&self) -> Value {
         let mut last = self.check.lock().await;
-        if let Some((at, v)) = &*last
-            && now() - at < 3_600_000
-        {
-            return v.clone();
-        }
-        let mut v = self.fetch().await.unwrap_or_else(|e| json!({ "available": false, "error": e }));
-        v["checked_at"] = json!(now());
-        *last = Some((now(), v.clone()));
-        v
+        let installed = self.recorded();
+        let (at, fetched) = match &*last {
+            Some(c) if now() - c.at < 3_600_000 && c.installed == installed => return c.answer.clone(),
+            Some(c) if now() - c.at < 3_600_000 => (c.at, c.fetched),
+            _ => {
+                let fetched = self.git(&["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"]).await;
+                (now(), fetched.map(drop).map_err(|_| "Couldn't fetch origin/main"))
+            }
+        };
+        let answer = match fetched {
+            Ok(()) => self.compare().await,
+            Err(e) => Err(e),
+        };
+        let mut answer = answer.unwrap_or_else(|e| json!({ "available": false, "error": e }));
+        answer["checked_at"] = json!(at);
+        *last = Some(Check { at, fetched, installed, answer: answer.clone() });
+        answer
     }
 
-    async fn fetch(&self) -> Result<Value, &'static str> {
-        self.git(&["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"]).await.map_err(|_| "Couldn't fetch origin/main")?;
+    /// The installed commit against origin/main as last fetched.
+    async fn compare(&self) -> Result<Value, &'static str> {
         let tip = self.git(&["rev-parse", "--verify", "refs/remotes/origin/main^{commit}"]).await.map_err(|_| "No origin/main")?;
         let inst = self.installed().await?;
         self.git(&["merge-base", "--is-ancestor", &inst, &tip]).await.map_err(|_| "origin/main does not descend from the installed commit")?;
@@ -258,10 +274,15 @@ impl Updater {
         Ok(json!({ "available": count > 0, "installed": inst, "tip": tip, "count": count, "commits": commits }))
     }
 
+    /// The commit in installed.json, as deploy.py wrote it.
+    fn recorded(&self) -> Option<String> {
+        let inst: Value = serde_json::from_str(&std::fs::read_to_string(self.state.join("installed.json")).ok()?).ok()?;
+        inst["commit"].as_str().filter(|c| is_sha(c, 7)).map(String::from)
+    }
+
     /// The full sha of the installed commit.
     async fn installed(&self) -> Result<String, &'static str> {
-        let inst = std::fs::read_to_string(self.state.join("installed.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
-        let inst = inst.as_ref().and_then(|v| v["commit"].as_str()).filter(|c| is_sha(c, 7)).ok_or("No installed version recorded (installed.json)")?;
+        let inst = self.recorded().ok_or("No installed version recorded (installed.json)")?;
         self.git(&["rev-parse", "--verify", &format!("{inst}^{{commit}}")]).await.map_err(|_| "The installed commit is not in the source checkout")
     }
 
@@ -534,6 +555,55 @@ mod tests {
         for (value, log) in [("abc1234", "xab\nc1\n234"), ("abc1234", "ab\nc1\n2345"), ("ab cd e", "ab\ncd\nef"), ("x", "ax\nxb"), ("  ", "a\nb"), ("", "a\nb")] {
             assert_eq!(tail(log, &[value.to_string()]), log, "{value:?}: part of other words");
         }
+    }
+
+    /// The new botd answers before deploy.py writes installed.json: what was compared by then is compared again, without a new fetch.
+    #[tokio::test]
+    async fn a_new_installed_version_is_compared_again_without_a_fetch() {
+        let top = std::env::temp_dir().join(format!("botd-update-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let (origin, src) = (top.join("origin"), top.join("src"));
+        std::fs::create_dir_all(&origin).unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let commit = |name: &str| {
+            git(&origin, &["commit", "-q", "--allow-empty", "-m", name]);
+            git(&origin, &["rev-parse", "HEAD"])
+        };
+        git(&origin, &["init", "-q", "-b", "main"]);
+        let [one, two, three] = ["one", "two", "three"].map(commit);
+        git(&top, &["clone", "-q", "origin", "src"]);
+        let install = |sha: &str| std::fs::write(top.join("installed.json"), json!({ "commit": &sha[..7] }).to_string()).unwrap();
+        let up = Updater { dir: top.clone(), src, state: top.clone(), check: Default::default(), job: Mutex::new(Job::Idle) };
+        let is = |v: &Value, inst: &str, count: u64| assert_eq!((&v["available"], &v["installed"], &v["tip"], &v["count"]), (&json!(count > 0), &json!(inst), &json!(three), &json!(count)), "{v}");
+
+        install(&one);
+        let first = up.check().await;
+        is(&first, &one, 2);
+        commit("four"); // not seen before the next fetch, an hour later
+        assert_eq!(up.check().await, first);
+        install(&two);
+        let later = up.check().await;
+        is(&later, &two, 1);
+        assert_eq!((&later["commits"][0]["subject"], &later["checked_at"]), (&json!("three"), &first["checked_at"]));
+        install(&three);
+        is(&up.check().await, &three, 0);
+
+        // A fetch that failed isn't tried again either, and still says so.
+        *up.check.lock().await = None;
+        std::fs::rename(&origin, top.join("away")).unwrap();
+        let lost = up.check().await;
+        assert_eq!(lost["error"], "Couldn't fetch origin/main");
+        std::fs::rename(top.join("away"), &origin).unwrap();
+        install(&two);
+        assert_eq!(up.check().await, lost);
+        // An hour later it is fetched.
+        up.check.lock().await.as_mut().unwrap().at -= 3_600_000;
+        assert_eq!(up.check().await["count"], 2);
+        let _ = std::fs::remove_dir_all(&top);
     }
 
     #[test]
