@@ -56,5 +56,7 @@
   .toasts .toast { position: static; pointer-events: auto; }
   .toast > :global(.ic:first-child) { width: 18px; height: 18px; color: var(--fg-dim); margin-left: 2px; }
   .toast > .btn-ghost:disabled { opacity: 1; /* it says what to wait for */ background: none; text-align: left; overflow-wrap: anywhere; }
-  @media (max-width: 720px) { .toasts, .toasts:popover-open { left: 12px; right: 12px; top: auto; bottom: calc(var(--dock-h, 96px) + 8px); width: auto; } .toasts:popover-open { top: calc(env(safe-area-inset-top) + 64px); bottom: auto; } .toasts .toast { max-width: none; width: 100%; } }
+  @media (max-width: 720px) { .toasts, .toasts:popover-open { left: 12px; right: 12px; top: auto; bottom: calc(var(--dock-h, 96px) + 8px); width: auto; } .toasts:popover-open { top: calc(env(safe-area-inset-top) + 64px); bottom: auto; } .toasts .toast { max-width: none; width: 100%; }
+    /* No bar at the bottom of Workspace and of the side panel: down to the edge, clear of what is being written. */
+    :global(.app:is([data-view="main"]:has(> .workspace), [data-view="panel"])) ~ .toast-home { --dock-h: env(safe-area-inset-bottom, 0px); } }
 </style>

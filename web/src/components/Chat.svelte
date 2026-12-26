@@ -449,7 +449,7 @@
       {#if draft}{@html withCaret(rich(draft))}{:else}<span class="typing" aria-hidden="true"><i></i><i></i><i></i></span>{/if}
     </div>
     {#if b!.run}{#key b!.run}<div class="noted"><Notes run={b!.run} bot={b!} chat running steers={b!.steers ?? false} thread={b!.thread} /></div>{/key}{/if}
-    <button type="button" class="btn-ghost sm stop" disabled={stop === true} onclick={() => store.stopRun(`chat-${b!.id}`)}><Icon name="stop" /><span>{stop === true ? "Stopping…" : "Stop"}</span></button>
+    <button type="button" class="btn-ghost sm stop" disabled={stop === true} data-busy={stop === true} onclick={() => store.stopRun(`chat-${b!.id}`)}><Icon name="stop" /><span>{stop === true ? "Stopping…" : "Stop"}</span></button>
     {#if typeof stop === "string"}<p class="stop-error" role="alert">Couldn't stop: {stop}</p>{/if}
   </div>
 {/snippet}
@@ -588,7 +588,7 @@
                 <li class="event" data-kind="run"><span class="spin" aria-hidden="true"></span>
                   <span class="aside-what">Still working on: <b>{x.title || `#${x.run}`}</b> · {x.status}
                     {#if typeof halt === "string"}<span class="aside-error" role="alert">Couldn't stop: {halt}</span>{/if}</span>
-                  <button type="button" class="btn-ghost sm event-meta" disabled={halt === true} aria-label="{halt === true ? "Stopping…" : "Stop"} {x.title || `#${x.run}`}" onclick={() => store.stopRun(String(x.run))}><Icon name="stop" /><span>{halt === true ? "Stopping…" : "Stop"}</span></button></li>
+                  <button type="button" class="btn-ghost sm event-meta" disabled={halt === true} data-busy={halt === true} aria-label="{halt === true ? "Stopping…" : "Stop"} {x.title || `#${x.run}`}" onclick={() => store.stopRun(String(x.run))}><Icon name="stop" /><span>{halt === true ? "Stopping…" : "Stop"}</span></button></li>
               {/each}
             </ul>
           {/if}

@@ -66,7 +66,7 @@
   {#if failed}<p role="alert">{failed}{#if next === undefined} <button type="button" class="link" onclick={load}>Retry</button>{/if}</p>
   {:else if next === undefined}<p class="dim" role="status">Reading the deliveries…</p>
   {:else if !items.length}<p class="dim">{next === null ? "Nothing delivered yet. Files your Bots make for you land here." : "Nothing in the latest answers."}</p>{/if}
-  {#if !few && next != null}<button type="button" class="btn older" aria-disabled={busy} onclick={load}>{busy ? "Reading…" : "Show older"}</button>{/if}
+  {#if !few && next != null}<button type="button" class="btn older" aria-disabled={busy} data-busy={busy} onclick={load}>{busy ? "Reading…" : "Show older"}</button>{/if}
   {#if !few}<p class="sr-only" role="status">{said}</p>{/if}
 </div>
 <FileView bind:file={big} />

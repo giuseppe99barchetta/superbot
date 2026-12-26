@@ -92,7 +92,7 @@
     <p class="dlg-hint" id="{id}-w" aria-live="polite">{picks.length ? "" : "Pick at least one Bot."}</p>
     <p class="dlg-hint">Kept in a file on the server, not in the chat. Bots share one system user, so this guards against mistakes, not against a hostile Bot.</p>
     {#if error}<p class="send-error" role="alert"><Icon name="off" /><span>{error}</span></p>{/if}
-    <footer><button type="button" class="btn" onclick={shut}>Cancel</button><button type="submit" class="btn dlg-go" disabled={!ready}>{busy ? "Saving…" : old ? "Replace" : "Save secret"}</button></footer>
+    <footer><button type="button" class="btn" onclick={shut}>Cancel</button><button type="submit" class="btn dlg-go" disabled={!ready} data-busy={busy}>{busy ? "Saving…" : old ? "Replace" : "Save secret"}</button></footer>
   </form>{/if}
 </dialog>
 

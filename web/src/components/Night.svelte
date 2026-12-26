@@ -122,7 +122,7 @@
         <input id="nj-test" class="input mono" maxlength="300" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="nj-test-d" bind:value={test} />
         <span id="nj-test-d" class="help">SuperBot runs it after the job, without network. No command: it always ends as To check.</span></div>
       {#if addError}<p class="field-err" role="alert">{addError}</p>{/if}
-      <button type="submit" class="btn" disabled={adding}>{adding ? "Adding…" : "Add job"}</button><span class="sr-only" role="status">{added}</span>
+      <button type="submit" class="btn" disabled={adding} data-busy={adding}>{adding ? "Adding…" : "Add job"}</button><span class="sr-only" role="status">{added}</span>
     </form>
   {/if}
   {#if !n.jobs.length}{#if usable.length}<p class="d-empty">No jobs yet.</p>{/if}

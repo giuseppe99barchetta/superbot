@@ -96,7 +96,7 @@
         {#if d.error}<p class="t-error" role="alert">{d.error}</p>{/if}
         <div class="row-btns" hidden={talking}>
           {#if late}<button type="button" class="btn" disabled={d.busy} onclick={() => store.noteToMessage(bot.id, d.text, thread, run)}>Write it as a message</button>
-          {:else}<button type="submit" class="btn n-send" disabled={!d.text.trim() || d.busy || uploading || offline}>{d.busy ? "Sending…" : live ? "Send note" : later === "after" ? "Leave note" : "Stop and restart…"}</button>{/if}
+          {:else}<button type="submit" class="btn n-send" disabled={!d.text.trim() || d.busy || uploading || offline} data-busy={d.busy}>{d.busy ? "Sending…" : live ? "Send note" : later === "after" ? "Leave note" : "Stop and restart…"}</button>{/if}
           <button type="button" class="btn-ghost" onclick={() => show(false)}>Close</button>
           {#if !late}<input type="file" multiple hidden bind:this={picker} onchange={attach} /><button type="button" class="btn-icon n-att" aria-label="Attach files" title="Attach files" disabled={d.busy || uploading || offline} onclick={() => picker?.click()}><Icon name="attach" /></button><Voice bot={bot.id} {run} off={d.busy || uploading || offline} />{/if}
           {#if uploading}<span class="fine" role="status">Uploading…</span>{/if}

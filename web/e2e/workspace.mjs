@@ -1,6 +1,6 @@
 // Workspace: a button that is off looks off, Memory says whether it is saved, an error offers to try again without losing
 // the focus, a document reads as text, files show date and size, and a routine reopens as it was chosen.
-// Mock API over the built app. Needs `npm run build`; PW = playwright, AXE = axe.min.js, DIST and SHOTS optional. A width as argument (1440, 390, 320) runs only that one.
+// Mock API over the built app. Needs `npm run build`; PW = playwright, AXE = axe.min.js, DIST and SHOTS optional. A width as argument (1440, 390, 320) runs only that one, a scheme after it (light, dark) only that.
 import http from "node:http"; import fs from "node:fs"; import path from "node:path";
 const pw = await import(process.env.PW ?? "playwright"); const { chromium } = pw.default ?? pw;
 const dist = process.env.DIST ?? new URL("../dist/", import.meta.url).pathname, shots = process.env.SHOTS;
@@ -48,7 +48,7 @@ const srv = http.createServer((q, r) => {
 let fails = 0; const ok = (c, m, x = "") => { console.log(c ? "ok  " : "FAIL", m, c ? "" : x); if (!c) fails++; };
 const br = await chromium.launch(), errors = [];
 
-for (const [W, H, phone, scheme] of [[1440, 900, false, "light"], [1440, 900, false, "dark"], [390, 844, true, "light"], [390, 844, true, "dark"], [320, 568, true, "light"]].filter((v) => !process.argv[2] || v[0] === +process.argv[2])) {
+for (const [W, H, phone, scheme] of [[1440, 900, false, "light"], [1440, 900, false, "dark"], [390, 844, true, "light"], [390, 844, true, "dark"], [320, 568, true, "light"]].filter((v) => (!process.argv[2] || v[0] === +process.argv[2]) && (!process.argv[3] || v[3] === process.argv[3]))) {
   memory = "Ada notes"; down = lost = false; slow = 0; patched = null;
   const tag = `${W} ${scheme}`, ctx = await br.newContext({ viewport: { width: W, height: H }, hasTouch: phone, isMobile: phone, colorScheme: scheme, reducedMotion: "reduce" }), p = await ctx.newPage(); p.setDefaultTimeout(4000);
   p.on("pageerror", (e) => errors.push(String(e.stack).split("\n").slice(0, 3).join(";")));
@@ -66,6 +66,15 @@ for (const [W, H, phone, scheme] of [[1440, 900, false, "light"], [1440, 900, fa
   const focused = () => p.evaluate(() => { const e = document.activeElement; return e === document.body ? "the page" : e.getAttribute("aria-label") ?? e.textContent.trim(); });
   const dim = (l) => l.evaluate((e) => +getComputedStyle(e).opacity);
   const area = p.getByLabel("Bot memory"), save = button("Save"), undo = button("Undo changes"), again = button("Try again"), status = p.locator(".workspace .tools [role=status]"), alert = p.locator(".workspace [role=alert]");
+  const shutAll = async () => { const x = p.locator(".toast").getByRole("button", { name: "Close message" }); while (await x.count()) { const n = await x.count(); await x.first().click(); await p.waitForFunction((n) => document.querySelectorAll(".toast").length < n, n); } };
+  /** What of the row a notice covers, or what is out of the screen. */
+  const covered = (row) => p.evaluate((row) => { const toasts = [...document.querySelectorAll(".toast")].map((t) => t.getBoundingClientRect());
+    return [...document.querySelector(row).children].filter((c) => { const r = c.getBoundingClientRect(); return r.top < 0 || r.bottom > innerHeight || toasts.some((t) => t.top < r.bottom && t.bottom > r.top && t.left < r.right && t.right > r.left); }).map((c) => c.textContent).join(); }, row);
+  /** From the end of the text, 60 times the up arrow: the first line (each is one row) whose caret is above the row's end. */
+  const climbs = async (row) => { await area.press("Control+End");
+    for (let i = 1; i <= 60; i++) { await area.press("ArrowUp"); await p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const [y, end] = await area.evaluate((e, row) => { const s = getComputedStyle(e); return [e.getBoundingClientRect().top + parseFloat(s.borderTopWidth) + parseFloat(s.paddingTop) - e.scrollTop + (e.value.slice(0, e.selectionStart).split("\n").length - 1) * parseFloat(s.lineHeight), row.getBoundingClientRect().bottom]; }, await row.elementHandle());
+      if (y < end - 1) return `up ${i}: caret at ${Math.round(y)}, the row ends at ${Math.round(end)}`; } };
   await p.goto(`http://127.0.0.1:${srv.address().port}/`); await p.locator(".bot-row").first().waitFor();
   await p.locator(".nav-item[title=Workspace]").click();
 
@@ -102,7 +111,7 @@ for (const [W, H, phone, scheme] of [[1440, 900, false, "light"], [1440, 900, fa
     ok(await area.inputValue() === "mine", `${tag} Undo over newer text restores the old one`, await area.inputValue());
     await p.locator(".toast", { hasText: "Changes restored" }).getByRole("button", { name: "Undo" }).click();
     ok(await area.inputValue() === "newer", `${tag} and the newer one is not lost`, await area.inputValue());
-    const shut = p.locator(".toast").getByRole("button", { name: "Close message" }); while (await shut.count()) { const n = await shut.count(); await shut.first().click(); await p.waitForFunction((n) => document.querySelectorAll(".toast").length < n, n); }
+    await shutAll();
     await undo.click(); await p.locator(".toast").getByRole("button", { name: "Close message" }).click();
 
     // Keyboard open: what is left of a phone's screen, with a long text and the caret at its end.
@@ -111,7 +120,21 @@ for (const [W, H, phone, scheme] of [[1440, 900, false, "light"], [1440, 900, fa
     await area.evaluate((e) => e.scrollIntoView({ block: "end" }));
     const seen = (l) => l.evaluate((e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight && e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); });
     ok(await seen(save) && await seen(status), `${tag} Save and Not saved yet stay in sight while writing`); await look("memory-keyboard");
-    await undo.click(); await p.locator(".toast").getByRole("button", { name: "Close message" }).click(); await p.setViewportSize(full);
+    if (!phone) await p.setViewportSize({ width: 1280, height: 600 });
+    let hidden = await climbs(p.locator(".workspace .tools")); ok(!hidden, `${tag} 60 lines up from the end: the caret is never behind the row of Save`, hidden);
+    await undo.click(); await shutAll();
+    // Two notices at once: nothing of the row is under them.
+    await area.fill("fourth"); await save.click(); await p.locator(".toast", { hasText: "Memory saved" }).waitFor(); await area.fill("a line\n".repeat(80)); await undo.click();
+    await p.waitForFunction(() => document.querySelectorAll(".toast").length === 2); await p.waitForTimeout(400);
+    if (W !== 320) { const under = await covered(".workspace .tools"); ok(!under, `${tag} two notices: Save, Undo changes and the state are whole`, under); await look("memory-notices"); }
+    await area.fill("fifth"); await save.click(); await p.waitForFunction(() => document.querySelector(".workspace .tools [role=status]").textContent === "Saved"); await p.waitForTimeout(300);
+    ok(await undone.count() === 0 && await p.locator(".toast", { hasText: "Memory saved" }).count() === 2, `${tag} a save takes away the undo of an older text, and only that`);
+    await shutAll(); await area.fill("by keyboard"); await undo.click(); await undone.waitFor();
+    await undone.getByRole("button", { name: "Undo" }).focus(); await p.keyboard.press("Enter"); await p.waitForTimeout(250);
+    ok(await area.inputValue() === "by keyboard" && await focused() === "Bot memory", `${tag} Undo in the notice by keyboard: the focus goes to the text`, await focused());
+    if (!phone) { await undo.click(); await undo.hover(); await p.waitForTimeout(300); ok(await undo.evaluate((e) => getComputedStyle(e).backgroundColor) === "rgba(0, 0, 0, 0)", `${tag} a button that is off doesn't light up under the mouse`, await undo.evaluate((e) => getComputedStyle(e).backgroundColor)); await shutAll(); }
+    else { await undo.click(); await shutAll(); }
+    await p.setViewportSize(full);
   });
 
   await step("Files", async () => {
@@ -149,6 +172,23 @@ for (const [W, H, phone, scheme] of [[1440, 900, false, "light"], [1440, 900, fa
     ok(await saves() === "0 8 * * *", `${tag} saved as it was: the same time`, patched?.cron);
     await open("Sundays"); ok(await dlg.getByLabel("1 · Trigger").inputValue() === "weekly" && await dlg.locator("select").nth(1).inputValue() === "0", `${tag} day 7 is Sunday`); ok(await saves() === "30 7 * * 0", `${tag} saved: still Sunday`, patched?.cron);
     await open("Odd one"); ok(await dlg.getByLabel("Cron expression").inputValue() === "*/7 9-18 * * *", `${tag} the others stay a cron`); ok(await saves() === "*/7 9-18 * * *", `${tag} saved untouched`, patched?.cron);
+  });
+  // The same Memory in the Bot's panel, beside the chat: there the panel is what scrolls.
+  await step("Panel", async () => {
+    const panel = p.locator(".panel"); const back = p.locator(".workspace").getByRole("button", { name: "Back", exact: true }), ada = p.locator(".bot-row", { hasText: "Ada" });
+    for (let i = 0; phone && i < 9 && await back.isVisible(); i++) { await back.click(); await p.waitForTimeout(300); } await ada.click();
+    await p.locator('.chat-head [aria-label="Details"]').click(); await panel.getByRole("tab", { name: "Memory" }).click(); await area.waitFor();
+    await p.setViewportSize(phone ? { width: W, height: Math.round(H * .6) } : { width: 1280, height: 600 });
+    await area.fill("a line\n".repeat(80)); await area.press("Control+End"); await area.pressSequentially("!"); await panel.evaluate((e) => e.scrollTop = 1e6);
+    const row = panel.locator(".tools"), inSight = await row.evaluate((e) => [...e.children].filter((c) => { const r = c.getBoundingClientRect(); return !(r.top >= 0 && r.bottom <= innerHeight && c.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))); }).map((c) => `${c.textContent} ${Math.round(c.getBoundingClientRect().top)}`).join());
+    ok(!inSight, `${tag} panel: Save and Not saved yet stay in sight while writing`, inSight);
+    ok(await row.evaluate((e) => getComputedStyle(e).backgroundColor === getComputedStyle(e.closest(".panel")).backgroundColor), `${tag} panel: the row has the panel's colour`);
+    ok(await panel.evaluate((e) => e.scrollWidth <= e.clientWidth), `${tag} panel: nothing sideways`); if (shots) await p.screenshot({ path: `${shots}/panel-keyboard-${W}-${scheme}.png` });
+    const hidden = await climbs(row); ok(!hidden, `${tag} panel: the caret is never behind the row of Save`, hidden);
+    await panel.getByRole("button", { name: "Save", exact: true }).click(); await p.locator(".toast", { hasText: "Memory saved" }).waitFor(); await area.fill("x"); await panel.getByRole("button", { name: "Undo changes" }).click();
+    await p.waitForFunction(() => document.querySelectorAll(".toast").length === 2); await p.waitForTimeout(400);
+    if (phone && W !== 320) { const under = await covered(".panel .tools"); ok(!under, `${tag} panel: two notices leave the row whole`, under); }
+    if (shots) await p.screenshot({ path: `${shots}/panel-notices-${W}-${scheme}.png` });
   });
   await ctx.close();
 }

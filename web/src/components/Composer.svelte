@@ -111,7 +111,7 @@
     if (!dock) return;
     const ro = new ResizeObserver(() => document.documentElement.style.setProperty("--dock-h", `${dock!.offsetHeight}px`));
     ro.observe(dock);
-    return () => ro.disconnect();
+    return () => { ro.disconnect(); document.documentElement.style.removeProperty("--dock-h"); };
   });
 
   // ---- Which thread it goes to: always in sight before you send ----

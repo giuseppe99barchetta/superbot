@@ -1318,6 +1318,7 @@ export class Store {
   toast(text: string, action?: ToastAction, slot?: string) {
     if (slot) this.toasts = this.toasts.filter((t) => t.slot !== slot);
     this.toasts.push({ id: ++this.#toastId, text, action, slot });
+    return this.#toastId;
   }
   openSettings(section = "general") { this.settingsSection = section; this.settingsList = false; this.settingsOpen = true; }
 

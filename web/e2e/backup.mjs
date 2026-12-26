@@ -27,7 +27,7 @@ const srv = http.createServer(async (q, r) => {
     if (restoring) { restoring = 0; lastRestore = { at: Date.now(), ok: true, error: null, source: "x" }; }
     return json(r, { dir: "backups", items, last: { at: T - 12 * 36e5, ok: true, error: null }, next: T + 12 * 36e5, lastRestore, disk: { free: 85e9, total: 250e9 } });
   }
-  if (u === "/api/backups" && m === "POST") { const it = item("161000", "manual", 0, 11.3e6); items = [it, ...items]; return json(r, { item: it }, 201); }
+  if (u === "/api/backups" && m === "POST") { const it = item("161000", "manual", 0, 11.3e6); items = [it, ...items]; return void setTimeout(() => json(r, { item: it }, 201), 400); }
   if (u === "/api/backups/upload") { const b = await body(q); const it = item("161500", "uploaded", 0, 9.8e6, true); items = [it, ...items]; return json(r, { item: it }, 201); }
   const mm = u.match(/^\/api\/backups\/([^/]+)(?:\/(download|check|restore))?$/);
   if (mm) {
@@ -84,7 +84,8 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
     await shot("1-lista");
 
     // Export now → straight to the encrypted download dialog
-    await p.getByRole("button", { name: "Export now" }).click();
+    await p.getByRole("button", { name: "Export now" }).click(); const dim = (l) => l.evaluate((e) => +getComputedStyle(e).opacity), making = p.getByRole("button", { name: "Creating…" }); await making.waitFor();
+    ok(await dim(making) === 1 && await making.isDisabled() && await dim(p.locator(".bk-act label")) < .5, "while it works: what it says is readable, the button beside it looks off");
     await p.locator("dialog.bk-dlg[open]").waitFor();
     ok(await p.locator("#set-backup .bk-list li").count() === 4, "export: new backup listed");
     ok(await p.evaluate(() => document.activeElement?.textContent?.trim()) === "Cancel", "download dialog: focus on Cancel");

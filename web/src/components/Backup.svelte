@@ -120,8 +120,8 @@
 
   {@render trust()}
   <div class="bk-act">
-    <button type="button" class="btn" disabled={!!working} onclick={exportNow}><Icon name="download" />{working === "export" ? "Creating…" : "Export now"}</button>
-    <label class="btn" class:is-off={!!working} aria-disabled={!!working}><Icon name="plus" />{working === "upload" ? "Uploading…" : "Upload backup"}
+    <button type="button" class="btn" disabled={!!working} data-busy={working === "export"} onclick={exportNow}><Icon name="download" />{working === "export" ? "Creating…" : "Export now"}</button>
+    <label class="btn" class:is-off={!!working} aria-disabled={!!working} data-busy={working === "upload"}><Icon name="plus" />{working === "upload" ? "Uploading…" : "Upload backup"}
       <input class="sr-only" type="file" accept=".sbk,.enc" disabled={!!working} onchange={upload} />
     </label>
   </div>
@@ -207,8 +207,8 @@
       {:else if phase !== "restarting"}
         <!-- svelte-ignore a11y_autofocus -->
         <button type="button" class="btn" autofocus onclick={() => dialog?.close()}>{phase === "report" && mode === "verify" ? "Close" : "Cancel"}</button>
-        {#if phase === "form"}<button type="submit" class="btn dlg-go" disabled={!canSend}>{busy ? "Working…" : mode === "download" ? "Encrypt and download" : "Check"}</button>
-        {:else if phase === "report" && mode === "restore" && report && !report.blockers.length}<button type="submit" class="btn dlg-go is-danger" disabled={busy || typed !== it.name}>{busy ? "Working…" : "Restore and restart"}</button>{/if}
+        {#if phase === "form"}<button type="submit" class="btn dlg-go" disabled={!canSend} data-busy={busy}>{busy ? "Working…" : mode === "download" ? "Encrypt and download" : "Check"}</button>
+        {:else if phase === "report" && mode === "restore" && report && !report.blockers.length}<button type="submit" class="btn dlg-go is-danger" disabled={busy || typed !== it.name} data-busy={busy}>{busy ? "Working…" : "Restore and restart"}</button>{/if}
       {/if}
     </footer>
   </form>{/if}

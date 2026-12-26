@@ -124,7 +124,7 @@
           <button type="button" class="btn" disabled={retrying || held || offline} onclick={retry}><Icon name="retry" /><span>Retry</span></button>
           <button type="button" class="btn" disabled={retrying || held || offline} onclick={() => relaunch?.open({ text: detail?.text ?? task.text ?? "" })}>Change and retry</button>
         {:else}
-          <button type="button" class="btn danger-quiet" disabled={held || offline} aria-disabled={store.stops[id] === true} onclick={() => store.stopRun(String(id))}><Icon name="stop" /><span>{store.stops[id] === true ? "Stopping…" : "Stop"}</span></button>
+          <button type="button" class="btn danger-quiet" disabled={held || offline} aria-disabled={store.stops[id] === true} data-busy={store.stops[id] === true} onclick={() => store.stopRun(String(id))}><Icon name="stop" /><span>{store.stops[id] === true ? "Stopping…" : "Stop"}</span></button>
         {/if}
         {#if detail?.result}<button type="button" class="btn-icon" aria-label="Download the result" title="Download the result" onclick={() => downloadText(`task-${id}.md`, detail!.result!)}><Icon name="download" /></button>{/if}
         <button type="button" class="btn-ghost" onclick={() => move("view", () => store.openChat(task.bot))}>Open chat</button>

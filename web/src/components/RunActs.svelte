@@ -14,6 +14,6 @@
 {#if run && run < 0}<div class="row-btns"><button type="button" class="btn" onclick={() => store.openMeeting(-run)}>Open the meeting</button></div>
 {:else}
 {#if run}{#key run}<Notes {run} {bot} chat={j.task === null} running steers={(j.task === null ? bot.steers : task?.steers) ?? false} nested={task?.nested} thread={j.thread} />{/key}{/if}
-<div class="row-btns"><button type="button" class="btn danger-quiet" aria-disabled={hold || store.stops[key] === true} disabled={!store.online || store.stale} onclick={() => { if (!hold) store.stopRun(key); }}><Icon name="stop" /><span>{store.stops[key] === true ? "Stopping…" : "Stop"}</span><span class="sr-only">: {side?.title || title}</span></button></div>
+<div class="row-btns"><button type="button" class="btn danger-quiet" aria-disabled={hold || store.stops[key] === true} data-busy={store.stops[key] === true} disabled={!store.online || store.stale} onclick={() => { if (!hold) store.stopRun(key); }}><Icon name="stop" /><span>{store.stops[key] === true ? "Stopping…" : "Stop"}</span><span class="sr-only">: {side?.title || title}</span></button></div>
 {#if typeof store.stops[key] === "string"}<p class="dim" role="alert">Couldn't stop it: {store.stops[key]}</p>{/if}
 {/if}

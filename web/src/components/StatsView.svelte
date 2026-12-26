@@ -60,7 +60,7 @@
           {#each options?.[k] ?? [] as g (g.key)}<option value={g.key}>{g.name}</option>{/each}
         </select></label>
     {/each}
-    <button type="button" class="btn-ghost sm" onclick={load} disabled={loading}>{loading ? "Loading…" : "Refresh"}</button>
+    <button type="button" class="btn-ghost sm" onclick={load} disabled={loading} data-busy={loading}>{loading ? "Loading…" : "Refresh"}</button>
   </div>
   <p class="fine"><b>Measured</b>: reported by the harness. <b>API-equivalent</b>: what the API would charge, not money spent on a flat plan. <b>est.</b>: worked out here, not reported.</p>
 

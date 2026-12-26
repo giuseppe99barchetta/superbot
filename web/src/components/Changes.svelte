@@ -134,7 +134,7 @@
     <div class="ch-fix">
       <span>{plural(comments.length, "comment")}</span>
       <button type="button" class="btn-ghost" disabled={sending} onclick={discard}>Discard</button>
-      <button type="button" class="btn ch-go" disabled={sending || offline || !!editing || text.length > MAX_FIX} onclick={fix}>{sending ? "Sending…" : "Fix"}</button>
+      <button type="button" class="btn ch-go" disabled={sending || offline || !!editing || text.length > MAX_FIX} data-busy={sending} onclick={fix}>{sending ? "Sending…" : "Fix"}</button>
       {#if text.length > MAX_FIX}<p class="t-error" role="alert">Too much for one go: remove a comment.</p>{/if}
       {#if error}<p class="t-error" role="alert">{error}</p>{/if}
     </div>
