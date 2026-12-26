@@ -50,7 +50,11 @@ for (const [W, H, phone] of [[1280, 800, false], [390, 844, true], [320, 568, tr
   };
   const workspace = async (tab) => { await toList(); await p.locator(".nav-item[title=Workspace]").click(); await p.locator(".workspace nav button", { hasText: tab }).click(); };
   const tab = (name) => p.locator(".workspace nav button", { hasText: name }).click();
-  const pick = (id) => p.getByLabel("Workspace Bot").selectOption(id);
+  // Memory's list of Bots; on a phone it is a step: Back to the list first.
+  const pick = async (id) => {
+    if (phone && await p.locator(".workspace .memory section").count()) { await p.goBack(); await p.waitForTimeout(400); }
+    await p.locator(".memory .bots button", { hasText: id === "b1" ? "Ada" : "Bea" }).click();
+  };
   const area = p.getByLabel("Bot memory"), save = p.getByRole("button", { name: "Save", exact: true }), source = p.getByLabel("Artifact source");
 
   await step("memory draft", async () => {
@@ -58,19 +62,19 @@ for (const [W, H, phone] of [[1280, 800, false], [390, 844, true], [320, 568, tr
     await area.fill("Ada, half written");
     const still = async (way) => { await area.waitFor(); ok(await area.inputValue() === "Ada, half written" && await save.isEnabled() && await p.getByRole("button", { name: "Undo changes" }).isEnabled(), `${W} memory text kept after ${way}`, await area.inputValue()); };
     await pick("b2"); await area.waitFor(); ok(await area.inputValue() === "Bea notes", `${W} the other Bot has its own`); await pick("b1"); await still("another Bot");
-    await tab("Files"); await tab("Memory"); await still("another tab");
-    await toList(); await p.locator(".bot-row").first().click(); await workspace("Memory"); await still("another view");
+    await tab("Files"); await tab("Memory"); if (phone) await pick("b1"); await still("another tab");
+    await toList(); await p.locator(".bot-row").first().click(); await workspace("Memory"); if (phone) await pick("b1"); await still("another view");
     memory.b1 = "Ada changed it";
-    await tab("Files"); await tab("Memory"); await area.waitFor(); await save.click(); await p.locator(".workspace [role=alert]").waitFor();
+    await tab("Files"); await tab("Memory"); if (phone) await pick("b1"); await area.waitFor(); await save.click(); await p.locator(".workspace [role=alert]").waitFor();
     ok(memory.b1 === "Ada changed it" && await area.inputValue() === "Ada, half written", `${W} memory changed meanwhile: save refused, text still there`, memory.b1);
     await press("Undo changes"); ok(await area.inputValue() === "Ada changed it" && await save.isDisabled(), `${W} Undo changes drops the draft`);
     await area.fill("on an old base"); memory.b1 = "changed while open"; await save.click(); await p.locator(".workspace [role=alert]").waitFor(); await p.waitForTimeout(200);
     await press("Undo changes"); ok(await area.inputValue() === "changed while open", `${W} refused with the view open: Undo changes shows the server's memory`, await area.inputValue());
     const undone = p.locator(".toast", { hasText: "Changes undone" }); ok(await undone.count() === 2, `${W} each dropped draft can be brought back`, await undone.count());
     while (await undone.count()) { const n = await undone.count(); await undone.first().getByRole("button", { name: "Close message" }).click(); await p.waitForFunction((n) => document.querySelectorAll(".toast").length < n, n); }
-    memory.b1 = "Ada changed it"; await tab("Files"); await tab("Memory"); await area.waitFor();
+    memory.b1 = "Ada changed it"; await tab("Files"); await tab("Memory"); if (phone) await pick("b1"); await area.waitFor();
     await area.fill("Ada saved"); await save.click(); await p.locator(".toast", { hasText: "Memory saved" }).waitFor();
-    await tab("Files"); await tab("Memory"); await area.waitFor();
+    await tab("Files"); await tab("Memory"); if (phone) await pick("b1"); await area.waitFor();
     ok(memory.b1 === "Ada saved" && await area.inputValue() === "Ada saved" && await save.isDisabled(), `${W} saved: no draft left`);
   });
 
@@ -119,14 +123,17 @@ for (const [W, H, phone] of [[1280, 800, false], [390, 844, true], [320, 568, tr
   });
 
   await step("file copy draft", async () => {
-    await workspace("Files"); await pick("b1");
+    await workspace("Files");
+    // Notices from the steps before stand over the list on a narrow phone.
+    for (const x of await p.getByRole("button", { name: "Close message" }).all()) await x.click().catch(() => {});
     const openFile = async (name) => { await p.locator(".workspace .line", { hasText: name }).click(); };
     const still = async (way) => { await source.waitFor(); ok(await source.inputValue() === "my edit" && await p.getByRole("button", { name: "Reset" }).isEnabled(), `${W} file text kept after ${way}`); };
     await openFile("one.txt"); await press("Edit copy"); await source.fill("my edit");
     await press("Back to files"); await openFile("two.txt"); await p.locator(".workspace pre").waitFor();
     ok(await source.count() === 0, `${W} another file has no draft`);
     await press("Back to files"); await openFile("one.txt"); await still("Back to files");
-    await pick("b2"); await openFile("one.txt"); await still("picking another Bot (the workspace is shared)"); await pick("b1"); await openFile("one.txt"); await still("another Bot and back");
+    const where = (v) => p.getByLabel("Location").selectOption(v);
+    await where("b2"); await where("workspace"); await openFile("one.txt"); await still("a Bot's attachments and back");
     await tab("Memory"); await tab("Files"); await openFile("one.txt"); await still("another tab");
     await toList(); await p.locator(".bot-row").first().click(); await workspace("Files");
     if (!(await source.count())) await openFile("one.txt"); await still("another view");

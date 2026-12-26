@@ -317,10 +317,25 @@ export class Store {
     if (id) nav.write(!inside, { depth: 1, panel: null, view: "workspace", project: id });
     else if (inside) this.back();
   }
+  /** Workspace > Memory: the Bot picked (null: the phone's list, and on a wide window the chat's Bot). On a phone it is a step in: Back leaves it. */
+  memoryBot = $state<string | null>(null);
+  openMemory(id: string | null) {
+    this.memoryBot = id;
+    if (!this.phone) return;
+    const inside = hist.state?.memory != null;
+    if (id) nav.write(!inside, { depth: 1, panel: null, view: "workspace", project: hist.state?.project, tab: "Memory", memory: id });
+    else if (inside) this.back();
+  }
   /** Another part of Workspace. From a project's page, on a phone, Back returns to it. */
   workspacePart(tab: string) {
     this.file = null; this.artifact = null;
+    // A phone inside one Bot's memory first goes back to the list, so entries don't pile up.
+    if (this.phone && hist.state?.memory != null) {
+      if (tab !== "Memory") addEventListener("popstate", () => this.workspacePart(tab), { once: true });
+      return this.back();
+    }
     if (this.workspaceTab === tab) return;
+    this.memoryBot = null;
     this.workspaceTab = tab;
     if (!this.phone) return;
     const s = hist.state, project = s?.project;
@@ -347,6 +362,7 @@ export class Store {
     if (tab !== "Files") { this.file = null; this.artifact = null; }
     this.workspaceTab = tab;
     this.project = null;
+    this.memoryBot = null;
     this.go("workspace");
     if (this.phone && tab !== "Projects") nav.write(false, { depth: 1, panel: null, view: "workspace", tab });
   }
@@ -737,7 +753,7 @@ export class Store {
 
   /** Phone: shows what the history entry says. True when the pane changed. */
   followHistory() {
-    const { depth: level = 0, panel = null, view: saved, task = null, thread = null, peek = null, usage = false, project = null, tab = "Projects" } = hist.state ?? {};
+    const { depth: level = 0, panel = null, view: saved, task = null, thread = null, peek = null, usage = false, project = null, tab = "Projects", memory = null } = hist.state ?? {};
     const view = ["team", "inbox", "tasks"].includes(saved) || (saved === "office" && !this.office) ? "bridge" : saved; // an entry from before there was one Bridge
     const was = this.pane;
     this.pane = PANES[level] ?? "panel";
@@ -745,7 +761,7 @@ export class Store {
     this.tasksSel = task;
     this.peek = peek;
     this.usageOpen = usage;
-    if (view === "workspace") { this.project = project; this.workspaceTab = tab; if (project) this.lastProject = project; }
+    if (view === "workspace") { this.memoryBot = memory; this.project = project; this.workspaceTab = tab; if (project) this.lastProject = project; }
     if (level < 2) this.#setOnly(thread);
     if ((view === "bridge" || view === "workspace") && this.board === null) this.loadBoard();
     if (view === "bridge" && level === 1) { this.loadDay(); this.loadPending(); }

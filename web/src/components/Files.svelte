@@ -7,9 +7,9 @@
   import Icon from "./Icon.svelte";
   import { ask } from "../lib/confirm.svelte.ts";
   import { fileDraft } from "../lib/drafts.svelte.ts";
-  let {bot}: {bot:string} = $props();
+  let {bot = $bindable()}: {bot:string} = $props();
   type Entry = {name:string;folder:boolean;size:number;modified:number};
-  let area = $state("workspace"), path = $state(""), filter = $state(""), refresh = $state(0);
+  let area = $state(store.file?.area ?? "workspace"), path = $state(""), filter = $state(""), refresh = $state(0);
   let entries = $state<Entry[]>([]), error = $state(""), loading = $state(false);
   let image = $state(""), source = $state(false), binary = $state(false);
   const artifact = $derived(store.artifact);
@@ -32,6 +32,13 @@
   const ext = $derived(name.split(".").at(-1)?.toLowerCase() || "");
   const project = $derived(store.current);
   const blocks = $derived((store.messages[bot] ?? []).filter(m => m.role === "bot").flatMap(codeBlocks).reverse());
+  /** The one menu: the shared workspace, or a Bot's attachments. A file opened from elsewhere shows its own. */
+  const where = $derived((file?.area ?? area) === "workspace" ? "workspace" : file?.bot ?? bot);
+  function go(to: string) {
+    if (to === "workspace") area = to;
+    else { area = "attachments"; bot = to; }
+    folder("");
+  }
   function close() { store.file = null; store.artifact = null; source = false; opened = false; }
   function show(item: Resource) { close(); store.file = item; }
   function folder(next: string) { close(); path = next; filter = ""; }
@@ -81,6 +88,13 @@
   const html = $derived(["html","htm"].includes(ext));
   const markdown = $derived(["md","markdown"].includes(ext));
 </script>
+<label class="where">Location
+  <select class="input" value={where} onchange={(e) => go(e.currentTarget.value)}>
+    <option value="workspace">Shared workspace</option>
+    <optgroup label="Attachments">{#each store.bots.filter((b) => !b.hidden) as b (b.id)}<option value={b.id}>{b.name}</option>{/each}</optgroup>
+    {#if store.bots.some((b) => b.hidden)}<optgroup label="Hidden">{#each store.bots.filter((b) => b.hidden) as b (b.id)}<option value={b.id}>{b.name}</option>{/each}</optgroup>{/if}
+  </select>
+</label>
 {#if artifact || file}
   <div class="tools">
     <button bind:this={anchor} class="btn-icon" aria-label="Back to files" onclick={close}><Icon name="back" /></button><strong>{name}</strong>
@@ -113,9 +127,6 @@
   {/if}
 {:else}
   <div class="tools">
-    <select class="input" aria-label="Location" bind:value={area} onchange={() => folder("")}>
-      <option value="workspace">Shared workspace</option><option value="attachments">Bot attachments</option>
-    </select>
     <input class="input" type="search" placeholder="Filter files" aria-label="Filter files" bind:value={filter}/>
     <button bind:this={anchor} class="btn-icon" aria-label="Refresh files" onclick={() => refresh++}><Icon name="retry" /></button>
   </div>
@@ -139,6 +150,8 @@
 {#if loading}<div class="skeleton" role="status" aria-label="Opening files"></div>{/if}
 {#if error}<p class="notice" role="alert"><Icon name="info" /><span>{error}</span><button type="button" class="btn" onclick={() => { anchor?.focus(); refresh++; }}>Try again</button></p>{/if}
 <style>
+  .where { display:flex; align-items:center; gap:8px; margin-bottom:12px; color:var(--fg-dim); font-size:var(--t-sm); }
+  .where select { min-width:0; max-width:100%; color:var(--fg); }
   .split { display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr)); }
   textarea { width:100%; min-height:54dvh; padding:16px; background:var(--bg-sunken); border:1px solid var(--line); border-radius:var(--r-md); font:14px/1.6 monospace; resize:vertical; }
   .prose { max-width:var(--measure); overflow-wrap:anywhere; }
