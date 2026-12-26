@@ -379,6 +379,8 @@ GROUPS.now = async () => {
     w.update = armed(1, { phase: "preparing", commit: "f".repeat(40) }); await p.clock.runFor(31_000); await p.locator(".nw", { hasText: "Preparing" }).waitFor(); t = await sect(p, "up").innerText(); ok(/an earlier one is ready/.test(t) && /1 change:/.test(t), "and while a newer one is prepared", t);
     await rows(p, "run").filter({ hasText: "Release 2.4" }).click(); await p.locator(".tk h2", { hasText: "Release 2.4" }).waitFor(); ok(!/looking back/i.test(await p.locator(".br-bot").innerText()), "its jobs open live");
     await p.keyboard.press("Escape"); await now(p).click(); await rows(p, "run").first().waitFor(); await goAt(p, "10:30"); await p.locator(".nw").waitFor({ state: "detached" }); ok(await live() === "false", "looking back closes it"); }
+  { const { p } = await open({}, WIDE, { motion: "reduce" }); await now(p).click(); await rows(p, "run").first().waitFor(); await p.getByRole("button", { name: "Replay the day" }).click(); await p.getByRole("button", { name: "Pause replay" }).click(); await p.waitForTimeout(200);
+    ok(await p.locator(".nw").count() === 0 && await p.locator("#main").getAttribute("data-live") === "false", "and so does a replay, from its first moment, with less motion too"); }
 };
 
 // Today's usage, and what came back.

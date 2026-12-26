@@ -134,7 +134,7 @@
   $effect(() => stop);
   function play() {
     if (timer) return stop();
-    if (live) t = start;
+    if (live) goTo(start, true);
     // Less motion: from event to event instead of a running clock.
     timer = level() === "full" ? setInterval(() => goTo(cursor + 90_000, true), 90) : setInterval(() => step(1, true), 1400);
     say("Replaying the day");
