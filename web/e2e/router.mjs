@@ -116,13 +116,13 @@ for (const [name, vp] of [["phone", { width: 390, height: 844 }], ["desktop", { 
     ok((await ta.getAttribute("aria-label")) === null && (await p.locator("#set-router label[for]", { hasText: /^Policy$/ }).count()) === 1, `${tag}: editor has a label`);
     await shot("1-politica");
     // Switch: saves the whole text with enabled = true
-    await sw.click(); await p.locator(".rt-bots", { hasText: /\brouted\b/ }).waitFor();
+    await sw.click(); await p.locator(".rt-bots", { hasText: /(?<!not )\brouted\b/ }).waitFor();
     ok(puts.length === 1 && /^enabled = true$/m.test(puts[0].text) && puts[0].text.includes("[levels.claude]") && await sw.isChecked(), `${tag}: switch saves enabled = true, rest untouched`);
     // A refused switch goes back to its saved state, with the message
     refuse = true; await sw.click(); await p.locator("#set-router [role=alert]").waitFor();
     ok(await sw.isChecked() === true && /can't check codex/.test(await p.locator("#set-router [role=alert]").innerText()), `${tag}: refused toggle snaps back, message shown`);
     refuse = false;
-    await sw.click(); await p.locator(".rt-bots", { hasText: "not routed" }).waitFor(); await sw.click(); await p.locator(".rt-bots", { hasText: /\brouted\b/ }).waitFor(); puts = puts.slice(0, 1);
+    await sw.click(); await p.locator(".rt-bots", { hasText: "not routed" }).waitFor(); await sw.click(); await p.locator(".rt-bots", { hasText: /(?<!not )\brouted\b/ }).waitFor(); puts = puts.slice(0, 1);
     // A refused policy: error with its line, focus on the editor, nothing saved
     const bad = (await ta.inputValue()).replace("start =", "BAD = 1\nstart =");
     await ta.fill(bad);
