@@ -6,6 +6,7 @@ test("a new name is never one that is taken, even when the list is used up", () 
   const taken: string[] = [];
   for (let i = 0; i < 200; i++) taken.push(newName(taken));
   assert.equal(new Set(taken.map((n) => n.toLowerCase())).size, 200);
+  assert.ok(!taken.some((n) => /\d/.test(n)), "never a number");
   assert.ok(taken.every((n) => n.length <= 40), "the server takes 40 characters");
   assert.notEqual(newName(["ADA"], (() => { const r = [0.5, 0]; return () => r.shift()!; })()), "Ada", "in any case");
 });

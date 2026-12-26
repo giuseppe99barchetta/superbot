@@ -15,7 +15,7 @@ export function newName(taken: string[], rnd: () => number = Math.random): strin
   const used = new Set(taken.map((n) => n.toLowerCase())), free = (l: string[]) => l.filter((n) => !used.has(n.toLowerCase()));
   const joke = rnd() < 0.25, a = free(joke ? JOKES : PEOPLE), l = a.length ? a : free(joke ? PEOPLE : JOKES);
   if (l.length) return l[Math.floor(rnd() * l.length)];
-  for (let n = 2; ; n++) { const again = free(PEOPLE.map((p) => `${p} ${n}`)); if (again.length) return again[0]; }
+  for (let n = 1; ; n++) { const again = free(PEOPLE.map((p, i) => `${p} ${PEOPLE[(i + n) % PEOPLE.length]}`)); if (again.length) return again[0]; } // two names, never a number
 }
 const first = (n: string) => n.toLowerCase().split(" ")[0];
 /** The name of who has none from the user: always the same for the same `key`, one in four a joke of its room. Not even the first name is taken: from afar it is all that shows. */

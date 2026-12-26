@@ -105,9 +105,8 @@
     if (!box || !cam) return;
     const small = cam.s < 1.7, tiny = cam.s < 1.2;
     box.toggleAttribute("data-small", small); box.toggleAttribute("data-tiny", tiny);
-    const all = [...(stage?.who.values() ?? [])], tight = new Set(all.flatMap((w) => (small && w.b.n && w.at.desk ? w.at.room : []))); // a name with a number is wider than a desk: the names of that room go on two rows
-    for (const w of all) {
-      const el = li[w.b.id], near = tiny || tight.has(w.at.room), down = !!w.path || !w.at.desk;
+    for (const w of stage?.who.values() ?? []) {
+      const el = li[w.b.id], near = tiny, down = !!w.path || !w.at.desk;
       if (!el) continue;
       for (const [k, v] of [["--x", w.x + EDGE], ["--y", w.y + EDGE], ["--drop", down ? 1 + (small && !w.path ? w.at.low ?? 0 : 0) : near && map!.seats.indexOf(w.at as Seat) % 2 ? 29 : 14]] as const) el.style.setProperty(k, String(v));
       el.toggleAttribute("data-spot", !w.at.desk); el.toggleAttribute("data-near", (near && !down) || (!!store.staff && !w.at.desk)); /* a full lounge: only first names fit */ el.toggleAttribute("data-walk", !!w.path); el.toggleAttribute("data-up", !!w.at.up && !w.path);
@@ -172,16 +171,11 @@
       if (document.activeElement === document.body) (li[old!]?.querySelector("button") ?? document.getElementById("of-all"))?.focus({ preventScroll: true });
     });
   });
-  // That Bot is gone, or looking back doesn't have that thing. One more person of a Bot goes with its job: then the Bot's own card, where that job is now.
-  // `pre`: the note you are writing goes with its job, so the cursor is read before that card goes, and put back where it was.
+  // That Bot is gone, or looking back doesn't have that thing. One more person of a Bot goes when its job is over: then the Bot's own card.
   $effect.pre(() => {
     if (!view || !store.peek || shown) return;
-    const bot = store.peek.replace(/#\d+$/, ""), on = document.activeElement, run = on instanceof HTMLTextAreaElement && on.closest<HTMLElement>(".of-card [data-run]")?.dataset.run;
-    if (bot === store.peek || !view.st[bot]) return store.closeSide();
-    store.openCard(bot);
-    if (!run) return;
-    const { selectionStart, selectionEnd } = on;
-    void tick().then(() => { const e = box?.querySelector<HTMLTextAreaElement>(`.of-card [data-run="${run}"] textarea`); e?.focus({ preventScroll: true }); e?.setSelectionRange(selectionStart, selectionEnd); });
+    const bot = store.peek.replace(/#\d+$/, "");
+    if (bot === store.peek || !view.st[bot]) store.closeSide(); else store.openCard(bot);
   });
   // Who can't see the bubbles hears of the two that matter, when they begin: not of every state.
   let told: Record<string, string> | undefined;
@@ -337,7 +331,7 @@
         {#each (map && view?.people) || [] as b (b.id)}{@const s = view!.st[b.id]}{@const word = bubble(s, view!.d)}{@const long = lasting(s, view!.d.t)}
           <li data-id={b.id} class:is-over={over === b.id} class:is-team={lit.has(b.id)} {@attach (el) => { li[b.id] = el; untrack(place); return () => { delete li[b.id]; }; }}>
             <svelte:element this={wall ? "div" : "button"} type={wall ? undefined : "button"} class="bot" data-st={s.st} aria-expanded={wall ? undefined : store.peek === b.id}>
-              <span class="nm">{#if b.person}{@const [first, ...more] = b.person.split(" ")}<b class:nth={b.n}><span>{first}{#if more.length}<span class="more">{" "}{more.join(" ")}</span>{/if}</span>{#if b.n}{" "}<span>{b.n}</span>{/if}</b>{/if}<span class:nth={b.n}><span>{b.name}</span>{#if b.n}{" "}<span>{b.n}</span>{/if}<span class="sr-only">, </span></span></span>
+              <span class="nm">{#if b.person}{@const [first, ...more] = b.person.split(" ")}<b>{first}{#if more.length}<span class="more">{" "}{more.join(" ")}</span>{/if}</b>{/if}<span>{b.name}<span class="sr-only">, </span></span></span>
               <span class="bub-wrap">{#if word}<span class="bub"><svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(s.st)} /></svg><span><b>{word}</b>{#if long}{" "}<span class="long">{long}</span>{/if}</span>
                 {#each s.others.slice(0, s.others.length > 2 ? 1 : 2) as o, i (i)}<svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(o)} /></svg><b>{STATES[o][0]}</b>{/each}
                 {#if s.others.length > 2}<span class="num">+{s.others.length - 1}</span>{/if}</span>{/if}</span>
@@ -401,7 +395,7 @@
   .bot:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; box-shadow: 0 0 0 5px var(--paper); }
   .is-over .bot { outline: 3px dashed var(--paper); box-shadow: 0 0 0 3px var(--ink); background: color-mix(in srgb, var(--paper) 25%, transparent); }
   .nm { position: absolute; left: 50%; top: calc(100% + var(--drop, 0) * var(--s, 1) * 1px); translate: -50% 0; padding: 1px 3px; border-radius: 4px; font-size: var(--t-xs); font-weight: var(--w-semi); line-height: 16px; white-space: nowrap; max-width: 14ch; color: var(--paper); background: color-mix(in srgb, var(--ink) 85%, transparent); }
-  .nm > * { display: block; overflow: hidden; text-overflow: ellipsis; text-align: center; } .nm .nth { display: flex; justify-content: center; gap: .3em; } .nth > :first-child { overflow: hidden; text-overflow: ellipsis; } /* the number is never cut */ .nm b { font-weight: var(--w-bold); } .nm b + span { font-weight: var(--w-reg); }
+  .nm > * { display: block; overflow: hidden; text-overflow: ellipsis; text-align: center; } .nm b { font-weight: var(--w-bold); } .nm b + span { font-weight: var(--w-reg); }
   /* Where people are close to each other the first name is enough, and where there is no room for two lines it stands alone: the card says it all. */
   .of-stage:global([data-small]) .more, li:global([data-spot]) .more { display: none; }
   .of-stage:global([data-small]) .nm b, li:global([data-spot]) .nm b { max-width: 7ch; margin-inline: auto; } /* no wider than the next chair is far */

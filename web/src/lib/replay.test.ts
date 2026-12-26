@@ -6,7 +6,7 @@ import { beats, before, MOST, office, past, periods, type Period } from "./repla
 import type { Bot, Day, Task } from "./types.ts";
 
 const MIN = 60_000, T = +new Date(2026, 11, 23), of: Period = { id: "d1", name: "Yesterday", from: T, to: T + 1440 * MIN }, m = (n: number) => T + n * MIN;
-const bot = (o: Partial<Bot>) => ({ name: "Developer", harness: "claude", active: 3, working: true, run: 99, pending: [{ id: 1 }], attention: "err", primary: false, hidden: false, ...o }) as Bot;
+const bot = (o: Partial<Bot>) => ({ name: "Developer", color: "#e8702e", shape: "bean", harness: "claude", active: 3, working: true, run: 99, pending: [{ id: 1 }], attention: "err", primary: false, hidden: false, ...o }) as Bot;
 const bots = [bot({ id: "lead", name: "Lead", primary: true }), bot({ id: "dev" }), bot({ id: "rev", name: "Reviewer" })];
 const task = (id: number, b: string, from: number, to: number | null, o: Partial<Task> = {}) => ({ id, bot: b, asker: "lead", status: to === null ? "running" : "done", createdAt: m(from), startedAt: m(from), finishedAt: to === null ? null : m(to), after: null, continues: null, origin: null, nested: false, kind: null, error: null, title: `Job ${id}`, text: "SECRET", thread: 1, ...o }) as Task;
 const day = (o: Partial<Day> = {}): Day => ({ runs: [], cards: [], activity: [], ...o });
@@ -69,5 +69,5 @@ test("work that passes on between two beats is shown, once, and only going forwa
 test("looking back, two jobs of one Bot are two people, and each keeps its own from one moment to the next", () => {
   const p = past(of, [task(1, "dev", 10, 60), task(2, "dev", 20, 90), task(3, "dev", 30, 95)], day()), who = (v: ReturnType<typeof office>) => v.people.filter((x) => (x.of ?? x.id) === "dev").map((x) => `${x.id} ${v.st[x.id].job?.task ?? "-"}`);
   const a = office(p, bots, bots, m(40), true), b = office(p, bots, bots, m(70), true, a.crew), c = office(p, bots, bots, m(92), true, b.crew);
-  assert.deepEqual([who(a), who(b), who(c)], [["dev 1", "dev#2 2", "dev#3 3"], ["dev 2", "dev#3 3"], ["dev 3"]]); assert.deepEqual(who(office(p, bots, bots, m(99), true, c.crew)), ["dev -"]);
+  assert.deepEqual([who(a), who(b), who(c)], [["dev 1", "dev#2 2", "dev#3 3"], ["dev -", "dev#2 2", "dev#3 3"], ["dev -", "dev#3 3"]]); assert.deepEqual(who(office(p, bots, bots, m(99), true, c.crew)), ["dev -"]);
 });

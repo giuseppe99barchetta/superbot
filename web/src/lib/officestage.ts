@@ -3,7 +3,7 @@
 import { cached, canvas, drone, envelope, FEET, folder, furn, grid, person, screen, solid, sprite, type Arms, type Eyes, type Face, type Paint, type Pic, type Pose } from "./officeart.ts";
 import { boardOf, build, EDGE, paintBuilding, paintWindow, route, sag, strung, windowsOf, type Building, type Kind, type Light, type Place, type Seat } from "./officemap.ts";
 import { bulb, BULB, DECOR, outside, type Look, type Shine } from "./officeseason.ts";
-import { deptOf, looks, places, resting, seating, type Link, type Body, type State, type Status } from "./office.ts";
+import { deptOf, places, resting, seating, type Link, type Body, type State, type Status } from "./office.ts";
 
 export const POSE: Record<State, [Arms, Eyes]> = {
   planning: ["up", "up"], thinking: ["rest", "up"], reading: ["rest", "scan"], coding: ["type", ""], writing: ["type", ""], configuring: ["type", ""], automating: ["type", ""], designing: ["type", ""], testing: ["rest", "scan"], reviewing: ["hold", "scan"], delegating: ["up", "joy"], waiting_agent: ["rest", "up"], waiting_user: ["up", "wait"], speaking: ["up", ""], meeting: ["rest", ""],
@@ -104,13 +104,13 @@ export class Stage {
   #pose(w: Walker, beat: number) {
     const s = this.#st(w), o: Pose = { gear: deptOf(w.b), lead: w.b.primary, off: s === "offline" };
     w.top = w.y;
-    if (w.path) return void (w.spr = person(looks(w.b), { ...o, face: w.face, step: beat % 4 }));
+    if (w.path) return void (w.spr = person(w.b, { ...o, face: w.face, step: beat % 4 }));
     const [arms, eyes] = POSE[s], spot = w.at, slow = (beat + w.i * 3) >> 1;
     Object.assign(o, { face: spot.face, arms, eyes, beat: arms === "up" ? (slow >> 1) % 2 : slow % 2 });
     if (s === "idle") Object.assign(o, { beat: 0, eyes: spot.mug || spot.face === "back" ? "happy" : "sleep" }, spot.mug && { arms: "mug", beat: (slow >> 3) % 4 === 0 ? 1 : 0 });
     if (s === "thinking" || s === "limited" || s === "error") o.beat = 0;
     if (s === "completed" && slow % 4 === 0) w.top -= 1;
-    w.spr = person(looks(w.b), o);
+    w.spr = person(w.b, o);
   }
   #draw(dt: number) {
     const s = this.#s, g = this.#g, { map } = this;

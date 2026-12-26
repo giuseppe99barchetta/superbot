@@ -18,7 +18,7 @@
   import { midnight } from "../lib/today.ts";
   import { newName } from "../lib/names.ts";
   import { Hold } from "../lib/hold.svelte.ts";
-  import { called, deptOf, handOn, inFull, jobState, looks, named, noteRun, STATES, urgent, whose, type Body, type View } from "../lib/office.ts";
+  import { called, deptOf, handOn, inFull, jobState, named, noteRun, STATES, urgent, whose, type Body, type View } from "../lib/office.ts";
   import { person, sign } from "../lib/officeart.ts";
   import { ROOMS } from "../lib/officemap.ts";
   import { POSE } from "../lib/officestage.ts";
@@ -42,7 +42,7 @@
   const { d, bots, people, st } = $derived(view), gone = $derived(!!view.past); // looking back: what was, and nothing that acts
   const face = (b: Body): Attachment<HTMLCanvasElement> => (c) => {
     const s = st[b.id].st, g = c.getContext("2d")!;
-    g.clearRect(0, 0, 32, 32); g.drawImage(person(looks(b), { gear: deptOf(b), lead: b.primary, eyes: POSE[s][1], off: s === "offline" }), 0, -4);
+    g.clearRect(0, 0, 32, 32); g.drawImage(person(b, { gear: deptOf(b), lead: b.primary, eyes: POSE[s][1], off: s === "offline" }), 0, -4);
   };
 
   // ---- A thing of the room ----

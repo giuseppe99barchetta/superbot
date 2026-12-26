@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { at, jobs } from "./bridge.ts";
 import { botState } from "./store.svelte.ts";
-import { bubble, called, chatRuns, craft, crew, deptOf, DESKS, failures, handOn, heard, HOLD, inFull, lasting, links, LONG, looks, named, needs, news, noteRun, passage, places, seating, staff, STATES, turned, urgent, wake, whose, word, type Body, type Data, type Status } from "./office.ts";
+import { bubble, called, chatRuns, craft, crew, deptOf, DESKS, failures, handOn, heard, HOLD, inFull, lasting, links, LONG, named, needs, news, noteRun, passage, places, seating, staff, STATES, turned, urgent, wake, whose, word, type Body, type Data, type Status } from "./office.ts";
 import { CUTS, sign, TONES, wears } from "./officeart.ts";
 import { Chime } from "./officesound.ts";
 import { build, route, type Seat, type Place } from "./officemap.ts";
@@ -18,6 +18,8 @@ const statusOf = (b: Bot, d: Data) => staff([b], d).st[b.id];
 const st = (b: Bot, tasks: Task[] = [], o: Partial<Data> & { runs?: Day["runs"] } = {}) => statusOf(b, data([b], tasks, o));
 const doing = (does: string, since = T - 5000) => ({ does, since, seen: since });
 const done = (o: Partial<Task> = {}) => task({ status: "done", finishedAt: T - 5000, ...o });
+
+const TEN = [["SuperBot", "#3b82f6", "gear"], ["SysAdmin", "#3b82f6", "square"], ["Home", "#4cc06a", "cloud"], ["Developer", "#8b5cf6", "gem"], ["Reviewer", "#e5484d", "onigiri"], ["Research", "#4fb5a5", "drop"], ["Business", "#e8702e", "bean"], ["Personal", "#e64a9c", "heart"], ["Architect", "#6d28d9", "jelly"], ["Designer", "#A855F7", "peanut"]].map(([name, color, shape], i) => bot({ id: name, name, color, shape, primary: !i }));
 
 test("how long is told only after a quarter of an hour of the same work, never of a rest or an end", () => {
   const s = (st: Status["st"], since: number | null): Status => ({ st, since, job: null, others: [] });
@@ -96,17 +98,27 @@ const told = ({ people, st }: ReturnType<typeof staff>) => people.map((x) => [x.
 test("as many people as jobs, each with its own state; the Bot first, and always there", () => {
   const b = (o: Partial<Bot> = {}) => bot({ name: "Developer", active: 2, ...o }), two = [task({ startedAt: T - 9000 }), task({ id: 2, startedAt: T - 8000 })], doings = { 1: doing("testing"), 2: doing("coding", T - 1000) };
   assert.deepEqual(told(team(b(), two, { doing: doings })), ["a t1 testing", "a#2 t2 coding"]); assert.deepEqual(told(team(bot(), [])), ["a  idle"]);
-  const [, x] = team(b({ person: "Ada" }), two).people; assert.deepEqual([called(x), called({ ...x, person: null }), x.of, deptOf(x)], ["Ada 2 · Developer 2", "Developer 2", "a", "development"]);
+  const [, x] = team(b({ person: "Ada" }), two).people; assert.deepEqual([called(x), named(x), x.of, deptOf(x)], [`${x.person} · Developer`, x.person, "a", "development"]); assert.ok(x.person && !/Ada|\d/.test(x.person), "a name of its own, never a number"); assert.deepEqual([x.look, x.shape === b().shape, x.color], [null, false, b().color]);
   assert.deepEqual(told(team(b({ working: true, run: 9 }), [two[0]], { runs: [{ bot: "a", run: 9, from: T - 7000, to: null, costUsd: null, thread: 1, failed: false }], doing: { 1: doing("testing"), 9: doing("reading") } })), ["a t1 testing", `a#2 ca-${T - 7000} reading`], "its chat is a job too");
   assert.deepEqual(told(team(b({ active: 3 }), two, { doing: doings })), ["a t1 testing working", "a#2 t2 coding"], "counted but not read yet: only at work, and no person made up");
   assert.deepEqual(told(team(b({ active: 1 }), two, { doing: { 2: doings[2] } })), ["a t2 coding"], "one just ended, before the list is read again"); assert.deepEqual(told(team(b({ active: 0 }), two)).length, 1, "both did");
   assert.deepEqual(told(team(b({ harness: "gone" }), two)), ["a t1 offline", "a#2 t2 offline"]); assert.equal(st(b({ active: 1 }), [], {}).others.length, 0, "the only one, not read yet, is the Bot itself");
 });
-test("a job stays with who has it; when the Bot's own ends, the next one's comes to its desk, and that person goes", () => {
+test("a job stays with who has it, also when the Bot's own ends; the next one is of the first who is free", () => {
   const l = [1, 2, 3, 4].map((id) => jobs([task({ id, startedAt: T - 9000 + id })], [])[0]), go = (was: (string | null)[], ...ids: number[]) => crew([{ id: "a" }], { a: ids.map((i) => l[i - 1]) }, { a: was }).a;
-  const all = go([], 3, 1, 2); assert.deepEqual(all, ["t1", "t2", "t3"]); assert.deepEqual(go(all, 1, 3), ["t1", null, "t3"]); assert.deepEqual(go(all, 2, 3), ["t2", null, "t3"]);
-  assert.deepEqual(go(["t2", null, "t3"], 2, 3, 4), ["t2", "t4", "t3"], "a new one takes the free number"); assert.deepEqual(go(["t2", null, "t3"], 3), ["t3", null, null]); assert.equal(go(all).findIndex(Boolean), -1);
+  const all = go([], 3, 1, 2); assert.deepEqual(all, ["t1", "t2", "t3"]); assert.deepEqual(go(all, 1, 3), ["t1", null, "t3"]); assert.deepEqual(go(all, 2, 3), [null, "t2", "t3"]);
+  assert.deepEqual(go(["t2", null, "t3"], 2, 3, 4), ["t2", "t4", "t3"]); assert.deepEqual(go(["t2", null, "t3"], 3), [null, null, "t3"]); assert.equal(go(all).findIndex(Boolean), -1);
   assert.deepEqual(go(["t2", null, "t3"], 2, 3), ["t2", null, "t3"], "asked again, the same");
+});
+test("with the full staff off: each of a Bot's people is who it is with it on, whoever else is there, live and after a reload", () => {
+  const j = (id: number, o: Partial<Task> = {}) => task({ id, bot: "Developer", startedAt: T - 90_000 + id, ...o }), rev = (id: number) => j(id, { bot: "Reviewer" }), active = (tasks: Task[]) => TEN.map((b) => ({ ...b, active: tasks.filter((t) => t.bot === b.id && t.status === "running").length }));
+  const see = (tasks: Task[], was?: Record<string, (string | null)[]>, bots = active(tasks), n = 0) => { const v = staff(bots, data(bots, tasks, { staff: n }), was); return { ...v, more: Object.fromEntries(v.people.filter((x) => x.of).map((x) => [x.id, [x.person, wears(x).join()].join()])) }; };
+  const all = see([], undefined, TEN, 3).more, two = see([j(1), j(2)]), four = see([j(1), j(2), rev(3), rev(4)]); assert.deepEqual(Object.keys(two.more), ["Developer#2"]);
+  for (const v of [two, four]) for (const [id, x] of Object.entries(v.more)) assert.equal(x, all[id]);
+  const left = [j(1, { status: "done", finishedAt: T - 5000 }), j(2)]; for (const was of [two.crew, undefined]) { const v = see(left, was); assert.deepEqual([v.st.Developer.st, v.st["Developer#2"].job?.key, v.more], ["completed", "t2", two.more], "the Bot's own ends: the other stays who it is, at its desk"); }
+  assert.deepEqual(Object.keys(see([j(1), j(2, { status: "done", finishedAt: T - 90_000 + 900 })]).more), [], "nobody without a job"); const bad = see([j(1), j(2, { status: "failed", finishedAt: T - 5000, error: "No" })]); assert.equal(bad.st["Developer#2"].st, "error", "but who failed, while it is told");
+  const mine = active([j(1), j(2)]).map((b) => (b.id === "Developer" ? { ...b, people: { 2: "Bobby" } } : b)); assert.equal(see([j(1), j(2)], undefined, mine).people.find((x) => x.of)!.person, "Bobby");
+  const early = task({ status: "failed", startedAt: null, finishedAt: T - 5000, error: "No folder" }); assert.equal(st(bot(), [early]).st, "error", "a job that never began is told too");
 });
 test("no more people than desks: who has one keeps it, and the Bot tells the jobs left over", () => {
   const bots = [bot({ id: "a", active: 3 }), bot({ id: "b", active: 2 })], work = { a: jobs([task(), task({ id: 2 }), task({ id: 3 })], []), b: jobs([task({ id: 4, bot: "b" }), task({ id: 5, bot: "b" })], []) };
@@ -155,7 +167,7 @@ test("rooms and desks come from the name; nobody is left out, nobody moves for n
   assert.deepEqual([later.Reviewer, later.Engineer], [sofa[0], sofa[1]]);
 });
 test("10 Bots and 5 more people: everybody has a desk of their own, and a Bot never gives its up", () => {
-  const names = ["SuperBot", "Architect", "Developer", "Reviewer", "Designer", "SysAdmin", "Home", "Research", "Business", "Personal"], bots = names.map((name, i) => bot({ id: name, name, primary: !i })), more = ["Developer", "Developer", "Reviewer", "Architect", "SuperBot"].map((of, i) => ({ ...bots.find((b) => b.id === of)!, id: `${of}#${i + 2}`, of, n: i + 2 }));
+  const names = ["SuperBot", "Architect", "Developer", "Reviewer", "Designer", "SysAdmin", "Home", "Research", "Business", "Personal"], bots = names.map((name, i) => bot({ id: name, name, primary: !i })), more = ["Developer", "Developer", "Reviewer", "Architect", "SuperBot"].map((of, i) => ({ ...bots.find((b) => b.id === of)!, id: `${of}#${i + 2}`, of, place: i + 2 }));
   for (const kind of ["wide", "tall"] as const) {
     const { seats } = build(kind), alone = seating(bots, seats), all = seating([...bots, ...more], seats, alone); assert.ok(seats.length >= DESKS); assert.equal(new Set(Object.values(all)).size, 15, kind);
     for (const b of bots) assert.equal(all[b.id], alone[b.id], b.id); assert.equal(all["Developer#2"].room, "development", "next to its own");
@@ -218,21 +230,19 @@ test("what was dismissed is nowhere in the Office, and still on the Bridge", () 
   assert.equal(at({ bots: [b], jobs: jobs([done({ dismissed: true })], []), cards: [] }, null, 0, botState, true).ended.length, 1, "only a failure can be");
 });
 
-const TEN = [["SuperBot", "#3b82f6", "gear"], ["SysAdmin", "#3b82f6", "square"], ["Home", "#4cc06a", "cloud"], ["Developer", "#8b5cf6", "gem"], ["Reviewer", "#e5484d", "onigiri"], ["Research", "#4fb5a5", "drop"], ["Business", "#e8702e", "bean"], ["Personal", "#e64a9c", "heart"], ["Architect", "#6d28d9", "jelly"], ["Designer", "#A855F7", "peanut"]].map(([name, color, shape], i) => bot({ id: name, name, color, shape, primary: !i }));
 test("the full staff: so many people of each Bot, all with a name and a look of their own, and nobody made to work", () => {
   const d = data(TEN, [], { staff: 3 }), v = staff(TEN, d), first = (n: string) => n.split(" ")[0]; assert.equal(v.people.length, 30); assert.ok(Object.values(v.st).every((s) => s.st === "idle" && !s.job));
   assert.deepEqual(v.people.filter((x) => !x.of), TEN, "the first of each is the Bot, as it was"); const more = v.people.filter((x) => x.of);
-  assert.equal(new Set(more.map((x) => first(x.person!))).size, 20); assert.equal(new Set(v.people.map((x) => x.color.toLowerCase() + x.shape)).size, 30); assert.equal(new Set(v.people.map((x) => looks(x).id)).size, 30, "no picture is kept under the same key");
+  assert.equal(new Set(more.map((x) => first(x.person!))).size, 20); assert.equal(new Set(v.people.map((x) => x.color.toLowerCase() + x.shape)).size, 30); assert.equal(new Set(v.people.map((x) => x.id)).size, 30, "no picture is kept under the same key");
   assert.deepEqual(staff(TEN, d).people, v.people, "the same every time"); assert.deepEqual([named(more[0]), called(more[0])], [more[0].person, `${more[0].person} · SuperBot`]);
   const mine = staff(TEN, { ...d, bots: TEN.map((b) => (b.id === "Developer" ? { ...b, person: more[0].person, people: { 2: "Bobby" } } : b)) }).people; assert.notEqual(mine[1].person, more[0].person, "a name the user gave is nobody else's");
   assert.equal(staff([{ ...TEN[3], people: { 2: "Bobby" } }], d).people[1].person, "Bobby"); assert.equal(staff(TEN, { ...d, staff: 4 }).people.length, 40); assert.equal(staff(TEN, { ...d, staff: 0 }).people.length, 10);
   assert.deepEqual(staff(TEN, { ...d, staff: 4 }).people.filter((x) => (x.place ?? 1) < 4), v.people, "a place more changes nobody");
 });
-test("a look the user chose: the Bot's own, and its other people for each job; of the full staff only who had it changes", () => {
+test("a look the user chose is the Bot's own; of its other people only who had it changes", () => {
   const auto = wears(TEN[3]), dev = (look: string | null, o: Partial<Bot> = {}) => TEN.map((b) => (b.id === "Developer" ? { ...b, ...o, look } : b)); assert.equal(auto[0], "gem"); assert.deepEqual(wears({ ...TEN[3], look: "bean.11" }), ["bean", 11]);
   for (const odd of [undefined, null, "", "gem", "gem.", "gem.99", "gem.-1", "gem.length", "wig.3", "constructor.3", "toString.0"]) assert.deepEqual(wears({ ...TEN[3], look: odd }), auto, `not known: ${odd}`);
   for (const [says] of Object.values(CUTS).map((c) => [`${c.says}, ${c.top}`])) assert.equal(Object.values(CUTS).filter((c) => `${c.says}, ${c.top}` === says).length, 1, says); assert.equal(new Set(TONES.map((t) => t[2])).size, TONES.length, "each has words of its own");
-  const two = [task({ startedAt: T - 9000 }), task({ id: 2, startedAt: T - 8000 })]; assert.deepEqual(team(bot({ active: 2, look: "gem.3" }), two).people.map((x) => wears(looks(x))), [["gem", 3], ["gem", 3]], "one more of it looks the same");
   const cut = (x: Body) => x.color.toLowerCase() + wears(x)[0], at = (bots: Bot[], n: number) => staff(bots, data(bots, [], { staff: n })).people;
   for (const n of [2, 3, 4]) { const was = at(TEN, n); for (const c of Object.keys(CUTS)) for (const t of [0, 11]) {
     const now = at(dev(`${c}.${t}`), n), other = now.filter((x, i) => x.of && cut(x) !== cut(was[i])); assert.equal(new Set(now.map(cut)).size, 10 * n, `${n} ${c}: nobody looks like another of the same colour`);

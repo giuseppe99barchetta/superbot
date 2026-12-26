@@ -56,37 +56,39 @@ export const jobState = (j: Job, b: Bot, d: Data): State => says(d.doing[j.run ?
 const runOf = (j: Job, b: Bot) => j.run ?? b.run ?? 0;
 
 // ---------- One person for each job ----------
-/** Who is in the office: a Bot, or one more of it (`of`, number `n`) for each job it has at the same time. Not another Bot: nothing outside the Office knows of it. */
-export type Body = Bot & { of?: string; n?: number; /** With the full staff, in place of `n`: its place, from 2. It has a name and a look of its own. */ place?: number };
+/** Who is in the office: a Bot, or one more of it (`of`) for each job it has at the same time. Not another Bot: nothing outside the Office knows of it. */
+export type Body = Bot & { of?: string; /** Which one more it is, from 2. It has a name and a look of its own, the same every time. */ place?: number };
 /** The job (its key) of each person of a Bot, the Bot itself first. */
 export type Crew = Record<string, (string | null)[]>;
 export const DESKS = 17; // in the smaller of the two layouts, so a phone and a wide window show the same people
 
-/** A job stays with who has it, so nobody's work jumps to another desk. When the Bot's own ends, the next one's goes on at its desk: the last to stay is always the Bot.
- *  `was`: before this. `full`: the full staff stays when its job ends, so nobody takes over the job of another. With no desk left a job has no person: the Bot's bubble tells it. */
-export function crew(bots: Pick<Bot, "id">[], work: Record<string, Job[]>, was: Crew = {}, desks = DESKS, full = false): Crew {
+/** A job stays with who has it until it ends: nobody takes over the job of another. The next one is of the first who is free.
+ *  `was`: before this. With no desk left a job has no person: the Bot's bubble tells it. */
+export function crew(bots: Pick<Bot, "id">[], work: Record<string, Job[]>, was: Crew = {}, desks = DESKS): Crew {
   const out: Crew = {}, left: Record<string, string[]> = {};
   for (const { id } of bots) {
-    const keys = [...work[id]].sort((x, y) => (x.start ?? 0) - (y.start ?? 0)).map((j) => j.key), l = (out[id] = (was[id] ?? []).map((k) => (k && keys.includes(k) ? k : null))), next = l.findIndex(Boolean);
-    if (next > 0 && !full) { l[0] = l[next]; l[next] = null; }
+    const keys = [...work[id]].sort((x, y) => (x.start ?? 0) - (y.start ?? 0)).map((j) => j.key), l = (out[id] = (was[id] ?? []).map((k) => (k && keys.includes(k) ? k : null)));
     left[id] = keys.filter((k) => !l.includes(k));
   }
   let free = desks - bots.length - Object.values(out).reduce((n, l) => n + l.slice(1).filter(Boolean).length, 0);
+  for (const { id } of [...bots].reverse()) for (let i = out[id].length - 1; i > 0 && free < 0; i--) if (out[id][i]) { out[id][i] = null; free++; } // after a reload
   for (const { id } of bots) for (const k of left[id]) { const l = out[id], i = l.includes(null) ? l.indexOf(null) : l.length; if (!i || free-- > 0) l[i] = k; }
   return out;
 }
 
-/** The full staff's names and looks: each its own, the same every time. What the user named comes first, and the Bots themselves keep what they have. */
-function cast(people: Body[], bots: Bot[]) {
-  const names = bots.flatMap((b) => [b.name, ...(b.person ? [b.person] : []), ...Object.values(b.people ?? {})]), looks = new Set(bots.map((b) => b.color.toLowerCase() + b.shape)), cuts = Object.keys(CUTS);
+/** The names and looks of the other people of the Bots, up to place `last`: each its own, the same every time, whoever of them is there. What the user named comes first, and the Bots themselves keep what they have. */
+function cast(shown: Bot[], bots: Bot[], last: number): Map<string, Pick<Body, "shape" | "person">> {
+  const names = bots.flatMap((b) => [b.name, ...(b.person ? [b.person] : []), ...Object.values(b.people ?? {})]), looks = new Set(bots.map((b) => b.color.toLowerCase() + b.shape)), cuts = Object.keys(CUTS), out: ReturnType<typeof cast> = new Map();
   const worn = new Set(bots.map((b) => b.color.toLowerCase() + wears(b)[0])); // what the Bots really wear: a look the user chose doesn't change who else has which, but for who had that one
-  for (const x of people.filter((x) => x.place).sort((a, b) => a.place! - b.place!)) { // by place: who comes only with a job changes nobody else's
-    const at = cuts.indexOf(x.shape) + x.place! - 1, color = x.color.toLowerCase(); // the colour stays the Bot's: whose they are
-    x.shape = cuts.map((_, i) => cuts[(at + i) % cuts.length]).find((c) => !looks.has(color + c)) ?? cuts[at % cuts.length]; looks.add(color + x.shape);
-    if (worn.has(color + x.shape)) x.shape = [...bots.filter((b) => b.color.toLowerCase() === color).map((b) => b.shape), ...cuts].find((c) => !worn.has(color + c)) ?? x.shape; // it takes the one that Bot left
-    worn.add(color + x.shape);
-    if (!(x.person = x.people?.[x.place!] ?? null)) names.push((x.person = nameFor(x.id, deptOf(x), names)));
+  for (let place = 2; place <= last; place++) for (const b of shown) { // by place: a place more changes nobody else's
+    const id = `${b.id}#${place}`, at = cuts.indexOf(b.shape) + place - 1, color = b.color.toLowerCase(); // the colour stays the Bot's: whose they are
+    let shape = cuts.map((_, i) => cuts[(at + i) % cuts.length]).find((c) => !looks.has(color + c)) ?? cuts[at % cuts.length]; looks.add(color + shape);
+    if (worn.has(color + shape)) shape = [...bots.filter((b) => b.color.toLowerCase() === color).map((b) => b.shape), ...cuts].find((c) => !worn.has(color + c)) ?? shape; // it takes the one that Bot left
+    worn.add(color + shape);
+    let person = b.people?.[place]; if (!person) names.push((person = nameFor(id, deptOf(b), names)));
+    out.set(id, { shape, person });
   }
+  return out;
 }
 
 /** Everybody in the office and what each one does. */
@@ -95,12 +97,13 @@ export function staff(bots: Bot[], d: Data, was?: Crew): Pick<View, "people" | "
     const l = d.now.bots[b.id]?.jobs ?? []; let over = l.length - Math.max(1, b.active); // one just ended and the list is being read again: it is the one with no word any more
     return [b.id, over > 0 ? l.filter((j) => d.doing[runOf(j, b)] || over-- <= 0) : l];
   })), full = d.staff ?? 0, people: Body[] = [], st: Record<string, Status> = {};
-  // The full staff: who did what is counted from the day's jobs, so after a reload, and on every device, each has its own again. A dismissed failure counts too: without it the jobs after it would change hands.
-  const did = full ? Object.fromEntries(bots.map((b) => [b.id, pack([...[...d.now.ended, ...d.now.gone].filter((j) => j.bot === b.id), ...work[b.id]].sort((x, y) => (x.start ?? 0) - (y.start ?? 0)), d.t)])) : {};
-  const had: Crew | undefined = full ? Object.fromEntries(bots.map((b) => [b.id, was?.[b.id] ?? did[b.id].reduce<(string | null)[]>((l, { job, row }) => { while (l.length <= row) l.push(null); if (work[b.id].includes(job)) l[row] = job.key; return l; }, [])])) : was;
-  const team = crew(bots, work, had, full ? Infinity : DESKS, full > 0);
+  // Who did what is counted from the day's jobs, so after a reload, and on every device, each has its own again. A dismissed failure counts too: without it the jobs after it would change hands.
+  const did = Object.fromEntries(bots.map((b) => [b.id, pack([...[...d.now.ended, ...d.now.gone].filter((j) => j.bot === b.id), ...work[b.id]].sort((x, y) => (x.start ?? 0) - (y.start ?? 0)), d.t)]));
+  const had: Crew = Object.fromEntries(bots.map((b) => [b.id, was?.[b.id] ?? did[b.id].reduce<(string | null)[]>((l, { job, row }) => { while (l.length <= row) l.push(null); if (work[b.id].includes(job)) l[row] = job.key; return l; }, [])]));
+  const team = crew(bots, work, had, full ? Infinity : DESKS), extras = cast(bots, d.bots, Math.max(full, ...Object.values(team).map((l) => l.length)));
   for (const b of bots) {
-    const all = work[b.id], l = Array.from({ length: Math.max(1, full, team[b.id].length) }, (_, i) => ({ n: i + 1, job: all.find((j) => j.key === team[b.id][i]) ?? null, cards: [] as number[], at: null as number | null })).filter((x) => x.n <= Math.max(1, full) || x.job);
+    const all = work[b.id], row = new Map(did[b.id].map((o) => [o.job, o.row + 1])), lastOf = (n: number) => d.now.ended.find((j) => j.bot === b.id && (row.get(j) ?? 1) === n); // one that ended before it began is the Bot's own
+    const l = Array.from({ length: Math.max(1, full, team[b.id].length) }, (_, i) => ({ n: i + 1, job: all.find((j) => j.key === team[b.id][i]) ?? null, last: lastOf(i + 1), cards: [] as number[], at: null as number | null })).filter((x) => x.n <= Math.max(1, full) || x.job || fell(x.last, d.t)); // who failed stays while it is told
     // A question is of who waits with it, the newest first; with nobody waiting, the run that asked is over, and the Bot itself has it.
     const open = d.now.open.filter((c) => c.bot === b.id).sort((x, y) => y.at - x.at), waits = l.filter((x) => x.job && d.doing[runOf(x.job, b)]?.does === "waiting_user"), nobody = !open.length && !waits.length && b.attention === "wait";
     for (const c of open) { const i = waits.findIndex((x) => x.job!.thread === c.thread), x = i < 0 ? l[0] : waits.splice(i, 1)[0]; x.cards.push(c.id); x.at = c.at; }
@@ -108,17 +111,17 @@ export function staff(bots: Bot[], d: Data, was?: Crew): Pick<View, "people" | "
     for (const x of l) {
       const first = x.n === 1, asks = x.cards.length > 0 || (first && nobody), unread = first ? Math.max(0, b.active - Math.max(all.length + (all.length && !x.job ? 1 : 0), asks ? 0 : 1)) : 0; // counted, but not read yet: only at work
       const id = first ? b.id : `${b.id}#${x.n}`;
-      people.push(first ? b : { ...b, id, of: b.id, ...(full ? { place: x.n, look: null } : { n: x.n }) });
-      st[id] = { ...statusOf(b, d, { job: x.job, last: full ? did[b.id].filter((o) => o.row === x.n - 1 && o.job.end !== null && !d.now.gone.includes(o.job)).map((o) => o.job).sort((p, q) => q.end! - p.end!)[0] : first ? d.now.bots[b.id]?.last : undefined, first, busy: !!x.job || (first && (all.length ? b.active > all.length : b.working || b.active > 0)), alone: l.length === 1 && !more.length, asks, at: x.at, others: first ? [...more, ...Array<State>(unread).fill("working")] : [], own: (run) => (l.find((y) => y.job && runOf(y.job, b) === run) ?? l[0]) === x }), cards: x.cards };
+      people.push(first ? b : { ...b, id, of: b.id, place: x.n, look: null, ...extras.get(id) });
+      st[id] = { ...statusOf(b, d, { job: x.job, last: x.last, first, busy: !!x.job || (first && (all.length ? b.active > all.length : b.working || b.active > 0)), alone: !l.some((y) => y !== x && y.job) && !more.length, asks, at: x.at, others: first ? [...more, ...Array<State>(unread).fill("working")] : [], own: (run) => (l.find((y) => y.job && runOf(y.job, b) === run) ?? l[0]) === x }), cards: x.cards };
     }
   }
-  if (full) cast(people, d.bots);
   return { people, st, crew: team };
 }
-/** The person of a Bot that has this run, or, of the full staff, had it last; the Bot itself when nobody has it. */
+/** The person of a Bot that has this run, or had it last; the Bot itself when nobody has it. */
 export type Whose = (bot: string, run?: number | null) => string;
 export const whose = (v: Pick<View, "people" | "st">): Whose => (bot, run) => (run == null ? undefined : v.people.find((x) => x.of === bot && (v.st[x.id].job ?? v.st[x.id].last)?.run === run)?.id) ?? bot;
 
+const fell = (last: Job | undefined, t: number) => last?.st === "fail" && last.end! > t - FAILED_FOR;
 interface Part { job: Job | null; /** The last one it ended. */ last?: Job; /** At work, or counted but not read yet. */ busy: boolean; /** The Bot itself. */ first: boolean; /** It has no other job. */ alone: boolean; asks: boolean; at: number | null; others: State[]; /** Did it hand over what this run handed over? */ own: (run: number | null) => boolean }
 /** First match wins: offline, you, a meeting, work, limit, error, done, idle. The same order as botState, but a failure is told for an hour, not until the next answer. */
 function statusOf(b: Bot, d: Data, { job, last, first, busy, alone, asks, at, others, own }: Part): Status {
@@ -139,9 +142,8 @@ function statusOf(b: Bot, d: Data, { job, last, first, busy, alone, asks, at, ot
     return is(st, since, one.length === 1 ? { on: one[0].bot } : {}); // more than one: which one isn't known
   }
   if ((d.paused[b.harness] ?? 0) > t) return is("limited", null, { until: d.paused[b.harness] });
-  const fresh = (ms: number) => !!last && last.end! > t - ms, failed = last?.st === "fail";
-  if (failed && fresh(FAILED_FOR)) return is("error", last.end, { error: last.error?.split("\n")[0] || undefined });
-  if (last?.st === "done" && fresh(d.doneFor ?? DONE_FOR)) return is("completed", last.end);
+  if (last && fell(last, t)) return is("error", last.end, { error: last.error?.split("\n")[0] || undefined });
+  if (last?.st === "done" && last.end! > t - (d.doneFor ?? DONE_FOR)) return is("completed", last.end);
   return is("idle", job ? t : last?.end ?? null); // a job still there: it just ended, and the list is being read again
 }
 
@@ -176,12 +178,10 @@ export function wake(d: Data, st: Record<string, Status>): number {
 }
 
 const name = (d: Pick<Data, "bots">, id: string) => d.bots.find((b) => b.id === id)?.name ?? "a Bot";
-const nth = (name: string, n?: number) => (n ? `${name} ${n}` : name);
-export const named = (b: Pick<Body, "name" | "n" | "person" | "place">) => (b.place ? b.person! : nth(b.name, b.n));
-/** All the people of a Bot look the same, but with the full staff. */
-export const looks = (b: Body): Bot => (b.of && !b.place ? { ...b, id: b.of } : b);
+/** Its own name if it is one more of a Bot, else the Bot's. */
+export const named = (b: Pick<Body, "name" | "person" | "place">) => (b.place && b.person) || b.name;
 /** Its person's name, if it has one, and always what it is. */
-export const called = (b: Pick<Body, "name" | "person" | "n">) => (b.person ? `${nth(b.person, b.n)} · ${nth(b.name, b.n)}` : nth(b.name, b.n));
+export const called = (b: Pick<Body, "name" | "person">) => (b.person ? `${b.person} · ${b.name}` : b.name);
 export const bubble = (s: Status, d: Pick<Data, "bots">) => (s.st === "limited" ? `Until ${hhmm(s.until!)}` : s.on ? `Waits for ${name(d, s.on)}` : STATES[s.st][0]);
 export const inFull = (s: Status, d: Pick<Data, "bots">) => (s.st === "limited" ? `Out of usage until ${hhmm(s.until!)}` : s.on ? `Waiting for ${name(d, s.on)}` : STATES[s.st][1]);
 
@@ -249,5 +249,5 @@ export function passage({ id, status }: Moved, tasks: Task[], who: Whose = (bot)
   const way: [string | undefined, string | undefined] = status === "running" ? [of(k.after) ?? back ?? k.asker, k.bot]
     : status === "done" && !tasks.some((x) => x.after === id && x.status !== "cancelled") ? [k.bot, k.asker] : [undefined, undefined];
   if (!way[0] || !way[1] || way[0] === way[1]) return null;
-  return status === "running" ? [who(way[0], way[0] === k.asker ? k.origin : k.after), who(way[1], id)] : [who(way[0], id), who(way[1], k.origin)]; // whose job is over is there only with the full staff
+  return status === "running" ? [who(way[0], way[0] === k.asker ? k.origin : k.after), who(way[1], id)] : [who(way[0], id), who(way[1], k.origin)];
 }
