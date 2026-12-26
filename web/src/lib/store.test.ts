@@ -393,6 +393,8 @@ const reopen = async () => {
   routes[path] = was;
   return s;
 };
+/** What is stored of messages that may have arrived. */
+const kept = () => [...saved.keys()].filter((k) => k.startsWith("sent:p")).length;
 const lost = () => (routes["/api/bots/p/messages"] = new TypeError("Failed to fetch"));
 const taken = () => (routes["/api/bots/p/messages"] = msg(9, "p", { role: "user", text: "deploy now" }));
 
@@ -415,7 +417,7 @@ test("app closed after an unsure send: it opens unsure again, and Send again pos
   assert.equal(bodies.length, 2);
   assert.equal(bodies[1].clientId, bodies[0].clientId);
   s = await reopen();
-  assert.deepEqual([s.input, s.sending.p, saved.has("sent:p")], ["", undefined, false], "settled: nothing comes back");
+  assert.deepEqual([s.input, s.sending.p, kept()], ["", undefined, 0], "settled: nothing comes back");
 });
 
 test("app closed while the message is on its way: unsure when it opens, same id", async () => {
@@ -443,7 +445,9 @@ test("a message refused for sure, or never sent, doesn't open unsure", async () 
   assert.equal(s.sending.p?.state, "failed");
   s = await reopen();
   assert.deepEqual([s.input, s.sending.p], ["deploy now", undefined]);
-  for (const bad of ["{", "null", "7", '{"sum":1}']) { saved.set("sent:p", bad); assert.equal((await reopen()).sending.p, undefined, bad); }
+  lost(); await s.resend("p"); // the key of this text
+  const key = [...saved.keys()].find((k) => k.startsWith("sent:p"))!;
+  for (const bad of ["{", "null", "7", '{"sum":1}']) { for (const k of ["sent:p", key]) saved.set(k, bad); assert.equal((await reopen()).sending.p, undefined, bad); }
 });
 
 test("an unsure text changed is another message; changed back it is the unsure one again; emptied it is forgotten", async () => {
@@ -489,7 +493,7 @@ test("two tabs on the same draft: the second never posts what the first has on i
 
 const BIG = "x".repeat(100_001), UPLOAD = "/api/bots/p/attachments?name=pasted";
 
-test("two tabs on the same long draft: one id from before the upload, and the one botd turns away knows it arrived", async () => {
+test("two tabs on the same long draft: one id from before the upload, and the one botd turns away keeps its text", async () => {
   const a = fresh();
   await a.load();
   a.input = BIG;
@@ -514,9 +518,64 @@ test("two tabs on the same long draft: one id from before the upload, and the on
   assert.equal(await b.resend("p"), true);
   routes["/api/bots/p/messages"] = refuse(409, "This clientId was already used for another message");
   slow2.resolve({ path: "/f/a.txt" });
-  assert.equal(await late, true, "it is there");
-  assert.equal(bodies.at(-1).clientId, bodies.at(-2).clientId);
-  assert.deepEqual([a.input, a.sending.p, saved.has("sent:p")], ["", undefined, false]);
+  assert.equal(await late, false);
+  assert.equal(bodies.at(-1).clientId, bodies.at(-2).clientId, "one id: botd keeps one");
+  assert.deepEqual([a.input, a.sending.p?.state], [BIG, "unsure"], "a refusal never takes the text away");
+  assert.match(a.sending.p!.error, /already in the chat/);
+});
+
+test("an upload in one tab never forgets another message sent from a second tab meanwhile, nor the other way round", async () => {
+  const a = fresh();
+  await a.load();
+  a.input = BIG;
+  const b = await reopen(), slow = deferred<unknown>();
+  bodies.length = 0;
+  routes[UPLOAD] = slow.promise;
+  const going = a.send();
+  b.input = "deploy now";
+  lost();
+  await b.send();
+  slow.resolve({ path: "/f/a.txt" });
+  await going;
+  assert.deepEqual([bodies.length, a.sending.p?.state], [2, "unsure"]);
+  const c = await reopen();
+  assert.deepEqual([c.input, c.sending.p?.state, c.sending.p?.clientId], ["deploy now", "unsure", bodies[0].clientId]);
+  // The second tab's message settles, and with it the stored draft: the first, still open, touches its own and closes.
+  taken();
+  assert.equal(await b.resend("p"), true);
+  a.input = `${BIG}!`; a.input = BIG;
+  assert.deepEqual([a.sending.p?.state, a.sending.p?.clientId], ["unsure", bodies[1].clientId]);
+  assert.equal((await reopen()).sending.p?.clientId, bodies[1].clientId);
+});
+
+test("two texts with one fingerprint: botd's refusal of the second never passes for its arrival", async () => {
+  const s = fresh();
+  await s.load();
+  s.input = "zmpvbace";
+  lost();
+  await s.send();
+  s.input = "vqqamwmt";
+  routes["/api/bots/p/messages"] = refuse(409, "This clientId was already used for another message");
+  assert.equal(await s.resend("p"), false);
+  assert.deepEqual([s.input, saved.get("draft:p"), s.sending.p?.state], ["vqqamwmt", "vqqamwmt", "unsure"]);
+  s.input = ""; s.input = "vqqamwmt"; // as the message says
+  taken();
+  assert.equal(await s.send(), true);
+  assert.notEqual(bodies.at(-1).clientId, bodies.at(-2).clientId);
+});
+
+test("a text left behind is forgotten when the next message arrives: the same words later are another message", async () => {
+  const s = fresh();
+  await s.load();
+  s.input = "yes";
+  lost();
+  await s.send();
+  s.input = "yes, do it";
+  taken();
+  assert.equal(await s.send(), true);
+  assert.equal(kept(), 0);
+  s.input = "yes";
+  assert.equal(s.sending.p, undefined);
 });
 
 test("two tabs on the same long draft: an upload that fails in one never forgets what the other sent", async () => {
@@ -553,7 +612,7 @@ test("an upload that fails on Send again leaves the message unsure; on a first t
   assert.equal(t.sending.p?.state, "unsure");
   routes[UPLOAD] = refuse(500);
   await t.resend("p");
-  assert.deepEqual([t.sending.p?.state, saved.has("sent:p")], ["unsure", true]);
+  assert.deepEqual([t.sending.p?.state, kept()], ["unsure", 1]);
 });
 
 test("browser storage full: a draft that would come back without its id isn't sent, and Retry sends it once there is room", async () => {
@@ -583,7 +642,7 @@ test("once it arrived the draft leaves the storage before its id: closed in betw
   taken();
   store.removeItem = (k) => { gone.push(k); remove(k); };
   try { await s.send(); } finally { store.removeItem = remove; }
-  assert.deepEqual(gone.filter((k) => /^(draft|sent):/.test(k)), ["draft:p", "sent:p"]);
+  assert.deepEqual(gone.filter((k) => /^(draft|sent):/.test(k)).map((k) => k.split(":")[0]), ["draft", "sent"]);
 });
 
 test("Send again stops before botd forgets the id: it would make a second message", async () => {

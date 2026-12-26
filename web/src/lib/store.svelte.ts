@@ -57,7 +57,7 @@ const status = (err: unknown) => (err as { status?: number })?.status;
 export const MAX_TEXT = 100_000;
 /** A message on its way, or why it didn't go: "busy" while the request is out; "failed" refused for sure (4xx),
  *  Retry; "unsure" no answer came, it may have arrived: check the chat first; "toolong" never sent (over 10 MB even as a file). A text over MAX_TEXT goes as a .txt: `path` is its upload, kept for a retry. */
-export type Sending = { text: string; state: "busy" | "failed" | "unsure" | "toolong"; error: string; clientId?: string; thread?: number; project?: string; path?: string; name?: string; /** the first try */ at?: number };
+export type Sending = { text: string; state: "busy" | "failed" | "unsure" | "toolong"; error: string; clientId?: string; thread?: number; project?: string; path?: string; name?: string; /** the first try */ at?: number; /** this try */ by?: string };
 /** `wait`: why it can't run yet; shown in place of the label. */
 export type ToastAction = { label: string; run: () => void; wait?: () => string };
 /** A project's workflow sent to run, until the server took it: kept here because its page may close meanwhile. `plan`: its steps;
@@ -909,8 +909,10 @@ export class Store {
   draftOf = (id: string | null) => (id ? this.inputs[id] ?? ls.get(`draft:${id}`) ?? "" : "");
   setDraft(id: string, v: string) {
     this.inputs[id] = v;
+    const was = this.sending[id];
+    if (was?.state === "unsure") this.#keep(id, was); // another tab may have dropped it, with the stored draft that comes back now
     ls.set(`draft:${id}`, v || null);
-    if (!v.trim() && this.sending[id]?.state !== "busy") ls.set(`sent:${id}`, null); // emptied: what comes next is another message
+    if (!v.trim() && was?.state !== "busy") this.#drop(id); // emptied: what comes next is another message
     this.#settle(id);
   }
   /** The draft may have changed: an error about another text goes, and the warning of this one comes. */
@@ -919,18 +921,29 @@ export class Store {
     if (old?.state !== "busy" && !(old?.state === "unsure" && old.text === this.draftOf(id).trim())) delete this.sending[id];
     this.#recall(id);
   }
-  /** `sent:<bot>` is the message whose answer this browser still waits for, written before it goes. If it is the draft, the draft is unsure:
-   *  also after the app was closed, or in another tab. */
+  /** `sent:<bot>:<text>` is a message whose answer this browser still waits for, written before it goes. If it is the draft, the draft is unsure:
+   *  also after the app was closed, or in another tab. One for each text, so two tabs with two messages never write over each other. */
+  #sent = (id: string, text: string) => `sent:${id}:${sum(text)}`;
   #recall(id: string) {
-    const text = this.draftOf(id).trim(), s = this.sending[id]?.state, raw = text && s !== "busy" && s !== "unsure" && ls.get(`sent:${id}`); // over "failed" too: another tab may have sent it since
+    const text = this.draftOf(id).trim(), s = this.sending[id]?.state, raw = text && s !== "busy" && s !== "unsure" && ls.get(this.#sent(id, text)); // over "failed" too: another tab may have sent it since
     if (!raw) return;
     try {
-      const { sum: of, ...sent } = JSON.parse(raw);
-      if (of === sum(text)) this.sending[id] = { ...sent, text, state: "unsure", error: UNSURE };
+      const sent = JSON.parse(raw);
+      if (sent?.clientId) this.sending[id] = { ...sent, text, state: "unsure", error: UNSURE };
     } catch { /* not ours */ }
   }
+  /** Not over the same words sent as another message, unless `over`. False: the draft would come back without its id, and go twice. */
+  #keep(id: string, { text, state, error, ...sent }: Sending, over = false) {
+    const key = this.#sent(id, text), mine = () => !!ls.get(key)?.includes(sent.clientId!);
+    if (over || mine() || ls.get(key) === null) ls.set(key, JSON.stringify(sent));
+    return mine() || ls.get(`draft:${id}`) === null;
+  }
   /** Forgets it if it is still this message (its clientId) or this very try (its `by`): another tab may have written since. */
-  #forget(id: string, mark: string) { if (ls.get(`sent:${id}`)?.includes(mark)) ls.set(`sent:${id}`, null); }
+  #forget(id: string, text: string, mark: string) { const key = this.#sent(id, text); if (ls.get(key)?.includes(mark)) ls.set(key, null); }
+  /** No draft is stored any more, so none can come back: nothing to wait for. A tab that still shows one writes it again (setDraft). */
+  #drop(id: string) {
+    try { for (let i = localStorage.length; i--;) { const k = localStorage.key(i)!; if (k.startsWith(`sent:${id}:`)) localStorage.removeItem(k); } } catch { /* not kept */ }
+  }
   // ---- Threads: which one shows alone, and where what you write goes ----
   fetchThreads = async (id = this.activeId) => {
     const list = id && await api.getThreads(id).catch(() => null); // a hint: without it the chat stays as it was
@@ -1119,12 +1132,9 @@ export class Store {
     const at = (prev?.clientId === clientId && prev.at) || Date.now();
     let { path, name } = prev ?? ({} as Sending);
     const by = newClientId(), maybe = prev?.state === "unsure"; // an earlier try may have arrived
-    // Before anything is awaited, so another tab on this draft takes the same id. False: the draft would come back without its id, and go twice.
-    const keep = () => {
-      ls.set(`sent:${id}`, JSON.stringify({ sum: sum(text), by, clientId, thread, project, path, name, at }));
-      return !!ls.get(`sent:${id}`)?.includes(clientId) || ls.get(`draft:${id}`) === null;
-    };
-    if (!keep()) {
+    const keep = (over: boolean) => this.#keep(id, { text, state: "busy", error: "", by, clientId, thread, project, path, name, at }, over);
+    // Before anything is awaited, so another tab on this draft takes the same id.
+    if (!keep(true)) {
       this.sending[id] = { text, state: maybe ? "unsure" : "failed", error: `Not sent${maybe ? " again" : ""}: this browser's storage is full, and the message could go twice. Clear another long draft, then try again. Your message is still here.`, clientId, thread, project, path, name, at };
       return false;
     }
@@ -1140,11 +1150,11 @@ export class Store {
         }
       } catch (err) {
         this.sending[id] = { text, state: maybe ? "unsure" : "failed", error: `Couldn't upload the text as a file: ${message(err)}. ${maybe ? "The first try may have arrived: check the chat. " : ""}Your message is still here.`, clientId, thread, project, at };
-        if (!maybe) this.#forget(id, by);
+        if (!maybe) this.#forget(id, text, by);
         return false;
       }
       this.sending[id] = { ...this.sending[id]!, path, name };
-      keep(); // with its file, for Send again
+      keep(false); // with its file, for Send again
       body = `Attachment: ${name}\nFile path: ${path}\nThis long text (over ${MAX_TEXT.toLocaleString("en")} characters) was sent as a text file. Start:\n${[...parts.text].slice(0, 300).join("")}`;
       body = joinDraft(body, parts.atts);
     }
@@ -1154,23 +1164,26 @@ export class Store {
       if (typeof m?.id !== "number" || m.botId !== id) throw new Error("no confirmation");
     } catch (err) {
       const s = status(err), refused = !!s && s < 500;
-      // botd has this id with another file: another tab's try got there first, so the message is there.
-      const there = s === 409 && /clientId/.test(message(err));
+      // botd has this id with other words, file or thread: most likely another tab's try, but only the user can tell.
+      const taken = s === 409 && /clientId/.test(message(err));
       // Refused now, but the first try may have arrived: still unsure.
-      if (!there) this.sending[id] = refused && maybe
+      this.sending[id] = taken
+        ? { text, state: "unsure", error: "Not sent: a try of this message is already in the chat, maybe from another tab. Check it: if your text isn't there, clear the field and write it again.", clientId, thread, project, path, name, at }
+        : refused && maybe
         ? { text, state: "unsure", error: `Couldn't send it again: ${message(err)}. The first try may have arrived: check the chat. Your message is still here.`, clientId, thread, project, path, name, at }
         : refused
         ? { text, state: "failed", error: `Couldn't send: ${message(err)}. Your message is still here.`, clientId, thread, project, path, name, at }
         : { text, state: "unsure", error: UNSURE, clientId, thread, project, path, name, at };
-      if (this.sending[id]!.state === "failed") this.#forget(id, by); // it never arrived
-      if (!there) return false;
+      if (this.sending[id]!.state === "failed") this.#forget(id, text, by); // it never arrived
+      return false;
     }
     delete this.sending[id];
     if (long) this.toast(`Text over ${MAX_TEXT.toLocaleString("en")} characters sent as a text file`);
     // Memory and storage apart: another tab may have written a new draft for this Bot meanwhile.
     if (this.inputs[id]?.trim() === text) delete this.inputs[id]; // then the field shows what storage holds
     if (ls.get(`draft:${id}`)?.trim() === text) ls.set(`draft:${id}`, null);
-    this.#forget(id, clientId); // after the draft: closed in between, it must not come back as a new one
+    // After the draft: closed in between, it must not come back as a new one.
+    if (ls.get(`draft:${id}`) === null) this.#drop(id); else this.#forget(id, text, clientId);
     // With everything shown the next message opens a new thread again; a thread shown alone keeps its own.
     const alone = id === this.activeId && this.only !== null;
     if (!alone && (again || this.toOf(id) === (thread ?? null))) this.setTo(id, null);

@@ -8,7 +8,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const free = () => new Promise((r) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });
 fs.cpSync(new URL("../dist", import.meta.url).pathname, web, { recursive: true });
 fs.mkdirSync(`${root}/bin`); fs.writeFileSync(`${root}/bin/claude`, `#!/bin/sh\nread -r l\ncase "$l" in *"stay busy"*) sleep 50;; esac\nprintf '{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}\\n'\n`, { mode: 0o755 });
-const port = await free(), fronts = []; while (fronts.length < 20) { const f = await free(); if (f !== port && !fronts.includes(f)) fronts.push(f); } // a port just closed may come again
+const port = await free(), fronts = []; while (fronts.length < 30) { const f = await free(); if (f !== port && !fronts.includes(f)) fronts.push(f); } // a port just closed may come again
 const direct = `http://127.0.0.1:${port}`;
 const botd = spawn(process.env.BOTD, [], { cwd: root, stdio: "ignore", env: { PATH: `${root}/bin:/usr/bin:/bin`, HOME: root, DATA_DIR: `${root}/data`, WORKSPACE_DIR: `${root}/ws`, WEB_DIR: web, LOAD_PROC_DIR: root,
   PORT: `${port}`, ALLOWED_HOSTS: ["127.0.0.1", ...fronts.map((f) => `127.0.0.1:${f}`)].join(), AUTH_PASSWORD: PASS, SCREENS: "off", RECALL: "off", BACKUP_HOURS: "0" } });
@@ -39,8 +39,8 @@ const get = async (p) => (await fetch(direct + p, { headers: auth })).json(), po
 for (let i = 0; i < 200 && !(await get("/api/bots").then((b) => b.length, () => 0)); i++) await sleep(50);
 const main = (await get("/api/bots"))[0].id;
 const db = new DatabaseSync(`${root}/data/app.sqlite`); db.exec("PRAGMA busy_timeout=5000");
-["Mara", "Developer", "Reviewer", "Architect", "Sysadmin", "Designer", "Business", "Personal", "Home"].forEach((n, i) => {
-  const id = `t000000${i}`; db.prepare("INSERT INTO bots (id,name,color,shape,harness,created_at) VALUES (?,?,'#4aa3ff','bean','claude',?)").run(id, n, Date.now());
+["Mara", "Developer", "Reviewer", "Architect", "Sysadmin", "Designer", "Business", "Personal", "Home", "Archivist", "Gardener"].forEach((n, i) => {
+  const id = `t${`${i}`.padStart(7, "0")}`; db.prepare("INSERT INTO bots (id,name,color,shape,harness,created_at) VALUES (?,?,'#4aa3ff','bean','claude',?)").run(id, n, Date.now());
   fs.mkdirSync(`${root}/data/bots/${id}`, { recursive: true }); fs.writeFileSync(`${root}/data/bots/${id}/MEMORY.md`, `# ${n}\n`);
 });
 db.close();
@@ -142,16 +142,31 @@ const sections = {
   })),
   /** Browser storage full: the id can't be kept, so the message doesn't go; with room again Retry sends it, once. */
   async full() {
-    const n = await line(), p = await open(n), box = p.locator(".composer textarea"), text = "only once, full", copies = async () => (await get("/api/bots/t0000005/messages")).filter((m) => m.role === "user" && m.text === text).length;
-    await chat(p, "Designer"); await box.fill(text);
+    const n = await line(), p = await open(n), box = p.locator(".composer textarea"), text = "only once, full", copies = async () => (await get("/api/bots/t0000009/messages")).filter((m) => m.role === "user" && m.text === text).length;
+    await chat(p, "Archivist"); await box.fill(text);
     await p.evaluate(() => { let s = "x".repeat(1 << 20), i = 0; while (s) try { localStorage.setItem(`fill${i++}`, s); } catch { s = s.slice(s.length >> 1 || 1); } });
     await p.locator(".send").tap();
     ok(await within(5000, () => p.getByText("storage is full").isVisible()) !== null && (await box.inputValue()) === text && (await copies()) === 0, `full: it says why, keeps the text and sends nothing (${await copies()} on the server)`); await shot(p, "10-full");
     await p.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("fill")).forEach((k) => localStorage.removeItem(k)));
     n.mode = "lost"; await p.getByRole("button", { name: "Retry" }).tap({ timeout: 3000 }).catch(() => {}); await within(10_000, async () => (await copies()) === 1);
-    n.mode = "ok"; const q = await p.context().newPage(); await p.close(); await q.goto(n.base); await q.locator(".bot-row").first().waitFor(); await chat(q, "Designer");
+    n.mode = "ok"; const q = await p.context().newPage(); await p.close(); await q.goto(n.base); await q.locator(".bot-row").first().waitFor(); await chat(q, "Archivist");
     await q.getByRole("button", { name: "Send again" }).tap({ timeout: 5000 }).catch(() => {});
     ok(await within(10_000, async () => (await q.locator(".composer textarea").inputValue()) === "") !== null && (await copies()) === 1, `full: with room again, closed and opened: ${await copies()} on the server`);
+    await q.context().close();
+  },
+  /** Two tabs, one Bot: a long text still uploads in the first while the second sends another message, whose answer is lost. Neither goes twice. */
+  async tabs() {
+    const n = await line(), a = await open(n), mine = async () => (await get("/api/bots/t0000010/messages")).filter((m) => m.role === "user"), copies = async (s) => (await mine()).filter((m) => m.text.includes(s)).length;
+    const b = await a.context().newPage(); await b.goto(n.base); await b.locator(".bot-row").first().waitFor(); await chat(a, "Gardener"); await chat(b, "Gardener");
+    let free; const held = new Promise((r) => (free = r)); await a.route("**/attachments?**", async (r) => { await held; await r.continue(); });
+    const box = b.locator(".composer textarea"); await a.locator(".composer textarea").fill("a long one ".repeat(10_000)); await sleep(300); await a.locator(".send").tap(); await sleep(300);
+    await box.fill("a short one"); n.mode = "lost"; await b.locator(".send").tap();
+    ok(await within(35_000, () => b.locator(".send-error").isVisible()) !== null && (await copies("a short one")) === 1, "tabs: the second's message is there, its answer is lost");
+    n.mode = "ok"; free(); ok(await within(10_000, async () => (await copies("a long one")) === 1) !== null, "tabs: then the first's goes, once uploaded"); await sleep(500);
+    const q = await a.context().newPage(); await a.close(); await b.close(); await q.goto(n.base); await q.locator(".bot-row").first().waitFor(); await chat(q, "Gardener");
+    ok(await within(5000, () => q.getByText("Not sure it was sent").isVisible()) !== null && (await q.locator(".send").isDisabled()) && (await q.locator(".composer textarea").inputValue()) === "a short one", "tabs: closed and opened, the second's is still not sure");
+    await q.getByRole("button", { name: "Send again" }).tap({ timeout: 3000 }).catch(() => q.locator(".send").tap({ timeout: 3000 })).catch(() => {}); await within(10_000, async () => (await q.locator(".composer textarea").inputValue()) === ""); await sleep(500);
+    ok((await mine()).length === 2, `tabs: one copy of each (${(await mine()).length} messages on the server)`);
     await q.context().close();
   },
   /** The same from every view: what has no answer yet holds Update wherever you go, is still there when you come back, and goes again only once. */
