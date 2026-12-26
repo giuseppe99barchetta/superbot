@@ -31,6 +31,7 @@
   import Deliveries from "./Deliveries.svelte";
   import Icon from "./Icon.svelte";
   import Notes from "./Notes.svelte";
+  import OfficeLook from "./OfficeLook.svelte";
   import OfficeSay from "./OfficeSay.svelte";
   import QuestionCard from "./QuestionCard.svelte";
   import RunActs from "./RunActs.svelte";
@@ -296,6 +297,7 @@
         {#if active}<dt>Last activity</dt><dd>{hhmm(active)}</dd>{/if}
       </dl>{/if}
       {#if !me.of && (gone || !fell.length)}{@render day()}{/if}
+      {#if !gone && !me.of}{#key own}<OfficeLook bot={b} />{/key}{/if}
       {#if !gone && (!me.of || me.place)}<form class="nick" onsubmit={(e) => { e.preventDefault(); void rename(nick.trim()); }}>
         <label for="of-nick">Name in the Office</label>
         <input class="input" id="of-nick" maxlength="40" autocomplete="off" placeholder="None" aria-invalid={!!refused} aria-describedby="of-nick-h" bind:value={nick} oninput={() => { refused = ""; }} />

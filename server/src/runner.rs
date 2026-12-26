@@ -485,7 +485,7 @@ impl App {
         self.waiters.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// What the user's own pages see: `bot_view`, when the user last looked at the chat, and the person's name. A Bot is told neither:
+    /// What the user's own pages see: `bot_view`, when the user last looked at the chat, the person's name and its look. A Bot is told none of them:
     /// it is asked by its own name, another one would only mislead.
     pub fn user_view(&self, b: &Bot) -> Value {
         self.user_view_in(&self.state(), b)
@@ -494,6 +494,7 @@ impl App {
     fn user_view_in(&self, st: &State, b: &Bot) -> Value {
         let mut v = self.bot_view_in(st, b);
         v["person"] = json!(b.person);
+        v["look"] = json!(b.look);
         v["people"] = b.people.as_deref().and_then(|p| serde_json::from_str(p).ok()).unwrap_or_else(|| json!({}));
         // The titles are the user's words, as in the list of threads.
         for x in v["aside"].as_array_mut().into_iter().flatten() {

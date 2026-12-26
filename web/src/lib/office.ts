@@ -5,7 +5,7 @@ import type { Bot, Day, Task, TaskStatus } from "./types.ts";
 import type { Place, RoomId, Seat } from "./officemap.ts";
 import { hhmm, shortly } from "./format.ts";
 import { nameFor } from "./names.ts";
-import { CUTS } from "./officeart.ts";
+import { CUTS, wears } from "./officeart.ts";
 
 /** [on the bubble, in the card] */
 export const STATES = {
@@ -79,9 +79,12 @@ export function crew(bots: Pick<Bot, "id">[], work: Record<string, Job[]>, was: 
 /** The full staff's names and looks: each its own, the same every time. What the user named comes first, and the Bots themselves keep what they have. */
 function cast(people: Body[], bots: Bot[]) {
   const names = bots.flatMap((b) => [b.name, ...(b.person ? [b.person] : []), ...Object.values(b.people ?? {})]), looks = new Set(bots.map((b) => b.color.toLowerCase() + b.shape)), cuts = Object.keys(CUTS);
+  const worn = new Set(bots.map((b) => b.color.toLowerCase() + wears(b)[0])); // what the Bots really wear: a look the user chose doesn't change who else has which, but for who had that one
   for (const x of people.filter((x) => x.place).sort((a, b) => a.place! - b.place!)) { // by place: who comes only with a job changes nobody else's
     const at = cuts.indexOf(x.shape) + x.place! - 1, color = x.color.toLowerCase(); // the colour stays the Bot's: whose they are
     x.shape = cuts.map((_, i) => cuts[(at + i) % cuts.length]).find((c) => !looks.has(color + c)) ?? cuts[at % cuts.length]; looks.add(color + x.shape);
+    if (worn.has(color + x.shape)) x.shape = [...bots.filter((b) => b.color.toLowerCase() === color).map((b) => b.shape), ...cuts].find((c) => !worn.has(color + c)) ?? x.shape; // it takes the one that Bot left
+    worn.add(color + x.shape);
     if (!(x.person = x.people?.[x.place!] ?? null)) names.push((x.person = nameFor(x.id, deptOf(x), names)));
   }
 }
@@ -105,7 +108,7 @@ export function staff(bots: Bot[], d: Data, was?: Crew): Pick<View, "people" | "
     for (const x of l) {
       const first = x.n === 1, asks = x.cards.length > 0 || (first && nobody), unread = first ? Math.max(0, b.active - Math.max(all.length + (all.length && !x.job ? 1 : 0), asks ? 0 : 1)) : 0; // counted, but not read yet: only at work
       const id = first ? b.id : `${b.id}#${x.n}`;
-      people.push(first ? b : { ...b, id, of: b.id, ...(full ? { place: x.n } : { n: x.n }) });
+      people.push(first ? b : { ...b, id, of: b.id, ...(full ? { place: x.n, look: null } : { n: x.n }) });
       st[id] = { ...statusOf(b, d, { job: x.job, last: full ? did[b.id].filter((o) => o.row === x.n - 1 && o.job.end !== null && !d.now.gone.includes(o.job)).map((o) => o.job).sort((p, q) => q.end! - p.end!)[0] : first ? d.now.bots[b.id]?.last : undefined, first, busy: !!x.job || (first && (all.length ? b.active > all.length : b.working || b.active > 0)), alone: l.length === 1 && !more.length, asks, at: x.at, others: first ? [...more, ...Array<State>(unread).fill("working")] : [], own: (run) => (l.find((y) => y.job && runOf(y.job, b) === run) ?? l[0]) === x }), cards: x.cards };
     }
   }

@@ -91,6 +91,8 @@ static WEB_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 const COLORS: [&str; 11] = ["#f5f5f5", "#9a6b3f", "#e5484d", "#e8702e", "#e9a23b", "#4cc06a", "#4fb5a5", "#3b82f6", "#8b5cf6", "#e64a9c", "#7a7a7a"];
 const SHAPES: [&str; 12] = ["waddle", "drop", "cloud", "bean", "onigiri", "peanut", "pebble", "square", "jelly", "gem", "gear", "heart"];
+/// How many pairs of skin and hair colour the Office draws: `TONES` in web/src/lib/officeart.ts, which only grows at its end.
+const TONES: usize = 12;
 
 fn env(key: &str, default: &str) -> String {
     std::env::var(key).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| default.into())
@@ -683,6 +685,14 @@ fn bot_patch(v: &Value) -> Res<BotPatch> {
         Value::Null => {}
         Value::String(n) if n.chars().count() <= 40 && !n.chars().any(char::is_control) => p.person = Some(Some(n.trim().to_string()).filter(|n| !n.is_empty())),
         _ => return Err(bad("A person's name is up to 40 characters on one line")),
+    }
+    // `gem.3`, written in one way only: a haircut, the avatars' list, and the place of a pair in the page's.
+    match &v["look"] {
+        Value::Null if v.get("look").is_some() => p.look = Some(None),
+        Value::Null => {}
+        Value::String(l) if l.is_empty() => p.look = Some(None),
+        Value::String(l) if l.split_once('.').is_some_and(|(cut, tone)| SHAPES.contains(&cut) && (0..TONES).any(|n| tone == n.to_string())) => p.look = Some(Some(l.clone())),
+        _ => return Err(bad("Unknown look")),
     }
     // With a place the name is of one more of its staff: the Bot itself has the first.
     if let Some(n) = v.get("place") {

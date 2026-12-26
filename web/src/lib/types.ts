@@ -25,6 +25,7 @@ export interface Bot {
   profile?: string | null; // context profile; null or absent = full
   person?: string | null; // its name in the Office, next to `name`; an older server leaves it out
   people?: Record<string, string>; // the names given to the others of its staff there, by place from 2; an older server leaves it out
+  look?: string | null; // how its person looks there, `gem.3`; null: as its avatar and id have it; an older server leaves it out
   connectors?: boolean; // may use the AI account's connectors; an older server leaves it out
   primary: boolean;
   hidden: boolean;

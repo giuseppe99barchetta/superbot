@@ -1,6 +1,6 @@
 # 0030: The Office
 
-Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot; what failed; how long; unread replies; follow a request; wall mode; meetings; dismissing what failed; one person for each job), 2026-12-26 (the "View" menu, the tree, the sounds). Status: proposed (prototype). Off by default.
+Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot; what failed; how long; unread replies; follow a request; wall mode; meetings; dismissing what failed; one person for each job), 2026-12-26 (the "View" menu, the tree, the sounds; the look of a person). Status: proposed (prototype). Off by default.
 
 ## Context
 
@@ -23,6 +23,11 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
 - **It draws only when needed**: 30 frames a second while somebody walks, 8 while somebody works, 2 when all rest, none when hidden, closed, offline or in low power.
 - **Rooms come from the Bot's name and the primary flag**, so new or renamed Bots find a desk. No match: the open space.
 - **A Bot can have a person's name, in here only** ("Ada · Developer"): `bots.person`, a column an older version ignores. The Bot's own `name` stays what the others, the memory and the tasks use, and a Bot's token neither changes `person` nor reads it. The user types it in the card or takes one at random from a list in the page (`lib/names.ts`); nobody gets one unasked.
+- **You can choose how a Bot's person looks, in here only** (2026-12-26): in its card one of 12 haircuts with their clothes and one of 12 pairs of skin and hair colour, at once in the scene; or one by chance, or its first look again. `bots.look` holds it (`gem.3`: a haircut and the place of a pair), empty until you choose; an older version ignores the column, but doesn't restore a backup made after it.
+  - **The rest keeps its meaning**: the colour of the clothes is the Bot's, what it wears on top is the room's, and the avatar elsewhere stays. Skin and hair come in pairs, so the hair always stands out from the face.
+  - **The server takes only what is on its lists**, and only from the user; a Bot's token doesn't read it. The page draws a look it doesn't know as if there were none. New pairs go at the end of `TONES`, in the page and in the server: a saved look keeps the place of its pair.
+  - **It is the look of the Bot itself**, and of one more of it for each job. The others of the full staff keep theirs, and have none to choose; only the one who had the haircut you took gets another, first of all the one the Bot left, so no two of a colour have the same.
+  - Two Bots may look the same: the name and the colour tell them apart.
 - **You act from the card, never from the drawing** (2026-12-25: until then the Office was read-only and sent you to the Bridge). In a Bot's card you answer what it asks, write to it, attach a file, stop its run and see its screen. No second set of rules: the questions are `QuestionCard`, the notes and Stop are the Bridge's (`RunActs`), a message is the draft of the Bot's chat, sent by `store.send`.
   - **A tap on a person only opens the card.** Approve is a button and always asks first, with the whole text, as everywhere. For 0.4 s after the card opens, or after a question or a job comes or goes, its answers, Send and Stop do nothing: the second tap of a double tap lands on nothing.
   - **What you write goes where the card says before you send it**: to a Bot at work a note to that run, each of its runs with its own; to a Bot at rest a message, which answers its open question if there is one. Words that were there before the question came don't answer it. A Bot that can't take a note while another job waits for it gets a message too, and so does one at work that has a draft of yours.

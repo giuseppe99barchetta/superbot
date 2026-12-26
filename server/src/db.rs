@@ -24,6 +24,8 @@ pub struct Bot {
     pub person: Option<String>,
     /// The names the user gave to the others of its staff (ADR 0030): `{"2": name}`, by place.
     pub people: Option<String>,
+    /// How its person looks in the Office (ADR 0030): `gem.3`, a haircut and a pair of skin and hair colour; None = automatic.
+    pub look: Option<String>,
     /// May use the connectors of the user's AI account (mail, calendar, home).
     pub connectors: bool,
     #[serde(skip)]
@@ -413,6 +415,7 @@ pub struct BotPatch {
     pub person: Option<Option<String>>,
     /// (place, name) of one of its staff.
     pub mate: Option<(i64, Option<String>)>,
+    pub look: Option<Option<String>>,
     pub connectors: Option<bool>,
     pub session_id: Option<Option<String>>,
     pub hidden: Option<bool>,
@@ -437,6 +440,7 @@ fn bot_row(r: &Row) -> rusqlite::Result<Bot> {
         profile: r.get("profile")?,
         person: r.get("person")?,
         people: r.get("people")?,
+        look: r.get("look")?,
         connectors: r.get("connectors")?,
         session_id: r.get("session_id")?,
         primary: r.get("primary_bot")?,
@@ -1292,7 +1296,8 @@ impl Db {
         let _ = c.execute("ALTER TABLE bots ADD COLUMN profile TEXT", []);
         let _ = c.execute("ALTER TABLE bots ADD COLUMN person TEXT", []); // an older version doesn't look at it
         let _ = c.execute("ALTER TABLE bots ADD COLUMN people TEXT", []); // nor at this
-        c.prepare("SELECT person, people FROM bots LIMIT 0")?;
+        let _ = c.execute("ALTER TABLE bots ADD COLUMN look TEXT", []); // nor at this
+        c.prepare("SELECT person, people, look FROM bots LIMIT 0")?;
         // On for the Bots that were there, and for one an older version makes: they had them. `create_bot` turns it off.
         let _ = c.execute("ALTER TABLE bots ADD COLUMN connectors INTEGER NOT NULL DEFAULT 1", []);
         c.prepare("SELECT connectors FROM bots LIMIT 0")?;
@@ -1590,6 +1595,7 @@ impl Db {
             }
             .unwrap();
         }
+        if let Some(v) = p.look { set("look", &v) }
         if let Some(v) = p.connectors { set("connectors", &v) }
         if let Some(v) = p.session_id { set("session_id", &v) }
         if let Some(v) = p.hidden { set("hidden", &v) }
@@ -4819,6 +4825,55 @@ mod tests {
             let db = Db::open(&path).unwrap();
             let on = |id: &str| db.bot(id).unwrap().connectors;
             assert!(!on(&new) && !on("was") && on("by-the-old-version"));
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// A database of a version before `bots.look`, with Bots, names, chats and routines in it: nothing changes but the new column, empty.
+    /// The next start changes nothing, and the version before still reads, changes and adds Bots.
+    #[test]
+    fn a_look_is_added_to_a_full_database_and_nothing_else_changes() {
+        let path = std::env::temp_dir().join(format!("botd-look-{}.sqlite", std::process::id()));
+        let rows = |c: &Connection, sql: &str| -> Vec<Vec<rusqlite::types::Value>> {
+            let mut q = c.prepare(sql).unwrap();
+            let n = q.column_count();
+            q.query_map([], |r| (0..n).map(|i| r.get(i)).collect()).unwrap().collect::<Result<_, _>>().unwrap()
+        };
+        const OLD: &str = "id, name, color, shape, harness, model, effort, profile, person, people, connectors, session_id, primary_bot, hidden, unread, created_at";
+        for schema in [include_str!("../tests/old_schema.sql"), include_str!("../tests/release_schema.sql")] {
+            let _ = std::fs::remove_file(&path);
+            Connection::open(&path).unwrap().execute_batch(schema).unwrap();
+            // As the version before this left it.
+            drop(Db::open(&path).unwrap());
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(
+                r#"ALTER TABLE bots DROP COLUMN look;
+                WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40)
+                  INSERT INTO bots (id, name, color, shape, harness, person, people, hidden, connectors, created_at)
+                  SELECT 'b' || i, 'Same', '#3b82f6', iif(i % 7, 'gem', 'not-a-shape'), 'claude', iif(i % 3, 'Ada ' || i, NULL), iif(i % 4, '{"2":"Gino"}', NULL), i % 2, i % 2, i FROM n;
+                INSERT INTO messages (bot_id, role, text, created_at) SELECT id, 'user', 'hello ' || id, created_at FROM bots;
+                INSERT INTO routines (id, bot_id, name, cron, instruction, created_at) SELECT 'r' || id, id, 'x', '0 9 * * *', 'y', 1 FROM bots;"#,
+            )
+            .unwrap();
+            let all = |c: &Connection| [format!("SELECT {OLD} FROM bots ORDER BY id"), "SELECT id, bot_id, role, text, created_at FROM messages ORDER BY id".into(), "SELECT * FROM routines ORDER BY id".into()].map(|q| rows(c, &q));
+            let was = all(&c);
+            assert!(was[0].len() >= 40 && was[1].len() >= 40);
+            drop(c);
+            for _ in 0..2 {
+                let db = Db::open(&path).unwrap();
+                assert_eq!(all(&db.c()), was);
+                assert!(db.bots().iter().all(|b| b.look.is_none()));
+            }
+            let db = Db::open(&path).unwrap();
+            db.update_bot("b1", BotPatch { look: Some(Some("gem.3".into())), ..Default::default() });
+            // The version before: it names its columns, and doesn't know this one.
+            db.c().execute("INSERT INTO bots (id, name, color, shape, harness, created_at) VALUES ('old', 'Old', '', '', 'claude', 1)", []).unwrap();
+            db.c().execute("UPDATE bots SET person = 'Eve' WHERE id = 'b1'", []).unwrap();
+            drop(db);
+            let db = Db::open(&path).unwrap();
+            let b = db.bot("b1").unwrap();
+            assert_eq!((b.look.as_deref(), b.person.as_deref(), b.shape.as_str()), (Some("gem.3"), Some("Eve"), "gem"));
+            assert!(db.bot("old").unwrap().look.is_none() && db.bot("b2").unwrap().look.is_none());
         }
         std::fs::remove_file(&path).unwrap();
     }

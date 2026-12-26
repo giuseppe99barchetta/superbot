@@ -10282,6 +10282,33 @@ fn a_person_name_is_the_users_and_only_for_show() {
     assert_eq!((shown(&a)["people"].clone(), shown(&b)["people"].clone()), (json!({ "3": "Rosa" }), json!({})));
 }
 
+/// ADR 0030: how a person looks in the Office is the user's to choose, from the lists only, and a Bot isn't told.
+#[test]
+fn a_look_is_the_users_and_only_from_the_lists() {
+    let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let (a, b) = (s.bot("Ann"), s.bot("Ben"));
+    let bearer = bot_auth(&s);
+    let set = |s: &Server, bot: &str, v: Value| s.http("PATCH", &format!("/api/bots/{bot}"), json!({ "look": v })).0;
+    let shown = |s: &Server, bot: &str| s.json("GET", "/api/bots", Value::Null).as_array().unwrap().iter().find(|x| x["id"] == json!(bot)).unwrap().clone();
+    let before = shown(&s, &a);
+    assert!(before["look"].is_null(), "automatic until the user chooses");
+    assert_eq!((set(&s, &a, json!("gem.3")), set(&s, &b, json!("gem.3")), set(&s, &b, json!("bean.11"))), (200, 200, 200), "two the same are allowed");
+    for wrong in [json!("gem"), json!("gem."), json!(".3"), json!("gem.12"), json!("gem.-1"), json!("gem.03"), json!("gem.+3"), json!("gem.3 "), json!("Gem.3"), json!("gem.3.1"), json!("wig.3"), json!("<b>.3"), json!(3), json!(["gem.3"]), json!(true)] {
+        assert_eq!(set(&s, &a, wrong.clone()), 400, "{wrong}");
+    }
+    assert_eq!(s.http_as("PATCH", &format!("/api/bots/{a}"), &bearer, json!({ "look": "bean.1" })).0, 403, "a Bot can't");
+    for path in ["/api/bots", "/api/state"] {
+        assert!(s.http("GET", path, Value::Null).1.contains("gem.3"), "{path}: the user's page has it");
+        assert!(!s.http_as("GET", path, &bearer, Value::Null).1.contains("gem.3"), "{path}: a Bot isn't told");
+    }
+    assert_eq!(s.http("PATCH", &format!("/api/bots/{a}"), json!({ "person": "Ada" })).0, 200);
+    s.restart("TERM");
+    let now = shown(&s, &a);
+    assert_eq!((&now["look"], &now["person"], &now["shape"], &now["color"]), (&json!("gem.3"), &json!("Ada"), &before["shape"], &before["color"]), "kept, and the avatar is as it was");
+    assert_eq!((set(&s, &a, json!(null)), set(&s, &b, json!(""))), (200, 200));
+    assert!(shown(&s, &a)["look"].is_null() && shown(&s, &b)["look"].is_null());
+}
+
 /// ADR 0030: a failure taken out of the Office is marked for every page, also after a restart; the task and the chat stay, and a new failure isn't.
 #[test]
 fn a_failure_is_dismissed_by_the_user_only_and_nothing_is_lost() {

@@ -2,8 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { at, jobs } from "./bridge.ts";
 import { botState } from "./store.svelte.ts";
-import { bubble, called, chatRuns, craft, crew, deptOf, DESKS, failures, festive, handOn, heard, HOLD, inFull, lasting, links, LONG, looks, named, needs, news, noteRun, passage, places, seating, staff, STATES, turned, urgent, wake, whose, word, type Data, type Status } from "./office.ts";
-import { sign } from "./officeart.ts";
+import { bubble, called, chatRuns, craft, crew, deptOf, DESKS, failures, festive, handOn, heard, HOLD, inFull, lasting, links, LONG, looks, named, needs, news, noteRun, passage, places, seating, staff, STATES, turned, urgent, wake, whose, word, type Body, type Data, type Status } from "./office.ts";
+import { CUTS, sign, TONES, wears } from "./officeart.ts";
 import { Chime } from "./officesound.ts";
 import { build, route, type Seat, type Place } from "./officemap.ts";
 import type { Bot, Day, Task } from "./types.ts";
@@ -226,6 +226,19 @@ test("the full staff: so many people of each Bot, all with a name and a look of 
   const mine = staff(TEN, { ...d, bots: TEN.map((b) => (b.id === "Developer" ? { ...b, person: more[0].person, people: { 2: "Bobby" } } : b)) }).people; assert.notEqual(mine[1].person, more[0].person, "a name the user gave is nobody else's");
   assert.equal(staff([{ ...TEN[3], people: { 2: "Bobby" } }], d).people[1].person, "Bobby"); assert.equal(staff(TEN, { ...d, staff: 4 }).people.length, 40); assert.equal(staff(TEN, { ...d, staff: 0 }).people.length, 10);
   assert.deepEqual(staff(TEN, { ...d, staff: 4 }).people.filter((x) => (x.place ?? 1) < 4), v.people, "a place more changes nobody");
+});
+test("a look the user chose: the Bot's own, and its other people for each job; of the full staff only who had it changes", () => {
+  const auto = wears(TEN[3]), dev = (look: string | null, o: Partial<Bot> = {}) => TEN.map((b) => (b.id === "Developer" ? { ...b, ...o, look } : b)); assert.equal(auto[0], "gem"); assert.deepEqual(wears({ ...TEN[3], look: "bean.11" }), ["bean", 11]);
+  for (const odd of [undefined, null, "", "gem", "gem.", "gem.99", "gem.-1", "gem.length", "wig.3", "constructor.3", "toString.0"]) assert.deepEqual(wears({ ...TEN[3], look: odd }), auto, `not known: ${odd}`);
+  for (const [says] of Object.values(CUTS).map((c) => [`${c.says}, ${c.top}`])) assert.equal(Object.values(CUTS).filter((c) => `${c.says}, ${c.top}` === says).length, 1, says); assert.equal(new Set(TONES.map((t) => t[2])).size, TONES.length, "each has words of its own");
+  const two = [task({ startedAt: T - 9000 }), task({ id: 2, startedAt: T - 8000 })]; assert.deepEqual(team(bot({ active: 2, look: "gem.3" }), two).people.map((x) => wears(looks(x))), [["gem", 3], ["gem", 3]], "one more of it looks the same");
+  const cut = (x: Body) => x.color.toLowerCase() + wears(x)[0], at = (bots: Bot[], n: number) => staff(bots, data(bots, [], { staff: n })).people;
+  for (const n of [2, 3, 4]) { const was = at(TEN, n); for (const c of Object.keys(CUTS)) for (const t of [0, 11]) {
+    const now = at(dev(`${c}.${t}`), n), other = now.filter((x, i) => x.of && cut(x) !== cut(was[i])); assert.equal(new Set(now.map(cut)).size, 10 * n, `${n} ${c}: nobody looks like another of the same colour`);
+    assert.deepEqual(wears(now.find((x) => x.id === "Developer")!), [c, t]); assert.ok(other.length <= 1 && other.every((x) => x.of === "Developer" && wears(x)[0] === "gem"), `${n} ${c}: who had it takes the one it left`);
+    assert.deepEqual(now.map((x) => x.person), was.map((x) => x.person), "the names stay");
+  } }
+  const same = TEN.map((b, i) => ({ ...b, color: "#3b82f6", look: i < 3 ? `${["heart", "waddle", "pebble"][i]}.1` : null })).slice(0, 4); assert.equal(new Set(at(same, 3).map(cut)).size, 12, "four Bots of one colour, 12 people, 12 haircuts");
 });
 test("the full staff: who has a job keeps it when another's ends, also after a reload; the last job is of who did it", () => {
   const b = bot({ active: 2 }), two = [task({ startedAt: T - 9000 }), task({ id: 2, startedAt: T - 8000 })], o = { staff: 3, doing: { 1: doing("testing"), 2: doing("coding") } }, v = team(b, two, o);
