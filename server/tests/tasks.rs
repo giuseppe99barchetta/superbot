@@ -1422,6 +1422,30 @@ fn one_run_of_a_bot_has_the_screen() {
     let _ = std::fs::remove_file("/tmp/.X11-unix/X971");
 }
 
+/// botd's end, clean or not, takes its screens along: nothing else would, outside a service manager.
+#[test]
+fn a_screen_ends_with_botd() {
+    for signal in ["TERM", "KILL"] {
+        let dir = new_dir();
+        fake_screen_tools(&dir);
+        for name in ["openbox", "dbus-daemon", "voxl"] {
+            fake_bin(&dir, name, r#"echo $$ >> "$FAKE_DIR/screen-pids"; exec sleep 100"#);
+        }
+        let mut s = Server::with(dir, &[("SCREENS", "on"), ("SCREEN_BASE", "950"), ("MAX_SCREENS", "1")]);
+        let a = s.primary();
+        s.script(&a, "botctl screen true; say ok");
+        s.user(&a, "go");
+        s.idle();
+        until("the screen's programs", || s.read("screen-pids").lines().count() == 3);
+        let left = || s.read("screen-pids").lines().filter(|p| Path::new(&format!("/proc/{p}")).exists()).count();
+        assert_eq!(left(), 3);
+        kill(signal, &s.child.id().to_string());
+        until("the end of the screen", || left() == 0);
+        s.child.wait().unwrap();
+        let _ = std::fs::remove_file("/tmp/.X11-unix/X951");
+    }
+}
+
 /// Without a session bus some programs start one that nobody ends: a run hears there is none, and a screen's is its own.
 #[test]
 fn a_run_never_looks_for_a_bus_to_start() {

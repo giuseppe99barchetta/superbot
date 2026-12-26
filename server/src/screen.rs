@@ -7,9 +7,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use crate::NoSecrets;
 use std::process::Stdio;
+use std::sync::{LazyLock, mpsc};
 use std::time::{Duration, Instant};
 use tokio::process::{Child, Command};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, oneshot};
 
 pub struct Screens {
     max: u16,
@@ -40,8 +41,34 @@ pub fn on_path(bin: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
 }
 
-fn spawn(cmd: &mut Command) -> std::io::Result<Child> {
-    cmd.no_secrets().stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).spawn()
+/// Starts a program that ends with botd, even one that crashes. The kernel sees to it when the *thread*
+/// that started the program ends, and tokio's come and go: one thread that never does starts them all.
+async fn spawn(cmd: &mut Command) -> std::io::Result<Child> {
+    type Job = Box<dyn FnOnce() + Send>;
+    static STARTER: LazyLock<mpsc::Sender<Job>> = LazyLock::new(|| {
+        let (tx, jobs) = mpsc::channel::<Job>();
+        std::thread::spawn(move || jobs.into_iter().for_each(|job| job()));
+        tx
+    });
+    cmd.no_secrets().stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+    let botd = std::process::id() as i32;
+    // SAFETY: only async-signal-safe calls between fork and exec.
+    unsafe {
+        cmd.pre_exec(move || match libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) {
+            0 if libc::getppid() == botd => Ok(()),
+            0 => Err(std::io::ErrorKind::Other.into()), // botd ended just before
+            _ => Err(std::io::Error::last_os_error()),
+        });
+    }
+    let mut cmd = std::mem::replace(cmd, Command::new(""));
+    let (tx, child) = oneshot::channel();
+    let runtime = tokio::runtime::Handle::current();
+    let job = move || {
+        let _in = runtime.enter();
+        let _ = tx.send(cmd.spawn());
+    };
+    let _ = STARTER.send(Box::new(job)); // refused, it drops `tx`: the next line tells
+    child.await.map_err(std::io::Error::other)?
 }
 
 /// The agent-browser session that belongs to a Bot.
@@ -121,7 +148,7 @@ impl Screens {
         let sock = PathBuf::from(format!("/tmp/.X11-unix/X{n}"));
         let _ = std::fs::remove_file(format!("/tmp/.X{n}-lock"));
         let _ = std::fs::remove_file(&sock);
-        s.procs.push(spawn(Command::new("Xvfb").args([&display, "-screen", "0", &format!("{}x24", self.size), "-nolisten", "tcp"]))?);
+        s.procs.push(spawn(Command::new("Xvfb").args([&display, "-screen", "0", &format!("{}x24", self.size), "-nolisten", "tcp"])).await?);
         for _ in 0..50 {
             if sock.exists() {
                 break;
@@ -134,8 +161,8 @@ impl Screens {
 
         let bus_path = self.run_dir.join(format!("bus-{n}"));
         let _ = std::fs::remove_file(&bus_path);
-        s.procs.push(spawn(Command::new("dbus-daemon").args(["--session", "--nofork", &format!("--address={bus}")]))?);
-        s.procs.push(spawn(Command::new("openbox").env("DISPLAY", &display).env("DBUS_SESSION_BUS_ADDRESS", &bus))?);
+        s.procs.push(spawn(Command::new("dbus-daemon").args(["--session", "--nofork", &format!("--address={bus}")])).await?);
+        s.procs.push(spawn(Command::new("openbox").env("DISPLAY", &display).env("DBUS_SESSION_BUS_ADDRESS", &bus)).await?);
         if on_path("voxl") {
             // voxl's own token login guards the stream; the proxy in front adds HTTPS.
             s.procs.push(spawn(
@@ -144,7 +171,7 @@ impl Screens {
                     .args(["--audio-enabled", "false", "--file-transfers", "none", "--enable-clipboard", "true"])
                     .env("DISPLAY", &display)
                     .env("VOXL_PASSWORD", &s.token),
-            )?);
+            ).await?);
         }
         Ok(s)
     }
@@ -245,5 +272,19 @@ impl Info {
             ("AGENT_BROWSER_ARGS", &"--start-maximized".to_string()),
         ];
         pairs.iter().map(|(k, v)| format!("{k}={v}\n")).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_program_outlives_the_thread_that_asked_for_it() {
+        let on = tokio::runtime::Handle::current();
+        let ask = move || on.block_on(spawn(Command::new("sleep").arg("20"))).unwrap();
+        let mut child = tokio::task::spawn_blocking(move || std::thread::spawn(ask).join().unwrap()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(child.try_wait().unwrap().is_none());
     }
 }
