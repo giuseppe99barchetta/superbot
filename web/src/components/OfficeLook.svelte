@@ -68,4 +68,5 @@
   input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; } canvas { width: 40px; height: 40px; max-width: 100%; object-fit: contain; image-rendering: pixelated; }
   p:not(.sr-only) { margin: 0; font-size: var(--t-sm); color: var(--fg-dim); overflow-wrap: anywhere; } p.bad:not(.sr-only) { color: var(--fail-ink); } .btn-ghost { margin-left: -10px; }
   @media (pointer: coarse) { :is(.btn, .btn-ghost) { min-height: var(--tap); } }
+  @media (forced-colors: active) { label { border-color: Canvas; } label:has(:checked) { border-color: Highlight; } } /* or every face has the edge of the chosen one */
 </style>
