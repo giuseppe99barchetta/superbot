@@ -70,7 +70,7 @@ for (const [W, H, phone, scheme] of [[1440, 900, false, "light"], [1440, 900, fa
   await p.locator(".nav-item[title=Workspace]").click();
 
   await step("Memory", async () => {
-    down = true; await tab("Memory"); await again.waitFor();
+    down = true; await tab("Memory"); if (phone) await p.locator(".workspace .bots button", { hasText: "Ada" }).click(); await again.waitFor();
     ok((await alert.innerText()).includes("The disk is busy") && await area.count() === 0, `${tag} memory not read: it says why`); await look("memory-error");
     await again.focus(); await p.keyboard.press("Enter"); await p.waitForTimeout(250);
     ok(await focused() === "Try again", `${tag} still failing: the focus stays on Try again`, await focused());
