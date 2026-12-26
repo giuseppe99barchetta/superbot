@@ -76,6 +76,7 @@ for (const [name, vp, mobile] of [["phone", { width: 440, height: 897 }, true], 
     // test
     await sec.getByPlaceholder(/Optional JSON/).fill('{"a":1}'); await sec.getByRole("button", { name: "Run test" }).click();
     await sec.getByText(/Started \(run #\d+\)/).waitFor();
+    await sec.locator(".wh-runs li").nth(2).waitFor(); // read again after that line
     ok(sent.some(([m, u, b]) => u === "/api/routines/r1/test" && JSON.parse(b).payload === '{"a":1}') && await sec.locator(".wh-runs li").first().innerText().then(t => /test/.test(t)), `${tag}: Test sends the payload and the run shows as test`);
     // revoke needs two clicks; rotate too
     const row = sec.locator(".wh-list li").first();
@@ -92,6 +93,7 @@ for (const [name, vp, mobile] of [["phone", { width: 440, height: 897 }, true], 
     ok(sent.some(([m, u]) => m === "DELETE" && u === "/api/webhooks/w0"), `${tag}: revoke after confirm`);
     // limit and errors
     for (let i = 0; i < 4; i++) { await sec.getByRole("button", { name: "Add webhook" }).click(); await sec.locator(".wh-new").waitFor(); await sec.getByRole("button", { name: "Done, hide them" }).click(); }
+    await sec.getByText(/At most 5/).waitFor(); // the list is read again after the new URL shows
     ok(await sec.getByRole("button", { name: "Add webhook" }).count() === 0 && /At most 5/.test(await sec.innerText()), `${tag}: no Add at 5`);
     // keyboard: Enter in the label never saves the routine
     ok(!sent.some(([m, u]) => m === "PATCH"), `${tag}: nothing saved the routine`);
