@@ -2292,8 +2292,9 @@ impl Server {
 
     /// Calls to the fake Bot API of this method, with their bodies.
     fn sent(&self, method: &str) -> Vec<Value> {
-        let log = self.read("curl-log");
-        log.lines().filter_map(|l| l.strip_prefix(&format!("{method} "))).map(|b| serde_json::from_str(b).unwrap()).collect()
+        let log = std::fs::read(self.dir.join("curl-log")).unwrap_or_default();
+        let whole = log.iter().rposition(|b| *b == b'\n').map_or(0, |n| n + 1); // the last line may still be on its way
+        String::from_utf8_lossy(&log[..whole]).lines().filter_map(|l| l.strip_prefix(&format!("{method} "))).map(|b| serde_json::from_str(b).unwrap()).collect()
     }
 }
 
