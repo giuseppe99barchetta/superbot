@@ -12179,6 +12179,24 @@ fn a_meeting_leads_to_no_other() {
     assert_eq!(x.meetings().len(), 1);
 }
 
+/// Nor when the request joins an earlier thread after it opened the meeting.
+#[test]
+fn a_request_that_changes_thread_keeps_its_meeting() {
+    let x = auto();
+    let s = &x.s;
+    let first = s.user(&x.a, "an earlier request");
+    s.idle();
+    let work = format!(r#"botctl delegate --repo {} --kind security Ben "do it" > /dev/null; say told"#, x.repo);
+    x.main_does(&format!(r#"case "$PROMPT" in *"hold one"*) botctl meeting Q? Ben Cat > /dev/null; botctl thread {first} > "$FAKE_DIR/moved" 2>&1;; esac; say ok"#), &work);
+    let asked = s.user(&x.a, "hold one");
+    s.delivered_later(&x.a, asked);
+    until("the work", || x.task_count() == 1);
+    s.idle();
+    let t: i64 = s.db().query_row("SELECT id FROM tasks", [], |r| r.get(0)).unwrap();
+    assert_eq!(s.db().query_row("SELECT thread_id FROM messages WHERE id = ?", [t], |r| r.get::<_, i64>(0)).unwrap(), first, "{}", s.read("moved"));
+    assert_eq!((&s.json_task(t)["meetEnd"], x.meetings().len()), (&json!("Its request already had a meeting"), 1));
+}
+
 #[test]
 fn a_meeting_asked_for_is_refused_with_the_reason() {
     let x = auto();
@@ -12190,6 +12208,7 @@ fn a_meeting_asked_for_is_refused_with_the_reason() {
     refused("Q? Ben Nobody", "No Bot named Nobody");
     refused("Q? Ben ben", "Choose 2 or 3 different Bots");
     refused("Q? Ben", "Usage: botctl meeting");
+    refused(r#"Q? Ben Cat --material "PASSWORD=hunter2hunter2""#, "may hold a password or a key");
     s.exec("UPDATE bots SET harness = 'codex' WHERE id = ?", [&x.r]);
     refused("Q? Ben Rev", "Rev can't join: codex can't turn its tools off");
     // Only the main Bot, answering the user.

@@ -47,6 +47,7 @@ test("a task says whether a meeting came first, and nothing while it waits or if
 
 test("how those that start by themselves stand", () => {
   assert.equal(rulesLine({ on: false, today: 0, max: 2, waiting: "x" }), "Off: none starts by itself.");
+  assert.equal(rulesLine({ on: false, today: 1, max: 2, waiting: null }), "Off: none starts by itself. 1 of 2 today, with those you asked the main Bot for.");
   assert.equal(rulesLine({ on: true, today: 1, max: 2, waiting: null }), "1 of 2 today, with those you asked the main Bot for.");
   assert.equal(rulesLine({ on: true, today: 2, max: 2, waiting: "The most for one day were reached" }), "2 of 2 today, with those you asked the main Bot for. The last one didn't start: The most for one day were reached.");
 });

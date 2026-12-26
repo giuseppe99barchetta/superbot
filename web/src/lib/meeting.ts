@@ -25,7 +25,7 @@ export function told(m: Meeting): string {
   return [last && (last.error ? `${last.name} didn't speak.` : `${last.name} has spoken.`), thinking(m)].filter(Boolean).join(" ");
 }
 /** What stands under the switch: how many of the day's are used, and why the last that could have started didn't. */
-export const rulesLine = (r: MeetingRules) => (r.on ? `${r.today} of ${r.max} today, with those you asked the main Bot for.${r.waiting ? ` The last one didn't start: ${r.waiting}.` : ""}` : "Off: none starts by itself.");
+export const rulesLine = (r: MeetingRules) => (r.on ? `${r.today} of ${r.max} today, with those you asked the main Bot for.${r.waiting ? ` The last one didn't start: ${r.waiting}.` : ""}` : `Off: none starts by itself.${r.today ? ` ${r.today} of ${r.max} today, with those you asked the main Bot for.` : ""}`);
 /** On a task: whether a meeting came first. Nothing while it waits, nor for one that never started. */
 export function cameFirst(t: Pick<Task, "meet" | "meetEnd" | "startedAt" | "finishedAt">): string {
   if (!t.meetEnd) return "";

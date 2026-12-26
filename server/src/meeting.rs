@@ -680,7 +680,7 @@ fn meet_before(app: &AppState, t: &Task) -> rusqlite::Result<Option<No>> {
     let (from_minutes, stuck, reviewer) = {
         let c = app.db.c();
         let from_minutes: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM messages WHERE id = ? AND instr(text, ?))", params![t.thread, MARK], |r| r.get(0))?;
-        let stuck: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM meetings WHERE thread_id = ? AND auto IN ('stuck', 'asked'))", [t.thread], |r| r.get(0))?;
+        let stuck: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM meetings g LEFT JOIN messages a ON a.id = g.task_id WHERE ?1 IN (g.thread_id, a.thread_id) AND g.auto IN ('stuck', 'asked'))", [t.thread], |r| r.get(0))?;
         let reviewer: Option<String> = c.query_row("SELECT bot_id FROM tasks WHERE after_id = ? AND review AND status = 'queued'", [t.id], |r| r.get(0)).optional()?;
         (from_minutes, stuck, reviewer)
     };
@@ -716,7 +716,7 @@ fn ids(c: &Connection, sql: &str, p: impl rusqlite::Params) -> rusqlite::Result<
 }
 
 /// The last steps of requests that may be stuck, the oldest first: nothing of the request is open, it is quiet, nobody went on with
-/// it, and it never had a meeting by itself. `only`: just this one.
+/// it, and it never had a meeting but the user's own, also if it changed thread since. `only`: just this one.
 fn stuck_tasks(c: &Connection, only: Option<i64>) -> rusqlite::Result<Vec<i64>> {
     let sql = "SELECT t.id FROM tasks t JOIN messages m ON m.id = t.id
         WHERE t.finished_at >= ?1 - 21600000 AND t.started_at IS NOT NULL AND t.night IS NULL AND (?2 IS NULL OR t.id = ?2)
@@ -724,7 +724,7 @@ fn stuck_tasks(c: &Connection, only: Option<i64>) -> rusqlite::Result<Vec<i64>> 
           AND (t.status = 'failed' OR t.status = 'done' AND t.line IS NOT NULL AND t.verdict IS NOT NULL)
           AND NOT EXISTS (SELECT 1 FROM messages x WHERE x.thread_id = m.thread_id AND (x.status IN ('queued', 'running')
                 OR x.created_at > ?1 - 600000 OR x.role IN ('user', 'peer') AND x.created_at > t.finished_at))
-          AND NOT EXISTS (SELECT 1 FROM meetings g WHERE g.thread_id = m.thread_id AND g.auto IS NOT NULL)
+          AND NOT EXISTS (SELECT 1 FROM meetings g LEFT JOIN messages a ON a.id = g.task_id WHERE m.thread_id IN (g.thread_id, a.thread_id) AND g.auto IS NOT NULL)
           AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.id = m.thread_id AND instr(r.text, ?3))
         ORDER BY t.finished_at";
     ids(c, sql, params![now(), only, MARK])
@@ -903,11 +903,15 @@ pub async fn ask(State(app): State<AppState>, Extension(user): Extension<User>, 
         return Err(no("Meetings need AUTH_PASSWORD: without it the user couldn't see one, nor stop it."));
     }
     let msg = v["run"].as_i64().filter(|run| app.owns_run(&from.id, *run, v["key"].as_str().unwrap_or_default())).and_then(|run| app.db.message(run));
-    let msg = msg.filter(|m| m.role == "user").ok_or_else(|| no("Only while you answer a message in which the user asks for a meeting: not in a task, a routine, or for a result."))?;
+    let msg = msg.filter(|m| m.role == "user").ok_or_else(|| no("Only while you answer a message in which the user asks for a meeting: not in a task, a routine, or for a result. If they asked in a note, tell them to write it in the chat."))?;
     if msg.text.contains(MARK) {
         return Err(no("This request comes from the minutes of a meeting, and a meeting doesn't lead to another. The user can open one from the Bridge."));
     }
     let (question, material) = asks(&v)?;
+    let secrets = recall::secret_values(&app);
+    if [&question, &material].iter().any(|t| recall::has_secret(t, &secrets)) {
+        return Err(bad("The question or the material may hold a password or a key: take it out and try again"));
+    }
     let named = |b: &Value| {
         let key = b.as_str().unwrap_or_default();
         app.db.bot_named(key).map(|b| b.id).ok_or_else(|| bad(format!("No Bot named {}. Run `botctl bots` to list them.", key.trim())))
