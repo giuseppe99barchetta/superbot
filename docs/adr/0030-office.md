@@ -1,6 +1,6 @@
 # 0030: The Office
 
-Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot; what failed; how long; unread replies; follow a request; wall mode; meetings; dismissing what failed; one person for each job), 2026-12-26 (the "View" menu, the tree, the sounds; the look of a person; the postcard). Status: proposed (prototype). Off by default.
+Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot; what failed; how long; unread replies; follow a request; wall mode; meetings; dismissing what failed; one person for each job), 2026-12-26 (the "View" menu, the tree, the sounds; the look of a person; the postcard; the milestones). Status: proposed (prototype). Off by default.
 
 ## Context
 
@@ -8,7 +8,7 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
 
 ## Decision
 
-- **A view of the web app**, "Office", next to the Bridge. No new service, route or dependency (one column and two tables, below; one route, to dismiss); no model call. It is a setting, off by default, and needs `AUTH_PASSWORD` to be turned on.
+- **A view of the web app**, "Office", next to the Bridge. No new service, route or dependency (one column and two tables, below; two routes, to dismiss and for the milestones); no model call. It is a setting, off by default, and needs `AUTH_PASSWORD` to be turned on.
 - **botd tells one word about each run** (`server/src/activity.rs`): the adapters say when a tool starts and when it ends, a table turns the tool and its command into a word like `testing`. The command itself never leaves the server that way. An unknown command is "at the terminal", never "coding"; one that writes only documents (`.md`, `.txt`, `.csv`, `.log` and the like, by the ending of the name) is "writing".
 - **The words are kept for 30 days** in the table `activity` (run, Bot, word, time): a row at a run's start, one at each new word, and `end`. The replay reads it (ADR 0034). A run cut off by a crash has no `end`; the notice of the next start has the time.
 - **Only the development room codes**: elsewhere, changing files of any kind is called by the room's trade (server "configuring", homelab "automating", creative "designing", all others "writing"). The page decides it (`craft` in `lib/office.ts`); the server's word stays the same.
@@ -43,8 +43,14 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
 - **Seven things of the rooms tell something true** (`lib/officethings.ts`, pure, with tests): the board the queue, the battery the usage left, the racks the machine, the calendar the next routine, the little house the last backup, the bookcase the jobs finished in 24 hours, the table the meeting. Seven at most.
   - **Quiet when all is well**: still and mute. The label shows by the pointer, the focus or a tap, and by itself only when something is wrong. A tap opens a card with the details and the way to the full view.
   - **What isn't known is said to be unknown**: an empty battery, no estimate; a window that began again after its last reading isn't known either.
-  - **No new route and no new timer.** They use what the app already reads. Only the routines are asked for, once for each Bot when the Office opens, then when a routine changes or one is due; the CPU only while the card of the racks is open.
+  - **No new timer.** They use what the app already reads, and the milestones (below). Only the routines are asked for, once for each Bot when the Office opens, then when a routine changes or one is due; the CPU only while the card of the racks is open.
   - Looking back (ADR 0034) only the queue and the finished jobs are there: the rest isn't kept.
+- **Milestones** (2026-12-26), in the card of the bookcase, with a trophy on it from the first one: jobs finished (100, 500, 1,000, 5,000) and reviews approved (10, 50, 100), each with the day of the last one and how far the next is. Not an eighth thing.
+  - **Only what can't become false.** Both are counted from the tasks, which are never deleted, so there is no table and the days don't move. Nights without errors would be forgotten after 90 days, hours of parallel jobs add up to more than the day has, and a day without failures may be a day without work.
+  - A job finished is a task that is `done`, of any Bot and project, as in the 24 hours above it. A review approved is one of a line (ADR 0033) with the verdict `approved`: "minor" and "changes" aren't, and before lines there was no verdict.
+  - Read when the Office opens, for the trophy, and each time that card does; at nothing else. If it can't be read, the card says so and shows no number.
+  - Looking back, the trophy is there if the first one had been reached by then; the card has no milestones. It isn't on the postcard.
+  - No ranking of Bots, nothing for tokens or speed, no notice and no confetti.
 - **One person for each job** (2026-12-25; until then one bubble had a word for each job): a Bot with three jobs is three people, with the same looks and a number ("Developer 2"), each at its own desk with its own word, question and card. They aren't Bots: `staff` in `lib/office.ts` makes them from the jobs the page already has, and nothing outside the Office knows of them. No new data from the server.
   - **A job stays with who has it.** When it ends, that person and its desk go. When the Bot's own ends, the next one's goes on at the Bot's desk, and a card that was open follows it: the last to stay is always the Bot. After a reload the oldest job is the Bot's own.
   - **A desk is there only if it is somebody's**, so one more job brings its own and takes it away. The Bots sit first, so nobody loses a desk. 17 people at most, on a phone too: a job with no desk left is told in the Bot's bubble and card, as before.

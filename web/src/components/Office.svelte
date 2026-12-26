@@ -6,7 +6,7 @@
   import { store, botState, EVERYONE } from "../lib/store.svelte.ts";
   import { at, jobs, merge, type Job } from "../lib/bridge.ts";
   import { bubble, chatRuns, deptOf, failures, festive, lasting, links, named, needs, news, noteRun, passage, resting, staff, turned, urgent, wake, whose, type Body, type Crew, type Data, type Marks, type Status, type Talk, type View, STATES } from "../lib/office.ts";
-  import { due, things, tightest } from "../lib/officethings.ts";
+  import { due, things, tightest, trophy } from "../lib/officethings.ts";
   import { flow, threadOf } from "../lib/officeflow.ts";
   import { health } from "../lib/health.svelte.ts";
   import { sign } from "../lib/officeart.ts";
@@ -14,8 +14,8 @@
   import { Camera, Stage } from "../lib/officestage.ts";
   import { Chime } from "../lib/officesound.ts";
   import { hhmm, shortly } from "../lib/format.ts";
-  import { getMeeting, getMeetings } from "../lib/api.ts";
-  import type { Bot, MeetingRow } from "../lib/types.ts";
+  import { getMeeting, getMeetings, getMilestones } from "../lib/api.ts";
+  import type { Bot, MeetingRow, Milestones } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
   import OfficeCard from "./OfficeCard.svelte";
   import OfficePostcard from "./OfficePostcard.svelte";
@@ -83,6 +83,10 @@
   const shown = $derived(!!view && !!store.peek && (store.peek === EVERYONE || !!view.st[store.peek] || !!request || about.some((x) => x.id === store.peek)));
   let asked = Date.now(); // at most once a minute: the server's clock may be behind this one, and would give the same time again
   $effect(() => { void clock; const t = Date.now(); if (!frozen && t - asked > 60_000 && (!store.plans || due(store.plans) < t - 5000)) { asked = t; void store.fetchPlans(); } });
+  // The milestones: read when the Office opens, for the trophy, and each time the card of the bookcase does.
+  let miles = $state.raw<Milestones>(), unread = $state(false);
+  const books = $derived(store.peek === "#done");
+  $effect(() => { if (books || !untrack(() => miles)) getMilestones().then((m) => { miles = m; unread = false; }, () => (unread = true)); });
   let mute = $state(false); // Esc hides the label under the pointer or the focus, until either leaves (WCAG 1.4.13)
   $effect(() => { const timer = setTimeout(refresh, seen ? wake(seen.d, seen.st) : 15_000); return () => clearTimeout(timer); });
 
@@ -147,7 +151,7 @@
     if (!stage || !map) return;
     Object.assign(stage, { still: held, calm: rests, links: lines || !!request, pick: request ? null : store.peek });
     if (!view) return;
-    stage.set({ people: view.people, st: view.st, wires, team: holder ? lit : undefined, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past || wall ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, mail, tree: store.officeTree && festive(view.d.t) }, !fresh && (!view.past || view.past.walk));
+    stage.set({ people: view.people, st: view.st, wires, team: holder ? lit : undefined, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past || wall ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, mail, tree: store.officeTree && festive(view.d.t), trophy: trophy(miles, view.d.t) }, !fresh && (!view.past || view.past.walk));
     // A passage is shown once, and only if it happened while you were looking.
     if (view.past) { if (view.past.walk && !fresh && view.d.t !== flown) for (const m of view.past.moves) { const way = passage(m, view.d.tasks, whose(view)); if (way) stage.fly(...way); } flown = view.d.t; }
     if (frozen || view.past) store.moved = [];
@@ -351,7 +355,7 @@
       <p class="of-clock"><time>{time}</time></p>
       <button type="button" class="btn of-leave" id="of-leave">Leave wall mode<span>Esc, or a tap anywhere</span></button>
     {:else if map?.kind === "tall"}{@render tools()}{/if}
-    {#if store.peek && view && shown && !wall}{#key store.peek}<OfficeCard id={store.peek} {view} thing={about.find((x) => x.id === store.peek)} {request} last={met?.m} />{/key}{/if}
+    {#if store.peek && view && shown && !wall}{#key store.peek}<OfficeCard id={store.peek} {view} thing={about.find((x) => x.id === store.peek)} {request} last={met?.m} miles={unread ? null : miles} />{/key}{/if}
   </div>
   {#if replay}<OfficeTime {bots} still={calm} live={toLive} bind:view={then} bind:playing />{/if}
   <p class="sr-only" role="status">{said}</p>

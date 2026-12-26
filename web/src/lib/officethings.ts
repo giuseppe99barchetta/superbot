@@ -2,7 +2,7 @@
 // said to be unknown, never guessed. `alert`: something is wrong, so its label shows by itself; a quiet thing is mute.
 import type { Data, View } from "./office.ts";
 import type { ThingId } from "./officemap.ts";
-import type { Health, HarnessLimits, Limits, LimitWindow, LoadView, MeetingRow, Routine, Task } from "./types.ts";
+import type { Health, HarnessLimits, Limits, LimitWindow, LoadView, MeetingRow, Milestone, Milestones, Routine, Task } from "./types.ts";
 import { STATE } from "./meeting.ts";
 import { gb, HARNESS_NAMES, hhmm, plural, WAITS_WHY } from "./format.ts";
 import { clock, level, relReset, resetAt, STALE_MS } from "./limits.ts";
@@ -43,6 +43,17 @@ function done(v: View, board: boolean): Thing {
   return { id: "#done", name: "Work done", label: board ? `${all.length || "None"} done${said}` : "Finished: unknown", alert: "", none: board ? `Nothing finished${said}.` : "The tasks couldn't be read.",
     rows: all.slice(0, 20).map((j) => ({ key: j.key, what: v.d.tasks.find((k) => k.id === j.task)?.title || `Task #${j.task}`, more: `${named(v.d, j.bot)}, ${clock(j.end!, v.d.t)}`, task: j.task! })) };
 }
+
+const num = (n: number) => n.toLocaleString("en");
+const dated = (at: number, t: number) => new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: new Date(at).getFullYear() === new Date(t).getFullYear() ? undefined : "numeric" });
+function reached({ count, marks }: Milestone, what: string, t: number): string {
+  const last = marks.filter((m) => m.at !== null).at(-1), next = marks.find((m) => m.at === null);
+  return [last && `${num(last.n)} ${what} on ${dated(last.at!, t)}.`, next && `${last ? `Next at ${num(next.n)}` : `First at ${num(next.n)} ${what}`}: ${num(next.n - count)} to go.`].filter(Boolean).join(" ");
+}
+/** What the bookcase says of all time. A review could only approve since there are lines (ADR 0033). */
+export const milestones = ({ jobs, reviews }: Milestones, t: number) => [{ what: "Jobs", more: reached(jobs, "jobs finished", t) }, { what: "Reviews, since lines began", more: reached(reviews, "reviews approved", t) }];
+/** Was the first one reached by then? Then there is a trophy on the bookcase. */
+export const trophy = (m: Milestones | undefined, t: number) => !!m && [m.jobs, m.reviews].some(({ marks: [first] }) => first.at !== null && first.at <= t);
 
 /** Percent left of a window; null once it began again after the last reading. */
 const left = (w: LimitWindow, t: number) => ((resetAt(w, t) ?? Infinity) <= t ? null : Math.max(0, 100 - Math.round(w.used_percent)));

@@ -279,6 +279,7 @@ async fn main() {
         .route("/tasks/{id}/cancel", post(cancel_task))
         .route("/tasks/{id}/retry", post(retry_task))
         .route("/failed/dismiss", post(dismiss_failed))
+        .route("/milestones", get(milestones))
         .route("/tasks/{id}/changes", get(changes::show))
         .route("/tasks/{id}/changes/file", get(changes::file))
         .route("/tasks/{id}/fix", post(changes::fix))
@@ -1513,6 +1514,15 @@ async fn dismiss_failed(State(app): State<AppState>, Extension(user): Extension<
     }
     app.dismiss_failed(&runs).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't save: {e}")))?;
     Ok(Json(json!({ "ok": true })))
+}
+
+/// The milestones of the Office's bookcase (ADR 0030): `{jobs, reviews}`, each `{count, marks: [{n, at}]}`. `at`: when the
+/// n-th one ended, null before that. Counted from the tasks at each call: none is ever deleted, so a date stays.
+async fn milestones(State(app): State<AppState>, Extension(user): Extension<User>) -> Res {
+    user_only(user)?;
+    let (jobs, reviews) = app.db.ended_well().map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't read the milestones: {e}")))?;
+    let of = |ends: Vec<i64>, marks: &[usize]| json!({ "count": ends.len(), "marks": marks.iter().map(|n| json!({ "n": n, "at": ends.get(n - 1) })).collect::<Vec<_>>() });
+    Ok(Json(json!({ "jobs": of(jobs, &[100, 500, 1000, 5000]), "reviews": of(reviews, &[10, 50, 100]) })))
 }
 
 /// The Bot running a routed task asks for a stronger model: `botctl escalate`. Once per task; the task goes on one

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { at, jobs } from "./bridge.ts";
 import { hhmm } from "./format.ts";
-import { due, system, things, tightest, type Around } from "./officethings.ts";
+import { due, milestones, system, things, tightest, trophy, type Around } from "./officethings.ts";
 import type { View } from "./office.ts";
 import type { Bot, Health, Limits, Routine, Task } from "./types.ts";
 
@@ -70,4 +70,12 @@ test("finished jobs; looking back, only what is kept", () => {
   assert.equal(all(v)["#done"].label, "1 done in 24 hours"); assert.equal(all()["#done"].label, "None done in 24 hours");
   const past = all({ ...v, past: { name: "Yesterday", walk: false, moves: [] } });
   assert.deepEqual(Object.values(past).map((x) => x.label), ["Queue: 1 job", "1 done"]);
+});
+
+test("milestones: the last one with its day, how far the next is, and a trophy from the first", () => {
+  const day = (m: number, d: number, y = 2026) => new Date(y, m, d, 9).getTime(), of = (count: number, ...marks: [number, number | null][]) => ({ count, marks: marks.map(([n, at]) => ({ n, at })) });
+  const none = { jobs: of(37, [100, null], [500, null]), reviews: of(0, [10, null]) }, some = { jobs: of(863, [100, day(5, 2)], [500, day(11, 12)], [1000, null]), reviews: of(100, [50, day(1, 3, 2025)], [100, day(1, 4, 2025)]) };
+  assert.deepEqual(milestones(none, T).map((x) => x.more), ["First at 100 jobs finished: 63 to go.", "First at 10 reviews approved: 10 to go."]);
+  assert.deepEqual(milestones(some, T).map((x) => x.more), ["500 jobs finished on 12 December. Next at 1,000: 137 to go.", "100 reviews approved on 4 February 2025."]);
+  assert.deepEqual([trophy(undefined, T), trophy(none, T), trophy(some, T), trophy({ ...none, jobs: some.jobs }, day(5, 1))], [false, false, true, false]); // looking back to before it, there was none
 });

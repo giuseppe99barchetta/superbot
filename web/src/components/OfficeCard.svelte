@@ -22,12 +22,12 @@
   import { person, sign } from "../lib/officeart.ts";
   import { ROOMS } from "../lib/officemap.ts";
   import { POSE } from "../lib/officestage.ts";
-  import { system, type Thing } from "../lib/officethings.ts";
+  import { milestones, system, type Thing } from "../lib/officethings.ts";
   import { cardOf, flow, threadOf, type Flow, type Step } from "../lib/officeflow.ts";
   import { changed } from "../lib/changes.ts";
   import { health } from "../lib/health.svelte.ts";
   import type { Job } from "../lib/bridge.ts";
-  import type { Bot, LoadView, MeetingRow, UsageRow } from "../lib/types.ts";
+  import type { Bot, LoadView, MeetingRow, Milestones, UsageRow } from "../lib/types.ts";
   import Deliveries from "./Deliveries.svelte";
   import Icon from "./Icon.svelte";
   import Notes from "./Notes.svelte";
@@ -38,7 +38,7 @@
   import SeeChanges from "./SeeChanges.svelte";
   import ScreenShot from "./ScreenShot.svelte";
 
-  let { id, view, thing: told, request, last }: { id: string; view: View; /** What it says, when it is about a thing. */ thing?: Thing; /** How it stands, when it is about a request. */ request?: Flow | null; /** The meeting at work, or the last one. */ last?: MeetingRow | null } = $props();
+  let { id, view, thing: told, request, last, miles }: { id: string; view: View; /** What it says, when it is about a thing. */ thing?: Thing; /** How it stands, when it is about a request. */ request?: Flow | null; /** The meeting at work, or the last one. */ last?: MeetingRow | null; /** Of the bookcase. null: they couldn't be read. */ miles?: Milestones | null } = $props();
   const { d, bots, people, st } = $derived(view), gone = $derived(!!view.past); // looking back: what was, and nothing that acts
   const face = (b: Body): Attachment<HTMLCanvasElement> => (c) => {
     const s = st[b.id].st, g = c.getContext("2d")!;
@@ -241,6 +241,7 @@
     <div class="body">
       {#if thing.id === "#done" && !gone && store.password}
         <div><h3>Last deliveries</h3><Deliveries few /><button type="button" class="btn all-dv" onclick={() => move("view", () => store.workspace("Deliveries"))}><Icon name="folder" /><span>All deliveries</span></button></div>
+        <div><h3>Milestones</h3>{#if miles}<ul class="rows">{#each milestones(miles, d.t) as m (m.what)}<li><b>{m.what}</b><span class="dim">{m.more}</span></li>{/each}</ul>{:else}<p class="dim" role="status">{miles === null ? "The milestones couldn't be read." : "Reading the milestones…"}</p>{/if}</div>
         <h3 class="next">Finished jobs</h3>
       {/if}
       {#if thing.rows.length}<ul class="rows">{#each thing.rows as r (r.key)}<li>{#if r.task}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(r.task!))}>{r.what}</button>{:else}<b>{r.what}</b>{/if}<span class="dim">{r.more}</span>{#if r.thread != null}<button type="button" class="lnk dim" onclick={() => store.openCard(cardOf(r.thread!))}>Follow the request<span class="sr-only"> of {r.what}</span></button>{/if}</li>{/each}</ul>{:else}<p class="dim">{thing.none}</p>{/if}
