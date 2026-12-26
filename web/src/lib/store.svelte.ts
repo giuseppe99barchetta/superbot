@@ -391,7 +391,7 @@ export class Store {
   officeTree = $state(ls.get("officeTree") !== "off");
   setOfficeTree(on: boolean) { this.officeTree = on; ls.set("officeTree", on ? null : "off"); }
   officeAway = $state(ls.get("officeAway") === "on");
-  setOfficeAway(on: boolean) { this.officeAway = on; ls.set("officeAway", on ? "on" : null); }
+  setOfficeAway(on: boolean) { this.officeAway = on; ls.set("officeAway", on ? "on" : null); if (this.awayLost) { this.awayLost = false; this.awayTold = null; } }
   officeProjects = $state(ls.get("officeProjects") === "on");
   setOfficeProjects(on: boolean) { this.officeProjects = on; ls.set("officeProjects", on ? "on" : null); }
   officeSounds = $state(ls.get("officeSounds") === "on");
@@ -1522,6 +1522,8 @@ export class Store {
   awayFrom = $state<number | null>(null);
   /** The absence whose card the Office has already shown: each has one. */
   awayTold = $state<number | null>(null);
+  /** It couldn't be read: turning the choice off and on tries again. */
+  awayLost = false;
   #cameBack() { const t = Number(ls.get("seen")); if (t && Date.now() - t >= 1_800_000) this.awayFrom = t; }
   /** Never fails: without them the calendar says so. */
   fetchPlans = async () => {

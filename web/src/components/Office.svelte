@@ -114,7 +114,7 @@ import { past, periods, type Past } from "../lib/replay.ts";
       if (!main || !welcome) return void (store.awayTold = null); // turned off, or you went elsewhere, while it was read: not shown yet
       missed = past(of, ...r);
       if (absent && !store.peek) store.openCard(AWAY);
-    }, () => {}); // the button in the head is still there
+    }, () => { if (!main || !welcome) store.awayTold = null; else store.awayLost = true; }); // not again by itself: the button in the head is still there
   });
   const shown = $derived(!!view && !!store.peek && (store.peek === EVERYONE || (store.peek === AWAY && !!absent) || !!view.st[store.peek] || !!request || about.some((x) => x.id === store.peek)));
   let asked = Date.now(); // at most once a minute: the server's clock may be behind this one, and would give the same time again
