@@ -7,7 +7,7 @@
   import { store, botState } from "../lib/store.svelte.ts";
   import { md } from "../lib/md.ts";
   import { isRef, linkRefs } from "../lib/recall.ts";
-  import { newSince, progressLine, retryTarget } from "../lib/msg.ts";
+  import { newSince, progressLine, retries } from "../lib/msg.ts";
   import { away as awayState, awayLines } from "../lib/away.svelte.ts";
   import { HARNESS_NAMES, modelName } from "../lib/format.ts";
   import { retryIn } from "../lib/cron.ts";
@@ -214,7 +214,8 @@
   const gone = $derived(b ? awayState[b.id] : null);
   const goneLines = $derived(gone ? awayLines(gone) : []);
   const since = (ts: number) => (dayOf(ts) === dayOf(Date.now()) ? hhmm(ts) : new Date(ts).toLocaleDateString([], { month: "short", day: "numeric" }) + " " + hhmm(ts));
-  const retry = $derived(retryTarget(recent, !!b?.working));
+  // From what is loaded down to the newest, not from the pages around an old message: there a request that went again could be missing.
+  const retry = $derived(retries(recent && [...new Map([...(store.onlyList ?? []), ...recent].map((m) => [m.id, m])).values()].sort((x, y) => x.id - y.id), !!b?.working));
   $effect(() => {
     void bid;
     context = [];
@@ -347,7 +348,7 @@
       else if (act.dataset.act === "quote") { if (store.addQuote(m.text, m.thread)) write(); }
       else if (act.dataset.act === "reply") { store.aim(m.thread); write(); }
       else if (act.dataset.act === "only") pick(m.thread, true);
-      else if (act.dataset.act === "retry" && retry?.id === m.id) await store.retryText(b.id, retry.text, retry.thread);
+      else if (act.dataset.act === "retry") { const q = retry.get(m.id); if (q) await store.retryText(b.id, q.text, q.thread); }
       return;
     }
     const btn = (e.target as Element).closest<HTMLButtonElement>("button.copy");
@@ -369,7 +370,7 @@
     <button type="button" class="act" data-act="copy" aria-label="Copy message" title="Copy"><Icon name="copy" /></button>
     <button type="button" class="act" data-act="reply" aria-label="Reply in this thread" title="Reply in this thread"><Icon name="reply" /></button>
     <button type="button" class="act" data-act="quote" aria-label="Quote" title="Quote"><Icon name="quote" /></button>
-    {#if retry?.id === m.id && !m.error}<button type="button" class="act" data-act="retry" aria-label="Retry" title="Retry" disabled={store.sending[b!.id]?.state === "busy"}><Icon name="retry" /></button>{/if}
+    {#if retry.has(m.id) && !m.error}<button type="button" class="act" data-act="retry" aria-label="Retry" title="Retry" disabled={store.sending[b!.id]?.state === "busy"}><Icon name="retry" /></button>{/if}
     <button type="button" class="more" aria-label="More actions" title="More actions" aria-haspopup="menu" aria-expanded={menu === m.id} onclick={(e) => openMenu(e, m.id)}><Icon name="more" /></button>
     {#if menu === m.id}
       <div class="menu" role="menu" aria-label="More message actions" tabindex="-1" onkeydown={menuKey}>
@@ -434,7 +435,7 @@
         <div class="msg-meta"><Avatar bot={b!} size={24} state="" label={false} /><span class="msg-name">{b!.name}</span><time>{hhmm(m.at)}</time>
           {#if m.error}<span class="msg-flag"><Icon name="off" />Failed</span>{/if}</div>
         <div class="msg-body prose">{@html rich(m.text)}</div>
-        {#if m.error && retry?.id === m.id}<button type="button" class="btn act again" data-act="retry" disabled={store.sending[b!.id]?.state === "busy"}><Icon name="retry" /><span>Retry</span></button>{/if}
+        {#if m.error && retry.has(m.id)}<button type="button" class="btn act again" data-act="retry" disabled={store.sending[b!.id]?.state === "busy"}><Icon name="retry" /><span>Retry</span></button>{/if}
         {@render actions(m, true)}
       </div>
     {/if}

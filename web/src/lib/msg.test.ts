@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { newSince, progressLine, quote, retryTarget } from "./msg.ts";
+import { newSince, progressLine, quote, retries } from "./msg.ts";
 import type { Message } from "./types.ts";
 
 const m = (id: number, role: Message["role"], text = "t", error = false): Message =>
@@ -15,19 +15,29 @@ test("quote: every line, blank lines kept, cut after 20", () => {
   assert.equal(out[20], "> …");
 });
 
-test("retry: last unanswered user message, or the failed answer; never while working", () => {
-  assert.deepEqual(retryTarget([m(1, "user", "hi")], false), { id: 1, text: "hi", thread: 1 });
-  assert.deepEqual(retryTarget([m(1, "user", "hi"), { ...m(2, "bot", "oops", true), replyTo: 1 }], false), { id: 2, text: "hi", thread: 1 });
-  assert.equal(retryTarget([m(1, "user", "hi"), m(2, "bot", "ok")], false), null);
-  const failed = { ...m(3, "bot", "oops", true), replyTo: 1 };
-  assert.deepEqual(retryTarget([m(1, "user", "first"), m(2, "user", "second"), failed], false), { id: 3, text: "first", thread: 1 }, "the one it answered");
+const again = (list: Message[] | undefined, working = false) => [...retries(list, working)].map(([id, q]) => [id, q.text, q.thread]);
+const bad = (id: number, replyTo: number | null) => ({ ...m(id, "bot", "oops", true), replyTo }), good = (id: number, replyTo: number) => ({ ...m(id, "bot", "ok"), replyTo });
+test("retry: last unanswered user message, or a failed answer; never while working", () => {
+  assert.deepEqual(again([m(1, "user", "hi")]), [[1, "hi", 1]]);
+  assert.deepEqual(again([m(1, "user", "hi"), bad(2, 1)]), [[2, "hi", 1]]);
+  assert.deepEqual(again([m(1, "user", "hi"), good(2, 1)]), []);
+  assert.deepEqual(again([m(1, "user", "first"), m(2, "user", "second"), bad(3, 1)]), [[3, "first", 1]], "the one it answered");
   // What failed answered a result, a routine, or something not loaded: no other request in its place.
-  const err = (replyTo: number | null) => ({ ...m(4, "bot", "oops", true), replyTo });
-  const list = [m(1, "user", "A"), m(2, "user", "B"), m(3, "reply", "result for A")];
-  for (const to of [3, 99, null]) assert.equal(retryTarget([...list, err(to)], false), null, `answers ${to}`);
-  assert.equal(retryTarget([m(1, "user", "A"), m(3, "routine", "Every morning"), err(3)], false), null, "a routine");
-  assert.equal(retryTarget([m(1, "user", "hi")], true), null);
-  assert.equal(retryTarget(undefined, false), null);
+  for (const to of [3, 99, null]) assert.deepEqual(again([m(1, "user", "A"), m(2, "user", "B"), m(3, "reply", "result for A"), bad(4, to)]), [], `answers ${to}`);
+  assert.deepEqual(again([m(1, "user", "A"), m(3, "routine", "Every morning"), bad(3, 3)]), [], "a routine");
+  assert.deepEqual(again([m(1, "user", "hi"), bad(2, 1)], true), []);
+  assert.deepEqual(again(undefined), []);
+});
+
+test("retry: a failed answer keeps it when more comes after; what went again already, or got an answer later, has none", () => {
+  const start = [m(1, "user", "A"), bad(2, 1)];
+  for (const [next, why] of [[m(3, "peer"), "a Bot's message"], [m(3, "routine"), "a routine"], [bad(3, 99), "another failure"]] as const) assert.deepEqual(again([...start, next]), [[2, "A", 1]], why);
+  assert.deepEqual(again([...start, m(3, "user", "B"), good(4, 3)]), [[2, "A", 1]], "another request, answered");
+  assert.deepEqual(again([...start, m(3, "user", "B"), bad(4, 3)]), [[2, "A", 1], [4, "B", 3]], "each its own request");
+  const resent = { ...m(3, "user", "A"), thread: 1 };
+  assert.deepEqual(again([...start, resent, good(4, 3)]), [], "went again, and it is done");
+  assert.deepEqual(again([...start, resent, bad(4, 3)]), [[4, "A", 1]], "went again, and failed again: one button");
+  assert.deepEqual(again([...start, good(3, 1)]), [], "answered later");
 });
 
 test("progressLine: spinner only for open tasks, still icon otherwise, never a spinner when unknown", () => {

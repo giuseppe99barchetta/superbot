@@ -88,6 +88,10 @@ const sections = {
     const p = await open(await line()); await row(p, "broken"); const again = p.locator(".msg.is-error").last().getByRole("button", { name: "Retry", exact: true }), users = async () => (await get("/api/bots/broken/messages")).filter((m) => m.role === "user").length; await p.locator(".msg.is-error").waitFor(); await sleep(300); await shot(p, "retry-390");
     const seen = await again.isVisible() && (await again.innerText()).trim() === "Retry" && await again.evaluate((e) => { for (let x = e; x; x = x.parentElement) if (getComputedStyle(x).opacity === "0") return false; return true; }); ok(seen, "a failed answer has Retry, in words, without a tap on the message"); if (!seen) return;
     ok((await again.boundingBox()).height >= 44 && await p.locator(".msg.is-error [data-act=retry]").count() === 1, "44 px, and once"); const was = await users(); await again.tap(); ok(await within(8000, async () => await users() === was + 1), "it goes again");
+    // More comes after a failure: its Retry stays, and sends its own request, not the last one.
+    const fails = p.locator(".msg.is-error [data-act=retry]"), said = async () => (await get("/api/bots/broken/messages")).filter((m) => m.role === "user").map((m) => m.text), idle = () => within(8000, async () => { const b = await bot("broken"); return !b.working && b.active === 0; });
+    await idle(); await post("broken", "break now, the second"); ok(await within(8000, async () => await fails.count() === 2), "another failure came after: each has its Retry, and what went again already has none", await fails.count()); await shot(p, "retry-later-390");
+    await idle(); await fails.first().tap(); ok(await within(8000, async () => (await said()).at(-1) === "break now"), "the first sends its own request", (await said()).join(" | "));
   },
   /** Each view has its own mute line: the errors come after 15 s, together. */
   async mute() {

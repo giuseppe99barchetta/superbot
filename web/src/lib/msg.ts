@@ -8,19 +8,20 @@ export function quote(text: string): string {
   return (lines.length > 20 ? [...shown, "> …"] : shown).join("\n");
 }
 
-/** Where Retry shows and what it sends again: the last user message nobody answered, or the last answer that failed
- *  (then the user's message it answered; none if that was a result, a routine, or isn't loaded: never another request).
- *  Never while the Bot works. */
-export function retryTarget(list: Message[] | undefined, working: boolean): { id: number; text: string; thread: number } | null {
-  if (!list || working) return null;
-  const chat = list.filter((m) => m.role === "user" || m.role === "bot");
-  const last = chat.at(-1);
-  if (last?.role === "user") return { id: last.id, text: last.text, thread: last.thread };
-  if (last?.role === "bot" && last.error) {
-    const asked = chat.find((m) => m.role === "user" && m.id === last.replyTo);
-    return asked ? { id: last.id, text: asked.text, thread: asked.thread } : null;
+/** Where Retry shows (the message's id) and the user's message it sends again: the last one nobody answered, and each whose
+ *  last answer failed (none if that was to a result, a routine, or something not loaded: never another request).
+ *  Not one that went again already, and never while the Bot works. */
+export function retries(list: Message[] | undefined, working: boolean): Map<number, Message> {
+  const out = new Map<number, Message>();
+  if (!list || working) return out;
+  const chat = list.filter((m) => m.role === "user" || m.role === "bot"), last = chat.at(-1);
+  if (last?.role === "user") out.set(last.id, last);
+  for (const q of chat) {
+    if (q.role !== "user") continue;
+    const answer = chat.filter((m) => m.role === "bot" && m.replyTo === q.id).at(-1);
+    if (answer?.error && !chat.some((m) => m.role === "user" && m.id > q.id && m.thread === q.thread && m.text === q.text)) out.set(answer.id, q);
   }
-  return null;
+  return out;
 }
 
 /** What came since the user's last visit, oldest first: where a chat with something unread opens. */
