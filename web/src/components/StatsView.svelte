@@ -5,6 +5,8 @@
   import { HARNESS_NAMES, money, tokens, when } from "../lib/format.ts";
   import type { Limits, StatGroup, StatSums, Stats } from "../lib/types.ts";
 
+  import { whenBack } from "../lib/store.svelte.ts";
+
   let { active }: { active: boolean } = $props();
   const DAYS = [[1, "24 hours"], [7, "7 days"], [30, "30 days"]] as const;
   const DIMS = [["bot", "Bot"], ["model", "Model"], ["harness", "Harness"], ["effort", "Effort"], ["project", "Project"]] as const;
@@ -23,6 +25,8 @@
   }
   let loadedFor = "";
   $effect(() => { const k = `${days}${JSON.stringify(filter)}`; if (active && k !== loadedFor) { loadedFor = k; load(); } });
+
+  whenBack(() => error, load);
 
   const n = (v: number | null | undefined) => (v == null ? "–" : tokens(v));
   const usd = (v: number | null | undefined) => (v == null ? "–" : money(v));
@@ -64,7 +68,7 @@
   </div>
   <p class="fine"><b>Measured</b>: reported by the harness. <b>API-equivalent</b>: what the API would charge, not money spent on a flat plan. <b>est.</b>: worked out here, not reported.</p>
 
-  {#if error}<p class="field-err" role="alert">{error}</p>
+  {#if error}<p class="field-err" role="alert">{error}. <button type="button" class="link" onclick={load}>Try again</button></p>
   {:else if !data}<p class="d-empty">Loading…</p>
   {:else if !data.total.runs}<p class="d-empty">No runs in this period{Object.values(filter).some(Boolean) ? " with these filters" : ""}.</p>
   {:else}

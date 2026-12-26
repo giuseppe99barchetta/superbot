@@ -369,7 +369,7 @@
     <button type="button" class="act" data-act="copy" aria-label="Copy message" title="Copy"><Icon name="copy" /></button>
     <button type="button" class="act" data-act="reply" aria-label="Reply in this thread" title="Reply in this thread"><Icon name="reply" /></button>
     <button type="button" class="act" data-act="quote" aria-label="Quote" title="Quote"><Icon name="quote" /></button>
-    {#if retry?.id === m.id}<button type="button" class="act" data-act="retry" aria-label="Retry" title="Retry" disabled={store.sending[b!.id]?.state === "busy"}><Icon name="retry" /></button>{/if}
+    {#if retry?.id === m.id && !m.error}<button type="button" class="act" data-act="retry" aria-label="Retry" title="Retry" disabled={store.sending[b!.id]?.state === "busy"}><Icon name="retry" /></button>{/if}
     <button type="button" class="more" aria-label="More actions" title="More actions" aria-haspopup="menu" aria-expanded={menu === m.id} onclick={(e) => openMenu(e, m.id)}><Icon name="more" /></button>
     {#if menu === m.id}
       <div class="menu" role="menu" aria-label="More message actions" tabindex="-1" onkeydown={menuKey}>
@@ -434,6 +434,7 @@
         <div class="msg-meta"><Avatar bot={b!} size={24} state="" label={false} /><span class="msg-name">{b!.name}</span><time>{hhmm(m.at)}</time>
           {#if m.error}<span class="msg-flag"><Icon name="off" />Failed</span>{/if}</div>
         <div class="msg-body prose">{@html rich(m.text)}</div>
+        {#if m.error && retry?.id === m.id}<button type="button" class="btn act again" data-act="retry" disabled={store.sending[b!.id]?.state === "busy"}><Icon name="retry" /><span>Retry</span></button>{/if}
         {@render actions(m, true)}
       </div>
     {/if}
@@ -653,6 +654,7 @@
   :global(.messages button.act:disabled) { opacity: .5; }
   :global(.messages button.act .ic) { width: 16px; height: 16px; }
   :global(.messages button.act.is-done) { color: var(--live-ink); }
+  .again { width: fit-content; margin-top: 10px; }
   .msg-body { overflow-wrap: anywhere; }
   .msg-body :global(pre) { overflow-wrap: normal; }
   :global(.messages button.copy) { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--r-xs); color: var(--fg-dim); }

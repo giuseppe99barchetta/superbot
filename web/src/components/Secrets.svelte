@@ -1,6 +1,6 @@
 <script lang="ts">
   // Settings: the keys saved for the Bots (ADR 0027), by name. The server never gives a value back.
-  import { store } from "../lib/store.svelte.ts";
+  import { store, whenBack } from "../lib/store.svelte.ts";
   import { deleteSecret, getSecrets } from "../lib/api.ts";
   import { ask } from "../lib/confirm.svelte.ts";
   import type { Secret } from "../lib/secrets.ts";
@@ -13,6 +13,7 @@
   const why = (err: unknown) => (err instanceof Error ? err.message : String(err));
   async function load() { error = ""; try { list = await getSecrets(); } catch (err) { error = why(err); } }
   $effect(() => { if (active) load(); });
+  whenBack(() => error, load);
   async function remove(name: string) {
     if (!(await ask({ title: `Delete ${name}?`, text: "Bots can no longer use it.", ok: "Delete", danger: true }))) return;
     try { await deleteSecret(name); store.toast(`Deleted ${name}`); } catch (err) { store.toast(`Couldn't delete ${name}: ${why(err)}`); }
@@ -22,7 +23,7 @@
 </script>
 
 <div class="top"><button type="button" class="btn" bind:this={add} onclick={() => dialog.open()}>Add secret</button></div>
-{#if error}<p class="d-empty">Couldn't load them: {error} <button type="button" class="link" onclick={load}>Try again</button></p>
+{#if error}<p class="d-empty">Couldn't load them: {error}. <button type="button" class="link" onclick={load}>Try again</button></p>
 {:else if !list}<p class="d-empty">Loading…</p>
 {:else if !list.length}<p class="d-empty">No secrets saved.</p>
 {:else}<ul class="set-bots">

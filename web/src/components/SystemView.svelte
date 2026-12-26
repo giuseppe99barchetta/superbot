@@ -19,10 +19,13 @@
   let v = $state<LoadView | null>(null), error = $state<{ text: string; gone: boolean } | null>(null), readAt = $state(0);
   let all = $state<Record<string, boolean>>({}); // people whose Bots all show
   // The order of the table: made when the page opens or a filter changes, so rows never move under a finger.
-  let order = $state<Record<string, string[]>>({}), sortedFor = "", asked = 0;
+  let order = $state<Record<string, string[]>>({}), sortedFor = "", asked = 0, reading = 0; // the period on its way
 
   async function load() {
-    const h = hours, mine = ++asked;
+    const h = hours;
+    if (reading === h) return; // the last try has 15 s to answer: one more every 10 would throw away its error each time
+    const mine = ++asked;
+    reading = h;
     try {
       const got = await api.getLoad(h);
       if (mine !== asked) return; // another period was picked meanwhile
@@ -30,7 +33,7 @@
       sort();
     } catch (e) {
       if (mine === asked) error = { text: e instanceof Error ? e.message : String(e), gone: (e as { status?: number }).status === 404 };
-    }
+    } finally { if (mine === asked) reading = 0; }
   }
   function sort(again = false) {
     if (!v || (!again && sortedFor === `${measure}${v.hours}`)) return;
@@ -116,7 +119,7 @@
   <span class="sr-only" aria-live="polite">{said}</span>
   {#if error?.gone}<p class="d-empty">This page isn't available on this server.</p>
   {:else if !v || !now}
-    {#if error}<p class="field-err" role="alert">Couldn't load: {error.text} <button type="button" class="link" onclick={load}>Try again</button></p>
+    {#if error}<p class="field-err" role="alert">Couldn't load: {error.text}. <button type="button" class="link" onclick={load}>Try again</button></p>
     {:else}<p class="d-empty">Loading…</p>{/if}
   {:else}
     {#if error}<p class="d-stale" role="status">Not updated since {hm(readAt)}. Trying again…</p>{/if}

@@ -40,7 +40,7 @@ class FakeES {
 }
 (globalThis as any).EventSource = FakeES;
 
-const { Store, groupTasks, botState } = await import("./store.svelte.ts");
+const { Store, groupTasks, botState, urgency, replyTo } = await import("./store.svelte.ts");
 
 test("message pins are scoped to a chat and toggle independently", () => {
   const s = new Store();
@@ -198,6 +198,18 @@ test("status ends a draft and the chat's stop; a Bot's state shows a waiting car
   assert.equal(botState(bot("x", { working: true, attention: "wait" })), "wait");
   assert.equal(botState(bot("x", { active: 1, attention: "err" })), "work");
   assert.equal(botState(bot("x", { attention: "err" })), "err");
+});
+
+test("on a phone who waits for you comes first, then who failed; one at work again waits for nobody", () => {
+  const l = [bot("lead"), bot("err", { attention: "err" }), bot("again", { attention: "err", working: true }), bot("wait", { attention: "wait" })];
+  assert.deepEqual([...l].sort((a, b) => urgency(a) - urgency(b)).map((b) => b.id), ["wait", "err", "lead", "again"]);
+});
+
+test("the last words in a chat are a Bot's: a reply can go on there; not after yours, and an unfinished job's progress is not an answer", () => {
+  const m = (id: number, role: string, o = {}) => ({ id, botId: "p", role, text: "x", at: id, thread: 1, ...o }) as Message;
+  const ask = m(2, "bot"), peer = m(3, "peer");
+  assert.equal(replyTo([m(1, "user"), ask]), ask); assert.equal(replyTo([m(1, "user"), ask, m(4, "bot", { progress: true })]), ask);
+  assert.deepEqual([replyTo(undefined), replyTo([]), replyTo([ask, m(3, "user")]), replyTo([ask, m(3, "routine")]), replyTo([ask, peer])], [undefined, undefined, undefined, undefined, peer]);
 });
 
 test("a failed load marks the state stale and tries again in 2 s; resync loads", async () => {

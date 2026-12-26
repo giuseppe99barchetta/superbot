@@ -153,7 +153,7 @@ const diag = async () => { await q.locator(".side").getByRole("button", { name: 
 const copied = async () => { await q.evaluate(() => { window.__copied = null; }); await q.getByRole("button", { name: "Copy log" }).click(); await q.waitForTimeout(100); return q.evaluate(() => window.__copied); };
 await diag(); ok(await copied() === null && await q.getByText("The log is empty").count() === 1, "log: off, empty, and Copy log is there");
 await q.getByRole("switch", { name: /Navigation log/ }).click(); if (process.env.SHOT) await nap(), await q.screenshot({ path: process.env.SHOT });
-await swipe(); await row(); await swipe(); await row(); await q.waitForTimeout(400);
+await swipe(); ok((await at()).dlg === 1, "iPhone: swipe from a section, Settings stay on their list"); await swipe(); await row(); await swipe(); await row(); await q.waitForTimeout(400);
 await q.close(); q = await ios.newPage(); await q.goto(url); await q.locator(".bot-row").first().waitFor(); await nap();
 await diag(); const log = await copied() ?? "";
 ok(await q.getByRole("switch", { name: /Navigation log/ }).isChecked(), "log: still on after the app is closed and opened");

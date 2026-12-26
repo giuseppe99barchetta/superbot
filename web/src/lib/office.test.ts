@@ -219,11 +219,11 @@ test("a note goes to a run at work; a Bot that can't read one while another job 
   const chat = { ...data([bot({ active: 1 })], [task()]).now.bots.a.jobs[0], task: null, run: null };
   assert.equal(noteRun(bot({ run: 7 }), chat, []), 7); assert.equal(noteRun(bot({ run: 7 }), { ...chat, run: 5 }, []), 5, "one that stepped aside keeps its own"); assert.equal(noteRun(bot(), chat, []), null);
 });
-test("what failed stays told for the whole day: by the Bridge's count, only of who is on show", () => {
+test("what failed stays told for the whole day: an answer in a chat too, only of who is on show", () => {
   const old = task({ status: "failed", finishedAt: T - 5 * 3_600_000 }), b = bot(), bots = [b, bot({ id: "h", hidden: true })];
   const d = data(bots, [old, task({ id: 2, status: "interrupted", finishedAt: T - 9000 }), task({ id: 3, status: "cancelled", finishedAt: T - 9000 }), done({ id: 4 }), task({ id: 5, bot: "h", status: "failed", finishedAt: T - 9000 }), task({ id: 6, status: "failed", finishedAt: T - 864e5 - 1 })],
     { runs: [{ bot: "a", from: T - 9000, to: T - 8000, failed: true, costUsd: null, thread: 1 }] as Day["runs"] });
-  assert.deepEqual(failures(d.now, [b]).map((j) => j.task), [2, 1]);
+  assert.deepEqual(failures(d.now, [b]).map((j) => j.task), [null, 2, 1]);
   assert.equal(st(b, [old]).st, "idle", "in the scene it rests after an hour");
 });
 test("Everyone: who needs you first, then failed, at work, limit, done, idle, offline; the same stay in their order", () => {

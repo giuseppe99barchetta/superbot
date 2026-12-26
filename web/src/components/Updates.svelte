@@ -19,6 +19,7 @@
   // Settings → Updates: the running version, the new commits on origin/main, and the Update button (user only).
   // The server builds and tests the exact sha shown here, then arms deploy/update; this view polls the phase.
   import * as api from "../lib/api.ts";
+  import { whenBack } from "../lib/store.svelte.ts";
   import type { VersionView } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
 
@@ -42,6 +43,7 @@
     } catch (err) { error = err instanceof Error ? err.message : String(err); }
   }
   $effect(() => { if (active) load(); });
+  whenBack(() => error, load);
   // While an update runs, follow its phase.
   $effect(() => {
     if (!active || !busy) return;

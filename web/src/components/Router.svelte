@@ -6,7 +6,7 @@
   import { ask } from "../lib/confirm.svelte.ts";
   import { money, when } from "../lib/format.ts";
   import { capText, proposalText, quotaText, routeBadge, setEnabled, setShadow } from "../lib/router.ts";
-  import { store } from "../lib/store.svelte.ts";
+  import { store, whenBack } from "../lib/store.svelte.ts";
   import type { RouterProposal, RouterStats, RouterView } from "../lib/types.ts";
 
   let { active }: { active: boolean } = $props();
@@ -29,6 +29,7 @@
     if (store.board === null) store.loadBoard();
   }
   $effect(() => { if (active) load(); });
+  whenBack(() => loadError, load);
 
   async function save(next: string | null) {
     busy = true; problem = null; note = null; done = null;
@@ -94,7 +95,7 @@
 </script>
 
 {#if loadError}
-  <p class="field-err" role="alert">Couldn't load the router: {loadError}</p>
+  <p class="field-err" role="alert">Couldn't load the router: {loadError}. <button type="button" class="link" onclick={load}>Try again</button></p>
 {:else if !view}
   <div class="skeleton" role="status" aria-label="Loading the router"></div>
 {:else}

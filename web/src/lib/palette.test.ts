@@ -82,3 +82,12 @@ test("a meeting is offered only when the server can hold one", () => {
   const has = (o: Partial<Ctx>) => items(ctx(o)).some((i) => i.id === "meeting");
   assert.deepEqual([has({}), has({ meeting: () => {} })], [false, true]);
 });
+
+test("search: Stop only for \"stop\" or the Bot's name in full, under all the rest; never by scattered letters, never with nothing written", () => {
+  const c = ctx({ bots: [bot("r", "Research", { working: true }), bot("s", "Specs"), bot("w", "Web Developer", { active: 1 })] }), stops = (q: string) => search(items(c), q, c).filter((i) => i.id.startsWith("stop:")).map((i) => i.id);
+  for (const q of ["", "spec", "sto", "res", "dev", "sr", "stopwatch"]) assert.deepEqual(stops(q), [], q);
+  assert.deepEqual([stops("stop"), stops("Stop res"), stops("stop developer"), stops("RESEARCH")], [["stop:r", "stop:w"], ["stop:r"], ["stop:w"], ["stop:r"]]);
+  assert.deepEqual(search(items(c), "research", c).map((i) => i.id), ["chat:r", "stop:r"]);
+  const k = ctx({ bots: c.bots, board: [{ id: 3, title: "stop the import", text: null } as Task] });
+  assert.equal(search(items(k), "stop", k).at(-1)!.id, "stop:w", "after what else matches");
+});

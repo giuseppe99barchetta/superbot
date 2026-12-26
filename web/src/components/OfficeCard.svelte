@@ -18,7 +18,7 @@
   import { midnight } from "../lib/today.ts";
   import { newName } from "../lib/names.ts";
   import { Hold } from "../lib/hold.svelte.ts";
-  import { called, deptOf, handOn, inFull, jobState, named, noteRun, STATES, urgent, whose, type Body, type View } from "../lib/office.ts";
+  import { called, deptOf, failures, handOn, inFull, jobState, named, noteRun, STATES, urgent, whose, type Body, type View } from "../lib/office.ts";
   import { person, sign } from "../lib/officeart.ts";
   import { ROOMS } from "../lib/officemap.ts";
   import { POSE } from "../lib/officestage.ts";
@@ -86,7 +86,7 @@
   const facts = $derived(mineNow.length > 1 ? mineNow : [shown]);
   const helps = $derived([...new Set(d.now.running.filter((j) => j.from === own && who(own, task(j.task)?.origin) === id).map((j) => who(j.bot, j.run)))].flatMap((x) => known(x) ?? []));
   /** All that failed, answers in a chat too, of who is on show; and of this Bot. */
-  const bad = $derived(d.now.ended.filter((j) => j.st === "fail" && known(j.bot))), fell = $derived(bad.filter((j) => (me?.of ? j.key === s?.last?.key : j.bot === id))), past = $derived(d.now.ended.filter((j) => j.bot === own).filter((j, i) => (i < 5 && !me?.of) || fell.includes(j))); // the last five, and all that failed
+  const bad = $derived(failures(d.now, view.bots)), fell = $derived(bad.filter((j) => (me?.of ? j.key === s?.last?.key : j.bot === id))), past = $derived(d.now.ended.filter((j) => j.bot === own).filter((j, i) => (i < 5 && !me?.of) || fell.includes(j))); // the last five, and all that failed
   const first = untrack(() => st), everyone = $derived(urgent(people, first)); // in order when it opens: nobody moves while you read
   /** The requests it has something in with no job on show: only a question, or a job that waits. */
   const more = $derived(me?.of ? [] : [...new Set([...d.now.open.filter((c) => c.bot === id && !team.some((x) => st[x.id].cards?.includes(c.id))), ...(d.now.bots[id]?.queued ?? [])].map((x) => x.thread))].filter((t) => t !== null && !facts.some((j) => j?.thread === t)));

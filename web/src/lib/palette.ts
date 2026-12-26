@@ -65,7 +65,7 @@ export function items(c: Ctx): Item[] {
     { id: "v:tasks", group: "Views", label: "Bridge: tasks", match: "Tasks Bridge", run: () => c.view("tasks") }, { id: "v:settings", group: "Views", label: "Settings", run: () => c.settings() });
   if (c.office) out.push({ id: "v:office", group: "Views", label: "Office", run: () => c.view("office") });
   const name = (id: string) => c.bots.find((b) => b.id === id)?.name ?? "Bot";
-  for (const b of c.bots) if (b.working || b.active > 0) out.push({ id: `stop:${b.id}`, group: "Actions", label: `Stop ${b.name}`, run: () => c.stop(b.id) });
+  for (const b of c.bots) if (b.working || b.active > 0) out.push({ id: `stop:${b.id}`, group: "Actions", label: `Stop ${b.name}`, match: b.name, run: () => c.stop(b.id) });
   for (const k of c.cards) if (k.approval) {
     out.push({ id: `ok:${k.id}`, group: "Actions", label: `Approve: ${k.title} — ${name(k.botId)}`, match: `Approve ${k.title}`, run: () => c.answer(k.botId, k.id, 0) },
       { id: `no:${k.id}`, group: "Actions", label: `Deny: ${k.title} — ${name(k.botId)}`, match: `Deny ${k.title}`, run: () => c.answer(k.botId, k.id, 1) });
@@ -78,15 +78,19 @@ export function items(c: Ctx): Item[] {
   return out;
 }
 
-/** Empty query: the Bots and what is active now. Else the best 50; `#123` is always offered first. */
+/** Stopping a Bot is offered to who asks for it: "stop", or its name in full. A few letters that happen to be in it don't. */
+export const isStop = (i: Item) => i.id.startsWith("stop:");
+const asksStop = (query: string, name: string) => { const q = norm(query), n = norm(name); return q === n || (q.startsWith("stop") && n.includes(q.slice(4).trim())); };
+
+/** Empty query: the Bots and the approvals. Else the best 50; `#123` is always offered first, a Stop always last. */
 export function search(all: Item[], query: string, c: Pick<Ctx, "task">): Item[] {
   const q = query.trim();
-  if (!q) return all.filter((i) => i.group === "Bots" || /^(stop|ok|no):/.test(i.id));
+  if (!q) return all.filter((i) => i.group === "Bots" || /^(ok|no):/.test(i.id));
   const hit = /^#(\d+)$/.exec(q);
   const direct: Item[] = hit ? [{ id: `task:${hit[1]}`, group: "Actions", label: `Go to task #${hit[1]}`, run: () => c.task(+hit[1]) }] : [];
-  const ranked = all.filter((i) => !direct.some((d) => d.id === i.id)).map((i) => ({ i, s: score(q, i.match ?? i.label) })).filter((x): x is { i: Item; s: number } => x.s !== null)
+  const ranked = all.filter((i) => !isStop(i) && !direct.some((d) => d.id === i.id)).map((i) => ({ i, s: score(q, i.match ?? i.label) })).filter((x): x is { i: Item; s: number } => x.s !== null)
     .sort((a, b) => b.s - a.s || GROUPS.indexOf(a.i.group) - GROUPS.indexOf(b.i.group)).map((x) => x.i);
-  return [...direct, ...ranked].slice(0, 50);
+  return [...[...direct, ...ranked].slice(0, 50), ...all.filter((i) => isStop(i) && asksStop(q, i.match!))];
 }
 
 /** A snippet in pieces: what is plain and what was hit. Text only, so a `<script>` in a message stays text. */

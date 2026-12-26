@@ -6,6 +6,7 @@
   import { ask } from "../lib/confirm.svelte.ts";
   import { downloadBlob } from "../lib/download.ts";
   import { when } from "../lib/format.ts";
+  import { whenBack } from "../lib/store.svelte.ts";
   import type { BackupItem, BackupList, BackupReport } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
 
@@ -28,6 +29,7 @@
     try { list = await api.getBackups(); error = null; } catch (e) { error = msg(e); }
   }
   $effect(() => { if (active) load(); });
+  whenBack(() => error, load);
 
   async function exportNow() {
     working = "export"; note = null;

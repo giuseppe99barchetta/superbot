@@ -3,7 +3,7 @@
   import Voice from "./Voice.svelte";
   import VoicePanel from "./VoicePanel.svelte";
   // Developer A: what you write to the Bot. Enter sends, Shift+Enter adds a line, the text is never lost.
-  import { store } from "../lib/store.svelte.ts";
+  import { replyTo, store } from "../lib/store.svelte.ts";
   import { HARNESS_NAMES } from "../lib/format.ts";
   import { loadPrompts, promptsOf, slashWord, filterPrompts, preview } from "../lib/prompts.svelte.ts";
   import type { Prompt } from "../lib/types.ts";
@@ -117,6 +117,8 @@
   // ---- Which thread it goes to: always in sight before you send ----
   const to = $derived(b ? store.toOf(b.id) : null);
   const question = $derived(to === null && store.only === null ? b && store.questionOf(b) : undefined);
+  /** A Bot wrote last, in words and not with buttons: one press goes on there. Without it, a new thread as ever. */
+  const last = $derived(to === null && store.only === null && b && !question ? replyTo(store.messages[b.id]) : undefined);
   function aim(v: number | "routines" | null) { store.aim(v as number | null); area?.focus(); }
   const project = $derived(to !== null ? store.projectOf(to) : store.toProjectOf(b?.id ?? null));
   // Made for what is open now: a project created meanwhile still goes to the Bot and thread it was asked for.
@@ -153,7 +155,8 @@
       <ThreadMenu mode="to" pick={aim} disabled={busy || talking} />
       {#if to !== null && store.only === null}<button type="button" class="btn-icon sm" aria-label="Start a new thread instead" title="Start a new thread instead" disabled={busy || talking} onclick={() => aim(null)}><Icon name="close" /></button>{/if}
       {#if store.only !== "routines"}<ProjectPick value={project} pick={file} thread={to !== null} disabled={busy || talking} />{/if}
-      {#if question}<button type="button" class="to answer" title={question.title} disabled={busy || talking} onclick={() => aim(question.thread!)}><Icon name="reply" /><span class="th-t">Answer: {question.title}</span></button>{/if}
+      {#if question}<button type="button" class="to answer" title={question.title} disabled={busy || talking} onclick={() => aim(question.thread!)}><Icon name="reply" /><span class="th-t">Answer: {question.title}</span></button>
+      {:else if last}{@const title = store.threadTitle(last.thread)}<button type="button" class="to answer" {title} disabled={busy || talking} onclick={() => aim(last.thread)}><Icon name="reply" /><span class="th-t">Reply: {title}</span></button>{/if}
     </div>
     <Attachments items={parts.items} disabled={busy} done={() => area?.focus()} remove={(i) => (store.input = joinDraft(parts.text, parts.atts.filter((_, j) => j !== i)))} />
     <textarea bind:this={area} rows="1" role="combobox" aria-haspopup="listbox" aria-autocomplete="list" aria-expanded={popOpen} aria-controls="slash-list" aria-activedescendant={popOpen ? `slash-o-${pa}` : undefined} autocomplete="off" enterkeyhint="send" aria-label={to === null ? `Message ${b?.name ?? ""}` : `Message ${b?.name ?? ""}, reply in the thread ${store.threadTitle(to)}`} placeholder={to === null ? `Message ${b?.name ?? ""}…` : "Reply in this thread…"}

@@ -186,8 +186,8 @@ function statusOf(b: Bot, d: Data, { job, last, first, busy, alone, asks, at, ot
 export const chatRuns = (runs: Day["runs"], bots: Bot[]): Day["runs"] =>
   [...runs, ...bots.flatMap(({ id, failed: f }) => (f && !runs.some((r) => r.bot === id && r.run === f.run && r.failed) ? [{ bot: id, run: f.run, from: f.at, to: f.at, costUsd: null, thread: null, failed: true }] : []))];
 
-/** The tasks that failed, of who is on show, the last one first. By the Bridge's count: an answer in the chat isn't one. */
-export const failures = (now: Pick<Now, "ended">, bots: Bot[]) => now.ended.filter((j) => j.st === "fail" && j.task !== null && bots.some((b) => b.id === j.bot));
+/** All that failed, answers in a chat too, of who is on show, the last one first: the one count of the head and the card. */
+export const failures = (now: Pick<Now, "ended">, bots: Bot[]) => now.ended.filter((j) => j.st === "fail" && bots.some((b) => b.id === j.bot));
 /** Who needs you first. A Bot that `st` doesn't know yet goes last. */
 export function urgent(bots: Bot[], st: Record<string, Status>): Bot[] {
   const rank = (b: Bot) => { const s = st[b.id]?.st, last = ["limited", "completed", "idle", "offline", undefined].indexOf(s); return s === "waiting_user" ? 0 : s === "error" ? 1 : last + 3; }; // 2: at work

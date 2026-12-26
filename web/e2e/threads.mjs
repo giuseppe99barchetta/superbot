@@ -252,7 +252,7 @@ async function moving(vp, scheme) {
 
 async function plain() { // one thread: the chat as it always was, but for the destination
   const w = world({ one: true }), p = await open(w, { width: 1280, height: 800 }, "dark");
-  ok(!(await p.locator(".ths, .rail, .th-label, .th-steps").count()) && await p.getByText("Looking.").isVisible() && await p.locator(".to:not(.pp) .th-t").textContent() === "New thread", "one thread: nothing new but the destination");
+  ok(!(await p.locator(".ths, .rail, .th-label, .th-steps").count()) && await p.getByText("Looking.").isVisible() && await p.locator(".to:not(.pp) .th-t").first().textContent() === "New thread" && /^Reply: /.test(await p.locator(".to.answer").innerText()), "one thread: nothing new but the destination, and one press to go on there");
   await p.screenshot({ path: path.join(shots, "threads-single-1280-dark.png") }); await p.context().close(); w.srv.close();
 }
 

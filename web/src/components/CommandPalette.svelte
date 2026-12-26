@@ -3,10 +3,10 @@
   // A native <dialog> (modal, focus trap, Esc and the focus coming back are the browser's) with a combobox over a listbox.
   import { tick, untrack } from "svelte";
   import { store } from "../lib/store.svelte.ts";
-  import { items, search, remote, parts, plain, type Ctx, type Item } from "../lib/palette.ts";
+  import { isStop, items, search, remote, parts, plain, type Ctx, type Item } from "../lib/palette.ts";
   import { searchAll } from "../lib/api.ts";
   import { move } from "../lib/motion.ts";
-  import { askApprove } from "../lib/confirm.svelte.ts";
+  import { ask, askApprove } from "../lib/confirm.svelte.ts";
   import { savePrompt } from "../lib/prompts.svelte.ts";
   import TextDialog from "./TextDialog.svelte";
   import Avatar from "./Avatar.svelte";
@@ -26,7 +26,7 @@
     memory: (id) => move("view", () => { store.openChat(id); if (store.panel !== "details") store.openDetails(); store.setTab("memory"); }),
     view: (v) => move("view", () => v === "search" ? store.openSearch() : v === "decisions" ? store.decisions() : v === "now" ? store.openNow() : v === "tasks" ? store.bridge("tasks") : store.go(v)),
     settings: () => (store.settingsOpen = true),
-    stop: (id) => store.stopRun(`chat-${id}`),
+    stop: async (id) => { const name = store.bot(id)?.name; if (name && await ask({ title: `Stop ${name}?`, text: "What it is doing in its chat ends now.", ok: `Stop ${name}`, danger: true })) await store.stopRun(`chat-${id}`); },
     answer: async (b, id, k) => { const c = store.cards.find((x) => x.id === id); if (c && (k !== 0 || await askApprove(store.bot(b)?.name ?? "the Bot", c))) await store.answer(b, id, k); },
     task: (id) => move("view", () => store.openTask(id)),
     meeting: store.password ? () => store.openMeeting() : undefined,
@@ -39,7 +39,8 @@
   let phase = $state<"idle" | "loading" | "error">("idle");
   let retry = $state(0);
   const seeAll: Item = { id: "see-all", group: "Views", label: "See all results in Search", run: () => store.openSearch(undefined, q.trim()) };
-  const shown = $derived([...search(all, q, ctx).slice(0, q.trim() ? 20 : 50), ...found, ...(found.length ? [seeAll] : [])]);
+  const local = $derived(search(all, q, ctx));
+  const shown = $derived([...local.filter((i) => !isStop(i)).slice(0, q.trim() ? 20 : 50), ...found, ...(found.length ? [seeAll] : []), ...local.filter(isStop)]); // a Stop is under everything: never one press away from what you look for
   const GROUP_LABEL = { Bots: "Bot", Views: "View", Actions: "Action", Messages: "Message", Tasks: "Task", Memories: "Memory" } as const;
   const REMOTE = ["Messages", "Tasks", "Memories"];
   // Without a query the groups get headings; with one the order is the match's, so each local row says what it is. Server groups always have one.

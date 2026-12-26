@@ -78,7 +78,14 @@ export function createNav(env: Env) {
       waiting = false; flush(); return;
     }
     const level = hist.state?.dlg ?? 0;
-    if (open.length > level) { handled = true; open[open.length - 1].close(); return; } // that close sees dlg == length: no second Back
+    if (open.length > level) {
+      handled = true;
+      const d = open[open.length - 1];
+      // One that is on a page of its own goes back a page, and stays with its entry.
+      if (!d.dispatchEvent(new Event("back", { cancelable: true }))) hist.pushState({ ...hist.state, dlg: open.length, base: undefined }, "");
+      else d.close(); // it sees dlg == length: no second Back
+      return;
+    }
     if (hist.state?.base) hist.pushState({ depth: 0 }, ""); // Back at the root: stay (the store then shows the list)
   });
 

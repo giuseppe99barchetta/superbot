@@ -1,7 +1,7 @@
 <script lang="ts">
   // The Prompts tab of a Bot's panel: its saved prompts. Rename in place, edit the text in a dialog, delete after a confirm.
   import { loadPrompts, prompts, promptsOf, editPrompt, removePrompt, preview } from "../lib/prompts.svelte.ts";
-  import { store } from "../lib/store.svelte.ts";
+  import { store, whenBack } from "../lib/store.svelte.ts";
   import type { Bot, Prompt } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
   import { ask } from "../lib/confirm.svelte.ts";
@@ -9,6 +9,7 @@
 
   let { bot }: { bot: Bot } = $props();
   $effect(() => { loadPrompts(bot.id); });
+  whenBack(() => prompts[bot.id] === "failed", () => loadPrompts(bot.id, true));
   const st = $derived(prompts[bot.id]);
   const list = $derived(promptsOf(bot.id));
   let err = $state<Record<number, string>>({});

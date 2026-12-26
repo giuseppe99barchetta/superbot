@@ -182,7 +182,7 @@
           <button type="button" data-k="now" aria-pressed={store.nowOpen} title="Who works, what waits, what comes later today" onclick={() => (store.nowOpen ? store.closeSide() : store.openNow())}><Icon name="bolt" /><span class="now-w">What's happening</span><span class="now-s">Now</span></button>
           {#each nums as [k, n, word] (k)}{#if n || k === "run" || on(k)}<button type="button" data-k={k} aria-pressed={k === "wait" ? undefined : on(k)} onclick={() => pick(k)}><b class="num">{n}</b> {word}</button>{/if}{/each}
           {#if live && todo}<button type="button" data-k="todo" aria-pressed={roomy ? tab === "pending" : undefined} onclick={showPending}><b class="num">{todo}</b> to do</button>{/if}
-          <button type="button" data-k="cost" title={live ? "Every run since midnight, at API prices" : "What was over by then, at API prices"} aria-pressed={store.usageOpen} onclick={() => (store.usageOpen ? store.closeSide() : store.openUsage())}><b class="num">{cost == null ? "—" : money(cost)}</b> {live ? "today" : `by ${hhmm(t!)}`}</button>
+          <button type="button" data-k="cost" title={live ? "Every run since midnight, at API prices" : "What was over by then, at API prices"} aria-pressed={store.usageOpen} onclick={() => (store.usageOpen ? store.closeSide() : store.openUsage())}><b class="num">{cost == null ? "—" : money(cost)}</b> <span class="when">{live ? "today" : `by ${hhmm(t!)}`}</span></button>
         </div>
       {:else}<p class="view-sub">{failed ? "Couldn't load" : "Loading"}</p>{/if}
     </div>

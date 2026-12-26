@@ -5,7 +5,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import { api, get } from "../lib/api.ts";
-  import { store } from "../lib/store.svelte.ts";
+  import { store, whenBack } from "../lib/store.svelte.ts";
   import { memoryDraft } from "../lib/drafts.svelte.ts";
   import Icon from "./Icon.svelte";
   let {bot}: {bot:string} = $props();
@@ -24,6 +24,7 @@
       e => { if (alive) { error = e.message; again = () => tries++; } }).finally(() => { if (alive) busy = false; });
     return () => { alive = false; };
   });
+  whenBack(() => error && current === undefined, () => tries++);
   /** No error any more. "Try again" goes with it: its focus moves to the text. */
   function fine() {
     const had = !!retry && document.activeElement === retry;

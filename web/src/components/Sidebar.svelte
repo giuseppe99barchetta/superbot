@@ -1,9 +1,9 @@
 <script lang="ts">
   // Developer A: the bar. Views on top, Bots (search, hidden ones), then limits (Limits.svelte, Developer B) and the user.
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import { flip } from "svelte/animate";
   import { fade } from "svelte/transition";
-  import { store, botState } from "../lib/store.svelte.ts";
+  import { store, botState, urgency } from "../lib/store.svelte.ts";
   import { calm, move } from "../lib/motion.ts";
   import BotRow from "./BotRow.svelte";
   import Icon from "./Icon.svelte";
@@ -39,6 +39,15 @@
   const outside = (e: MouseEvent) => { if (filterOpen && !(e.target as Element).closest(".filter-wrap")) filterOpen = false; };
 
   const hidden = $derived(store.bots.filter((b) => b.hidden).length);
+  // On a phone the list doesn't fit: who needs you comes first. In order when you open it, or come back to the app; never while you read it.
+  let ranks = $state.raw<Record<string, number>>({}), stale = true, still = $state(false); // still: that change of order doesn't move the rows, the pane is sliding in
+  const open = $derived(store.phone && store.pane === "list");
+  $effect.pre(() => {
+    void store.syncedAt;
+    if (!open) stale = true;
+    else if (stale && store.bots.length) { stale = false; still = true; void tick().then(() => (still = false)); ranks = untrack(() => Object.fromEntries(store.bots.map((b) => [b.id, urgency(b)]))); }
+  });
+  const rank = (b: (typeof store.bots)[number]) => (store.phone ? ranks[b.id] ?? 2 : 0);
   const list = $derived.by(() => {
     const q = filter.trim().toLowerCase();
     const match = (b: (typeof store.bots)[number]) => {
@@ -50,7 +59,7 @@
     };
     const rest = store.bots.filter((b) => !b.primary && b.hidden === showHidden && match(b));
     rest.sort((a, b) => Number(store.favorites.includes(b.id)) - Number(store.favorites.includes(a.id)));
-    return showHidden ? rest : [...store.bots.filter((b) => b.primary && match(b)), ...rest];
+    return (showHidden ? rest : [...store.bots.filter((b) => b.primary && match(b)), ...rest]).sort((a, b) => rank(a) - rank(b));
   });
 
   // One highlight under the open Bot that slides to the next one (transform only); rows reorder with FLIP.
@@ -108,6 +117,7 @@
 </script>
 
 <svelte:window onkeydown={keydown} onclick={outside} />
+<svelte:document onvisibilitychange={() => { if (!document.hidden) stale = true; /* the load that comes with the return puts it in order */ }} />
 
 <aside class="side" aria-label="SuperBot">
   <header class="side-top">
@@ -162,7 +172,7 @@
   </div>
   <ul class="bot-list" aria-labelledby="bots-label" bind:this={listEl}>
     {#if sel}<li class="sel-bg" class:is-ready={sel.ready} aria-hidden="true" style:height="{sel.h}px" style:transform="translateY({sel.y}px)"></li>{/if}
-    {#each list as bot (bot.id)}<li animate:flip={{ duration: calm() ? 0 : 260, easing: outExpo }} in:fade={{ duration: calm() ? 0 : 180 }}><BotRow {bot} /></li>{/each}
+    {#each list as bot (bot.id)}<li animate:flip={{ duration: calm() || still ? 0 : 260, easing: outExpo }} in:fade={{ duration: calm() ? 0 : 180 }}><BotRow {bot} /></li>{/each}
     {#if !list.length}<li class="side-empty">{filter ? `No Bot matches “${filter}”.` : showHidden ? "No hidden Bots." : "No Bots yet."}</li>{/if}
   </ul>
   {#if hidden || showHidden}

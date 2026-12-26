@@ -43,6 +43,10 @@ import { past, periods, type Past } from "../lib/replay.ts";
   let loaded = $state(false), ready = $state(false), clock = $state(0);
   const refresh = () => (clock = Date.now());
   const load = () => store.loadOffice().then(() => { loaded = true; });
+  // Nothing to show after as long as a read may take: say it. "Try again" also makes a new live stream, or an old dead one would keep the office waiting.
+  let late = $state(false), tries = $state(0);
+  $effect(() => { void tries; if (view) return; late = false; const timer = setTimeout(() => (late = true), 15_000); return () => clearTimeout(timer); });
+  function again() { tries++; if (offline) void store.resume(); load(); }
   $effect(() => { untrack(load); });
   $effect(() => { if (loaded && read) ready = true; });
   const offline = $derived(!store.online || store.stale);
@@ -401,6 +405,7 @@ import { past, periods, type Past } from "../lib/replay.ts";
     <div role="status">
       {#if offline && view && full && !then}<p class="of-note"><Icon name="off" />Not connected. This is the office at {hhmm(gap ?? view.d.t)}.</p>
       {:else if ready && store.boardFailed}<p class="of-note">The tasks couldn't be read.{#if !wall}<button type="button" class="btn" onclick={load}>Try again</button>{/if}</p>
+      {:else if !view && late}<p class="of-note">The server didn't answer.{#if !wall}<button type="button" class="btn" onclick={again}>Try again</button>{/if}</p>
       {:else if !view}<p class="of-note">Opening the office</p>
       {:else if !view.bots.length}<p class="of-note">No Bots here yet.</p>{/if}
     </div>

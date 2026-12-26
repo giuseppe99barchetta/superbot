@@ -43,6 +43,18 @@ test("a dialog is one entry: Back closes it and the view stays", async () => {
   assert.deepEqual(r.hist.state, { depth: 1, view: "chat" });
 });
 
+test("a page inside a dialog is a step of its own: Back leaves it first, the dialog stays with its entry, and the next Back closes it", async () => {
+  const r = rig(false); r.hist.pushState({ depth: 0 }, "");
+  const d = r.dialog(); let page = true; d.addEventListener("back", (e: Event) => { if (page) { page = false; e.preventDefault(); } });
+  r.nav.opened(d); r.hist.back(); await r.tick();
+  assert.deepEqual([page, d.closed, r.hist.state.dlg, r.nav.ownPop()], [false, false, 1, true]);
+  r.hist.back(); await r.tick();
+  assert.deepEqual([d.closed, r.hist.state, r.nav.ownPop()], [true, { depth: 0 }, true]);
+  // Closed from the page by its own button: one entry to give back, as ever.
+  const x = r.dialog(); x.addEventListener("back", (e: Event) => e.preventDefault()); r.nav.opened(x); r.hist.back(); await r.tick(); r.nav.ownPop(); x.close(); await r.tick();
+  assert.deepEqual(r.hist.state, { depth: 0 });
+});
+
 test("a dialog closed by its own button gives its entry back; a push right after waits for it", async () => {
   const r = rig(false); r.hist.pushState({ depth: 0 }, "");
   const d = r.dialog(); r.nav.opened(d); d.close();

@@ -15,6 +15,7 @@ import { taskDraft } from "./taskdraft.svelte.ts";
 import { keyOf, Talk, type Target } from "./voice.svelte.ts";
 import { away } from "./away.svelte.ts";
 import { importNews, joinDraft, oldProjects, plainText, splitDraft, type Project, type Step } from "./workspace.ts";
+import { untrack } from "svelte";
 import { backoffMs } from "./backoff.ts";
 import { clearCaches } from "./sw.ts";
 import { followTheme } from "./desktop.ts";
@@ -82,6 +83,17 @@ export function botState(b: Bot): BotState {
   if (b.attention === "wait") return "wait";
   if (b.working || b.active > 0) return "work";
   return b.attention === "err" ? "err" : "";
+}
+/** On a phone's list, who needs you comes first: a question, then a failure. */
+export const urgency = (b: Bot) => ({ wait: 0, err: 1, work: 2, "": 2 })[botState(b)];
+/** The last message of a chat, if a Bot wrote it: what you write next is likely about it. */
+export function replyTo(list: Message[] | undefined): Message | undefined {
+  const m = list?.filter((x) => !x.progress).at(-1);
+  return m && m.role !== "user" && m.role !== "routine" ? m : undefined;
+}
+/** Reads again what couldn't be read, once the connection is back (each full load). For a component, as it starts. */
+export function whenBack(failed: () => unknown, again: () => unknown) {
+  $effect(() => { void store.syncedAt; untrack(() => { if (failed()) again(); }); });
 }
 /** What a Bot is doing, in a few words. Its tasks run next to its chat, and `active` counts both. */
 export const activity = (b: Bot) => (b.working ? `${b.status || "Working"}…` : b.active > 1 ? `${b.active} active…` : b.active ? "Working on a task…" : "");

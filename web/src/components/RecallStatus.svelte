@@ -4,7 +4,7 @@
   import { ask } from "../lib/confirm.svelte.ts";
   import { when } from "../lib/format.ts";
   import { KIND, savedTokens, type RecallStatus } from "../lib/recall.ts";
-  import { store } from "../lib/store.svelte.ts";
+  import { store, whenBack } from "../lib/store.svelte.ts";
 
   let { active }: { active: boolean } = $props();
   const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -15,6 +15,7 @@
     try { st = await api.recallStatus(); error = null; } catch (e) { error = msg(e); }
   }
   $effect(() => { if (active) load(); });
+  whenBack(() => error, load);
   // While it builds, look again every few seconds; nothing is pushed by the server for this.
   $effect(() => {
     if (!active || !st?.indexing) return;
@@ -32,7 +33,7 @@
 </script>
 
 {#if error}
-  <p class="field-err" role="alert">Couldn't load the index state: {error}</p>
+  <p class="field-err" role="alert">Couldn't load the index state: {error}. <button type="button" class="link" onclick={load}>Try again</button></p>
 {:else if !st}
   <div class="skeleton" role="status" aria-label="Loading the index state"></div>
 {:else if !st.enabled}

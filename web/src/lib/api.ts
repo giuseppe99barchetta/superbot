@@ -15,13 +15,16 @@ let loggedOut = () => {};
 /** Called on every 401: the session is over, the app shows the login. */
 export const onLoggedOut = (f: () => void) => { loggedOut = f; };
 
+/** No answer at all, in our words and not the browser's ("signal timed out", "Load failed"). A stop we asked for stays one. */
+const silent = (e: unknown): never => { const name = e instanceof Error ? e.name : ""; throw name === "AbortError" ? e : Object.assign(new Error("The server didn't answer"), { name, cause: e }); };
+
 export async function api<T = unknown>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(path, {
     method,
     signal,
     headers: body ? { ...ours(), "content-type": "application/json" } : ours(),
     body: body ? JSON.stringify(body) : undefined,
-  });
+  }).catch(silent);
   const data = await res.json().catch(() => ({}));
   if (res.status === 401) loggedOut();
   if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status, retryAfter: data.retryAfter, blockers: data.blockers, line: data.line, project: data.project });
@@ -29,6 +32,12 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
 }
 /** For `read`: updates wait for it, so it can't take forever. */
 export const get = <T>(path: string) => api<T>("GET", path, undefined, AbortSignal.timeout(15000));
+
+/** A file or a folder. 15 s are for the answer to begin: a big file on a slow line then takes what it takes. */
+export async function getFile(path: string, signal: AbortSignal): Promise<Response> {
+  const late = new AbortController(), timer = setTimeout(() => late.abort(new DOMException("", "TimeoutError")), 15_000);
+  try { return await fetch(path, { headers: ours(), signal: AbortSignal.any([signal, late.signal]) }).catch(silent); } finally { clearTimeout(timer); }
+}
 
 const q = encodeURIComponent;
 export type BotPatch = Partial<Pick<Bot, "name" | "color" | "shape" | "harness" | "model" | "effort" | "profile" | "person" | "look" | "connectors" | "hidden">> & { /** Whose name `person` is: one more of its staff. */ place?: number };
@@ -167,7 +176,7 @@ export const startUpdate = (expect: string) => api<UpdateState>("POST", "/api/up
 // Login: the password goes in the body, never in the URL. A wrong one is a 401 that doesn't mean "logged out".
 export const getSession = () => get<{ password: boolean; ok: boolean }>("/api/session");
 export async function login(password: string, remember: boolean) {
-  const res = await fetch("/api/login", { method: "POST", headers: { ...ours(), "content-type": "application/json" }, body: JSON.stringify({ password, remember }) });
+  const res = await fetch("/api/login", { method: "POST", headers: { ...ours(), "content-type": "application/json" }, body: JSON.stringify({ password, remember }), signal: AbortSignal.timeout(15000) });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status, retryAfter: data.retryAfter as number | undefined });
 }

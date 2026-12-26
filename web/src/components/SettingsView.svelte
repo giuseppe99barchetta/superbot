@@ -6,7 +6,7 @@
   // Layout (container query on .set): narrow = a list of sections, each opens its own page with a Back arrow;
   // wide = the list on the left, the page on the right.
   import "../ui-b.css";
-  import { store, type Scheme } from "../lib/store.svelte.ts";
+  import { store, whenBack, type Scheme } from "../lib/store.svelte.ts";
   import * as api from "../lib/api.ts";
   import * as notify from "../lib/notify.ts";
   import * as push from "../lib/push.ts";
@@ -19,6 +19,7 @@
   import Characters from "./Characters.svelte";
   import Icon from "./Icon.svelte";
   import { tick } from "svelte";
+  import { on } from "svelte/events";
   import { move } from "../lib/motion.ts";
   import ModelPicker from "./ModelPicker.svelte";
   import Updates from "./Updates.svelte";
@@ -75,6 +76,9 @@
   async function open(k: string) { store.settingsSection = k; store.settingsList = false; await tick(); document.getElementById("set-back")?.focus(); }
   async function back() { store.settingsList = true; await tick(); document.getElementById(`set-go-${store.settingsSection}`)?.focus(); }
 
+  // On a phone Back from a section goes to the list, as the arrow does (nav.ts).
+  $effect(() => on(dialog, "back", (e) => { if (document.getElementById("set-back")!.offsetParent) { e.preventDefault(); void back(); } }));
+
   // ---- Server settings ----
   let server = $state<SettingsView | null>(null);
   let serverError = $state<string | null>(null); // "user" = no password on this server
@@ -87,6 +91,7 @@
     }
   }
   $effect(() => { void store.settingsRev; if (store.settingsOpen) loadServer(); }); // opened, or changed in another tab
+  whenBack(() => serverError && serverError !== "user", loadServer);
   const setting = (k: string) => server?.settings.find((s) => s.key === k);
 
   const shownValue = (s: Setting) => (s.value < s.min ? "" : String(s.value)); // below the minimum: not set
@@ -139,6 +144,8 @@
   // Opened, changed, or a meeting began or ended. Saving here counts too: the server tells every page.
   $effect(() => { void store.settingsRev; void store.meetingRev; if (store.settingsOpen && shown("meetings") && store.password) loadRules(); });
 
+  whenBack(() => rulesError, loadRules);
+
   // ---- Notifications ----
   // With Web Push (a PWA on iOS, Android, desktop) one switch turns the server's pushes on for this device; elsewhere the old local one.
   const pushable = push.available();
@@ -181,6 +188,7 @@
     tools[h] = "loading";
     try { tools[h] = await api.getTools(h); } catch { tools[h] = "failed"; }
   }
+  whenBack(() => tools[toolsFor] === "failed", () => loadTools(toolsFor));
   // ---- Daily budget per Bot: saved when you leave the field or press Enter; empty or Clear removes it ----
   let budgetNote = $state<Record<string, { ok?: boolean; text: string }>>({});
   let costSeen = $state<Set<string> | null>(null); // Bots that ever reported a cost; null: not known

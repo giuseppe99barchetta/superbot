@@ -93,7 +93,7 @@
 {/snippet}
 
 <NightLine {active} stopped={() => radios[0]?.focus()}>{@render quota()}</NightLine>
-{#if store.nightFailed}<p class="d-empty">Couldn't load it: {store.nightFailed} <button type="button" class="link" onclick={() => store.loadNight()}>Try again</button></p>
+{#if store.nightFailed}<p class="d-empty">Couldn't load it: {store.nightFailed}. <button type="button" class="link" onclick={() => store.loadNight()}>Try again</button></p>
 {:else if !n}<p class="d-empty">Loading…</p>{/if}
 
 {#if mode}

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { store } from "../lib/store.svelte.ts";
+  import { store, whenBack } from "../lib/store.svelte.ts";
   import { getRoutines } from "../lib/api.ts";
   import { cronWords, otherZone } from "../lib/cron.ts";
   import { plural } from "../lib/format.ts";
@@ -42,6 +42,7 @@
     }
     return () => { alive=false; };
   });
+  whenBack(() => error, () => refresh++);
   function open(f:Resource) { store.workspacePart("Files"); bot=f.bot; store.file=f; }
 </script>
 {#snippet options(skip = "")}
@@ -67,7 +68,7 @@
     {#each tabs.filter((t) => t !== "Deliveries" || store.password) as item}<button aria-current={tab===item?"page":undefined} onclick={()=>store.workspacePart(item)}>{item}</button>{/each}
   </nav>
   <div class="view-body">
-    {#if error}<p role="alert">{error} <button class="link" onclick={()=>refresh++}>Retry</button></p>{/if}
+    {#if error}<p role="alert">{error}. <button type="button" class="link" onclick={()=>refresh++}>Try again</button></p>{/if}
     {#if tab==="Projects"}
       <ProjectsView onfile={open} onbrowse={()=>store.workspacePart("Files")}/>
     {:else if tab==="Deliveries"}<Deliveries/>

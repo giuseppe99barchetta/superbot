@@ -5,7 +5,7 @@
   import { getDeliveries } from "../lib/api.ts";
   import { dayOf, hhmm, kb, when } from "../lib/format.ts";
   import { move } from "../lib/motion.ts";
-  import { store } from "../lib/store.svelte.ts";
+  import { store, whenBack } from "../lib/store.svelte.ts";
   import type { Delivery } from "../lib/types.ts";
   import { fileUrl, viewKind, type Attached } from "../lib/workspace.ts";
   import FileView from "./FileView.svelte";
@@ -37,6 +37,7 @@
     busy = false;
   }
   load();
+  whenBack(() => failed && !items.length, load);
   const who = (d: Delivery) => store.bot(d.bot)?.name ?? "A Bot";
   const about = (d: Delivery) => d.state === "gone" ? "The file is gone" : [who(d), few ? when(d.at) : hhmm(d.at), !few && kb(d.size!)].filter(Boolean).join(", ") + (d.state === "big" ? ". Too big to open here" : "");
   const ext = (name: string) => /\.(\w{1,5})$/.exec(name)?.[1].toLowerCase() ?? "file";
@@ -63,7 +64,7 @@
       {/each}
     </ul>
   {/each}
-  {#if failed}<p role="alert">{failed}{#if next === undefined} <button type="button" class="link" onclick={load}>Retry</button>{/if}</p>
+  {#if failed}<p role="alert">{failed}{#if next === undefined}. <button type="button" class="link" onclick={load}>Try again</button>{/if}</p>
   {:else if next === undefined}<p class="dim" role="status">Reading the deliveries…</p>
   {:else if !items.length}<p class="dim">{next === null ? "Nothing delivered yet. Files your Bots make for you land here." : "Nothing in the latest answers."}</p>{/if}
   {#if !few && next != null}<button type="button" class="btn older" aria-disabled={busy} data-busy={busy} onclick={load}>{busy ? "Reading…" : "Show older"}</button>{/if}

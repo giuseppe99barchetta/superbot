@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { store } from "../lib/store.svelte.ts";
+  import { store, whenBack } from "../lib/store.svelte.ts";
+  import { getFile } from "../lib/api.ts";
   import { fileUrl, codeBlocks, staticHtml, type Resource } from "../lib/workspace.ts";
   import { kb, when } from "../lib/format.ts";
   import { md } from "../lib/md.ts";
@@ -57,7 +58,7 @@
     const item = target ?? {bot,area,path};
     let url = "";
     image = ""; binary = false; error = ""; loading = true;
-    fetch(fileUrl(item), {signal:controller.signal,headers:{"x-requested-with":"SuperBot"}}).then(async response => {
+    getFile(fileUrl(item), controller.signal).then(async response => {
       if (!response.ok) throw Error((await response.json().catch(() => ({}))).error || "Cannot load file");
       if (!target) {
         const data = await response.json();
@@ -83,6 +84,7 @@
       .finally(() => { if (!controller.signal.aborted) loading = false; });
     return () => { controller.abort(); if (url) URL.revokeObjectURL(url); };
   });
+  whenBack(() => error, () => refresh++);
   // `modified` is in seconds. A file of another year says which: no hour then.
   const changed = (s: number) => { const d = new Date(s * 1000); return d.getFullYear() === new Date().getFullYear() ? when(+d) : d.toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" }); };
   const html = $derived(["html","htm"].includes(ext));
