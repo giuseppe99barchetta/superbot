@@ -1928,19 +1928,19 @@ fn milestones_are_counted_from_the_tasks_and_only_for_the_user() {
     let (a, _b) = (s.bot("Ann"), s.bot("Ben"));
     let none = s.json("GET", "/api/milestones", Value::Null);
     assert_eq!(none["jobs"], json!({ "count": 0, "marks": [{ "n": 100, "at": null }, { "n": 500, "at": null }, { "n": 1000, "at": null }, { "n": 5000, "at": null }] }));
-    // 105 done, the last to be made the first to end; 12 of them reviews, 10 of which approved; and some that don't count.
+    // 105 done, the last to be made the first to end; 12 of them reviews, 11 of which approved, one but for small fixes; and some that don't count.
     let add = |i: i64, status: &str, end: &str, review: i64, verdict: &str| {
         format!("INSERT INTO tasks (id, asker_id, bot_id, status, created_at, finished_at, review, verdict) VALUES ({i}, '{a}', '{a}', '{status}', 1, {end}, {review}, {verdict});")
     };
     let approved = r#"'{"code":"approved"}'"#;
-    let mut sql: String = (0..105).map(|i| add(9000 + i, "done", &(5000 - i).to_string(), (i < 12) as i64, match i { 0..10 => approved, 10 => r#"'{"code":"minor"}'"#, _ => "NULL" })).collect();
+    let mut sql: String = (0..105).map(|i| add(9000 + i, "done", &(5000 - i).to_string(), (i < 12) as i64, match i { 0..10 => approved, 10 => r#"'{"code":"minor"}'"#, 11 => r#"'{"code":"changes"}'"#, _ => "NULL" })).collect();
     sql += &add(9200, "failed", "1", 1, approved);
     sql += &add(9201, "cancelled", "1", 0, "NULL");
     sql += &add(9202, "done", "2", 0, approved); // a work that gave a verdict is no review
     s.db_write(&sql);
     let v = s.json("GET", "/api/milestones", Value::Null);
     assert_eq!((&v["jobs"]["count"], &v["jobs"]["marks"][0], &v["jobs"]["marks"][1]["at"]), (&json!(106), &json!({ "n": 100, "at": 4994 }), &Value::Null), "{v}");
-    assert_eq!(v["reviews"], json!({ "count": 10, "marks": [{ "n": 10, "at": 5000 }, { "n": 50, "at": null }, { "n": 100, "at": null }] }));
+    assert_eq!(v["reviews"], json!({ "count": 11, "marks": [{ "n": 10, "at": 4999 }, { "n": 50, "at": null }, { "n": 100, "at": null }] }));
     assert_eq!(s.http_as("GET", "/api/milestones", &bot_auth(&s), Value::Null).0, 403);
 }
 

@@ -209,8 +209,8 @@ export const addNightJob = (job: { projectId: string; botId: string; text: strin
 export const removeNightJob = (id: number) => api("DELETE", `/api/night/jobs/${id}`);
 export const allowNight = (project: string, allowed: boolean) => api("PUT", `/api/night/projects/${q(project)}`, { allowed });
 
-/** The files the Bots delivered (user only), newest first. `next`: the `before` of what is older. */
 export const getMilestones = () => get<Milestones>("/api/milestones");
+/** The files the Bots delivered (user only), newest first. `next`: the `before` of what is older. */
 export const getDeliveries = (before?: number) => get<{ items: Delivery[]; next: number | null }>(`/api/deliveries${before ? `?before=${before}` : ""}`);
 
 // Backups (user only). A passphrase only ever goes in a JSON body, never in the address.

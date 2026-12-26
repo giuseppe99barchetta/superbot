@@ -128,7 +128,7 @@ export class Stage {
     if (dark) this.#night(owner, dark);
     for (const w of windowsOf(map)) paintWindow(r, w, s.light, true);
     // the windows glow, so what stands in front of them is put back, in the dark
-    if (dark) for (const t of map.things) if (t.y - t.h < 26 && !t.seat) { const f = this.#dim(name(t), dark); put(f, t.x, t.y - f.height); };
+    if (dark) for (const t of map.things) if (t.y - t.h < 26 && !t.seat) { const f = this.#dim(name(t), dark); put(f, t.x, t.y - f.height); }
     if (s.light === "night") this.#moon(r);
     for (const [seat, w, st] of lit) put(screen(st, beat + w.i), seat.desk + 23, seat.top - 13);
     for (const [seat, w] of owner) if (s.mail.includes(w.b.id)) put(envelope(), seat.desk + 4, seat.top - 1); // after the dark, like the screens: it must be seen at night too

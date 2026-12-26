@@ -2912,13 +2912,13 @@ impl Db {
         c.execute(&format!("DELETE FROM dismissed WHERE at < ? AND run_id NOT IN (SELECT coalesce(reply_to, id) FROM messages WHERE id IN ({last}))"), [before]).unwrap();
     }
 
-    /// When each job that was done ended, and each review that approved: oldest first.
+    /// When each job that was done ended, and each review that approved, but for small fixes too: oldest first.
     pub fn ended_well(&self) -> rusqlite::Result<(Vec<i64>, Vec<i64>)> {
         let c = self.c();
         let ends = |only: &str| -> rusqlite::Result<Vec<i64>> {
             c.prepare(&format!("SELECT finished_at FROM tasks WHERE status = 'done' AND finished_at IS NOT NULL {only} ORDER BY finished_at"))?.query_map([], |r| r.get(0))?.collect()
         };
-        Ok((ends("")?, ends("AND review AND json_extract(verdict, '$.code') = 'approved'")?))
+        Ok((ends("")?, ends("AND review AND json_extract(verdict, '$.code') IN ('approved', 'minor')")?))
     }
 
     /// Takes these failed runs, as (Bot, run), out of the Office: all or none.

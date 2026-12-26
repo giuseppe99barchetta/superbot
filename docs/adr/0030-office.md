@@ -47,7 +47,7 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
   - Looking back (ADR 0034) only the queue and the finished jobs are there: the rest isn't kept.
 - **Milestones** (2026-12-26), in the card of the bookcase, with a trophy on it from the first one: jobs finished (100, 500, 1,000, 5,000) and reviews approved (10, 50, 100), each with the day of the last one and how far the next is. Not an eighth thing.
   - **Only what can't become false.** Both are counted from the tasks, which are never deleted, so there is no table and the days don't move. Nights without errors would be forgotten after 90 days, hours of parallel jobs add up to more than the day has, and a day without failures may be a day without work.
-  - A job finished is a task that is `done`, of any Bot and project, as in the 24 hours above it. A review approved is one of a line (ADR 0033) with the verdict `approved`: "minor" and "changes" aren't, and before lines there was no verdict.
+  - A job finished is a task that is `done`, of any Bot and project, as in the 24 hours above it. A review approved is one of a line (ADR 0033) with the verdict `approved` or `minor`, which the page of a task calls "Approved, with small fixes": "changes" and "blocked" aren't, and before lines there was no verdict.
   - Read when the Office opens, for the trophy, and each time that card does; at nothing else. If it can't be read, the card says so and shows no number.
   - Looking back, the trophy is there if the first one had been reached by then; the card has no milestones. It isn't on the postcard.
   - No ranking of Bots, nothing for tokens or speed, no notice and no confetti.
