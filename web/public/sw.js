@@ -65,6 +65,7 @@ self.addEventListener("message", (e) => {
   if (e.data?.type === "page" && e.data.build !== BUILD) e.source.postMessage({ type: "update" }); // an older page: it offers the update
   if (e.data?.type === "skip-waiting") self.skipWaiting(); // pages from before "page"
   if (e.data?.type === "clear") e.waitUntil(caches.keys().then((ks) => Promise.all(ks.map((k) => caches.delete(k)))));
+  if (e.data?.type === "read") e.waitUntil(inTurn(async () => { for (const n of await self.registration.getNotifications()) if (e.data.chats.includes(n.data?.chat)) n.close(); }));
 });
 
 // Local notifications only (shown by the page through registration.showNotification): a click opens or focuses the chat.
@@ -82,7 +83,9 @@ self.addEventListener("notificationclick", (e) => {
 
 // Web Push: the payload is only {k, chat|task} (no text). It is always shown: browsers drop subscriptions whose pushes show nothing.
 const TITLES = { approval: "Approval needed", reply: "A Bot replied", failed: "Something failed", done: "Task finished", test: "Test notification" };
-let shown = Promise.resolve();
+// One at a time: Chrome forgets a notification that is being shown while getNotifications() reads the list.
+let last = Promise.resolve();
+const inTurn = (f) => (last = last.catch(() => {}).then(f));
 self.addEventListener("push", (e) => {
   let d = null;
   try { d = e.data?.json(); } catch { /* unreadable: the generic one below */ }
@@ -90,8 +93,7 @@ self.addEventListener("push", (e) => {
   const id = d.chat ?? d.task;
   const data = d.chat != null ? { chat: String(d.chat) } : d.task != null ? { task: String(d.task) } : {}; // what notificationclick opens
   const tag = d.k && id != null ? `${d.k}-${id}` : d.k;
-  // One at a time: Chrome forgets a notification that is being shown while getNotifications() reads the list.
-  e.waitUntil(shown = shown.catch(() => {}).then(async () => {
+  e.waitUntil(inTurn(async () => {
     await self.registration.showNotification(TITLES[d.k] ?? "SuperBot", { body: "Open SuperBot to read it.", icon: "/icon-192.png", data, ...(tag && { tag, renotify: true }) });
     // The icon's number while the app is closed: the chats with a notification. A page in view sets the exact one; one in the background, if awake, right after.
     const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });

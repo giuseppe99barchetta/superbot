@@ -188,3 +188,19 @@ test("push: generic title and tag per kind, data for the click, and always a not
   await done;
   assert.deepEqual(JSON.parse(JSON.stringify(w.posted.at(-1))), { type: "open", chat: "b1" });
 });
+
+test("read: closes those chats' notifications, never while a push is being shown (Chrome forgets it)", async () => {
+  const w = boot(() => ok()), closed: string[] = [], log: string[] = [], work: Promise<unknown>[] = [];
+  const waitUntil = (p: Promise<unknown>) => void work.push(p), note = (tag: string, data: object) => ({ data, close: () => closed.push(tag) });
+  let release = () => {};
+  w.self.registration.showNotification = async () => { log.push("showing"); await new Promise<void>((r) => (release = r)); log.push("shown"); };
+  w.self.registration.getNotifications = async () => { log.push("list"); return [note("reply-b1", { chat: "b1" }), note("reply-b2", { chat: "b2" }), note("approval-b1", { chat: "b1" }), note("failed-7", { task: "7" }), note("test", {})]; };
+  w.self.noWindow = true;
+  w.on.push({ data: { json: () => ({ k: "failed", task: 7 }) }, waitUntil });
+  w.on.message({ data: { type: "read", chats: ["b1", "b3"] }, waitUntil });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(log, ["showing"]);
+  release(); await Promise.all(work);
+  assert.deepEqual(log, ["showing", "shown", "list", "list"]); // the push's own count, then the read
+  assert.deepEqual(closed, ["reply-b1", "approval-b1"]);
+});

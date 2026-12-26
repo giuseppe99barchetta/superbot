@@ -29,14 +29,12 @@ test("show: through the worker's registration when there is one, so a closed tab
   await show("x", { tag: "t" }, { chat: "b1" }, () => {}); // no worker, constructor refused: no throw
 });
 
-test("a chat that was read closes its notifications, whatever their kind; the others stay", async () => {
+test("the chats that were read go to the worker, which closes their notifications between one push and the next", async () => {
   const { closeRead } = await import("./notify.ts");
-  const g = globalThis as any, closed: string[] = [];
-  const note = (tag: string, data: object) => ({ data, close: () => closed.push(tag) });
-  const all = [note("reply-b1", { chat: "b1" }), note("reply-b2", { chat: "b2" }), note("approval-b1", { chat: "b1" }), note("failed-7", { task: "7" }), note("test", {})];
-  Object.defineProperty(g, "navigator", { configurable: true, value: { serviceWorker: { getRegistration: async () => ({ getNotifications: async () => all }) } } });
+  const g = globalThis as any, told: unknown[] = [];
+  Object.defineProperty(g, "navigator", { configurable: true, value: { serviceWorker: { getRegistration: async () => ({ active: { postMessage: (m: unknown) => told.push(m) } }) } } });
   await closeRead(["b1", "b3"]);
-  assert.deepEqual(closed, ["reply-b1", "approval-b1"]);
+  assert.deepEqual(told, [{ type: "read", chats: ["b1", "b3"] }]);
   Object.defineProperty(g, "navigator", { configurable: true, value: {} });
   await closeRead(["b1"]); // no worker: no throw
 });

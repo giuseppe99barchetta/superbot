@@ -41,12 +41,10 @@ export async function show(title: string, o: { body?: string; tag: string; icon?
   } catch { /* Android Chrome refuses the constructor: nothing to show without a worker */ }
 }
 
-/** Closes the notifications of these Bots' chats: they were read, here or on another device. */
+/** Closes the notifications of these Bots' chats: they were read, here or on another device. The worker does it, in turn with the pushes:
+ *  Chrome forgets a notification that is being shown while anyone reads their list, and a tap on it then does nothing. */
 export async function closeRead(bots: string[]) {
-  try {
-    const reg = await navigator.serviceWorker?.getRegistration();
-    for (const n of (await reg?.getNotifications()) ?? []) if (bots.includes(n.data?.chat)) n.close();
-  } catch { /* no notifications here */ }
+  try { (await navigator.serviceWorker?.getRegistration())?.active?.postMessage({ type: "read", chats: bots }); } catch { /* no notifications here */ }
 }
 
 /** The number on the installed app's icon; 0 takes it away. */
