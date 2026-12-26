@@ -275,9 +275,9 @@ test("a card answered on the Bridge; a failed send opens it again", async () => 
 
 test("task lists: running, queued by priority then age, finished newest first", () => {
   const t = (id: number, status: Task["status"], more: Partial<Task> = {}) => ({ id, status, priority: 0, finishedAt: null, ...more }) as Task;
-  const g = groupTasks([t(1, "queued"), t(2, "queued", { priority: 5 }), t(3, "running"), t(4, "done", { finishedAt: 10 }), t(5, "failed", { finishedAt: 20 }), t(6, "queued")], false);
+  const g = groupTasks([t(1, "queued"), t(2, "queued", { priority: 5 }), t(3, "running"), t(4, "done", { finishedAt: 10 }), t(5, "failed", { finishedAt: 20 }), t(6, "queued"), t(7, "queued", { top: 1, priority: -1 })], false);
   assert.deepEqual(g.active.map((x) => x.id), [3]);
-  assert.deepEqual(g.queued.map((x) => x.id), [2, 1, 6]);
+  assert.deepEqual(g.queued.map((x) => x.id), [7, 2, 1, 6]);
   assert.deepEqual(g.recent.map((x) => x.id), [5, 4]);
   const many = Array.from({ length: 60 }, (_, i) => t(i, "done", { finishedAt: i }));
   assert.equal(groupTasks(many, false).recent.length, 5);

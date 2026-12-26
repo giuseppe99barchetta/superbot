@@ -146,6 +146,7 @@ export interface Task {
   after: number | null;
   continues: number | null;
   priority: number;
+  top?: number; // you put it first: before any priority; an older server leaves it out
   timeout: number | null;
   attempts: number;
   nested: boolean;

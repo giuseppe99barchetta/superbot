@@ -139,11 +139,12 @@ export function staff(bots: Bot[], d: Data, was?: Crew, held: Record<string, num
 export type Whose = (bot: string, run?: number | null) => string;
 export const whose = (v: Pick<View, "people" | "st">): Whose => (bot, run) => (run == null ? undefined : v.people.find((x) => x.of === bot && (v.st[x.id].job ?? v.st[x.id].last)?.run === run)?.id) ?? bot;
 
-/** The people at work on each project, by its name. `of`: the project of a job. */
-export function byProject(v: View, of: (j: Job) => string | null | undefined): Map<string, Set<string>> {
-  const out = new Map<string, Set<string>>(), who = whose(v);
-  for (const j of v.d.now.running) { const p = of(j), id = who(j.bot, j.run); if (p && v.st[id]) out.set(p, (out.get(p) ?? new Set()).add(id)); }
-  return new Map([...out].sort(([a], [b]) => a.localeCompare(b)));
+export interface AtWork { /** Two projects can have the same name, if one is archived. */ id: string; name: string; who: Set<string> }
+/** The people at work on each project, in the order of the names. `of`: the project of a job. */
+export function byProject(v: View, of: (j: Job) => Omit<AtWork, "who"> | null): AtWork[] {
+  const out = new Map<string, AtWork>(), who = whose(v);
+  for (const j of v.d.now.running) { const p = of(j), id = who(j.bot, j.run); if (p && v.st[id]) { if (!out.has(p.id)) out.set(p.id, { ...p, who: new Set() }); out.get(p.id)!.who.add(id); } }
+  return [...out.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 const fell = (last: Job | undefined, t: number) => last?.st === "fail" && last.end! > t - FAILED_FOR;

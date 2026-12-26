@@ -135,6 +135,8 @@ pub struct Task {
     /// The finished task whose session it resumes.
     pub continues: Option<i64>,
     pub priority: i64,
+    /// The user put it first: the highest starts before the others, whatever their priority. 0 = never moved.
+    pub top: i64,
     /// Minutes it may run. None = RUN_TIMEOUT_MINUTES.
     #[serde(rename = "timeout")]
     pub timeout_min: Option<i64>,
@@ -494,6 +496,7 @@ fn task_row(r: &Row) -> rusqlite::Result<Task> {
         after_id: r.get("after_id")?,
         continues: r.get("continues")?,
         priority: r.get("priority")?,
+        top: r.get("top")?,
         attempts: r.get("attempts")?,
         resume: r.get("resume")?,
         timeout_min: r.get("timeout_min")?,
@@ -1531,7 +1534,7 @@ impl Db {
                 return Err(e);
             }
         }
-        for col in ["signal TEXT", "run_harness TEXT", "night INTEGER", "resume INTEGER NOT NULL DEFAULT 0", "meet TEXT", "meet_end TEXT"] {
+        for col in ["signal TEXT", "run_harness TEXT", "night INTEGER", "resume INTEGER NOT NULL DEFAULT 0", "meet TEXT", "meet_end TEXT", "top INTEGER NOT NULL DEFAULT 0"] {
             if let Err(e) = c.execute(&format!("ALTER TABLE tasks ADD COLUMN {col}"), [])
                 && !e.to_string().contains("duplicate column")
             {
@@ -2300,16 +2303,16 @@ impl Db {
     fn free(&self, and: &str) -> Vec<Task> {
         let c = self.c();
         let mut s = c.prepare(&format!("{GET_TASK} WHERE t.status = 'queued' AND m.id IS NOT NULL
-            AND (t.after_id IS NULL OR t.after_id IN (SELECT id FROM tasks WHERE status = 'done')) AND {and} ORDER BY t.priority DESC, t.id")).unwrap();
+            AND (t.after_id IS NULL OR t.after_id IN (SELECT id FROM tasks WHERE status = 'done')) AND {and} ORDER BY t.top DESC, t.priority DESC, t.id")).unwrap();
         s.query_map([crate::meeting::wait(&c).unwrap_or(0), now()], task_row).unwrap().filter_map(Result::ok).collect()
     }
 
     /// Puts a queued task before all the others, with the queued ones it waits for: nobody comes before those.
-    /// Returns what moved; empty if it's no longer queued.
+    /// Its priority stays: it also says who asked (night.rs) and how urgent its line is. Returns what moved; empty if it's no longer queued.
     pub fn to_top(&self, id: i64) -> rusqlite::Result<Vec<i64>> {
         let sql = "WITH RECURSIVE up(id) AS (SELECT id FROM tasks WHERE id = ? AND status = 'queued'
               UNION SELECT a.id FROM up JOIN tasks t ON t.id = up.id JOIN tasks a ON a.id = t.after_id WHERE a.status = 'queued')
-            UPDATE tasks SET priority = 1 + (SELECT coalesce(max(priority), 0) FROM tasks WHERE status = 'queued' AND id NOT IN (SELECT id FROM up))
+            UPDATE tasks SET top = 1 + (SELECT coalesce(max(top), 0) FROM tasks WHERE status = 'queued' AND id NOT IN (SELECT id FROM up))
             WHERE id IN (SELECT id FROM up) RETURNING id";
         self.c().prepare(sql)?.query_map([id], |r| r.get(0))?.collect()
     }

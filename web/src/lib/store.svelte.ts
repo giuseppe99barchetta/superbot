@@ -25,6 +25,7 @@ import { navlog } from "./navlog.ts";
 import { target as refTarget } from "./recall.ts";
 import type { NightView } from "./night.ts";
 import { heard, type Doing, type Moved } from "./office.ts";
+import { startsFirst } from "./officethings.ts";
 
 export type View = "chat" | "bridge" | "office" | "search" | "workspace";
 /** The Bridge's part on show. Wide: map, tasks or pending; the decisions and the day are always there. Narrow: one of the
@@ -80,11 +81,11 @@ export function botState(b: Bot): BotState {
 /** What a Bot is doing, in a few words. Its tasks run next to its chat, and `active` counts both. */
 export const activity = (b: Bot) => (b.working ? `${b.status || "Working"}…` : b.active > 1 ? `${b.active} active…` : b.active ? "Working on a task…" : "");
 
-/** The panel's lists: running, queued (priority, then oldest), finished (newest; 5, or 50 for every Bot). */
+/** The panel's lists: running, queued (as they start), finished (newest; 5, or 50 for every Bot). */
 export function groupTasks(all: Task[], everyone: boolean) {
   return {
     active: all.filter((t) => t.status === "running"),
-    queued: all.filter((t) => t.status === "queued").sort((x, y) => y.priority - x.priority || x.id - y.id),
+    queued: all.filter((t) => t.status === "queued").sort(startsFirst),
     recent: all.filter((t) => t.finishedAt).sort((x, y) => y.finishedAt! - x.finishedAt! || y.id - x.id).slice(0, everyone ? 50 : 5),
   };
 }
@@ -1520,7 +1521,7 @@ export class Store {
   /** When this browser last had SuperBot on show, if it was half an hour ago or more: "While you were away" starts there. */
   awayFrom = $state<number | null>(null);
   /** The absence whose card the Office has already shown: each has one. */
-  awayTold: number | null = null;
+  awayTold = $state<number | null>(null);
   #cameBack() { const t = Number(ls.get("seen")); if (t && Date.now() - t >= 1_800_000) this.awayFrom = t; }
   /** Never fails: without them the calendar says so. */
   fetchPlans = async () => {

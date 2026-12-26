@@ -94,6 +94,7 @@ test("while you were away: what waits now, what failed and what was finished sin
 
 test("the people of each project: only those at work, by name", () => {
   const run = (id: number, bot: string, project: string | null) => task({ id, bot, project, status: "running", startedAt: T - H }), tasks = [run(1, "a", "Zeta"), run(2, "b", "Alpha"), run(3, "a", "Alpha"), run(4, "b", null), task({ id: 5, project: "Later" })];
-  const v = view(tasks, { people: bots, st: { a: {}, b: {} } } as unknown as Partial<View>), all = byProject(v, (j) => tasks.find((k) => k.id === j.task)?.project);
-  assert.deepEqual([...all].map(([name, who]) => [name, [...who].sort()]), [["Alpha", ["a", "b"]], ["Zeta", ["a"]]]);
+  const v = view(tasks, { people: bots, st: { a: {}, b: {} } } as unknown as Partial<View>), all = byProject(v, (j) => { const name = tasks.find((k) => k.id === j.task)?.project; return name ? { id: name, name } : null; });
+  assert.deepEqual(all.map((x) => [x.name, [...x.who].sort()]), [["Alpha", ["a", "b"]], ["Zeta", ["a"]]]);
+  assert.deepEqual(byProject(v, (j) => ({ id: j.bot, name: "Same" })).map((x) => [x.id, x.name, [...x.who]]), [["a", "Same", ["a"]], ["b", "Same", ["b"]]], "two with the same name stay two");
 });

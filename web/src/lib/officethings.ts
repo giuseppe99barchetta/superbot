@@ -21,9 +21,11 @@ const DAY = 86_400_000, short = (h: string) => (HARNESS_NAMES[h] ?? h).replace(/
 const named = (d: Data, id: string) => d.bots.find((b) => b.id === id)?.name ?? "A Bot";
 const cut = (why: string) => why.charAt(0).toLowerCase() + why.slice(1).split(":")[0];
 
+/** As `free` in db.rs. */
+export const startsFirst = (a: Task, b: Task) => (b.top ?? 0) - (a.top ?? 0) || b.priority - a.priority || a.id - b.id;
 /** Waiting jobs in the order the server starts them; nobody comes before what it waits for. */
 export function inOrder(queued: Task[]): Task[] {
-  const left = [...queued].sort((a, b) => b.priority - a.priority || a.id - b.id), out: Task[] = [];
+  const left = [...queued].sort(startsFirst), out: Task[] = [];
   while (left.length) out.push(...left.splice(Math.max(0, left.findIndex((k) => !left.some((x) => x.id === k.after))), 1));
   return out;
 }

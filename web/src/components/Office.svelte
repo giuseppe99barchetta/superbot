@@ -5,7 +5,7 @@
   import { MediaQuery } from "svelte/reactivity";
   import { store, botState, EVERYONE } from "../lib/store.svelte.ts";
   import { at, jobs, merge, type Job } from "../lib/bridge.ts";
-  import { bubble, byProject, chatRuns, deptOf, failures, lasting, links, named, needs, news, noteRun, passage, resting, staff, turned, urgent, wake, whose, type Body, type Crew, type Data, type Marks, type Status, type Talk, type View, STATES, unnamed } from "../lib/office.ts";
+  import { bubble, byProject, type AtWork, chatRuns, deptOf, failures, lasting, links, named, needs, news, noteRun, passage, resting, staff, turned, urgent, wake, whose, type Body, type Crew, type Data, type Marks, type Status, type Talk, type View, STATES, unnamed } from "../lib/office.ts";
   import { season } from "../lib/officeseason.ts";
   import { absence, due, things, tightest, trophy } from "../lib/officethings.ts";
   import { flow, threadOf } from "../lib/officeflow.ts";
@@ -83,28 +83,37 @@ import { past, periods, type Past } from "../lib/replay.ts";
   const holder = $derived([...lit][0] ?? null);
   $effect(() => { if (holder) { const id = holder; void tick().then(() => cam?.look(id)); } }); // who has it stays in sight, also when it passes on
   // The projects at work, if they are on: the one you tap keeps its people lit, until the next tap. A request you follow goes first.
-  const projects = $derived(view && store.officeProjects && !wall ? byProject(view, (j) => store.projectName(store.projectOf(j.thread)) ?? view!.d.tasks.find((k) => k.id === j.task)?.project) : null);
-  let project = $state<string | null>(null);
-  const glow = $derived(holder ? lit : projects && project !== null ? projects.get(project) ?? new Set<string>() : undefined);
-  function pick(name: string) {
-    project = project === name ? null : name;
+  const projects = $derived(view && store.officeProjects && !wall ? byProject(view, projectOf) : null);
+  /** By its id. A task outside every project may still name one: then it is that one, if it isn't archived. */
+  function projectOf(j: Job) {
+    const id = store.projectOf(j.thread), name = view!.d.tasks.find((k) => k.id === j.task)?.project, p = store.projects?.find((x) => x.id === id) ?? store.openProjects.find((x) => x.name === name);
+    return p ? { id: p.id, name: p.archivedAt === null ? p.name : `${p.name} (archived)` } : name ? { id: `name:${name}`, name } : null;
+  }
+  let project = $state.raw<AtWork | null>(null);
+  /** With the one you picked, also when nobody works on it any more. */
+  const chips = $derived(projects && [...projects, ...(project && !projects.some((x) => x.id === project!.id) ? [{ ...project, who: new Set<string>() }] : [])]);
+  const glow = $derived(holder ? lit : project ? chips?.find((x) => x.id === project!.id)?.who : undefined);
+  function pick(p: AtWork) {
+    project = project?.id === p.id ? null : p;
     if (request) store.closeSide();
-    const [first] = projects?.get(project ?? "") ?? [];
+    const [first] = project?.who ?? [];
     if (first) cam?.look(first);
   }
   // While you were away, if it is on: one card for each absence, once the office is here, and never over what you opened.
   const AWAY = "#away";
   let missed = $state.raw<Past | null>(null);
   const absent = $derived(missed && seen && !replay ? absence(missed, seen) : null);
+  const welcome = $derived(store.officeAway && !wall && !(store.phone && store.pane !== "main"));
   $effect(() => {
     const from = store.awayFrom;
-    if (!store.officeAway || frozen || wall || replay || from === null || from === store.awayTold) return;
+    if (!welcome || frozen || replay || from === null || from === store.awayTold) return;
     store.awayTold = from;
     const [of] = periods(Date.now(), from);
     getPast(of.from, of.to).then((r) => {
-      if (store.awayFrom !== from || store.view !== "office" || (store.phone && store.pane !== "main") || !main) return;
+      if (store.awayFrom !== from) return;
+      if (!main || !welcome) return void (store.awayTold = null); // turned off, or you went elsewhere, while it was read: not shown yet
       missed = past(of, ...r);
-      if (absent && !store.peek && !wall) store.openCard(AWAY);
+      if (absent && !store.peek) store.openCard(AWAY);
     }, () => {}); // the button in the head is still there
   });
   const shown = $derived(!!view && !!store.peek && (store.peek === EVERYONE || (store.peek === AWAY && !!absent) || !!view.st[store.peek] || !!request || about.some((x) => x.id === store.peek)));
@@ -349,8 +358,8 @@ import { past, periods, type Past } from "../lib/replay.ts";
     {#if need.length}<button type="button" class="btn of-need" onclick={() => next(need)}><span class="dot" aria-hidden="true"></span><span>{need.length} need{need.length === 1 ? "s" : ""} you{#if then}<span class="now">{" "}now</span>{/if}</span></button>{/if}
     {#if failed.length}<button type="button" class="btn of-need" title="Failed in the last 24 hours" onclick={() => next(fell)}><span class="dot" data-fail aria-hidden="true"></span><span>{failed.length} failed</span></button>{/if}
     {#if map?.kind === "wide"}{@render tools()}{/if}
-    {#if projects}<div class="of-projects" role="group" aria-label="Projects at work">
-      {#each [...projects.keys(), ...(project !== null && !projects.has(project) ? [project] : [])] as name (name)}<button type="button" class="btn" aria-pressed={project === name} onclick={() => pick(name)}><span class="pj">{name}</span><span class="num">{projects.get(name)?.size ?? 0}<span class="sr-only"> at work</span></span></button>{:else}<p>No project has work now.</p>{/each}
+    {#if chips}<div class="of-projects" role="group" aria-label="Projects at work">
+      {#each chips as x (x.id)}<button type="button" class="btn" aria-pressed={project?.id === x.id} onclick={() => pick(x)}><span class="pj">{x.name}</span><span class="num">{x.who.size}<span class="sr-only"> at work</span></span></button>{:else}<p>No project has work now.</p>{/each}
     </div>{/if}
   </header>{/if}
   <div class="of-stage" data-light={light} class:is-lost={offline && !then} class:is-past={!!then} data-nameless={store.officeNames ? undefined : ""} data-cast={store.cast} data-crowd={store.fullStaff ? "" : undefined} bind:this={box}>

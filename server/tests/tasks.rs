@@ -10131,6 +10131,31 @@ fn a_harness_at_its_limit_ends_the_job_there() {
 }
 
 #[test]
+fn a_routines_job_put_first_in_the_queue_doesnt_stop_night_work() {
+    let n = night_with(&[("MAX_WORKERS", "1")], false);
+    bot_auth(&n.s); // for `botctl`
+    let (a, ann) = (n.s.primary(), n.s.bot("Ann"));
+    // `await` gives up after 20 seconds, and the routine may take 60 to begin.
+    n.s.script(&n.bot, r#"for i in $(seq 1200); do sleep 0.1; done"#);
+    n.s.script(&a, r#"case "$PROMPT" in "(Scheduled"*) botctl delegate Ann one; botctl delegate Ann two;; esac; say ok"#);
+    n.s.quiet();
+    n.s.mode(2);
+    let id = n.job("x", "");
+    n.s.script(&ann, "await never");
+    let task = n.becomes(id, "running")["taskId"].clone();
+    n.s.json("POST", &format!("/api/bots/{a}/routines"), json!({ "name": "Daily", "cron": "* * * * *", "instruction": "check" }));
+    until_for(90, "the routine's two jobs", || n.s.count("SELECT count(*) FROM tasks WHERE status = 'queued' AND priority = -1") == 2);
+    let two = n.s.count("SELECT max(id) FROM tasks WHERE status = 'queued'");
+    n.s.json("POST", &format!("/api/tasks/{two}/top"), json!({}));
+    std::thread::sleep(Duration::from_secs(16)); // night work looks every 15
+    // Stopped, it would have started again as another task once the routine's jobs were over.
+    assert_eq!((&n.of(id)["state"], &n.of(id)["taskId"]), (&json!("running"), &task), "what a routine asks for still waits for the night");
+    assert_eq!(n.s.starts(&ann).len(), 0);
+    n.s.delegate(&a, &[&ann, "day"]);
+    assert_eq!(n.becomes(id, "waiting")["reason"], "Other work was running or waiting");
+}
+
+#[test]
 fn other_reasons_to_stop_a_night_job() {
     let n = night();
     n.s.json("PUT", "/api/settings", json!({ "night_jobs": 10 }));
