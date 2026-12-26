@@ -7,8 +7,8 @@
   let btn = $state<HTMLButtonElement>(), pop = $state<HTMLElement>();
   const items = () => [...pop!.querySelectorAll<HTMLElement>("input:enabled, button")];
   /** Under its button, or over it where the bar is at the bottom; always inside the window. */
-  function place(e: ToggleEvent) {
-    if (e.newState !== "open" || !btn || !pop) return;
+  function place() {
+    if (!btn || !pop) return;
     const r = btn.getBoundingClientRect(), over = r.top > innerHeight / 2, wide = Math.min(320, innerWidth - 32);
     Object.assign(pop.style, { width: `${wide}px`, left: `${Math.max(16, Math.min(r.right - wide, innerWidth - wide - 16))}px`, top: over ? "auto" : `${r.bottom + 6}px`, bottom: over ? `${innerHeight - r.top + 10}px` : "auto", maxHeight: `${(over ? r.top : innerHeight - r.bottom) - 18}px` });
   }
@@ -24,13 +24,14 @@
     <input type="checkbox" role="switch" aria-labelledby="ofv-{id}" aria-describedby={note ? `ofv-${id}-d` : undefined} checked={on} disabled={off} onchange={(e) => set(e.currentTarget.checked)} /></label>
 {/snippet}
 
+<svelte:window onresize={place} />
 <button type="button" class="btn-icon" id="of-view" bind:this={btn} popovertarget="of-view-pop" aria-haspopup="dialog" aria-label="View" title="View"><Icon name="sliders" /></button>
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<div class="th-menu" id="of-view-pop" popover="auto" role="dialog" aria-label="View" tabindex="-1" bind:this={pop} onbeforetoggle={place} ontoggle={(e) => { if (e.newState === "open") items()[0].focus(); }} onkeydown={arrows}>
+<div class="th-menu" id="of-view-pop" popover="auto" role="dialog" aria-label="View" tabindex="-1" bind:this={pop} onbeforetoggle={(e) => { if (e.newState === "open") place(); }} ontoggle={(e) => { if (e.newState === "open") items()[0].focus(); }} onkeydown={arrows}>
   {@render item("links", "lines", "Lines between Bots", "", lines, (on) => (lines = on))}
   {@render item("battery", "power", "Low power", still ? "Animations are off on this device" : "Moves only when something changes", still || saving, (on) => (saving = on), still)}
   {@render item("star", "tree", "Seasonal decorations", "A tree in the lounge, 8 December to 6 January", store.officeTree, (on) => store.setOfficeTree(on))}
-  {@render item("bell", "sounds", "Sounds", "When one needs you, and when a job is done", store.officeSounds, sounds)}
+  {@render item("bell", "sounds", "Sounds", "Only in the Office: when one needs you, and when a job is done", store.officeSounds, sounds)}
   <hr />
   <button type="button" onclick={() => go(fullscreen)}><Icon name="full" /><span>{full ? "Leave full screen" : "Full screen"}</span></button>
   <button type="button" onclick={() => go(wall)}><Icon name="wall" /><span>Wall mode<small>For a second monitor, with nothing private</small></span></button>

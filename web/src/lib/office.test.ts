@@ -4,6 +4,7 @@ import { at, jobs } from "./bridge.ts";
 import { botState } from "./store.svelte.ts";
 import { bubble, called, chatRuns, craft, crew, deptOf, DESKS, failures, festive, handOn, heard, HOLD, inFull, lasting, links, LONG, looks, named, needs, news, noteRun, passage, places, seating, staff, STATES, turned, urgent, wake, whose, word, type Data, type Status } from "./office.ts";
 import { sign } from "./officeart.ts";
+import { Chime } from "./officesound.ts";
 import { build, route, type Seat, type Place } from "./officemap.ts";
 import type { Bot, Day, Task } from "./types.ts";
 
@@ -272,4 +273,11 @@ test("the tree is up from 8 December to 6 January, by the clock of who looks", (
   const on = (m: number, d: number, h = 0, min = 0) => festive(new Date(2026, m - 1, d, h, min).getTime());
   assert.deepEqual([on(12, 7, 23, 59), on(12, 8), on(12, 31), on(1, 1), on(1, 6, 23, 59), on(1, 7), on(7, 15), on(11, 30)], [false, true, true, true, true, false, false, false]);
   for (const kind of ["wide", "tall"] as const) for (const need of [undefined, { development: 9 }]) assert.deepEqual(build(kind, need).things.filter((t) => t.fir).map((t) => t.name), ["plant"], "one, in the lounge, also with the full staff");
+});
+
+test("a question that waits for its turn is not lost to a job that ends just then", (t) => {
+  let now = 0; const heard: string[] = [], c = new Chime(() => true), play = c.play.bind(c);
+  t.mock.method(performance, "now", () => now); t.mock.timers.enable({ apis: ["setTimeout"] }); c.play = (r) => { heard.push(r); play(r); };
+  c.ring("done"); now = 200; c.ring("need"); now = 5001; c.ring("done"); assert.deepEqual(heard, ["done"]);
+  t.mock.timers.tick(5000); assert.deepEqual(heard, ["done", "need"]); now = 10_002; c.ring("done"); assert.deepEqual(heard, ["done", "need", "done"]);
 });
