@@ -1391,6 +1391,9 @@ test("a meeting that started by itself is told once, not at its turns nor after 
   const send = (e: object) => FakeES.all[0].send({ type: "meeting", state: "running", turn: 1, turns: 4, ...e }), told = () => s.toasts.filter((t) => t.text === "A meeting started by itself.").length;
   send({ id: 6, auto: null });
   assert.equal(told(), 0, "you started that one");
+  send({ id: 6, auto: "asked" });
+  assert.deepEqual(s.toasts.map((t) => t.text), [`${s.primary!.name} opened a meeting for you.`]);
+  s.toasts = [];
   send({ id: 7, auto: "before" });
   assert.equal(told(), 1);
   s.toasts[0].action?.run();

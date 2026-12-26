@@ -24,7 +24,7 @@
       <Icon name="routine" /><span class="st-n">Routine</span><span class="st-who">{routine}</span><span class="st-i num">{hhmm}</span>
     {:else}
       <span class="faces" aria-hidden="true">{#each who.slice(0, 4) as b (b.id)}<Avatar bot={b} size={20} state="" label={false} />{/each}</span>
-      {#if rows.length === 1}<span class="st-n">Reply from</span><span class="st-who">{who[0]?.name ?? "another Bot"}</span>
+      {#if rows.length === 1}<span class="st-n">Reply from</span><span class="st-who">{who[0]?.name ?? (rows[0].fromBot ? "another Bot" : "a meeting")}</span>
       {:else}<span class="st-n num">{rows.length} steps</span><span class="st-who">{who.map((b) => b.name).join(", ")}</span>{/if}
       {#if failed}<span class="st-err">{failed} failed</span>{/if}
       <span class="st-i num">{#if live}<i class="live-dot" aria-hidden="true"></i><span>Working</span>{:else if rows.length === 1}{hhmm}{:else}{took(rows.at(-1)!.at - at)}{/if}</span>

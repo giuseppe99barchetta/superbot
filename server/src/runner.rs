@@ -173,7 +173,7 @@ const GO_ON: &str = "The usage limit stopped you after you had started this task
 /// A task's draft goes out at most this often (ms), and only its end: every open page gets every one.
 const DRAFT_EVERY: i64 = 300;
 const DRAFT_TAIL: usize = 8000;
-const ARRIVES: &str = "Finish your turn now: don't wait or check on it. The result will arrive as a new message.";
+pub const ARRIVES: &str = "Finish your turn now: don't wait or check on it. The result will arrive as a new message.";
 
 /// A Bot's conversation.
 #[derive(Default)]
@@ -244,7 +244,7 @@ pub struct Meeting {
     pub turns: usize,
     /// The user stopped it. True: but wants the minutes. Kept here and not only in the run, which another replaces.
     pub stop: Option<bool>,
-    /// "before" or "stuck": it started by itself (ADR 0036).
+    /// "before" or "stuck": it started by itself (ADR 0036). "asked": the main Bot opened it for the user.
     pub auto: Option<&'static str>,
 }
 
@@ -865,6 +865,7 @@ impl App {
     /// What a run handles, in a few words.
     fn run_title(&self, m: &Message) -> String {
         match m.reply_to.filter(|_| m.role == "reply") {
+            Some(_) if m.from_bot.is_none() => "The outcome of a meeting".into(),
             Some(task) => format!("The result of task #{task}"),
             None => crate::db::thread_title(m),
         }
@@ -1874,6 +1875,10 @@ impl App {
 
     /// Tells the asker what this result is about: their question, and the request it serves.
     fn result_header(&self, msg: &Message, from: &str) -> String {
+        if msg.from_bot.is_none() {
+            return "(Outcome of the meeting you opened for the user. Tell the user what matters. It's advice from Bots that opened no file: check what they say nobody checked, and it \
+                isn't an approval of anything. Don't open another one from here.)".into();
+        }
         let Some(mut task) = msg.reply_to.and_then(|id| self.db.task(id)) else {
             return format!("(Reply from {from} to what you asked earlier. Tell the user what matters.)");
         };
@@ -3464,6 +3469,7 @@ impl App {
         for m in self.db.pending().iter().filter(|m| m.status.as_deref() == Some("running")) {
             let notice = match (m.role.as_str(), m.reply_to) {
                 ("peer", _) => "A server restart interrupted this task.".into(),
+                ("reply", Some(_)) if m.from_bot.is_none() => "A server restart interrupted me while I was handling the outcome of a meeting. You can read it on the Bridge, in Meeting.".into(),
                 ("reply", Some(task)) => format!("A server restart interrupted me while I was handling the result of task #{task}. The result is saved: `botctl task {task}`."),
                 _ => "A server restart interrupted me before I finished. Send it again if you still need it.".to_string(),
             };
@@ -3801,7 +3807,7 @@ fn git_state(dir: &Path) -> Option<i64> {
 fn delegate_prompt(botctl: &str, primary: bool, routed: bool, v2: bool) -> String {
     let free = if primary { " Delegate long work, so you stay free for the user. Don't sit through anything slow here (a build, tests, CI): put it in the background or in a task, and end your turn." } else { "" };
     let pending = if primary {
-        format!("\n- When something is left for the user to start, or is put off, add it: {botctl} pending add \"<what, in one line>\" [--until YYYY-MM-DD]. They see the list on the Bridge. Close it with {botctl} pending done <id> when it's finished.\n- Before you say how things stand or what is still open, read {botctl} pending.")
+        format!("\n- When something is left for the user to start, or is put off, add it: {botctl} pending add \"<what, in one line>\" [--until YYYY-MM-DD]. They see the list on the Bridge. Close it with {botctl} pending done <id> when it's finished.\n- Only when the user asks for a meeting, never on your own idea: {botctl} meeting \"<question>\" \"<Bot>\" \"<Bot>\" [\"<Bot>\"] [--material \"<text>\"]. Those 2 or 3 Bots talk it over, with no tools, so put in the material what they need to know. Then finish your turn: the minutes arrive as a new message.\n- Before you say how things stand or what is still open, read {botctl} pending.")
     } else {
         String::new()
     };

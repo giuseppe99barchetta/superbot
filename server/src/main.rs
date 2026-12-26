@@ -298,6 +298,7 @@ async fn main() {
         .route("/night/projects/{id}", axum::routing::put(night::allow))
         .route("/meetings", get(meeting::list).post(meeting::open))
         .route("/meetings/plan", get(meeting::plan))
+        .route("/meetings/ask", post(meeting::ask))
         .route("/meetings/{id}", get(meeting::show))
         .route("/meetings/{id}/stop", post(meeting::stop))
         .route("/router", get(get_router).put(put_router))
@@ -699,11 +700,16 @@ fn bots_by_user(User(user): User) -> Result<(), ApiError> {
     }
 }
 
+/// With PRIMARY_BOT_TOKEN, which only the primary Bot's runs have.
+fn by_primary(app: &App, user: &User, headers: &header::HeaderMap) -> bool {
+    let auth = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or("");
+    !user.0 && bearer(auth, &app.cfg.primary_token)
+}
+
 /// The user creates a Bot right away. The primary Bot, with PRIMARY_BOT_TOKEN, only asks: the user
 /// approves each one, seeing every field it will have (ADR 0012). Other Bots can't.
 async fn create_bot(State(app): State<AppState>, Extension(user): Extension<User>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
-    let auth = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or("");
-    let by_primary = !user.0 && bearer(auth, &app.cfg.primary_token);
+    let by_primary = by_primary(&app, &user, &headers);
     if !by_primary {
         bots_by_user(user)?;
     }

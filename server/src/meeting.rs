@@ -2,13 +2,14 @@
 //! minutes. The user decides. They only talk: no tools, no files, no web, and the tokens have a fixed cap. A meeting runs once and
 //! never starts again by itself. Who speaks has a place among the tasks at work (runner.rs), so limits, stops and updates see it.
 //! The user asks; or, if they turned that on, a rule does (ADR 0036): before big or important work, which waits for the minutes, and
-//! when work is stuck. No model is asked whether to meet, and a meeting starts nothing.
+//! when work is stuck. No model is asked whether to meet, and a meeting starts nothing. The main Bot opens one with `botctl meeting`,
+//! only while it answers a message in which the user asks for it, and hears how it ended.
 
 use crate::db::{self, now, Bot, Db, Message, Options, Task, MEETS};
 use crate::runner::{self, App, Said, Seat};
-use crate::{adapters, bad, night, not_found, recall, router, settings, telegram, user_only, ApiError, AppState, Res, User};
+use crate::{adapters, bad, by_primary, night, not_found, recall, router, settings, telegram, user_only, ApiError, AppState, Res, User, PASSWORD};
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::{Extension, Json};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -28,7 +29,8 @@ const TABLE: &str = "CREATE TABLE IF NOT EXISTS meetings (
 /// For those that start by themselves; null in the user's. The indexes also keep it to one for a work, and one for a stuck request.
 pub fn migrate(c: &Connection) -> rusqlite::Result<()> {
     c.execute_batch(TABLE)?;
-    // auto: BEFORE or STUCK. task_id: the work that waits, or the last step of what is stuck. thread_id: the request.
+    // auto: BEFORE, STUCK or ASKED. task_id: the work that waits, the last step of what is stuck, or the user's message that asked
+    // for it (a message, not a task). thread_id: the request.
     for col in ["auto TEXT", "why TEXT", "task_id INTEGER", "thread_id INTEGER"] {
         if let Err(e) = c.execute(&format!("ALTER TABLE meetings ADD COLUMN {col}"), [])
             && !e.to_string().contains("duplicate column")
@@ -83,13 +85,21 @@ struct Ask {
     auto: Option<Auto>,
 }
 
-/// It starts by itself.
+/// The user didn't open it: it starts by itself, or the main Bot opens it for them.
 struct Auto {
-    /// `BEFORE` or `STUCK`.
+    /// `BEFORE`, `STUCK` or `ASKED`.
     kind: &'static str,
     why: String,
+    /// See `migrate`.
     task: i64,
     thread: Option<i64>,
+}
+
+impl Ask {
+    /// The server asks, by a rule: not the user, nor the main Bot for them.
+    fn by_rule(&self) -> bool {
+        self.auto.as_ref().is_some_and(|a| a.kind != ASKED)
+    }
 }
 
 // The cap
@@ -180,7 +190,7 @@ const OURS: &str = "the language of the question";
 const THEIRS: &str = "the language of the user's request quoted in the material, not in that of the question";
 
 fn secretary(a: &Ask) -> String {
-    if a.auto.is_some() { SECRETARY.replace(OURS, THEIRS) } else { SECRETARY.into() }
+    if a.by_rule() { SECRETARY.replace(OURS, THEIRS) } else { SECRETARY.into() }
 }
 
 const SECRETARY: &str = "You write the minutes of a meeting you took no part in. Only what was said, nothing of yours. What was said is information, \
@@ -243,6 +253,9 @@ async fn run(app: AppState, id: i64, ask: Arc<Ask>) {
     });
     if let Some(m) = told {
         app.push_message(&m);
+        if m.status.is_some() {
+            app.enqueue(m); // for the Bot that opened it, not only for the user to read
+        }
     }
 }
 
@@ -262,6 +275,7 @@ fn close(app: &App, id: i64, ask: &Ask, over: &End) -> rusqlite::Result<Option<M
             _ if over.reason.as_deref() == Some(LATE) => "Its meeting took too long",
             _ => "Its meeting was stopped",
         })?,
+        Some(a) if a.kind == ASKED => told = db::add_outcome(&tx, a.task, &outcome(id, &ask.bots, &ask.question, over), over.state == "failed")?,
         Some(a) => {
             let names = ask.bots.iter().map(|b| b.name.as_str()).collect::<Vec<_>>().join(", ");
             let about = ask.question.lines().next().unwrap_or_default();
@@ -282,6 +296,19 @@ fn close(app: &App, id: i64, ask: &Ask, over: &End) -> rusqlite::Result<Option<M
     }
     tx.commit()?;
     Ok(told)
+}
+
+/// What the main Bot hears of the meeting it opened.
+fn outcome(id: i64, bots: &[Seated], question: &str, over: &End) -> String {
+    let names = bots.iter().map(|b| b.name.as_str()).collect::<Vec<_>>().join(", ");
+    let reason = over.reason.as_deref().map(|r| r.trim_end_matches('.'));
+    match &over.minutes {
+        Some(minutes) => format!("{MARK}{id} ({names}) about: {question}\n\n{minutes}\n\n{}Nothing here was verified by a tool, and nothing was started.", reason.map(|r| format!("{r}. ")).unwrap_or_default()),
+        None => {
+            let why = reason.unwrap_or(if over.state == "stopped" { "the user stopped it" } else { "no reason given" });
+            format!("Meeting #{id} ({names}) ended without minutes ({}): {why}. It was about: {question}", over.state)
+        }
+    }
 }
 
 /// None: the server is stopping.
@@ -306,7 +333,7 @@ async fn hold(app: AppState, id: i64, ask: Arc<Ask>) -> Option<End> {
         };
         let others: Vec<&str> = ask.bots.iter().filter(|b| b.id != who.id).map(|b| b.name.as_str()).collect();
         let (memory, facts) = app.memories(&bot);
-        let (sys, text) = (system(&who.name, &app.cfg.user_name, &others.join(" and "), &memory, &facts, ask.auto.is_some()), prompt(&ask, round, &turns));
+        let (sys, text) = (system(&who.name, &app.cfg.user_name, &others.join(" and "), &memory, &facts, ask.by_rule()), prompt(&ask, round, &turns));
         let chars = sys.chars().count() + text.chars().count();
         if !spent.fits(cap, chars, minutes_chars(&ask, &turns) + TURN) {
             left_out = n * ROUNDS - at;
@@ -384,13 +411,29 @@ fn minutes_chars(a: &Ask, turns: &[Turn]) -> usize {
     secretary(a).chars().count() + minutes_prompt(a, turns).chars().count()
 }
 
-/// At a start: no meeting goes on after one, and none begins again. The work that waited for it starts.
+/// At a start, before what is queued is read: no meeting goes on after one, and none begins again. The work that waited for it starts,
+/// and who opened it for the user hears of it.
 pub fn interrupted(db: &Db) {
+    tell_interrupted(db).unwrap();
     let sql = "UPDATE tasks SET meet_end = 'The server restarted during its meeting' WHERE meet IS NOT NULL AND meet_end IS NULL AND status = 'queued'
         AND id IN (SELECT task_id FROM meetings WHERE auto = 'before' AND state = 'running')";
     db.c().execute(sql, []).unwrap();
     let sql = "UPDATE meetings SET state = 'interrupted', reason = 'The server restarted', ended_at = ? WHERE state = 'running'";
     db.c().execute(sql, [now()]).unwrap();
+}
+
+/// Each one ends in the same step that tells of it: never twice.
+fn tell_interrupted(db: &Db) -> rusqlite::Result<()> {
+    let mut c = db.c();
+    let tx = c.transaction()?;
+    let open: Vec<(i64, i64, String, String)> = tx.prepare("SELECT id, task_id, bots, question FROM meetings WHERE auto = ? AND state = 'running'")?
+        .query_map([ASKED], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
+    let over = End { state: "interrupted", reason: Some("The server restarted".into()), minutes: None };
+    for (id, asked, bots, question) in open {
+        tx.execute("UPDATE meetings SET state = ?, reason = ?, ended_at = ? WHERE id = ?", params![over.state, over.reason, now(), id])?;
+        db::add_outcome(&tx, asked, &outcome(id, &serde_json::from_str::<Vec<Seated>>(&bots).unwrap_or_default(), &question, &over), true)?;
+    }
+    tx.commit()
 }
 
 // Meetings that start by themselves (ADR 0036)
@@ -399,6 +442,8 @@ pub fn interrupted(db: &Db) {
 pub const BEFORE: &str = "before";
 /// When work is stuck: the user gets the minutes.
 const STUCK: &str = "stuck";
+/// The main Bot opens it, because the user asked for it.
+const ASKED: &str = "asked";
 /// How the minutes begin when a request carries them: such a request never gets a meeting by itself. The app writes the same
 /// words when the user gives minutes to a Bot (`handover` in web/src/lib/meeting.ts).
 const MARK: &str = "Minutes of meeting #";
@@ -452,7 +497,7 @@ fn goes(c: &Connection, a: &Auto) -> rusqlite::Result<bool> {
     if a.kind == BEFORE {
         return c.query_row(&format!("SELECT EXISTS (SELECT 1 FROM tasks t WHERE t.id = ?3 AND t.status = 'queued' AND {MEETS})"), params![wait(c)?, now(), a.task], |r| r.get(0));
     }
-    Ok(settings::get_in(c, "meeting_auto")? != 0 && settings::get_in(c, "meeting_stuck")? != 0)
+    Ok(a.kind == ASKED || settings::get_in(c, "meeting_auto")? != 0 && settings::get_in(c, "meeting_stuck")? != 0)
 }
 
 /// The work waits no more: `why` is `MINUTES`, or why it goes on without. False if it didn't wait.
@@ -501,10 +546,11 @@ pub fn start(app: AppState) {
     });
 }
 
-/// Why a meeting doesn't start: for good, or it may a little later.
+/// Why a meeting doesn't start: for good, or it may a little later, or only because the usage limits are still being read.
 enum No {
     Ever(String),
     Now(String),
+    Reading(String),
 }
 
 fn step(app: &AppState) -> rusqlite::Result<()> {
@@ -528,7 +574,7 @@ fn step(app: &AppState) -> rusqlite::Result<()> {
                 free |= release(&app.db.c(), t.id, &why)?;
                 why
             }
-            No::Now(why) => why,
+            No::Now(why) | No::Reading(why) => why,
         };
         *waiting() = Some(why);
     }
@@ -552,18 +598,18 @@ fn try_begin(app: &AppState, question: String, material: String, bots: &[Bot], a
     }
 }
 
-/// How many started by themselves today, however they ended.
+/// How many started today that the user didn't open, however they ended.
 fn today(c: &Connection) -> rusqlite::Result<i64> {
     c.query_row("SELECT count(*) FROM meetings WHERE auto IS NOT NULL AND created_at >= ?", [runner::today().0], |r| r.get(0))
 }
 
-/// The brakes of both kinds, the cheapest first. `bots`: who would sit down.
+/// The brakes of every kind, the cheapest first. The hours between two are only for those that start by themselves. `bots`: who would sit down.
 fn brakes(app: &AppState, kind: &str, bots: &[Bot]) -> rusqlite::Result<Option<No>> {
     let get = |k| settings::get(&app.db, k);
     let (max, gap) = (get("meeting_auto_day"), get("meeting_auto_gap"));
     let (held, last) = {
         let c = app.db.c();
-        let last: Option<i64> = c.query_row("SELECT max(created_at) FROM meetings WHERE auto IS NOT NULL AND (auto = 'before' OR ?)", [kind == STUCK], |r| r.get(0))?;
+        let last: Option<i64> = c.query_row("SELECT max(created_at) FROM meetings WHERE auto = 'before' OR auto = 'stuck' AND ?", [kind == STUCK], |r| r.get(0))?;
         (today(&c)?, last)
     };
     let ever = |why: String| Ok(Some(No::Ever(why)));
@@ -573,7 +619,7 @@ fn brakes(app: &AppState, kind: &str, bots: &[Bot]) -> rusqlite::Result<Option<N
     if kind == STUCK && get("meeting_before") != 0 && held + 1 >= max {
         return ever("The last meeting of the day is kept for big or important work".into());
     }
-    if last.is_some_and(|t| now() - t < gap * 3_600_000) {
+    if kind != ASKED && last.is_some_and(|t| now() - t < gap * 3_600_000) {
         return ever(format!("The last one was less than {gap} hour{} ago", if gap == 1 { "" } else { "s" }));
     }
     if bots.len() < 2 {
@@ -587,7 +633,7 @@ fn brakes(app: &AppState, kind: &str, bots: &[Bot]) -> rusqlite::Result<Option<N
     }
     let mut harnesses: Vec<&str> = bots.iter().map(|b| b.harness.as_str()).collect();
     harnesses.dedup();
-    Ok(harnesses.into_iter().find_map(|h| night::plan_why(app, h, KEEP)).map(|(why, reading)| if reading { No::Now(why) } else { No::Ever(why) }))
+    Ok(harnesses.into_iter().find_map(|h| night::plan_why(app, h, KEEP)).map(|(why, reading)| if reading { No::Reading(why) } else { No::Ever(why) }))
 }
 
 /// The first two of these that exist and can sit down.
@@ -634,7 +680,7 @@ fn meet_before(app: &AppState, t: &Task) -> rusqlite::Result<Option<No>> {
     let (from_minutes, stuck, reviewer) = {
         let c = app.db.c();
         let from_minutes: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM messages WHERE id = ? AND instr(text, ?))", params![t.thread, MARK], |r| r.get(0))?;
-        let stuck: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM meetings WHERE thread_id = ? AND auto = 'stuck')", [t.thread], |r| r.get(0))?;
+        let stuck: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM meetings WHERE thread_id = ? AND auto IN ('stuck', 'asked'))", [t.thread], |r| r.get(0))?;
         let reviewer: Option<String> = c.query_row("SELECT bot_id FROM tasks WHERE after_id = ? AND review AND status = 'queued'", [t.id], |r| r.get(0)).optional()?;
         (from_minutes, stuck, reviewer)
     };
@@ -727,7 +773,7 @@ fn meet_stuck(app: &AppState) -> rusqlite::Result<()> {
         let reviews: Vec<Task> = reviews.into_iter().filter_map(|id| app.db.task(id)).collect();
         let did = work.as_ref().unwrap_or(&t);
         let bots = seats(app, vec![Some(did.bot_id.clone()), reviews.last().map(|r| r.bot_id.clone()), Some(t.asker_id.clone())]);
-        if let Some(No::Ever(why) | No::Now(why)) = brakes(app, STUCK, &bots)? {
+        if let Some(No::Ever(why) | No::Now(why) | No::Reading(why)) = brakes(app, STUCK, &bots)? {
             *waiting() = Some(why);
             return Ok(());
         }
@@ -751,7 +797,7 @@ fn meet_stuck(app: &AppState) -> rusqlite::Result<()> {
             pieces.push(("What it had done, the last time".into(), text(&t), 5000));
         }
         let (material, a) = (material(app, pieces), Auto { kind: STUCK, why, task: t.id, thread: t.thread });
-        if let Some(No::Ever(why) | No::Now(why)) = try_begin(app, question, material, &bots, a) {
+        if let Some(No::Ever(why) | No::Now(why) | No::Reading(why)) = try_begin(app, question, material, &bots, a) {
             *waiting() = Some(why);
         }
         return Ok(());
@@ -783,7 +829,8 @@ fn row(r: &Row) -> rusqlite::Result<Value> {
     Ok(json!({
         "id": r.get::<_, i64>("id")?, "question": r.get::<_, String>("question")?, "bots": list("bots")?, "state": r.get::<_, String>("state")?, "reason": r.get::<_, Option<String>>("reason")?,
         "tokens": r.get::<_, i64>("tokens")?, "costUsd": r.get::<_, Option<f64>>("cost_usd")?, "createdAt": r.get::<_, i64>("created_at")?, "endedAt": r.get::<_, Option<i64>>("ended_at")?,
-        "auto": r.get::<_, Option<String>>("auto")?, "why": r.get::<_, Option<String>>("why")?, "taskId": r.get::<_, Option<i64>>("task_id")?,
+        "auto": r.get::<_, Option<String>>("auto")?, "why": r.get::<_, Option<String>>("why")?,
+        "taskId": if r.get::<_, Option<String>>("auto")?.as_deref() == Some(ASKED) { None } else { r.get::<_, Option<i64>>("task_id")? },
     }))
 }
 
@@ -826,6 +873,15 @@ pub async fn show(State(app): State<AppState>, Extension(user): Extension<User>,
 /// `{question, material?, bots: [id]}`.
 pub async fn open(State(app): State<AppState>, Extension(user): Extension<User>, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
     user_only(user)?;
+    let (question, material) = asks(&v)?;
+    let ids: Vec<&str> = v["bots"].as_array().into_iter().flatten().map(|b| b.as_str().unwrap_or_default()).collect();
+    let bots = seated(&app, &ids)?;
+    let id = begin(&app, question, material, &bots, None).map_err(refused)?;
+    Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
+}
+
+/// The question and the material, within their lengths.
+fn asks(v: &Value) -> Res<(String, String)> {
     let field = |k: &str| v[k].as_str().unwrap_or_default().trim().to_string();
     let (question, material) = (field("question"), field("material"));
     if !(1..=QUESTION).contains(&question.chars().count()) {
@@ -834,10 +890,51 @@ pub async fn open(State(app): State<AppState>, Extension(user): Extension<User>,
     if material.chars().count() > MATERIAL {
         return Err(bad(format!("The material must be at most {MATERIAL} characters")));
     }
-    let ids: Vec<&str> = v["bots"].as_array().into_iter().flatten().map(|b| b.as_str().unwrap_or_default()).collect();
-    let bots = seated(&app, &ids)?;
-    let id = begin(&app, question, material, &bots, None).map_err(refused)?;
-    Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
+    Ok((question, material))
+}
+
+/// `botctl meeting`: `{from, run, key, question, material?, bots: [name or id]}`. The main Bot opens one for the user, only while it
+/// answers a message of theirs: never from a task, a routine, or a result, so never from a meeting's outcome either.
+pub async fn ask(State(app): State<AppState>, Extension(user): Extension<User>, headers: HeaderMap, Json(v): Json<Value>) -> Res<String> {
+    let no = |why: &str| ApiError(StatusCode::FORBIDDEN, why.into());
+    let from = v["from"].as_str().and_then(|id| app.db.bot(id)).filter(|b| b.primary && by_primary(&app, &user, &headers));
+    let from = from.ok_or_else(|| no("Only the primary Bot can open a meeting. The user can open one from the Bridge."))?;
+    if PASSWORD.get().is_none_or(|p| p.is_empty()) {
+        return Err(no("Meetings need AUTH_PASSWORD: without it the user couldn't see one, nor stop it."));
+    }
+    let msg = v["run"].as_i64().filter(|run| app.owns_run(&from.id, *run, v["key"].as_str().unwrap_or_default())).and_then(|run| app.db.message(run));
+    let msg = msg.filter(|m| m.role == "user").ok_or_else(|| no("Only while you answer a message in which the user asks for a meeting: not in a task, a routine, or for a result."))?;
+    if msg.text.contains(MARK) {
+        return Err(no("This request comes from the minutes of a meeting, and a meeting doesn't lead to another. The user can open one from the Bridge."));
+    }
+    let (question, material) = asks(&v)?;
+    let named = |b: &Value| {
+        let key = b.as_str().unwrap_or_default();
+        app.db.bot_named(key).map(|b| b.id).ok_or_else(|| bad(format!("No Bot named {}. Run `botctl bots` to list them.", key.trim())))
+    };
+    let ids = v["bots"].as_array().into_iter().flatten().map(named).collect::<Res<Vec<_>>>()?;
+    let bots = seated(&app, &ids.iter().map(String::as_str).collect::<Vec<_>>())?;
+    // The usage limits may still be on their way: a rule tries again later, a command waits for them.
+    let mut held = None;
+    for _ in 0..30 {
+        let (a, b) = (app.clone(), bots.clone());
+        held = tokio::task::spawn_blocking(move || brakes(&a, ASKED, &b)).await.map_err(|_| storage(rusqlite::Error::InvalidQuery))?.map_err(storage)?;
+        if !matches!(held, Some(No::Reading(_))) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    if let Some(No::Ever(why) | No::Now(why) | No::Reading(why)) = held {
+        return Err(ApiError(StatusCode::CONFLICT, format!("No meeting now: {why}. Tell the user, and don't try again by yourself.")));
+    }
+    // Stopped by the user in the meantime.
+    if !app.owns_run(&from.id, msg.id, v["key"].as_str().unwrap_or_default()) {
+        return Err(no("This run has already ended"));
+    }
+    let a = Auto { kind: ASKED, why: format!("{} opened it because you asked", from.name), task: msg.id, thread: Some(msg.thread) };
+    let id = begin(&app, question, material, &bots, Some(a)).map_err(refused)?;
+    let names = bots.iter().map(|b| b.name.as_str()).collect::<Vec<_>>().join(", ");
+    Ok(format!("Meeting #{id} is on: {names}, at most {} tokens. The user sees it in the app and can stop it there. {}", cap(bots.len()), runner::ARRIVES))
 }
 
 /// Opens a meeting, if nothing is in the way. An error is a status and why.
@@ -847,7 +944,7 @@ fn begin(app: &AppState, question: String, material: String, bots: &[Bot], auto:
     let save = || {
         let c = app.db.c();
         // Under the state's lock, as the start of a task: what was true when it was chosen may have changed since.
-        if let Some(a) = a && !(goes(&c, a)? && (a.kind == BEFORE || !stuck_tasks(&c, Some(a.task))?.is_empty())) {
+        if let Some(a) = a && !(goes(&c, a)? && (a.kind != STUCK || !stuck_tasks(&c, Some(a.task))?.is_empty())) {
             return Err(rusqlite::Error::QueryReturnedNoRows);
         }
         let sql = "INSERT INTO meetings (question, material, bots, created_at, auto, why, task_id, thread_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)";

@@ -679,6 +679,7 @@ fn neutralize(c: &Connection) -> rusqlite::Result<()> {
     t.execute(&format!("UPDATE messages SET question = json_set(question, '$.revokedAt', ?1) WHERE {}", crate::db::GRANT), [crate::db::now()])?;
     t.execute_batch(
         "UPDATE messages SET status = 'done' WHERE status IN ('queued', 'running');
+         UPDATE meetings SET state = 'interrupted', reason = 'Ended by a restore', ended_at = created_at WHERE state = 'running';
          UPDATE telegram_out SET state = 'uncertain' WHERE state IN ('pending', 'sending');
          UPDATE telegram_in SET done = 1 WHERE done = 0;
          UPDATE notes SET state = 'missed' WHERE state = 'sent' AND next_id IS NULL;

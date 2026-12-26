@@ -579,7 +579,7 @@ export class Store {
           this.meeting = { id: e.id, turn: e.turn, turns: e.turns };
           if (e.auto && e.id > this.#metAuto) {
             this.#metAuto = e.id;
-            if (!this.meetingOpen || this.meetingId !== e.id) this.toast("A meeting started by itself.", { label: "Open", run: () => this.openMeeting(e.id) }, "meeting");
+            if (!this.meetingOpen || this.meetingId !== e.id) this.toast(e.auto === "asked" ? `${this.primary?.name ?? "The main Bot"} opened a meeting for you.` : "A meeting started by itself.", { label: "Open", run: () => this.openMeeting(e.id) }, "meeting");
           }
           break;
         }

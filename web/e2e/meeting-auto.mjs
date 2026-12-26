@@ -35,6 +35,7 @@ const srv = http.createServer(async (q, r) => {
   if (u === "/api/health") return json(r, { checkedAt: Date.now(), level: "ok", disk: null, mem: null, backup: null, telegram: { on: false, lastOkAt: null }, warnings: [] });
   if (u === "/api/tools") return json(r, { skills: [], mcp: [] });
   if (u.endsWith("/away")) return json(r, null);
+  if (u === "/api/bots/p/messages" && w.messages) return json(r, w.messages);
   if (u.startsWith("/api/")) return json(r, /messages|models|usage$|routines|prompts|projects|tasks|notes|pending|secrets|grants/.test(u) ? [] : {});
   const f = path.join(dist, u === "/" ? "index.html" : u);
   fs.readFile(f, (e, d) => e ? r.writeHead(404).end() : r.writeHead(200, { "content-type": types[path.extname(f)] ?? "application/octet-stream" }).end(d));
@@ -74,7 +75,7 @@ async function settings(width, scheme) {
   await sw("auto").focus(); await p.keyboard.press("Space");
   ok(await soon(async () => await sw("before").isEnabled() && await sw("before").isChecked() && await sw("stuck").isChecked()), `${tag}: on from the keyboard, with both reasons`);
   ok(JSON.stringify(w.puts) === '[{"meeting_auto":true}]', `${tag}: one save`, JSON.stringify(w.puts));
-  ok(await soon(() => page.getByText("0 of 2 started by themselves today.").isVisible()), `${tag}: how it stands follows`);
+  ok(await soon(() => page.getByText("0 of 2 today, with those you asked the main Bot for.").isVisible()), `${tag}: how it stands follows`);
   ok(/15 minutes at most/.test(await page.innerText()) && /About 55K tokens each, never over 120K\./.test(await page.innerText()) && !/With one a day/.test(await page.innerText()), `${tag}: what it does and takes`);
   w.rules.waiting = "The usage limits of Claude Code aren't known"; w.send({ type: "settings" });
   ok(await soon(() => page.getByText("The last one didn't start: The usage limits of Claude Code aren't known.").isVisible()), `${tag}: why none starts now`);
@@ -139,6 +140,25 @@ async function work(width, scheme) {
   await p.context().close();
 }
 
+/** The main Bot opened it, as the user asked (`botctl meeting`). */
+async function asked(width, scheme) {
+  const msg = (id, role, text, o = {}) => ({ id, botId: "p", role, text, question: null, error: false, status: "done", fromBot: null, replyTo: null, at: NOW - 1e5 + id * 1000, thread: 1, progress: false, ...o });
+  const { p, w, tag } = await open("asked", width, scheme, { messages: [msg(1, "user", "Ask Developer and Architect in a meeting"), msg(2, "bot", "They are talking.", { replyTo: 1 }), msg(3, "reply", "Minutes of meeting #7 (Developer, Architect) about: Blue?\n\nBlue.", { replyTo: 1 }), msg(4, "bot", "They say blue.", { replyTo: 3 })] });
+  if (width < 600) await p.getByText("Coordinator").first().click();
+  await p.getByText("They say blue.").waitFor();
+  const steps = p.locator(".th-steps").last(); if (await steps.count()) await steps.locator("summary").click();
+  ok(await soon(() => p.getByText("Reply from a meeting").first().isVisible()), `${tag}: the chat says where it comes from`, await p.locator("main").innerText());
+  await shot(p, `${tag}-chat`);
+  w.met = met({ auto: "asked", why: "Coordinator opened it because you asked", taskId: null }); w.at = { id: 7, turn: 1, turns: 4, auto: "asked" };
+  w.send({ type: "meeting", id: 7, state: "running", turn: 1, turns: 4, auto: "asked" });
+  await p.getByText("Coordinator opened a meeting for you.").waitFor();
+  await p.locator(".toast, .toasts").getByRole("button", { name: "Open" }).first().click();
+  const win = p.locator("dialog.mt[open]"); await win.getByText("Coordinator opened it because you asked.").waitFor();
+  ok(!(await win.getByText(/Started by itself|Open task|The work starts/).count()) && await win.getByRole("button", { name: "Stop", exact: true }).isEnabled(), `${tag}: who opened it, and the stop`);
+  await axe(p, "dialog.mt", tag); await shot(p, `${tag}-window`);
+  await p.context().close();
+}
+
 async function without() {
   const { p, tag } = await open("without", 1280, "light", { task: task({ status: "running", startedAt: NOW, waitsWhy: null, meetEnd: "No place came free in time" }) });
   await toTask(p);
@@ -150,7 +170,7 @@ async function without() {
   await one.p.getByText("None can start now: it takes two Bots").waitFor(); await one.p.context().close();
 }
 
-const runs = [[390, "light"], [390, "dark"], [1280, "light"], [1280, "dark"]].flatMap(([w, s]) => [[settings, w, s], [work, w, s]]);
+const runs = [[390, "light"], [390, "dark"], [1280, "light"], [1280, "dark"]].flatMap(([w, s]) => [[settings, w, s], [work, w, s], [asked, w, s]]);
 for (const [f, ...a] of [...runs, [without]].filter(([f, ...a]) => !process.env.ONLY || `${f.name}-${a.join("-")}` === process.env.ONLY)) await f(...a).catch((e) => ok(false, `${f.name} ${a}: ${e.stack.slice(0, 500)}`));
 await br.close(); srv.closeAllConnections(); srv.close();
 console.log(fails ? `${fails} FAILED` : "all ok"); process.exit(fails ? 1 : 0);

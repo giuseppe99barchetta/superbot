@@ -295,7 +295,7 @@ export interface StateResponse {
 export interface MeetingAt { id: number; turn: number; turns: number }
 export interface MeetingRow {
   id: number;
-  auto?: "before" | "stuck" | null; // it started by itself (ADR 0036): before the work `taskId`, or when that was stuck. null: you asked
+  auto?: "before" | "stuck" | "asked" | null; // it started by itself (ADR 0036): before the work `taskId`, or when that was stuck. asked: the main Bot opened it for you. null: you did
   why?: string | null;
   taskId?: number | null;
   question: string;

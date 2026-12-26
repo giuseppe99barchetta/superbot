@@ -35,6 +35,12 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
       --model M, --title T, --project P, --urgent
   botctl ask [--wait] "<Bot name or id>" "<message>"
                                                    Ask another Bot; prints its reply. The primary Bot needs --wait for that
+  botctl meeting "<question>" "<Bot>" "<Bot>" ["<Bot>"] [--material "<text>"]
+                                                   Primary Bot only, and only when the user asks for a meeting in the message you are answering:
+                                                   2 or 3 Bots talk the question over and write minutes, which arrive as a new message.
+                                                   They have no tools: put what they need to know in the material. Unlike the meetings that
+                                                   start by themselves it doesn't need the user's switch for those, nor hours between two; it
+                                                   counts in the same number a day, and needs the same room in the plan. The user can stop it
   botctl thread <id>                               Put the new request you're answering in one of the threads listed with it
   botctl tasks                                     List the tasks you handed out
   botctl tasks --all                               List every Bot's open tasks and the last 50 finished, one line each
@@ -228,6 +234,14 @@ fn run(args: &[String]) -> Result<String, String> {
             let body = format!("{{\"from\":{},\"to\":{},\"text\":{}{wait}{}}}", json_str(&bot), json_str(to), json_str(message), run_field());
             api("POST", "/api/ask", Some(body))
         }
+        ["meeting", rest @ ..] => {
+            if std::env::var_os("PRIMARY_BOT_TOKEN").is_none() {
+                return Err("Only the primary Bot can open a meeting. The user can open one from the Bridge.".into());
+            }
+            let key = std::env::var("BOT_RUN_KEY").unwrap_or_default();
+            let body = format!("{{\"from\":{},\"key\":{},{}{}}}", json_str(&bot), json_str(&key), meeting_fields(rest)?, run_field());
+            api_as("PRIMARY_BOT_TOKEN", "POST", "/api/meetings/ask", Some(body))
+        }
         ["thread", id] => {
             let run = std::env::var("BOT_RUN").ok().and_then(|r| r.parse::<i64>().ok()).ok_or("Only while you answer a message")?;
             let to = id.parse::<i64>().map_err(|_| "Usage: botctl thread <id>")?;
@@ -328,6 +342,23 @@ fn run(args: &[String]) -> Result<String, String> {
         ["update", "--check"] => api("GET", "/api/version", None),
         ["update"] => api("POST", "/api/update/ask", Some(format!("{{\"from\":{}{}}}", json_str(&bot), run_field()))),
         _ => Ok(HELP.into()),
+    }
+}
+
+/// The question, 2 or 3 Bots, and the material as JSON fields.
+fn meeting_fields(args: &[&str]) -> Result<String, String> {
+    const USAGE: &str = "Usage: botctl meeting \"<question>\" \"<Bot>\" \"<Bot>\" [\"<Bot>\"] [--material \"<text>\"]";
+    let (mut free, mut material, mut it) = (Vec::new(), "", args.iter());
+    while let Some(a) = it.next() {
+        match *a {
+            "--material" => material = it.next().ok_or(USAGE)?,
+            a if a.starts_with("--") && !a.contains(char::is_whitespace) => return Err(USAGE.into()),
+            a => free.push(json_str(a)),
+        }
+    }
+    match free.as_slice() {
+        [question, bots @ ..] if (2..=3).contains(&bots.len()) => Ok(format!("\"question\":{question},\"bots\":[{}],\"material\":{}", bots.join(","), json_str(material))),
+        _ => Err(USAGE.into()),
     }
 }
 
@@ -662,6 +693,15 @@ mod tests {
         assert_eq!(create_fields(&["--name", "Ann \"A\"", "--job", "x"]).unwrap(), r#""name":"Ann \"A\"","job":"x""#);
         for bad in [&["--harness", "codex"][..], &["--name"], &["--name", "A", "--admin", "1"], &["name", "A"]] {
             assert!(create_fields(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_meeting_takes_a_question_and_two_or_three_bots() {
+        assert_eq!(meeting_fields(&["Q \"x\"?", "Ben", "Cat"]).unwrap(), r#""question":"Q \"x\"?","bots":["Ben","Cat"],"material":"""#);
+        assert_eq!(meeting_fields(&["Q?", "--material", "-- all", "Ben", "Cat", "Dan"]).unwrap(), r#""question":"Q?","bots":["Ben","Cat","Dan"],"material":"-- all""#);
+        for bad in [&["Q?"][..], &["Q?", "Ben"], &["Q?", "a", "b", "c", "d"], &["Q?", "a", "b", "--material"], &["Q?", "a", "b", "--help"]] {
+            assert!(meeting_fields(bad).unwrap_err().starts_with("Usage"), "{bad:?}");
         }
     }
 

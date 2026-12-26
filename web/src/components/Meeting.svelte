@@ -112,7 +112,7 @@
       <footer><button class="btn dlg-go" disabled={!ready} aria-describedby="mt-plan">Start</button></footer>
       {#if past?.length}
         <section class="mt-past" aria-labelledby="mt-past"><h3 id="mt-past">Past meetings</h3>
-          <ul role="list">{#each past as x (x.id)}<li><button type="button" onclick={() => (store.meetingId = x.id)}><b>{x.question}</b><span>{x.auto ? "By itself · " : ""}{dayTime(x.createdAt)} · {STATE[x.state]} · {usedLine(x)}</span></button></li>{/each}</ul>
+          <ul role="list">{#each past as x (x.id)}<li><button type="button" onclick={() => (store.meetingId = x.id)}><b>{x.question}</b><span>{x.auto === "asked" ? "Asked in chat · " : x.auto ? "By itself · " : ""}{dayTime(x.createdAt)} · {STATE[x.state]} · {usedLine(x)}</span></button></li>{/each}</ul>
         </section>
       {/if}
     {:else if !m}
@@ -120,7 +120,7 @@
       {:else}<div class="skeleton" aria-busy="true"></div>{/if}
     {:else}
       <p class="mt-q">{m.question}</p>
-      {#if m.auto}<p class="dlg-hint">Started by itself: {m.why}.{#if m.taskId}{" "}<button type="button" class="link" onclick={() => toTask(m!.taskId!)}>Open task #{m.taskId}</button>{/if}</p>{/if}
+      {#if m.auto}<p class="dlg-hint">{m.auto === "asked" ? "" : "Started by itself: "}{m.why}.{#if m.taskId}{" "}<button type="button" class="link" onclick={() => toTask(m!.taskId!)}>Open task #{m.taskId}</button>{/if}</p>{/if}
       {#if m.state === "running"}
         {@render turns(m)}
         <p class="mt-now">{thinking(m)}</p>

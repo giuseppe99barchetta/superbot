@@ -124,7 +124,7 @@
     ["meeting_stuck", "When work is stuck", "After three refused reviews, a blocked job, or two failures. Nothing starts without you."],
   ];
   const MEET_STEPS: [string, string, string][] = [
-    ["meeting_auto_day", "At most a day", "Both reasons together; those you ask for don't count. Recommended 2."],
+    ["meeting_auto_day", "At most a day", "Both reasons together, and those you ask the main Bot for. Those you open yourself don't count. Recommended 2."],
     ["meeting_auto_gap", "Hours between two", "The least time from one to the next. Recommended 4."],
     ["meeting_wait", "Longest wait (minutes)", "Then the work starts anyway, without minutes. Recommended 15."],
   ];

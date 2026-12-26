@@ -12110,3 +12110,147 @@ fn telegrams_stop_ends_meetings_by_themselves() {
     assert_eq!(x.s.json_task(t)["startedAt"], Value::Null, "a stop starts nothing");
     assert_eq!(x.s.runs(&x.b).iter().filter(|p| p.starts_with("(Task #")).count(), 0);
 }
+
+// Meetings the user asks the main Bot for (`botctl meeting`, ADR 0036)
+
+impl Auto {
+    /// What the main Bot does with a message, and with a meeting's outcome.
+    fn main_does(&self, message: &str, outcome: &str) {
+        self.does(&self.a, MEET, &format!(r#"case "$PROMPT" in *"(Outcome of the meeting"*) {outcome};; *) {message};; esac"#));
+    }
+
+    /// The user writes "hold one", and the main Bot runs this: what it printed.
+    fn holds(&self, args: &str) -> (i64, String) {
+        self.main_does(&format!(r#"botctl meeting {args} > "$FAKE_DIR/out" 2>&1; mark ran; say ok"#), "say told");
+        let _ = std::fs::remove_file(self.s.dir.join("ran"));
+        let id = self.s.user(&self.a, "hold one");
+        self.s.await_mark("ran");
+        (id, self.s.read("out"))
+    }
+}
+
+#[test]
+fn the_main_bot_opens_a_meeting_the_user_asks_for() {
+    let x = auto();
+    let s = &x.s;
+    s.json("PUT", "/api/settings", json!({ "meeting_auto": false }));
+    let seen = updates(s);
+    let (asked, out) = x.holds(r#""Blue or green?" Ben cat --material PASTED"#);
+    assert!(out.contains("Meeting #1 is on: Ben, Cat, at most 120000 tokens.") && out.contains("Finish your turn now"), "{out}");
+    let text = s.delivered_later(&x.a, asked);
+    assert!(text.starts_with("Minutes of meeting #1 (Ben, Cat) about: Blue or green?") && text.contains("THE-MINUTES") && text.ends_with("nothing was started."), "{text}");
+    s.idle();
+    let told: Vec<_> = s.runs(&x.a).into_iter().filter(|p| p.contains("(Outcome of the meeting")).collect();
+    assert!(told.len() == 1 && told[0].contains("THE-MINUTES"), "{told:?}");
+    let m = s.meeting(1);
+    assert_eq!((&m["state"], &m["auto"], &m["taskId"]), (&json!("done"), &json!("asked"), &Value::Null), "{m}");
+    assert!(m["why"].as_str().unwrap().ends_with("opened it because you asked"), "{m}");
+    assert!(s.prompts(&x.b).iter().any(|p| p.contains("PASTED")));
+    assert_eq!(x.task_count(), 0);
+    let rules = s.json("GET", "/api/meetings", Value::Null)["rules"].clone();
+    assert_eq!((&rules["on"], &rules["today"]), (&json!(false), &json!(1)), "it counts in the day's number");
+    assert!(seen.lock().unwrap().iter().any(|e| e["type"] == "meeting" && e["auto"] == "asked"), "the app tells the user");
+    // The hours between two are not for these; the day's number is.
+    assert!(x.holds("Q? Ben Cat").1.contains("Meeting #2 is on"));
+    s.met(2);
+    let (_, out) = x.holds("Q? Ben Cat");
+    assert!(out.contains("The most meetings for one day were held: 2"), "{out}");
+}
+
+/// Its outcome opens no other, nor does the work that comes of it have one by itself.
+#[test]
+fn a_meeting_leads_to_no_other() {
+    let x = auto();
+    let s = &x.s;
+    let again = format!(r#"botctl meeting Q? Ben Cat > "$FAKE_DIR/again" 2>&1; botctl delegate --repo {} --kind security Ben "do it" > /dev/null; say told"#, x.repo);
+    x.main_does("botctl meeting Q? Ben Cat > /dev/null; say ok", &again);
+    let asked = s.user(&x.a, "hold one");
+    s.delivered_later(&x.a, asked);
+    until("the work", || x.task_count() == 1);
+    s.idle();
+    assert!(s.read("again").contains("Only while you answer a message"), "{}", s.read("again"));
+    let t: i64 = s.db().query_row("SELECT id FROM tasks", [], |r| r.get(0)).unwrap();
+    assert_eq!(s.json_task(t)["meetEnd"], "Its request already had a meeting");
+    x.main_does(r#"botctl meeting Q? Ben Cat > "$FAKE_DIR/again" 2>&1; say ok"#, "say told");
+    s.idle();
+    s.user(&x.a, "Go on. Minutes of meeting #1 (Ben, Cat) about: Q?");
+    s.idle();
+    assert!(s.read("again").contains("comes from the minutes of a meeting"), "{}", s.read("again"));
+    assert_eq!(x.meetings().len(), 1);
+}
+
+#[test]
+fn a_meeting_asked_for_is_refused_with_the_reason() {
+    let x = auto();
+    let s = &x.s;
+    let refused = |args: &str, want: &str| {
+        let (_, out) = x.holds(args);
+        assert!(out.contains(want), "{args}: {out}");
+    };
+    refused("Q? Ben Nobody", "No Bot named Nobody");
+    refused("Q? Ben ben", "Choose 2 or 3 different Bots");
+    refused("Q? Ben", "Usage: botctl meeting");
+    s.exec("UPDATE bots SET harness = 'codex' WHERE id = ?", [&x.r]);
+    refused("Q? Ben Rev", "Rev can't join: codex can't turn its tools off");
+    // Only the main Bot, answering the user.
+    x.does(&x.b, MEET, r#"botctl meeting Q? Ben Cat > "$FAKE_DIR/ben" 2>&1; PRIMARY_BOT_TOKEN=$BOT_TOKEN botctl meeting Q? Ben Cat >> "$FAKE_DIR/ben" 2>&1; say ok"#);
+    s.user(&x.b, "hold one");
+    s.idle();
+    assert_eq!(s.read("ben").matches("Only the primary Bot can open a meeting").count(), 2, "{}", s.read("ben"));
+    let body = json!({ "from": x.a, "run": 1, "key": "k", "question": "Q?", "bots": ["Ben", "Cat"] });
+    assert_eq!(s.http("POST", "/api/meetings/ask", body).0, 403, "the user has a way of their own");
+    s.idle();
+    assert!(x.meetings().is_empty(), "nothing refused is kept");
+    // Two at once.
+    x.does(&x.b, "mark at; await go; reply no 1", "say ok");
+    assert!(x.holds("Q? Ben Cat").1.contains("Meeting #1 is on"));
+    s.await_mark("at");
+    refused("Q? Ben Cat", "Another meeting is going on");
+    s.mark("go");
+    s.met(1);
+    let mut full = auto();
+    full.main_does(r#"botctl meeting Q? Ben Cat > "$FAKE_DIR/routine" 2>&1; say ok"#, "say told");
+    full.s.exec("INSERT INTO messages (bot_id, role, text, status, created_at) VALUES (?, 'routine', 'hold one', 'queued', 1)", [&full.a]);
+    full.s.restart("TERM");
+    until("the routine", || full.s.read("routine").contains("not in a task, a routine"));
+    full.s.usage(80, 20);
+    let (_, out) = full.holds("Q? Ben Cat");
+    assert!(out.contains("80% of its 5 hours") && full.meetings().is_empty(), "{out}");
+}
+
+/// However it ends the main Bot hears of it, once.
+#[test]
+fn the_main_bot_hears_how_its_meeting_ended() {
+    let mut x = auto();
+    for (what, want) in [("stop", "ended without minutes (stopped): the user stopped it"), ("restart", "ended without minutes (interrupted): The server restarted")] {
+        let _ = std::fs::remove_file(x.s.dir.join("at"));
+        x.does(&x.b, "mark at; await never", "say ok");
+        let (asked, out) = x.holds("Q? Ben Cat");
+        assert!(out.contains("is on"), "{what}: {out}");
+        x.s.await_mark("at");
+        until("the main Bot's turn over", || x.s.count("SELECT count(*) FROM messages WHERE status = 'running'") == 0);
+        if what == "stop" {
+            let id = x.meetings()[0]["id"].as_i64().unwrap();
+            x.s.json("POST", &format!("/api/meetings/{id}/stop"), json!({ "minutes": false }));
+        } else {
+            x.s.restart("KILL");
+        }
+        let text = x.s.delivered_later(&x.a, asked);
+        assert!(text.contains(want), "{what}: {text}");
+        x.s.idle();
+        assert_eq!(x.s.role(&x.a, "reply").iter().filter(|m| m["replyTo"] == asked).count(), 1, "{what}");
+        assert_eq!(x.s.runs(&x.a).iter().filter(|p| p.contains("(Outcome of the meeting") && p.contains(want)).count(), 1, "{what}");
+    }
+}
+
+#[test]
+fn without_a_password_the_main_bot_opens_no_meeting() {
+    let s = Server::start();
+    let a = s.primary();
+    s.bot("Ben");
+    s.bot("Cat");
+    s.script(&a, r#"botctl meeting Q? Ben Cat > "$FAKE_DIR/out" 2>&1; say ok"#);
+    s.user(&a, "hold one");
+    s.idle();
+    assert!(s.read("out").contains("need AUTH_PASSWORD"), "{}", s.read("out"));
+}

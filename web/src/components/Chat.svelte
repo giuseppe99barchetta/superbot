@@ -414,7 +414,7 @@
   {:else if m.role === "peer" || m.role === "reply"}
     {@const who = from(m)}
     <div class="msg bot peer" class:is-error={m.error} class:fresh={fresh(m)} data-mid={m.id}>
-      <div class="msg-meta">{#if who}<Avatar bot={who} size={24} state="" label={false} />{/if}<span class="msg-name">{m.role === "peer" ? "From" : "Reply from"} {who?.name ?? "another Bot"}</span><time>{hhmm(m.at)}</time>
+      <div class="msg-meta">{#if who}<Avatar bot={who} size={24} state="" label={false} />{/if}<span class="msg-name">{m.role === "peer" ? "From" : "Reply from"} {who?.name ?? (m.role === "reply" && !m.fromBot ? "a meeting" : "another Bot")}</span><time>{hhmm(m.at)}</time>
         {#if m.error}<span class="msg-flag"><Icon name="off" />Failed</span>{/if}</div>
       <div class="msg-body prose">{@html rich(m.text)}</div>
       {@render actions(m, true)}

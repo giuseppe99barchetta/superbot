@@ -49,7 +49,7 @@ pub struct Message {
     /// For "peer" and "reply" messages: the other Bot's id.
     #[serde(rename = "fromBot")]
     pub from_bot: Option<String>,
-    /// For "bot": the message it answers. For "reply": the "peer" message that asked. For "user": the card it answers.
+    /// For "bot": the message it answers. For "reply": the "peer" message that asked, or the user's that a meeting was for. For "user": the card it answers.
     #[serde(rename = "replyTo")]
     pub reply_to: Option<i64>,
     /// The request it belongs to: the id of the message that opened it, maybe its own (ADR 0020).
@@ -775,6 +775,14 @@ fn add_reply(c: &Connection, id: i64, text: &str) -> rusqlite::Result<Option<Mes
     insert_message(c, &New { bot: &asker, role: "reply", text, error, status: Some("queued"), from_bot: Some(&bot), reply_to: Some(id), thread, ..Default::default() }).map(Some)
 }
 
+/// How the meeting that the user's message `asked` for ended (meeting.rs), for the Bot that opened it. None: the message is gone.
+pub(crate) fn add_outcome(c: &Connection, asked: i64, text: &str, error: bool) -> rusqlite::Result<Option<Message>> {
+    let bot: Option<String> = c.query_row("SELECT m.bot_id FROM messages m JOIN bots b ON b.id = m.bot_id WHERE m.id = ?", [asked], |r| r.get(0)).optional()?;
+    let Some(bot) = bot else { return Ok(None) };
+    let thread = thread_of(c, Some(asked))?;
+    insert_message(c, &New { bot: &bot, role: "reply", text, error, status: Some("queued"), reply_to: Some(asked), thread, ..Default::default() }).map(Some)
+}
+
 fn insert_route(c: &Connection, task: i64, bot: &str, r: &Route) -> rusqlite::Result<()> {
     c.execute(
         "INSERT OR IGNORE INTO route_log (task_id, bot_id, harness, level, model, effort, baseline, source, rule, cap, root, step, ask_up, created_at,
@@ -1100,7 +1108,9 @@ fn request(c: &Connection, origin: Option<i64>) -> Option<Message> {
 /// and their answers go back there.
 /// If the way up is broken, the last message found: then it counts as a request of its own.
 fn root(c: &Connection, origin: Option<i64>) -> Option<i64> {
-    let up = "SELECT t.origin_id FROM messages m JOIN tasks t ON t.id = m.reply_to WHERE m.id = ? AND m.role = 'reply'";
+    // The outcome of a meeting (meeting.rs) answers the user's own message, not a task.
+    let up = "SELECT coalesce(t.origin_id, u.id) FROM messages m LEFT JOIN tasks t ON t.id = m.reply_to LEFT JOIN messages u ON u.id = m.reply_to AND u.role = 'user'
+        WHERE m.id = ? AND m.role = 'reply'";
     let mut id = origin?;
     while let Ok(Some(above)) = c.query_row(up, [id], |r| r.get::<_, Option<i64>>(0)) {
         id = above; // always an older message, so this ends
@@ -2690,7 +2700,7 @@ impl Db {
             match m.role.as_str() {
                 "user" => return true,
                 // Only to an older one, so this ends whatever the data says.
-                "reply" => up = m.reply_to.and_then(|t| self.task(t)?.origin_id).filter(|o| *o < m.id).and_then(|o| self.message(o)),
+                "reply" => up = m.reply_to.and_then(|t| self.task(t).map_or(Some(t), |t| t.origin_id)).filter(|o| *o < m.id).and_then(|o| self.message(o)),
                 _ => return false,
             }
         }
@@ -4410,6 +4420,20 @@ mod tests {
         let task = db.add_task(&ben, &ann, "from nowhere", None, Path::new("/t"), &Options::default()).unwrap().0.id;
         let reply = db.finish_task(task, "done", None, true, false, false).unwrap().unwrap().1.unwrap().id;
         assert!(db.request(Some(reply)).is_none());
+    }
+
+    /// Its answer goes where the request came from, and what it asks for belongs to that request.
+    #[test]
+    fn a_meetings_outcome_belongs_to_the_users_message() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        let (ann, _) = two_bots(&db);
+        let [user, routine] = ["user", "routine"].map(|role| db.add_message(&ann, role, "hold one", None, false, Some("done")).id);
+        let m = add_outcome(&db.c(), user, "minutes", false).unwrap().unwrap();
+        assert_eq!((m.bot_id.as_str(), m.role.as_str(), m.status.as_deref(), m.reply_to), (ann.as_str(), "reply", Some("queued"), Some(user)));
+        assert_eq!((m.thread, db.request(Some(m.id)).unwrap().id, db.asked_by_user(m.id)), (db.message(user).unwrap().thread, user, true));
+        let odd = add_outcome(&db.c(), routine, "minutes", false).unwrap().unwrap().id;
+        assert!(db.request(Some(odd)).is_none() && !db.asked_by_user(odd));
+        assert!(add_outcome(&db.c(), 999, "minutes", false).unwrap().is_none());
     }
 
     #[test]
