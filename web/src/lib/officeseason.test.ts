@@ -50,6 +50,7 @@ for (const [name, map] of [["wide", build("wide")], ["tall", build("tall")], ["f
       [x, y] = [nx, ny];
     }
   }
+  assert.deepEqual(map.things.filter((x) => !Number.isInteger(x.x)).map((x) => x.name), [], "between two pixels a thing doesn't hide the lights behind it");
   const s = strung(map); assert.ok(s.length > 30 && windowsOf(map).length > 1);
   map.doors.forEach((l, i) => l.forEach((d) => assert.ok(s.every((p) => p.y < map.rooms.find((q) => q.band === i + 1)!.Y || p.y > map.rooms.find((q) => q.band === i + 1)!.F || Math.abs(p.x + 1 - d) >= 17), `door at ${d}`)));
 });

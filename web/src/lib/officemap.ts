@@ -38,7 +38,7 @@ export function build(kind: Kind, need?: Partial<Record<RoomId, number>>): Build
     aisles.push((y + tall) * CELL - 13);
     for (const [id, w, left = 0, right = 0] of list) {
       const r = { id, band, X: x * CELL, Y: y * CELL, W: w * CELL, H: tall * CELL, F: y * CELL + WALL, ...ROOMS[id] }; rooms.push(r); x += w;
-      const put = (name: string, dx: number, dy: number, is?: ThingId) => things.push({ name, x: dx < 0 ? r.X + r.W + dx : r.X + dx, y: r.F + dy, w: 0, h: 0, is });
+      const put = (name: string, dx: number, dy: number, is?: ThingId) => things.push({ name, x: Math.round(dx < 0 ? r.X + r.W + dx : r.X + dx), y: r.F + dy, w: 0, h: 0, is }); // on a whole pixel: `solid` knows no others
       const spot = (dx: number, dy: number, o: Partial<Place>) => spots.push({ room: id, spot: true, band, x: r.X + dx, y: r.F + dy, ...o, via: r.X + (o.via ?? dx) });
       if (id === "lounge") { const m = r.W / 2 - 4;
         put("bar", m - 64, 10); put("arcade", m + 12, 14); put("plant", m + 40, 12); things.at(-1)!.corner = true; put("sofa", m - 62, 57); put("beanbag", m + 14, 58); put("beanbag", m + 46, 56);
