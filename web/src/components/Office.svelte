@@ -5,7 +5,7 @@
   import { MediaQuery } from "svelte/reactivity";
   import { store, botState, EVERYONE } from "../lib/store.svelte.ts";
   import { at, jobs, merge, type Job } from "../lib/bridge.ts";
-  import { bubble, byProject, type AtWork, chatRuns, deptOf, failures, lasting, links, named, needs, news, noteRun, passage, resting, staff, turned, urgent, wake, whose, type Body, type Crew, type Data, type Marks, type Status, type Talk, type View, STATES, unnamed } from "../lib/office.ts";
+  import { bubble, byProject, type AtWork, chatRuns, deptOf, failures, lasting, links, named, news, noteRun, passage, resting, staff, turned, urgent, wake, whose, type Body, type Crew, type Data, type Marks, type Status, type Talk, type View, STATES, unnamed } from "../lib/office.ts";
   import { season } from "../lib/officeseason.ts";
   import { absence, due, eats, MEAL, things, tightest, trophy, type Update } from "../lib/officethings.ts";
   import { flow, threadOf } from "../lib/officeflow.ts";
@@ -155,18 +155,14 @@ import { past, periods, type Past } from "../lib/replay.ts";
   /** Names and bubbles follow the people: written by hand, 30 times a second while somebody walks. */
   function place() {
     if (!box || !cam) return;
-    const small = cam.s < 1.7, tiny = cam.s < 1.2, crowd = !!store.fullStaff;
+    const small = cam.s < 1.7, tiny = cam.s < 1.2;
     box.toggleAttribute("data-small", small); box.toggleAttribute("data-tiny", tiny);
-    const all = [...(stage?.who.values() ?? [])], home = (id: string) => { const w = stage!.who.get(id); return !w || !!w.at.desk; };
-    // Who rests of the full staff has no name on show, unless the Bot itself is elsewhere: then the first of them says whose people they are.
-    const mute = new Set(all.filter(({ b }) => b.stays && b.of && resting(view!.st[b.id]?.st ?? "idle") && (b.place! > 2 || home(b.of)))), desks = new Set(all.flatMap((w) => (mute.has(w) ? [] : [w.at.desk ?? w.at.x - 22].map((x) => `${w.at.band} ${x}`))));
-    /** Two rows of names where the next ones would touch. */
-    const lower = (at: Seat, i: number) => i % 2 > 0 && (crowd ? [-1, 1].some((k) => { const s = map!.seats[i + k]; return s?.top === at.top && Math.abs(s.x - at.x) * cam!.s < 72 && desks.has(`${s.band} ${s.desk}`); }) : tiny);
-    for (const w of all) {
+    for (const w of stage?.who.values() ?? []) {
       const el = li[w.b.id], down = !!w.path || !w.at.desk;
       if (!el) continue;
-      for (const [k, v] of [["--x", w.x + EDGE], ["--y", w.y + EDGE], ["--drop", down ? 1 + (small && !w.path ? w.at.low ?? 0 : 0) : lower(w.at as Seat, map!.seats.indexOf(w.at as Seat)) ? 14 + (crowd ? (tiny ? 18 : 34) / cam.s /* as high as a name is on the screen */ : 15) : 14]] as const) el.style.setProperty(k, String(v));
-      el.toggleAttribute("data-quiet", mute.has(w)); el.toggleAttribute("data-spot", !w.at.desk); el.toggleAttribute("data-walk", !!w.path); el.toggleAttribute("data-up", !!w.at.up && !w.path);
+      for (const [k, v] of [["--x", w.x + EDGE], ["--y", w.y + EDGE], ["--drop", down ? 1 + (small && !w.path ? w.at.low ?? 0 : 0) : tiny && map!.seats.indexOf(w.at as Seat) % 2 > 0 /* two rows of names where the next ones would touch */ ? 29 : 14]] as const) el.style.setProperty(k, String(v));
+      el.toggleAttribute("data-quiet", !!w.b.stays); // the pointer, the focus and a tap show it
+       el.toggleAttribute("data-spot", !w.at.desk); el.toggleAttribute("data-walk", !!w.path); el.toggleAttribute("data-up", !!w.at.up && !w.path);
     }
   }
   $effect(() => {
@@ -194,9 +190,9 @@ import { past, periods, type Past } from "../lib/replay.ts";
     size.observe(box!);
     return () => { off.abort(); size.disconnect(); s.destroy(); stage = cam = undefined; };
   });
-  const plan = $derived(view ? JSON.stringify(needs(view.people.filter((x) => (x.place ?? 1) <= store.fullStaff))) : undefined); // as text: the same desks build nothing again. Who comes only with a job takes a free desk: a new building would undo your zoom
-  let laid: string | undefined;
-  function lay(kind: Building["kind"]) { laid = plan; stage!.layout(kind, plan ? JSON.parse(plan) : undefined); fresh = true; map = stage!.map; cam!.fit(wall); if (store.peek && store.peek !== EVERYONE) cam!.look(holder ?? store.peek); }
+  const plan = $derived(store.fullStaff > 0);
+  let laid: boolean | undefined;
+  function lay(kind: Building["kind"]) { laid = plan; stage!.layout(kind, plan); fresh = true; map = stage!.map; cam!.fit(wall); if (store.peek && store.peek !== EVERYONE) cam!.look(holder ?? store.peek); }
   $effect(() => { if (plan !== laid) untrack(() => { if (map) lay(map.kind); }); }); // before the next one: people go to desks that are there
   $effect(() => { if (stage) stage.asleep = store.phone && store.pane !== "main"; });
   let fresh = true; // nobody is in place yet: no walking in
@@ -379,7 +375,7 @@ import { past, periods, type Past } from "../lib/replay.ts";
       {#each chips as x (x.id)}<button type="button" class="btn" aria-pressed={project?.id === x.id} onclick={() => pick(x)}><span class="pj">{x.name}</span><span class="num">{x.who.size}<span class="sr-only"> at work</span></span></button>{:else}<p>No project has work now.</p>{/each}
     </div>{/if}
   </header>{/if}
-  <div class="of-stage" data-light={light} class:is-lost={offline && !then} class:is-past={!!then} data-nameless={store.officeNames ? undefined : ""} data-cast={store.cast} data-crowd={store.fullStaff ? "" : undefined} bind:this={box}>
+  <div class="of-stage" data-light={light} class:is-lost={offline && !then} class:is-past={!!then} data-nameless={store.officeNames ? undefined : ""} data-cast={store.cast} bind:this={box}>
     <div class="of-world" bind:this={world}>
       <canvas bind:this={cv} aria-hidden="true"></canvas>
       <div aria-hidden="true">{#each map?.rooms ?? [] as r (r.id)}<span class="of-sign" data-room={r.id} style:--x={r.X + EDGE + (r.X ? 3 : 0)} style:--y={r.Y + EDGE}>{r.name}</span>{/each}</div>
@@ -390,7 +386,7 @@ import { past, periods, type Past } from "../lib/replay.ts";
           </li>{/each}
       </ul>
       <ul aria-label="Bots in the office">
-        {#each (map && view?.people) || [] as b (b.id)}{@const s = view!.st[b.id]}{@const quiet = !!b.stays && !!b.of && resting(s.st)}{@const word = quiet ? "" : bubble(s, view!.d)}{@const long = lasting(s, view!.d.t)}
+        {#each (map && view?.people) || [] as b (b.id)}{@const s = view!.st[b.id]}{@const word = bubble(s, view!.d)}{@const long = lasting(s, view!.d.t)}
           <li data-id={b.id} class:is-over={over === b.id} class:is-team={glow?.has(b.id)} {@attach (el) => { li[b.id] = el; untrack(place); return () => { delete li[b.id]; }; }}>
             <svelte:element this={wall ? "div" : "button"} type={wall ? undefined : "button"} class="bot" data-st={s.st} aria-expanded={wall ? undefined : store.peek === b.id}>
               <span class="nm">{#if b.person && store.cast === "people"}{@const [first, ...more] = b.person.split(" ")}<b>{first}{#if more.length}<span class="more">{" "}{more.join(" ")}</span>{/if}</b>{/if}<span>{b.name}<span class="sr-only">, </span></span></span>
@@ -467,7 +463,7 @@ import { past, periods, type Past } from "../lib/replay.ts";
   :is(.bot[aria-expanded="true"], .is-team .bot) .nm { color: var(--ink); background: var(--paper); box-shadow: 0 0 0 2px var(--ink); font-weight: var(--w-bold); }
   li:global([data-up]) .nm { top: auto; bottom: calc(100% + 1px); }
   /* Names put away (View menu): only out of sight, the button is still called by them; the one you reach or tap shows its own. */
-  /* The same for who rests of the full staff: who works stands out, and the Bot itself always has its name and role. */
+  /* The same for who rests of the full staff: who works stands out. */
   .of-stage[data-nameless] .bot:not(:focus-visible, [aria-expanded="true"]) .nm, li:global([data-quiet]) .bot:not(:hover, :focus-visible, [aria-expanded="true"]) .nm { width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); }
   [data-cast="none"] .bub-wrap { translate: 0 calc(14px * var(--s)); } /* no head to stay clear of */
   .bub-wrap { position: absolute; left: 0; right: 0; top: 0; height: 0; filter: drop-shadow(0 1px 0 color-mix(in srgb, var(--ink) 50%, transparent)); }
@@ -478,7 +474,7 @@ import { past, periods, type Past } from "../lib/replay.ts";
   .bub .num { grid-column: 1 / -1; }
   .bot[data-st="waiting_user"] .bub { --bb: var(--amber); } .bot[data-st="error"] .bub { --bb: var(--red); --bi: var(--paper); } .bot:is([data-st="offline"], [data-st="limited"]) .bub { --bb: var(--ash); }
   /* No room for the role or the state: only out of sight. A Bot is called by its button's own words, so the screen and a voice always agree. */
-  .of-stage:global([data-tiny][data-crowd]) .nm b, .of-stage:global([data-tiny]:not([data-crowd])) .nm b + span, .of-stage:global([data-small]:not([data-crowd])) li:global([data-spot]) .nm b + span,
+  .of-stage:global([data-tiny]) .nm b + span, .of-stage:global([data-small]) li:global([data-spot]) .nm b + span,
   .of-stage:global([data-small]) .bot:not([data-st="waiting_user"], [data-st="error"], [aria-expanded="true"]) .bub b { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .of-stage:global([data-tiny]) .bot:not([data-st="waiting_user"], [aria-expanded="true"]) .long { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .of-stage:global([data-small]) .bub { padding-inline: 6px; }

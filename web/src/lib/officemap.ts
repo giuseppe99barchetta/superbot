@@ -7,8 +7,7 @@ export type Kind = "wide" | "tall";
 export type Light = "day" | "dusk" | "night";
 /** A place to be: a desk's chair (`desk`, `top`), or a spot of the meeting room or the lounge. `via`: the x where you leave it for the aisle. */
 export interface Place { room: RoomId; band: number; x: number; y: number; via: number; desk?: number; top?: number; spot?: boolean; face?: Face; sit?: boolean; up?: boolean; mug?: boolean; z?: number; low?: number }
-/** `rest`: where one of the full staff is in place of the desk, when it has nothing to do. */
-export type Seat = Place & { desk: number; top: number; rest?: Place };
+export type Seat = Place & { desk: number; top: number };
 interface Room { id: RoomId; band: number; X: number; Y: number; W: number; H: number; /** Where its floor begins. */ F: number; name: string; floor: string; paint: string }
 interface Thing { name: string; x: number; y: number; w: number; h: number; seat?: Seat; is?: ThingId; /** The big piece of the season stands here. */ corner?: boolean }
 /** The things that tell something (lib/officethings.ts). As a card's id they can't be taken for a Bot. */
@@ -16,7 +15,7 @@ export type ThingId = "#queue" | "#quota" | "#system" | "#next" | "#backup" | "#
 export interface Spot { id: ThingId; x: number; y: number; w: number; h: number }
 /** The parking place: beside the building, or under it on a phone. Each stall is where its driver stands; `at`: where the car does, [x, the ground under it], and `way`: from the street to there. */
 export interface Lot { x: number; y: number; w: number; h: number; gate: [x: number, y: number]; stalls: (Place & { way: [number, number][] })[] }
-export interface Building { kind: Kind; /** Drawn for more people than usual. */ big: boolean; w: number; h: number; rooms: Room[]; seats: Seat[]; spots: Place[]; things: Thing[]; tells: Spot[]; aisles: number[]; doors: number[][]; /** Not with a building made for more people. */ lot?: Lot }
+export interface Building { kind: Kind; /** For the full staff: with places to rest in the open space too. */ staffed: boolean; w: number; h: number; rooms: Room[]; seats: Seat[]; spots: Place[]; things: Thing[]; tells: Spot[]; aisles: number[]; doors: number[][]; lot: Lot }
 
 const CELL = 16, WALL = 32;
 export const EDGE = 10;
@@ -26,29 +25,23 @@ export const ROOMS: Record<RoomId, { name: string; floor: string; paint: string 
   creative: { name: "Creative", floor: "#e2bfae", paint: "terrazzo" }, business: { name: "Business", floor: "#cdbf98", paint: "stripes" }, open: { name: "Open space", floor: "#c3beb6", paint: "slabs" },
 };
 // [room, cells wide, free on the left, free on the right]: the free side is where the door comes down
-const ROW = 6; // cells between two rows of desks: a bubble, a person, a desk and its name
-const LAYOUTS: Record<Kind | "big", { cols: number; bands: [number, ...[RoomId, number, number?, number?][]][]; doors: number[][] }> = {
+const LAYOUTS: Record<Kind | "staffed", { cols: number; bands: [number, ...[RoomId, number, number?, number?][]][]; doors: number[][] }> = {
   wide: { cols: 31, bands: [[8, ["direction", 9], ["development", 13], ["server", 9]], [7, ["meeting", 10], ["lounge", 12], ["homelab", 9]], [7, ["creative", 10], ["business", 11, 28], ["open", 10, 0, 28]]], doors: [[11, 21], [11.1, 29.9]] },
-  big: { cols: 46, bands: [[8, ["direction", 18], ["development", 18], ["server", 10]], [8, ["meeting", 12], ["lounge", 24], ["homelab", 10]], [8, ["creative", 18], ["business", 20, 28], ["open", 8, 0, 28]]], doors: [[13, 35], [19.1, 44.9]] }, // three of each Bot of a usual team side by side
+  staffed: { cols: 31, bands: [[8, ["direction", 9], ["development", 13], ["server", 9]], [7, ["meeting", 10], ["lounge", 12], ["homelab", 9]], [7, ["creative", 15], ["business", 16, 28, 28]], [7, ["open", 31, 0, 344]]], doors: [[11, 21], [16.1, 29.9], [10.2]] }, // the usual rooms, and the open space has a floor of its own: desks, the door, places to rest
   tall: { cols: 18, bands: [[8, ["direction", 9], ["server", 9]], [8, ["development", 18, 28]], [8, ["lounge", 18]], [8, ["meeting", 9], ["homelab", 9]], [8, ["creative", 9, 0, 28], ["business", 9]], [8, ["open", 18, 28]]], doors: [[1.1], [1, 17], [0.9], [7.9], [1.1]] },
 };
-/** `need`: the desks each room must have. Then the rooms are wider (not on a phone), and as deep as it takes. */
-export function build(kind: Kind, need?: Partial<Record<RoomId, number>>): Building {
-  const L = LAYOUTS[need && kind === "wide" ? "big" : kind], fits = (w: number, left = 0, right = 0) => Math.floor((w * CELL - 12 - left - right) / 46), rooms: Room[] = [], seats: Seat[] = [], spots: Place[] = [], things: Thing[] = [], tells: Spot[] = [], aisles: number[] = [];
+/** `staffed`: for the full staff. On a phone only the open space changes, and is a little deeper. */
+export function build(kind: Kind, staffed = false): Building {
+  const phone = staffed && kind === "tall", L = LAYOUTS[staffed && !phone ? "staffed" : kind], rooms: Room[] = [], seats: Seat[] = [], spots: Place[] = [], things: Thing[] = [], tells: Spot[] = [], aisles: number[] = [];
   let y = 0;
   L.bands.forEach(([h, ...list], band) => { let x = 0;
-    const deep = Math.max(1, ...list.map(([id, w, left, right]) => Math.ceil((need?.[id] ?? 0) / fits(w, left, right)))), tall = h + ROW * (deep - 1);
+    const rests = staffed && list[0][0] === "open", tall = h + (rests && phone ? 3 : 0);
     aisles.push((y + tall) * CELL - 13);
     for (const [id, w, left = 0, right = 0] of list) {
       const r = { id, band, X: x * CELL, Y: y * CELL, W: w * CELL, H: tall * CELL, F: y * CELL + WALL, ...ROOMS[id] }; rooms.push(r); x += w;
       const put = (name: string, dx: number, dy: number, is?: ThingId) => things.push({ name, x: Math.round(dx < 0 ? r.X + r.W + dx : r.X + dx), y: r.F + dy, w: 0, h: 0, is }); // on a whole pixel: `solid` knows no others
       const spot = (dx: number, dy: number, o: Partial<Place>) => spots.push({ room: id, spot: true, band, x: r.X + dx, y: r.F + dy, ...o, via: r.X + (o.via ?? dx) });
-      /** Places to rest, far enough from each other for a name and a role: a row that sits, and one that stands behind it. */
-      const pause = (X1: number, sofa: number) => { const tree = things.find((t) => t.corner), n = Math.floor(X1 / 50) - (X1 > 200 ? 1 : 0), at = (i: number) => Math.round((X1 / n) * (i + 0.5)), on = Array.from({ length: n }, (_, i) => at(i)).find((x) => Math.abs(x - sofa) < X1 / n / 2);
-        for (let i = 0; i < n; i++) { if (at(i) === on) put("sofa", on - 33, 69); else put("beanbag", at(i) - 13, 70); spot(at(i), 65, { sit: true, z: 1 }); }
-        for (let i = 0; i < n; i++) if (!L.doors[band - 1]?.some((d) => Math.abs(d * CELL - r.X - at(i)) < 24) && !(tree && id === "lounge" && Math.abs(tree.x + 16 - r.X - at(i)) < 26)) spot(at(i), 25, { mug: true, up: true }); };
-      if (id === "lounge" && need) { const m = r.W / 2 - 4; put("bar", m - 64, 10); put("arcade", m + 12, 14); put("plant", m + 40, 12); things.at(-1)!.corner = true; put("shelf", 34, 8); put("lamp", -56, 12); put("cactus", -34, 12); pause(r.W, m - 29);
-      } else if (id === "lounge") { const m = r.W / 2 - 4;
+      if (id === "lounge") { const m = r.W / 2 - 4;
         put("bar", m - 64, 10); put("arcade", m + 12, 14); put("plant", m + 40, 12); things.at(-1)!.corner = true; put("sofa", m - 62, 57); put("beanbag", m + 14, 58); put("beanbag", m + 46, 56);
         if (r.W > 200) { put("shelf", 34, 8); put("lamp", -56, 12); put("cactus", -34, 12); }
         spot(m - 46, 53, { sit: true, z: 1 }); spot(m - 14, 53, { sit: true, z: 1, low: 16 }); spot(m + 27, 53, { sit: true, z: 1 }); spot(m + 59, 53, { sit: true, z: 1, low: 16 }); spot(m - 41, 24, { mug: true, up: true, via: m - 72 }); if (r.W > 200) spot(-46 + r.W, 26, { mug: true, up: true }); else spot(m - 9, 24, { mug: true, up: true, via: m + 8 }); spot(m + 24, 27, { face: "back", up: true, via: m + 8 });
@@ -57,9 +50,9 @@ export function build(kind: Kind, need?: Partial<Record<RoomId, number>>): Build
         put("seat", m - 26, 24 + d); put("seat", m + 8, 24 + d); put("table", m - 32, 54 + d, "#meeting"); put("seat", m - 54, 48 + d); put("seat", m + 36, 48 + d); put("plant", -24, 12);
         spot(m - 17, 27 + d, { via: m - 44 }); spot(m + 17, 27 + d, { via: m + 44 }); spot(m - 45, 48 + d, { face: "right", z: 1 }); spot(m + 45, 48 + d, { face: "left", z: 1 }); spot(m, 27 + d, { via: m - 44 }); // the last one only for a meeting: see places()
       } else {
-        const room = r.W - 12 - left - right, n = fits(w, left, right), pitch = room / n, top = r.F + (h === 8 ? 37 : 28), x0 = r.X + 6 + left, gap = (i: number) => 6 + left + pitch * i;
-        for (let k = 0; k < n * deep; k++) { const i = k % n, cx = Math.round(x0 + pitch * (i + 0.5)), at = top + ROW * CELL * Math.floor(k / n); const via = Math.round(Math.max(r.X + 10, x0 + pitch * i)); seats.push({ room: id, band, x: cx - 9, y: at + 7, via, top: at, desk: cx - 22, rest: need && { room: id, band, x: cx, y: at + 16, via, ...(k % 3 === 1 ? { mug: true } : { sit: true, z: 1 }) } }); things.push({ name: "desk", x: cx - 22, y: at + 21, w: 0, h: 0, seat: seats.at(-1) }); }
-        const low = (h === 8 ? 92 : 77) + ROW * CELL * (deep - 1), mid = r.W / 2, pane = r.W / Math.floor(r.W / 66);
+        const room = r.W - 12 - left - (rests && phone ? 154 : right), n = Math.floor(room / 46), pitch = room / n, top = r.F + (h === 8 ? 37 : 28), x0 = r.X + 6 + left, gap = (i: number) => 6 + left + pitch * i;
+        for (let i = 0; i < n; i++) { const cx = Math.round(x0 + pitch * (i + 0.5)); seats.push({ room: id, band, x: cx - 9, y: top + 7, via: Math.round(Math.max(r.X + 10, x0 + pitch * i)), top, desk: cx - 22 }); things.push({ name: "desk", x: cx - 22, y: top + 21, w: 0, h: 0, seat: seats.at(-1) }); }
+        const low = h === 8 ? 92 : 77, mid = r.W / 2, pane = r.W / Math.floor(r.W / 66);
         if (id === "direction") { put("shelf", mid - 18, 14, "#done"); put("plant", -24, low); } // not on the left: the name of who leads is there
         if (id === "development" && !band) { put("plant", Math.round(pane - 16), 10); put("cabinet", Math.round(2 * pane - 3.6), 10); } // between its windows
         else if (id === "development") { for (let i = 1; i < n; i++) if (i % 2) put("plant", gap(i) - 9, 10); else put("cabinet", gap(i) - 9, 10); }
@@ -67,18 +60,23 @@ export function build(kind: Kind, need?: Partial<Record<RoomId, number>>): Build
         if (id === "homelab") { put("house", mid - 21, 12, "#backup"); put("lamp", 4, 12); put("cactus", -20, low); put("cushion", 6, low); put("cushion", 32, low); put("feeder", mid - 17, low, "#cats"); }
         if (id === "creative") { put("plotter", gap(1) - 20, 10); put("easel", 6, 10); if (r.W > 150) put("plant", -28, 11); }
         if (id === "business") { tells.push({ id: "#next", x: r.X + r.W / 2 + 25, y: r.Y + 8, w: 22, h: 16 }); put("globe", gap(1) - 9, 10); if (n > 2) put("cabinet", gap(n - 1) - 9, 10); }
-        if (id === "open" && need && !need.open) { put("lockers", 6, 9); pause(r.W - right, -99); }
-        else if (id === "open") { for (let i = 1; i < n; i++) put(i % 2 ? "lockers" : "shelf", gap(i) - (i % 2 ? 23 : 17), 9); put("box", 6, low); }
+        if (rests) { // places to rest, far enough from each other for a name: a row that sits, one that stands behind it, and on a phone one more in front
+          const X = phone ? 134 : 180, m = phone ? 2 : 5, at = (i: number) => Math.round(X + ((r.W - X) / m) * (i + 0.5)), sit = (cx: number, dy: number, low = 0) => { put("beanbag", cx - 13, dy + 5); spot(cx, dy, { sit: true, z: 1, low }); };
+          for (const i of phone ? [0, 1] : [1, 3, 0, 4, 2]) { sit(at(i), 65); spot(at(m - 1 - i), 25, { mug: true, up: true }); } // few people are not all in one corner
+          for (let i = 1; i < m; i++) put(["plant", "shelf", "plant", "lamp"][i - 1], Math.round((at(i - 1) + at(i)) / 2) - 9, 10);
+          if (phone) for (const i of [2, 0, 4, 1, 3]) sit(Math.round(34 + 50 * (i + 0.5)), 113, (i % 2) * 16);
+        }
+        if (id === "open") { for (let i = 1; i < n; i++) put(i % 2 ? "lockers" : "shelf", gap(i) - (i % 2 ? 23 : 17), 9); put("box", 6, low); }
       }
     }
     y += tall;
   });
-  if (need) { const part = new Map(["lounge", "open"].flatMap((id) => { const l = spots.filter((s) => s.room === id); return l.map((s, i) => [s, (i + 0.5) / l.length] as const); })); spots.sort((a, b) => (part.get(a) ?? 0) - (part.get(b) ?? 0)); } // both places to rest fill up together
+  if (staffed) { const part = new Map(["lounge", "open"].flatMap((id) => { const l = spots.filter((s) => s.room === id); return l.map((s, i) => [s, (i + 0.5) / l.length] as const); })); spots.sort((a, b) => (part.get(a) ?? 0) - (part.get(b) ?? 0)); } // both places to rest fill up together
   for (const t of things) { const f = furn(t.name); t.w = f.width; t.h = f.height; const on = tells.find((o) => o.id === t.is); if (on) on.w = t.x + t.w - on.x; /* two racks are one thing */ else if (t.is) tells.push({ id: t.is, x: t.x, y: t.y - t.h, w: t.w, h: t.h }); }
   const w = L.cols * CELL, h = y * CELL, wide = kind === "wide", band = wide ? 1 : L.bands.length - 1, gate = (wide ? [w, aisles[1]] : [w / 2, h]) as [number, number]; // on wide screens there is room to spare at the sides, on a phone below
   const lot: Lot = wide ? { x: w + 8, y: -6, w: 58, h: h + 16, gate, stalls: Array.from({ length: 10 }, (_, i) => { const y = 44 + i * 32; return { room: "open" as const, band, x: w + 12, y, via: w + 12, way: [[w + 90, y], [w + 37, y]] as [number, number][] }; }).sort((a, b) => Math.abs(a.y - gate[1]) - Math.abs(b.y - gate[1])) }
     : { x: -8, y: h + 10, w: w + 16, h: 56, gate, stalls: [2, 3, 1, 4, 0].map((i) => { const x = 32 + i * 56; return { room: "open" as const, band, x, y: h + 20, via: gate[0], way: [[w + 34, h + 62], [x + 10, h + 62], [x, h + 44]] as [number, number][] }; }) };
-  return { kind, big: !!need, lot: need ? undefined : lot, w, h, rooms, seats, spots, things, tells, aisles, doors: L.doors.map((l) => l.map((c) => c * CELL)) };
+  return { kind, staffed, lot, w, h, rooms, seats, spots, things, tells, aisles, doors: L.doors.map((l) => l.map((c) => c * CELL)) };
 }
 /** The board of the meeting room: empty here, the stage pins the queue on it. */
 export const boardOf = ({ X, Y, W }: Pick<Room, "X" | "Y" | "W">) => ({ x: X + W / 2 - 32, y: Y + 9, w: 72, h: 17 });
@@ -95,10 +93,9 @@ export function route(map: Building, a: Pick<Place, "x" | "y" | "band"> & { via?
 // ---------- The empty building: floors, walls, what hangs on them. Painted once per layout and light ----------
 const CAP = "#383444";
 export const noise = (x: number, y: number) => { const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return n - Math.floor(n); };
-export const sizeOf = ({ kind, w, h, lot }: Building): [number, number] => [w + 2 * EDGE + (lot && kind === "wide" ? lot.w : 0), h + EDGE + 22 + (lot && kind === "tall" ? lot.h - 8 : 0)];
+export const sizeOf = ({ kind, w, h, lot }: Building): [number, number] => [w + 2 * EDGE + (kind === "wide" ? lot.w : 0), h + EDGE + 22 + (kind === "tall" ? lot.h - 8 : 0)];
 /** Outside: the asphalt, a stall for each car, a pavement along the wall and the way in. */
 function paintLot(r: Paint, { kind, w, h, rooms, lot }: Building) {
-  if (!lot) return;
   const wide = kind === "wide", [gx, gy] = lot.gate, floor = rooms.find((q) => (wide ? q.band === 1 && q.X + q.W === w : q.Y + q.H === h))!.floor, line = "#d9d5df";
   r(lot.x, lot.y, lot.w, lot.h, "#585566");
   for (let i = 0; i < (lot.w * lot.h) / 90; i++) r(lot.x + noise(i, 4) * (lot.w - 2), lot.y + noise(i, 5) * (lot.h - 1), 2, 1, i % 2 ? "#504d5e" : "#615e70");
@@ -121,8 +118,8 @@ export function paintBuilding(map: Building, light: Light, dressed = false): Pic
     if (q.paint === "slabs") { for (let y = F; y < end; y += 32) r(X, y, W, 1, b); for (let x = X; x < X + W; x += 32) r(x, F, 1, H - WALL, b); }
     if (q.paint === "terrazzo") for (let i = 0; i < (W * H) / 150; i++) { const x = X + noise(i, 1) * W, y = F + noise(i, 2) * (H - WALL - 3); r(x, y, 2 + (i % 2), 1 + (i % 2), ["#c98a76", "#f7e6da", "#8aa5b0", "#e9b44c"][i % 4]); }
     if (q.paint === "carpet") { r(X + 10, F + 12, W - 20, H - WALL - 24, b); r(X + 12, F + 14, W - 24, H - WALL - 28, mix(floor, "#6d5a8c", 0.18)); for (let x = X + 16; x < X + W - 16; x += 6) { r(x, F + 16, 3, 1, hi); r(x, end - 17, 3, 1, hi); } }
-    if (q.id === "lounge" && map.big) { r(X + 12, F + 38, W - 24, 36, "#a65a52"); r(X + 10, F + 41, W - 20, 30, "#a65a52"); r(X + 14, F + 41, W - 28, 30, "#bb6d62"); for (let x = X + 18; x < X + W - 18; x += 8) { r(x, F + 43, 4, 1, "#f0c9a8"); r(x, F + 69, 4, 1, "#f0c9a8"); } }
-    else if (q.id === "lounge") { const m = X + W / 2 - 4; r(m - 74, F + 26, 158, 36, "#a65a52"); r(m - 76, F + 29, 162, 30, "#a65a52"); r(m - 72, F + 29, 154, 30, "#bb6d62"); for (let x = m - 68; x < m + 78; x += 8) { r(x, F + 31, 4, 1, "#f0c9a8"); r(x, F + 57, 4, 1, "#f0c9a8"); } }
+    if (q.id === "open" && map.staffed) for (const [x, y, w] of map.kind === "tall" ? [[X + 134, F + 41, W - 142], [X + 34, F + 89, W - 42]] : [[X + 186, F + 41, W - 198]]) { r(x, y, w, 30, "#5f7f86"); r(x + 2, y + 2, w - 4, 26, "#7b9ba0"); for (let i = x + 6; i < x + w - 6; i += 8) { r(i, y + 3, 4, 1, "#cfe0dc"); r(i, y + 26, 4, 1, "#cfe0dc"); } }
+    if (q.id === "lounge") { const m = X + W / 2 - 4; r(m - 74, F + 26, 158, 36, "#a65a52"); r(m - 76, F + 29, 162, 30, "#a65a52"); r(m - 72, F + 29, 154, 30, "#bb6d62"); for (let x = m - 68; x < m + 78; x += 8) { r(x, F + 31, 4, 1, "#f0c9a8"); r(x, F + 57, 4, 1, "#f0c9a8"); } }
     // wall: face, skirting, shadow on the floor
     const face = mix(floor, "#fdf8ef", 0.66); r(X, Y, W, WALL, face); r(X, Y + 5, W, 2, mix(face, INK, 0.22)); r(X, Y + 7, W, 1, mix(face, INK, 0.1)); r(X, F - 4, W, 4, mix(face, INK, 0.32)); r(X, F - 4, W, 1, mix(face, "#ffffff", 0.4)); r(X, F, W, 3, mix(floor, INK, 0.24)); r(X, Y, W, 5, CAP); r(X, Y, W, 1, "#5d576c");
     if (!dressed || q.id !== "lounge") hang(r, q);

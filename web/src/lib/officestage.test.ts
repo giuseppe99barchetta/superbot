@@ -9,13 +9,13 @@ const pen = new Proxy({}, { get: () => () => {}, set: () => true });
 const { Stage } = await import("./officestage.ts");
 const ids = Array.from({ length: 40 }, (_, i) => `b${i}#2`), CAR = ids.find(drives)!, FOOT = ids.find((x) => !drives(x))!;
 const bot = (id: string) => ({ id, name: "Developer", color: "#e8702e", shape: "bean", harness: "claude", primary: false, ...(id.includes("#") && { of: id.slice(0, -2), place: 2 }) }) as Body;
-function office(t: TestContext, kind: "wide" | "tall" = "wide") {
+function office(t: TestContext, kind: "wide" | "tall" = "wide", staffed = false) {
   let now = 0, next: (() => void) | undefined; const st: Record<string, Status> = {};
   t.mock.method(performance, "now", () => now); t.mock.timers.enable({ apis: ["setTimeout"] });
   (globalThis as any).requestAnimationFrame = (f: () => void) => { next = f; return 1; }; (globalThis as any).cancelAnimationFrame = () => { next = undefined; }; (document as any).hidden = false;
-  const stage = new Stage(document.createElement("canvas"), () => {}); stage.layout(kind);
+  const stage = new Stage(document.createElement("canvas"), () => {}); stage.layout(kind, staffed);
   /** `on`: who is there, at work. */
-  const show = (on: string[], live = true, o: Partial<Scene> = {}) => { const people = ["b", ...on].map(bot); for (const b of people) st[b.id] = { st: b.of ? "coding" : "idle", since: 0, job: null, others: [] }; stage.set({ people, st: Object.fromEntries(people.map((b) => [b.id, st[b.id]])), wires: [], night: null, light: "day", t: 1000, quota: null, queue: [], mail: [], season: null, ...o }, live); };
+  const show = (on: string[], live = true, o: Partial<Scene> = {}, rest: string[] = []) => { const people = [...["b", ...on].map(bot), ...rest.map((id) => ({ ...bot(id), stays: true }))]; for (const b of people) st[b.id] = { st: b.of && !b.stays ? "coding" : "idle", since: 0, job: null, others: [] }; stage.set({ people, st: Object.fromEntries(people.map((b) => [b.id, st[b.id]])), wires: [], night: null, light: "day", t: 1000, quota: null, queue: [], mail: [], season: null, ...o }, live); };
   const run = (s: number) => { for (const end = now + s * 1000; now < end; ) { now += 34; t.mock.timers.tick(34); const f = next; next = undefined; f?.(); } };
   return { stage, show, run, at: (id: string) => stage.who.get(id), car: (id: string) => stage.cars.get(id) };
 }
@@ -30,6 +30,11 @@ for (const kind of ["wide", "tall"] as const) test(`${kind}: by car it comes in,
 test("on foot it comes from the lounge and goes back there, and there is no car", (t) => {
   const { stage, show, run, at } = office(t); show([], false); show([FOOT]); const w = at(FOOT)!, sofa = stage.map.spots.filter((x) => x.room === "lounge"); assert.ok(!w.rides && w.path && sofa.some((x) => x.x === w.x && x.y === w.y)); assert.equal(stage.cars.size, 0);
   run(20); assert.ok(w.at.desk && !w.path); show([]); assert.equal(at(FOOT)!.at.room, "lounge"); run(20); assert.equal(at(FOOT), undefined);
+});
+for (const kind of ["wide", "tall"] as const) test(`${kind}, the full staff: called from the lounge it walks to a desk and back; who was out comes by car or through the door`, (t) => {
+  const { stage, show, run, at, car } = office(t, kind, true), away = ids.filter((x) => !drives(x))[1]; show([], false, {}, [FOOT]); const w = at(FOOT)!, sofa = w.at; assert.ok(sofa.spot && !w.path && !sofa.desk);
+  show([FOOT, CAR, away]); assert.ok(at(FOOT) === w && w.path && w.x === sofa.x, "from where it was"); assert.ok(at(CAR)!.rides && car(CAR)); assert.deepEqual([at(away)!.x, at(away)!.y], stage.map.lot.gate); run(25); for (const id of [FOOT, CAR, away]) assert.ok(at(id)!.at.desk && !at(id)!.path, id);
+  show([], true, {}, [FOOT]); run(2); assert.ok(at(away)!.gone && at(CAR)!.gone); run(38); assert.ok(at(FOOT)!.at.spot && !at(FOOT)!.path); assert.deepEqual([at(away), at(CAR), stage.cars.size], [undefined, undefined, 0]);
 });
 test("at first load, with less motion, hidden or looking back nobody comes or goes: who works sits, its car is parked", (t) => {
   const { stage, show, run, at, car } = office(t), sits = () => { const w = at(CAR)!, c = car(CAR)!; assert.ok(!w.rides && !w.path && w.at.desk && w.x === w.at.x && !c.path); assert.deepEqual([c.x, c.y], c.stall.way.at(-1)); };

@@ -1,6 +1,6 @@
 // Today's postcard (ADR 0030): the office as it is, in the evening light, the date and three numbers. Drawn here and never sent anywhere.
 import { canvas } from "./officeart.ts";
-import { needs, type View } from "./office.ts";
+import { type View } from "./office.ts";
 import type { Look } from "./officeseason.ts";
 import { Stage } from "./officestage.ts";
 import type { Tally } from "./today.ts";
@@ -15,7 +15,7 @@ export async function postcard(v: View, staff: number, season: Look | null, n: T
   const el = canvas(1, 1), stage = new Stage(el, () => {});
   stage.calm = true; // one frame, and no loop
   stage.cast = cast;
-  stage.layout("wide", needs(v.people.filter((x) => (x.place ?? 1) <= staff)));
+  stage.layout("wide", staff > 0);
   stage.set({ people: v.people, st: v.st, wires: [], night: null, light: "dusk", t, quota: null, queue: [], mail: [], season }, false);
   stage.destroy();
   const big = canvas(el.width * 2, el.height * 2), b = big.getContext("2d")!, c = canvas(1080, 1080), g = c.getContext("2d")!;

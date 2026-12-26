@@ -1,6 +1,6 @@
 // The only file of the Office (ADR 0030) that touches the canvas and time. It draws the whole office at 1:1; pan and zoom are CSS, so moving the view draws nothing.
 // Frames per second: 30 while somebody walks or a drone flies, 8 while somebody works, 2 with everybody idle, 0 when hidden, asleep, offline or saving power.
-import { cached, canvas, car, cat, drone, envelope, FEET, folder, furn, grid, mix, person, pouf, robot, screen, solid, sprite, type Arms, type Eyes, type Face, type Paint, type Pic, type Pose } from "./officeart.ts";
+import { cached, canvas, car, cat, drone, envelope, FEET, folder, furn, grid, mix, person, robot, screen, solid, sprite, type Arms, type Eyes, type Face, type Paint, type Pic, type Pose } from "./officeart.ts";
 import { boardOf, build, EDGE, paintBuilding, paintWindow, route, sag, sizeOf, strung, windowsOf, type Building, type Kind, type Light, type Place, type Seat } from "./officemap.ts";
 import { bulb, BULB, DECOR, outside, type Look, type Shine } from "./officeseason.ts";
 import { deptOf, drives, places, resting, seating, type Link, type Body, type State, type Status } from "./office.ts";
@@ -21,8 +21,6 @@ const pool = (rx: number, ry: number, color: string) => cached(`pool-${rx}-${ry}
   return c;
 });
 /** In the shade, whatever the light: who works of the full staff stands out from who rests. After dark the lamps do it. */
-const SHADE = new WeakMap<Pic, Pic>();
-const shaded = (p: Pic) => { let c = SHADE.get(p); if (!c) SHADE.set(p, (c = tinted(p, "#a7a2bd"))); return c; };
 const tinted = (f: Pic, by: string) => { const c = canvas(f.width, f.height), g = c.getContext("2d")!; g.drawImage(f, 0, 0); g.globalCompositeOperation = "multiply"; g.fillStyle = by; g.fillRect(0, 0, c.width, c.height); g.globalCompositeOperation = "destination-in"; g.drawImage(f, 0, 0); return c; };
 /** A dot of a line, with a dark edge: it must show on every floor. */
 const dot = (r: Paint, x: number, y: number, n: number, c: string) => { r(x - 1, y, n + 2, n, "#1b182455"); r(x, y - 1, n, n + 2, "#1b182455"); r(x, y, n, n, c); };
@@ -65,9 +63,9 @@ export class Stage {
 
   constructor(el: HTMLCanvasElement, onmove: () => void) { this.el = el; this.#onmove = onmove; this.#g = el.getContext("2d")!; document.addEventListener("visibilitychange", this.kick); }
   destroy() { document.removeEventListener("visibilitychange", this.kick); this.#stop(); this.#s = null; }
-  /** `need`: see `build`. */
-  layout(kind: Kind, need?: Parameters<typeof build>[1]) {
-    this.map = build(kind, need); [this.el.width, this.el.height] = sizeOf(this.map);
+  /** `staffed`: see `build`. */
+  layout(kind: Kind, staffed = false) {
+    this.map = build(kind, staffed); [this.el.width, this.el.height] = sizeOf(this.map);
     this.#shade = canvas(this.el.width, this.el.height); this.#shaded = ""; this.who.clear(); this.cars.clear(); this.#flights = []; this.#cats = []; this.#at = {}; this.#key = this.#back.key = ""; // the same kind can have other rooms
   }
   /** New data. `live`: it happened while you watch, so people walk; otherwise they are already there. */
@@ -77,14 +75,14 @@ export class Stage {
     if (desks) { this.cars.clear(); for (const b of s.people) if (this.#seat[b.id] && !(this.cast === "robots" && ["speaking", "meeting"].includes(s.st[b.id].st))) this.#at[b.id] = this.#seat[b.id]; }
     const walk = live && !this.calm && !this.#asleep && !document.hidden, feet = walk && !desks;
     if (!walk) this.#flights = []; // nothing stays in mid-air
-    const act = feet && !s.past, extra = (b: Body) => !!b.of && !b.stays;
+    const act = feet && !s.past, extra = (b: Body) => !!b.of;
     if (!act) for (const c of this.cars.values()) { const [x, y] = c.stall.way.at(-1)!; Object.assign(c, { x, y, path: null }); }
     for (const [id, w] of this.who) if (!s.people.some((b) => b.id === id) && !(act && w.gone)) { if (act && extra(w.b)) this.#leave(id, w); else this.who.delete(id); }
     for (const [id, c] of this.cars) if (!this.who.has(id) && !c.path) this.cars.delete(id);
     s.people.forEach((b, i) => {
       const to = this.#at[b.id], w = this.who.get(b.id);
       if (!w) {
-        const c = !desks && extra(b) && drives(b.id) ? this.#park(b, act) : undefined, from = !act || !extra(b) ? undefined : c?.stall ?? this.#sofa();
+        const c = !desks && extra(b) && drives(b.id) ? this.#park(b, act) : undefined, from = !act || !extra(b) ? undefined : c?.stall ?? this.#door();
         return void this.who.set(b.id, { b, at: to, x: (from ?? to).x, y: (from ?? to).y, band: to.band, path: from ? route(this.map, from, to) : null, rides: !!from && !!c, i, top: 0 });
       }
       w.b = b; w.gone = false;
@@ -111,17 +109,19 @@ export class Stage {
   }
   /** A free place in the lounge, where who doesn't drive comes from and goes to. */
   #sofa(): Place { const l = this.map.spots.filter((x) => x.room === "lounge"), used = new Set(Object.values(this.#at)); return l.find((x) => !used.has(x)) ?? l[0]; }
+  /** Where who has no car comes from and goes to. With the full staff the lounge is of who rests there: the others use the way in. */
+  #door(): Place { const { staffed, lot: { gate: [x, y], stalls: [{ band }] } } = this.map; return staffed ? { room: "open", band, x, y, via: x } : this.#sofa(); }
   /** Its car: on its way in, or parked already. With every stall taken it has none, and comes on foot. */
   #park(b: Body, comes: boolean): Car | undefined {
-    const stall = this.cars.get(b.id)?.stall ?? this.map.lot?.stalls.find((s) => ![...this.cars.values()].some((c) => c.stall === s));
+    const stall = this.cars.get(b.id)?.stall ?? this.map.lot.stalls.find((s) => ![...this.cars.values()].some((c) => c.stall === s));
     if (!stall) return undefined;
     const [x, y] = comes ? stall.way[0] : stall.way.at(-1)!, c: Car = { stall, color: b.color, x, y, path: comes ? stall.way.slice(1) : null, out: false };
     this.cars.set(b.id, c); return c;
   }
   /** Its time here is over: back to its car, which then drives off, or to the lounge. */
   #leave(id: string, w: Walker) {
-    const c = this.cars.get(id), to = c?.stall ?? this.#sofa();
-    if (w.rides || (!c && w.at.room === "lounge" && !w.path)) { this.who.delete(id); if (c) this.#off(c); return; }
+    const c = this.cars.get(id), to = c?.stall ?? this.#door();
+    if (w.rides || (!c && !this.map.staffed && w.at.room === "lounge" && !w.path)) { this.who.delete(id); if (c) this.#off(c); return; }
     Object.assign(w, { gone: true, path: route(this.map, w.path ? { x: w.x, y: w.y, band: w.band } : w.at, to), at: to, band: to.band });
   }
   #off(c: Car) { c.out = true; c.path = [...c.stall.way].reverse(); }
@@ -181,18 +181,16 @@ export class Stage {
     if (this.#back.key !== key) this.#back = { key, img: paintBuilding(map, s.light, !!s.season) };
     const r: Paint = (x, y, w, h, c) => { g.fillStyle = c; g.fillRect(Math.round(x), Math.round(y), w, h); }, put: Put = (img, x, y) => g.drawImage(img, Math.round(x), Math.round(y));
     g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, this.el.width, this.el.height); g.drawImage(this.#back.img!, 0, 0); g.translate(EDGE, EDGE);
-    const owner = new Map(Object.entries(this.#seat).map(([id, seat]) => [seat, this.who.get(id)!])), lit: [Seat, Walker, State][] = [], all: { y: number; f: () => void }[] = [], off = (seat: Seat) => owner.get(seat)!.at === seat.rest; // no desk where one of the full staff rests
-    const stands = map.things.filter((t) => (t.is !== "#update" || s.parcel) && (s.cats || !PETS.has(t.name)) && (!t.seat || (owner.has(t.seat) && !off(t.seat)))).map((t) => this.#stand(t)), step = this.calm ? 12 : beat >> 2; // calm: a moment with something in every window
+    const owner = new Map(Object.entries(this.#seat).map(([id, seat]) => [seat, this.who.get(id)!])), lit: [Seat, Walker, State][] = [], all: { y: number; f: () => void }[] = [];
+    const stands = map.things.filter((t) => (t.is !== "#update" || s.parcel) && (s.cats || !PETS.has(t.name)) && (!t.seat || owner.has(t.seat))).map((t) => this.#stand(t)), step = this.calm ? 12 : beat >> 2; // calm: a moment with something in every window
     const board = boardOf(map.rooms.find((q) => q.id === "meeting")!), left = Math.ceil((s.quota ?? 0) * 8);
     s.queue.slice(0, 10).forEach((c, i) => { const x = board.x + 5 + (i % 5) * 13, y = board.y + (i > 4 ? 2 : 9); r(x, y, 10, 6, "#b9b4c2"); r(x, y, 10, 5, c); }); // the lower row first: on a phone the room's sign covers the other
     for (const { t, img, x, y } of stands) all.push({ y, f: () => { r(x + 2, y - 1, img.width - 4, 2, "#1b182430"); put(img, x, y - img.height); if (t.is === "#quota") r(t.x + 5, t.y - 4 - left, 8, left, left > 2 ? "#7fe3f2" : left > 1 ? "#ffc55c" : "#ff6b6b"); if (t.name === "feeder" && s.cats === "eat") for (const b of [2, 24]) { r(x + b, y - 6, 8, 2, "#b9773f"); r(x + b + 2, y - 6, 2, 1, "#e0a066"); } if (t.seat) this.#desk(t.seat, owner.get(t.seat)!, lit, beat, put, r); } });
-    for (const seat of map.seats) { const w = owner.get(seat); if (w && !off(seat) && this.cast !== "none" && (w.at !== seat || w.path)) all.push({ y: seat.y - 1, f: () => put(furn("chair"), seat.x - 9, seat.y - 19) }); }
-    // The people of a Bot stand on a mat of its colour, and who rests has a seat of that colour: whose they are shows from afar.
-    for (const [seat, w] of owner) if (w.b.stays) { r(seat.desk - 2, seat.top + 24, 48, 4, mix(w.b.color, "#1b1824", 0.3)); if (off(seat) && w.at.sit) all.push({ y: seat.rest!.y - 1, f: () => put(pouf(w.b.color), seat.rest!.x - 13, seat.rest!.y - 13) }); }
+    for (const seat of map.seats) { const w = owner.get(seat); if (w && this.cast !== "none" && (w.at !== seat || w.path)) all.push({ y: seat.y - 1, f: () => put(furn("chair"), seat.x - 9, seat.y - 19) }); }
     for (const c of this.cars.values()) all.push({ y: c.y, f: () => { r(c.x - 18, c.y - 2, 36, 3, "#1b182455"); put(car(c.color, c.out && !!c.path), c.x - 20, c.y - 19); } });
     this.#cats.forEach((c, i) => { const eats = !c.path && c.to === c.bowl, goes = c.path?.find(([x]) => Math.abs(x - c.x) > 0.5), flip = goes ? goes[0] > c.x : eats && !i; // the first one eats from the left
       all.push({ y: c.y + 4, f: () => put(cat(i, c.path ? "walk" : eats ? "eat" : "sleep", c.path || eats ? ((beat + i * 3) >> 1) % 2 : 0, flip), c.x - 11, c.y - 14) }); });
-    for (const w of walkers) { this.#pose(w, beat); all.push({ y: w.y + (w.at.z && !w.path ? 6 : 0), f: () => { if (w.path || !w.at.desk) r(w.x - 8, w.y - 1, 16, 3, "#1b182440"); g.globalAlpha = near(w) ? 1 : .35; put(w.b.stays && s.light === "day" && resting(this.#st(w)) && !w.path ? shaded(w.spr!) : w.spr!, w.x - 16, w.top - FEET); g.globalAlpha = 1; } }); }
+    for (const w of walkers) { this.#pose(w, beat); all.push({ y: w.y + (w.at.z && !w.path ? 6 : 0), f: () => { if (w.path || !w.at.desk) r(w.x - 8, w.y - 1, 16, 3, "#1b182440"); g.globalAlpha = near(w) ? 1 : .35; put(w.spr!, w.x - 16, w.top - FEET); g.globalAlpha = 1; } }); }
     all.sort((a, b) => a.y - b.y).forEach((x) => x.f());
     if (dark) this.#night(owner, dark);
     for (const w of windowsOf(map)) paintWindow(r, w, s.light, true, s.season ? () => outside(r, w, s.light, s.season!, step) : undefined);
@@ -261,7 +259,7 @@ export class Stage {
     if (w.path || this.cast !== "people") return;
     const s = this.#st(w), x = Math.round(w.x), y = Math.round(w.y), b = (beat + w.i * 5) % 24;
     const z = (px: number, py: number, n: number, c: string) => { r(px, py, n, 1, c); for (let i = 1; i < n - 1; i++) r(px + n - 1 - i, py + i, 1, 1, c); r(px, py + n - 1, n, 1, c); };
-    if (s === "idle" && !(w.b.stays && w.b.of) && !w.at.mug && w.at.face !== "back") { const k = b >> 3; z(x + 9, y - 33 - k, 3, "#8d8899"); if (k) z(x + 13, y - 38 - k, 4, "#aaa5b5"); }
+    if (s === "idle" && !w.at.mug && w.at.face !== "back") { const k = b >> 3; z(x + 9, y - 33 - k, 3, "#8d8899"); if (k) z(x + 13, y - 38 - k, 4, "#aaa5b5"); }
     if (s === "completed") for (let i = 0; i < 6; i++) { const k = (b + i * 4) % 12; r(x - 14 + i * 5, y - 40 + k, 2, 2, ["#ffc55c", "#7fe3f2", "#ff8fb4"][i % 3]); }
     if (s === "error") for (let i = 0; i < 3; i++) { const k = (b + i * 8) % 24; r(x - 4 + i * 3 + (k >> 3), y - 36 - (k >> 1), 3 + (k >> 3), 3, k > 16 ? "#8d889966" : "#6a6577"); }
     if (s === "limited") { r(x - 18, y - 6, 8, 1, "#2b2838"); r(x - 19, y - 11, 3, 5, "#f4f1f7"); r(x - 18, y - 9, 1, 2, "#ffc55c"); }
@@ -352,7 +350,7 @@ export class Camera {
   /** The whole office; on a phone its whole width, or with `small` as many rooms as fit, also in a low window. Too wide for that: from its left side, where the rooms' signs are. */
   fit(small = false) {
     const W = this.box.clientWidth, H = this.box.clientHeight, { width, height } = this.stage.el, d = devicePixelRatio || 1, tall = this.stage.map.kind === "tall", across = (W / (width - 2 * EDGE)) * d, whole = Math.floor(across);
-    this.#whole = true; this.#small = small; this.#cover = null; this.k = Math.max(this.range[0], tall ? (small ? 0 : whole / d < 1.3 ? Math.round(across) : whole) : Math.max(small || this.stage.map.big ? this.range[0] : Math.ceil(1.5 * d), Math.min(this.range[1], Math.min(W / (width - 2 * EDGE), (H - 12) / (height - 36)) * d)));
+    this.#whole = true; this.#small = small; this.#cover = null; this.k = Math.max(this.range[0], tall ? (small ? 0 : whole / d < 1.3 ? Math.round(across) : whole) : Math.max(small || this.stage.map.staffed ? this.range[0] : Math.ceil(1.5 * d), Math.min(this.range[1], Math.min(W / (width - 2 * EDGE), (H - 12) / (height - 36)) * d)));
     this.x = Math.max((W - width * this.s) / 2, -EDGE * this.s); /* no room for the parking place too: it is what is cut, not a room */ this.y = tall && !small ? 12 : tall ? -EDGE * this.s : Math.max(H - height * this.s, -EDGE * this.s); this.put(); this.onzoom();
   }
   /** For a wall: a Bot from nearer, with what is around it. */

@@ -50,7 +50,7 @@ test("in the lounge the string hangs higher, so the bar hides less of it", () =>
   assert.equal(top("development") - top("lounge"), 3);
 });
 
-for (const [name, map] of [["wide", build("wide")], ["tall", build("tall")], ["full staff", build("wide", { development: 9 })], ["full staff, tall", build("tall", { development: 9 })]] as const) test(`${name}: nobody walks through the big piece, and the string is clear of the doorways`, () => {
+for (const [name, map] of [["wide", build("wide")], ["tall", build("tall")], ["full staff", build("wide", true)], ["full staff, tall", build("tall", true)]] as const) test(`${name}: nobody walks through the big piece, and the string is clear of the doorways`, () => {
   const [t, ...more] = map.things.filter((x) => x.corner), big = { l: t.x - 2, r: t.x + 34, y: t.y + 14 }, all = [...map.seats, ...map.spots], room = map.rooms.find((q) => q.id === "lounge")!;
   assert.deepEqual([t.name, more.length], ["plant", 0]); assert.ok(Object.values(DECOR).every((d) => !d.corner || (d.corner.w === 36 && d.corner.h <= big.y - room.Y)), "it stands inside its room");
   for (const a of all) for (const b of all) {
