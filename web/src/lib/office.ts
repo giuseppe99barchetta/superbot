@@ -57,7 +57,7 @@ const runOf = (j: Job, b: Bot) => j.run ?? b.run ?? 0;
 
 // ---------- One person for each job ----------
 /** Who is in the office: a Bot, or one more of it (`of`) for each job it has at the same time. Not another Bot: nothing outside the Office knows of it. */
-export type Body = Bot & { of?: string; /** Which one more it is, from 2. It has a name and a look of its own, the same every time. */ place?: number; /** Of the full staff, with no job: it rests in here, and has no desk. */ stays?: boolean };
+export type Body = Bot & { of?: string; /** Which one more it is, from 2. It has a name and a look of its own, the same every time. */ place?: number; /** Of the full staff, with no job: it rests in here, and has no desk. */ stays?: boolean; /** It comes from outside, by car. */ car?: boolean };
 /** The job (its key) of each person of a Bot, the Bot itself first. */
 export type Crew = Record<string, (string | null)[]>;
 /** In the smaller of the two layouts, so a phone and a wide window show the same people: desks, and with the full staff places to rest. */
@@ -95,7 +95,7 @@ function cast(shown: Bot[], bots: Bot[], last: number): Map<string, Pick<Body, "
   return out;
 }
 
-/** How one more person of a Bot comes to its job and goes: by car from outside, or on foot from the lounge. By who it is, so always the same, on every device. */
+/** Who of the more people of a Bot comes by car from outside, and not on foot from the lounge. With the full staff also who finds no place to rest in here: see `staff`. By who it is, so always the same, on every device. */
 export const drives = (id: string) => ([...id].reduce((n, c) => Math.imul(n ^ c.charCodeAt(0), 16777619) >>> 0, 2166136261) >>> 7) % 2 > 0;
 
 /** Everybody in the office and what each one does. `held`: the place of who did each job, as you saw it. A job read later than it began would count otherwise. */
@@ -122,10 +122,12 @@ export function staff(bots: Bot[], d: Data, was?: Crew, held: Record<string, num
     const latest = () => { const seen = new Set<number>(); return d.now.ended.filter((j) => { const n = row.get(j) ?? 1; return j.bot === b.id && !seen.has(n) && !!seen.add(n) && (n === 1 || !team[b.id][n - 1]); }); };
     const free = d.atWork ? latest() : [], ownLast = free.find((j) => fell(j, d.t)) ?? free[0];
     // With no desk left for it, the failure of one more stays told by the Bot, also while it does something else.
-    const lost = free.some((j) => (row.get(j) ?? 1) > 1 && fell(j, d.t));
-    const l = Array.from({ length: Math.max(1, full, team[b.id].length, ...row.values()) }, (_, i) => ({ n: i + 1, job: all.find((j) => j.key === team[b.id][i]) ?? null, last: d.atWork && !i ? ownLast : lastOf(i + 1), cards: [] as number[], at: null as number | null, stays: false })).filter((x) => { const id = `${b.id}#${x.n}`, rests = home.has(id);
-      if (x.n === 1 || x.job || !d.atWork && (fell(x.last, d.t) /* who failed stays while it is told */ || (room > 0 && !!x.last && x.last.end! > d.t - (rests || drives(id) ? UP_AFTER : HOME_AFTER) && room-- > 0))) return true; // and who is done, for a while
+    let lost = free.find((j) => (row.get(j) ?? 1) > 1 && fell(j, d.t));
+    const l = Array.from({ length: Math.max(1, full, team[b.id].length, ...row.values()) }, (_, i) => ({ n: i + 1, job: all.find((j) => j.key === team[b.id][i]) ?? null, last: d.atWork && !i ? ownLast : lastOf(i + 1), cards: [] as number[], at: null as number | null, stays: false, car: false })).filter((x) => { const id = `${b.id}#${x.n}`, rests = home.has(id), failed = fell(x.last, d.t); x.car = full ? !rests : drives(id);
+      if (x.n === 1 || x.job || !d.atWork && ((failed && (!full || room-- > 0)) /* who failed stays while it is told */ || (room > 0 && !!x.last && x.last.end! > d.t - (rests || x.car ? UP_AFTER : HOME_AFTER) && room-- > 0))) return true; // and who is done, for a while
+      if (failed && !d.atWork) { lost ??= x.last; return false; }
       return !d.atWork && (x.stays = rests); });
+    if (!d.atWork && lost && !fell(l[0].last, d.t)) l[0].last = lost;
     // A question is of who waits with it, the newest first; with nobody waiting, the run that asked is over, and the Bot itself has it.
     const open = d.now.open.filter((c) => c.bot === b.id).sort((x, y) => y.at - x.at), waits = l.filter((x) => x.job && d.doing[runOf(x.job, b)]?.does === "waiting_user"), nobody = !open.length && !waits.length && b.attention === "wait";
     for (const c of open) { const i = waits.findIndex((x) => x.job!.thread === c.thread), x = i < 0 ? l[0] : waits.splice(i, 1)[0]; x.cards.push(c.id); x.at = c.at; }
@@ -133,7 +135,7 @@ export function staff(bots: Bot[], d: Data, was?: Crew, held: Record<string, num
     for (const x of l) {
       const first = x.n === 1, asks = x.cards.length > 0 || (first && nobody), unread = first ? Math.max(0, b.active - Math.max(all.length + (all.length && !x.job ? 1 : 0), asks ? 0 : 1)) : 0; // counted, but not read yet: only at work
       const id = first ? b.id : `${b.id}#${x.n}`;
-      people.push({ ...b, ...(first ? {} : { id, of: b.id, place: x.n, look: null, ...extras.get(id) }), ...(x.stays && { stays: true }) });
+      people.push({ ...b, ...(first ? {} : { id, of: b.id, place: x.n, look: null, ...extras.get(id), ...(x.car && { car: true }) }), ...(x.stays && { stays: true }) });
       st[id] = { ...statusOf(b, d, { job: x.job, last: x.last, first, busy: !!x.job || (first && (all.length ? b.active > all.length : b.working || b.active > 0)), alone: !l.some((y) => y !== x && y.job) && !more.length, asks, at: x.at, others: first ? [...more, ...Array<State>(unread).fill("working")] : [], own: (run) => (l.find((y) => y.job && runOf(y.job, b) === run) ?? l[0]) === x }), cards: x.cards };
       if (first && lost && st[id].st !== "error") st[id].others = ["error", ...st[id].others]; // first: a bubble has room for few
     }

@@ -3,7 +3,7 @@
 import { cached, canvas, car, cat, drone, envelope, FEET, folder, furn, grid, mix, person, robot, screen, solid, sprite, type Arms, type Eyes, type Face, type Paint, type Pic, type Pose } from "./officeart.ts";
 import { boardOf, build, EDGE, paintBuilding, paintWindow, route, sag, sizeOf, strung, windowsOf, type Building, type Kind, type Light, type Place, type Seat } from "./officemap.ts";
 import { bulb, BULB, DECOR, outside, type Look, type Shine } from "./officeseason.ts";
-import { deptOf, drives, places, resting, seating, type Link, type Body, type State, type Status } from "./office.ts";
+import { deptOf, places, resting, seating, type Link, type Body, type State, type Status } from "./office.ts";
 
 export const POSE: Record<State, [Arms, Eyes]> = {
   planning: ["up", "up"], thinking: ["rest", "up"], reading: ["rest", "scan"], coding: ["type", ""], writing: ["type", ""], configuring: ["type", ""], automating: ["type", ""], designing: ["type", ""], testing: ["rest", "scan"], reviewing: ["hold", "scan"], delegating: ["up", "joy"], waiting_agent: ["rest", "up"], waiting_user: ["up", "wait"], speaking: ["up", ""], meeting: ["rest", ""],
@@ -82,7 +82,7 @@ export class Stage {
     s.people.forEach((b, i) => {
       const to = this.#at[b.id], w = this.who.get(b.id);
       if (!w) {
-        const c = !desks && extra(b) && drives(b.id) ? this.#park(b, act) : undefined, from = !act || !extra(b) ? undefined : c?.stall ?? this.#door();
+        const c = !desks && b.car ? this.#park(b, act) : undefined, from = !act || !extra(b) ? undefined : c?.stall ?? this.#door();
         return void this.who.set(b.id, { b, at: to, x: (from ?? to).x, y: (from ?? to).y, band: to.band, path: from ? route(this.map, from, to) : null, rides: !!from && !!c, i, top: 0 });
       }
       w.b = b; w.gone = false;
