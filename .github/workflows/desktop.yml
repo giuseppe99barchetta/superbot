@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         # macOS on Intel, cross-compiling for Apple silicon: the arm64 runners are often never acquired.
-        os: ${{ fromJSON(inputs.tag && '["macos-15-intel"]' || '["ubuntu-22.04","windows-latest","macos-15-intel"]') }}
+        os: ${{ fromJSON(inputs.tag && '["macos-26-intel"]' || '["ubuntu-22.04","windows-latest","macos-26-intel"]') }}
     runs-on: ${{ matrix.os }}
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
