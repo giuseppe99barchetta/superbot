@@ -42,7 +42,7 @@
     <div><h1>Workspace</h1><p class="view-sub">{store.projects ? `${plural(store.openProjects.length, "project")} · ` : ""}{plural(store.bots.length, "Bot")}</p></div>
   </header>
   <nav aria-label="Workspace sections">
-    {#each tabs as item}<button aria-current={tab===item?"page":undefined} onclick={()=>store.workspacePart(item)}>{item}</button>{/each}
+    {#each tabs.filter((t) => t !== "Deliveries" || store.password) as item}<button aria-current={tab===item?"page":undefined} onclick={()=>store.workspacePart(item)}>{item}</button>{/each}
   </nav>
   <div class="view-body">
     {#if error}<p role="alert">{error} <button class="link" onclick={()=>refresh++}>Retry</button></p>{/if}

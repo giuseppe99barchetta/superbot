@@ -2,9 +2,11 @@
   // A picture, a Markdown or an HTML file (no script) over where you are; closed when `file` is not set. With `open` it offers that too.
   import { fileUrl, staticHtml, viewKind, type Attached, type Resource } from "../lib/workspace.ts";
   import { md } from "../lib/md.ts";
+  import { store } from "../lib/store.svelte.ts";
   import Icon from "./Icon.svelte";
   let { file = $bindable(), open }: { file?: Attached; open?: (file: Resource) => void } = $props();
   let dialog = $state<HTMLDialogElement>();
+  const left = () => store.leftChanges.start(); // the second of a double tap that closed it must not close the card under it
   $effect(() => { if (file && dialog && !dialog.open) dialog.showModal(); });
   const kind = $derived(file?.res && viewKind(file.res.path));
   let text = $state<string>(), failed = $state("");
@@ -26,7 +28,7 @@
 </script>
 
 {#if file?.res}
-  <dialog class="dlg att-big" bind:this={dialog} aria-label={file.name} closedby="any" onclose={() => (file = undefined)} onclick={(e) => { if (e.target === dialog && window.getSelection()?.isCollapsed) dialog?.close(); }}>
+  <dialog class="dlg att-big" bind:this={dialog} aria-label={file.name} closedby="any" onclose={() => { left(); file = undefined; }} onclick={(e) => { if (e.target === dialog && window.getSelection()?.isCollapsed) dialog?.close(); }}>
     {#if kind === "image"}<img src={fileUrl(file.res)} alt={file.name} />
     {:else if failed}<p class="body" role="alert">{failed}</p>
     {:else if text === undefined}<div class="body skeleton" role="status" aria-label="Opening file"></div>
@@ -34,7 +36,7 @@
     {:else}<!-- svelte-ignore a11y_no_noninteractive_tabindex (it scrolls: the keyboard has to reach it) -->
       <div class="body prose" tabindex="0" role="region" aria-label="File content">{@html md(text)}</div>{/if}
     <footer><span class="n">{file.name}</span>{#if open}<button type="button" class="btn" title="Open in Workspace" onclick={() => { const r = file!.res!; dialog?.close(); open(r); }}><Icon name="folder" />Workspace</button>{/if}<a class="btn" href={fileUrl(file.res)} download={file.name}><Icon name="download" />Download</a><!-- svelte-ignore a11y_autofocus (a dialog's first focus: else it lands inside the file, where Escape may not be heard) -->
-      <button type="button" class="btn" autofocus onclick={() => dialog?.close()}>Close</button></footer>
+      <button type="button" class="btn" autofocus onclick={() => { left(); dialog?.close(); }}>Close</button></footer>
   </dialog>
 {/if}
 

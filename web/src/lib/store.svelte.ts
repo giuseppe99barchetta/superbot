@@ -157,7 +157,7 @@ export class Store {
   lastProject = $state<string | null>(null); // the one Files and Workflows are about
   projectThreads = $state<{ id: string; list: Thread[] | "failed" } | null>(null); // the open one's requests
   newProject = $state<{ done: (id: string) => void } | null>(null); // the New project window, and what to do with the project
-  /** The task whose changes are on show in their window (ChangesDialog); `leftChanges` is on for a moment after it, or "Hand on a job", closed: a second tap must not answer what was under it. */
+  /** The task whose changes are on show in their window (ChangesDialog); `leftChanges` is on for a moment after it, "Hand on a job" or a file, closed: a second tap must not answer what was under it. */
   changesOf = $state.raw<Task | null>(null);
   leftChanges = new Hold();
   meetingOpen = $state(false); // the Meeting window

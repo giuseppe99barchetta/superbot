@@ -65,7 +65,8 @@ async function run(W, H, scheme) {
   await axe(p, `Deliveries, ${w}`); await shot(p, `deliveries-${W}-${scheme}`);
   const f = row("review.md").locator("button.f"); await f.click(); await dlg.getByText("All good").waitFor(); await wait(300); await shot(p, `viewer-${W}-${scheme}`); await p.keyboard.press("Escape"); await dlg.waitFor({ state: "detached" });
   ok(await f.evaluate((e) => e === document.activeElement), `${w}: Esc gives the focus back`);
-  const had = first.length; await p.getByRole("button", { name: "Show older" }).click(); await until("older", async () => (await names(p)).length > had); const all = await names(p);
+  const had = first.length, older = p.getByRole("button", { name: "Show older" }); await p.route("**/api/deliveries?*", (r) => r.fulfill({ status: 500, contentType: "application/json", body: '{"error":"no"}' })); await older.focus(); await p.keyboard.press("Enter"); await p.getByRole("alert").waitFor();
+  ok(await older.evaluate((e) => e === document.activeElement), `${w}: a failed Show older keeps the focus, to try again`); await p.unroute("**/api/deliveries?*"); p.asked.length = 1; await older.click(); await until("older", async () => (await names(p)).length > had); const all = await names(p);
   ok(all.length === 60 && new Set(all).size === 60 && !(await p.getByRole("button", { name: "Show older" }).count()) && p.asked.length === 2, `${w}: Show older, to the end, each once`, [had, all.length, p.asked]);
   await row("import page.png").locator(".j").click(); await until("its task", async () => (await p.locator("#main").innerText()).includes("Design the import page") && !(await p.locator(".dv").count())); ok(true, `${w}: the job opens its task`);
   // Office
@@ -73,9 +74,11 @@ async function run(W, H, scheme) {
   p.asked.length = 0; await p.getByTitle("Office", { exact: true }).click(); const shelf = p.locator('li[data-thing="#done"] button'); await shelf.waitFor({ state: "attached" }); await wait(800); ok(!p.asked.length, `${w}: the Office alone reads nothing`);
   await shelf.focus(); await p.keyboard.press("Enter"); const card = p.locator(".of-card"); await card.getByText("Last deliveries").waitFor(); await drawn(p);
   ok((await card.locator("h2").first().textContent()) === "Work done" && (await names(p)).join() === ["import page.png", "review.md", "big.zip"].join() && await card.getByText("Finished jobs").isVisible(), `${w}: the bookcase has the last three, then the jobs`, await names(p));
+  ok((await card.locator(".dv .t span").allTextContents()).map((t) => /Today|Yesterday/.exec(t)?.[0]).join() === "Today,Today,Yesterday", `${w}: with their day`);
   await axe(p, `the bookcase, ${w}`); await wait(300); await shot(p, `office-${W}-${scheme}`);
   await card.locator("button.f").first().click(); await until("the picture", () => dlg.locator("img").evaluate((i) => i.naturalWidth > 0)); const b = await dlg.boundingBox(); ok(Math.abs(b.x + b.width / 2 - W / 2) < 9, `${w}: large at the second tap, in the middle`, b); await shot(p, `office-viewer-${W}-${scheme}`);
   await p.keyboard.press("Escape"); await dlg.waitFor({ state: "detached" }); ok(await card.isVisible(), `${w}: Esc closes the file, not the card`);
+  await wait(500); await card.locator("button.f").nth(1).click(); await dlg.waitFor(); await wait(400); await dlg.getByRole("button", { name: "Close" }).dblclick(); await wait(600); ok(!(await dlg.count()) && await card.isVisible(), `${w}: a double tap on Close leaves the card`);
   await card.getByRole("button", { name: "All deliveries" }).click(); await p.locator(".workspace .dv li").first().waitFor(); ok((await p.locator('.workspace nav [aria-current="page"]').textContent()) === "Deliveries", `${w}: All deliveries`);
   // In Lead's chat: Maker's file, where it is
   if (phone) while (!(await p.locator(".bot-row:visible").count())) { await p.goBack(); await wait(400); }
