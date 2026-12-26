@@ -139,6 +139,13 @@ export function staff(bots: Bot[], d: Data, was?: Crew, held: Record<string, num
 export type Whose = (bot: string, run?: number | null) => string;
 export const whose = (v: Pick<View, "people" | "st">): Whose => (bot, run) => (run == null ? undefined : v.people.find((x) => x.of === bot && (v.st[x.id].job ?? v.st[x.id].last)?.run === run)?.id) ?? bot;
 
+/** The people at work on each project, by its name. `of`: the project of a job. */
+export function byProject(v: View, of: (j: Job) => string | null | undefined): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>(), who = whose(v);
+  for (const j of v.d.now.running) { const p = of(j), id = who(j.bot, j.run); if (p && v.st[id]) out.set(p, (out.get(p) ?? new Set()).add(id)); }
+  return new Map([...out].sort(([a], [b]) => a.localeCompare(b)));
+}
+
 const fell = (last: Job | undefined, t: number) => last?.st === "fail" && last.end! > t - FAILED_FOR;
 interface Part { job: Job | null; /** The last one it ended. */ last?: Job; /** At work, or counted but not read yet. */ busy: boolean; /** The Bot itself. */ first: boolean; /** It has no other job. */ alone: boolean; asks: boolean; at: number | null; others: State[]; /** Did it hand over what this run handed over? */ own: (run: number | null) => boolean }
 /** First match wins: offline, you, a meeting, work, limit, error, done, idle. The same order as botState, but a failure is told for an hour, not until the next answer. */

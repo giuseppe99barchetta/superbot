@@ -5,17 +5,18 @@
   import { MediaQuery } from "svelte/reactivity";
   import { store, botState, EVERYONE } from "../lib/store.svelte.ts";
   import { at, jobs, merge, type Job } from "../lib/bridge.ts";
-  import { bubble, chatRuns, deptOf, failures, lasting, links, named, needs, news, noteRun, passage, resting, staff, turned, urgent, wake, whose, type Body, type Crew, type Data, type Marks, type Status, type Talk, type View, STATES, unnamed } from "../lib/office.ts";
+  import { bubble, byProject, chatRuns, deptOf, failures, lasting, links, named, needs, news, noteRun, passage, resting, staff, turned, urgent, wake, whose, type Body, type Crew, type Data, type Marks, type Status, type Talk, type View, STATES, unnamed } from "../lib/office.ts";
   import { season } from "../lib/officeseason.ts";
-  import { due, things, tightest, trophy } from "../lib/officethings.ts";
+  import { absence, due, things, tightest, trophy } from "../lib/officethings.ts";
   import { flow, threadOf } from "../lib/officeflow.ts";
+import { past, periods, type Past } from "../lib/replay.ts";
   import { health } from "../lib/health.svelte.ts";
   import { sign } from "../lib/officeart.ts";
   import { EDGE, ROOMS, type Building, type Seat } from "../lib/officemap.ts";
   import { Camera, Stage } from "../lib/officestage.ts";
   import { Chime } from "../lib/officesound.ts";
   import { hhmm, shortly } from "../lib/format.ts";
-  import { getMeeting, getMeetings, getMilestones } from "../lib/api.ts";
+  import { getMeeting, getMeetings, getMilestones, getPast } from "../lib/api.ts";
   import type { Bot, MeetingRow, Milestones } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
   import OfficeCard from "./OfficeCard.svelte";
@@ -81,7 +82,32 @@
   const lit = $derived.by(() => { const { people = [], st = {} } = view ?? {}, on = (x: Body) => st[x.id].job?.thread === thread; return new Set([...(request?.team ?? [])].flatMap((id) => { const all = people.filter((x) => (x.of ?? x.id) === id), of = all.filter(on); return (of.length ? of : all.slice(0, 1)).map((x) => x.id); })); });
   const holder = $derived([...lit][0] ?? null);
   $effect(() => { if (holder) { const id = holder; void tick().then(() => cam?.look(id)); } }); // who has it stays in sight, also when it passes on
-  const shown = $derived(!!view && !!store.peek && (store.peek === EVERYONE || !!view.st[store.peek] || !!request || about.some((x) => x.id === store.peek)));
+  // The projects at work, if they are on: the one you tap keeps its people lit, until the next tap. A request you follow goes first.
+  const projects = $derived(view && store.officeProjects && !wall ? byProject(view, (j) => store.projectName(store.projectOf(j.thread)) ?? view!.d.tasks.find((k) => k.id === j.task)?.project) : null);
+  let project = $state<string | null>(null);
+  const glow = $derived(holder ? lit : projects && project !== null ? projects.get(project) ?? new Set<string>() : undefined);
+  function pick(name: string) {
+    project = project === name ? null : name;
+    if (request) store.closeSide();
+    const [first] = projects?.get(project ?? "") ?? [];
+    if (first) cam?.look(first);
+  }
+  // While you were away, if it is on: one card for each absence, once the office is here, and never over what you opened.
+  const AWAY = "#away";
+  let missed = $state.raw<Past | null>(null);
+  const absent = $derived(missed && seen && !replay ? absence(missed, seen) : null);
+  $effect(() => {
+    const from = store.awayFrom;
+    if (!store.officeAway || frozen || wall || replay || from === null || from === store.awayTold) return;
+    store.awayTold = from;
+    const [of] = periods(Date.now(), from);
+    getPast(of.from, of.to).then((r) => {
+      if (store.awayFrom !== from || store.view !== "office" || (store.phone && store.pane !== "main") || !main) return;
+      missed = past(of, ...r);
+      if (absent && !store.peek && !wall) store.openCard(AWAY);
+    }, () => {}); // the button in the head is still there
+  });
+  const shown = $derived(!!view && !!store.peek && (store.peek === EVERYONE || (store.peek === AWAY && !!absent) || !!view.st[store.peek] || !!request || about.some((x) => x.id === store.peek)));
   let asked = Date.now(); // at most once a minute: the server's clock may be behind this one, and would give the same time again
   $effect(() => { void clock; const t = Date.now(); if (!frozen && t - asked > 60_000 && (!store.plans || due(store.plans) < t - 5000)) { asked = t; void store.fetchPlans(); } });
   // The milestones: read when the Office opens, for the trophy, and each time the card of the bookcase does.
@@ -157,7 +183,7 @@
     Object.assign(stage, { still: held, calm: rests, links: lines || !!request, pick: request ? null : store.peek });
     if (!view) return;
     if (stage.cast !== store.cast) { stage.cast = store.cast; fresh = true; } // a change of characters is there at once
-    stage.set({ people: view.people, st: view.st, wires, team: holder ? lit : undefined, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past || wall ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, mail, season: store.officeTree ? season(view.d.t)?.look ?? null : null, trophy: trophy(miles, view.d.t), past: !!view.past }, !fresh && (!view.past || view.past.walk));
+    stage.set({ people: view.people, st: view.st, wires, team: glow, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past || wall ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, mail, season: store.officeTree ? season(view.d.t)?.look ?? null : null, trophy: trophy(miles, view.d.t), past: !!view.past }, !fresh && (!view.past || view.past.walk));
     // A passage is shown once, and only if it happened while you were looking.
     if (view.past) { if (view.past.walk && !fresh && view.d.t !== flown) for (const m of view.past.moves) { const way = passage(m, view.d.tasks, whose(view)); if (way) stage.fly(...way); } flown = view.d.t; }
     if (frozen || view.past) store.moved = [];
@@ -323,6 +349,9 @@
     {#if need.length}<button type="button" class="btn of-need" onclick={() => next(need)}><span class="dot" aria-hidden="true"></span><span>{need.length} need{need.length === 1 ? "s" : ""} you{#if then}<span class="now">{" "}now</span>{/if}</span></button>{/if}
     {#if failed.length}<button type="button" class="btn of-need" title="Failed in the last 24 hours" onclick={() => next(fell)}><span class="dot" data-fail aria-hidden="true"></span><span>{failed.length} failed</span></button>{/if}
     {#if map?.kind === "wide"}{@render tools()}{/if}
+    {#if projects}<div class="of-projects" role="group" aria-label="Projects at work">
+      {#each [...projects.keys(), ...(project !== null && !projects.has(project) ? [project] : [])] as name (name)}<button type="button" class="btn" aria-pressed={project === name} onclick={() => pick(name)}><span class="pj">{name}</span><span class="num">{projects.get(name)?.size ?? 0}<span class="sr-only"> at work</span></span></button>{:else}<p>No project has work now.</p>{/each}
+    </div>{/if}
   </header>{/if}
   <div class="of-stage" data-light={light} class:is-lost={offline && !then} class:is-past={!!then} data-nameless={store.officeNames ? undefined : ""} data-cast={store.cast} data-crowd={store.fullStaff ? "" : undefined} bind:this={box}>
     <div class="of-world" bind:this={world}>
@@ -336,7 +365,7 @@
       </ul>
       <ul aria-label="Bots in the office">
         {#each (map && view?.people) || [] as b (b.id)}{@const s = view!.st[b.id]}{@const quiet = !!b.stays && !!b.of && resting(s.st)}{@const word = quiet ? "" : bubble(s, view!.d)}{@const long = lasting(s, view!.d.t)}
-          <li data-id={b.id} class:is-over={over === b.id} class:is-team={lit.has(b.id)} {@attach (el) => { li[b.id] = el; untrack(place); return () => { delete li[b.id]; }; }}>
+          <li data-id={b.id} class:is-over={over === b.id} class:is-team={glow?.has(b.id)} {@attach (el) => { li[b.id] = el; untrack(place); return () => { delete li[b.id]; }; }}>
             <svelte:element this={wall ? "div" : "button"} type={wall ? undefined : "button"} class="bot" data-st={s.st} aria-expanded={wall ? undefined : store.peek === b.id}>
               <span class="nm">{#if b.person && store.cast === "people"}{@const [first, ...more] = b.person.split(" ")}<b>{first}{#if more.length}<span class="more">{" "}{more.join(" ")}</span>{/if}</b>{/if}<span>{b.name}<span class="sr-only">, </span></span></span>
               <span class="bub-wrap">{#if word}<span class="bub"><svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(s.st)} /></svg><span><b>{word}</b>{#if long}{" "}<span class="long">{long}</span>{/if}</span>
@@ -357,7 +386,7 @@
       <p class="of-clock"><time>{time}</time></p>
       <button type="button" class="btn of-leave" id="of-leave">Leave wall mode<span>Esc, or a tap anywhere</span></button>
     {:else if map?.kind === "tall"}{@render tools()}{/if}
-    {#if store.peek && view && shown && !wall}{#key store.peek}<OfficeCard id={store.peek} {view} thing={about.find((x) => x.id === store.peek)} {request} last={met?.m} miles={unread ? null : miles} />{/key}{/if}
+    {#if store.peek && view && shown && !wall}{#key store.peek}<OfficeCard id={store.peek} {view} thing={about.find((x) => x.id === store.peek)} {request} away={store.peek === AWAY ? absent : null} replay={() => { store.closeSide(); replay = true; }} last={met?.m} miles={unread ? null : miles} />{/key}{/if}
   </div>
   {#if replay}<OfficeTime {bots} still={calm} live={toLive} bind:view={then} bind:playing />{/if}
   <p class="sr-only" role="status">{said}</p>
@@ -385,6 +414,8 @@
   .is-past::after { content: ""; position: absolute; inset: 0; border: 4px solid var(--signal); pointer-events: none; z-index: 1; }
   .of-back { margin-left: auto; white-space: nowrap; } .of-back ~ .of-need, .of-need + .of-need { margin-left: 0; }
   .of-need { margin-left: auto; white-space: nowrap; } .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--attn); } .dot[data-fail] { background: var(--fail); }
+  .of-projects { order: 2; flex: 1 0 100%; min-width: 0; display: flex; gap: 6px; overflow-x: auto; padding: 3px; margin: -3px; scrollbar-width: none; } .of-projects p { margin: 0; font-size: var(--t-sm); color: var(--fg-dim); }
+  .of-projects .btn { flex: none; gap: 8px; } .of-projects .btn[aria-pressed="true"] { background: var(--fg); color: var(--bg); } .pj { max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .of-stage { position: relative; overflow: hidden; min-height: 0; touch-action: none; cursor: grab; container: stage / size; background: var(--wall); border-top: 1px solid var(--line); user-select: none; -webkit-user-select: none; }
   /* Around the rooms the walls go on, in the same light (LAMP in officestage.ts): the office fills the window, it isn't a box in it. */
   .of-stage[data-light="dusk"] { background: #181528; } .of-stage[data-light="night"] { background: #0d0e20; }
@@ -447,6 +478,6 @@
   .of-note { position: absolute; top: 14px; left: 50%; translate: -50% 0; margin: 0; display: flex; align-items: center; gap: 8px; width: max-content; max-width: calc(100% - 28px); padding: 9px 14px; border-radius: var(--r-sm); background: var(--bg-raised); box-shadow: var(--float); font-size: var(--t-sm); font-weight: var(--w-med); }
   .of-tools [aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--fg); }
   @media (max-width: 720px) { .of-need + .of-need, .of-need:has(+ .of-need) { padding-inline: 9px; gap: 6px; } .of-head:has(.of-need + .of-need) { column-gap: 5px; } .of-head { gap: 8px; padding: 4px 12px 4px 4px; } .of-head h1 { font-size: var(--t-xl); } .of-shift span, .of-back span, .of-past :is(span, :global(.ic)), .now { display: none; } .of-past { padding: 5px 12px; } }
-  @media (pointer: coarse) { .of-need, .of-back { min-height: var(--tap); min-width: var(--tap); } }
-  @media (forced-colors: active) { .bub { clip-path: none; border: 1px solid; } .nm, .of-sign, .of-tools { border: 1px solid; } .of-tools [aria-pressed="true"] { outline: 2px solid Highlight; } }
+  @media (pointer: coarse) { .of-projects .btn { min-height: var(--tap); } .of-need, .of-back { min-height: var(--tap); min-width: var(--tap); } }
+  @media (forced-colors: active) { .bub { clip-path: none; border: 1px solid; } .nm, .of-sign, .of-tools { border: 1px solid; } :is(.of-tools, .of-projects) [aria-pressed="true"] { outline: 2px solid Highlight; } }
 </style>

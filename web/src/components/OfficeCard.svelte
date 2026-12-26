@@ -12,7 +12,7 @@
   import { tick, untrack } from "svelte";
   import type { Attachment } from "svelte/attachments";
   import { store, EVERYONE } from "../lib/store.svelte.ts";
-  import { getLoad, getUsage, patchBot, retryTask } from "../lib/api.ts";
+  import { cancelQueued, getLoad, getUsage, patchBot, retryTask, topTask } from "../lib/api.ts";
   import { move } from "../lib/motion.ts";
   import { duration, HARNESS_NAMES, hhmm, modelName, shortly, tokens } from "../lib/format.ts";
   import { midnight } from "../lib/today.ts";
@@ -22,8 +22,9 @@
   import { person, sign } from "../lib/officeart.ts";
   import { ROOMS } from "../lib/officemap.ts";
   import { POSE } from "../lib/officestage.ts";
-  import { milestones, system, type Thing } from "../lib/officethings.ts";
+  import { milestones, system, type Absence, type Thing } from "../lib/officethings.ts";
   import { cardOf, flow, threadOf, type Flow, type Step } from "../lib/officeflow.ts";
+  import { clock } from "../lib/limits.ts";
   import { changed } from "../lib/changes.ts";
   import { health } from "../lib/health.svelte.ts";
   import type { Job } from "../lib/bridge.ts";
@@ -39,7 +40,7 @@
   import SeeChanges from "./SeeChanges.svelte";
   import ScreenShot from "./ScreenShot.svelte";
 
-  let { id, view, thing: told, request, last, miles }: { id: string; view: View; /** What it says, when it is about a thing. */ thing?: Thing; /** How it stands, when it is about a request. */ request?: Flow | null; /** The meeting at work, or the last one. */ last?: MeetingRow | null; /** Of the bookcase. null: they couldn't be read. */ miles?: Milestones | null } = $props();
+  let { id, view, thing: told, request, away, replay, last, miles }: { id: string; view: View; /** What it says, when it is about a thing. */ thing?: Thing; /** How it stands, when it is about a request. */ request?: Flow | null; /** What it says, when it is about your absence. */ away?: Absence | null; /** Looks back at it. */ replay: () => void; /** The meeting at work, or the last one. */ last?: MeetingRow | null; /** Of the bookcase. null: they couldn't be read. */ miles?: Milestones | null } = $props();
   const { d, bots, people, st } = $derived(view), gone = $derived(!!view.past); // looking back: what was, and nothing that acts
   const face = (b: Body): Attachment<HTMLCanvasElement> => (c) => {
     const s = st[b.id].st, g = c.getContext("2d")!;
@@ -102,7 +103,7 @@
   const unsent = $derived(b && !me?.of ? store.unsentNotes(b, d.now.bots[own]?.jobs ?? []) : []);
   // Buttons come under the finger when the card opens, a question comes or goes, a job starts or ends. A tap meant for what was
   // there before (the second of a double tap on the person) does nothing; a focus that was on what went away goes to the title.
-  const hold = new Hold(), acts = $derived([gone, ...cards.map((c) => c.id), ...jobs.map((j) => j.key), ...bad.map((j) => j.key), !!b?.unread, !!store.changesOf, saying].join()); // gone: back to now, Stop comes under the finger; so it does when the window of the changes closes
+  const hold = new Hold(), acts = $derived([gone, ...cards.map((c) => c.id), ...jobs.map((j) => j.key), ...bad.map((j) => j.key), !!b?.unread, !!store.changesOf, saying, ...(thing?.id === "#queue" ? thing.rows.map((r) => r.key) : [])].join()); // gone: back to now, Stop comes under the finger; so it does when the window of the changes closes
   let doing = $state<HTMLElement>(), said = $state("");
   let inside = false; // the last focus was in there: a button that is off, or gone, has already lost it
   $effect.pre(() => {
@@ -135,6 +136,20 @@
     try { await store.dismissFailed(l); said = "Dismissed"; } catch (e) { kept = e instanceof Error ? e.message : String(e); }
     clearing = false; hold.start();
     await tick();
+    if (document.activeElement === document.body) document.getElementById("card-t")?.focus({ preventScroll: true });
+  }
+
+  // ---- The queue: a job goes first, or doesn't start at all ----
+  let moving = $state<{ id: number; error?: string } | null>(null);
+  /** The jobs that wait for it, and those that wait for them: the server cancels them with it. */
+  const behind = (n: number): number => d.tasks.filter((k) => k.status === "queued" && k.after === n).reduce((sum, k) => sum + 1 + behind(k.id), 0);
+  async function reorder(r: { task?: number; what: string }, top: boolean) {
+    if (hold.on || (moving && !moving.error)) return;
+    const n = r.task!;
+    moving = { id: n };
+    try { await (top ? topTask(n) : cancelQueued(n)); moving = null; said = `${r.what}: ${top ? "first in the queue" : "cancelled"}`; } catch (e) { moving = { id: n, error: e instanceof Error ? e.message : String(e) }; }
+    hold.start();
+    await store.loadBoard(); await tick();
     if (document.activeElement === document.body) document.getElementById("card-t")?.focus({ preventScroll: true });
   }
 
@@ -250,7 +265,12 @@
         <div><h3>Milestones</h3>{#if miles}<ul class="rows">{#each milestones(miles, d.t) as m (m.what)}<li><b>{m.what}</b><span class="dim">{m.more}</span></li>{/each}</ul>{:else}<p class="dim" role="status">{miles === null ? "The milestones couldn't be read." : "Reading the milestones…"}</p>{/if}</div>
         <h3 class="next">Finished jobs</h3>
       {/if}
-      {#if thing.rows.length}<ul class="rows">{#each thing.rows as r (r.key)}<li>{#if r.task}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(r.task!))}>{r.what}</button>{:else}<b>{r.what}</b>{/if}<span class="dim">{r.more}</span>{#if r.thread != null}<button type="button" class="lnk dim" onclick={() => store.openCard(cardOf(r.thread!))}>Follow the request<span class="sr-only"> of {r.what}</span></button>{/if}</li>{/each}</ul>{:else}<p class="dim">{thing.none}</p>{/if}
+      {#if thing.rows.length}<ul class="rows">{#each thing.rows as r, i (r.key)}<li>{#if r.task}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(r.task!))}>{r.what}</button>{:else}<b>{r.what}</b>{/if}<span class="dim">{r.more}</span>{#if r.thread != null}<button type="button" class="lnk dim" onclick={() => store.openCard(cardOf(r.thread!))}>Follow the request<span class="sr-only"> of {r.what}</span></button>{/if}
+        {#if thing.id === "#queue" && !gone && store.password}{@const n = behind(r.task!)}<div class="btns">
+          {#if i}<button type="button" class="btn" aria-disabled={hold.on || (!!moving && !moving.error)} disabled={offline} onclick={() => reorder(r, true)}><Icon name="up" /><span>Move to top</span><span class="sr-only">: {r.what}</span></button>{/if}
+          <button type="button" class="btn-ghost" title={n ? "What waits for it is cancelled too" : undefined} aria-disabled={hold.on || (!!moving && !moving.error)} disabled={offline} onclick={() => reorder(r, false)}><Icon name="close" /><span>Cancel{n ? ` with ${n} after it` : ""}</span><span class="sr-only">: {r.what}</span></button></div>
+          {#if moving?.id === r.task && moving?.error}<p class="bad" role="alert">{moving?.error}</p>{/if}{/if}</li>{/each}</ul>{:else}<p class="dim">{thing.none}</p>{/if}
+      {#if thing.id === "#queue" && !gone}<p class="sr-only" role="status">{said}</p>{/if}
       {#if whole}<div><button type="button" class="btn" onclick={whole[1]}>{whole[0]}</button></div>{/if}
     </div>
   {:else if request}{@const whole = store.requests[threadOf(id)!]}
@@ -260,6 +280,13 @@
       {@render steps("Now", request.now)}{@render steps("Next", request.next)}{@render steps("Before", request.done)}
       {#if request.earlier}<p class="dim">And {request.earlier} more before.</p>{/if}
       {#if whole && !gone}<div><button type="button" class="btn" onclick={() => move("view", () => store.openThread(whole.id))}><Icon name="chat" />Open its chat</button></div>{/if}
+    </div>
+  {:else if away}
+    <header><div><h2 id="card-t" tabindex="-1">While you were away</h2><p>Since {clock(away.from, d.t)}</p></div>{@render close()}</header>
+    <div class="body">
+      {#each away.groups as g (g.name)}<div><h3>{g.name}: {g.rows.length}</h3><ul class="rows">{#each g.rows.slice(0, 5) as r (r.key)}<li><button type="button" class="lnk" aria-disabled={hold.on} onclick={() => { if (hold.on) return; if (r.task === null) store.openCard(r.bot); else move("view", () => store.openTask(r.task!)); }}>{r.what}</button><span class="dim">{r.more}</span></li>{/each}</ul>
+        {#if g.rows.length > 5}<p class="dim">And {g.rows.length - 5} more.</p>{/if}</div>{/each}
+      <div><button type="button" class="btn" onclick={replay}><Icon name="retry" />Replay it</button></div>
     </div>
   {:else if b && me}
     <header>{@render pic(me)}<div><h2 id="card-t" tabindex="-1">{called(me)}</h2><p>{ROOMS[deptOf(b)].name}</p></div>{#if !gone}<button type="button" class="btn-icon" aria-label="Open chat" title="Open chat" aria-disabled={hold.on} onclick={() => { if (!hold.on) move("view", () => store.openChat(b.id)); }}><Icon name="chat" /></button>{/if}{@render close()}</header>
@@ -344,7 +371,7 @@
   .acts { gap: 10px; } .acts h3 { margin: 4px 0 0; overflow-wrap: anywhere; } .acts :global(.ask) { margin: 0; padding: 14px; } .acts :global(.ask-opts .opt) { flex: 1 1 auto; } .acts :global(.btn-ghost:disabled), .acts :global(:is(.btn, .opt):disabled) { opacity: .45; cursor: default; }
   dl { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 7px 12px; font-size: var(--t-sm); } dt, .dim, .past :is(time, .r) { color: var(--fg-dim); } dd { margin: 0; overflow-wrap: anywhere; }
   .nick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } .nick label { flex: 1 0 100%; font-size: var(--t-sm); font-weight: var(--w-semi); } .nick .input { flex: 1; min-width: 0; } .nick .input[aria-invalid="true"] { border-color: var(--fail-ink); } .nick p { flex: 1 0 100%; margin: 0; overflow-wrap: anywhere; } .bad { font-size: var(--t-sm); color: var(--fail-ink); }
-  .rows { display: grid; gap: 12px; } .rows li { display: grid; gap: 2px; overflow-wrap: anywhere; } .rows b { font-weight: var(--w-semi); } .several { margin-bottom: -6px; } .acts p.does { margin-top: -8px; }
+  .rows { display: grid; gap: 12px; } .rows li { display: grid; gap: 2px; overflow-wrap: anywhere; } .rows b { font-weight: var(--w-semi); } .rows .btns { grid-column: 1; margin-top: 4px; } .rows :is(.btn, .btn-ghost):disabled { opacity: .45; cursor: default; } .several { margin-bottom: -6px; } .acts p.does { margin-top: -8px; }
   .all-dv { margin-top: 10px; } .body > .next { margin-bottom: -6px; padding-top: 14px; border-top: 1px solid var(--line); }
   .steps li { display: grid; gap: 2px; font-size: var(--t-sm); overflow-wrap: anywhere; } .steps li + li { margin-top: 10px; } .steps li > div { display: flex; flex-wrap: wrap; column-gap: 8px; } .steps li > div > :first-child { font-weight: var(--w-semi); }
   dl + dl, .body > :global(.see + dl), .nick, .past { padding-top: 14px; border-top: 1px solid var(--line); }

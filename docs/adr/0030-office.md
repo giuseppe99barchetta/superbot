@@ -98,6 +98,9 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
   - The page draws it from what it has already, on a canvas of its own: no route, no request, nothing goes to the server. It is made when it opens, so the numbers are those of its date, and Share has its file before the tap. With a day that couldn't be read, or no connection, there are no numbers, never zero.
 - **"Whole office" on a phone goes from the whole width to all the rooms, and back.** All the rooms means the smallest size, one screen point per pixel: at 390 x 844 all the Bots of a normal day are in sight.
 
+- **The queue can be told what to do** from the card of the board: "Move to top" (`POST /api/tasks/:id/top`, only the user) and "Cancel" before a job starts. Both do nothing to a job that has started meanwhile: they say so. What a job waits for moves up with it; what waits for it is cancelled with it, and the button says how many.
+- **Two more choices in the View menu, off until you turn them on, each for its device.** "Projects": a row with the projects at work; the one you tap keeps lit only who works on it, until the next tap, also looking back. "While you were away": after half an hour away or more, one card with what needs you, what failed and what was finished since you left. It uses the replay's data (ADR 0034), comes once for each absence, never over a card you opened, and not at all if nothing happened. No model is called.
+
 ## Limits
 
 - Typing while a job ends closes the note under your fingers: the words stay in the card, to be sent as a message from the chat.

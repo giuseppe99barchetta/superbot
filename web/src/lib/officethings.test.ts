@@ -2,8 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { at, jobs } from "./bridge.ts";
 import { hhmm } from "./format.ts";
-import { due, milestones, system, things, tightest, trophy, type Around } from "./officethings.ts";
-import type { View } from "./office.ts";
+import { absence, due, milestones, system, things, tightest, trophy, type Around } from "./officethings.ts";
+import { byProject, type View } from "./office.ts";
+import { past } from "./replay.ts";
 import type { Bot, Health, Limits, Routine, Task } from "./types.ts";
 
 const T = new Date(2026, 11, 23, 12, 0).getTime(), H = 3_600_000;
@@ -78,4 +79,21 @@ test("milestones: the last one with its day, how far the next is, and a trophy f
   assert.deepEqual(milestones(none, T).map((x) => x.more), ["First at 100 jobs finished: 63 to go.", "First at 10 reviews approved: 10 to go."]);
   assert.deepEqual(milestones(some, T).map((x) => x.more), ["500 jobs finished on 12 December. Next at 1,000: 137 to go.", "100 reviews approved on 4 February 2025."]);
   assert.deepEqual([trophy(undefined, T), trophy(none, T), trophy(some, T), trophy({ ...none, jobs: some.jobs }, day(5, 1))], [false, false, true, false]); // looking back to before it, there was none
+});
+
+test("while you were away: what waits now, what failed and what was finished since you left, of who is on show", () => {
+  const over = (id: number, ago: number, o: Partial<Task> = {}) => task({ id, status: "done", startedAt: T - ago - 60_000, finishedAt: T - ago, title: `Job ${id}`, ...o });
+  const tasks = [over(1, 2 * H), over(2, H, { title: null }), over(3, 9 * H), over(4, H, { status: "failed", error: "SECRET" }), over(5, H, { status: "failed", dismissed: true }), over(6, H, { bot: "hidden" }), over(7, H, { status: "cancelled" }), task({ id: 8 })];
+  const p = (l: Task[]) => past({ id: "away", name: "", from: T - 8 * H, to: T }, l, { runs: [], cards: [], activity: [] }), v = view(tasks);
+  v.d.now.open.push({ id: 50, bot: "b", kind: "question", title: "Blue or red?", at: T - H, answer: null, thread: 1 });
+  const a = absence(p(tasks), v)!;
+  assert.deepEqual(a.groups.map((g) => [g.name, g.rows.map((r) => r.what)]), [["Needs you", ["Blue or red?"]], ["Failed", ["Job 4"]], ["Finished", ["Task #2", "Job 1"]]]);
+  assert.ok(!JSON.stringify(a).includes("SECRET"));
+  assert.equal(absence(p([over(3, 9 * H)]), view()), null, "nothing happened");
+});
+
+test("the people of each project: only those at work, by name", () => {
+  const run = (id: number, bot: string, project: string | null) => task({ id, bot, project, status: "running", startedAt: T - H }), tasks = [run(1, "a", "Zeta"), run(2, "b", "Alpha"), run(3, "a", "Alpha"), run(4, "b", null), task({ id: 5, project: "Later" })];
+  const v = view(tasks, { people: bots, st: { a: {}, b: {} } } as unknown as Partial<View>), all = byProject(v, (j) => tasks.find((k) => k.id === j.task)?.project);
+  assert.deepEqual([...all].map(([name, who]) => [name, [...who].sort()]), [["Alpha", ["a", "b"]], ["Zeta", ["a"]]]);
 });

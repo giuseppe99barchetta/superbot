@@ -389,6 +389,10 @@ export class Store {
   setOfficeNames(on: boolean) { this.officeNames = on; ls.set("officeNames", on ? null : "off"); }
   officeTree = $state(ls.get("officeTree") !== "off");
   setOfficeTree(on: boolean) { this.officeTree = on; ls.set("officeTree", on ? null : "off"); }
+  officeAway = $state(ls.get("officeAway") === "on");
+  setOfficeAway(on: boolean) { this.officeAway = on; ls.set("officeAway", on ? "on" : null); }
+  officeProjects = $state(ls.get("officeProjects") === "on");
+  setOfficeProjects(on: boolean) { this.officeProjects = on; ls.set("officeProjects", on ? "on" : null); }
   officeSounds = $state(ls.get("officeSounds") === "on");
   setOfficeSounds(on: boolean) { this.officeSounds = on; ls.set("officeSounds", on ? "on" : null); }
   setTaskAlerts(on:boolean) { this.taskAlerts=on; ls.set("taskAlerts",on?"on":null); }
@@ -582,7 +586,7 @@ export class Store {
         break;
       case "taskDraft": taskDraft[e.id] = e.text; break; // "" (the answer is final) replaces too: a stale tail never comes back
       case "task":
-        if (this.#nowIs(e) && (this.view === "office" || (this.view === "chat" && this.cards.some((c) => c.approval)))) this.refresh(this.fetchBoard); // the same status again is only a tool: `activity` tells that. In a chat: for the work an approval names
+        if ((this.#nowIs(e) || e.status === "queued") && (this.view === "office" || (this.view === "chat" && this.cards.some((c) => c.approval)))) this.refresh(this.fetchBoard); // the same status again is only a tool: `activity` tells that; of a queued one, that it moved. In a chat: for the work an approval names
         if (e.status === "done") this.lastSuccess[e.bot] = Date.now();
         if (e.status !== "running" && e.status !== "queued") { delete taskDraft[e.id]; delete this.doing[e.id]; }
         this.refresh(this.fetchThreads);
@@ -1515,6 +1519,8 @@ export class Store {
   }
   /** When this browser last had SuperBot on show, if it was half an hour ago or more: "While you were away" starts there. */
   awayFrom = $state<number | null>(null);
+  /** The absence whose card the Office has already shown: each has one. */
+  awayTold: number | null = null;
   #cameBack() { const t = Number(ls.get("seen")); if (t && Date.now() - t >= 1_800_000) this.awayFrom = t; }
   /** Never fails: without them the calendar says so. */
   fetchPlans = async () => {

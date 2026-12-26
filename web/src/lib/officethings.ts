@@ -2,6 +2,7 @@
 // said to be unknown, never guessed. `alert`: something is wrong, so its label shows by itself; a quiet thing is mute.
 import type { Data, View } from "./office.ts";
 import type { ThingId } from "./officemap.ts";
+import type { Past } from "./replay.ts";
 import type { Health, HarnessLimits, Limits, LimitWindow, LoadView, MeetingRow, Milestone, Milestones, Routine, Task } from "./types.ts";
 import { STATE } from "./meeting.ts";
 import { gb, HARNESS_NAMES, hhmm, plural, WAITS_WHY } from "./format.ts";
@@ -114,3 +115,12 @@ function meeting({ talk, t }: Data, last: Around["meeting"]): Thing {
 
 /** At most seven. Looking back only what is kept is there: the queue and what was finished. */
 export const things = (v: View, a: Around): Thing[] => (v.past ? [queue(v.d, true), done(v, true)] : [queue(v.d, a.board), quota(v.d, a.limits), system(a.health), next(v.d, a.plans), backup(a.health, v.d.t), done(v, a.board), meeting(v.d, a.meeting)]);
+
+export interface Absence { from: number; groups: { name: string; /** `task`: it opens it, else its Bot's card. */ rows: { key: string | number; bot: string; what: string; more: string; task: number | null }[] }[] }
+/** While you were away: what waits for you now, what failed and what was finished. null: nothing of that. */
+export function absence(p: Past, v: View): Absence | null {
+  const shown = (x: { bot: string }) => v.bots.some((b) => b.id === x.bot), who = (id: string, at: number) => `${named(v.d, id)}, ${clock(at, v.d.t)}`;
+  const ended = (st: "done" | "fail") => p.jobs.filter((j) => j.st === st && j.end! > p.of.from && j.end! <= p.of.to && !j.dismissed && shown(j) && (st === "fail" || j.task !== null)).sort((a, b) => b.end! - a.end!).map((j) => ({ key: j.key, bot: j.bot, what: j.title, more: who(j.bot, j.end!), task: j.task }));
+  const groups = [{ name: "Needs you", rows: v.d.now.open.filter(shown).map((c) => ({ key: c.id, bot: c.bot, what: c.title, more: who(c.bot, c.at), task: null })) }, { name: "Failed", rows: ended("fail") }, { name: "Finished", rows: ended("done") }].filter((g) => g.rows.length);
+  return groups.length ? { from: p.of.from, groups } : null;
+}
