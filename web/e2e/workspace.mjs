@@ -70,6 +70,10 @@ for (const [W, H, phone, scheme] of [[1440, 900, false, "light"], [1440, 900, fa
   /** What of the row a notice covers, or what is out of the screen. */
   const covered = (row) => p.evaluate((row) => { const toasts = [...document.querySelectorAll(".toast")].map((t) => t.getBoundingClientRect());
     return [...document.querySelector(row).children].filter((c) => { const r = c.getBoundingClientRect(); return r.top < 0 || r.bottom > innerHeight || toasts.some((t) => t.top < r.bottom && t.bottom > r.top && t.left < r.right && t.right > r.left); }).map((c) => c.textContent).join(); }, row);
+  /** Writing on at the end of the text: the notice over the caret's line (each is one row), if any. */
+  const hides = async () => { await area.press("Control+End"); await area.pressSequentially("more"); await p.waitForTimeout(300);
+    return area.evaluate((e) => { const s = getComputedStyle(e), h = parseFloat(s.lineHeight), y = e.getBoundingClientRect().top + parseFloat(s.borderTopWidth) + parseFloat(s.paddingTop) - e.scrollTop + (e.value.slice(0, e.selectionStart).split("\n").length - 1) * h;
+      return [...document.querySelectorAll(".toast")].map((t) => t.getBoundingClientRect()).filter((t) => t.top < y + h && t.bottom > y).map((t) => `line at ${Math.round(y)}, notice ${Math.round(t.top)}-${Math.round(t.bottom)}`).join(); }); };
   /** From the end of the text, 60 times the up arrow: the first line (each is one row) whose caret is above the row's end. */
   const climbs = async (row) => { await area.press("Control+End");
     for (let i = 1; i <= 60; i++) { await area.press("ArrowUp"); await p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
@@ -126,7 +130,7 @@ for (const [W, H, phone, scheme] of [[1440, 900, false, "light"], [1440, 900, fa
     // Two notices at once: nothing of the row is under them.
     await area.fill("fourth"); await save.click(); await p.locator(".toast", { hasText: "Memory saved" }).waitFor(); await area.fill("a line\n".repeat(80)); await undo.click();
     await p.waitForFunction(() => document.querySelectorAll(".toast").length === 2); await p.waitForTimeout(400);
-    if (W !== 320) { const under = await covered(".workspace .tools"); ok(!under, `${tag} two notices: Save, Undo changes and the state are whole`, under); await look("memory-notices"); }
+    if (W !== 320) { const under = await covered(".workspace .tools"); ok(!under, `${tag} two notices: Save, Undo changes and the state are whole`, under); await look("memory-notices"); await area.fill("a line\n".repeat(80)); const line = await hides(); ok(!line, `${tag} writing on at the end: no notice covers the line`, line); await look("memory-notices-end"); }
     await area.fill("fifth"); await save.click(); await p.waitForFunction(() => document.querySelector(".workspace .tools [role=status]").textContent === "Saved"); await p.waitForTimeout(300);
     ok(await undone.count() === 0 && await p.locator(".toast", { hasText: "Memory saved" }).count() === 2, `${tag} a save takes away the undo of an older text, and only that`);
     await shutAll(); await area.fill("by keyboard"); await undo.click(); await undone.waitFor();
@@ -187,7 +191,7 @@ for (const [W, H, phone, scheme] of [[1440, 900, false, "light"], [1440, 900, fa
     const hidden = await climbs(row); ok(!hidden, `${tag} panel: the caret is never behind the row of Save`, hidden);
     await panel.getByRole("button", { name: "Save", exact: true }).click(); await p.locator(".toast", { hasText: "Memory saved" }).waitFor(); await area.fill("x"); await panel.getByRole("button", { name: "Undo changes" }).click();
     await p.waitForFunction(() => document.querySelectorAll(".toast").length === 2); await p.waitForTimeout(400);
-    if (phone && W !== 320) { const under = await covered(".panel .tools"); ok(!under, `${tag} panel: two notices leave the row whole`, under); }
+    if (phone && W !== 320) { const under = await covered(".panel .tools"); ok(!under, `${tag} panel: two notices leave the row whole`, under); await area.fill("a line\n".repeat(80)); const line = await hides(); ok(!line, `${tag} panel: writing on at the end: no notice covers the line`, line); }
     if (shots) await p.screenshot({ path: `${shots}/panel-notices-${W}-${scheme}.png` });
   });
   await ctx.close();

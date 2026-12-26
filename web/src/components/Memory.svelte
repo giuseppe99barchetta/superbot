@@ -100,6 +100,11 @@
   :global(.workspace) .tools { background:var(--bg); margin:0 -2px 4px; } /* the margin again: ui.css has one for every .tools there */
   :global(.view-body:has(textarea[aria-label="Bot memory"])) { scroll-padding-top:64px; }
   :global(.panel:has(textarea[aria-label="Bot memory"])) { scroll-padding-top:92px; } /* narrow: the row can take two lines */
+  /* On a phone the notices stay at the bottom until they are closed: the end of the text, and the caret, stop above them (two at most). */
+  @media (max-width:720px) {
+    :global(.app:has(~ .toast-home .toast) :is(.view-body, .panel):has(textarea[aria-label="Bot memory"])) { --notices:calc(env(safe-area-inset-bottom, 0px) + 84px); padding-bottom:var(--notices); scroll-padding-bottom:var(--notices); }
+    :global(.app:has(~ .toast-home .toast + .toast) :is(.view-body, .panel):has(textarea[aria-label="Bot memory"])) { --notices:calc(env(safe-area-inset-bottom, 0px) + 152px); }
+  }
   textarea.input { width:100%; max-width:var(--measure); min-height:40vh; height:auto; line-height:1.6; padding:16px; resize:vertical; }
   :global(.workspace) textarea.input { min-height:min(60vh,560px); } /* the Bot's panel stays shorter */
   .notice { max-width:var(--measure); font-size:var(--t-md); color:var(--fg); } .notice > span { flex:1; min-width:0; overflow-wrap:anywhere; } .notice .btn { flex:none; }
