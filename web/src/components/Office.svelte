@@ -5,19 +5,21 @@
   import { MediaQuery } from "svelte/reactivity";
   import { store, botState, EVERYONE } from "../lib/store.svelte.ts";
   import { at, jobs, merge, type Job } from "../lib/bridge.ts";
-  import { bubble, chatRuns, deptOf, failures, lasting, links, named, needs, noteRun, passage, resting, staff, turned, urgent, wake, whose, type Body, type Crew, type Data, type Status, type Talk, type View, STATES } from "../lib/office.ts";
+  import { bubble, chatRuns, deptOf, failures, festive, lasting, links, named, needs, news, noteRun, passage, resting, staff, turned, urgent, wake, whose, type Body, type Crew, type Data, type Marks, type Status, type Talk, type View, STATES } from "../lib/office.ts";
   import { due, things, tightest } from "../lib/officethings.ts";
   import { flow, threadOf } from "../lib/officeflow.ts";
   import { health } from "../lib/health.svelte.ts";
   import { sign } from "../lib/officeart.ts";
   import { EDGE, ROOMS, type Building, type Seat } from "../lib/officemap.ts";
   import { Camera, Stage } from "../lib/officestage.ts";
+  import { Chime } from "../lib/officesound.ts";
   import { hhmm, shortly } from "../lib/format.ts";
   import { getMeeting, getMeetings } from "../lib/api.ts";
   import type { Bot, MeetingRow } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
   import OfficeCard from "./OfficeCard.svelte";
   import OfficeTime from "./OfficeTime.svelte";
+  import OfficeView from "./OfficeView.svelte";
 
   // ---- What there is to show ----
   // The meeting at work, or the last one (ADR 0035): read when the Office opens, when one begins and when it ends, never on a timer.
@@ -144,7 +146,7 @@
     if (!stage || !map) return;
     Object.assign(stage, { still: held, calm: rests, links: lines || !!request, pick: request ? null : store.peek });
     if (!view) return;
-    stage.set({ people: view.people, st: view.st, wires, team: holder ? lit : undefined, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past || wall ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, mail }, !fresh && (!view.past || view.past.walk));
+    stage.set({ people: view.people, st: view.st, wires, team: holder ? lit : undefined, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past || wall ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, mail, tree: store.officeTree && festive(view.d.t) }, !fresh && (!view.past || view.past.walk));
     // A passage is shown once, and only if it happened while you were looking.
     if (view.past) { if (view.past.walk && !fresh && view.d.t !== flown) for (const m of view.past.moves) { const way = passage(m, view.d.tasks, whose(view)); if (way) stage.fly(...way); } flown = view.d.t; }
     if (frozen || view.past) store.moved = [];
@@ -182,6 +184,16 @@
     const { people, st } = seen, old = told, next = (told = Object.fromEntries(people.map((b) => [b.id, st[b.id].st === "waiting_user" ? "needs you" : st[b.id].st === "error" ? "failed" : ""])));
     if (old && people.some((b) => next[b.id] !== (old[b.id] ?? ""))) said = people.filter((b) => next[b.id] && next[b.id] !== old[b.id]).map((b) => `${named(b)} ${next[b.id]}`).join(", ");
   });
+  // The two sounds, if they are on: only for what happens while you are here. After a gap, a reload or a hidden page what is already there is no news.
+  let marks: Marks | undefined;
+  const chime = new Chime((r) => store.officeSounds && !replay && !frozen && !document.hidden && (r !== "need" || need.length > 0));
+  $effect(() => {
+    if (frozen) { marks = undefined; return; }
+    const n = news(live, marks);
+    marks = n.marks;
+    if (n.ring) chime.ring(n.ring);
+  });
+  $effect(() => () => chime.close());
   const need = $derived(seen?.people.filter((b) => seen!.st[b.id].st === "waiting_user") ?? []);
   const failed = $derived(seen ? failures(seen.d.now, seen.bots) : []), fell = $derived(seen?.bots.filter((b) => failed.some((j) => j.bot === b.id)) ?? []);
   /** The card of the first of them, and with each press of the next one. */
@@ -215,7 +227,7 @@
       else if (e.key === "Tab") e.preventDefault(); // there is one button
       return stir();
     }
-    if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || (e.target as Element).closest?.("input, select, textarea") || document.querySelector("dialog[open]")) return;
+    if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || (e.target as Element).closest?.("input, select, textarea") || document.querySelector("dialog[open], :popover-open")) return;
     const by = ({ ArrowLeft: [60, 0], ArrowRight: [-60, 0], ArrowUp: [0, 60], ArrowDown: [0, -60] } as Record<string, [number, number]>)[e.key];
     if (e.key === "Escape") { if (store.peek) store.closeSide(); else if (replay) toLive(); else if (full && !document.fullscreenElement) full = false; else mute = true; }
     else if (by) { if (box?.contains(e.target as Node) && !(e.target as Element).closest(".of-card, .of-tools")) { e.preventDefault(); cam?.pan(...by, true); } }
@@ -250,7 +262,7 @@
     void tick().then(() => document.getElementById("of-leave")?.focus({ preventScroll: true }));
     return () => {
       clearTimeout(timer); clearTimeout(hiding); document.removeEventListener("visibilitychange", awake); void lock?.release(); cam?.fit();
-      void tick().then(() => { if (document.activeElement === document.body) document.getElementById("of-wall")?.focus({ preventScroll: true }); });
+      void tick().then(() => { if (document.activeElement === document.body) document.getElementById("of-view")?.focus({ preventScroll: true }); });
     };
   });
   // The view goes slowly to who starts, waits, stops or ends, one at a time and who needs you first, then back to the whole office.
@@ -280,21 +292,17 @@
 </script>
 
 {#snippet tools()}
-    <div class="of-tools" role="group" aria-label="View">
+    <div class="of-tools" role="group" aria-label="Office tools">
       <button type="button" class="btn-icon" id="of-all" aria-label="Everyone" title="Everyone" aria-expanded={store.peek === EVERYONE} onclick={() => (store.peek === EVERYONE ? store.closeSide() : store.openCard(EVERYONE))}><Icon name="users" /></button>
       <hr />
       <button type="button" class="btn-icon wide" aria-label="Zoom out" title="Zoom out" disabled={zoom[0] <= zoom[1]} onclick={() => cam?.zoom(-1)}><Icon name="minus" /></button>
       <button type="button" class="btn-icon wide" aria-label="Zoom in" title="Zoom in" disabled={zoom[0] >= zoom[2]} onclick={() => cam?.zoom(1)}><Icon name="plus" /></button>
       <button type="button" class="btn-icon" aria-label="Whole office" title="Whole office" aria-pressed={map?.kind === "tall" ? zoom[0] <= zoom[1] : undefined} onclick={whole}><Icon name="fit" /></button>
-      <hr />
-      <button type="button" class="btn-icon" aria-label="Lines between Bots" title="Lines between Bots" aria-pressed={lines} onclick={() => (lines = !lines)}><Icon name="links" /></button>
-      <button type="button" class="btn-icon" aria-label="Low power" title={still ? "Low power: animations are off on this device" : "Low power"} aria-pressed={calm} disabled={still} onclick={() => { saving = !saving; said = saving ? "Low power on: the office moves only when something changes" : "Low power off"; }}><Icon name="battery" /></button>
-      <button type="button" class="btn-icon" aria-label="Full screen" title="Full screen" aria-pressed={full} onclick={fullscreen}><Icon name="full" /></button>
-      <button type="button" class="btn-icon" id="of-wall" aria-label="Wall mode" title="Wall mode: for a second monitor, with nothing private" onclick={enterWall}><Icon name="wall" /></button>
+      <OfficeView bind:lines bind:saving {still} {full} sounds={(on) => { store.setOfficeSounds(on); if (on) chime.play("need"); else chime.close(); }} {fullscreen} wall={enterWall} />
     </div>
 {/snippet}
 
-<svelte:window onkeydown={keydown} onpointermove={(e) => { if (wall && (e.movementX || e.movementY)) stir(); }} />
+<svelte:window onclickcapture={() => { if (store.officeSounds) chime.wake(); }} onkeydown={keydown} onpointermove={(e) => { if (wall && (e.movementX || e.movementY)) stir(); }} />
 <svelte:document onvisibilitychange={() => { if (document.hidden) return; gap ??= Date.now(); refresh(); }} onfullscreenchange={() => { full = !!document.fullscreenElement; if (!full) wall = false; }} />
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions: the card has a button for files -->
@@ -426,8 +434,6 @@
   hr { width: 1px; margin: 6px 3px; border: 0; background: var(--line); } .of-tools .btn-icon:disabled { opacity: .4; cursor: default; }
   .of-note { position: absolute; top: 14px; left: 50%; translate: -50% 0; margin: 0; display: flex; align-items: center; gap: 8px; width: max-content; max-width: calc(100% - 28px); padding: 9px 14px; border-radius: var(--r-sm); background: var(--bg-raised); box-shadow: var(--float); font-size: var(--t-sm); font-weight: var(--w-med); }
   .of-tools [aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--fg); }
-  @container stage (max-width: 620px) { hr { display: none; } .of-tools { gap: 0; } } /* room for the zoom: pinching can't be the only way (WCAG 2.5.1) */
-  @container stage (max-width: 367px) { .of-tools .btn-icon { width: 38px; min-width: 0; } } /* eight in a row, still 44 px high */
   @media (max-width: 720px) { .of-need + .of-need, .of-need:has(+ .of-need) { padding-inline: 9px; gap: 6px; } .of-head:has(.of-need + .of-need) { column-gap: 5px; } .of-head { gap: 8px; padding: 4px 12px 4px 4px; } .of-head h1 { font-size: var(--t-xl); } .of-shift span, .of-back span, .of-past :is(span, :global(.ic)), .now { display: none; } .of-past { padding: 5px 12px; } }
   @media (pointer: coarse) { .of-need, .of-back { min-height: var(--tap); min-width: var(--tap); } }
   @media (forced-colors: active) { .bub { clip-path: none; border: 1px solid; } .nm, .of-sign, .of-tools { border: 1px solid; } .of-tools [aria-pressed="true"] { outline: 2px solid Highlight; } }

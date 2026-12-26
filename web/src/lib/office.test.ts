@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { at, jobs } from "./bridge.ts";
 import { botState } from "./store.svelte.ts";
-import { bubble, called, chatRuns, craft, crew, deptOf, DESKS, failures, handOn, heard, HOLD, inFull, lasting, links, LONG, looks, named, needs, noteRun, passage, places, seating, staff, STATES, turned, urgent, wake, whose, word, type Data, type Status } from "./office.ts";
+import { bubble, called, chatRuns, craft, crew, deptOf, DESKS, failures, festive, handOn, heard, HOLD, inFull, lasting, links, LONG, looks, named, needs, news, noteRun, passage, places, seating, staff, STATES, turned, urgent, wake, whose, word, type Data, type Status } from "./office.ts";
 import { sign } from "./officeart.ts";
 import { build, route, type Seat, type Place } from "./officemap.ts";
 import type { Bot, Day, Task } from "./types.ts";
@@ -253,4 +253,23 @@ test("the full staff has a desk each, in its own room, and a free way to it; the
     for (const a of map.seats) for (const [x, y] of route(map, a, map.seats[0])) assert.ok(x >= 0 && x <= map.w && y > 0 && y < map.h);
     map.doors.forEach((l, i) => l.forEach((x) => assert.ok(!map.seats.some((s) => s.band === i + 1 && s.desk < x + 12 && s.desk + 44 > x - 12), `${kind}: a door comes down on a desk`)));
   }
+});
+
+test("a sound: a new question before a job that is done, and never for what was already there, failed, hidden or only in a chat", () => {
+  const b = bot(), see = (tasks: Task[], cards: number[] = [], runs: Day["runs"] = [], bots = [b]) => ({ people: bots, bots, st: { a: { st: "idle", since: null, job: null, others: [], cards } as Status }, d: data([b], tasks, { runs }) });
+  const first = news(see([done()], [7])); assert.equal(first.ring, null);
+  const go = (...v: Parameters<typeof see>) => news(see(...v), first.marks).ring, late = { id: 2, finishedAt: T - 1000 };
+  assert.equal(go([done()], [7]), null); assert.equal(go([done()], [7, 9]), "need"); assert.equal(go([done()], [9]), "need");
+  assert.equal(go([done(), done(late)]), "done"); assert.equal(go([done(), done(late)], [9]), "need");
+  assert.equal(go([done(), done({ ...late, status: "failed" })]), null);
+  assert.equal(go([done(), done({ id: 2, finishedAt: T - 9000 })]), null, "older than the last one: a list read again");
+  assert.equal(go([done(), done(late)], [], [], []), null, "nobody on show");
+  assert.equal(go([done()], [], [{ bot: "a", run: 50, from: T - 4000, to: T - 1000, costUsd: null, thread: 1, failed: false }]), null, "an answer in a chat is no job");
+  assert.equal(news(see([], []), first.marks).marks.ask, 7, "an answered question doesn't make the next one older");
+});
+
+test("the tree is up from 8 December to 6 January, by the clock of who looks", () => {
+  const on = (m: number, d: number, h = 0, min = 0) => festive(new Date(2026, m - 1, d, h, min).getTime());
+  assert.deepEqual([on(12, 7, 23, 59), on(12, 8), on(12, 31), on(1, 1), on(1, 6, 23, 59), on(1, 7), on(7, 15), on(11, 30)], [false, true, true, true, true, false, false, false]);
+  for (const kind of ["wide", "tall"] as const) for (const need of [undefined, { development: 9 }]) assert.deepEqual(build(kind, need).things.filter((t) => t.fir).map((t) => t.name), ["plant"], "one, in the lounge, also with the full staff");
 });

@@ -1,0 +1,47 @@
+<script lang="ts">
+  // The Office's "View" menu (ADR 0030): what used to be icons without a name. A native popover, as ThreadMenu: the bar can't cut it.
+  import { store } from "../lib/store.svelte.ts";
+  import Icon from "./Icon.svelte";
+
+  let { lines = $bindable(), saving = $bindable(), still, full, sounds, fullscreen, wall }: { lines: boolean; saving: boolean; /** Animations are off on this device: low power stays on. */ still: boolean; full: boolean; sounds: (on: boolean) => void; fullscreen: () => void; wall: () => void } = $props();
+  let btn = $state<HTMLButtonElement>(), pop = $state<HTMLElement>();
+  const items = () => [...pop!.querySelectorAll<HTMLElement>("input:enabled, button")];
+  /** Under its button, or over it where the bar is at the bottom; always inside the window. */
+  function place(e: ToggleEvent) {
+    if (e.newState !== "open" || !btn || !pop) return;
+    const r = btn.getBoundingClientRect(), over = r.top > innerHeight / 2, wide = Math.min(320, innerWidth - 32);
+    Object.assign(pop.style, { width: `${wide}px`, left: `${Math.max(16, Math.min(r.right - wide, innerWidth - wide - 16))}px`, top: over ? "auto" : `${r.bottom + 6}px`, bottom: over ? `${innerHeight - r.top + 10}px` : "auto", maxHeight: `${(over ? r.top : innerHeight - r.bottom) - 18}px` });
+  }
+  function arrows(e: KeyboardEvent) {
+    const l = items(), i = l.indexOf(document.activeElement as HTMLElement), next = { ArrowDown: (i + 1) % l.length, ArrowUp: (Math.max(i, 0) - 1 + l.length) % l.length, Home: 0, End: l.length - 1 }[e.key];
+    if (next !== undefined) { e.preventDefault(); l[next].focus(); }
+  }
+  function go(act: () => void) { pop?.hidePopover(); act(); }
+</script>
+
+{#snippet item(icon: "links" | "battery" | "star" | "bell", id: string, label: string, note: string, on: boolean, set: (on: boolean) => void, off = false)}
+  <label class:off><Icon name={icon} /><span><span id="ofv-{id}">{label}</span>{#if note}<small id="ofv-{id}-d">{note}</small>{/if}</span>
+    <input type="checkbox" role="switch" aria-labelledby="ofv-{id}" aria-describedby={note ? `ofv-${id}-d` : undefined} checked={on} disabled={off} onchange={(e) => set(e.currentTarget.checked)} /></label>
+{/snippet}
+
+<button type="button" class="btn-icon" id="of-view" bind:this={btn} popovertarget="of-view-pop" aria-haspopup="dialog" aria-label="View" title="View"><Icon name="sliders" /></button>
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<div class="th-menu" id="of-view-pop" popover="auto" role="dialog" aria-label="View" tabindex="-1" bind:this={pop} onbeforetoggle={place} ontoggle={(e) => { if (e.newState === "open") items()[0].focus(); }} onkeydown={arrows}>
+  {@render item("links", "lines", "Lines between Bots", "", lines, (on) => (lines = on))}
+  {@render item("battery", "power", "Low power", still ? "Animations are off on this device" : "Moves only when something changes", still || saving, (on) => (saving = on), still)}
+  {@render item("star", "tree", "Seasonal decorations", "A tree in the lounge, 8 December to 6 January", store.officeTree, (on) => store.setOfficeTree(on))}
+  {@render item("bell", "sounds", "Sounds", "When one needs you, and when a job is done", store.officeSounds, sounds)}
+  <hr />
+  <button type="button" onclick={() => go(fullscreen)}><Icon name="full" /><span>{full ? "Leave full screen" : "Full screen"}</span></button>
+  <button type="button" onclick={() => go(wall)}><Icon name="wall" /><span>Wall mode<small>For a second monitor, with nothing private</small></span></button>
+</div>
+
+<style>
+  .th-menu { cursor: default; white-space: normal; }
+  label, .th-menu button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: var(--tap); padding: 6px 10px; border-radius: var(--r-sm); font-size: var(--t-md); text-align: left; cursor: pointer; }
+  label > span, .th-menu button > span { flex: 1; min-width: 0; }
+  small { display: block; font-size: var(--t-xs); color: var(--fg-dim); }
+  .th-menu :global(.ic) { width: 18px; height: 18px; margin: 0; }
+  :is(label, .th-menu button):hover { background: var(--bg-hover); } .off { cursor: default; } .off:hover { background: none; }
+  hr { height: 1px; margin: 6px 10px; border: 0; background: var(--line); }
+</style>

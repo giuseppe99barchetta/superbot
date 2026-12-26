@@ -24,7 +24,7 @@ const dot = (r: Paint, x: number, y: number, n: number, c: string) => { r(x - 1,
 
 export interface Walker { b: Body; at: Place; x: number; y: number; band: number; path: [number, number][] | null; face?: Face; i: number; spr?: Pic; top: number }
 interface Flight { a: Walker; b: Walker; color: string; t: number }
-export interface Scene { people: Body[]; st: Record<string, Status>; wires: Link[]; /** Who has the request you follow, or will: the others fade. */ team?: Set<string>; /** The Bot on Night Shift. */ night: string | null; light: Light; t: number; /** What the battery and the board show: the part left (null: not known), and the colour of who each waiting job is for. */ quota: number | null; queue: string[]; /** Who wrote to you, and you haven't read it. */ mail: string[] }
+export interface Scene { people: Body[]; st: Record<string, Status>; wires: Link[]; /** Who has the request you follow, or will: the others fade. */ team?: Set<string>; /** The Bot on Night Shift. */ night: string | null; light: Light; t: number; /** What the battery and the board show: the part left (null: not known), and the colour of who each waiting job is for. */ quota: number | null; queue: string[]; /** Who wrote to you, and you haven't read it. */ mail: string[]; /** The tree is up. */ tree: boolean }
 
 export class Stage {
   map!: Building;
@@ -59,7 +59,7 @@ export class Stage {
       if (w.at === to) return;
       Object.assign(w, walk ? { path: route(this.map, w.path ? { x: w.x, y: w.y, band: w.band } : w.at, to) } : { x: to.x, y: to.y }, { at: to, band: to.band });
     });
-    const key = JSON.stringify([s.light, s.night, Math.ceil((s.quota ?? 0) * 8), s.queue, s.mail, s.wires, [...s.team ?? "*"], this.calm, this.links, this.pick, s.people.map((b) => [b.id, b.name, b.color, b.shape, b.primary, s.st[b.id].st, s.st[b.id].on, this.#at[b.id].x, this.#at[b.id].y])]);
+    const key = JSON.stringify([s.light, s.night, Math.ceil((s.quota ?? 0) * 8), s.queue, s.mail, s.tree, s.wires, [...s.team ?? "*"], this.calm, this.links, this.pick, s.people.map((b) => [b.id, b.name, b.color, b.shape, b.primary, s.st[b.id].st, s.st[b.id].on, this.#at[b.id].x, this.#at[b.id].y])]);
     if (key !== this.#key) { this.#key = key; this.kick(); }
     this.onmove();
   }
@@ -120,7 +120,7 @@ export class Stage {
     const owner = new Map(Object.entries(this.#seat).map(([id, seat]) => [seat, this.who.get(id)!])), lit: [Seat, Walker, State][] = [], all: { y: number; f: () => void }[] = [];
     const board = boardOf(map.rooms.find((q) => q.id === "meeting")!), left = Math.ceil((s.quota ?? 0) * 8);
     s.queue.slice(0, 10).forEach((c, i) => { const x = board.x + 5 + (i % 5) * 13, y = board.y + (i > 4 ? 2 : 9); r(x, y, 10, 6, "#b9b4c2"); r(x, y, 10, 5, c); }); // the lower row first: on a phone the room's sign covers the other
-    for (const t of map.things) if (!t.seat || owner.has(t.seat)) all.push({ y: t.y, f: () => { r(t.x + 2, t.y - 1, t.w - 4, 2, "#1b182430"); put(furn(t.name), t.x, t.y - t.h); if (t.is === "#quota") r(t.x + 5, t.y - 4 - left, 8, left, left > 2 ? "#7fe3f2" : left > 1 ? "#ffc55c" : "#ff6b6b"); if (t.seat) this.#desk(t.seat, owner.get(t.seat)!, lit, beat, put, r); } });
+    for (const t of map.things) if (!t.seat || owner.has(t.seat)) all.push({ y: t.y, f: () => { r(t.x + 2, t.y - 1, t.w - 4, 2, "#1b182430"); const f = furn(t.fir && s.tree ? "tree" : t.name); put(f, t.x, t.y - f.height); if (t.is === "#quota") r(t.x + 5, t.y - 4 - left, 8, left, left > 2 ? "#7fe3f2" : left > 1 ? "#ffc55c" : "#ff6b6b"); if (t.seat) this.#desk(t.seat, owner.get(t.seat)!, lit, beat, put, r); } });
     for (const seat of map.seats) { const w = owner.get(seat); if (w && (w.at !== seat || w.path)) all.push({ y: seat.y - 1, f: () => put(furn("chair"), seat.x - 9, seat.y - 19) }); }
     for (const w of walkers) { this.#pose(w, beat); all.push({ y: w.y + (w.at.z && !w.path ? 6 : 0), f: () => { if (w.path || !w.at.desk) r(w.x - 8, w.y - 1, 16, 3, "#1b182440"); g.globalAlpha = near(w) ? 1 : .35; put(w.spr!, w.x - 16, w.top - FEET); g.globalAlpha = 1; } }); }
     all.sort((a, b) => a.y - b.y).forEach((x) => x.f());

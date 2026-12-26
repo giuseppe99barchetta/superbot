@@ -158,6 +158,16 @@ export function urgent(bots: Bot[], st: Record<string, Status>): Bot[] {
 const turn = (st: State): State => (resting(st) || ["waiting_user", "waiting_agent", "limited", "error", "completed"].includes(st) ? st : "working");
 export const turned = (was: Status | undefined, s: Status) => !resting(s.st) && turn(was?.st ?? "idle") !== turn(s.st);
 
+/** The newest question and the newest end so far. Both only grow, so a list read again, or a Bot no longer hidden, is no news. */
+export interface Marks { ask: number; end: number }
+/** What is worth a sound since `was`: a question to you, before a job that is done. A job is a task, as on the bookcase; one that failed is only seen. */
+export function news({ people, st, bots, d }: Pick<View, "people" | "st" | "bots" | "d">, was?: Marks): { marks: Marks; ring: "need" | "done" | null } {
+  const ends = d.now.ended.filter((j) => j.task !== null), marks = { ask: Math.max(was?.ask ?? 0, ...people.flatMap((b) => st[b.id].cards ?? [])), end: Math.max(was?.end ?? 0, ...ends.map((j) => j.end!)) };
+  return { marks, ring: !was ? null : marks.ask > was.ask ? "need" : ends.some((j) => j.st === "done" && j.end! > was.end && bots.some((b) => b.id === j.bot)) ? "done" : null };
+}
+/** From 8 December to 6 January there is a tree in the lounge. Only dates: which season it is here nobody knows. */
+export const festive = (t: number) => { const d = new Date(t), day = (d.getMonth() + 1) * 100 + d.getDate(); return day >= 1208 || day <= 106; };
+
 /** When time alone changes something next, in ms from now: a short word ends, "Just finished" too, or a minute passes. */
 export function wake(d: Data, st: Record<string, Status>): number {
   const ends = [...Object.values(d.doing).map((x) => x.was?.until ?? 0), ...d.tasks.map((k) => k.createdAt + SEND_FOR), ...Object.values(st).map((s) => (s.st === "completed" ? s.since! + DONE_FOR : s.until ?? 0))];

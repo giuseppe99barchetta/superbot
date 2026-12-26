@@ -1,6 +1,6 @@
 # 0030: The Office
 
-Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot; what failed; how long; unread replies; follow a request; wall mode; meetings; dismissing what failed; one person for each job). Status: proposed (prototype). Off by default.
+Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot; what failed; how long; unread replies; follow a request; wall mode; meetings; dismissing what failed; one person for each job), 2026-12-26 (the "View" menu, the tree, the sounds). Status: proposed (prototype). Off by default.
 
 ## Context
 
@@ -14,6 +14,11 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
 - **Only the development room codes**: elsewhere, changing files of any kind is called by the room's trade (server "configuring", homelab "automating", creative "designing", all others "writing"). The page decides it (`craft` in `lib/office.ts`); the server's word stays the same.
 - **Everything else was there already**: states, tasks, cards, limits. `lib/office.ts` turns them into one state for each Bot, first match wins: offline, needs you, in a meeting, at work, limit, failed, done, idle. It is a pure function, with tests.
 - **A passage of work is shown once, and only if it happened while you were looking.** After a lost connection or a page that slept, people are simply where they are now.
+- **What isn't used all the time is in a "View" menu, with its words** (2026-12-26; until then the bar had eight icons without a name): lines between Bots, low power, seasonal decorations, sounds, full screen, wall mode. Everyone, the zoom and the whole office stay in the bar. It is a native popover, so the bar can't cut it.
+  - **A tree in the lounge from 8 December to 6 January**, in the place of a plant, on unless you turn it off. Only dates: nothing says "winter", which isn't the same everywhere. It is a still piece of furniture and costs no frame; the replay goes by the date it shows.
+  - **Two sounds, off until you turn them on**: a new question to you, and a job that is done (a task, not an answer in a chat). What failed is only seen. Two short notes made by the browser, no file; one plays when you turn them on. One every 5 s at most: a question waits for its turn, a finished job doesn't. Mute in the replay, on a hidden page, and for what happened while there was no connection. In wall mode they sound: they tell nothing private.
+  - **No sound without a gesture**: until you turn them on no audio system is made, and after a reload the browser may want a tap first; until then the office is silent and says nothing of it. Reduce Motion doesn't touch them: they are a choice of their own.
+  - The tree and the sounds are remembered on this device; lines and low power last until you leave, as before.
 - **Canvas 2D, drawn from code**: people, furniture and rooms are ours, there is no image file. Words are HTML, so they can be read, zoomed and spoken. Pan and zoom are CSS transforms.
 - **It draws only when needed**: 30 frames a second while somebody walks, 8 while somebody works, 2 when all rest, none when hidden, closed, offline or in low power.
 - **Rooms come from the Bot's name and the primary flag**, so new or renamed Bots find a desk. No match: the open space.

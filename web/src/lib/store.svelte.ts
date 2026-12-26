@@ -360,6 +360,11 @@ export class Store {
   }
   compact = $state(ls.get("density") === "compact");
   taskAlerts = $state(ls.get("taskAlerts") === "on");
+  /** The Office's choices, for this device only. */
+  officeTree = $state(ls.get("officeTree") !== "off");
+  setOfficeTree(on: boolean) { this.officeTree = on; ls.set("officeTree", on ? null : "off"); }
+  officeSounds = $state(ls.get("officeSounds") === "on");
+  setOfficeSounds(on: boolean) { this.officeSounds = on; ls.set("officeSounds", on ? "on" : null); }
   setTaskAlerts(on:boolean) { this.taskAlerts=on; ls.set("taskAlerts",on?"on":null); }
   pins = $state<{ bot: string; id: number }[]>([]);
   target = $state<{ bot: string; id: number } | null>(null);

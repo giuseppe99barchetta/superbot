@@ -9,7 +9,7 @@ export type Light = "day" | "dusk" | "night";
 export interface Place { room: RoomId; band: number; x: number; y: number; via: number; desk?: number; top?: number; spot?: boolean; face?: Face; sit?: boolean; up?: boolean; mug?: boolean; z?: number; low?: number }
 export type Seat = Place & { desk: number; top: number };
 interface Room { id: RoomId; band: number; X: number; Y: number; W: number; H: number; /** Where its floor begins. */ F: number; name: string; floor: string; paint: string }
-interface Thing { name: string; x: number; y: number; w: number; h: number; seat?: Seat; is?: ThingId }
+interface Thing { name: string; x: number; y: number; w: number; h: number; seat?: Seat; is?: ThingId; /** A tree stands in its place in the season. */ fir?: boolean }
 /** The things that tell something (lib/officethings.ts). As a card's id they can't be taken for a Bot. */
 export type ThingId = "#queue" | "#quota" | "#system" | "#next" | "#backup" | "#done" | "#meeting";
 export interface Spot { id: ThingId; x: number; y: number; w: number; h: number }
@@ -41,7 +41,7 @@ export function build(kind: Kind, need?: Partial<Record<RoomId, number>>): Build
       const put = (name: string, dx: number, dy: number, is?: ThingId) => things.push({ name, x: dx < 0 ? r.X + r.W + dx : r.X + dx, y: r.F + dy, w: 0, h: 0, is });
       const spot = (dx: number, dy: number, o: Partial<Place>) => spots.push({ room: id, spot: true, band, x: r.X + dx, y: r.F + dy, ...o, via: r.X + (o.via ?? dx) });
       if (id === "lounge") { const m = r.W / 2 - 4;
-        put("bar", m - 64, 10); put("arcade", m + 12, 14); put("plant", m + 40, 12); put("sofa", m - 62, 57); put("beanbag", m + 14, 58); put("beanbag", m + 46, 56);
+        put("bar", m - 64, 10); put("arcade", m + 12, 14); put("plant", m + 40, 12); things.at(-1)!.fir = true; put("sofa", m - 62, 57); put("beanbag", m + 14, 58); put("beanbag", m + 46, 56);
         if (r.W > 200) { put("shelf", 34, 8); put("lamp", -56, 12); put("cactus", -34, 12); }
         spot(m - 46, 53, { sit: true, z: 1 }); spot(m - 14, 53, { sit: true, z: 1, low: 16 }); spot(m + 27, 53, { sit: true, z: 1 }); spot(m + 59, 53, { sit: true, z: 1, low: 16 }); spot(m - 41, 24, { mug: true, up: true, via: m - 72 }); if (r.W > 200) spot(-46 + r.W, 26, { mug: true, up: true }); else spot(m - 9, 24, { mug: true, up: true, via: m + 8 }); spot(m + 24, 27, { face: "back", up: true, via: m + 8 });
       } else if (id === "meeting") { const m = r.W / 2 + 4, d = h === 8 ? 12 : 0;
