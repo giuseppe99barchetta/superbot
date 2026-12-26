@@ -44,7 +44,7 @@ export function build(kind: Kind, staffed = false): Building {
       if (id === "lounge") { const m = r.W / 2 - 4;
         put("bar", m - 64, 10); put("arcade", m + 12, 14); put("plant", m + 40, 12); things.at(-1)!.corner = true; put("sofa", m - 62, 57); put("beanbag", m + 14, 58); put("beanbag", m + 46, 56);
         if (r.W > 200) { put("shelf", 34, 8); put("lamp", -56, 12); put("cactus", -34, 12); }
-        spot(m - 46, 53, { sit: true, z: 1 }); spot(m - 14, 53, { sit: true, z: 1, low: 16 }); spot(m + 27, 53, { sit: true, z: 1 }); spot(m + 59, 53, { sit: true, z: 1, low: 16 }); spot(m - 41, 24, { mug: true, up: true, via: m - 72 }); if (r.W > 200) spot(-46 + r.W, 26, { mug: true, up: true }); else spot(m - 9, 24, { mug: true, up: true, via: m + 8 }); spot(m + 24, 27, { face: "back", up: true, via: m + 8 });
+        spot(m - 46, 53, { sit: true, z: 1 }); spot(m - 14, 53, { sit: true, z: 1, low: 16 }); spot(m + 27, 53, { sit: true, z: 1 }); spot(m + 59, 53, { sit: true, z: 1, low: 16 }); spot(m - 41, 24, { mug: true, up: true, via: m - 72 }); if (r.W > 200) spot(-46 + r.W, 26, { mug: true, up: true }); else if (!staffed) /* too close for two names where the whole office is small */ spot(m - 9, 24, { mug: true, up: true, via: m + 8 }); spot(m + 24, 27, { face: "back", up: true, via: m + 8 });
       } else if (id === "meeting") { const m = r.W / 2 + 4, d = h === 8 ? 12 : 0;
         const b = boardOf(r); tells.push({ id: "#queue", x: b.x - 1, y: b.y - 1, w: b.w + 2, h: b.h + 2 });
         put("seat", m - 26, 24 + d); put("seat", m + 8, 24 + d); put("table", m - 32, 54 + d, "#meeting"); put("seat", m - 54, 48 + d); put("seat", m + 36, 48 + d); put("plant", -24, 12);

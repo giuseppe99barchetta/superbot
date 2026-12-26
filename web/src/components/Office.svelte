@@ -160,7 +160,7 @@ import { past, periods, type Past } from "../lib/replay.ts";
     for (const w of stage?.who.values() ?? []) {
       const el = li[w.b.id], down = !!w.path || !w.at.desk;
       if (!el) continue;
-      for (const [k, v] of [["--x", w.x + EDGE], ["--y", w.y + EDGE], ["--drop", down ? 1 + (small && !w.path ? w.at.low ?? 0 : 0) : tiny && map!.seats.indexOf(w.at as Seat) % 2 > 0 /* two rows of names where the next ones would touch */ ? 29 : 14]] as const) el.style.setProperty(k, String(v));
+      for (const [k, v] of [["--x", w.x + EDGE], ["--y", w.y + EDGE], ["--drop", down ? 1 + (small && !w.path ? w.at.low ?? 0 : 0) : tiny && map!.seats.indexOf(w.at as Seat) % 2 > 0 /* two rows of names where the next ones would touch */ ? 14 + (plan ? 18 / cam.s /* as high as a name is on the screen */ : 15) : 14]] as const) el.style.setProperty(k, String(v));
       el.toggleAttribute("data-quiet", !!w.b.stays); // the pointer, the focus and a tap show it
        el.toggleAttribute("data-spot", !w.at.desk); el.toggleAttribute("data-walk", !!w.path); el.toggleAttribute("data-up", !!w.at.up && !w.path);
     }

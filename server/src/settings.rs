@@ -119,7 +119,7 @@ pub fn get_in(c: &rusqlite::Connection, key: &str) -> rusqlite::Result<i64> {
     Ok(in_force(find(key).expect("listed setting"), db::kv_in(c, &format!("set:{key}"))?).0)
 }
 
-/// How many people of each Bot are always in the Office; 0: only who works (`office_staff` is off).
+/// How many people each Bot has in the Office, also with no job; 0: only who works (`office_staff` is off).
 /// Without a cap for each Bot how many may work depends on the machine at that moment: 3 stand for it, and one more comes with its job.
 pub fn staff(db: &Db) -> i64 {
     match (get(db, "office_staff"), get(db, "max_workers_per_bot")) {
