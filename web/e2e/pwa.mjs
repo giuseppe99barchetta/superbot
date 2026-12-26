@@ -214,8 +214,8 @@ const sections = {
     ok(await within(20_000, async () => { const b = await right(); return b && ["t0000004", "t0000005"].every((id) => b.find((x) => x.id === id).unread); }) !== null, "two Bots answered: the icon has the unread chats");
     await push({ k: "reply", chat: "t0000004" }); await push({ k: "approval", chat: "t0000004" }); await push({ k: "reply", chat: "t0000005" }); await push({ k: "failed", task: 7 });
     await within(20_000, () => p.context().serviceWorkers()[0].evaluate(() => self.told === 4)); await sleep(300); // counted by the worker: Chrome forgets a notification that is being shown while the list is read
-    ok((await tags()) === "approval-t0000004,failed-7,reply-t0000004,reply-t0000005", "four notifications");
-    ok((await p.context().serviceWorkers()[0].evaluate(() => self.badges.length)) === 0 && await right(), "with the app in view the worker leaves the icon to it");
+    ok((await tags()) === "approval-t0000004,failed-7,reply-t0000004,reply-t0000005", `four notifications: ${await tags()}`);
+    ok((await p.context().serviceWorkers()[0].evaluate(() => self.badges.length)) === 0 && (await within(5000, right)) !== null, "with the app in view the worker leaves the icon to it");
     await chat(p, "Sysadmin");
     ok(await within(15_000, async () => (await tags()) === "failed-7,reply-t0000005" && (await right())) !== null, "chat read: only its notifications go, and the icon follows");
     await p.goBack(); await sleep(500);

@@ -36,6 +36,8 @@ const br = await chromium.launch({ args: ["--use-fake-device-for-media-stream", 
 const LONG = "a-very-long-file-name-that-never-seems-to-end-at-all-2026.pdf";
 const file = (name) => ({ name, mimeType: name.endsWith("png") ? "image/png" : "application/pdf", buffer: PNG });
 const raw = /Attachment:|File path:/;
+// Sizes are read once nothing moves: in the sliding chat a 44 px button measures 43.99998.
+const still = (p) => p.evaluate(() => Promise.all(document.getAnimations().filter((a) => a.effect.getComputedTiming().endTime !== Infinity).map((a) => a.finished.catch(() => {}))));
 
 for (const [W, H, phone, theme] of [[1440, 900, false, "light"], [1440, 900, false, "dark"], [390, 844, true, "light"], [390, 844, true, "dark"], [320, 568, true, "light"]]) {
   const tag = `${W} ${theme}`, at = Date.now();
@@ -64,7 +66,7 @@ for (const [W, H, phone, theme] of [[1440, 900, false, "light"], [1440, 900, fal
     await chips.nth(5).waitFor();
     ok(await box.inputValue() === "" && await send.isEnabled(), `${tag}: only files: the field is empty and Send is on`, await box.inputValue());
     await fits("six files"); await shot("chat-six");
-    const size = await chips.first().locator("button").boundingBox();
+    await still(p); const size = await chips.first().locator("button").boundingBox();
     ok(!phone || (size.width >= 44 && size.height >= 44), `${tag}: ✕ is at least 44px`, size);
     ok((await chips.nth(1).locator(".n").boundingBox()).width <= 201, `${tag}: a long name is cut at 200px`);
     await box.pressSequentially("  two  spaces"); await p.keyboard.press("Shift+Enter"); await p.keyboard.type("second ");
