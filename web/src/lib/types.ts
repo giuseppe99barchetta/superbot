@@ -292,6 +292,7 @@ export interface StateResponse {
   voice?: boolean; // the server can write down what you say; an older server leaves it out
   office?: boolean; // the Office is on (Settings); an older server leaves it out
   staff?: number; // how many people of each Bot are always in it, 0: only who works; an older server leaves it out
+  feeder?: { at: number | null } | null; // the feeder of the Office's cats and its last meal (ms), null: none is connected; an older server leaves it out
   meeting?: MeetingAt | null; // the one at work; an older server leaves it out
 }
 
@@ -416,6 +417,7 @@ export type ServerEvent =
   | { type: "projects" }
   | { type: "pending" }
   | { type: "night" }
+  | { type: "meal"; at: number } // a real feeder gave one (ADR 0030)
   | ({ type: "meeting"; state: MeetingRow["state"]; auto?: MeetingRow["auto"] } & MeetingAt)
   | { type: "ping" } // every 30 s: the stream is alive
   | { type: "resync" };

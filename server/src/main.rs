@@ -323,6 +323,7 @@ async fn main() {
         .route("/secrets/{name}/ask", post(secrets::ask))
         .route("/approve", post(approve))
         .route("/approved", get(approved))
+        .route("/office/feeder", post(new_feeder).delete(delete_feeder))
         .route("/version", get(version))
         .route("/update", get(update_state).post(update_start))
         .route("/update/ask", post(update_ask))
@@ -340,6 +341,7 @@ async fn main() {
         .nest("/api", api)
         // Webhooks: behind the Host check, outside the login (not under /api/): the token is the credential.
         .route("/hooks", post(webhook::by_bearer))
+        .route("/hooks/meal", post(webhook::meal))
         .route("/hooks/{token}", post(webhook::by_path))
         .fallback(get(web))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
@@ -620,6 +622,7 @@ async fn state(State(app): State<AppState>, Extension(User(user)): Extension<Use
         "meeting": app.meeting().filter(|_| user).map(|m| json!({ "id": m.id, "turn": m.turn, "turns": m.turns, "auto": m.auto })),
         "office": settings::get(&app.db, "office") == 1,
         "staff": settings::staff(&app.db),
+        "feeder": app.db.feeder().filter(|_| user),
         "voice": user && stt::command().is_some(),
     }))
 }
@@ -1982,6 +1985,21 @@ async fn delete_webhook(State(app): State<AppState>, Path(id): Path<String>) -> 
     if let Some(r) = w["routineId"].as_str().and_then(|r| app.db.routine(r)) {
         app.push_routine(&r.bot_id, &r.id);
     }
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// The token of the Office's feeder (`POST /hooks/meal`), shown once: the first one, or a new one in place of the old. Only the user, as for a webhook.
+async fn new_feeder(State(app): State<AppState>, Extension(user): Extension<User>) -> Res<Response> {
+    user_only(user)?;
+    let token = app.db.new_feeder().map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't save: {e}")))?;
+    app.send(json!({ "type": "settings" }));
+    Ok((StatusCode::CREATED, [(header::CACHE_CONTROL, "no-store")], Json(json!({ "path": "/hooks/meal", "token": token }))).into_response())
+}
+
+async fn delete_feeder(State(app): State<AppState>, Extension(user): Extension<User>) -> Res {
+    user_only(user)?;
+    app.db.delete_feeder().map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't save: {e}")))?;
+    app.send(json!({ "type": "settings" }));
     Ok(Json(json!({ "ok": true })))
 }
 

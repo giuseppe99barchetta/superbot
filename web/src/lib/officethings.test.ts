@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { at, jobs } from "./bridge.ts";
 import { hhmm } from "./format.ts";
-import { absence, due, milestones, system, things, tightest, trophy, type Around } from "./officethings.ts";
+import { absence, due, eats, MEAL, milestones, system, things, tightest, trophy, type Around } from "./officethings.ts";
 import { byProject, type View } from "./office.ts";
 import { past } from "./replay.ts";
 import type { Bot, Health, Limits, Routine, Task } from "./types.ts";
@@ -20,6 +20,12 @@ test("nothing known: each says so, and none raises its voice", () => {
   const x = all(view(), { board: false, health: null, limits: {}, plans: null });
   assert.deepEqual(Object.values(x).map((t) => t.label), ["Queue: unknown", "Usage: unknown", "System: unknown", "Routines: unknown", "Backup: unknown", "Finished: unknown", "Meeting: unknown"]);
   assert.ok(Object.values(x).every((t) => !t.alert && !t.rows.length && t.none)); assert.equal(Object.keys(x).length, 7);
+});
+test("the cats eat only while a real feeder's meal is just given", () => {
+  assert.deepEqual([eats(null, T), eats({ at: null }, T), eats({ at: T }, T), eats({ at: T + 1000 }, T), eats({ at: T - MEAL + 1 }, T), eats({ at: T - MEAL }, T)], [false, false, true, true, true, false]);
+  const x = (cats: Around["cats"], v = view()) => all(v, { cats })["#cats"];
+  assert.deepEqual([x(undefined), x({ feeder: { at: T }, eat: true }, view([], { past: {} } as Partial<View>))], [undefined, undefined], "off, or looking back");
+  assert.deepEqual([x({ feeder: null, eat: false }).label, x({ feeder: { at: null }, eat: false }).label, x({ feeder: { at: T - H }, eat: false }).label, x({ feeder: { at: T }, eat: true }).label], ["No feeder connected", "No meal yet", "Last meal: 11:00", "The cats are eating"]);
 });
 test("an update that isn't installed is a parcel, with what it brings; without one there is none", () => {
   const commits = Array.from({ length: 12 }, (_, i) => ({ sha: `${i}`, subject: `Change ${i}` })), fresh = { available: true, tip: "f", count: 12, commits, checked_at: T }, state = { phase: "idle" as const, commit: null }, x = (u: Around["update"], v = view()) => all(v, { update: u })["#update"];

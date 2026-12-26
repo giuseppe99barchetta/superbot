@@ -102,8 +102,15 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
 - **The queue can be told what to do** from the card of the board: "Move to top" (`POST /api/tasks/:id/top`, only the user) and "Cancel" before a job starts. Both do nothing to a job that has started meanwhile: they say so. What a job waits for moves up with it; what waits for it is cancelled with it, and the button says how many.
 - **Two more choices in the View menu, off until you turn them on, each for its device.** "Projects": a row with the projects at work; the one you tap keeps lit only who works on it, until the next tap, also looking back. "While you were away": after half an hour away or more, one card with what needs you, what failed and what was finished since you left. It uses the replay's data (ADR 0034), comes once for each absence, never over a card you opened, and not at all if nothing happened. No model is called.
 
+- **Cats, off until you turn them on in the View menu, each for its device** (2026-12-26). Two, in the home lab: they sleep on their cushions, and eat only when a real feeder gave a meal. Nothing else moves them.
+  - **A generic way in**: `POST /hooks/meal` with a token of its own as Bearer, never in the URL, so no proxy logs it. Whatever runs your feeder can call it; nothing in here knows which one it is. It answers before the login like the webhooks (ADR 0014), with the same Host check and the same brake on wrong tokens, reads no body and starts nothing: no Bot, routine, message or model call.
+  - **The token** is made in Settings by the user only, shown once, and kept as its SHA-256 in the table `feeder` (one row, with the time of the last meal), which an older version ignores. A new one stops the old one; "Disconnect" removes both the token and the meal.
+  - **They eat for two minutes** from the time the server got the request: the feeder tells that it gave a meal, not for how long it lasts. With no feeder, or no meal, they sleep, and the feeder's card says so. The page learns of a meal from the live updates (`meal`, only a time) and from `/api/state`.
+  - The feeder is one more thing of the rooms, there only with the cats: "Last meal: 08:00". Looking back there are no cats, as past meals aren't kept, and none on the postcard.
+
 ## Limits
 
+- A meal is trusted: who has the token can tell one that wasn't. A request that comes late, or is sent again, makes them eat then.
 - Typing while a job ends closes the note under your fingers: the words stay in the card, to be sent as a message from the chat.
 - With the keyboard open on a phone the card takes the whole stage. Tried in Chromium with a shorter window, not on a real iPhone.
 - On a small screen the names are cut to the first one, and where two lines don't fit the role is only in the card.

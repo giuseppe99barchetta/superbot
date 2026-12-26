@@ -6587,6 +6587,55 @@ fn a_webhook_starts_its_routine_with_the_payload_fenced() {
     assert!(s.read("stderr").contains(": 202 queued") && s.read("stderr").contains("webhook: 1 unknown tokens from 1 addresses"));
 }
 
+/// The feeder of the Office's cats: its token tells a meal and does nothing else, and no other token tells one.
+#[test]
+fn a_meal_is_told_with_the_feeders_token_and_starts_no_work() {
+    let dir = new_dir();
+    std::fs::write(dir.join("stderr"), "").unwrap();
+    let s = Server::with(dir, &[("AUTH_PASSWORD", "pw")]);
+    let bot = bot_auth(&s);
+    let a = s.primary();
+    s.hook(&s.routine(&a), TOKEN, None);
+    let host = format!("127.0.0.1:{}", s.port);
+    let meal = |token: &str| s.send("POST", "/hooks/meal", &host, &[("Authorization", &format!("Bearer {token}"))], b"SECRET-MARKER-body").0;
+    let feeder = || s.json("GET", "/api/state", Value::Null)["feeder"].clone();
+    assert_eq!((meal(TOKEN), feeder()), (404, Value::Null), "none is connected, and a webhook's token isn't one");
+    for method in ["POST", "DELETE"] {
+        assert_eq!(s.http_as(method, "/api/office/feeder", &bot, Value::Null).0, 403, "{method}");
+    }
+    let new = || {
+        let (code, made) = s.http("POST", "/api/office/feeder", Value::Null);
+        assert_eq!(code, 201, "{made}");
+        serde_json::from_str::<Value>(&made).unwrap()["token"].as_str().unwrap().to_string()
+    };
+    let old = new();
+    assert_eq!((old.len(), feeder()), (64, json!({ "at": null })));
+    let seen = updates(&s);
+    let (messages, runs, t) = (s.count("SELECT count(*) FROM messages"), s.runs(&a).len(), db_now());
+    assert_eq!(meal(&old), 200);
+    let at = feeder()["at"].as_i64().unwrap();
+    assert!((t..=db_now()).contains(&at));
+    until("the news of the meal", || seen.lock().unwrap().iter().any(|e| e["type"] == "meal" && e["at"] == at));
+    let told: Value = serde_json::from_str(&s.http_as("GET", "/api/state", &bot, Value::Null).1).unwrap();
+    assert_eq!((told["office"].is_boolean(), &told["feeder"]), (true, &Value::Null), "a Bot isn't told");
+    // Nothing starts: no message, task or run of a routine.
+    assert_eq!((s.count("SELECT count(*) FROM messages"), s.count("SELECT count(*) FROM tasks"), s.count("SELECT count(*) FROM routine_runs"), s.runs(&a).len()), (messages, 0, 0, runs));
+
+    // It opens nothing else, is refused in a URL and from an unknown Host, and only its hash is kept.
+    assert_eq!(s.post_hook(&old, &[], "{}").0, 404);
+    assert_eq!(s.http_as("GET", "/api/state", &format!("Bearer {old}"), Value::Null).0, 401);
+    assert_eq!(s.send("POST", "/hooks/meal", "attacker.example", &[("Authorization", &format!("Bearer {old}"))], b"").0, 403);
+    assert!(!std::fs::read(s.dir.join("data/app.sqlite")).unwrap().windows(64).any(|w| w == old.as_bytes()), "the token is in the database");
+    // A new token: the old one stops, the last meal stays. Disconnected: neither works.
+    let token = new();
+    assert_eq!((feeder(), meal(&old)), (json!({ "at": at }), 404));
+    assert_eq!(meal(&token), 200);
+    assert_eq!(s.http("DELETE", "/api/office/feeder", Value::Null).0, 200);
+    assert_eq!((meal(&token), feeder()), (404, Value::Null));
+    let out = format!("{:?}{}", seen.lock().unwrap(), s.read("stderr"));
+    assert!(!out.contains(&old) && !out.contains(&token) && !out.contains("SECRET-MARKER"), "{out}");
+}
+
 /// AC2: behind the Host check, outside the login; the API still needs it.
 #[test]
 fn webhooks_answer_only_known_hosts_and_need_no_login() {

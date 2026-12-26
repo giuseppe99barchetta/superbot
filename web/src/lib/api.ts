@@ -156,6 +156,9 @@ export const putSettings = (body: Record<string, number | boolean | null>) => ap
 export const screenOn = (bot: string) => fetch(`/api/bots/${q(bot)}/screen/preview`).then((r) => r.ok && !!r.headers.get("content-type")?.startsWith("image/"), () => false);
 export const getScreen = (bot: string) => api<{ url: string }>("GET", `/api/bots/${q(bot)}/screen`);
 /** The server may fetch origin/main first (at most once an hour): no short timeout. */
+/** The token of the cats' feeder, shown once; again: a new one in place of the old. */
+export const newFeeder = () => api<{ path: string; token: string }>("POST", "/api/office/feeder");
+export const deleteFeeder = () => api("DELETE", "/api/office/feeder");
 export const getVersion = () => api<VersionView>("GET", "/api/version");
 export const getUpdate = () => get<UpdateState>("/api/update");
 /** `expect`: the full sha of origin/main the user saw. Only the user, logged in. */

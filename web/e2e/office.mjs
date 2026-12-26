@@ -1,5 +1,5 @@
 // The Office (ADR 0030): mock API + SSE over the built app, an invented team. Needs `npm run build`; Playwright via env PW, axe-core via env AXE (optional). Screenshots to $SHOTS.
-// Run: node e2e/office.mjs [states|failed|dismiss|since|mail|again|looks|small|relay|live|calm|lost|leak|quiet60|names|asks|trades|reach|card|answer|twice|both|write|files|long|screen|phone|typing|touch|fill|menu|replay|past|things|wrong|many|staff|style|faces|cast|fourth|people|cars|rush|follow|meeting|wall|changes|hand|view|queue|away|projects|parcel|sounds|postcard|milestones|blink|cpu ...]   (none = all; cpu goes last, alone)
+// Run: node e2e/office.mjs [states|failed|dismiss|since|mail|again|looks|small|relay|live|calm|lost|leak|quiet60|names|asks|trades|reach|card|answer|twice|both|write|files|long|screen|phone|typing|touch|fill|menu|replay|past|things|wrong|many|staff|style|faces|cast|fourth|people|cars|rush|follow|meeting|wall|changes|hand|view|queue|away|projects|parcel|cats|sounds|postcard|milestones|blink|cpu ...]   (none = all; cpu goes last, alone)
 // To look at it yourself: node e2e/office.mjs serve   (one address for each scenario, until Ctrl+C)
 import http from "node:http"; import fs from "node:fs"; import path from "node:path"; import { execFileSync } from "node:child_process";
 const args = process.argv.slice(2), dist = new URL("../dist/", import.meta.url).pathname, shots = process.env.SHOTS ?? "shots";
@@ -99,7 +99,7 @@ function world(name = "day") {
     if (u === "/api/events") { if (w.down) return r.writeHead(502).end(); r.writeHead(200, { "content-type": "text/event-stream" }); r.write(":\n\n"); w.sse.add(r); r.on("close", () => w.sse.delete(r)); return; }
     if (u.startsWith("/api/") && w.down) return json(r, { error: "down" }, 502);
     if (u === "/api/session") return json(r, { password: true, ok: true });
-    if (u === "/api/state") return json(r, { me: { name: "Ann" }, harnesses: w.harnesses, defaultHarness: "claude", bots: w.bots.map(w.view), paused: w.paused, office: w.office, staff: w.staff ?? 0, meeting: w.meeting ?? null });
+    if (u === "/api/state") return json(r, { me: { name: "Ann" }, harnesses: w.harnesses, defaultHarness: "claude", bots: w.bots.map(w.view), paused: w.paused, office: w.office, staff: w.staff ?? 0, feeder: w.feeder ?? null, meeting: w.meeting ?? null });
     if (u === "/api/meetings") return json(r, { meetings: w.talks ?? [] });
     if (u.startsWith("/api/meetings/")) { const m = w.talks?.find((x) => x.id === +u.split("/")[3]); if (w.late) return void setTimeout(() => json(r, m), w.late); return m ? json(r, m) : json(r, { error: "x" }, 404); }
     if (u === "/api/tasks") return json(r, w.tasks);
@@ -109,6 +109,7 @@ function world(name = "day") {
     if (/^\/api\/tasks\/\d+$/.test(u)) { const t = w.tasks.find((x) => x.id === +u.split("/")[3]); return t ? json(r, { ...t, result: "Done.", usage: null, changes: !!t.repo || t.continues === 403 }) : json(r, { error: "x" }, 404); }
     if (u === "/api/day" && (url.searchParams.has("activity") ? w.unread : w.noday)) return json(r, { error: "x" }, 500);
     if (u === "/api/day") return json(r, { runs: w.runs, cards: w.cards, activity: url.searchParams.has("activity") ? w.tasks.filter((t) => t.startedAt).flatMap((t) => [[t.id, "thinking", t.startedAt], [t.id, t.kind === "review" ? "reading" : "coding", t.startedAt + 2 * MIN], ...(t.finishedAt ? [[t.id, "end", t.finishedAt]] : [])]) : undefined });
+    if (u === "/api/office/feeder") { w.feeder = q.method === "DELETE" ? null : { at: w.feeder?.at ?? null }; w.send({ type: "settings" }); return json(r, q.method === "DELETE" ? { ok: true } : { path: "/hooks/meal", token: "ab".repeat(32) }, q.method === "DELETE" ? 200 : 201); }
     if (u === "/api/version") return json(r, { commit: "a1b2c3d", update: w.fresh ?? null, state: null });
     if (u === "/api/update") return json(r, { phase: "idle", commit: null, armed: w.armed });
     if (u === "/api/milestones") return w.nomiles ? json(r, { error: "x" }, 500) : json(r, w.miles ?? { jobs: { count: 37, marks: [100, 500, 1000, 5000].map((n) => ({ n, at: null })) }, reviews: { count: 0, marks: [10, 50, 100].map((n) => ({ n, at: null })) } });
@@ -161,7 +162,7 @@ async function open(name, vp = WIDE, { scheme = "dark", calm = false, init, ...o
   return { p, w, end: async () => { await c.close(); w.stop(); } };
 }
 /** What the "View" menu has: opened for it, and closed again. */
-const VIEW = { "Lines between Bots": "switch", "Names and roles": "switch", Projects: "switch", "While you were away": "switch", "Low power": "switch", "Seasonal decorations": "switch", Sounds: "switch", "Today's postcard": "button", "Full screen": "button", "Leave full screen": "button", "Wall mode": "button" }, viewPop = (p) => p.locator("#of-view-pop");
+const VIEW = { "Lines between Bots": "switch", "Names and roles": "switch", Projects: "switch", "While you were away": "switch", "Low power": "switch", "Seasonal decorations": "switch", Cats: "switch", Sounds: "switch", "Today's postcard": "button", "Full screen": "button", "Leave full screen": "button", "Wall mode": "button" }, viewPop = (p) => p.locator("#of-view-pop");
 const inView = async (p, n) => { if (!(await viewPop(p).isVisible())) await p.locator("#of-view").click(); return viewPop(p).getByRole(VIEW[n], { name: new RegExp(`^${n}`) }); };
 const tool = async (p, n) => { if (!VIEW[n]) return p.getByRole("button", { name: n, exact: true }).click(); await (await inView(p, n)).click(); if (VIEW[n] === "switch") await viewPop(p).evaluate((e) => e.hidePopover()); }, frames = (p) => p.evaluate(() => spy.frames), bot = (p, id) => p.locator(`li[data-id="${id}"] .bot`), state = (p, id) => bot(p, id).getAttribute("data-st");
 const shot = (p, n) => p.screenshot({ path: `${shots}/${n}.png` });
@@ -944,6 +945,28 @@ async function cpu() {
 G.blink = async () => { const { p, end } = await open("day");
   const [off, seen] = await bot(p, "dev").evaluate(async (e) => { e.click(); await new Promise((r) => setTimeout(r, 0)); const l = [...document.querySelectorAll('.of-card [aria-disabled="true"]')]; return [l.length, l.map((b) => getComputedStyle(b).opacity)]; });
   ok(off > 0 && seen.every((o) => o === "1"), "a card that opens doesn't blink its buttons", seen); await end(); };
+/** The cats: off until you turn them on; asleep, and they eat only after a meal of a real feeder. */
+G.cats = async () => { const on = `localStorage.setItem("officeCats", "on")`;
+  await each(LOOKS, async ([vp, scheme]) => {
+    const { p, w, end } = await open("known", vp, { scheme }), n = `cats, ${vp.width} ${scheme}`, box = p.locator('li[data-thing="#cats"] .thing'), c = card(p), says = async () => (await box.innerText()).trim();
+    const drawn = () => p.evaluate(() => document.querySelector(".of-world canvas").toDataURL()), meal = (ago = 0) => { w.feeder = { at: Date.now() - ago }; w.send({ type: "meal", at: w.feeder.at }); };
+    await tool(p, "Low power"); await wait(400); const bare = await drawn(); meal(); await wait(400); ok(!(await box.count()) && (await drawn()) === bare, `${n}: off by default, also with a meal`);
+    w.feeder = null; w.send({ type: "settings" }); await wait(300); await tool(p, "Cats"); await box.waitFor(); await wait(300); const asleep = await drawn(); ok(asleep !== bare && (await says()) === "No feeder connected", `${n}: on, they are there and asleep`, await says());
+    await box.click(); await c.getByRole("button", { name: "Open Settings" }).waitFor(); await wait(400); await axe(p, n); await p.keyboard.press("Escape"); await wait(300); await p.evaluate(() => document.activeElement.blur()); await p.mouse.move(5, 5);
+    meal(); await wait(400); ok((await drawn()) === asleep, `${n}: with no feeder connected nobody eats`); w.feeder = { at: null }; w.send({ type: "settings" }); await wait(400); ok((await says()) === "No meal yet" && (await drawn()) === asleep, `${n}: connected, still asleep`, await says());
+    meal(); await wait(400); ok((await says()) === "The cats are eating" && (await drawn()) !== asleep, `${n}: a meal: they eat`, await says()); await shot(p, `cats-eat-${vp.width}-${scheme}`);
+    meal(117_500); await wait(500); ok((await says()) === "The cats are eating", `${n}: for two minutes`); await wait(2700); ok(/^Last meal: .*\d\d:\d\d$/.test(await says()) && (await drawn()) === asleep, `${n}: then they sleep again, by themselves`, await says()); await shot(p, `cats-${vp.width}-${scheme}`);
+    await tool(p, "Cats"); await wait(300); ok(!(await box.count()) && (await drawn()) === bare, `${n}: off again, as before`); await end(); });
+  // They walk to the bowl, and the drawing rests when they do. Not in the replay.
+  { const { p, w, end } = await open("empty", WIDE, { init: on }); w.feeder = { at: null }; w.send({ type: "settings" }); await wait(500); const rate = async (ms) => { const a = await frames(p); await wait(ms); return ((await frames(p)) - a) / (ms / 1000); };
+    const rest = await rate(2000); w.feeder = { at: Date.now() }; w.send({ type: "meal", at: w.feeder.at }); await wait(200); const walk = await rate(700); await wait(2500); const eat = await rate(2000); ok(rest <= 3 && walk > 15 && eat > 4 && eat < 10, "cats: 2 frames a second asleep, 30 walking, 8 eating", [rest, walk, eat]);
+    await p.locator("#of-back").click(); await p.locator(".of-past").waitFor(); await wait(400); ok(!(await p.locator('li[data-thing="#cats"]').count()), "cats: not looking back"); await end(); }
+  // Settings: the token is shown once, and it is nowhere once hidden.
+  for (const vp of [WIDE, PHONE]) { const { p, w, end } = await open("known", vp, { init: on }), n = `feeder, ${vp.width}`, d = p.locator("dialog[open]"); await p.locator('li[data-thing="#cats"] .thing').click(); await card(p).getByRole("button", { name: "Open Settings" }).click(); const go = d.getByRole("button", { name: "Connect a feeder" }); await go.scrollIntoViewIfNeeded(); await go.click(); await d.getByText("Copy the token now.").waitFor();
+    ok((await d.getByRole("textbox", { name: "Token" }).inputValue()) === "ab".repeat(32) && (await d.getByRole("textbox", { name: "Address" }).inputValue()).endsWith("/hooks/meal"), `${n}: the token and the address`); await d.getByRole("region", { name: "Example" }).scrollIntoViewIfNeeded(); await wait(400); await axe(p, n, "dialog[open]"); await shot(p, `feeder-${vp.width}`); ok(!(await p.evaluate(() => { const e = document.querySelector(".fd"); return e.scrollWidth > e.clientWidth; })), `${n}: no sideways scroll`);
+    await d.getByRole("button", { name: "Done, hide it" }).click(); ok(!(await p.content()).includes("abababab"), `${n}: hidden, it is gone`); await d.getByRole("button", { name: "New token" }).click(); ok(!(await d.getByText("Copy the token now.").count()), `${n}: a new one asks first`); await d.getByRole("button", { name: "Confirm new token" }).click(); await d.getByText("Copy the token now.").waitFor();
+    await p.keyboard.press("Escape"); await d.waitFor({ state: "detached" }); await wait(200); ok(!(await p.content()).includes("abababab"), `${n}: Settings closed, the token is gone`); if (!(await card(p).count())) await p.locator('li[data-thing="#cats"] .thing').click(); await card(p).getByRole("button", { name: "Open Settings" }).click();
+    await d.getByRole("button", { name: "Disconnect" }).click(); await d.getByRole("button", { name: "Confirm disconnect" }).click(); await go.waitFor(); ok(w.feeder === null && !(await p.content()).includes("abababab"), `${n}: disconnected`); await end(); } };
 /** The parcel in the server room: there only while an update isn't installed, and it says what it brings. */
 G.parcel = () => each(LOOKS, async ([vp, scheme]) => {
   const { p, w, end } = await open("known", vp, { scheme }), n = `parcel, ${vp.width} ${scheme}`, c = card(p), box = p.locator('li[data-thing="#update"] .thing'), again = async () => { w.sse.forEach((r) => r.destroy()); await wait(300); }; // the connection comes back: a full load

@@ -204,6 +204,22 @@ export const folder = (color: string, ghost: boolean) => cached(`folder-${color}
 export const envelope = () => cached("envelope", () => sprite(15, 11, (r) => { r(1, 1, 13, 9, "#fffdf8"); for (let i = 0; i < 5; i++) { r(2 + i, 2 + i, 1, 1, "#8d8899"); r(12 - i, 2 + i, 1, 1, "#8d8899"); } r(6, 5, 3, 3, "#e5484d"); }));
 export const drone = (beat: number) => cached(`drone-${beat}`, () => sprite(24, 12, (r) => { r(7, 5, 10, 5, "#efece6"); r(7, 9, 10, 1, "#b9b4c2"); r(9, 6, 6, 3, "#14121c"); r(10, 7, 1, 1, "#7fe3f2"); r(13, 7, 1, 1, "#7fe3f2"); r(4, 5, 3, 1, "#6a6577"); r(17, 5, 3, 1, "#6a6577"); r(4, 3, 1, 2, "#6a6577"); r(19, 3, 1, 2, "#6a6577"); r(beat ? 1 : 3, 2, beat ? 7 : 3, 1, "#c9c4d4"); r(beat ? 16 : 18, 2, beat ? 7 : 3, 1, "#c9c4d4"); }));
 
+// ---------- The cats, facing left. They sleep on their cushions, and eat when a real feeder gave a meal ----------
+const COATS = [["#e8954a", "#b9652a"], ["#8d8899", "#5d586b"]];
+const CAT = {
+  sleep: [".......bbbbbbb....", ".....bbdbbdbbdbb..", "b...bbbdbbdbbdbbb.", "bb.bbdbbbbbbbbbbbb", "bbbbbbdbbbbbbbbbbb", "beebeebdbbbbbbbbbb", "bbbpbbbdbbbbbbbbdb", ".wwwwwddddddddddd."],
+  tail: ["................b.", "...............bb.", "................b.", "................b.", "....bbbbbbbbbbbbb.", "....bbdbbdbbdbbb..", "....bbdbbdbbdbbb..", "....bbbbbbbbbbbb..", "....bbbbbbbbbbbb.."],
+  stand: ["....bb.bb..bb.bb..", "....bb.bb..bb.bb..", "....ww.ww..ww.ww.."], step: [".....bbb....bbb...", ".....bbb....bbb...", ".....www....www..."],
+  head: ["b..b..", "bbbbb.", "bebbbb", "bbbbbb", "pwwbb."],
+};
+export type Nap = "sleep" | "walk" | "eat";
+export const cat = (i: number, does: Nap, beat: number, flip: boolean) => cached(`cat-${i}-${does}-${beat}-${flip}`, () => {
+  const [b, d] = COATS[i % COATS.length], pal = { b, d, w: "#fbf6ec", p: "#ff9a9a", e: INK }, w = 22;
+  return sprite(w, 15, (p) => { const r: Paint = (x, y, rw, h, c) => p(flip ? w - x - rw : x, y, rw, h, c);
+    if (does === "sleep") return grid(r, CAT.sleep, 2, 6, pal);
+    grid(r, CAT.tail, 3, 2, pal); grid(r, does === "walk" && beat ? CAT.step : CAT.stand, 3, 11, pal); grid(r, CAT.head, 2, does === "eat" ? 8 + beat : 2, pal); });
+});
+
 // ---------- Furniture ----------
 export const LEAF = ["#3f7a5c", "#5a9b72", "#82bd8a"];
 /** The leaves of a plant: the seasons put flowers on them. */
@@ -232,6 +248,8 @@ const FURN: Record<string, () => Pic> = {
   lockers: () => sprite(48, 38, (r) => { r(1, 1, 46, 36, "#8d97a8"); r(1, 1, 46, 2, "#b9c1cd"); const c = ["#d9745c", "#e8c26a", "#6f9ec4", "#8f7ab8"]; c.forEach((v, i) => { r(3 + i * 11, 5, 9, 14, v); r(3 + i * 11, 21, 9, 14, mix(v, "#ffffff", 0.25)); r(10 + i * 11, 11, 1, 3, INK); r(10 + i * 11, 27, 1, 3, INK); }); }),
   globe: () => sprite(20, 28, (r) => { r(5, 1, 10, 14, "#6f9ec4"); r(3, 4, 14, 8, "#6f9ec4"); r(6, 3, 5, 4, "#cfe0b0"); r(9, 8, 6, 4, "#cfe0b0"); r(9, 16, 2, 6, "#8c6a52"); r(4, 22, 12, 4, "#6e503c"); }),
   lamp: () => sprite(18, 42, (r) => { r(3, 1, 12, 9, "#fff1c9"); r(3, 1, 12, 2, "#fffaf0"); r(2, 7, 14, 3, "#f3d99a"); r(8, 10, 2, 27, "#4a4658"); r(4, 37, 10, 3, "#4a4658"); }),
+  cushion: () => sprite(24, 9, (r) => { r(4, 1, 16, 7, "#5f7fb8"); r(1, 3, 22, 4, "#5f7fb8"); r(4, 1, 16, 1, "#8fabd9"); r(3, 5, 18, 2, "#46639a"); }),
+  feeder: () => sprite(34, 24, (r) => { r(10, 1, 14, 21, "#f4f1f7"); r(10, 1, 14, 2, "#ffffff"); r(21, 3, 3, 19, "#cbc5d4"); r(12, 5, 8, 8, "#3b3540"); r(12, 8, 8, 5, "#b9773f"); r(16, 16, 2, 2, "#7fe3f2"); r(1, 18, 32, 5, "#8d97a8"); r(1, 18, 32, 1, "#b9c1cd"); r(2, 19, 8, 2, "#3b3540"); r(24, 19, 8, 2, "#3b3540"); }), // its two bowls are empty: the stage fills them
   parcel: () => sprite(22, 20, (r) => { r(1, 5, 20, 14, "#d9a978"); r(1, 5, 20, 3, "#efcb9d"); r(1, 17, 20, 2, "#b98657"); r(9, 5, 4, 14, "#3fa9c4"); r(9, 5, 4, 3, "#7fe3f2"); r(6, 1, 4, 4, "#3fa9c4"); r(12, 1, 4, 4, "#3fa9c4"); r(7, 2, 2, 2, "#7fe3f2"); r(13, 2, 2, 2, "#7fe3f2"); r(10, 3, 2, 2, "#2c7f96"); r(15, 11, 4, 4, "#fffdf8"); r(16, 12, 2, 1, "#8d8899"); }), // an update that isn't installed: with a ribbon, the box of the open space has none
   box: () => sprite(20, 18, (r) => { r(1, 3, 18, 14, "#c99d6c"); r(1, 3, 18, 3, "#e2bb8c"); r(8, 3, 4, 14, "#efe0c4"); }),
 };

@@ -1468,6 +1468,8 @@ impl Db {
             CREATE INDEX IF NOT EXISTS routine_runs_routine ON routine_runs(routine_id, at);
             CREATE INDEX IF NOT EXISTS routine_runs_message ON routine_runs(message_id);",
         )?;
+        // The feeder of the Office's cats (ADR 0030): one row at most, with the token's SHA-256 and when it last told a meal (ms). Its own table: a rollback ignores it.
+        c.execute_batch("CREATE TABLE IF NOT EXISTS feeder (id INTEGER PRIMARY KEY CHECK (id = 1), token_hash TEXT NOT NULL, fed_at INTEGER);")?;
         // Login sessions: the key is a hash of the cookie's token, never the token. A version before it ignores the table.
         c.execute_batch(
             "CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, created_at INTEGER NOT NULL, used_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);",
@@ -3603,6 +3605,29 @@ impl Db {
 
     pub fn webhook_used(&self, id: &str, status: &str) {
         let _ = self.c().execute("UPDATE webhooks SET last_used_at = ?, last_status = ? WHERE id = ?", params![now(), status, id]);
+    }
+
+    // The feeder of the Office's cats
+
+    /// `{at}`: its last meal, null if it told none yet. None: no feeder is connected.
+    pub fn feeder(&self) -> Option<Value> {
+        self.c().query_row("SELECT fed_at FROM feeder", [], |r| Ok(json!({ "at": r.get::<_, Option<i64>>(0)? }))).optional().unwrap()
+    }
+
+    /// A new token, shown once; the old one stops at once.
+    pub fn new_feeder(&self) -> rusqlite::Result<String> {
+        let token = crate::random_hex(32);
+        self.c().execute("INSERT INTO feeder (id, token_hash) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET token_hash = excluded.token_hash", [token_hash(&token)])?;
+        Ok(token)
+    }
+
+    pub fn delete_feeder(&self) -> rusqlite::Result<usize> {
+        self.c().execute("DELETE FROM feeder", [])
+    }
+
+    /// A meal at `at`, if `token` is the feeder's.
+    pub fn fed(&self, token: &str, at: i64) -> rusqlite::Result<bool> {
+        Ok(self.c().execute("UPDATE feeder SET fed_at = ? WHERE token_hash = ?", params![at, token_hash(token)])? == 1)
     }
 
     // Prompts

@@ -50,6 +50,7 @@ export const ICONS = {
   links: '<circle cx="6" cy="7" r="2.5"/><circle cx="18" cy="17" r="2.5"/><path d="M8.5 7H13a3 3 0 0 1 3 3v4.5"/>',
   wall: '<rect x="3.5" y="4.5" width="17" height="12" rx="2"/><path d="M9 20h6M12 16.5V20M12 7.5v3l2 1.2"/>',
   battery: '<rect x="3.5" y="8" width="14" height="8" rx="2"/><path d="M20.5 10.5v3M7 11v2"/>',
+  cat: '<path d="M5 10V4.5l4 3a9 9 0 0 1 6 0l4-3V13a7 7 0 0 1-14 0zM9.5 12v1M14.5 12v1M11 16h2"/>',
   minus: '<path d="M5 12h14"/>',
   fit: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M9 5v6H3.5M14 19v-5h6.5"/>',
 } as const;

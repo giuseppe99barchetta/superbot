@@ -110,6 +110,7 @@ export class Store {
   #metAuto = 0; // the last one told to have started by itself: its turns, or a reconnection, don't tell it again
   meetingRev = $state(0); // +1 when one may have changed: the window reads again
   office = $state(false); // the Office is on: a setting of the server
+  feeder = $state.raw<{ at: number | null } | null>(null); // the cats' feeder and its last meal; null: none is connected
   staff = $state(0); // how many people of each Bot are always in it; 0: only who works
   doing = $state<Record<number, Doing>>({}); // run (message or task) -> what it does now
   settingsRev = $state(0); // +1 on every "settings" update: SettingsView reads again
@@ -394,6 +395,8 @@ export class Store {
   setOfficeAway(on: boolean) { this.officeAway = on; ls.set("officeAway", on ? "on" : null); if (this.awayLost) { this.awayLost = false; this.awayTold = null; } }
   officeProjects = $state(ls.get("officeProjects") === "on");
   setOfficeProjects(on: boolean) { this.officeProjects = on; ls.set("officeProjects", on ? "on" : null); }
+  officeCats = $state(ls.get("officeCats") === "on");
+  setOfficeCats(on: boolean) { this.officeCats = on; ls.set("officeCats", on ? "on" : null); }
   officeSounds = $state(ls.get("officeSounds") === "on");
   setOfficeSounds(on: boolean) { this.officeSounds = on; ls.set("officeSounds", on ? "on" : null); }
   setTaskAlerts(on:boolean) { this.taskAlerts=on; ls.set("taskAlerts",on?"on":null); }
@@ -609,6 +612,7 @@ export class Store {
       }
       case "budget": this.toast(`Budget alert: ${this.bot(e.botId)?.name ?? "A Bot"} used ${money(e.spentUsd)} of API-equivalent cost today, over its ${money(e.budgetUsd)} daily budget. A subscription is not billed this way.`); break;
       case "settings": this.settingsRev++; this.refresh(this.fetchOffice); if (this.showsNight()) this.refresh(this.fetchNight); break;
+      case "meal": if (this.feeder) this.feeder = { at: e.at }; break;
       case "night": if (this.showsNight()) this.refresh(this.fetchNight); break;
       case "meeting":
         this.meetingRev++;
@@ -1513,9 +1517,10 @@ export class Store {
   };
   loadNight = () => this.read(this.fetchNight);
   fetchOffice = async () => { this.#setOffice(await api.getState()); };
-  #setOffice({ office, staff }: { office?: boolean; staff?: number }) {
+  #setOffice({ office, staff, feeder }: { office?: boolean; staff?: number; feeder?: { at: number | null } | null }) {
     const on = (this.office = !!office);
     this.staff = staff ?? 0;
+    this.feeder = feeder ?? null;
     if (!on && this.view === "office") this.go("bridge"); // turned off elsewhere while it was on show
   }
   /** When this browser last had SuperBot on show, if it was half an hour ago or more: "While you were away" starts there. */

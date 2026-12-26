@@ -13,7 +13,7 @@ import { meters } from "./system.ts";
 
 export type Alert = "" | "high" | "full";
 export interface Thing { id: ThingId; name: string; label: string; alert: Alert; /** In its card. `task`: it opens it. */ rows: { key: string | number; what: string; more: string; task?: number; /** The request it belongs to. */ thread?: number | null }[]; /** With no rows. */ none: string }
-export interface Around { board: boolean; health: Health | null; limits: Limits; plans: Record<string, Routine[]> | null; /** The one at work or the last one; null: there was none, undefined: not known. */ meeting?: Pick<MeetingRow, "bots" | "state" | "endedAt"> | null; update?: Update | null }
+export interface Around { board: boolean; health: Health | null; limits: Limits; plans: Record<string, Routine[]> | null; /** The one at work or the last one; null: there was none, undefined: not known. */ meeting?: Pick<MeetingRow, "bots" | "state" | "endedAt"> | null; update?: Update | null; /** Left out: they are off. `feeder` null: none is connected. */ cats?: { feeder: { at: number | null } | null; eat: boolean } }
 /** What /api/version and /api/update say of an update. */
 export interface Update { fresh: VersionView["update"]; state: UpdateState }
 
@@ -126,8 +126,18 @@ function parcel(u: Around["update"]): Thing[] {
     rows: [{ key: "state", what: armed ? "Ready" : "Not installed", more }, ...(commits ?? []).slice(0, 10).map((c) => ({ key: c.sha, what: c.subject, more: "" })), ...(commits ? ((count ?? 0) > 10 ? [{ key: "older", what: `And ${count! - 10} older`, more: "" }] : []) : [{ key: "unread", what: "What it brings", more: "It couldn't be read" }])] }];
 }
 
-/** At most eight: the parcel only when there is one. Looking back only what is kept is there: the queue and what was finished. */
-export const things = (v: View, a: Around): Thing[] => (v.past ? [queue(v.d, true), done(v, true)] : [queue(v.d, a.board), quota(v.d, a.limits), system(a.health), next(v.d, a.plans), backup(a.health, v.d.t), done(v, a.board), meeting(v.d, a.meeting), ...parcel(a.update)]);
+/** How long the cats eat after a meal: the feeder tells when it gave one, not for how long it lasts. */
+export const MEAL = 120_000;
+export const eats = (feeder: { at: number | null } | null, t: number) => !!feeder?.at && Math.abs(t - feeder.at) < MEAL; // the server's clock may be ahead
+function cats({ t }: Data, c: Around["cats"]): Thing[] {
+  if (!c) return [];
+  const at = c.feeder?.at, when = at ? clock(at, t) : "";
+  return [{ id: "#cats", name: "The cats", alert: "", label: c.eat ? "The cats are eating" : at ? `Last meal: ${when}` : c.feeder ? "No meal yet" : "No feeder connected",
+    rows: at ? [{ key: "at", what: "Last meal", more: when }] : [], none: c.feeder ? "Your feeder hasn't told a meal yet." : "They eat when a real feeder gives a meal. Connect yours in Settings; until then they sleep." }];
+}
+
+/** At most nine: the feeder only with the cats on, the parcel only when there is one. Looking back only what is kept is there: the queue and what was finished. */
+export const things = (v: View, a: Around): Thing[] => (v.past ? [queue(v.d, true), done(v, true)] : [queue(v.d, a.board), quota(v.d, a.limits), system(a.health), next(v.d, a.plans), backup(a.health, v.d.t), done(v, a.board), meeting(v.d, a.meeting), ...parcel(a.update), ...cats(v.d, a.cats)]);
 
 export interface Absence { from: number; groups: { name: string; /** `task`: it opens it, else its Bot's card. */ rows: { key: string | number; bot: string; what: string; more: string; task: number | null }[] }[] }
 /** While you were away: what waits for you now, what failed and what was finished. null: nothing of that. */

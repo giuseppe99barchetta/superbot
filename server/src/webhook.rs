@@ -2,6 +2,7 @@
 //! Outside the login (the token is the credential) but behind the Host check. The body reaches the
 //! Bot only as fenced, untrusted data, never in the chat. Logs carry the webhook's id and the outcome,
 //! never the token, the secret, the payload or a header.
+//! `POST /hooks/meal` is the one that starts nothing: see `meal`.
 
 use crate::db::{Accept, NewRun, RunInfo};
 use crate::login::{client_ip, Limiter};
@@ -32,9 +33,41 @@ pub async fn by_path(State(app): State<AppState>, Path(token): Path<String>, req
 }
 
 pub async fn by_bearer(State(app): State<AppState>, req: Request) -> Response {
-    let h = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or("");
-    let token = crate::credentials(h, "Bearer").unwrap_or("").to_string();
+    let token = bearer(&req);
     hook(app, token, req).await
+}
+
+fn bearer(req: &Request) -> String {
+    let h = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or("");
+    crate::credentials(h, "Bearer").unwrap_or("").to_string()
+}
+
+fn caller(req: &Request) -> IpAddr {
+    let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip()).unwrap_or([127, 0, 0, 1].into());
+    client_ip(peer, req.headers())
+}
+
+/// `POST /hooks/meal`: a real feeder gave a meal, so the Office's cats eat (ADR 0030). Its own token, as Bearer only: never in a
+/// URL, so in no proxy's log. The body isn't read, and it starts no work: no Bot, no routine, no message.
+pub async fn meal(State(app): State<AppState>, req: Request) -> Response {
+    let (token, ip, now) = (bearer(&req), caller(&req), crate::db::now());
+    let mut saved = Ok(false);
+    match LIMITER.lock().unwrap().attempt(ip, now, || {
+        saved = if token.is_empty() { Ok(false) } else { app.db.fed(&token, now) };
+        !matches!(saved, Ok(false)) // a database error is no wrong token
+    }) {
+        Err(secs) => return wait("Too many attempts.", secs),
+        Ok(false) => {
+            unknown(ip, now);
+            return fail(StatusCode::NOT_FOUND, "Not found");
+        }
+        Ok(true) => {}
+    }
+    if saved.is_err() {
+        return fail(StatusCode::INTERNAL_SERVER_ERROR, "Database error");
+    }
+    app.send(json!({ "type": "meal", "at": now }));
+    Json(json!({ "ok": true })).into_response()
 }
 
 fn fail(code: StatusCode, msg: &str) -> Response {
@@ -46,8 +79,7 @@ fn wait(msg: &str, secs: i64) -> Response {
 }
 
 async fn hook(app: AppState, token: String, req: Request) -> Response {
-    let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip()).unwrap_or([127, 0, 0, 1].into());
-    let ip = client_ip(peer, req.headers());
+    let ip = caller(&req);
     let now = crate::db::now();
     let mut found = None;
     match LIMITER.lock().unwrap().attempt(ip, now, || {

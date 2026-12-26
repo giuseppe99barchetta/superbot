@@ -12,7 +12,7 @@ export type Seat = Place & { desk: number; top: number; rest?: Place };
 interface Room { id: RoomId; band: number; X: number; Y: number; W: number; H: number; /** Where its floor begins. */ F: number; name: string; floor: string; paint: string }
 interface Thing { name: string; x: number; y: number; w: number; h: number; seat?: Seat; is?: ThingId; /** The big piece of the season stands here. */ corner?: boolean }
 /** The things that tell something (lib/officethings.ts). As a card's id they can't be taken for a Bot. */
-export type ThingId = "#queue" | "#quota" | "#system" | "#next" | "#backup" | "#done" | "#meeting" | "#update";
+export type ThingId = "#queue" | "#quota" | "#system" | "#next" | "#backup" | "#done" | "#meeting" | "#update" | "#cats";
 export interface Spot { id: ThingId; x: number; y: number; w: number; h: number }
 /** The parking place: beside the building, or under it on a phone. Each stall is where its driver stands; `at`: where the car does, [x, the ground under it], and `way`: from the street to there. */
 export interface Lot { x: number; y: number; w: number; h: number; gate: [x: number, y: number]; stalls: (Place & { way: [number, number][] })[] }
@@ -64,7 +64,7 @@ export function build(kind: Kind, need?: Partial<Record<RoomId, number>>): Build
         if (id === "development" && !band) { put("plant", Math.round(pane - 16), 10); put("cabinet", Math.round(2 * pane - 3.6), 10); } // between its windows
         else if (id === "development") { for (let i = 1; i < n; i++) if (i % 2) put("plant", gap(i) - 9, 10); else put("cabinet", gap(i) - 9, 10); }
         if (id === "server") { put("rack", 2, 17); put("rack", mid - 23, 17, "#system"); put("rack", mid - 1, 17, "#system"); put("rack", r.W - 25, 17); put("battery", -26, low, "#quota"); put("parcel", 6, low, "#update"); }
-        if (id === "homelab") { put("house", mid - 21, 12, "#backup"); put("lamp", 4, 12); put("cactus", -20, low); }
+        if (id === "homelab") { put("house", mid - 21, 12, "#backup"); put("lamp", 4, 12); put("cactus", -20, low); put("cushion", 6, low); put("cushion", 32, low); put("feeder", mid - 17, low, "#cats"); }
         if (id === "creative") { put("plotter", gap(1) - 20, 10); put("easel", 6, 10); if (r.W > 150) put("plant", -28, 11); }
         if (id === "business") { tells.push({ id: "#next", x: r.X + r.W / 2 + 25, y: r.Y + 8, w: 22, h: 16 }); put("globe", gap(1) - 9, 10); if (n > 2) put("cabinet", gap(n - 1) - 9, 10); }
         if (id === "open" && need && !need.open) { put("lockers", 6, 9); pause(r.W - right, -99); }

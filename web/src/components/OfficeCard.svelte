@@ -61,6 +61,7 @@
       case "#quota": return ["Open today's usage", () => move("view", () => store.openUsage())];
       case "#system": return health.data?.system ? ["Open System", () => store.openSettings("system")] : null;
       case "#backup": return store.password ? ["Open Backup", () => store.openSettings("backup")] : null;
+      case "#cats": return store.password ? ["Open Settings", () => store.openSettings("general")] : null;
       case "#update": return ["Open Updates", () => store.openSettings("updates")];
       case "#meeting": return last ? [last.state === "running" ? "Open the meeting" : last.state === "done" ? "Read the minutes" : "Open the last meeting", () => store.openMeeting(last.id)] : null;
       default: return null;

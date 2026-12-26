@@ -7,7 +7,7 @@
   import { at, jobs, merge, type Job } from "../lib/bridge.ts";
   import { bubble, byProject, type AtWork, chatRuns, deptOf, failures, lasting, links, named, needs, news, noteRun, passage, resting, staff, turned, urgent, wake, whose, type Body, type Crew, type Data, type Marks, type Status, type Talk, type View, STATES, unnamed } from "../lib/office.ts";
   import { season } from "../lib/officeseason.ts";
-  import { absence, due, things, tightest, trophy, type Update } from "../lib/officethings.ts";
+  import { absence, due, eats, MEAL, things, tightest, trophy, type Update } from "../lib/officethings.ts";
   import { flow, threadOf } from "../lib/officeflow.ts";
 import { past, periods, type Past } from "../lib/replay.ts";
   import { health } from "../lib/health.svelte.ts";
@@ -81,8 +81,11 @@ import { past, periods, type Past } from "../lib/replay.ts";
   $effect(() => { void store.syncedAt; if (!frozen) untrack(look); });
   $effect(() => { if (unpack) untrack(look); });
   $effect(() => { void clock; if (!frozen && Date.now() - looked > 600_000) untrack(look); });
+  // The cats, if they are on. They eat for a while after the feeder told a meal, and for no other reason.
+  const cats = $derived.by(() => { void clock; return !store.officeCats ? null : eats(store.feeder, Date.now()) ? "eat" : "rest"; });
+  $effect(() => { if (cats !== "eat") return; const timer = setTimeout(refresh, Math.max(0, store.feeder!.at! + MEAL - Date.now()) + 50); return () => clearTimeout(timer); });
   // The things that say something true (ADR 0030): from what the app reads anyway, and the routines, read again when one is due.
-  const about = $derived(view ? things(view, { board: !!store.board, health: offline ? null : health.data, limits: store.limits, plans: store.plans, meeting: met?.m, update }) : []);
+  const about = $derived(view ? things(view, { board: !!store.board, health: offline ? null : health.data, limits: store.limits, plans: store.plans, meeting: met?.m, update, cats: cats ? { feeder: store.feeder, eat: cats === "eat" } : undefined }) : []);
   const pinned = $derived(about.find((x) => x.id === "#queue")?.rows.map((r) => view!.d.bots.find((b) => b.id === view!.d.tasks.find((k) => k.id === r.task)?.bot)?.color ?? "#6a6577") ?? []);
   const mail = $derived(view && !view.past && !wall ? view.bots.filter((b) => b.unread).map((b) => b.id) : []); // looking back: what was unread then isn't kept
   // The request you follow: its people stay lit, the others fade, and the lines are its own.
@@ -202,7 +205,7 @@ import { past, periods, type Past } from "../lib/replay.ts";
     Object.assign(stage, { still: held, calm: rests, links: lines || !!request, pick: request ? null : store.peek });
     if (!view) return;
     if (stage.cast !== store.cast) { stage.cast = store.cast; fresh = true; } // a change of characters is there at once
-    stage.set({ people: view.people, st: view.st, wires, team: glow, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past || wall ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, mail, season: store.officeTree ? season(view.d.t)?.look ?? null : null, trophy: trophy(miles, view.d.t), parcel: !wall && about.some((x) => x.id === "#update"), past: !!view.past }, !fresh && (!view.past || view.past.walk));
+    stage.set({ people: view.people, st: view.st, wires, team: glow, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past || wall ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, mail, season: store.officeTree ? season(view.d.t)?.look ?? null : null, trophy: trophy(miles, view.d.t), parcel: !wall && about.some((x) => x.id === "#update"), cats: view.past ? null : cats, past: !!view.past }, !fresh && (!view.past || view.past.walk));
     // A passage is shown once, and only if it happened while you were looking.
     if (view.past) { if (view.past.walk && !fresh && view.d.t !== flown) for (const m of view.past.moves) { const way = passage(m, view.d.tasks, whose(view)); if (way) stage.fly(...way); } flown = view.d.t; }
     if (frozen || view.past) store.moved = [];

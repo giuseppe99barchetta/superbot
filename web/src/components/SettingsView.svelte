@@ -24,6 +24,7 @@
   import Updates from "./Updates.svelte";
   import Backup from "./Backup.svelte";
   import Router from "./Router.svelte";
+  import Feeder from "./Feeder.svelte";
   import Secrets from "./Secrets.svelte";
   import Night from "./Night.svelte";
   import RecallStatus from "./RecallStatus.svelte";
@@ -469,6 +470,7 @@
     <label for="set-office_staff"><b>Full staff</b><span>Everybody who can work is always in the Office: {per ? `${per} for each Bot, as in "Per Bot"` : '3 for each Bot, as "Per Bot" is automatic'}, each with a name and a look of its own, next to its Bot. Who has no job rests, away from its desk.{all ? ` At most ${all} work at the same time, all Bots together.` : ""}</span>{@render note(full)}</label>
     <input type="checkbox" role="switch" id="set-office_staff" checked={!!full.value} disabled={!s.value} onchange={(e) => save(full, e.currentTarget.checked, e.currentTarget)} />
   </div>{/if}
+  {#if s?.value}<Feeder />{/if}
 {/snippet}
 
 {#snippet night()}<Night active={store.settingsOpen && shown("night")} {setting} {save} {note} {steps} />{/snippet}
