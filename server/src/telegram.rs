@@ -45,6 +45,8 @@ const PHOTO_MAX: u64 = 10 << 20;
 const MAX_FILES: usize = 5;
 /// The line of a Bot's answer that sends a file: "Send file: /absolute/path".
 pub(crate) const SEND_FILE: &str = "Send file:";
+/// The line that names a file for the app's chat and its deliveries. Its path is the server's: Telegram never gets it.
+pub(crate) const FILE_PATH: &str = "File path:";
 /// Files from Telegram are kept this many days.
 const TG_KEEP_DAYS: u64 = 30;
 const DAY: Duration = Duration::from_secs(86_400);
@@ -1048,10 +1050,22 @@ fn files_to_send(text: &str) -> (String, Vec<String>) {
     (text, files)
 }
 
+/// The Bot's text without its "File path: /path" lines, and the names of those files. Examples stay, as above.
+fn without_paths(text: &str) -> (String, Vec<&str>) {
+    let (mut keep, mut names) = (vec![], vec![]);
+    for (line, quoted) in marked_lines(text) {
+        match line.trim_start().strip_prefix(FILE_PATH).map(str::trim).filter(|p| !quoted && p.starts_with('/')) {
+            Some(path) => names.push(path.rsplit('/').next().unwrap_or("")),
+            None => keep.push(line),
+        }
+    }
+    (keep.join("\n"), names)
+}
+
 /// What goes to Telegram for a Bot bubble, as HTML: answers to a request from Telegram, up to a
 /// day later, and approval cards, with buttons: all of them, or with the setting
 /// `telegram_approvals` off only those for a request from Telegram. The Bot's text is Markdown; the rest is ours.
-/// Answers to Telegram also send the files their "Send file:" lines name.
+/// Answers to Telegram also send the files their "Send file:" lines name. One that is only "File path:" lines tells the names.
 fn outgoing(app: &App, m: &Message, request: Option<&Message>) -> Option<(String, Option<Value>, Vec<String>)> {
     let q = m.question.as_ref();
     let approval = q.is_some_and(|q| q["approval"] == json!(true) && q["picked"].is_null());
@@ -1075,8 +1089,13 @@ fn outgoing(app: &App, m: &Message, request: Option<&Message>) -> Option<(String
         }
     });
     let card = html::escape(card.as_deref().unwrap_or("").trim());
-    let (said, files) = if from_tg { files_to_send(&m.text) } else { (m.text.clone(), vec![]) };
-    let text = [html::to_html(said.trim()), card].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
+    let (shown, names) = without_paths(&m.text);
+    let (said, files) = if from_tg { files_to_send(&shown) } else { (shown, vec![]) };
+    let mut said = html::to_html(said.trim());
+    if said.is_empty() && files.is_empty() && !names.is_empty() {
+        said = html::escape(&format!("In SuperBot: {}", names.join(", ")));
+    }
+    let text = [said, card].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
     let b = |kind: &str, i: usize, t: &str| json!({ "text": t, "callback_data": format!("{kind}:{}:{i}", m.id) });
     let buttons = if approval {
         Some(json!({ "inline_keyboard": [[b("approval", 0, "Approve"), b("approval", 1, "Deny")]] }))
@@ -1756,6 +1775,29 @@ pub(crate) mod tests {
             assert_eq!(send_answer(&app, &tg, &asked, &answer).await, ["sent"], "{}", p.display());
         }
         std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_path_on_the_server_stays_out_of_telegram() {
+        let app = app("paths");
+        app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        let ws = app.cfg.workspace.join(OUTBOX);
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(ws.join("a.png"), "PNGDATA").unwrap();
+        let (tg, seen) = fake(|_, _| ok(json!({}))).await;
+        // The file still goes, and the message keeps its line for the chat and the deliveries.
+        let (asked, answer) = answered(&app, &format!("Ecco\nFile path: /srv/x/r.pdf\n  Send file: {}\nfine", ws.join("a.png").display()));
+        assert_eq!(send_answer(&app, &tg, &asked, &answer).await, ["sent", "sent"]);
+        let s = sent(&seen);
+        assert!(s[0].1.contains("Ecco\\nfine") && !s[0].1.contains("/srv/x"), "{}", s[0].1);
+        assert!(s[1].0 == "sendPhoto" && s[1].1.contains("PNGDATA"));
+        assert!(answer.text.contains("File path: /srv/x/r.pdf"));
+        // Nothing else in the answer: the names, not silence.
+        let (asked, answer) = answered(&app, "File path: /srv/x/r <1>.pdf\nFile path: /srv/x/b.md");
+        assert_eq!(outgoing(&app, &answer, Some(&asked)).unwrap().0, "In SuperBot: r &lt;1&gt;.pdf, b.md");
+        // An example, or no path of the server's.
+        let example = "```\nFile path: /a\n```\n> File path: /b\nFile path: below\nthe File path: /c";
+        assert_eq!(without_paths(example), (example.into(), vec![]));
     }
 
     #[test]

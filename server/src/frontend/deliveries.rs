@@ -2,10 +2,9 @@
 //! stored and no folder is searched: the messages tell, and the disk says if the file is still there.
 use super::*;
 use crate::db::Named;
-use crate::telegram::{SEND_FILE, at, marked_lines, place, sensitive};
+use crate::telegram::{FILE_PATH, SEND_FILE, at, marked_lines, place, sensitive};
 use std::collections::HashSet;
 
-const FILE_PATH: &str = "File path:";
 /// Answers read for one page, and the files looked at in one of them.
 const PAGE: usize = 50;
 const PER_ANSWER: usize = 20;
