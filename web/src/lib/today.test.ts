@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { midnight, nextMidnight, usageSummary } from "./today.ts";
-import type { UsageRow } from "./types.ts";
+import { midnight, nextMidnight, tally, usageSummary } from "./today.ts";
+import type { DayCard, Task, UsageRow } from "./types.ts";
 
 const u = (botId: string, input: number, output: number, costUsd: number | null, o = {}) => ({ botId, botName: botId, harness: "claude", runs: 1, input, output, costUsd, ...o }) as UsageRow;
 
@@ -18,4 +18,12 @@ test("midnight bounds", () => {
   assert.ok(midnight(now) <= now);
   assert.ok(nextMidnight(now) > now);
   assert.ok(nextMidnight(now) - midnight(now) >= 23 * 3_600_000);
+});
+
+test("the postcard's numbers: tasks that ended and answers you gave, from midnight on", () => {
+  const now = new Date(2026, 11, 25, 21, 30).getTime(), day = midnight(now), T = (id: number, status: string, finishedAt: number | null, o = {}) => ({ id, status, finishedAt, startedAt: day - 9e6, createdAt: day - 9e6, bot: "a", asker: "b", ...o }) as Task;
+  const C = (id: number, o: Partial<DayCard>) => ({ id, bot: "a", kind: "question", title: "?", at: day - 9e6, thread: 1, answer: null, ...o }) as DayCard;
+  const tasks = [T(1, "done", day), T(2, "done", now), T(3, "done", day - 1), T(4, "failed", day + 5), T(5, "interrupted", day + 6, { dismissed: true }), T(6, "failed", day - 1), T(7, "cancelled", now), T(8, "running", null), T(9, "queued", null)];
+  assert.deepEqual(tally(tasks, [C(1, { answeredAt: day }), C(2, { answeredAt: day - 1 }), C(3, { expiredAt: now }), C(4, { closedAt: now }), C(5, {})], now), { done: 2, failed: 2, answers: 1 });
+  assert.deepEqual(tally([], [], now), { done: 0, failed: 0, answers: 0 });
 });

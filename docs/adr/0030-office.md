@@ -1,6 +1,6 @@
 # 0030: The Office
 
-Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot; what failed; how long; unread replies; follow a request; wall mode; meetings; dismissing what failed; one person for each job), 2026-12-26 (the "View" menu, the tree, the sounds; the look of a person). Status: proposed (prototype). Off by default.
+Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot; what failed; how long; unread replies; follow a request; wall mode; meetings; dismissing what failed; one person for each job), 2026-12-26 (the "View" menu, the tree, the sounds; the look of a person; the postcard). Status: proposed (prototype). Off by default.
 
 ## Context
 
@@ -14,7 +14,7 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
 - **Only the development room codes**: elsewhere, changing files of any kind is called by the room's trade (server "configuring", homelab "automating", creative "designing", all others "writing"). The page decides it (`craft` in `lib/office.ts`); the server's word stays the same.
 - **Everything else was there already**: states, tasks, cards, limits. `lib/office.ts` turns them into one state for each Bot, first match wins: offline, needs you, in a meeting, at work, limit, failed, done, idle. It is a pure function, with tests.
 - **A passage of work is shown once, and only if it happened while you were looking.** After a lost connection or a page that slept, people are simply where they are now.
-- **What isn't used all the time is in a "View" menu, with its words** (2026-12-26; until then the bar had eight icons without a name): lines between Bots, low power, seasonal decorations, sounds, full screen, wall mode. Everyone, the zoom and the whole office stay in the bar. It is a native popover, so the bar can't cut it.
+- **What isn't used all the time is in a "View" menu, with its words** (2026-12-26; until then the bar had eight icons without a name): lines between Bots, low power, seasonal decorations, sounds, today's postcard, full screen, wall mode. Everyone, the zoom and the whole office stay in the bar. It is a native popover, so the bar can't cut it.
   - **A tree in the lounge from 8 December to 6 January**, in the place of a plant, on unless you turn it off. Only dates: nothing says "winter", which isn't the same everywhere. It is a still piece of furniture and costs no frame; the replay goes by the date it shows.
   - **Two sounds, off until you turn them on**: a new question to you, and a job that is done (a task, not an answer in a chat). What failed is only seen. Two short notes made by the browser, no file; one plays when you turn them on. One every 5 s at most: a question waits for its turn, a finished job doesn't. Mute in the replay, on a hidden page, and for what happened while there was no connection. In wall mode they sound: they tell nothing private. Only while the Office is open: the other views have their own signs.
   - **No sound without a gesture**: until you turn them on no audio system is made, and after a reload the browser may want a tap first; until then the office is silent and says nothing of it. Reduce Motion doesn't touch them: they are a choice of their own.
@@ -73,6 +73,10 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
   - **It is a view, not a lock**: one tap and the whole app is there, signed in as you. On a tablet that others can reach it needs a read-only access first, which doesn't exist.
   - With animations off, reduced motion or low power the view stands still on the whole office. The screen stays on where the browser allows it (Screen Wake Lock: a secure page, no low battery).
   - No new route, request or poll; one timer, on the minute, for the clock.
+- **Today's postcard** (2026-12-26, in the "View" menu): a picture of 1080 x 1080 with the office as it is, in the evening light, the date and three numbers since midnight: jobs finished, failed, your answers. Save, or Share where the browser can share a file. It never comes by itself.
+  - **No name, title, project, cost or token**, neither in the picture nor in the file's name, and the board, the battery, the letters, the folders and the lines stay out of it.
+  - **The jobs are those of the Bridge's "done" and "failed" with all projects on show**, so a failure dismissed in here counts: a card that shows only the good would lie. An answer is one you gave to a Bot's card, not a message.
+  - The page draws it from what it has already, on a canvas of its own: no route, no request, nothing goes to the server. It is made when it opens, so the numbers are those of its date, and Share has its file before the tap. With a day that couldn't be read, or no connection, there are no numbers, never zero.
 - **"Whole office" on a phone goes from the whole width to all the rooms, and back.** All the rooms means the smallest size, one screen point per pixel: at 390 x 844 all the Bots of a normal day are in sight.
 
 ## Limits

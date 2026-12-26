@@ -3,7 +3,7 @@
   import { store } from "../lib/store.svelte.ts";
   import Icon from "./Icon.svelte";
 
-  let { lines = $bindable(), saving = $bindable(), still, full, sounds, fullscreen, wall }: { lines: boolean; saving: boolean; /** Animations are off on this device: low power stays on. */ still: boolean; full: boolean; sounds: (on: boolean) => void; fullscreen: () => void; wall: () => void } = $props();
+  let { lines = $bindable(), saving = $bindable(), still, full, sounds, fullscreen, wall, postcard }: { lines: boolean; saving: boolean; /** Animations are off on this device: low power stays on. */ still: boolean; full: boolean; sounds: (on: boolean) => void; fullscreen: () => void; wall: () => void; postcard: () => void } = $props();
   let btn = $state<HTMLButtonElement>(), pop = $state<HTMLElement>();
   const items = () => [...pop!.querySelectorAll<HTMLElement>("input:enabled, button")];
   /** Under its button, or over it where the bar is at the bottom; always inside the window. */
@@ -33,6 +33,7 @@
   {@render item("star", "tree", "Seasonal decorations", "A tree in the lounge, 8 December to 6 January", store.officeTree, (on) => store.setOfficeTree(on))}
   {@render item("bell", "sounds", "Sounds", "Only in the Office: when one needs you, and when a job is done", store.officeSounds, sounds)}
   <hr />
+  <button type="button" onclick={() => go(postcard)}><Icon name="download" /><span>Today's postcard</span></button>
   <button type="button" onclick={() => go(fullscreen)}><Icon name="full" /><span>{full ? "Leave full screen" : "Full screen"}</span></button>
   <button type="button" onclick={() => go(wall)}><Icon name="wall" /><span>Wall mode<small>For a second monitor, with nothing private</small></span></button>
 </div>

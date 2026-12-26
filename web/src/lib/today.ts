@@ -1,8 +1,16 @@
-import type { UsageRow } from "./types.ts";
+import type { DayCard, Task, UsageRow } from "./types.ts";
+import { at, jobs } from "./bridge.ts";
 import { sumCost } from "./format.ts";
 
 export const midnight = (now = Date.now()) => new Date(now).setHours(0, 0, 0, 0);
 export const nextMidnight = (now = Date.now()) => { const d = new Date(now); d.setHours(24, 0, 0, 0); return +d; };
+
+export interface Tally { done: number; failed: number; answers: number }
+/** Today in three numbers. The jobs are those of the Bridge's "done" and "failed", with the failures dismissed in the Office. */
+export function tally(tasks: Task[], cards: DayCard[], now = Date.now()): Tally {
+  const since = midnight(now), { ended } = at({ bots: [], jobs: jobs(tasks, []), cards: [] }, null, since), count = (st: string) => ended.filter((j) => j.st === st).length;
+  return { done: count("done"), failed: count("fail"), answers: cards.filter((c) => (c.answeredAt ?? 0) >= since).length };
+}
 
 /** Totals, and the Bots by cost, then by tokens. Cost is null when no row has one; `unknown`: runs that told none. */
 export function usageSummary(rows: UsageRow[]) {

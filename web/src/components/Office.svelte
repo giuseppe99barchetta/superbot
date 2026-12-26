@@ -18,6 +18,7 @@
   import type { Bot, MeetingRow } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
   import OfficeCard from "./OfficeCard.svelte";
+  import OfficePostcard from "./OfficePostcard.svelte";
   import OfficeTime from "./OfficeTime.svelte";
   import OfficeView from "./OfficeView.svelte";
 
@@ -89,7 +90,7 @@
   let main = $state<HTMLElement>(), box = $state<HTMLElement>(), world = $state<HTMLElement>(), cv = $state<HTMLCanvasElement>();
   let stage: Stage | undefined, cam: Camera | undefined;
   let map = $state.raw<Building | null>(null), zoom = $state([1, 1, 2]); // now, least, most
-  let lines = $state(false), saving = $state(false), full = $state(false), said = $state("");
+  let lines = $state(false), saving = $state(false), full = $state(false), posting = $state(false), said = $state("");
   const dark = new MediaQuery("prefers-color-scheme: dark"), less = new MediaQuery("prefers-reduced-motion: reduce");
   const still = $derived(less.current || !store.motion), calm = $derived(still || saving), rests = $derived(calm || (!!then && !playing));
   const light = $derived(view?.night ? "night" : store.scheme === "dark" || (store.scheme === "light dark" && dark.current) ? "dusk" : "day");
@@ -298,7 +299,7 @@
       <button type="button" class="btn-icon wide" aria-label="Zoom out" title="Zoom out" disabled={zoom[0] <= zoom[1]} onclick={() => cam?.zoom(-1)}><Icon name="minus" /></button>
       <button type="button" class="btn-icon wide" aria-label="Zoom in" title="Zoom in" disabled={zoom[0] >= zoom[2]} onclick={() => cam?.zoom(1)}><Icon name="plus" /></button>
       <button type="button" class="btn-icon" aria-label="Whole office" title="Whole office" aria-pressed={map?.kind === "tall" ? zoom[0] <= zoom[1] : undefined} onclick={whole}><Icon name="fit" /></button>
-      <OfficeView bind:lines bind:saving {still} {full} sounds={(on) => { store.setOfficeSounds(on); if (on) chime.play("need"); else chime.close(); }} {fullscreen} wall={enterWall} />
+      <OfficeView bind:lines bind:saving {still} {full} sounds={(on) => { store.setOfficeSounds(on); if (on) chime.play("need"); else chime.close(); }} {fullscreen} wall={enterWall} postcard={() => (posting = true)} />
     </div>
 {/snippet}
 
@@ -354,6 +355,7 @@
   </div>
   {#if replay}<OfficeTime {bots} still={calm} live={toLive} bind:view={then} bind:playing />{/if}
   <p class="sr-only" role="status">{said}</p>
+  {#if posting}<OfficePostcard view={frozen || !store.board || !store.day ? null : seen} lost={offline || store.boardFailed || store.dayFailed} close={() => (posting = false)} />{/if}
 </main>
 
 <style>
