@@ -54,7 +54,7 @@ async fn spawn(cmd: &mut Command) -> std::io::Result<Child> {
     let botd = std::process::id() as i32;
     // SAFETY: only async-signal-safe calls between fork and exec.
     unsafe {
-        cmd.pre_exec(move || match libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) {
+        cmd.pre_exec(move || match libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_long) {
             0 if libc::getppid() == botd => Ok(()),
             0 => Err(std::io::ErrorKind::Other.into()), // botd ended just before
             _ => Err(std::io::Error::last_os_error()),

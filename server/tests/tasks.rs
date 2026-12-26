@@ -1431,18 +1431,20 @@ fn a_screen_ends_with_botd() {
         for name in ["openbox", "dbus-daemon", "voxl"] {
             fake_bin(&dir, name, r#"echo $$ >> "$FAKE_DIR/screen-pids"; exec sleep 100"#);
         }
-        let mut s = Server::with(dir, &[("SCREENS", "on"), ("SCREEN_BASE", "950"), ("MAX_SCREENS", "1")]);
+        let mut s = Server::with(dir, &[("SCREENS", "on"), ("SCREEN_BASE", "940"), ("MAX_SCREENS", "1")]);
         let a = s.primary();
         s.script(&a, "botctl screen true; say ok");
         s.user(&a, "go");
         s.idle();
         until("the screen's programs", || s.read("screen-pids").lines().count() == 3);
-        let left = || s.read("screen-pids").lines().filter(|p| Path::new(&format!("/proc/{p}")).exists()).count();
+        // One that ended stays in /proc as a zombie until its new parent collects it.
+        let alive = |p: &str| std::fs::read_to_string(format!("/proc/{p}/stat")).is_ok_and(|st| !st.contains(") Z "));
+        let left = || s.read("screen-pids").lines().filter(|p| alive(p)).count();
         assert_eq!(left(), 3);
         kill(signal, &s.child.id().to_string());
         until("the end of the screen", || left() == 0);
         s.child.wait().unwrap();
-        let _ = std::fs::remove_file("/tmp/.X11-unix/X951");
+        let _ = std::fs::remove_file("/tmp/.X11-unix/X941");
     }
 }
 
