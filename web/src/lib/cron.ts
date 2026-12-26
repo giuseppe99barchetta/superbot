@@ -42,6 +42,15 @@ export function cronWords(cron: string): string | null {
   return hours && hours.length <= 4 ? `${day} at ${and(hours.map((h) => clock(h, m)))}` : null;
 }
 
+/** The routine editor's own choice for a cron it could have written; null: only the cron says it. */
+export function simpleCron(cron: string): { frequency: "daily" | "weekdays" | "weekly" | "hourly"; time: string; weekday?: string } | null {
+  const [, min, hour, dow] = /^(\d{1,2}) (\d{1,2}|\*) \* \* (\*|1-5|[0-7])$/.exec(cron.trim().replace(/\s+/g, " ")) ?? [];
+  if (!min || +min > 59 || (hour === "*" ? dow !== "*" : +hour > 23)) return null;
+  const time = `${hour === "*" ? "00" : hour.padStart(2, "0")}:${min.padStart(2, "0")}`;
+  if (hour === "*") return { frequency: "hourly", time };
+  return dow === "*" ? { frequency: "daily", time } : dow === "1-5" ? { frequency: "weekdays", time } : { frequency: "weekly", time, weekday: String(+dow % 7) };
+}
+
 /** The next run is at another hour here than the schedule says: the server is in another time zone. */
 export function otherZone(r: Routine): boolean {
   const [m, h] = r.cron.trim().split(/\s+/);

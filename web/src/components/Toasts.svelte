@@ -55,6 +55,6 @@
   .toasts:popover-open { inset: auto 20px 20px auto; margin: 0; border: 0; padding: 0; background: none; color: inherit; overflow: visible; }
   .toasts .toast { position: static; pointer-events: auto; }
   .toast > :global(.ic:first-child) { width: 18px; height: 18px; color: var(--fg-dim); margin-left: 2px; }
-  .toast > .btn-ghost:disabled { background: none; text-align: left; overflow-wrap: anywhere; }
+  .toast > .btn-ghost:disabled { opacity: 1; /* it says what to wait for */ background: none; text-align: left; overflow-wrap: anywhere; }
   @media (max-width: 720px) { .toasts, .toasts:popover-open { left: 12px; right: 12px; top: auto; bottom: calc(var(--dock-h, 96px) + 8px); width: auto; } .toasts:popover-open { top: calc(env(safe-area-inset-top) + 64px); bottom: auto; } .toasts .toast { max-width: none; width: 100%; } }
 </style>

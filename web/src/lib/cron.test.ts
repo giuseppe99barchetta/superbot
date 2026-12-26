@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cronWords, lastRun, nextRun, otherZone, retryIn } from "./cron.ts";
+import { cronWords, lastRun, nextRun, otherZone, retryIn, simpleCron } from "./cron.ts";
 import { when } from "./format.ts";
 import type { Routine } from "./types.ts";
 
@@ -23,6 +23,18 @@ test("cronWords: the common schedules in words", () => {
 test("cronWords: what it can't say right stays a cron", () => {
   for (const cron of ["0 9 1 * 1", "0 9 1 1 *", "*/7 * * * *", "0 */5 * * *", "0,30 9 * * *", "*/15 9-18 * * *", "0 9 1-7 * *", "0 9 */2 * *", "0 9 * * */2", "0 0-23/2 * * *", "0 1,2,3,4,5 * * *", "", "x y", "0 9 * * * *"])
     assert.equal(cronWords(cron), null, cron);
+});
+test("simpleCron: the editor's choices come back as they were made, the rest stays a cron", () => {
+  for (const [cron, back] of [
+    ["0 8 * * *", { frequency: "daily", time: "08:00" }],
+    [" 05  18 * * * ", { frequency: "daily", time: "18:05" }],
+    ["30 7 * * 1-5", { frequency: "weekdays", time: "07:30" }],
+    ["0 9 * * 5", { frequency: "weekly", time: "09:00", weekday: "5" }],
+    ["0 9 * * 7", { frequency: "weekly", time: "09:00", weekday: "0" }],
+    ["5 * * * *", { frequency: "hourly", time: "00:05" }],
+  ] as const) assert.deepEqual(simpleCron(cron), back, cron);
+  for (const cron of ["0 9,18 * * *", "*/15 * * * *", "* * * * *", "5 * * * 1-5", "0 9 1 * *", "0 9 * 1 *", "0 9 * * 1,4", "0 9 * * 0-6", "60 9 * * *", "0 24 * * *", "0 9 * * 8", "0 */2 * * *", "", "0 9 * *"])
+    assert.equal(simpleCron(cron), null, cron);
 });
 const r = (o: Partial<Routine>): Routine => ({ id: "r", bot_id: "b", name: "n", cron: "0 9 * * *", instruction: "i", enabled: true, last_run_at: null, created_at: 0, condition: "always", ...o });
 test("lastRun: the outcome only when it is on record", () => {

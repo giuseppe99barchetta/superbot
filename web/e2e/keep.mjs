@@ -51,21 +51,21 @@ for (const [W, H, phone] of [[1280, 800, false], [390, 844, true], [320, 568, tr
   const workspace = async (tab) => { await toList(); await p.locator(".nav-item[title=Workspace]").click(); await p.locator(".workspace nav button", { hasText: tab }).click(); };
   const tab = (name) => p.locator(".workspace nav button", { hasText: name }).click();
   const pick = (id) => p.getByLabel("Workspace Bot").selectOption(id);
-  const area = p.getByLabel("Bot memory"), save = p.getByRole("button", { name: "Save memory" }), source = p.getByLabel("Artifact source");
+  const area = p.getByLabel("Bot memory"), save = p.getByRole("button", { name: "Save", exact: true }), source = p.getByLabel("Artifact source");
 
   await step("memory draft", async () => {
     await workspace("Memory"); await pick("b1"); await area.waitFor();
     await area.fill("Ada, half written");
-    const still = async (way) => { await area.waitFor(); ok(await area.inputValue() === "Ada, half written" && await save.isEnabled() && await p.getByRole("button", { name: "Revert" }).isEnabled(), `${W} memory text kept after ${way}`, await area.inputValue()); };
+    const still = async (way) => { await area.waitFor(); ok(await area.inputValue() === "Ada, half written" && await save.isEnabled() && await p.getByRole("button", { name: "Undo changes" }).isEnabled(), `${W} memory text kept after ${way}`, await area.inputValue()); };
     await pick("b2"); await area.waitFor(); ok(await area.inputValue() === "Bea notes", `${W} the other Bot has its own`); await pick("b1"); await still("another Bot");
     await tab("Files"); await tab("Memory"); await still("another tab");
     await toList(); await p.locator(".bot-row").first().click(); await workspace("Memory"); await still("another view");
     memory.b1 = "Ada changed it";
     await tab("Files"); await tab("Memory"); await area.waitFor(); await save.click(); await p.locator(".workspace [role=alert]").waitFor();
     ok(memory.b1 === "Ada changed it" && await area.inputValue() === "Ada, half written", `${W} memory changed meanwhile: save refused, text still there`, memory.b1);
-    await press("Revert"); ok(await area.inputValue() === "Ada changed it" && await save.isDisabled(), `${W} Revert drops the draft`);
+    await press("Undo changes"); ok(await area.inputValue() === "Ada changed it" && await save.isDisabled(), `${W} Undo changes drops the draft`);
     await area.fill("on an old base"); memory.b1 = "changed while open"; await save.click(); await p.locator(".workspace [role=alert]").waitFor(); await p.waitForTimeout(200);
-    await press("Revert"); ok(await area.inputValue() === "changed while open", `${W} refused with the view open: Revert shows the server's memory`, await area.inputValue());
+    await press("Undo changes"); ok(await area.inputValue() === "changed while open", `${W} refused with the view open: Undo changes shows the server's memory`, await area.inputValue());
     memory.b1 = "Ada changed it"; await tab("Files"); await tab("Memory"); await area.waitFor();
     await area.fill("Ada saved"); await save.click(); await p.locator(".toast", { hasText: "Memory saved" }).waitFor();
     await tab("Files"); await tab("Memory"); await area.waitFor();

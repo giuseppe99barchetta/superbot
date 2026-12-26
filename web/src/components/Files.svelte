@@ -1,6 +1,7 @@
 <script lang="ts">
   import { store } from "../lib/store.svelte.ts";
   import { fileUrl, codeBlocks, staticHtml, type Resource } from "../lib/workspace.ts";
+  import { when } from "../lib/format.ts";
   import { md } from "../lib/md.ts";
   import { downloadText } from "../lib/download.ts";
   import Icon from "./Icon.svelte";
@@ -16,6 +17,7 @@
   // The edited copy lives outside this view, per file (or per block of a chat), so leaving doesn't lose it.
   const key = $derived(file ? (file.area === "workspace" ? "workspace\n"+file.path : fileUrl(file)) : artifact ? artifact.name+"\n"+artifact.text : ""); // the shared workspace is one for all Bots
   let opened = $state(false);
+  let anchor = $state<HTMLElement>(); // a button that stays when "Try again" goes: it takes the focus
   const draft = $derived(fileDraft[key]);
   const editing = $derived(opened || draft !== undefined);
   const copy = $derived(draft ?? artifact?.text ?? "");
@@ -49,7 +51,7 @@
     let url = "";
     image = ""; binary = false; error = ""; loading = true;
     fetch(fileUrl(item), {signal:controller.signal,headers:{"x-requested-with":"SuperBot"}}).then(async response => {
-      if (!response.ok) throw Error((await response.json()).error || "Cannot load file");
+      if (!response.ok) throw Error((await response.json().catch(() => ({}))).error || "Cannot load file");
       if (!target) {
         const data = await response.json();
         if (!controller.signal.aborted) entries = data.entries.sort((a:Entry,b:Entry) => Number(b.folder)-Number(a.folder) || a.name.localeCompare(b.name));
@@ -74,12 +76,14 @@
       .finally(() => { if (!controller.signal.aborted) loading = false; });
     return () => { controller.abort(); if (url) URL.revokeObjectURL(url); };
   });
+  // `modified` is in seconds. A file of another year says which: no hour then.
+  const changed = (s: number) => { const d = new Date(s * 1000); return d.getFullYear() === new Date().getFullYear() ? when(+d) : d.toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" }); };
   const html = $derived(["html","htm"].includes(ext));
   const markdown = $derived(["md","markdown"].includes(ext));
 </script>
 {#if artifact || file}
   <div class="tools">
-    <button class="btn-icon" aria-label="Back to files" onclick={close}><Icon name="back" /></button><strong>{name}</strong>
+    <button bind:this={anchor} class="btn-icon" aria-label="Back to files" onclick={close}><Icon name="back" /></button><strong>{name}</strong>
     {#if artifact}
       <button class="btn" onclick={async () => {
         if (dirty && !await ask({ title: "Discard the edited copy?", text: "Your changes to this copy are lost.", ok: "Discard changes", danger: true })) return;
@@ -103,8 +107,8 @@
     <div class:split={editing && (html || markdown)}>
       {#if editing}<textarea aria-label="Artifact source" spellcheck="false" value={copy} oninput={(e) => edit(e.currentTarget.value)}></textarea>{/if}
       {#if html && !source}<iframe sandbox="" title="Static HTML preview" srcdoc={staticHtml(content)}></iframe>
-      {:else if markdown && !source}<div class="prose">{@html md(content)}</div>
-      {:else if !editing}<pre><code>{content}</code></pre>{/if}
+      {:else if markdown && !source}<!-- svelte-ignore a11y_no_noninteractive_tabindex (it scrolls: the keyboard has to reach it) --><div class="prose" tabindex="0" role="region" aria-label="File content">{@html md(content)}</div>
+      {:else if !editing}<!-- svelte-ignore a11y_no_noninteractive_tabindex (as above) --><pre tabindex="0" role="region" aria-label="File content"><code>{content}</code></pre>{/if}
     </div>
   {/if}
 {:else}
@@ -113,7 +117,7 @@
       <option value="workspace">Shared workspace</option><option value="attachments">Bot attachments</option>
     </select>
     <input class="input" type="search" placeholder="Filter files" aria-label="Filter files" bind:value={filter}/>
-    <button class="btn-icon" aria-label="Refresh files" onclick={() => refresh++}><Icon name="retry" /></button>
+    <button bind:this={anchor} class="btn-icon" aria-label="Refresh files" onclick={() => refresh++}><Icon name="retry" /></button>
   </div>
   {#if blocks.length}
     <details><summary>Code from this chat · {blocks.length}</summary>
@@ -124,23 +128,28 @@
   {#if !loading && !error}
     {#each entries.filter(e => e.name.toLowerCase().includes(filter.toLowerCase())) as entry}
       {@const next = [path,entry.name].filter(Boolean).join("/")}
-      <button class="line" onclick={() => entry.folder ? folder(next) : show({bot,area,path:next})}>
+      <button class="line" aria-label={entry.folder ? `${entry.name}, folder` : undefined} onclick={() => entry.folder ? folder(next) : show({bot,area,path:next})}>
         <Icon name={entry.folder ? "folder" : "markdown"} /><span>{entry.name}</span>
-        <small>{entry.folder ? "Folder" : Math.ceil(entry.size/1024)+" KB"}</small>
+        {#if !entry.folder}<small class="size">{Math.ceil(entry.size/1024)} KB</small><small class="date">{changed(entry.modified)}</small>{/if}
       </button>
     {:else}<p>No matching files in this folder.</p>{/each}
     {#if entries.length === 1000}<small>Showing the first 1,000 entries.</small>{/if}
   {/if}
 {/if}
 {#if loading}<div class="skeleton" role="status" aria-label="Opening files"></div>{/if}
-{#if error}<p role="alert">{error}</p>{/if}
+{#if error}<p class="notice" role="alert"><Icon name="info" /><span>{error}</span><button type="button" class="btn" onclick={() => { anchor?.focus(); refresh++; }}>Try again</button></p>{/if}
 <style>
   .split { display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr)); }
   textarea { width:100%; min-height:54dvh; padding:16px; background:var(--bg-sunken); border:1px solid var(--line); border-radius:var(--r-md); font:14px/1.6 monospace; resize:vertical; }
-  .prose { overflow-wrap:anywhere; overflow:auto; max-height:65dvh; }
+  .prose { max-width:var(--measure); overflow-wrap:anywhere; overflow:auto; max-height:65dvh; }
+  .prose :global(:is(p, li)) { max-width:46ch; } /* at most 68 letters a line: a "ch" is a zero, wider than most. Tables and code keep the full width */
   iframe, img { display:block; width:100%; border:0; border-radius:var(--r-md); }
   iframe { height:60vh; background:white; }
   img { object-fit:contain; max-height:65vh; }
   pre { background:var(--bg-sunken); padding:18px; border-radius:var(--r-md); overflow:auto; }
-  .line small { margin-left:auto; white-space:nowrap; }
+  .line span { flex:1; min-width:0; }
+  .line small { flex:none; white-space:nowrap; text-align:right; color:var(--fg-dim); font-size:var(--t-sm); font-variant-numeric:tabular-nums; }
+  .size { width:70px; } .date { min-width:130px; }
+  .notice { max-width:var(--measure); font-size:var(--t-md); color:var(--fg); } .notice > span { flex:1; min-width:0; overflow-wrap:anywhere; } .notice .btn { flex:none; }
+  @media (max-width:720px) { .size { display:none; } .date { min-width:0; } }
 </style>

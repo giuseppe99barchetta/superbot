@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import { createRoutine, patchRoutine, previewRoutine, deleteRoutine } from "../lib/api.ts";
+  import { simpleCron } from "../lib/cron.ts";
   import type { Routine } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
   import { ask } from "../lib/confirm.svelte.ts";
@@ -45,7 +46,9 @@
     botId = id; editing = routine?.id; name = routine?.name ?? ""; instruction = routine?.instruction ?? "";
     report = usageReport || instruction===reportCommand;
     if (report) { instruction=reportCommand; name ||= "Daily usage report"; }
-    cron = routine?.cron ?? "0 9 * * *"; frequency = routine ? "custom" : "daily"; time = "09:00"; weekday = "1";
+    cron = routine?.cron ?? "0 9 * * *";
+    const simple = simpleCron(cron);
+    frequency = simple?.frequency ?? "custom"; time = simple?.time ?? "09:00"; weekday = simple?.weekday ?? "1";
     error = ""; busy = false; shown = true;
     await tick(); dialog?.showModal();
   }
