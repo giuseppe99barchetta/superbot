@@ -1450,7 +1450,7 @@ pub(crate) mod tests {
     fn the_menu_follows_telegrams_limits() {
         let bot = |name: &str, hidden: bool| crate::db::Bot {
             id: name.into(), name: name.into(), color: String::new(), shape: String::new(), harness: "pi".into(), model: None, effort: None,
-            profile: None, person: None, connectors: false, session_id: None, primary: false, hidden, unread: false, created_at: 0,
+            profile: None, person: None, people: None, connectors: false, session_id: None, primary: false, hidden, unread: false, created_at: 0,
         };
         let names = |bots: &[crate::db::Bot]| command_list(bots).into_iter().map(|c| c.0).collect::<Vec<_>>();
         let fixed = FIXED.len();

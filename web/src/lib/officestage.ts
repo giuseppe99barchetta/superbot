@@ -40,9 +40,10 @@ export class Stage {
 
   constructor(public el: HTMLCanvasElement, private onmove: () => void) { this.#g = el.getContext("2d")!; document.addEventListener("visibilitychange", this.kick); }
   destroy() { document.removeEventListener("visibilitychange", this.kick); this.#stop(); this.#s = null; }
-  layout(kind: Kind) {
-    this.map = build(kind); this.el.width = this.map.w + 2 * EDGE; this.el.height = this.map.h + EDGE + 22;
-    this.#shade = canvas(this.el.width, this.el.height); this.#shaded = ""; this.who.clear(); this.#flights = []; this.#at = {}; this.#key = "";
+  /** `need`: see `build`. */
+  layout(kind: Kind, need?: Parameters<typeof build>[1]) {
+    this.map = build(kind, need); this.el.width = this.map.w + 2 * EDGE; this.el.height = this.map.h + EDGE + 22;
+    this.#shade = canvas(this.el.width, this.el.height); this.#shaded = ""; this.who.clear(); this.#flights = []; this.#at = {}; this.#key = this.#back.key = ""; // the same kind can have other rooms
   }
   /** New data. `live`: it happened while you watch, so people walk; otherwise they are already there. */
   set(s: Scene, live: boolean) {
@@ -241,7 +242,7 @@ export class Camera {
   /** The whole office; on a phone its whole width, or with `small` as many rooms as fit, also in a low window. Too wide for that: from its left side, where the rooms' signs are. */
   fit(small = false) {
     const W = this.box.clientWidth, H = this.box.clientHeight, { width, height } = this.stage.el, d = devicePixelRatio || 1, tall = this.stage.map.kind === "tall", across = (W / (width - 2 * EDGE)) * d, whole = Math.floor(across);
-    this.#whole = true; this.#small = small; this.#cover = null; this.k = Math.max(this.range[0], tall ? (small ? 0 : whole / d < 1.3 ? Math.round(across) : whole) : Math.max(small ? this.range[0] : Math.ceil(1.5 * d), Math.min(this.range[1], Math.min(W / (width - 2 * EDGE), (H - 12) / (height - 36)) * d)));
+    this.#whole = true; this.#small = small; this.#cover = null; this.k = Math.max(this.range[0], tall ? (small ? 0 : whole / d < 1.3 ? Math.round(across) : whole) : Math.max(small || this.stage.map.big ? this.range[0] : Math.ceil(1.5 * d), Math.min(this.range[1], Math.min(W / (width - 2 * EDGE), (H - 12) / (height - 36)) * d)));
     this.x = tall ? Math.max((W - width * this.s) / 2, -EDGE * this.s) : (W - width * this.s) / 2; this.y = tall && !small ? 12 : tall ? -EDGE * this.s : Math.max(H - height * this.s, -EDGE * this.s); this.put(); this.onzoom();
   }
   /** For a wall: a Bot from nearer, with what is around it. */

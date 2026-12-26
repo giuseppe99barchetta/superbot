@@ -79,7 +79,7 @@
   const facts = $derived(mineNow.length > 1 ? mineNow : [shown]);
   const helps = $derived([...new Set(d.now.running.filter((j) => j.from === own && who(own, task(j.task)?.origin) === id).map((j) => who(j.bot, j.run)))].flatMap((x) => known(x) ?? []));
   /** All that failed, answers in a chat too, of who is on show; and of this Bot. */
-  const bad = $derived(d.now.ended.filter((j) => j.st === "fail" && known(j.bot))), fell = $derived(bad.filter((j) => j.bot === id)), past = $derived(d.now.ended.filter((j) => j.bot === id).filter((j, i) => i < 5 || fell.includes(j))); // the last five, and all that failed
+  const bad = $derived(d.now.ended.filter((j) => j.st === "fail" && known(j.bot))), fell = $derived(bad.filter((j) => (me?.of ? j.key === s?.last?.key : j.bot === id))), past = $derived(d.now.ended.filter((j) => j.bot === own).filter((j, i) => (i < 5 && !me?.of) || fell.includes(j))); // the last five, and all that failed
   const first = untrack(() => st), everyone = $derived(urgent(people, first)); // in order when it opens: nobody moves while you read
   /** The requests it has something in with no job on show: only a question, or a job that waits. */
   const more = $derived(me?.of ? [] : [...new Set([...d.now.open.filter((c) => c.bot === id && !team.some((x) => st[x.id].cards?.includes(c.id))), ...(d.now.bots[id]?.queued ?? [])].map((x) => x.thread))].filter((t) => t !== null && !facts.some((j) => j?.thread === t)));
@@ -173,23 +173,24 @@
   const used = $derived(usage?.length ? usage.reduce((n, u) => n + u.input + u.output, 0) : null), ctx = $derived(usage?.find((u) => u.harness === b?.harness)?.ctxLast);
 
   // ---- Its name in the Office: the Bot's own name, which the others call it by, stays ----
-  const current = $derived(b?.person ?? "");
+  const current = $derived((me?.place ? me : b)?.person ?? "");
   let nick = $state(""), refused = $state(""), busy = false; // busy: one change at a time; the buttons stay enabled, or they would lose the focus
   $effect(() => { nick = current; refused = ""; });
-  const taken = () => store.bots.flatMap((x) => x.person || []);
+  const taken = () => [...store.bots.flatMap((x) => [x.person ?? "", ...Object.values(x.people ?? {})]), ...people.map((x) => x.person ?? "")].filter(Boolean);
   let queued: string | undefined; // asked during another change: the last one goes after it
   async function rename(name: string) {
     if (busy) return void (queued = name);
     if (name === current) return;
-    const bot = id; // the card may close before the last one goes
+    const bot = own, place = me?.place; // the card may close before the last one goes
     busy = true;
     for (let n: string | undefined = name; n !== undefined; n = queued, queued = undefined) {
       nick = n; refused = "";
       try {
-        await patchBot(bot, { person: n || null });
+        await patchBot(bot, { person: n || null, place });
         const x = store.bot(bot);
-        if (x) x.person = n || null; // known from here on: the server's news may come late, and would undo what the next one shows
+        if (x && place) { const { [place]: _, ...more } = x.people ?? {}; x.people = n ? { ...more, [place]: n } : more; } else if (x) x.person = n || null; // known from here on: the server's news may come late, and would undo what the next one shows
         await tick();
+        if (place && !n) nick = current; // it has one again, not from the user
       } catch (e) { refused = e instanceof Error ? e.message : String(e); } // said by the field: a message of the app would cover the card, or be covered in full screen
     }
     busy = false;
@@ -295,12 +296,12 @@
         {#if active}<dt>Last activity</dt><dd>{hhmm(active)}</dd>{/if}
       </dl>{/if}
       {#if !me.of && (gone || !fell.length)}{@render day()}{/if}
-      {#if !gone && !me.of}<form class="nick" onsubmit={(e) => { e.preventDefault(); void rename(nick.trim()); }}>
+      {#if !gone && (!me.of || me.place)}<form class="nick" onsubmit={(e) => { e.preventDefault(); void rename(nick.trim()); }}>
         <label for="of-nick">Name in the Office</label>
         <input class="input" id="of-nick" maxlength="40" autocomplete="off" placeholder="None" aria-invalid={!!refused} aria-describedby="of-nick-h" bind:value={nick} oninput={() => { refused = ""; }} />
         <button type="button" class="btn-icon" aria-label="Another name" title="Another name" onclick={() => rename(newName(taken()))}><Icon name="retry" /></button>
         <button type="submit" class="btn">Save</button>
-        <p class={refused ? "bad" : "dim"} id="of-nick-h" aria-live="polite">{refused || "Leave it empty for no name."}</p>
+        <p class={refused ? "bad" : "dim"} id="of-nick-h" aria-live="polite">{refused || (me.place ? "Leave it empty for the one it came with." : "Leave it empty for no name.")}</p>
       </form>{/if}
     </div>
     <!-- Out of .body, which takes the margins off what is in it. MWG dialog, light-dismiss-a-dialog. -->

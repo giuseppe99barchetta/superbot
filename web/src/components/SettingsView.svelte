@@ -456,6 +456,11 @@
     <label for="set-office"><b>Office</b><span>Your Bots as people in a small office, doing what they really do now. In the menu of every device. It only shows, and uses no tokens.</span>{@render note(s)}</label>
     <input type="checkbox" role="switch" id="set-office" checked={!!s.value} onchange={(e) => save(s, e.currentTarget.checked, e.currentTarget)} />
   </div>{/if}
+  {@const full = setting("office_staff")}{@const per = setting("max_workers_per_bot")?.value}{@const all = setting("max_workers")?.value}
+  {#if s && full}<div class="field-switch">
+    <label for="set-office_staff"><b>Full staff</b><span>Everybody who can work is always in the Office: {per ? `${per} for each Bot, as in "Per Bot"` : '3 for each Bot, as "Per Bot" is automatic'}, each with a name, a look and a desk of its own. Who has no job rests.{all ? ` At most ${all} work at the same time, all Bots together.` : ""}</span>{@render note(full)}</label>
+    <input type="checkbox" role="switch" id="set-office_staff" checked={!!full.value} disabled={!s.value} onchange={(e) => save(full, e.currentTarget.checked, e.currentTarget)} />
+  </div>{/if}
 {/snippet}
 
 {#snippet night()}<Night active={store.settingsOpen && shown("night")} {setting} {save} {note} {steps} />{/snippet}

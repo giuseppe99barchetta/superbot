@@ -494,6 +494,7 @@ impl App {
     fn user_view_in(&self, st: &State, b: &Bot) -> Value {
         let mut v = self.bot_view_in(st, b);
         v["person"] = json!(b.person);
+        v["people"] = b.people.as_deref().and_then(|p| serde_json::from_str(p).ok()).unwrap_or_else(|| json!({}));
         // The titles are the user's words, as in the list of threads.
         for x in v["aside"].as_array_mut().into_iter().flatten() {
             x["title"] = json!(x["run"].as_i64().and_then(|id| self.db.message(id)).map(|m| self.run_title(&m)));

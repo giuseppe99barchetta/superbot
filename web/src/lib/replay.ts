@@ -55,15 +55,15 @@ const asOf = (tasks: Task[], t: number): Task[] => tasks.filter((k) => k.created
   return { ...k, status: over ? k.status : k.startedAt !== null && k.startedAt <= t ? "running" : "queued", finishedAt: over ? k.finishedAt : null, waitsFor: undefined, waitsWhy: null }; // why it waits is only known of now: `after` says the rest
 });
 
-/** The office at `t`. `bots`: every Bot, `shown`: those with a place in it. `walk`: it goes on from the beat before, so people walk and work is handed over. `was`: who had which job there. */
-export function office(p: Past, bots: Bot[], shown: Bot[], t: number, walk: boolean, was?: Crew): View {
+/** The office at `t`. `bots`: every Bot, `shown`: those with a place in it. `walk`: it goes on from the beat before, so people walk and work is handed over. `was`: who had which job there. `full`: the full staff, as it is now. */
+export function office(p: Past, bots: Bot[], shown: Bot[], t: number, walk: boolean, was?: Crew, full = 0): View {
   const now = at({ bots, jobs: p.jobs, cards: p.cards }, t, p.of.from, undefined, true), prev = before(p, t), tasks = asOf(p.tasks, t), doing: Record<number, Doing> = {};
   for (const j of now.running) if (j.run !== null) {
     const w = p.words.get(j.run)?.filter(([, at]) => at <= t).at(-1), known = w && w[0] !== "end";
     doing[j.run] = { does: known ? w[0] : "working", since: known ? w[1] : j.start!, seen: 0 };
   }
   const then = (b: Bot): Bot => ({ ...b, attention: now.bots[b.id].ask ? "wait" : undefined, working: false, active: now.bots[b.id].jobs.length, run: undefined, pending: [], failed: undefined });
-  const d: Data = { bots: bots.map(then), tasks, now, doing, harnesses: bots.map((b) => b.harness), paused: {}, t, doneFor: Math.max(60_000, t - prev) };
+  const d: Data = { bots: bots.map(then), tasks, now, doing, harnesses: bots.map((b) => b.harness), paused: {}, t, staff: full, doneFor: Math.max(60_000, t - prev) };
   const show = d.bots.filter((b) => shown.some((x) => x.id === b.id)), night = tasks.find((k) => k.night != null && k.status === "running");
   const moves: Moved[] = !walk ? [] : tasks.filter((k) => (k.finishedAt ?? k.startedAt ?? 0) > prev).map((k) => ({ id: k.id, status: k.status }));
   const on = shown.map((b) => show.find((x) => x.id === b.id)!), team = staff(on, d, was), who = whose(team);

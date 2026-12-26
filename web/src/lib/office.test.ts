@@ -2,14 +2,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { at, jobs } from "./bridge.ts";
 import { botState } from "./store.svelte.ts";
-import { bubble, called, chatRuns, craft, crew, deptOf, DESKS, failures, handOn, heard, HOLD, inFull, lasting, links, LONG, noteRun, passage, places, seating, staff, STATES, turned, urgent, wake, whose, word, type Data, type Status } from "./office.ts";
+import { bubble, called, chatRuns, craft, crew, deptOf, DESKS, failures, handOn, heard, HOLD, inFull, lasting, links, LONG, looks, named, needs, noteRun, passage, places, seating, staff, STATES, turned, urgent, wake, whose, word, type Data, type Status } from "./office.ts";
 import { sign } from "./officeart.ts";
-import { build, type Seat, type Place } from "./officemap.ts";
+import { build, route, type Seat, type Place } from "./officemap.ts";
 import type { Bot, Day, Task } from "./types.ts";
 
 (globalThis as any).document = { createElement: () => ({ getContext: () => ({ fillRect() {} }) }) }; // only the sizes of the drawings count here
 const T = 1_800_000_000_000;
-const bot = (o: Partial<Bot> = {}) => ({ id: "a", name: "A", harness: "claude", active: 0, working: false, pending: [], primary: false, hidden: false, ...o }) as Bot;
+const bot = (o: Partial<Bot> = {}) => ({ id: "a", name: "A", color: "#e8702e", shape: "bean", harness: "claude", active: 0, working: false, pending: [], primary: false, hidden: false, ...o }) as Bot;
 const task = (o: Partial<Task> = {}) => ({ id: 1, bot: "a", asker: "z", status: "running", createdAt: T - 60_000, startedAt: T - 50_000, finishedAt: null, after: null, continues: null, origin: null, nested: false, kind: null, error: null, title: "Job", text: "SECRET", thread: 1, ...o }) as Task;
 const data = (bots: Bot[], tasks: Task[] = [], o: Partial<Data> & { runs?: Day["runs"] } = {}): Data =>
   ({ bots, tasks, now: at({ bots, jobs: jobs(tasks, o.runs ?? []), cards: [] }, null, T - 864e5, botState), doing: {}, harnesses: ["claude"], paused: {}, t: T, ...o });
@@ -214,4 +214,35 @@ test("what was dismissed is nowhere in the Office, and still on the Bridge", () 
   const mark = (t: number | null, l: Task[]) => at({ bots: [b], jobs: jobs(l, []), cards: [] }, t, 0).bots.a.st; // the Bridge with one project on show
   assert.deepEqual([mark(null, [tasks[0]]), mark(null, [tasks[1]]), mark(T, [tasks[0]])], ["", "err", "err"], "no mark now; back then it had failed");
   assert.equal(at({ bots: [b], jobs: jobs([done({ dismissed: true })], []), cards: [] }, null, 0, botState, true).ended.length, 1, "only a failure can be");
+});
+
+const TEN = [["SuperBot", "#3b82f6", "gear"], ["SysAdmin", "#3b82f6", "square"], ["Home", "#4cc06a", "cloud"], ["Developer", "#8b5cf6", "gem"], ["Reviewer", "#e5484d", "onigiri"], ["Research", "#4fb5a5", "drop"], ["Business", "#e8702e", "bean"], ["Personal", "#e64a9c", "heart"], ["Architect", "#6d28d9", "jelly"], ["Designer", "#A855F7", "peanut"]].map(([name, color, shape], i) => bot({ id: name, name, color, shape, primary: !i }));
+test("the full staff: so many people of each Bot, all with a name and a look of their own, and nobody made to work", () => {
+  const d = data(TEN, [], { staff: 3 }), v = staff(TEN, d), first = (n: string) => n.split(" ")[0]; assert.equal(v.people.length, 30); assert.ok(Object.values(v.st).every((s) => s.st === "idle" && !s.job));
+  assert.deepEqual(v.people.filter((x) => !x.of), TEN, "the first of each is the Bot, as it was"); const more = v.people.filter((x) => x.of);
+  assert.equal(new Set(more.map((x) => first(x.person!))).size, 20); assert.equal(new Set(v.people.map((x) => x.color.toLowerCase() + x.shape)).size, 30); assert.equal(new Set(v.people.map((x) => looks(x).id)).size, 30, "no picture is kept under the same key");
+  assert.deepEqual(staff(TEN, d).people, v.people, "the same every time"); assert.deepEqual([named(more[0]), called(more[0])], [more[0].person, `${more[0].person} · SuperBot`]);
+  const mine = staff(TEN, { ...d, bots: TEN.map((b) => (b.id === "Developer" ? { ...b, person: more[0].person, people: { 2: "Bobby" } } : b)) }).people; assert.notEqual(mine[1].person, more[0].person, "a name the user gave is nobody else's");
+  assert.equal(staff([{ ...TEN[3], people: { 2: "Bobby" } }], d).people[1].person, "Bobby"); assert.equal(staff(TEN, { ...d, staff: 4 }).people.length, 40); assert.equal(staff(TEN, { ...d, staff: 0 }).people.length, 10);
+  assert.deepEqual(staff(TEN, { ...d, staff: 4 }).people.filter((x) => (x.place ?? 1) < 4), v.people, "a place more changes nobody");
+});
+test("the full staff: who has a job keeps it when another's ends, also after a reload; the last job is of who did it", () => {
+  const b = bot({ active: 2 }), two = [task({ startedAt: T - 9000 }), task({ id: 2, startedAt: T - 8000 })], o = { staff: 3, doing: { 1: doing("testing"), 2: doing("coding") } }, v = team(b, two, o);
+  assert.deepEqual(told(v), ["a t1 testing", "a#2 t2 writing", "a#3  idle"]); const after = [done({ startedAt: T - 9000 }), two[1]], one = bot({ active: 1 });
+  for (const was of [v.crew, undefined]) assert.deepEqual(told(team(one, after, o, was)), ["a  completed", "a#2 t2 writing", "a#3  idle"], was ? "live" : "reloaded");
+  assert.deepEqual(told(team(b, [...after, task({ id: 3, startedAt: T - 100 })], o, v.crew)), ["a t3 thinking", "a#2 t2 writing", "a#3  idle"], "the next job is of the first who is free");
+  assert.deepEqual(told(team(bot(), [done({ startedAt: T - 9000 }), done({ id: 2, startedAt: T - 8000, status: "failed", error: "No" })], o)), ["a  completed", "a#2  error", "a#3  idle"]);
+  assert.deepEqual(told(team(b, after, o, v.crew)), ["a  thinking", "a#2 t2 writing", "a#3  idle"], "one more is counted, not read yet");
+  assert.deepEqual(told(team(bot({ active: 4 }), [1, 2, 3, 4].map((id) => task({ id, startedAt: T - 9000 + id })), { staff: 3 })).length, 4, "more jobs than places: one more person, while it lasts");
+  assert.deepEqual(told(team(bot({ harness: "gone" }), [], o)), ["a  offline", "a#2  offline", "a#3  offline"]);
+});
+test("the full staff has a desk each, in its own room, and a free way to it; the usual rooms stay for fewer people", () => {
+  assert.equal(needs(TEN), undefined);
+  for (const n of [2, 3, 4, 6]) for (const kind of ["wide", "tall"] as const) {
+    const { people } = staff(TEN, data(TEN, [], { staff: n })), map = build(kind, needs(people)), seat = seating(people, map.seats), all = Object.values(seat); assert.equal(new Set(all).size, 10 * n);
+    for (const x of people) assert.equal(seat[x.id].room, deptOf(x), `${kind} ${n} ${x.id}`);
+    for (const s of map.seats) { const r = map.rooms.find((q) => q.id === s.room)!; assert.ok(s.desk >= r.X && s.desk + 44 <= r.X + r.W && s.top + 21 < map.aisles[r.band]); }
+    for (const a of map.seats) for (const [x, y] of route(map, a, map.seats[0])) assert.ok(x >= 0 && x <= map.w && y > 0 && y < map.h);
+    map.doors.forEach((l, i) => l.forEach((x) => assert.ok(!map.seats.some((s) => s.band === i + 1 && s.desk < x + 12 && s.desk + 44 > x - 12), `${kind}: a door comes down on a desk`)));
+  }
 });

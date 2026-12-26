@@ -26,7 +26,7 @@
     } catch { if (n === seq) { p = null; phase = "failed"; } }
   }
   onMount(() => { store.awayFrom = null; /* offered once; a later absence has its own */ play?.focus({ preventScroll: true }); void load(); return () => { seq = -1; view = null; playing = false; }; });
-  $effect(() => { const v = p && office(p, team.all, team.shown, t, walk, untrack(() => view?.crew)); untrack(() => (view = v)); });
+  $effect(() => { const v = p && office(p, team.all, team.shown, t, walk, untrack(() => view?.crew), store.staff); untrack(() => (view = v)); });
 
   const from = $derived(p?.of.from ?? 0), to = $derived(p?.of.to ?? 1), clock = $derived(to - from > 86_400_000 + 3_600_000 ? dayTime : hhmm); // a day can have 25 hours
   const first = $derived(!p || t <= from), last = $derived(!p?.beats.length || t >= p.beats.at(-1)!);

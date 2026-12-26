@@ -24,6 +24,7 @@ export interface Bot {
   effort: string | null;
   profile?: string | null; // context profile; null or absent = full
   person?: string | null; // its name in the Office, next to `name`; an older server leaves it out
+  people?: Record<string, string>; // the names given to the others of its staff there, by place from 2; an older server leaves it out
   connectors?: boolean; // may use the AI account's connectors; an older server leaves it out
   primary: boolean;
   hidden: boolean;
@@ -288,6 +289,7 @@ export interface StateResponse {
   paused: Record<string, number>; // harness -> until (ms)
   voice?: boolean; // the server can write down what you say; an older server leaves it out
   office?: boolean; // the Office is on (Settings); an older server leaves it out
+  staff?: number; // how many people of each Bot are always in it, 0: only who works; an older server leaves it out
   meeting?: MeetingAt | null; // the one at work; an older server leaves it out
 }
 

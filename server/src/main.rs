@@ -615,6 +615,7 @@ async fn state(State(app): State<AppState>, Extension(User(user)): Extension<Use
         "paused": app.paused(),
         "meeting": app.meeting().filter(|_| user).map(|m| json!({ "id": m.id, "turn": m.turn, "turns": m.turns, "auto": m.auto })),
         "office": settings::get(&app.db, "office") == 1,
+        "staff": settings::staff(&app.db),
         "voice": user && stt::command().is_some(),
     }))
 }
@@ -682,6 +683,11 @@ fn bot_patch(v: &Value) -> Res<BotPatch> {
         Value::Null => {}
         Value::String(n) if n.chars().count() <= 40 && !n.chars().any(char::is_control) => p.person = Some(Some(n.trim().to_string()).filter(|n| !n.is_empty())),
         _ => return Err(bad("A person's name is up to 40 characters on one line")),
+    }
+    // With a place the name is of one more of its staff: the Bot itself has the first.
+    if let Some(n) = v.get("place") {
+        let n = n.as_i64().filter(|n| (2..=99).contains(n)).ok_or_else(|| bad("place is a whole number from 2 to 99"))?;
+        p.mate = Some((n, p.person.take().ok_or_else(|| bad("place needs a person"))?));
     }
     if let Some(h) = v.get("harness") {
         let h = h.as_str().filter(|h| adapters::get(h).is_some());
@@ -837,8 +843,13 @@ async fn update_bot(State(app): State<AppState>, Path(id): Path<String>, Extensi
     if p.harness.as_ref().is_some_and(|h| *h != bot.harness) {
         p.session_id = Some(None); // sessions don't carry across harnesses
     }
-    if let Some(Some(n)) = &p.person {
-        let same = |b: &db::Bot| b.id != id && b.person.as_ref().is_some_and(|o| o.to_lowercase() == n.to_lowercase());
+    let (place, name) = p.mate.as_ref().map_or((1, p.person.as_ref()), |(n, name)| (*n, Some(name)));
+    if let Some(Some(n)) = name {
+        let of = |b: &db::Bot| -> Vec<(i64, String)> {
+            let more: std::collections::HashMap<i64, String> = b.people.as_deref().and_then(|p| serde_json::from_str(p).ok()).unwrap_or_default();
+            b.person.iter().map(|o| (1, o.clone())).chain(more).collect()
+        };
+        let same = |b: &db::Bot| of(b).iter().any(|(at, o)| (b.id != id || *at != place) && o.to_lowercase() == n.to_lowercase());
         if let Some(b) = app.db.bots().iter().find(|b| same(b)) {
             return Err(ApiError(StatusCode::CONFLICT, format!("{} already has this name", b.name)));
         }

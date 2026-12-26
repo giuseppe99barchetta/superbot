@@ -22,6 +22,8 @@ pub struct Bot {
     pub profile: Option<String>,
     /// A person's name for the Office only (ADR 0030): Bots and memory know a Bot by `name`.
     pub person: Option<String>,
+    /// The names the user gave to the others of its staff (ADR 0030): `{"2": name}`, by place.
+    pub people: Option<String>,
     /// May use the connectors of the user's AI account (mail, calendar, home).
     pub connectors: bool,
     #[serde(skip)]
@@ -409,6 +411,8 @@ pub struct BotPatch {
     pub effort: Option<Option<String>>,
     pub profile: Option<Option<String>>,
     pub person: Option<Option<String>>,
+    /// (place, name) of one of its staff.
+    pub mate: Option<(i64, Option<String>)>,
     pub connectors: Option<bool>,
     pub session_id: Option<Option<String>>,
     pub hidden: Option<bool>,
@@ -432,6 +436,7 @@ fn bot_row(r: &Row) -> rusqlite::Result<Bot> {
         effort: r.get("effort")?,
         profile: r.get("profile")?,
         person: r.get("person")?,
+        people: r.get("people")?,
         connectors: r.get("connectors")?,
         session_id: r.get("session_id")?,
         primary: r.get("primary_bot")?,
@@ -1286,7 +1291,8 @@ impl Db {
         let _ = c.execute("ALTER TABLE bots ADD COLUMN effort TEXT", []);
         let _ = c.execute("ALTER TABLE bots ADD COLUMN profile TEXT", []);
         let _ = c.execute("ALTER TABLE bots ADD COLUMN person TEXT", []); // an older version doesn't look at it
-        c.prepare("SELECT person FROM bots LIMIT 0")?;
+        let _ = c.execute("ALTER TABLE bots ADD COLUMN people TEXT", []); // nor at this
+        c.prepare("SELECT person, people FROM bots LIMIT 0")?;
         // On for the Bots that were there, and for one an older version makes: they had them. `create_bot` turns it off.
         let _ = c.execute("ALTER TABLE bots ADD COLUMN connectors INTEGER NOT NULL DEFAULT 1", []);
         c.prepare("SELECT connectors FROM bots LIMIT 0")?;
@@ -1575,6 +1581,15 @@ impl Db {
         if let Some(v) = p.effort { set("effort", &v) }
         if let Some(v) = p.profile { set("profile", &v) }
         if let Some(v) = p.person { set("person", &v) }
+        // In one statement: two names given at the same time both stay.
+        if let Some((n, name)) = p.mate {
+            let at = format!("$.\"{n}\"");
+            match name {
+                Some(v) => c.execute("UPDATE bots SET people = json_set(COALESCE(people, '{}'), ?, ?) WHERE id = ?", params![at, v, id]),
+                None => c.execute("UPDATE bots SET people = json_remove(people, ?) WHERE id = ?", params![at, id]),
+            }
+            .unwrap();
+        }
         if let Some(v) = p.connectors { set("connectors", &v) }
         if let Some(v) = p.session_id { set("session_id", &v) }
         if let Some(v) = p.hidden { set("hidden", &v) }

@@ -5,7 +5,7 @@
   import { MediaQuery } from "svelte/reactivity";
   import { store, botState, EVERYONE } from "../lib/store.svelte.ts";
   import { at, jobs, merge, type Job } from "../lib/bridge.ts";
-  import { bubble, chatRuns, deptOf, failures, lasting, links, named, noteRun, passage, resting, staff, turned, urgent, wake, whose, type Body, type Crew, type Data, type Status, type Talk, type View, STATES } from "../lib/office.ts";
+  import { bubble, chatRuns, deptOf, failures, lasting, links, named, needs, noteRun, passage, resting, staff, turned, urgent, wake, whose, type Body, type Crew, type Data, type Status, type Talk, type View, STATES } from "../lib/office.ts";
   import { due, things, tightest } from "../lib/officethings.ts";
   import { flow, threadOf } from "../lib/officeflow.ts";
   import { health } from "../lib/health.svelte.ts";
@@ -49,11 +49,11 @@
 
   const bots = $derived([...store.bots.filter((b) => b.primary), ...store.bots.filter((b) => !b.primary && !b.hidden)]);
   const now = $derived.by(() => { void clock; const t = Date.now(); return at({ bots: store.bots, jobs: jobs(store.board ?? [], chatRuns(store.day?.runs ?? [], store.bots)), cards: merge(store.day?.cards ?? [], store.cards, t) }, null, t - 864e5, botState, true); });
-  let has: Crew = {}; // who had which job a moment ago: it stays with them
+  let has: Crew | undefined; // who had which job a moment ago: it stays with them
   const live = $derived.by((): View => {
     void clock;
-    const d: Data = { bots: store.bots, tasks: store.board ?? [], now, doing: store.doing, harnesses: store.harnesses, paused: store.paused, talk, t: Date.now() }, n = store.night?.now, on = n?.state === "working" || n?.state === "testing", job = d.tasks.find((k) => k.id === n?.taskId), team = staff(bots, d, has), who = whose(team);
-    has = team.crew;
+    const d: Data = { bots: store.bots, tasks: store.board ?? [], now, doing: store.doing, harnesses: store.harnesses, paused: store.paused, talk, staff: store.staff, t: Date.now() }, n = store.night?.now, on = n?.state === "working" || n?.state === "testing", job = d.tasks.find((k) => k.id === n?.taskId), team = staff(bots, d, has), who = whose(team);
+    if (loaded) has = team.crew; // before the jobs are read nobody has one, and that is no news
     return { d, bots, ...team, wires: links(now, d.tasks, bots, who), night: on ? { bot: job ? who(job.bot, job.id) : null, title: job?.title || (n!.jobId ? `Job #${n!.jobId}` : "") } : null };
   });
   let seen = $state.raw<View | null>(null); // the live office, as last seen
@@ -102,7 +102,7 @@
       const el = li[w.b.id], near = tiny || tight.has(w.at.room), down = !!w.path || !w.at.desk;
       if (!el) continue;
       for (const [k, v] of [["--x", w.x + EDGE], ["--y", w.y + EDGE], ["--drop", down ? 1 + (small && !w.path ? w.at.low ?? 0 : 0) : near && map!.seats.indexOf(w.at as Seat) % 2 ? 29 : 14]] as const) el.style.setProperty(k, String(v));
-      el.toggleAttribute("data-spot", !w.at.desk); el.toggleAttribute("data-near", near && !down); el.toggleAttribute("data-walk", !!w.path); el.toggleAttribute("data-up", !!w.at.up && !w.path);
+      el.toggleAttribute("data-spot", !w.at.desk); el.toggleAttribute("data-near", (near && !down) || (!!store.staff && !w.at.desk)); /* a full lounge: only first names fit */ el.toggleAttribute("data-walk", !!w.path); el.toggleAttribute("data-up", !!w.at.up && !w.path);
     }
   }
   $effect(() => {
@@ -125,11 +125,15 @@
       if (!box!.clientWidth) return;
       const kind = box!.clientWidth < 700 ? "tall" : "wide";
       if (map?.kind === kind) { c.resize(); if (store.peek && store.peek !== EVERYONE) c.look(holder ?? store.peek); return place(); }
-      s.layout(kind); fresh = true; map = s.map; c.fit(wall);
+      lay(kind);
     });
     size.observe(box!);
     return () => { off.abort(); size.disconnect(); s.destroy(); stage = cam = undefined; };
   });
+  const plan = $derived(view ? JSON.stringify(needs(view.people)) : undefined); // as text: the same desks build nothing again
+  let laid: string | undefined;
+  function lay(kind: Building["kind"]) { laid = plan; stage!.layout(kind, plan ? JSON.parse(plan) : undefined); fresh = true; map = stage!.map; cam!.fit(wall); if (store.peek && store.peek !== EVERYONE) cam!.look(holder ?? store.peek); }
+  $effect(() => { if (plan !== laid) untrack(() => { if (map) lay(map.kind); }); }); // before the next one: people go to desks that are there
   $effect(() => { if (stage) stage.asleep = store.phone && store.pane !== "main"; });
   let fresh = true; // nobody is in place yet: no walking in
   let board: unknown; // the tasks last shown

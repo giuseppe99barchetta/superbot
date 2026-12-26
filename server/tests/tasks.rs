@@ -3312,7 +3312,7 @@ fn settings_are_for_the_logged_in_user_only() {
 fn a_saved_setting_wins_over_the_env_until_removed() {
     let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("MAX_WORKERS", "5")]);
     let v = s.json("GET", "/api/settings", Value::Null);
-    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("context_profiles"), json!("prompt_updates"), json!("live_notes"), json!("parallel_after"), json!("push_approval"), json!("push_reply"), json!("push_failed"), json!("push_done"), json!("backup_hours"), json!("backup_keep"), json!("backup_attachments"), json!("compact_tokens"), json!("night_mode"), json!("night_from"), json!("night_to"), json!("night_reserve_5h"), json!("night_reserve_week"), json!("night_jobs"), json!("night_minutes"), json!("night_budget"), json!("night_commit"), json!("night_report"), json!("office"), json!("meeting_auto"), json!("meeting_before"), json!("meeting_stuck"), json!("meeting_auto_day"), json!("meeting_auto_gap"), json!("meeting_wait")]);
+    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("context_profiles"), json!("prompt_updates"), json!("live_notes"), json!("parallel_after"), json!("push_approval"), json!("push_reply"), json!("push_failed"), json!("push_done"), json!("backup_hours"), json!("backup_keep"), json!("backup_attachments"), json!("compact_tokens"), json!("night_mode"), json!("night_from"), json!("night_to"), json!("night_reserve_5h"), json!("night_reserve_week"), json!("night_jobs"), json!("night_minutes"), json!("night_budget"), json!("night_commit"), json!("night_report"), json!("office"), json!("office_staff"), json!("meeting_auto"), json!("meeting_before"), json!("meeting_stuck"), json!("meeting_auto_day"), json!("meeting_auto_gap"), json!("meeting_wait")]);
     assert_eq!(setting(&s, "session_days"), json!({ "key": "session_days", "value": 30, "source": "default", "default": 30, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "session_idle_days"), json!({ "key": "session_idle_days", "value": 7, "source": "default", "default": 7, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "max_workers"), json!({ "key": "max_workers", "value": 5, "source": "env", "default": 5, "min": 0, "max": 6, "type": "int" }));
@@ -3327,6 +3327,10 @@ fn a_saved_setting_wins_over_the_env_until_removed() {
     assert_eq!(s.json("GET", "/api/state", Value::Null)["office"], json!(false), "off until it is turned on");
     s.json("PUT", "/api/settings", json!({ "office": true }));
     assert_eq!(s.json("GET", "/api/state", Value::Null)["office"], json!(true));
+    let staff = |v: Value| { s.json("PUT", "/api/settings", v); s.json("GET", "/api/state", Value::Null)["staff"].clone() };
+    assert_eq!((staff(json!({ "max_workers_per_bot": 2 })), staff(json!({ "office_staff": true }))), (json!(0), json!(2)), "off until it is turned on, then as many as may work");
+    assert_eq!((staff(json!({ "max_workers_per_bot": 4 })), staff(json!({ "max_workers_per_bot": 0 }))), (json!(4), json!(3)), "at once, with no restart; automatic is 3");
+    staff(json!({ "office_staff": null, "max_workers_per_bot": null }));
     s.restart("TERM");
     assert_eq!((setting(&s, "max_workers")["value"].clone(), setting(&s, "max_workers")["source"].clone()), (json!(2), json!("db")));
     s.json("PUT", "/api/settings", json!({ "max_workers": null }));
@@ -5617,7 +5621,7 @@ fn a_context_profile_limits_what_claude_loads_and_tells_the_bot() {
     assert!(chat.contains("--tools Bash,Read,WebFetch,WebSearch --strict-mcp-config --disable-slash-commands"), "{chat}");
     // The Bot's session already has its first instructions: the limit reaches it as an update, like any rule.
     assert!(s.raw_runs(&b)[1].contains("Your tools are limited to: Bash, Read, WebFetch, WebSearch"), "{}", s.raw_runs(&b)[1]);
-    assert_eq!(s.json("PUT", "/api/settings", json!({ "context_profiles": false }))["settings"].as_array().unwrap().len(), 36);
+    assert_eq!(s.json("PUT", "/api/settings", json!({ "context_profiles": false }))["settings"].as_array().unwrap().len(), 37);
     assert!(!run("three").contains("--tools"));
     assert_eq!(s.json("PATCH", &format!("/api/bots/{b}"), json!({ "profile": "full" }))["profile"], Value::Null);
 }
@@ -10262,6 +10266,20 @@ fn a_person_name_is_the_users_and_only_for_show() {
     }
     assert_eq!(set(&a, json!("")), 200);
     assert!(shown(&a)["person"].is_null());
+    // One more of its staff has a name too, by its place.
+    let mate = |bot: &str, place: Value, name: Value| s.http("PATCH", &format!("/api/bots/{bot}"), json!({ "person": name, "place": place })).0;
+    assert_eq!((set(&a, json!("Ada")), mate(&a, json!(2), json!(" Gino ")), mate(&a, json!(3), json!("Rosa"))), (200, 200, 200));
+    assert_eq!((shown(&a)["person"].clone(), shown(&a)["people"].clone()), (json!("Ada"), json!({ "2": "Gino", "3": "Rosa" })));
+    assert_eq!((mate(&a, json!(3), json!("gino")), mate(&a, json!(2), json!("ADA")), mate(&b, json!(2), json!("rosa")), set(&b, json!("Gino"))), (409, 409, 409, 409), "no two the same, in the whole office");
+    assert_eq!(mate(&a, json!(2), json!("gino")), 200, "its own, in another case");
+    for wrong in [json!(1), json!(0), json!(100), json!("2"), json!(null)] {
+        assert_eq!(mate(&a, wrong.clone(), json!("Eve")), 400, "{wrong}");
+    }
+    assert_eq!(s.http("PATCH", &format!("/api/bots/{a}"), json!({ "place": 2 })).0, 400, "a place with no name");
+    assert_eq!(s.http_as("PATCH", &format!("/api/bots/{a}"), &bearer, json!({ "person": "Eve", "place": 2 })).0, 403);
+    assert!(!s.http_as("GET", "/api/bots", &bearer, Value::Null).1.contains("gino"), "a Bot isn't told");
+    assert_eq!((mate(&a, json!(2), json!("")), mate(&b, json!(4), json!(null))), (200, 200));
+    assert_eq!((shown(&a)["people"].clone(), shown(&b)["people"].clone()), (json!({ "3": "Rosa" }), json!({})));
 }
 
 /// ADR 0030: a failure taken out of the Office is marked for every page, also after a restart; the task and the chat stay, and a new failure isn't.

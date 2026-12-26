@@ -29,7 +29,7 @@ const fn saved(key: &'static str, default: i64, min: i64, max: i64) -> Setting {
     Setting { key, env: None, default, min, max, bool: false }
 }
 
-pub const ALL: [Setting; 36] = [
+pub const ALL: [Setting; 37] = [
     // 0 = automatic: only the machine's room counts (load.rs). A number is a cap on top of it.
     int0("max_workers", "MAX_WORKERS", 0, 6),
     int0("max_workers_per_bot", "MAX_WORKERS_PER_BOT", 0, 4),
@@ -75,6 +75,8 @@ pub const ALL: [Setting; 36] = [
     flag("night_report", 0),
     // The Office (ADR 0030) is in the menu.
     flag("office", 0),
+    // Everybody a Bot may have at work is always in the Office, each with a name, a look and a desk of its own.
+    flag("office_staff", 0),
     // Meetings that start by themselves (meeting.rs, ADR 0036), off unless the user turns them on: before big or important work, and when work is stuck.
     flag("meeting_auto", 0),
     flag("meeting_before", 1),
@@ -115,6 +117,16 @@ pub fn get(db: &Db, key: &str) -> i64 {
 /// The same, for who already holds the database: in a transaction.
 pub fn get_in(c: &rusqlite::Connection, key: &str) -> rusqlite::Result<i64> {
     Ok(in_force(find(key).expect("listed setting"), db::kv_in(c, &format!("set:{key}"))?).0)
+}
+
+/// How many people of each Bot are always in the Office; 0: only who works (`office_staff` is off).
+/// Without a cap for each Bot how many may work depends on the machine at that moment: 3 stand for it, and one more comes with its job.
+pub fn staff(db: &Db) -> i64 {
+    match (get(db, "office_staff"), get(db, "max_workers_per_bot")) {
+        (0, _) => 0,
+        (_, 0) => 3,
+        (_, n) => n.min(6), // the environment has no cap
+    }
 }
 
 /// Every setting with its value, where it comes from, and what removing the saved value goes back to.

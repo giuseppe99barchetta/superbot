@@ -109,6 +109,7 @@ export class Store {
   #metAuto = 0; // the last one told to have started by itself: its turns, or a reconnection, don't tell it again
   meetingRev = $state(0); // +1 when one may have changed: the window reads again
   office = $state(false); // the Office is on: a setting of the server
+  staff = $state(0); // how many people of each Bot are always in it; 0: only who works
   doing = $state<Record<number, Doing>>({}); // run (message or task) -> what it does now
   settingsRev = $state(0); // +1 on every "settings" update: SettingsView reads again
 
@@ -680,7 +681,7 @@ export class Store {
         this.meeting = state.meeting ?? null;
         this.#metAuto = Math.max(this.#metAuto, this.meeting?.id ?? 0);
         this.meetingRev++;
-        this.#setOffice(!!state.office);
+        this.#setOffice(state);
         this.voice = !!state.voice;
         for (const b of state.bots) for (const r of [b, ...(b.aside ?? [])]) if (r.run && r.does) this.doing[r.run] = heard(undefined, { does: r.does, since: r.doesSince ?? 0 }, 0);
         ids.forEach((id, i) => { this.messages[id] = lists[i]; delete this.stops[`chat-${id}`]; });
@@ -1467,9 +1468,10 @@ export class Store {
     } catch (err) { this.nightFailed = message(err); }
   };
   loadNight = () => this.read(this.fetchNight);
-  fetchOffice = async () => { this.#setOffice(!!(await api.getState()).office); };
-  #setOffice(on: boolean) {
-    this.office = on;
+  fetchOffice = async () => { this.#setOffice(await api.getState()); };
+  #setOffice({ office, staff }: { office?: boolean; staff?: number }) {
+    const on = (this.office = !!office);
+    this.staff = staff ?? 0;
     if (!on && this.view === "office") this.go("bridge"); // turned off elsewhere while it was on show
   }
   /** When this browser last had SuperBot on show, if it was half an hour ago or more: "While you were away" starts there. */
