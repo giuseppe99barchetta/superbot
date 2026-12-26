@@ -400,7 +400,7 @@
   .bot { position: absolute; left: 0; bottom: calc(var(--s, 1) * -2px); translate: -50% 0; width: max(44px, calc(var(--s, 1) * 30px)); height: max(44px, calc(var(--s, 1) * 36px)); border-radius: var(--r-xs); cursor: pointer; }
   .bot:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; box-shadow: 0 0 0 5px var(--paper); }
   .is-over .bot { outline: 3px dashed var(--paper); box-shadow: 0 0 0 3px var(--ink); background: color-mix(in srgb, var(--paper) 25%, transparent); }
-  .nm { position: absolute; left: 50%; top: calc(100% + var(--drop, 0) * var(--s, 1) * 1px); translate: -50% 0; padding: 1px 6px; border-radius: 4px; font-size: var(--t-xs); font-weight: var(--w-semi); line-height: 16px; white-space: nowrap; max-width: 14ch; color: var(--paper); background: color-mix(in srgb, var(--ink) 85%, transparent); }
+  .nm { position: absolute; left: 50%; top: calc(100% + var(--drop, 0) * var(--s, 1) * 1px); translate: -50% 0; padding: 1px 3px; border-radius: 4px; font-size: var(--t-xs); font-weight: var(--w-semi); line-height: 16px; white-space: nowrap; max-width: 14ch; color: var(--paper); background: color-mix(in srgb, var(--ink) 85%, transparent); }
   .nm > * { display: block; overflow: hidden; text-overflow: ellipsis; text-align: center; } .nm .nth { display: flex; justify-content: center; gap: .3em; } .nth > :first-child { overflow: hidden; text-overflow: ellipsis; } /* the number is never cut */ .nm b { font-weight: var(--w-bold); } .nm b + span { font-weight: var(--w-reg); }
   /* Where people are close to each other the first name is enough, and where there is no room for two lines it stands alone: the card says it all. */
   .of-stage:global([data-small]) .more, li:global([data-spot]) .more { display: none; }

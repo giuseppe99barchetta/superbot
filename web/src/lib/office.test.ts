@@ -41,7 +41,7 @@ test("a word of the server becomes a state; an unknown one is never coding", () 
 test("only a developer codes: the others do the work of their room, on code and on documents", () => {
   const says = (o: Partial<Bot>, does: string) => { const b = bot({ active: 1, ...o }), d = data([b], [task()], { doing: { 1: doing(does) } }), s = statusOf(b, d); assert.equal(bubble(s, d), inFull(s, d)); return bubble(s, d); };
   assert.deepEqual(["coding", "writing"].map((w) => says({ name: "Developer" }, w)), ["Coding", "Writing"]);
-  for (const [o, want] of [[{ name: "SysAdmin" }, "Configuring"], [{ name: "Smart Home" }, "Automating"], [{ name: "Designer" }, "Designing"], [{ name: "Research" }, "Writing"], [{ name: "Assistant" }, "Writing"], [{ name: "Zork" }, "Writing"], [{ name: "Developer", primary: true }, "Writing"]] as [Partial<Bot>, string][])
+  for (const [o, want] of [[{ name: "SysAdmin" }, "Configuring"], [{ name: "Smart Home" }, "Automating"], [{ name: "Designer" }, "Designing"], [{ name: "Architect" }, "Designing"], [{ name: "Research" }, "Writing"], [{ name: "Assistant" }, "Writing"], [{ name: "Zork" }, "Writing"], [{ name: "Developer", primary: true }, "Writing"]] as [Partial<Bot>, string][])
     assert.deepEqual(["coding", "writing", "testing", "reading"].map((w) => says(o, w)), [want, want, "Testing", "Reading"], o.name);
   assert.equal(craft("reviewing", "server"), "reviewing");
 });
@@ -68,6 +68,7 @@ test("the table: a meeting has it for itself, else it is for who waits for anoth
 test("a person's name goes with what the Bot is, never in its place", () => {
   assert.equal(called({ name: "Developer", person: "Ada" }), "Ada · Developer"); assert.equal(called({ name: "Developer", person: null }), "Developer");
   assert.equal(deptOf(bot({ name: "Developer", person: "Sales Sandy" })), "development", "the room comes from the Bot's own name");
+  assert.deepEqual(["Architect", "Developer", "Reviewer", "Designer"].map((name) => deptOf(bot({ name }))), ["creative", "development", "development", "creative"]);
 });
 test("each state at work has its sign", () => {
   const signs = Object.keys(STATES).filter((k) => k !== "idle").map(sign); assert.ok(signs.every(Boolean)); assert.equal(new Set(signs).size, signs.length);
@@ -146,12 +147,12 @@ test("a tool shorter than a blink stays readable, then goes", () => {
 test("rooms and desks come from the name; nobody is left out, nobody moves for no reason", () => {
   assert.deepEqual([deptOf(bot({ name: "Zork" })), deptOf(bot({ name: "Domotica" })), deptOf(bot({ name: "Zork", primary: true }))], ["open", "homelab", "direction"]);
   const seats = (["development", "development", "open"] as const).map((room, i) => ({ room, x: i, y: 0, band: 0, via: i, desk: 1, top: 1 }) as Seat), sofa = [0, 1, 2, 3].map((x) => ({ room: "lounge", spot: true, x, y: 0, band: 0, via: x }) as Place);
-  const team = ["Reviewer", "Architect", "Developer", "Zork"].map((name) => bot({ id: name, name })), seat = seating(team, seats);
-  assert.deepEqual([seat.Architect, seat.Developer, seat.Reviewer, seat.Zork], [seats[0], seats[1], undefined, seats[2]], "who belongs to the open space keeps its desk");
+  const team = ["Reviewer", "Engineer", "Developer", "Zork"].map((name) => bot({ id: name, name })), seat = seating(team, seats);
+  assert.deepEqual([seat.Engineer, seat.Developer, seat.Reviewer, seat.Zork], [seats[0], seats[1], undefined, seats[2]], "who belongs to the open space keeps its desk");
   const idle = Object.fromEntries(team.map((b) => [b.id, { st: "idle", since: T - 1000 } as Status])), first = places(team, idle, seat, sofa, {}, T);
-  assert.deepEqual([first.Reviewer, first.Architect, first.Zork], [sofa[0], seats[0], seats[2]]);
-  const later = places(team, { ...idle, Architect: { ...idle.Architect, since: T - 601_000 } }, seat, sofa, first, T);
-  assert.deepEqual([later.Reviewer, later.Architect], [sofa[0], sofa[1]]);
+  assert.deepEqual([first.Reviewer, first.Engineer, first.Zork], [sofa[0], seats[0], seats[2]]);
+  const later = places(team, { ...idle, Engineer: { ...idle.Engineer, since: T - 601_000 } }, seat, sofa, first, T);
+  assert.deepEqual([later.Reviewer, later.Engineer], [sofa[0], sofa[1]]);
 });
 test("10 Bots and 5 more people: everybody has a desk of their own, and a Bot never gives its up", () => {
   const names = ["SuperBot", "Architect", "Developer", "Reviewer", "Designer", "SysAdmin", "Home", "Research", "Business", "Personal"], bots = names.map((name, i) => bot({ id: name, name, primary: !i })), more = ["Developer", "Developer", "Reviewer", "Architect", "SuperBot"].map((of, i) => ({ ...bots.find((b) => b.id === of)!, id: `${of}#${i + 2}`, of, n: i + 2 }));

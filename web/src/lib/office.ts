@@ -201,7 +201,7 @@ export function noteRun(b: Pick<Bot, "run" | "steers">, j: Job, tasks: Task[]): 
 
 // ---------- Rooms ----------
 // The department comes from the Bot's own name and the primary flag: no id, no private name. First match wins, no match is the open space.
-const DEPT: [RoomId, RegExp][] = [["development", /architect|develop|engineer|review|test|\bqa\b|code/i], ["creative", /design|creativ|brand|video|writer|copy/i], ["server", /admin|devops|infra|network|server/i],
+const DEPT: [RoomId, RegExp][] = [["development", /develop|engineer|review|test|\bqa\b|code/i], ["creative", /architect|design|creativ|brand|video|writer|copy/i], ["server", /admin|devops|infra|network|server/i],
   ["homelab", /home|domo|casa|iot/i], ["business", /business|sales|research|market|financ|growth|analy/i], ["direction", /personal|assistant|secretar|chief/i]];
 export const deptOf = (b: Pick<Bot, "name" | "primary">): RoomId => (b.primary ? "direction" : DEPT.find(([, re]) => re.test(b.name))?.[0] ?? "open");
 /** How many desks each room needs, for more people than the usual rooms have desks for; else undefined. */
