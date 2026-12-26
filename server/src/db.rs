@@ -2091,14 +2091,19 @@ impl Db {
 
     // Tasks
 
-    /// Runs `f` if every task in this folder of `dirs`, or in one inside it, ended before `before`; None if not, or if no
-    /// task is known there. No task can be added, continued or started meanwhile: each needs the database first.
-    pub fn if_over<T>(&self, dirs: &Path, folder: &str, before: i64, f: impl FnOnce() -> T) -> Option<T> {
+    /// Runs `f` if every task in this folder of `dirs`, or in one inside it, has ended, and no open one works in a folder
+    /// around it or came after one of them (`--after`), however far down; None if not, or if no task is known there.
+    /// No task can be added, continued or started meanwhile: each needs the database first.
+    pub fn if_over<T>(&self, dirs: &Path, folder: &str, f: impl FnOnce() -> T) -> Option<T> {
         let c = self.c();
         let own = format!("{}/", dirs.display());
-        let sql = "SELECT count(*) > 0 AND total(status IN ('queued', 'running') OR coalesce(finished_at, created_at) > ?3) = 0
-            FROM (SELECT status, finished_at, created_at, coalesce(dir, ?1 || id) || '/' AS d FROM tasks) WHERE substr(d, 1, length(?2)) = ?2";
-        let over = c.query_row(sql, params![own, format!("{own}{folder}/"), before], |r| r.get(0)).unwrap_or(false);
+        let sql = "WITH RECURSIVE needed(id, after_id) AS (SELECT id, after_id FROM tasks WHERE status IN ('queued', 'running')
+              UNION SELECT t.id, t.after_id FROM tasks t JOIN needed n ON t.id = n.after_id),
+            at(id, d) AS (SELECT id, coalesce(dir, ?1 || id) || '/' FROM tasks)
+            SELECT EXISTS (SELECT 1 FROM at WHERE substr(d, 1, length(?2)) = ?2)
+              AND NOT EXISTS (SELECT 1 FROM needed JOIN at USING (id) WHERE substr(d, 1, length(?2)) = ?2)
+              AND NOT EXISTS (SELECT 1 FROM tasks JOIN at USING (id) WHERE status IN ('queued', 'running') AND substr(?2, 1, length(d)) = d)";
+        let over = c.query_row(sql, params![own, format!("{own}{folder}/")], |r| r.get(0)).unwrap_or(false);
         over.then(f)
     }
 

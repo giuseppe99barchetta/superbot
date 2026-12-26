@@ -10956,6 +10956,28 @@ impl Server {
     }
 }
 
+/// The build of a line stays for its review, and goes when the line is over. Never in a folder outside the tasks' own.
+#[test]
+fn a_build_goes_when_the_last_task_in_its_folder_ends() {
+    let s = Server::start();
+    let [a, b, r, _] = line_bots(&s, "");
+    let repo = s.repo("repo");
+    let build = "echo target/ > .gitignore; mkdir -p target; echo 1 > target/f; echo 1 > work; say built";
+    s.script(&b, build);
+    s.script(&r, "await go; botctl verdict approved; say fine");
+    let out = s.ok(&a, &["delegate", "--repo", &repo, "--review", "Rev", "Ben", "build"]);
+    let dir = s.dir.join("workspace/tasks").join(task_id(&out).to_string());
+    until("the build is there", || dir.join("target/f").exists());
+    let outside = s.delegate(&a, &["--dir", &repo, "Ben", "build here"]);
+    until("the task outside ends", || s.task(outside).0 == "done");
+    std::thread::sleep(Duration::from_secs(8));
+    assert!(dir.join("target/f").exists(), "its review needs it");
+    s.mark("go");
+    until_for(30, "the build goes", || !dir.join("target").exists());
+    assert!(dir.join("work").exists() && dir.join(".git").exists());
+    assert!(Path::new(&repo).join("target/f").exists());
+}
+
 /// AC1-AC6, AC8: what each verdict does, how many steps it takes, and the one message at the end.
 #[test]
 fn a_line_goes_on_by_itself_and_tells_once() {

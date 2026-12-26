@@ -3324,6 +3324,7 @@ impl App {
             self.enqueue(m);
         }
         crate::night::WAKE.notify_one();
+        crate::cleanup::ended(self, id);
         true
     }
 

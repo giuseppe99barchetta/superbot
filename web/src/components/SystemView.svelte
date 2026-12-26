@@ -172,7 +172,7 @@
     {#if v.folders !== undefined}
       <h4>Disk space</h4>
       <ul class="stat-list" role="list"><li><b>Task folders</b><span>{v.folders == null ? "Not measured yet" : gb(v.folders)}</span></li></ul>
-      <p class="fine">Three days after a task ends, its target, node_modules, .venv, .cache and .pytest_cache folders are removed if git ignores them. Nothing else is deleted.</p>
+      <p class="fine">When a task ends, its target, node_modules, .venv, .cache and .pytest_cache folders are removed if git ignores them and no other task needs its folder. Nothing else is deleted.</p>
     {/if}
 
     <h4>What uses the most</h4>
