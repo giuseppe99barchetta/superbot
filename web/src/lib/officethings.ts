@@ -3,7 +3,7 @@
 import type { Data, View } from "./office.ts";
 import type { ThingId } from "./officemap.ts";
 import type { Past } from "./replay.ts";
-import type { Health, HarnessLimits, Limits, LimitWindow, LoadView, MeetingRow, Milestone, Milestones, Routine, Task } from "./types.ts";
+import type { Health, HarnessLimits, Limits, LimitWindow, LoadView, MeetingRow, Milestone, Milestones, Routine, Task, UpdateState, VersionView } from "./types.ts";
 import { STATE } from "./meeting.ts";
 import { gb, HARNESS_NAMES, hhmm, plural, WAITS_WHY } from "./format.ts";
 import { clock, level, relReset, resetAt, STALE_MS } from "./limits.ts";
@@ -13,7 +13,9 @@ import { meters } from "./system.ts";
 
 export type Alert = "" | "high" | "full";
 export interface Thing { id: ThingId; name: string; label: string; alert: Alert; /** In its card. `task`: it opens it. */ rows: { key: string | number; what: string; more: string; task?: number; /** The request it belongs to. */ thread?: number | null }[]; /** With no rows. */ none: string }
-export interface Around { board: boolean; health: Health | null; limits: Limits; plans: Record<string, Routine[]> | null; /** The one at work or the last one; null: there was none, undefined: not known. */ meeting?: Pick<MeetingRow, "bots" | "state" | "endedAt"> | null }
+export interface Around { board: boolean; health: Health | null; limits: Limits; plans: Record<string, Routine[]> | null; /** The one at work or the last one; null: there was none, undefined: not known. */ meeting?: Pick<MeetingRow, "bots" | "state" | "endedAt"> | null; update?: Update | null }
+/** What /api/version and /api/update say of an update. */
+export interface Update { fresh: VersionView["update"]; state: UpdateState }
 
 /** On the label: it lies between people. The card has the whole sentence. */
 const WRONG = { disk_low: "Disk low", mem_low: "Memory low", telegram_down: "Telegram down", share_down: "SHARE_DIR down", backup_old: "", backup_failed: "" } satisfies Record<Health["warnings"][number], string>;
@@ -115,8 +117,17 @@ function meeting({ talk, t }: Data, last: Around["meeting"]): Thing {
   return say(`Last meeting: ${when || STATE[last.state]}`, [{ key: "last", what: last.bots.map((b) => b.name).join(", "), more: [last.state === "done" ? "The minutes are ready" : `${STATE[last.state]}, without minutes`, when].filter(Boolean).join(", ") }]);
 }
 
-/** At most seven. Looking back only what is kept is there: the queue and what was finished. */
-export const things = (v: View, a: Around): Thing[] => (v.past ? [queue(v.d, true), done(v, true)] : [queue(v.d, a.board), quota(v.d, a.limits), system(a.health), next(v.d, a.plans), backup(a.health, v.d.t), done(v, a.board), meeting(v.d, a.meeting)]);
+/** The parcel in the server room: only while there is an update that isn't installed. The armed one first: it is what installs next. */
+function parcel(u: Around["update"]): Thing[] {
+  const armed = u?.state.armed, of = armed ?? (u?.fresh?.available ? u.fresh : null);
+  if (!of) return [];
+  const { count, commits } = of, phase = u!.state.phase, more = armed ? "It installs as soon as no Bot is working" : phase === "preparing" ? "Being built and tested" : phase === "installing" ? "Being installed" : "It waits for you to start it";
+  return [{ id: "#update", name: "SuperBot update", label: `Update ${armed ? "ready" : "available"}${count ? `: ${plural(count, "change")}` : ""}`, alert: "", none: "",
+    rows: [{ key: "state", what: armed ? "Ready" : "Not installed", more }, ...(commits ?? []).slice(0, 10).map((c) => ({ key: c.sha, what: c.subject, more: "" })), ...(commits ? ((count ?? 0) > 10 ? [{ key: "older", what: `And ${count! - 10} older`, more: "" }] : []) : [{ key: "unread", what: "What it brings", more: "It couldn't be read" }])] }];
+}
+
+/** At most eight: the parcel only when there is one. Looking back only what is kept is there: the queue and what was finished. */
+export const things = (v: View, a: Around): Thing[] => (v.past ? [queue(v.d, true), done(v, true)] : [queue(v.d, a.board), quota(v.d, a.limits), system(a.health), next(v.d, a.plans), backup(a.health, v.d.t), done(v, a.board), meeting(v.d, a.meeting), ...parcel(a.update)]);
 
 export interface Absence { from: number; groups: { name: string; /** `task`: it opens it, else its Bot's card. */ rows: { key: string | number; bot: string; what: string; more: string; task: number | null }[] }[] }
 /** While you were away: what waits for you now, what failed and what was finished. null: nothing of that. */

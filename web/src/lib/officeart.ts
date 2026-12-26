@@ -232,6 +232,7 @@ const FURN: Record<string, () => Pic> = {
   lockers: () => sprite(48, 38, (r) => { r(1, 1, 46, 36, "#8d97a8"); r(1, 1, 46, 2, "#b9c1cd"); const c = ["#d9745c", "#e8c26a", "#6f9ec4", "#8f7ab8"]; c.forEach((v, i) => { r(3 + i * 11, 5, 9, 14, v); r(3 + i * 11, 21, 9, 14, mix(v, "#ffffff", 0.25)); r(10 + i * 11, 11, 1, 3, INK); r(10 + i * 11, 27, 1, 3, INK); }); }),
   globe: () => sprite(20, 28, (r) => { r(5, 1, 10, 14, "#6f9ec4"); r(3, 4, 14, 8, "#6f9ec4"); r(6, 3, 5, 4, "#cfe0b0"); r(9, 8, 6, 4, "#cfe0b0"); r(9, 16, 2, 6, "#8c6a52"); r(4, 22, 12, 4, "#6e503c"); }),
   lamp: () => sprite(18, 42, (r) => { r(3, 1, 12, 9, "#fff1c9"); r(3, 1, 12, 2, "#fffaf0"); r(2, 7, 14, 3, "#f3d99a"); r(8, 10, 2, 27, "#4a4658"); r(4, 37, 10, 3, "#4a4658"); }),
+  parcel: () => sprite(22, 20, (r) => { r(1, 5, 20, 14, "#d9a978"); r(1, 5, 20, 3, "#efcb9d"); r(1, 17, 20, 2, "#b98657"); r(9, 5, 4, 14, "#3fa9c4"); r(9, 5, 4, 3, "#7fe3f2"); r(6, 1, 4, 4, "#3fa9c4"); r(12, 1, 4, 4, "#3fa9c4"); r(7, 2, 2, 2, "#7fe3f2"); r(13, 2, 2, 2, "#7fe3f2"); r(10, 3, 2, 2, "#2c7f96"); r(15, 11, 4, 4, "#fffdf8"); r(16, 12, 2, 1, "#8d8899"); }), // an update that isn't installed: with a ribbon, the box of the open space has none
   box: () => sprite(20, 18, (r) => { r(1, 3, 18, 14, "#c99d6c"); r(1, 3, 18, 3, "#e2bb8c"); r(8, 3, 4, 14, "#efe0c4"); }),
 };
 /** The car of who comes from outside, in the colour of its Bot. `flip`: it goes to the right. */

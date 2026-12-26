@@ -1,5 +1,5 @@
 // The Office (ADR 0030): mock API + SSE over the built app, an invented team. Needs `npm run build`; Playwright via env PW, axe-core via env AXE (optional). Screenshots to $SHOTS.
-// Run: node e2e/office.mjs [states|failed|dismiss|since|mail|again|looks|small|relay|live|calm|lost|leak|quiet60|names|asks|trades|reach|card|answer|twice|both|write|files|long|screen|phone|typing|touch|fill|menu|replay|past|things|wrong|many|staff|style|faces|cast|fourth|people|cars|rush|follow|meeting|wall|changes|hand|view|queue|away|projects|sounds|postcard|milestones|blink|cpu ...]   (none = all; cpu goes last, alone)
+// Run: node e2e/office.mjs [states|failed|dismiss|since|mail|again|looks|small|relay|live|calm|lost|leak|quiet60|names|asks|trades|reach|card|answer|twice|both|write|files|long|screen|phone|typing|touch|fill|menu|replay|past|things|wrong|many|staff|style|faces|cast|fourth|people|cars|rush|follow|meeting|wall|changes|hand|view|queue|away|projects|parcel|sounds|postcard|milestones|blink|cpu ...]   (none = all; cpu goes last, alone)
 // To look at it yourself: node e2e/office.mjs serve   (one address for each scenario, until Ctrl+C)
 import http from "node:http"; import fs from "node:fs"; import path from "node:path"; import { execFileSync } from "node:child_process";
 const args = process.argv.slice(2), dist = new URL("../dist/", import.meta.url).pathname, shots = process.env.SHOTS ?? "shots";
@@ -109,6 +109,8 @@ function world(name = "day") {
     if (/^\/api\/tasks\/\d+$/.test(u)) { const t = w.tasks.find((x) => x.id === +u.split("/")[3]); return t ? json(r, { ...t, result: "Done.", usage: null, changes: !!t.repo || t.continues === 403 }) : json(r, { error: "x" }, 404); }
     if (u === "/api/day" && (url.searchParams.has("activity") ? w.unread : w.noday)) return json(r, { error: "x" }, 500);
     if (u === "/api/day") return json(r, { runs: w.runs, cards: w.cards, activity: url.searchParams.has("activity") ? w.tasks.filter((t) => t.startedAt).flatMap((t) => [[t.id, "thinking", t.startedAt], [t.id, t.kind === "review" ? "reading" : "coding", t.startedAt + 2 * MIN], ...(t.finishedAt ? [[t.id, "end", t.finishedAt]] : [])]) : undefined });
+    if (u === "/api/version") return json(r, { commit: "a1b2c3d", update: w.fresh ?? null, state: null });
+    if (u === "/api/update") return json(r, { phase: "idle", commit: null, armed: w.armed });
     if (u === "/api/milestones") return w.nomiles ? json(r, { error: "x" }, 500) : json(r, w.miles ?? { jobs: { count: 37, marks: [100, 500, 1000, 5000].map((n) => ({ n, at: null })) }, reviews: { count: 0, marks: [10, 50, 100].map((n) => ({ n, at: null })) } });
     if (u === "/api/deliveries") return json(r, { items: [], next: null });
     if (u === "/api/night") return w.night ? json(r, { now: w.night }) : json(r, { error: "off" }, 500);
@@ -942,6 +944,17 @@ async function cpu() {
 G.blink = async () => { const { p, end } = await open("day");
   const [off, seen] = await bot(p, "dev").evaluate(async (e) => { e.click(); await new Promise((r) => setTimeout(r, 0)); const l = [...document.querySelectorAll('.of-card [aria-disabled="true"]')]; return [l.length, l.map((b) => getComputedStyle(b).opacity)]; });
   ok(off > 0 && seen.every((o) => o === "1"), "a card that opens doesn't blink its buttons", seen); await end(); };
+/** The parcel in the server room: there only while an update isn't installed, and it says what it brings. */
+G.parcel = () => each(LOOKS, async ([vp, scheme]) => {
+  const { p, w, end } = await open("known", vp, { scheme }), n = `parcel, ${vp.width} ${scheme}`, c = card(p), box = p.locator('li[data-thing="#update"] .thing'), again = async () => { w.sse.forEach((r) => r.destroy()); await wait(300); }; // the connection comes back: a full load
+  const drawn = () => p.evaluate(() => { const c = document.querySelector(".of-world canvas"); return c.toDataURL(); });
+  await tool(p, "Low power"); await wait(400); ok(!(await box.count()), `${n}: with nothing to install there is none`); const bare = await drawn();
+  const commits = Array.from({ length: 12 }, (_, i) => ({ sha: String(i).repeat(40).slice(0, 40), subject: `the Office: change ${i}` })); w.fresh = { available: true, tip: commits[0].sha, count: 12, commits, checked_at: Date.now() }; await again(); await box.waitFor(); await wait(500);
+  ok((await box.innerText()).trim() === "Update available: 12 changes" && !(await lit(p)).length, `${n}: it is there, and mute`, await box.innerText()); ok((await drawn()) !== bare, `${n}: it is drawn`); await shot(p, `parcel-${vp.width}-${scheme}`);
+  await box.click(); await c.waitFor(); await wait(500); const t = (await c.innerText()).replace(/\s+/g, " "); ok(t.includes("It waits for you to start it") && t.includes("change 0") && t.includes("change 9") && !t.includes("change 10") && t.includes("And 2 older"), `${n}: what it brings`, t); await axe(p, n); await shot(p, `parcel-card-${vp.width}-${scheme}`);
+  w.armed = { commit: "abcdef1", count: 1, commits: commits.slice(3, 4) }; await p.keyboard.press("Escape"); await wait(200); await box.click(); await c.getByText("It installs as soon as no Bot is working").waitFor(); ok((await box.innerText()).trim() === "Update ready: 1 change", `${n}: read again when its card opens`); await p.keyboard.press("Escape");
+  if (vp === WIDE) { await p.locator("#of-back").click(); await p.locator(".of-past").waitFor(); await wait(400); ok(!(await box.count()), `${n}: not looking back`); await p.keyboard.press("Escape"); await box.waitFor(); }
+  await box.click(); await c.getByRole("button", { name: "Open Updates" }).waitFor(); w.fresh = { ...w.fresh, available: false, count: 0, commits: [] }; w.armed = undefined; await again(); await box.waitFor({ state: "detached" }); await wait(400); ok(!(await c.count()) && (await drawn()) === bare, `${n}: installed, it is gone and its card with it`); await end(); });
 const want = (n) => !args.length || args.includes(n);
 await Promise.all(Object.keys(G).filter(want).map((n) => G[n]().catch((e) => ok(false, `${n} stopped`, String(e.stack).split("\n").slice(0, 4).join(" | "))))); await br.close(); if (want("cpu")) await cpu();
 console.log(fails ? `${fails} FAILED` : "all ok"); process.exit(fails ? 1 : 0);

@@ -21,6 +21,15 @@ test("nothing known: each says so, and none raises its voice", () => {
   assert.deepEqual(Object.values(x).map((t) => t.label), ["Queue: unknown", "Usage: unknown", "System: unknown", "Routines: unknown", "Backup: unknown", "Finished: unknown", "Meeting: unknown"]);
   assert.ok(Object.values(x).every((t) => !t.alert && !t.rows.length && t.none)); assert.equal(Object.keys(x).length, 7);
 });
+test("an update that isn't installed is a parcel, with what it brings; without one there is none", () => {
+  const commits = Array.from({ length: 12 }, (_, i) => ({ sha: `${i}`, subject: `Change ${i}` })), fresh = { available: true, tip: "f", count: 12, commits, checked_at: T }, state = { phase: "idle" as const, commit: null }, x = (u: Around["update"], v = view()) => all(v, { update: u })["#update"];
+  assert.deepEqual([x(undefined), x(null), x({ fresh: { ...fresh, available: false, count: 0 }, state }), x({ fresh, state }, view([], { past: {} } as Partial<View>))], [undefined, undefined, undefined, undefined]);
+  const a = x({ fresh, state });
+  assert.deepEqual([a.label, a.alert, a.rows.length, a.rows[0].more, a.rows[1].what, a.rows.at(-1)!.what], ["Update available: 12 changes", "", 12, "It waits for you to start it", "Change 0", "And 2 older"]);
+  const b = x({ fresh, state: { phase: "preparing", commit: "f", armed: { commit: "e", count: 1, commits: commits.slice(3, 4) } } });
+  assert.deepEqual([b.label, b.rows.map((r) => r.what)], ["Update ready: 1 change", ["Ready", "Change 3"]], "the armed one is what installs next");
+  assert.deepEqual(x({ fresh: null, state: { ...state, armed: { commit: "e" } } }).rows.map((r) => r.more), ["It installs as soon as no Bot is working", "It couldn't be read"]);
+});
 test("the queue: in the order it starts, with the reason, never the prompt", () => {
   const x = all(view([task({ id: 1, status: "running", startedAt: T - H, title: "Build" }), task({ id: 2, bot: "b", after: 1 }), task({ id: 3, title: null, waitsFor: null, waitsWhy: "memory" }), task({ id: 4, priority: 5 }), task({ id: 5, waitsFor: null, after: 1 })]))["#queue"];
   assert.equal(x.label, "Queue: 4 jobs");

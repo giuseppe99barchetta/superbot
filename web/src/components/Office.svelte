@@ -7,7 +7,7 @@
   import { at, jobs, merge, type Job } from "../lib/bridge.ts";
   import { bubble, byProject, type AtWork, chatRuns, deptOf, failures, lasting, links, named, needs, news, noteRun, passage, resting, staff, turned, urgent, wake, whose, type Body, type Crew, type Data, type Marks, type Status, type Talk, type View, STATES, unnamed } from "../lib/office.ts";
   import { season } from "../lib/officeseason.ts";
-  import { absence, due, things, tightest, trophy } from "../lib/officethings.ts";
+  import { absence, due, things, tightest, trophy, type Update } from "../lib/officethings.ts";
   import { flow, threadOf } from "../lib/officeflow.ts";
 import { past, periods, type Past } from "../lib/replay.ts";
   import { health } from "../lib/health.svelte.ts";
@@ -16,7 +16,7 @@ import { past, periods, type Past } from "../lib/replay.ts";
   import { Camera, Stage } from "../lib/officestage.ts";
   import { Chime } from "../lib/officesound.ts";
   import { hhmm, shortly } from "../lib/format.ts";
-  import { getMeeting, getMeetings, getMilestones, getPast } from "../lib/api.ts";
+  import { getMeeting, getMeetings, getMilestones, getPast, getUpdate, getVersion } from "../lib/api.ts";
   import type { Bot, MeetingRow, Milestones } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
   import OfficeCard from "./OfficeCard.svelte";
@@ -71,8 +71,18 @@ import { past, periods, type Past } from "../lib/replay.ts";
     replay = false; then = null;
     void tick().then(() => { if (document.activeElement === document.body) document.getElementById("of-back")?.focus({ preventScroll: true }); });
   }
+  // An update that isn't installed: read when the Office opens, after each full load (the server may have restarted with it), when its card opens, and every 10 minutes. The server itself looks for one once an hour at most.
+  let update = $state.raw<Update | null>(null), looked = 0;
+  const unpack = $derived(store.peek === "#update");
+  async function look() {
+    looked = Date.now();
+    try { const { update: fresh } = await getVersion(); update = fresh ? { fresh, state: await getUpdate() } : null; } catch { /* what was read stays */ }
+  }
+  $effect(() => { void store.syncedAt; if (!frozen) untrack(look); });
+  $effect(() => { if (unpack) untrack(look); });
+  $effect(() => { void clock; if (!frozen && Date.now() - looked > 600_000) untrack(look); });
   // The things that say something true (ADR 0030): from what the app reads anyway, and the routines, read again when one is due.
-  const about = $derived(view ? things(view, { board: !!store.board, health: offline ? null : health.data, limits: store.limits, plans: store.plans, meeting: met?.m }) : []);
+  const about = $derived(view ? things(view, { board: !!store.board, health: offline ? null : health.data, limits: store.limits, plans: store.plans, meeting: met?.m, update }) : []);
   const pinned = $derived(about.find((x) => x.id === "#queue")?.rows.map((r) => view!.d.bots.find((b) => b.id === view!.d.tasks.find((k) => k.id === r.task)?.bot)?.color ?? "#6a6577") ?? []);
   const mail = $derived(view && !view.past && !wall ? view.bots.filter((b) => b.unread).map((b) => b.id) : []); // looking back: what was unread then isn't kept
   // The request you follow: its people stay lit, the others fade, and the lines are its own.
@@ -192,7 +202,7 @@ import { past, periods, type Past } from "../lib/replay.ts";
     Object.assign(stage, { still: held, calm: rests, links: lines || !!request, pick: request ? null : store.peek });
     if (!view) return;
     if (stage.cast !== store.cast) { stage.cast = store.cast; fresh = true; } // a change of characters is there at once
-    stage.set({ people: view.people, st: view.st, wires, team: glow, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past || wall ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, mail, season: store.officeTree ? season(view.d.t)?.look ?? null : null, trophy: trophy(miles, view.d.t), past: !!view.past }, !fresh && (!view.past || view.past.walk));
+    stage.set({ people: view.people, st: view.st, wires, team: glow, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past || wall ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, mail, season: store.officeTree ? season(view.d.t)?.look ?? null : null, trophy: trophy(miles, view.d.t), parcel: !wall && about.some((x) => x.id === "#update"), past: !!view.past }, !fresh && (!view.past || view.past.walk));
     // A passage is shown once, and only if it happened while you were looking.
     if (view.past) { if (view.past.walk && !fresh && view.d.t !== flown) for (const m of view.past.moves) { const way = passage(m, view.d.tasks, whose(view)); if (way) stage.fly(...way); } flown = view.d.t; }
     if (frozen || view.past) store.moved = [];
