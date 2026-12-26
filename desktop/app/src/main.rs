@@ -84,6 +84,30 @@ fn external(u: &Url) {
     }
 }
 
+/// Files of the configured origin go to the Downloads folder (the path is already chosen, and never an existing file).
+/// The end is always told: the window shows nothing of its own.
+#[cfg(target_os = "macos")]
+fn download(app: &AppHandle, own: &Url, ev: tauri::webview::DownloadEvent<'_>) -> bool {
+    use tauri::webview::DownloadEvent::{Finished, Requested};
+    match ev {
+        Requested { url, .. } if !core::same_origin(own, &url) => {
+            log(app, &format!("download deny {}", core::log_url(&url)));
+            external(&url);
+            return false;
+        }
+        Finished { url, success, .. } if core::same_origin(own, &url) => {
+            log(app, if success { "download finished" } else { "download failed" });
+            if !success {
+                say(app, MessageDialogKind::Error, "The file could not be downloaded.");
+            } else if let Err(e) = app.notification().builder().title("Download finished").body("The file is in your Downloads folder.").show() {
+                log(app, &format!("notification: {e}"));
+            }
+        }
+        _ => {}
+    }
+    true
+}
+
 fn open_main(app: &AppHandle, url: &Url) -> tauri::Result<()> {
     // Before the window exists: its IPC permissions are for this origin only.
     let label = core::main_label(WINDOWS.fetch_add(1, SeqCst));
@@ -91,7 +115,7 @@ fn open_main(app: &AppHandle, url: &Url) -> tauri::Result<()> {
     let (nav, new, load) = (url.clone(), url.clone(), url.clone());
     let (a_nav, a_load) = (app.clone(), app.clone());
     log(app, &format!("open main {}", core::log_url(url)));
-    WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url.clone()))
+    let win = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url.clone()))
         .title("SuperBot")
         .inner_size(1100.0, 800.0)
         // Kept explicit: the page may remove the native bar (titlebar_ready), and the window must stay resizable with its shadow.
@@ -138,8 +162,15 @@ fn open_main(app: &AppHandle, url: &Url) -> tauri::Result<()> {
         .on_new_window(move |u, _| {
             if !core::same_origin(&new, &u) { external(&u); }
             NewWindowResponse::Deny
-        })
-        .build()?;
+        });
+    // Only macOS: there every download is cancelled without this handler. Windows and Linux save files on their own,
+    // and a handler would hide the download list of Windows.
+    #[cfg(target_os = "macos")]
+    let win = {
+        let own = url.clone();
+        win.on_download(move |w, ev| download(w.app_handle(), &own, ev))
+    };
+    win.build()?;
     Ok(())
 }
 
@@ -380,6 +411,9 @@ fn main() {
         .build(ctx)
         .expect("failed to build the app");
     app.run(|app, ev| {
+        // A click on the Dock icon: the red button only hid the window.
+        #[cfg(target_os = "macos")]
+        if let RunEvent::Reopen { .. } = ev { show(app); }
         // Closing the last window keeps the app in the tray, once there is a server to show.
         if let RunEvent::ExitRequested { api, code: None, .. } = ev
             && core::load(&config_path(app)).is_some()

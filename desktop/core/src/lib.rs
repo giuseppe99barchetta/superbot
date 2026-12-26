@@ -256,6 +256,11 @@ mod tests {
         for s in ["https://a.example.com.evil.com/", "https://b.example.com/", "http://a.example.com/", "https://a.example.com:444/"] {
             assert!(!same_origin(&a, &Url::parse(s).unwrap()), "{s}");
         }
+        // Downloads made by the page (backup export, postcard) are blob: URLs of its own origin.
+        assert!(same_origin(&a, &Url::parse("blob:https://a.example.com/0b7c-1").unwrap()));
+        for s in ["blob:https://b.example.com/0b7c-1", "blob:null/0b7c-1", "data:text/plain,x", "file:///etc/passwd"] {
+            assert!(!same_origin(&a, &Url::parse(s).unwrap()), "{s}");
+        }
     }
 
     #[test]
