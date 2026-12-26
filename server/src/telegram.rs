@@ -1050,12 +1050,15 @@ fn files_to_send(text: &str) -> (String, Vec<String>) {
     (text, files)
 }
 
-/// The Bot's text without its "File path: /path" lines, and the names of those files. Examples stay, as above.
+/// The Bot's text without its "File path: /path" lines, and the names of those files. However the line is written (in a
+/// list, bold, a quote, a code block): unlike "Send file:" examples, none may show a path of the server's.
 fn without_paths(text: &str) -> (String, Vec<&str>) {
     let (mut keep, mut names) = (vec![], vec![]);
-    for (line, quoted) in marked_lines(text) {
-        match line.trim_start().strip_prefix(FILE_PATH).map(str::trim).filter(|p| !quoted && p.starts_with('/')) {
-            Some(path) => names.push(path.rsplit('/').next().unwrap_or("")),
+    for line in text.lines() {
+        let start = line.trim_start_matches(|c: char| c.is_whitespace() || c.is_ascii_digit() || ">-*+_`#.)".contains(c));
+        let path = start.strip_prefix(FILE_PATH).map(|p| p.trim_start_matches([' ', '\t', '*', '_', '`']).trim_end_matches([' ', '\t', '\r', '*', '`']));
+        match path.filter(|p| p.starts_with('/')) {
+            Some(path) => names.extend(path.rsplit('/').find(|n| !n.is_empty())),
             None => keep.push(line),
         }
     }
@@ -1065,7 +1068,7 @@ fn without_paths(text: &str) -> (String, Vec<&str>) {
 /// What goes to Telegram for a Bot bubble, as HTML: answers to a request from Telegram, up to a
 /// day later, and approval cards, with buttons: all of them, or with the setting
 /// `telegram_approvals` off only those for a request from Telegram. The Bot's text is Markdown; the rest is ours.
-/// Answers to Telegram also send the files their "Send file:" lines name. One that is only "File path:" lines tells the names.
+/// Answers to Telegram also send the files their "Send file:" lines name. Of the files its "File path:" lines name, only the names.
 fn outgoing(app: &App, m: &Message, request: Option<&Message>) -> Option<(String, Option<Value>, Vec<String>)> {
     let q = m.question.as_ref();
     let approval = q.is_some_and(|q| q["approval"] == json!(true) && q["picked"].is_null());
@@ -1089,13 +1092,11 @@ fn outgoing(app: &App, m: &Message, request: Option<&Message>) -> Option<(String
         }
     });
     let card = html::escape(card.as_deref().unwrap_or("").trim());
-    let (shown, names) = without_paths(&m.text);
+    let (shown, mut names) = without_paths(&m.text);
     let (said, files) = if from_tg { files_to_send(&shown) } else { (shown, vec![]) };
-    let mut said = html::to_html(said.trim());
-    if said.is_empty() && files.is_empty() && !names.is_empty() {
-        said = html::escape(&format!("In SuperBot: {}", names.join(", ")));
-    }
-    let text = [said, card].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
+    names.retain(|n| !files.iter().any(|f| f.rsplit('/').next() == Some(*n))); // sent: the user sees it
+    let named = if names.is_empty() { String::new() } else { html::escape(&format!("In SuperBot: {}", names.join(", "))) };
+    let text = [html::to_html(said.trim()), named, card].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
     let b = |kind: &str, i: usize, t: &str| json!({ "text": t, "callback_data": format!("{kind}:{}:{i}", m.id) });
     let buttons = if approval {
         Some(json!({ "inline_keyboard": [[b("approval", 0, "Approve"), b("approval", 1, "Deny")]] }))
@@ -1789,15 +1790,29 @@ pub(crate) mod tests {
         let (asked, answer) = answered(&app, &format!("Ecco\nFile path: /srv/x/r.pdf\n  Send file: {}\nfine", ws.join("a.png").display()));
         assert_eq!(send_answer(&app, &tg, &asked, &answer).await, ["sent", "sent"]);
         let s = sent(&seen);
-        assert!(s[0].1.contains("Ecco\\nfine") && !s[0].1.contains("/srv/x"), "{}", s[0].1);
+        assert!(s[0].1.contains("Ecco\\nfine\\n\\nIn SuperBot: r.pdf") && !s[0].1.contains("/srv/x"), "{}", s[0].1);
         assert!(s[1].0 == "sendPhoto" && s[1].1.contains("PNGDATA"));
         assert!(answer.text.contains("File path: /srv/x/r.pdf"));
         // Nothing else in the answer: the names, not silence.
         let (asked, answer) = answered(&app, "File path: /srv/x/r <1>.pdf\nFile path: /srv/x/b.md");
         assert_eq!(outgoing(&app, &answer, Some(&asked)).unwrap().0, "In SuperBot: r &lt;1&gt;.pdf, b.md");
-        // An example, or no path of the server's.
-        let example = "```\nFile path: /a\n```\n> File path: /b\nFile path: below\nthe File path: /c";
-        assert_eq!(without_paths(example), (example.into(), vec![]));
+        // With other text the name stays too, but not of a file that is sent.
+        let (asked, answer) = answered(&app, &format!("Ecco\nFile path: /srv/x/r.pdf\nFile path: /srv/x/a.png\nSend file: {}", ws.join("a.png").display()));
+        let (text, _, files) = outgoing(&app, &answer, Some(&asked)).unwrap();
+        assert_eq!((text.as_str(), files.len()), ("Ecco\n\nIn SuperBot: r.pdf", 1));
+        // However the line is written, also as an example.
+        for line in ["- File path: /srv/x/r.pdf", "1. File path: /srv/x/r.pdf", "**File path:** `/srv/x/r.pdf`", "`File path: /srv/x/r.pdf`", "> File path: /srv/x/r.pdf", "    File path: /srv/x/r.pdf", "```\nFile path: /srv/x/r.pdf\n```", "File path: /srv/x/r.pdf\r"] {
+            let (kept, names) = without_paths(line);
+            assert!(!kept.contains("File path") && !kept.contains("/srv") && names == ["r.pdf"], "{line:?}: {kept:?} {names:?}");
+        }
+        // No path of the server's.
+        let other = "File path: below\nthe File path: /c";
+        assert_eq!(without_paths(other), (other.into(), vec![]));
+        // A long answer: in none of its parts.
+        let (asked, answer) = answered(&app, &format!("{}\nFile path: /srv/x/r.pdf\n{}", "parola ".repeat(580), "parola ".repeat(580)));
+        assert!(send_answer(&app, &tg, &asked, &answer).await.len() > 1);
+        let s = sent(&seen);
+        assert!(s.iter().all(|s| !s.1.contains("/srv") && !s.1.contains("File path")) && s.last().unwrap().1.contains("In SuperBot: r.pdf"), "{s:?}");
     }
 
     #[test]
