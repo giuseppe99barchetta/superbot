@@ -115,11 +115,12 @@ export function staff(bots: Bot[], d: Data, was?: Crew, held: Record<string, num
   let room = DESKS - bots.length - Object.values(team).reduce((n, l) => n + l.slice(1).filter(Boolean).length, 0); // who has a job comes first
   for (const b of bots) {
     const all = work[b.id], row = new Map(did[b.id].map((o) => [o.job, o.row + 1])), lastOf = (n: number) => d.now.ended.find((j) => j.bot === b.id && (row.get(j) ?? 1) === n); // one that ended before it began is the Bot's own
-    /** At work only: the newest end of each place with no job now, a failure first. */
-    const ownLast = () => { const seen = new Set<number>(), l = d.now.ended.filter((j) => { const n = row.get(j) ?? 1; return j.bot === b.id && !seen.has(n) && !!seen.add(n) && (n === 1 || !team[b.id][n - 1]); }); return l.find((j) => fell(j, d.t)) ?? l[0]; };
+    /** At work only: the newest end of each place with no job now, and no older one. */
+    const latest = () => { const seen = new Set<number>(); return d.now.ended.filter((j) => { const n = row.get(j) ?? 1; return j.bot === b.id && !seen.has(n) && !!seen.add(n) && (n === 1 || !team[b.id][n - 1]); }); };
+    const free = d.atWork ? latest() : [], ownLast = free.find((j) => fell(j, d.t)) ?? free[0];
     // With no desk left for it, the failure of one more stays told by the Bot, also while it does something else.
-    const lost = !!d.atWork && d.now.ended.some((j) => { const n = row.get(j) ?? 1; return j.bot === b.id && n > 1 && !team[b.id][n - 1] && fell(j, d.t); });
-    const l = Array.from({ length: Math.max(1, full, team[b.id].length, ...row.values()) }, (_, i) => ({ n: i + 1, job: all.find((j) => j.key === team[b.id][i]) ?? null, last: d.atWork && !i ? ownLast() : lastOf(i + 1), cards: [] as number[], at: null as number | null })).filter((x) => x.n <= Math.max(1, full) || x.job || !d.atWork && (fell(x.last, d.t) /* who failed stays while it is told */ || (!full && room > 0 && !!x.last && x.last.end! > d.t - (drives(`${b.id}#${x.n}`) ? UP_AFTER : HOME_AFTER) && room-- > 0))); // and who is done, for a while
+    const lost = free.some((j) => (row.get(j) ?? 1) > 1 && fell(j, d.t));
+    const l = Array.from({ length: Math.max(1, full, team[b.id].length, ...row.values()) }, (_, i) => ({ n: i + 1, job: all.find((j) => j.key === team[b.id][i]) ?? null, last: d.atWork && !i ? ownLast : lastOf(i + 1), cards: [] as number[], at: null as number | null })).filter((x) => x.n <= Math.max(1, full) || x.job || !d.atWork && (fell(x.last, d.t) /* who failed stays while it is told */ || (!full && room > 0 && !!x.last && x.last.end! > d.t - (drives(`${b.id}#${x.n}`) ? UP_AFTER : HOME_AFTER) && room-- > 0))); // and who is done, for a while
     // A question is of who waits with it, the newest first; with nobody waiting, the run that asked is over, and the Bot itself has it.
     const open = d.now.open.filter((c) => c.bot === b.id).sort((x, y) => y.at - x.at), waits = l.filter((x) => x.job && d.doing[runOf(x.job, b)]?.does === "waiting_user"), nobody = !open.length && !waits.length && b.attention === "wait";
     for (const c of open) { const i = waits.findIndex((x) => x.job!.thread === c.thread), x = i < 0 ? l[0] : waits.splice(i, 1)[0]; x.cards.push(c.id); x.at = c.at; }
