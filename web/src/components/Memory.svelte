@@ -73,6 +73,7 @@
 {#if error}<p class="notice" role="alert" {@attach (e) => e.scrollIntoView({ block: "nearest" })}><Icon name="info" /><span>{error}</span>{#if again}<button type="button" class="btn" bind:this={retry} aria-disabled={busy} onclick={() => { if (!busy) again!(); }}>Try again</button>{/if}</p>{/if}
 <style>
   small { color:var(--fg-dim); font-size:var(--t-sm); } .tools { margin-top:12px; }
-  textarea.input { width:100%; max-width:var(--measure); min-height:min(60vh,560px); height:auto; line-height:1.6; padding:16px; resize:vertical; }
+  textarea.input { width:100%; max-width:var(--measure); min-height:40vh; height:auto; line-height:1.6; padding:16px; resize:vertical; }
+  :global(.workspace) textarea.input { min-height:min(60vh,560px); } /* the Bot's panel has less room above Save */
   .notice { max-width:var(--measure); font-size:var(--t-md); color:var(--fg); } .notice > span { flex:1; min-width:0; overflow-wrap:anywhere; } .notice .btn { flex:none; }
 </style>

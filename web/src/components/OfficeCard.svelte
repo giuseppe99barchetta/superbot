@@ -226,7 +226,7 @@
 <svelte:window onresize={keep} />
 <svelte:document onfocusin={(e) => { inside = !!doing?.contains(e.target as Node); }} />
 
-<section class="of-card" aria-labelledby="card-t">
+<section class="of-card" class:held={hold.on} aria-labelledby="card-t">
   {#if id === EVERYONE}
     <header><div><h2 id="card-t" tabindex="-1">Everyone</h2></div>{@render close()}</header>
     <ul class="all">
@@ -330,6 +330,7 @@
   :is(.now, .all button)[data-st="waiting_user"] { --st: var(--attn-ink); } :is(.now, .all button)[data-st="error"] { --st: var(--fail-ink); }
   .now { color: var(--st, var(--fg)); } .all :is(small, .sign) { color: var(--st, var(--fg-dim)); }
   .msg { display: grid; gap: 8px; justify-items: start; padding: 10px 12px; border-radius: var(--r-sm); background: var(--attn-soft); font-size: var(--t-sm); overflow-wrap: anywhere; } .err { background: var(--fail-soft); }
+  .held :global(:is(.btn, .btn-ghost, .btn-icon)[aria-disabled="true"]) { opacity: 1; } /* a pause of a moment, not a button that is off: no blink each time the card opens */
   .acts { gap: 10px; } .acts h3 { margin: 4px 0 0; overflow-wrap: anywhere; } .acts :global(.ask) { margin: 0; padding: 14px; } .acts :global(.ask-opts .opt) { flex: 1 1 auto; } .acts :global(.btn-ghost:disabled), .acts :global(:is(.btn, .opt):disabled) { opacity: .45; cursor: default; }
   dl { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 7px 12px; font-size: var(--t-sm); } dt, .dim, .past :is(time, .r) { color: var(--fg-dim); } dd { margin: 0; overflow-wrap: anywhere; }
   .nick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } .nick label { flex: 1 0 100%; font-size: var(--t-sm); font-weight: var(--w-semi); } .nick .input { flex: 1; min-width: 0; } .nick .input[aria-invalid="true"] { border-color: var(--fail-ink); } .nick p { flex: 1 0 100%; margin: 0; overflow-wrap: anywhere; } .bad { font-size: var(--t-sm); color: var(--fail-ink); }

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { store } from "../lib/store.svelte.ts";
   import { fileUrl, codeBlocks, staticHtml, type Resource } from "../lib/workspace.ts";
-  import { when } from "../lib/format.ts";
+  import { kb, when } from "../lib/format.ts";
   import { md } from "../lib/md.ts";
   import { downloadText } from "../lib/download.ts";
   import Icon from "./Icon.svelte";
@@ -130,7 +130,7 @@
       {@const next = [path,entry.name].filter(Boolean).join("/")}
       <button class="line" aria-label={entry.folder ? `${entry.name}, folder` : undefined} onclick={() => entry.folder ? folder(next) : show({bot,area,path:next})}>
         <Icon name={entry.folder ? "folder" : "markdown"} /><span>{entry.name}</span>
-        {#if !entry.folder}<small class="size">{Math.ceil(entry.size/1024)} KB</small><small class="date">{changed(entry.modified)}</small>{/if}
+        {#if !entry.folder}<small class="size">{kb(entry.size)}</small><small class="date">{changed(entry.modified)}</small>{/if}
       </button>
     {:else}<p>No matching files in this folder.</p>{/each}
     {#if entries.length === 1000}<small>Showing the first 1,000 entries.</small>{/if}

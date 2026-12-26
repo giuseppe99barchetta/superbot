@@ -1,5 +1,5 @@
 // The Office (ADR 0030): mock API + SSE over the built app, an invented team. Needs `npm run build`; Playwright via env PW, axe-core via env AXE (optional). Screenshots to $SHOTS.
-// Run: node e2e/office.mjs [states|failed|dismiss|since|mail|again|looks|small|relay|live|calm|lost|leak|quiet60|names|asks|trades|reach|card|answer|twice|both|write|files|long|screen|phone|typing|touch|fill|menu|replay|past|things|wrong|many|people|rush|follow|meeting|wall|changes|hand|cpu ...]   (none = all; cpu goes last, alone)
+// Run: node e2e/office.mjs [states|failed|dismiss|since|mail|again|looks|small|relay|live|calm|lost|leak|quiet60|names|asks|trades|reach|card|answer|twice|both|write|files|long|screen|phone|typing|touch|fill|menu|replay|past|things|wrong|many|people|rush|follow|meeting|wall|changes|hand|blink|cpu ...]   (none = all; cpu goes last, alone)
 // To look at it yourself: node e2e/office.mjs serve   (one address for each scenario, until Ctrl+C)
 import http from "node:http"; import fs from "node:fs"; import path from "node:path"; import { execFileSync } from "node:child_process";
 const args = process.argv.slice(2), dist = new URL("../dist/", import.meta.url).pathname, shots = process.env.SHOTS ?? "shots";
@@ -648,6 +648,10 @@ async function cpu() {
     const c = ((used(pid) - t0) / ((Date.now() - w0) / 1000)) * 100, m = await p.evaluate(() => [spy.ms.length / 3, spy.ms.reduce((a, x) => a + x, 0) / (spy.ms.length || 1), Math.max(0, ...spy.ms)]); console.log(`cpu   ${label}: ${m[0].toFixed(1)} frames/s, ${m[1].toFixed(2)} ms each (worst ${m[2].toFixed(1)}), ${c.toFixed(1)}% of one core, all of Chromium`); if (!act) ok(m[1] < 2 && c <= 10, `AC10: ${label}`, [m, c]); await run; await end(); await b.close(); await s.close();
   }
 }
+/** A card that opens holds its buttons for a moment, against a double tap: they don't look off meanwhile. */
+G.blink = async () => { const { p, end } = await open("day");
+  const [off, seen] = await bot(p, "dev").evaluate(async (e) => { e.click(); await new Promise((r) => setTimeout(r, 0)); const l = [...document.querySelectorAll('.of-card [aria-disabled="true"]')]; return [l.length, l.map((b) => getComputedStyle(b).opacity)]; });
+  ok(off > 0 && seen.every((o) => o === "1"), "a card that opens doesn't blink its buttons", seen); await end(); };
 const want = (n) => !args.length || args.includes(n);
 await Promise.all(Object.keys(G).filter(want).map((n) => G[n]().catch((e) => ok(false, `${n} stopped`, String(e.stack).split("\n").slice(0, 4).join(" | "))))); await br.close(); if (want("cpu")) await cpu();
 console.log(fails ? `${fails} FAILED` : "all ok"); process.exit(fails ? 1 : 0);
