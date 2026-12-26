@@ -1,7 +1,7 @@
 // The only file of the Office (ADR 0030) that touches the canvas and time. It draws the whole office at 1:1; pan and zoom are CSS, so moving the view draws nothing.
-// Frames per second: 30 while somebody walks or a drone flies, 8 while somebody works, 2 with everybody idle, 0 when hidden, asleep, offline or saving power.
-import { cached, canvas, car, cat, drone, envelope, FEET, folder, furn, grid, mix, person, robot, screen, solid, sprite, type Arms, type Eyes, type Face, type Paint, type Pic, type Pose } from "./officeart.ts";
-import { boardOf, build, EDGE, paintBuilding, paintWindow, route, sag, sizeOf, strung, windowsOf, type Building, type Kind, type Light, type Place, type Seat } from "./officemap.ts";
+// Frames per second: 30 while somebody walks or a drone flies, 15 while only a cat walks, 8 while somebody works or a cat eats or plays, 2 with everybody idle, 0 when hidden, asleep, offline or saving power.
+import { cached, canvas, car, cat, drone, envelope, FEET, folder, furn, grid, mix, NAPS, person, robot, screen, solid, sprite, toy, TOYS, type Arms, type Eyes, type Face, type Nap, type Paint, type Pic, type Pose } from "./officeart.ts";
+import { boardOf, build, EDGE, nooks, paintBuilding, paintWindow, route, sag, sizeOf, strung, windowsOf, type Building, type Kind, type Light, type Place, type Seat } from "./officemap.ts";
 import { bulb, BULB, DECOR, outside, type Look, type Shine } from "./officeseason.ts";
 import { deptOf, places, resting, seating, type Link, type Body, type State, type Status } from "./office.ts";
 
@@ -39,8 +39,11 @@ function step(o: { x: number; y: number; path: [number, number][] | null; face?:
 }
 /** A thing as it is drawn now: in a season some are another piece, and `on` is what shines on it. */
 interface Stand { t: Building["things"][number]; key: string; img: Pic; x: number; y: number; on: Shine[]; dressed: boolean }
-/** `to`: its cushion or its bowl. */
-interface Cat { home: [number, number]; bowl: [number, number]; to: [number, number]; x: number; y: number; path: [number, number][] | null }
+/** `to`: where it is or goes, and what it `does` there until `till`; then it finds something else to do. */
+interface Cat { home: Place; bowl: Place; to: Place; does: Nap; /** The toy it plays with. */ toy?: Toy; till: number; x: number; y: number; path: [number, number][] | null }
+const STROLL = 40; // px a second
+interface Toy { name: (typeof TOYS)[number]; at: Place }
+const some = <T>(l: readonly T[]): T => l[Math.floor(Math.random() * l.length)];
 const PETS = new Set(["cushion", "feeder"]);
 interface Flight { a: Walker; b: Walker; color: string; t: number }
 export interface Scene { people: Body[]; st: Record<string, Status>; wires: Link[]; /** Who has the request you follow, or will: the others fade. */ team?: Set<string>; /** The Bot on Night Shift. */ night: string | null; light: Light; t: number; /** What the battery and the board show: the part left (null: not known), and the colour of who each waiting job is for. */ quota: number | null; queue: string[]; /** Who wrote to you, and you haven't read it. */ mail: string[]; /** What the office is decorated for. */ season: Look | null; /** One stands on the bookcase. */ trophy?: boolean; /** The cats, if they are on: they eat only while a real feeder's meal is just given. */ cats?: "rest" | "eat" | null; /** An update waits to be installed: its parcel is there. */ parcel?: boolean; /** Looking back: a moment lasts less than the way from the car to a desk, so nobody comes or goes on foot. */ past?: boolean }
@@ -50,7 +53,7 @@ export class Stage {
   who = new Map<string, Walker>();
   cars = new Map<string, Car>();
   frames = 0;
-  #g: CanvasRenderingContext2D; #s: Scene | null = null; #seat: Record<string, Seat> = {}; #at: Record<string, Place> = {}; #flights: Flight[] = []; #cats: Cat[] = [];
+  #g: CanvasRenderingContext2D; #s: Scene | null = null; #seat: Record<string, Seat> = {}; #at: Record<string, Place> = {}; #flights: Flight[] = []; cats: Cat[] = []; #toys: Toy[] = []; #nooks: Place[] = [];
   #shade!: Pic; #shaded = ""; #back = { key: "", img: null as Pic | null }; #t0 = performance.now(); #last = 0; #timer: ReturnType<typeof setTimeout> | undefined; #raf = 0; #key = "";
   /** Only when something changes: no loop, nobody walks. */ calm = false;
   /** Not live: it stays as it is. */ still = false;
@@ -66,7 +69,7 @@ export class Stage {
   /** `staffed`: see `build`. */
   layout(kind: Kind, staffed = false) {
     this.map = build(kind, staffed); [this.el.width, this.el.height] = sizeOf(this.map);
-    this.#shade = canvas(this.el.width, this.el.height); this.#shaded = ""; this.who.clear(); this.cars.clear(); this.#flights = []; this.#cats = []; this.#at = {}; this.#key = this.#back.key = ""; // the same kind can have other rooms
+    this.#shade = canvas(this.el.width, this.el.height); this.#shaded = ""; this.who.clear(); this.cars.clear(); this.#flights = []; this.cats = []; this.#nooks = nooks(this.map); this.#at = {}; this.#key = this.#back.key = ""; // the same kind can have other rooms
   }
   /** New data. `live`: it happened while you watch, so people walk; otherwise they are already there. */
   set(s: Scene, live: boolean) {
@@ -96,16 +99,35 @@ export class Stage {
     if (key !== this.#key) { this.#key = key; this.kick(); }
     this.#onmove();
   }
-  /** Where the cats are, or go. */
+  /** A meal calls the cats to their bowls, and after it each sleeps on its cushion. For the rest see `#roam`. */
   #pets(walk: boolean) {
-    const { cats } = this.#s!, first = !this.#cats.length, feeder = this.map.things.find((t) => t.name === "feeder")!, front = feeder.y + 2;
-    if (!cats) { this.#cats = []; return; }
-    if (first) this.#cats = this.map.things.filter((t) => t.name === "cushion").map((t, i) => { const home: Cat["to"] = [t.x + 12, t.y - 2]; return { home, bowl: [feeder.x + (i ? 42 : -8), feeder.y + 1], to: home, x: home[0], y: home[1], path: null }; });
-    for (const c of this.#cats) {
-      const to = cats === "eat" ? c.bowl : c.home, moved = to !== c.to;
-      c.to = to;
-      if (first || !walk) Object.assign(c, { x: to[0], y: to[1], path: null }); else if (moved) c.path = [[c.x, front], [to[0], front], to];
+    const { cats } = this.#s!, first = !this.cats.length;
+    if (!cats) { this.cats = []; return; }
+    if (first) {
+      const { things, rooms } = this.map, band = rooms.find((q) => q.id === "homelab")!.band, feeder = things.find((t) => t.name === "feeder")!, at = (x: number, y: number): Place => ({ room: "homelab", band, x, y, via: x });
+      this.#toys = []; for (const name of TOYS) { const free = this.#nooks.filter((n) => this.#free(n)); if (free.length) this.#toys.push({ name, at: some(free) }); }
+      for (const [i, t] of things.filter((t) => t.name === "cushion").entries()) { const home = at(t.x + 12, t.y - 2), c: Cat = { home, bowl: at(feeder.x + (i ? 42 : -8), feeder.y + 1), to: home, does: "eat", till: 0, x: home.x, y: home.y, path: null }; this.cats.push(c); this.#roam(c, false); }
     }
+    for (const [i, c] of this.cats.entries()) {
+      if (cats === "eat" && c.does !== "eat") this.#send(c, c.bowl, "eat", Infinity, walk && !first);
+      else if (cats !== "eat" && c.does === "eat") this.#send(c, c.home, NAPS[i], 30 + Math.random() * 60, walk);
+      else if (!walk && c.path) Object.assign(c, { x: c.to.x, y: c.to.y, path: null });
+    }
+  }
+  /** Nobody and nothing of the cats there. */
+  #free = (n: Place) => ![...this.#toys.map((t) => t.at), ...this.cats.map((c) => c.to)].some((o) => o.band === n.band && Math.abs(o.x - n.x) < 44);
+  /** What a cat does next, by itself: never what the other one is doing. It plays, or rests in another way and mostly elsewhere, a floor away at most: the drawing runs only while one walks or plays. */
+  #roam(c: Cat, walk = true) {
+    const others = this.cats.filter((o) => o !== c), near = (p: Place) => !walk || Math.abs(p.band - c.to.band) < 2, toys = this.#toys.filter((t) => near(t.at)), secs = (a: number, b: number) => a + Math.random() * (b - a);
+    if (toys.length && c.does !== "play" && !others.some((o) => o.does === "play") && Math.random() < 0.35) { const t = some(toys); return this.#send(c, { ...t.at, x: t.at.x + 4 }, "play", secs(8, 16), walk, t); }
+    const does = some(NAPS.filter((n) => n !== c.does && !others.some((o) => o.does === n))), to = c.does !== "play" && Math.random() < 0.25 ? c.to : some([c.home, ...this.#nooks.filter(this.#free)].filter(near)) ?? c.to;
+    this.#send(c, to, does, does === "sit" ? secs(10, 25) : secs(40, 120), walk);
+  }
+  #send(c: Cat, to: Place, does: Nap, secs: number, walk: boolean, toy?: Toy) {
+    const band = this.map.rooms.find((q) => c.y >= q.Y && c.y < q.Y + q.H)!.band; // where it is, also half way
+    const path = walk && (c.path || to !== c.to) ? route(this.map, { x: c.x, y: c.y, band }, to) : null; let far = 0, [px, py] = [c.x, c.y];
+    for (const [x, y] of path ?? []) { far += Math.hypot(x - px, y - py); [px, py] = [x, y]; }
+    Object.assign(c, { to, does, toy, path, till: performance.now() + (secs + far / STROLL) * 1000 }, !path && { x: to.x, y: to.y });
   }
   /** A free place in the lounge, where who doesn't drive comes from and goes to. */
   #sofa(): Place { const l = this.map.spots.filter((x) => x.room === "lounge"), used = new Set(Object.values(this.#at)); return l.find((x) => !used.has(x)) ?? l[0]; }
@@ -133,8 +155,9 @@ export class Stage {
   }
   get fps() {
     if (document.hidden || this.#asleep || this.still || this.calm || !this.#s) return 0;
-    if (this.#flights.length || [...this.who.values(), ...this.cars.values(), ...this.#cats].some((w) => w.path)) return 30;
-    return this.#s.cats === "eat" || this.#s.people.some((b) => !resting(this.#s!.st[b.id].st)) ? 8 : 2;
+    if (this.#flights.length || [...this.who.values(), ...this.cars.values()].some((w) => w.path)) return 30;
+    if (this.cats.some((c) => c.path)) return 15; // small and slow: half the frames do
+    return this.cats.some((c) => c.does === "eat" || c.does === "play") || this.#s.people.some((b) => !resting(this.#s!.st[b.id].st)) ? 8 : 2;
   }
   #stop() { clearTimeout(this.#timer); cancelAnimationFrame(this.#raf); }
   /** Draws now, then goes on only as long as something moves. */
@@ -155,7 +178,7 @@ export class Stage {
       moved = true;
       if (step(w, SPEED * dt) && w.gone) { const c = this.cars.get(id); this.who.delete(id); if (c) this.#off(c); }
     }
-    for (const c of this.#cats) if (c.path) step(c, 40 * dt);
+    for (const c of this.cats) if (c.path) step(c, STROLL * dt); else if (this.fps && performance.now() > c.till) this.#roam(c);
     this.#flights = this.#flights.filter((f) => (f.t += dt / 2) < 1);
     if (moved) this.#onmove();
   }
@@ -188,8 +211,10 @@ export class Stage {
     for (const { t, img, x, y } of stands) all.push({ y, f: () => { r(x + 2, y - 1, img.width - 4, 2, "#1b182430"); put(img, x, y - img.height); if (t.is === "#quota") r(t.x + 5, t.y - 4 - left, 8, left, left > 2 ? "#7fe3f2" : left > 1 ? "#ffc55c" : "#ff6b6b"); if (t.name === "feeder" && s.cats === "eat") for (const b of [2, 24]) { r(x + b, y - 6, 8, 2, "#b9773f"); r(x + b + 2, y - 6, 2, 1, "#e0a066"); } if (t.seat) this.#desk(t.seat, owner.get(t.seat)!, lit, beat, put, r); } });
     for (const seat of map.seats) { const w = owner.get(seat); if (w && this.cast !== "none" && (w.at !== seat || w.path)) all.push({ y: seat.y - 1, f: () => put(furn("chair"), seat.x - 9, seat.y - 19) }); }
     for (const c of this.cars.values()) all.push({ y: c.y, f: () => { r(c.x - 18, c.y - 2, 36, 3, "#1b182455"); put(car(c.color, c.out && !!c.path), c.x - 20, c.y - 19); } });
-    this.#cats.forEach((c, i) => { const eats = !c.path && c.to === c.bowl, goes = c.path?.find(([x]) => Math.abs(x - c.x) > 0.5), flip = goes ? goes[0] > c.x : eats && !i; // the first one eats from the left
-      all.push({ y: c.y + 4, f: () => put(cat(i, c.path ? "walk" : eats ? "eat" : "sleep", c.path || eats ? ((beat + i * 3) >> 1) % 2 : 0, flip), c.x - 11, c.y - 14) }); });
+    if (s.cats) for (const t of this.#toys) { const on = this.cats.some((c) => c.toy === t && !c.path), k = on ? (beat >> 1) % 4 : 0; all.push({ y: t.at.y + 5, f: () => put(toy(t.name, k % 2), t.at.x - 20 - [0, 1, 3, 1][k], t.at.y - 7) }); }
+    this.cats.forEach((c, i) => { const does = c.path ? "walk" : c.does, goes = c.path?.find(([x]) => Math.abs(x - c.x) > 0.5), flip = goes ? goes[0] > c.x : does === "eat" && !i; // the first one eats from the left
+      const turn = (beat + i * 3) >> 1, frame = does === "sit" ? +((turn >> 2) % 3 === 0) : does === "walk" || does === "eat" || does === "play" ? turn % 2 : 0;
+      all.push({ y: c.y + 4, f: () => put(cat(i, does, frame, flip), c.x - 11, c.y - 14) }); });
     for (const w of walkers) { this.#pose(w, beat); all.push({ y: w.y + (w.at.z && !w.path ? 6 : 0), f: () => { if (w.path || !w.at.desk) r(w.x - 8, w.y - 1, 16, 3, "#1b182440"); g.globalAlpha = near(w) ? 1 : .35; put(w.spr!, w.x - 16, w.top - FEET); g.globalAlpha = 1; } }); }
     all.sort((a, b) => a.y - b.y).forEach((x) => x.f());
     if (dark) this.#night(owner, dark);

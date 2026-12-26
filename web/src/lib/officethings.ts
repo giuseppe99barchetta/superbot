@@ -133,7 +133,7 @@ function cats({ t }: Data, c: Around["cats"]): Thing[] {
   if (!c) return [];
   const at = c.feeder?.at, when = at ? clock(at, t) : "";
   return [{ id: "#cats", name: "The cats", alert: "", label: c.eat ? "The cats are eating" : at ? `Last meal: ${when}` : c.feeder ? "No meal yet" : "No feeder connected",
-    rows: at ? [{ key: "at", what: "Last meal", more: when }] : [], none: c.feeder ? "Your feeder hasn't told a meal yet." : "They eat when a real feeder gives a meal. Connect yours in Settings; until then they sleep." }];
+    rows: at ? [{ key: "at", what: "Last meal", more: when }] : [], none: c.feeder ? "Your feeder hasn't told a meal yet." : "They eat when a real feeder gives a meal. Connect yours in Settings." }];
 }
 
 /** At most nine: the feeder only with the cats on, the parcel only when there is one. Looking back only what is kept is there: the queue and what was finished. */

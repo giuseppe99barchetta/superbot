@@ -54,3 +54,15 @@ for (const cast of ["robots", "none"] as const) test(`${cast}: nobody walks or d
   assert.equal(stage.cars.size, 0); for (const id of ["b", CAR, FOOT]) { const w = at(id)!; assert.ok(!w.path && !w.rides && w.at.desk && w.x === w.at.x && w.y === w.at.y, id); }
   assert.ok(stage.fps < 30); show([]); assert.equal(stage.who.size, 1, "done, it is just gone");
 });
+for (const [kind, staffed] of [["wide", false], ["tall", true]] as const) test(`${kind}${staffed ? ", the full staff" : ""}: each cat goes its own way, never doing what the other does, and only a meal brings them to the bowls`, (t) => {
+  let seed = 7; t.mock.method(Math, "random", () => (seed = (seed * 16807) % 2147483647) / 2147483647);
+  const { stage, show, run } = office(t, kind, staffed); show([], false, { cats: "rest" }); const { cats } = stage, did = cats.map(() => new Set<string>()), where = cats.map(() => new Set<string>()); let both = 0, moves = 0, n = 0; assert.equal(cats.length, 2);
+  for (let i = 0; i < 2400; i++) { run(0.5); n++; assert.notEqual(cats[0].does, cats[1].does); assert.ok(cats[0].to !== cats[1].to && (cats[0].to.band !== cats[1].to.band || Math.abs(cats[0].to.x - cats[1].to.x) > 20)); assert.ok(cats.every((c) => c.does !== "eat"), "no meal, nobody eats"); both += +cats.every((c) => c.path); moves += +(stage.fps > 2);
+    cats.forEach((c, k) => { if (c.path) return; did[k].add(c.does); where[k].add(`${c.x},${c.y}`); assert.deepEqual([c.x, c.y], [c.to.x, c.to.y]); }); }
+  for (const k of [0, 1]) { assert.deepEqual([...did[k]].sort(), ["back", "loaf", "play", "side", "sit", "sleep"]); assert.ok(where[k].size > 5, `${where[k].size} places`); }
+  assert.ok(both / n < 0.05 && moves / n < 0.4, `together ${both / n}, moving ${moves / n}`);
+  show([], true, { cats: "eat" }); run(60); assert.ok(cats.every((c) => c.does === "eat" && !c.path && c.to === c.bowl)); run(300); assert.ok(cats.every((c) => c.does === "eat"), "as long as the meal lasts");
+  show([], true, { cats: "rest" }); run(8); assert.ok(cats.every((c) => c.to === c.home && !c.path) && cats[0].does !== cats[1].does);
+  stage.calm = true; show([], true, { cats: "rest" }); const was = JSON.stringify(cats); run(600); stage.kick(); assert.equal(stage.fps, 0); assert.equal(JSON.stringify(cats), was, "with less motion they stay as they are");
+  show([], true, { cats: "eat" }); assert.ok(cats.every((c) => !c.path && c.x === c.bowl.x && c.y === c.bowl.y), "and a meal finds them at the bowls"); show([], true, { cats: null }); assert.equal(stage.cats.length, 0);
+});

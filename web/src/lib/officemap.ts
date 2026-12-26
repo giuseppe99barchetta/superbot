@@ -80,6 +80,16 @@ export function build(kind: Kind, staffed = false): Building {
 }
 /** The board of the meeting room: empty here, the stage pins the queue on it. */
 export const boardOf = ({ X, Y, W }: Pick<Room, "X" | "Y" | "W">) => ({ x: X + W / 2 - 32, y: Y + 9, w: 72, h: 17 });
+/** Where a cat can lie, sit or play: the floor along the front of the rooms, clear of furniture, people and their names, and of the ways through. */
+export function nooks(map: Building): Place[] {
+  const { gate } = map.lot, list: Place[] = [];
+  for (const q of map.rooms) {
+    const y = map.aisles[q.band] + 7, top = y - 15, ways = [...(map.doors[q.band] ?? []), ...(map.kind === "tall" && q.band === map.aisles.length - 1 ? [gate[0]] : [])];
+    const taken = [...map.things.map((t) => ({ x: t.x, w: t.w, y: t.y - t.h, h: t.h })), ...[...map.seats, ...map.spots].map((s) => ({ x: s.x - 18, w: 36, y: s.y - 34, h: 34 + (s.desk ? 24 : 12 + (s.low ?? 0)) }))];
+    for (let x = q.X + 30; x <= q.X + q.W - 20; x += 12) if (!ways.some((d) => Math.abs(d - x) < 38) && !taken.some((t) => t.x < x + 14 && t.x + t.w > x - 26 && t.y < y + 2 && t.y + t.h > top)) list.push({ room: q.id, band: q.band, x, y, via: x });
+  }
+  return list;
+}
 /** From one place to another: out to the aisle, through the doors, in again. */
 export function route(map: Building, a: Pick<Place, "x" | "y" | "band"> & { via?: number }, b: Place): [number, number][] {
   const p: [number, number][] = [], go = (x: number, y: number) => p.push([x, y]); let x = a.via ?? a.x, i = a.band;

@@ -204,21 +204,37 @@ export const folder = (color: string, ghost: boolean) => cached(`folder-${color}
 export const envelope = () => cached("envelope", () => sprite(15, 11, (r) => { r(1, 1, 13, 9, "#fffdf8"); for (let i = 0; i < 5; i++) { r(2 + i, 2 + i, 1, 1, "#8d8899"); r(12 - i, 2 + i, 1, 1, "#8d8899"); } r(6, 5, 3, 3, "#e5484d"); }));
 export const drone = (beat: number) => cached(`drone-${beat}`, () => sprite(24, 12, (r) => { r(7, 5, 10, 5, "#efece6"); r(7, 9, 10, 1, "#b9b4c2"); r(9, 6, 6, 3, "#14121c"); r(10, 7, 1, 1, "#7fe3f2"); r(13, 7, 1, 1, "#7fe3f2"); r(4, 5, 3, 1, "#6a6577"); r(17, 5, 3, 1, "#6a6577"); r(4, 3, 1, 2, "#6a6577"); r(19, 3, 1, 2, "#6a6577"); r(beat ? 1 : 3, 2, beat ? 7 : 3, 1, "#c9c4d4"); r(beat ? 16 : 18, 2, beat ? 7 : 3, 1, "#c9c4d4"); }));
 
-// ---------- The cats, facing left. They sleep on their cushions, and eat when a real feeder gave a meal ----------
+// ---------- The cats, facing left, and their toys. They eat only when a real feeder gave a meal ----------
 const COATS = [["#e8954a", "#b9652a"], ["#8d8899", "#5d586b"]];
 const CAT = {
   sleep: [".......bbbbbbb....", ".....bbdbbdbbdbb..", "b...bbbdbbdbbdbbb.", "bb.bbdbbbbbbbbbbbb", "bbbbbbdbbbbbbbbbbb", "beebeebdbbbbbbbbbb", "bbbpbbbdbbbbbbbbdb", ".wwwwwddddddddddd."],
   tail: ["................b.", "...............bb.", "................b.", "................b.", "....bbbbbbbbbbbbb.", "....bbdbbdbbdbbb..", "....bbdbbdbbdbbb..", "....bbbbbbbbbbbb..", "....bbbbbbbbbbbb.."],
   stand: ["....bb.bb..bb.bb..", "....bb.bb..bb.bb..", "....ww.ww..ww.ww.."], step: [".....bbb....bbb...", ".....bbb....bbb...", ".....www....www..."],
   head: ["b..b..", "bbbbb.", "bebbbb", "bbbbbb", "pwwbb."],
+  side: ["....................", "b..b................", "bbbbbbbbbbbbbbb.....", "bebbbbbdbbdbbdbbb...", "pbbbbbbdbbdbbdbbbbbb", "wwbwwwwwwwwwwbbb..bb", "...ww.ww....ww.ww..."],
+  back: ["......w.w....w.w....", "......b.b....b.b....", "bb...bbwwwwwwwwbb...", "bbbbbbwwwwwwwwwwbb..", "wbebbbbwwwwwwwwbbbb.", "pbbbbbdbbdbbdbbbb.bb", "bb..bbbbbbbbbbbb...b"],
+  loaf: ["b..b..............", "bbbbb.............", "bebbbbbbbbbbbb....", "bbbbbbdbbdbbdbbb..", "pwwbbbdbbdbbdbbbb.", ".wwbbbbbbbbbbbbbb.", ".wwwwbbbbbbbbdddd."],
+  sit: [".b..b.......", ".bbbbb......", ".bebbbb.....", ".pwwbbb.....", "..wwbbbb....", "..wwbbbdb...", "..wwbbbbdb..", "..bbbbbbbb.b", "..bb.bbbbbbb", "..ww.wwbbbb."],
+  wash: ["............", ".b..b.......", ".bbbbb......", "wbebbbb.....", "wbwwbbb.....", ".bbwbbbb....", "..wwbbbdb...", "..bbbbbbbb.b", "..bb.bbbbbbb", "..ww.wwbbbb."],
+  crouch: ["...............b..", "................b.", "b..b...........b..", "bbbbb.bbbbbbbbbb..", "bebbbbbdbbdbbdbb..", "pwwbbbbdbbdbbdbbb.", ".bbbb.bbb..bbbbb..", "www...ww....www..."],
+  paw: ["................b.", "b..b...........b..", "bbbbb.bbbbbbbbbb..", "bebbbbbdbbdbbdbb..", "pwwbbbbdbbdbbdbbb.", "bbbbbbbbb..bbbbb..", "ww....bb....bbb...", "......ww....www..."],
 };
-export type Nap = "sleep" | "walk" | "eat";
+/** How a cat rests: curled up, on its side, on its back, on its paws, or sitting and washing. */
+export const NAPS = ["sleep", "side", "back", "loaf", "sit"] as const;
+export type Nap = (typeof NAPS)[number] | "walk" | "eat" | "play";
 export const cat = (i: number, does: Nap, beat: number, flip: boolean) => cached(`cat-${i}-${does}-${beat}-${flip}`, () => {
   const [b, d] = COATS[i % COATS.length], pal = { b, d, w: "#fbf6ec", p: "#ff9a9a", e: INK }, w = 22;
   return sprite(w, 15, (p) => { const r: Paint = (x, y, rw, h, c) => p(flip ? w - x - rw : x, y, rw, h, c);
-    if (does === "sleep") return grid(r, CAT.sleep, 2, 6, pal);
+    if (does !== "walk" && does !== "eat") { const rows = CAT[does === "play" ? (beat ? "paw" : "crouch") : does === "sit" && beat ? "wash" : does]; return grid(r, rows, does === "sit" ? 5 : 1, 14 - rows.length, pal); }
     grid(r, CAT.tail, 3, 2, pal); grid(r, does === "walk" && beat ? CAT.step : CAT.stand, 3, 11, pal); grid(r, CAT.head, 2, does === "eat" ? 8 + beat : 2, pal); });
 });
+
+export const TOYS = ["yarn", "mouse", "ball"] as const;
+export const toy = (name: (typeof TOYS)[number], turn: number) => cached(`toy-${name}-${turn}`, () => sprite(12, 9, (r) => {
+  if (name === "yarn") { r(3, 1, 5, 7, "#d9577e"); r(2, 2, 7, 5, "#d9577e"); for (let i = 0; i < 3; i++) r(turn ? 3 + i * 2 : 3, turn ? 2 : 2 + i * 2, turn ? 1 : 5, turn ? 5 : 1, "#ffa3bd"); r(8, 7, 3, 1, "#d9577e"); }
+  else if (name === "mouse") { r(3, 4, 6, 4, "#b9b4c2"); r(2, 5, 1, 3, "#b9b4c2"); r(4, 3, 2, 2, "#ff9a9a"); r(3, 5, 1, 1, INK); r(9, turn ? 5 : 7, 2, 1, "#ff9a9a"); }
+  else { r(3, 2, 5, 5, "#3fa9c4"); r(turn ? 5 : 3, turn ? 2 : 4, turn ? 1 : 5, turn ? 5 : 1, "#ffdc86"); r(4, 3, 1, 1, "#dff6fb"); }
+}));
 
 // ---------- Furniture ----------
 export const LEAF = ["#3f7a5c", "#5a9b72", "#82bd8a"];
