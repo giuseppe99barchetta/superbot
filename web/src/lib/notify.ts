@@ -5,6 +5,7 @@ import type { Store } from "./store.svelte.ts";
 import type { ServerEvent } from "./types.ts";
 import { closeDialogs } from "./nav.ts";
 import * as push from "./push.ts";
+import { plainText } from "./workspace.ts";
 
 export const supported = () => typeof window !== "undefined" && "Notification" in window;
 const KEY = "notify";
@@ -25,7 +26,7 @@ export function toShow(e: ServerEvent, name: (id: string) => string | undefined)
   if (e.type !== "message" || e.message.role !== "bot" || e.message.progress) return null;
   const id = e.message.botId, who = e.bot?.name ?? name(id) ?? "A Bot";
   const card = e.bot?.pending?.at(-1);
-  return card ? { id, title: `${who} ${card.approval ? "asks for your approval" : "needs you"}`, body: card.title } : { id, title: e.message.error ? `${who} failed` : `${who} replied`, body: e.bot?.preview || e.message.text.slice(0, 140) };
+  return card ? { id, title: `${who} ${card.approval ? "asks for your approval" : "needs you"}`, body: card.title } : { id, title: e.message.error ? `${who} failed` : `${who} replied`, body: e.bot?.preview || plainText(e.message.text).slice(0, 140) };
 }
 
 /** Via the service worker's registration (a click then reaches the right chat even if the tab is gone), else the page's own Notification. */

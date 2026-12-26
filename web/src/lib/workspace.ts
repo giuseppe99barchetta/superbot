@@ -51,19 +51,69 @@ function saved(path: string, bot: string): Resource | null {
   return hit && { bot: hit[1] ?? bot, area: "attachments", path: hit[2] };
 }
 
-/** The files a Bot's answer names, by the same rule as the server's deliveries: a line of its own, not in a code block or a quote. */
-export function attachments(text: string, bot: string): Resource[] {
-  const found: Resource[] = [];
+/** The lines of a Bot's text that name a saved file, by the same rule as the server's deliveries: a line of its own, not in a code block or a quote. */
+function fileLines(text: string, bot: string) {
+  const found: { start: number; end: number; res: Resource }[] = [];
   let fence = "";
-  for (const line of text.split(/\r?\n/)) {
+  for (const { 0: line, index } of text.matchAll(/^.*$/gm)) {
     const t = line.trimStart(), indented = line.length - t.length > 3;
     if (!indented && fence) { if (t.startsWith(fence)) fence = ""; }
     else if (!indented) fence = ["```", "~~~"].find((f) => t.startsWith(f)) ?? "";
-    const file = !indented && !fence && t.startsWith("File path:") && saved(t.slice(10).trim(), bot);
-    if (file) found.push(file);
+    const res = !indented && !fence && t.startsWith("File path:") && saved(t.slice(10).trim(), bot);
+    if (res) found.push({ start: index, end: index + line.length, res });
   }
   return found;
 }
+
+/** The same, each with the "Attachment: name" line over it, if the app wrote one. */
+function fileBlocks(text: string) {
+  return fileLines(text, "").map(({ start, end, res }) => {
+    const over = /(?<=^|\n)Attachment: ([^\r\n]*)\r?\n$/.exec(text.slice(0, start));
+    return { start: over?.index ?? start, end, name: over?.[1] || res.path.split("/")[1] };
+  });
+}
+
+export function attachments(text: string, bot: string): Resource[] {
+  return fileLines(text, bot).map((f) => f.res);
+}
+
+/** The uploads at the end of a text are the app's, whatever Markdown is open before them: apart from the rest, which keeps its exact characters. */
+function uploadsAtEnd(text: string) {
+  const atts: string[] = [];
+  for (let m; (m = /(^|\n)(Attachment: [^\r\n]*\r?\nFile path: [^\r\n]*\/attachments\/[a-f0-9]{32}\/[^/\r\n]+)\r?\n?$/.exec(text)); ) {
+    atts.unshift(m[2] + "\n");
+    text = text.slice(0, m.index + m[1].length).replace(/\n\n$/, "");
+  }
+  return { text, atts };
+}
+
+/** The text without the lines of saved files; everything else stays. */
+export function withoutFiles(text: string) {
+  return fileBlocks(text).reverse().reduce((t, b) => t.slice(0, b.start) + t.slice(b.end).replace(/^\r?\n/, ""), text);
+}
+
+/** For a title, a quote, reading aloud: the words, or the files' names when there are none. */
+export function plainText(text: string) {
+  const end = uploadsAtEnd(text), rest = withoutFiles(end.text).trim();
+  const names = [...fileBlocks(end.text), ...fileBlocks(end.atts.join(""))].map((b) => b.name);
+  return (rest !== "[da Telegram]" && rest) || names.join(", ") || rest;
+}
+
+/** A draft as its field shows it: the words, and the file blocks apart. `joinDraft` puts them back, at the end. */
+export function splitDraft(draft: string, bot = "") {
+  const end = uploadsAtEnd(draft);
+  let text = end.text;
+  const atts: string[] = [];
+  for (const b of fileBlocks(end.text).reverse()) {
+    const rest = text.slice(b.end), last = rest === "" || rest === "\n";
+    text = text.slice(0, b.start) + (last ? "" : rest.replace(/^\n/, ""));
+    if (last) text = text.replace(/\n\n$/, "");
+    atts.unshift(end.text.slice(b.start, b.end) + "\n");
+  }
+  atts.push(...end.atts);
+  return { text, atts, items: parseAttachments(atts.join(""), bot).items };
+}
+export const joinDraft = (text: string, atts: string[]) => atts.reduce((d, a) => (d ? `${d}\n\n${a}` : a), text);
 
 export type Attached = { name: string; res?: Resource };
 
@@ -86,9 +136,6 @@ export function parseAttachments(text: string, bot = ""): { text: string; items:
   }
   return { text: keep.join("\n").trim(), items };
 }
-
-/** What the user typed: the attachment lines are not shown (the preview or chip is). */
-export const userText = (text: string) => parseAttachments(text).text;
 
 export function branchContext(messages: Message[], id: number) {
   const end = messages.findIndex(m => m.id === id);

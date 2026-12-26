@@ -625,6 +625,7 @@ fn instructions(app: &AppState, j: &Job, again: bool) -> String {
 }
 
 fn title(text: &str) -> String {
+    let text = crate::db::readable(text);
     let line = text.trim().lines().next().unwrap_or_default();
     if line.chars().nth(80).is_some() { format!("{}…", line.chars().take(79).collect::<String>().trim_end()) } else { line.into() }
 }

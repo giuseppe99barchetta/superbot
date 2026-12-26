@@ -4,6 +4,7 @@
   import type { Attachment } from "svelte/attachments";
   import { store } from "../lib/store.svelte.ts";
   import { canRecord, HOLD_MS, keyOf } from "../lib/voice.svelte.ts";
+  import { joinDraft, splitDraft } from "../lib/workspace.ts";
   import Icon from "./Icon.svelte";
   let { bot, run, off = false, hold = false, aim, browser = false }: { bot: string; run?: number; off?: boolean; /** The buttons around it just changed: a tap may be for what was there. */ hold?: boolean; aim?: () => boolean; browser?: boolean } = $props();
 
@@ -42,7 +43,9 @@
     const mic = new Recognition();
     mic.lang = navigator.language;
     mic.onresult = e => {
-      if (mic === listening && bot === id) store.setDraft(id, [store.draftOf(id),e.results[0][0].transcript].filter(Boolean).join(" "));
+      if (mic !== listening || bot !== id) return;
+      const { text, atts } = splitDraft(store.draftOf(id)); // the words go after the words, not after a file's path
+      store.setDraft(id, joinDraft([text, e.results[0][0].transcript].filter(Boolean).join(" "), atts));
     };
     mic.onerror = e => { if (e.error !== "aborted") store.toast("Dictation unavailable · "+e.error); };
     mic.onend = () => { if (mic === listening) listening = undefined; };

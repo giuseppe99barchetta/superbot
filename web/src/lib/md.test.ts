@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { md } from "./md.ts";
-import { userText } from "./workspace.ts";
+import { parseAttachments } from "./workspace.ts";
 
 test("single newlines stay line breaks", () => assert.equal(md("a\nb"), "<p>a<br>b</p>"));
 
@@ -75,7 +75,8 @@ test("a URL inside a link's URL or text never makes a second link", () => {
   assert.equal(md("go https://x.com/a now"), '<p>go <a href="https://x.com/a" target="_blank" rel="noopener">https://x.com/a</a> now</p>');
 });
 
-test("userText drops the attachment lines and keeps what was typed", () => {
+const userText = (t: string) => parseAttachments(t).text;
+test("parseAttachments drops the attachment lines and keeps what was typed", () => {
   const t = "Attachment: k.pub\nFile path: /x/attachments/" + "a".repeat(32) + "/k.pub\n\nfatto";
   assert.equal(userText(t), "fatto");
   assert.equal(userText("Attachment: k.pub\nFile path: /x/y\n"), "");

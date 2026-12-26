@@ -6,11 +6,15 @@
   import Icon from "./Icon.svelte";
   import Voice from "./Voice.svelte";
   import VoicePanel from "./VoicePanel.svelte";
+  import Attachments from "./Attachments.svelte";
+  import { joinDraft, splitDraft } from "../lib/workspace.ts";
+  import { pastedFiles } from "../lib/paste.ts";
 
   let { bot, hold, start = false, sent }: { bot: Bot; /** It opens with the cursor after what is written. */ start?: boolean; /** What is asked just changed, and with it where the text goes. */ hold: boolean; sent: () => void } = $props();
   const uid = $props.id();
   let picker = $state<HTMLInputElement>(), area = $state<HTMLTextAreaElement>();
   const out = $derived(store.sending[bot.id]), text = $derived(store.draftOf(bot.id)), uploading = $derived(!!store.uploading[bot.id]);
+  const parts = $derived(splitDraft(text, bot.id));
   const busy = $derived(out?.state === "busy"), unsure = $derived(out?.state === "unsure" && out.text === text.trim()), offline = $derived(!store.online || store.stale);
   // An open question takes as its answer what you write from here on, not words that were there before it, nor a draft with a thread of its own.
   const talking = $derived(store.talk.active(bot.id));
@@ -41,6 +45,15 @@
   async function attach(e: Event) {
     const input = e.currentTarget as HTMLInputElement, files = Array.from(input.files ?? []);
     input.value = "";
+    await add(files);
+  }
+  function paste(e: ClipboardEvent) {
+    const files = pastedFiles(e.clipboardData);
+    if (!files.length) return;
+    e.preventDefault();
+    add(files);
+  }
+  async function add(files: File[]) {
     store.toQuestion(bot.id);
     await store.attachFiles(bot.id, files);
     area?.focus();
@@ -52,9 +65,10 @@
     <p class="send-error" role="alert"><Icon name="off" /><span>{out.error}</span>
       {#if out.state !== "toolong"}<button type="button" class="btn-ghost sm" disabled={offline} onclick={async () => { if (await store.resend(bot.id)) sent(); }}><Icon name="retry" /><span>{unsure ? "Send again" : "Retry"}</span></button>{/if}</p>
   {/if}
+  <Attachments items={parts.items} disabled={busy} done={() => area?.focus()} remove={(i) => write(joinDraft(parts.text, parts.atts.filter((_, j) => j !== i)))} />
   <div class="say" hidden={talking}>
     <textarea bind:this={area} rows="1" autocomplete="off" enterkeyhint="send" aria-label={question && to === question.thread ? `Answer ${bot.name} in your own words` : `Message ${bot.name}`} aria-describedby="{uid}-to" placeholder={question && to === question.thread ? "Or answer in your own words" : `Tell ${bot.name} something`}
-      readonly={busy} value={text} oninput={(e) => write(e.currentTarget.value)} onkeydown={keydown}></textarea>
+      readonly={busy} value={parts.text} oninput={(e) => write(joinDraft(e.currentTarget.value, parts.atts))} onkeydown={keydown} onpaste={paste}></textarea>
     <input type="file" multiple hidden bind:this={picker} onchange={attach} />
     <button type="button" class="btn-icon" aria-label="Attach files" title="Attach files" disabled={off} onclick={() => picker?.click()}><Icon name="attach" /></button>
     <Voice bot={bot.id} {off} {hold} aim={() => (aimed = store.toQuestion(bot.id))} />

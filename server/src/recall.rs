@@ -1070,6 +1070,13 @@ impl Engine {
         Ok(db
             .recall_chat(fts, bot, since, k)?
             .into_iter()
+            // The user reads names, not paths; a Bot keeps the path, to open the file.
+            .map(|mut hit| {
+                if bot.is_none() && let Some(m) = db.message(hit.0) {
+                    hit.4 = crate::db::without_files(&m.text, hit.4, fts.split('"').nth(1).unwrap_or_default());
+                }
+                hit
+            })
             .map(|(id, b, at, role, snippet, excerpt, len)| Hit {
                 kind: "chat".into(),
                 r#ref: format!("chat:{b}:{id}"),

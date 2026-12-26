@@ -1,7 +1,7 @@
 <script lang="ts">
   // Developer A: the chat. Header, messages (Markdown, cards, events), the live answer, empty state, then the composer.
   import { tick, onDestroy, untrack } from "svelte";
-  import { attachments, branchContext, codeBlocks, parseAttachments, userText, type Resource } from "../lib/workspace.ts";
+  import { attachments, branchContext, codeBlocks, parseAttachments, plainText, withoutFiles, type Resource } from "../lib/workspace.ts";
   import Attachments from "./Attachments.svelte";
   import { messageContext, screenOn } from "../lib/api.ts";
   import { store, botState } from "../lib/store.svelte.ts";
@@ -126,7 +126,7 @@
   }
   // Markdown plus what only the chat needs: a Copy button on code blocks, and wide tables you can scroll with the keyboard.
   const COPY = `<button type="button" class="copy" aria-label="Copy code" title="Copy"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS.copy}</svg></button>`;
-  const rich = (text: string) => linkRefs(md(text)).replaceAll("<pre><code>", `<pre>${COPY}<code>`).replaceAll('<div class="table-wrap">', '<div class="table-wrap" tabindex="0" role="region" aria-label="Table">');
+  const rich = (text: string) => linkRefs(md(withoutFiles(text))).replaceAll("<pre><code>", `<pre>${COPY}<code>`).replaceAll('<div class="table-wrap">', '<div class="table-wrap" tabindex="0" role="region" aria-label="Table">');
 
   // The cursor sits at the end of the text that is being written, inside its last paragraph.
   const CARET = '<span class="caret" aria-hidden="true"></span>';
@@ -286,7 +286,7 @@
   function speak(m: Message) {
     speech.cancel();
     if (speaking === m.id) { speaking = null; return; }
-    const voice = new SpeechSynthesisUtterance(m.text);
+    const voice = new SpeechSynthesisUtterance(plainText(m.text));
     speaking = m.id;
     voice.onend = voice.onerror = () => { if (speaking === m.id) speaking = null; };
     speech.speak(voice);
@@ -493,7 +493,7 @@
         {#each pins as pin (pin.id)}
           {@const message = list?.find(m => m.id === pin.id)}
           <div>
-            <button onclick={(e) => { e.currentTarget.closest("details")!.open = false; store.showThread(null); store.target = pin; }}>{(message && userText(message.text)) || `Earlier message #${pin.id}`}</button>
+            <button onclick={(e) => { e.currentTarget.closest("details")!.open = false; store.showThread(null); store.target = pin; }}>{(message && plainText(message.text)) || `Earlier message #${pin.id}`}</button>
             <button class="btn-icon" aria-label="Unpin message" onclick={() => store.togglePin(pin.bot, pin.id)}><Icon name="close" /></button>
           </div>
         {/each}

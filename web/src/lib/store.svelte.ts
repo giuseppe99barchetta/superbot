@@ -14,7 +14,7 @@ import { Hold } from "./hold.svelte.ts";
 import { taskDraft } from "./taskdraft.svelte.ts";
 import { keyOf, Talk, type Target } from "./voice.svelte.ts";
 import { away } from "./away.svelte.ts";
-import { importNews, oldProjects, type Project, type Step } from "./workspace.ts";
+import { importNews, joinDraft, oldProjects, plainText, splitDraft, type Project, type Step } from "./workspace.ts";
 import { backoffMs } from "./backoff.ts";
 import { clearCaches } from "./sw.ts";
 import { followTheme } from "./desktop.ts";
@@ -989,7 +989,8 @@ export class Store {
   voice = $state(false); // the server can write down what you say
   talk = new Talk({
     put: (t, words) => {
-      const old = (t.run === undefined ? this.draftOf(t.bot) : this.noteDrafts[t.run]?.text) ?? "", text = `${old}${!old || /\s$/.test(old) ? "" : " "}${words}`;
+      const { text: old, atts } = splitDraft((t.run === undefined ? this.draftOf(t.bot) : this.noteDrafts[t.run]?.text) ?? ""); // the words go after the words, not after a file's path
+      const text = joinDraft(`${old}${!old || /\s$/.test(old) ? "" : " "}${words}`, atts);
       if (!this.bot(t.bot)) return "";
       if (t.run === undefined) this.setDraft(t.bot, text);
       else { this.openNote(t.run, t.bot, true); this.noteDrafts[t.run].text = text; this.noteEdited(t.run); }
@@ -1026,7 +1027,7 @@ export class Store {
           const saved = await api.uploadAttachment(id, file);
           if (!this.bot(id)) return;
           const draft = run === undefined ? this.draftOf(id) : this.noteDrafts[run]?.text ?? "";
-          const text = `${draft}${draft ? "\n\n" : ""}Attachment: ${file.name.replace(/[\r\n]/g, " ")}\nFile path: ${saved.path}\n`;
+          const text = joinDraft(draft, [`Attachment: ${file.name.replace(/[\r\n]/g, " ")}\nFile path: ${saved.path}\n`]);
           if (run === undefined) this.setDraft(id, text);
           else { this.openNote(run, id, true); this.noteDrafts[run].text = text; this.noteEdited(run); }
         } catch (e) { this.toast(message(e)); }
@@ -1054,19 +1055,21 @@ export class Store {
     let { path, name } = prev ?? ({} as Sending);
     this.sending[id] = { text, state: "busy", error: "", clientId, thread, project, path, name };
     let body = text.startsWith("//") ? text.slice(1) : text; // "//x" sends "/x" as written
+    const parts = splitDraft(text); // a long text goes as a file without the lines of the files already attached
     if (long) {
       try {
         if (!path) {
           const d = new Date();
           name = `pasted-text-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.txt`;
-          path = (await api.uploadAttachment(id, new File([text], name, { type: "text/plain" }))).path;
+          path = (await api.uploadAttachment(id, new File([parts.text], name, { type: "text/plain" }))).path;
         }
       } catch (err) {
         this.sending[id] = { text, state: "failed", error: `Couldn't upload the text as a file: ${message(err)}. Your message is still here.`, clientId, thread, project };
         return false;
       }
       this.sending[id] = { ...this.sending[id]!, path, name };
-      body = `Attachment: ${name}\nFile path: ${path}\nThis long text (over ${MAX_TEXT.toLocaleString("en")} characters) was sent as a text file. Start:\n${[...text].slice(0, 300).join("")}`;
+      body = `Attachment: ${name}\nFile path: ${path}\nThis long text (over ${MAX_TEXT.toLocaleString("en")} characters) was sent as a text file. Start:\n${[...parts.text].slice(0, 300).join("")}`;
+      body = joinDraft(body, parts.atts);
     }
     try {
       // botd confirms with the queued message (202); anything else, e.g. a proxy's 200 login page, isn't a confirmation.
@@ -1173,7 +1176,8 @@ export class Store {
     const id = this.activeId;
     if (!id || this.sending[id]?.state === "busy") return false;
     if (thread !== null) this.aim(thread);
-    this.input = `${quote(text)}\n\n${this.input}`;
+    const now = splitDraft(this.input);
+    this.input = joinDraft(`${quote(plainText(text))}\n\n${now.text}`, now.atts);
     if (this.phone && this.panel) this.closePanel();
     return true;
   }
@@ -1234,7 +1238,8 @@ export class Store {
   noteToMessage(bot: string, text: string, thread: number | null, run?: number) {
     if (this.sending[bot]?.state === "busy" || (run !== undefined && this.noteDrafts[run]?.busy)) return;
     const old = this.draftOf(bot).trim();
-    this.setDraft(bot, old ? `${old}\n\n${text}` : text);
+    const a = splitDraft(old), b = splitDraft(text);
+    this.setDraft(bot, old ? joinDraft([a.text.trim(), b.text.trim()].filter(Boolean).join("\n\n"), [...a.atts, ...b.atts]) : text);
     if (!old) this.setTo(bot, thread);
     if (run !== undefined) delete this.noteDrafts[run];
     move("view", () => this.openChat(bot));
@@ -1243,9 +1248,9 @@ export class Store {
   /** A job handed on to a Bot, under what is already written to it; you send it. Always a request of its own, in the job's project:
    *  neither an approval given for a whole request (ADR 0025) nor a question's thread may take it. */
   handOn(bot: string, text: string, project: string | null) {
-    const old = this.draftOf(bot).trim();
+    const now = splitDraft(this.draftOf(bot)), old = now.text.trim();
     if (bot === this.activeId) this.#setOnly(null); // a thread shown alone takes what you write
-    this.setDraft(bot, `${old ? `${old}\n\n` : ""}${text}\n\n`);
+    this.setDraft(bot, joinDraft(`${old ? `${old}\n\n` : ""}${text}\n\n`, now.atts));
     this.setTo(bot, null);
     this.setToProject(bot, project);
   }

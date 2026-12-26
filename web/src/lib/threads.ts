@@ -1,7 +1,7 @@
 // Threads in the chat (ADR 0020), as plain functions: which rows go together, which fold into "N steps", what a thread is doing.
 // A thread's id is the id of the message that opened it; the server says which one each message belongs to, nothing is guessed.
 import type { Bot, Message, Thread } from "./types.ts";
-import { userText } from "./workspace.ts";
+import { parseAttachments } from "./workspace.ts";
 
 export const WORD = { wait: "Needs you", work: "Working", next: "Up next", done: "Closed" } as const;
 export type ThreadState = keyof typeof WORD;
@@ -35,7 +35,8 @@ function short(line: string): string {
 /** A name for a thread the list doesn't have (a routine's, or an old one): the first line of its first message. */
 export function titleOf(m: Message | undefined): string {
   if (!m) return "Earlier thread";
-  const line = userText(m.text).split("\n").find((l) => l.trim() && !l.startsWith(">"))?.trim() ?? "";
+  const u = parseAttachments(m.text);
+  const line = u.text.split("\n").find((l) => l.trim() && !l.startsWith(">"))?.trim() || u.items.map((i) => i.name).join(", ");
   return short(m.role === "routine" ? line.split(": ")[0] : line) || "Earlier thread";
 }
 

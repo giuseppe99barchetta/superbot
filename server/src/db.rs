@@ -625,6 +625,11 @@ fn fts_query(q: &str) -> Option<String> {
     (!words.is_empty()).then(|| format!("{}*", words.join(" ")))
 }
 
+/// `snippet`, unless `text` holds lines of saved files: then one cut from the words, so no path shows.
+pub(crate) fn without_files(text: &str, snippet: String, word: &str) -> String {
+    if files_apart(text).1.is_empty() { snippet } else { snip(&readable(text), word) }
+}
+
 /// About 60 characters each side of the first match of `q` in `text` (ASCII case-insensitive, like SQLite's lower()), marked.
 pub fn snip(text: &str, q: &str) -> String {
     let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ").replace(MARKS, "");
@@ -736,7 +741,74 @@ pub(crate) fn own_lines(m: &Message) -> impl Iterator<Item = &str> {
 }
 
 fn lines(m: &Message) -> impl Iterator<Item = &str> {
-    m.text.strip_prefix(crate::telegram::PREFIX.trim_end()).unwrap_or(&m.text).lines().map(str::trim).filter(|l| !l.is_empty())
+    text_lines(&m.text)
+}
+
+fn text_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.strip_prefix(crate::telegram::PREFIX.trim_end()).unwrap_or(text).lines().map(str::trim).filter(|l| !l.is_empty())
+}
+
+/// The name in a line the app wrote for a file it saved: "File path: .../attachments/<32 hex>/<name>".
+fn saved_file(line: &str) -> Option<&str> {
+    let (dir, name) = line.strip_prefix("File path: ")?.rsplit_once('/')?;
+    let (root, id) = dir.rsplit_once('/')?;
+    let ours = root.ends_with("/attachments") && id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    (ours && !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))).then_some(name)
+}
+
+/// The text without the lines of saved files (outside fenced code), and those files' names. As `fileBlocks` in the web app.
+pub(crate) fn files_apart(text: &str) -> (String, Vec<&str>) {
+    let (mut rest, mut names, mut fence) = (String::new(), Vec::new(), "");
+    let mut all: Vec<&str> = text.split_inclusive('\n').collect();
+    // What the app added at the end is its own, also after a fence nobody closed.
+    let mut tail = Vec::new();
+    loop {
+        let end = all.iter().rposition(|l| !l.trim().is_empty()).map_or(0, |i| i + 1);
+        let pair = all[..end].last_chunk::<2>().and_then(|[a, b]| {
+            let file = saved_file(b.trim_end_matches(['\r', '\n']))?;
+            let name = a.strip_prefix("Attachment: ")?.trim();
+            Some(if name.is_empty() { file } else { name })
+        });
+        let Some(name) = pair else { break };
+        tail.push(name);
+        all.truncate(end - 2);
+    }
+    let mut lines = all.into_iter().peekable();
+    while let Some(line) = lines.next() {
+        let bare = line.trim_end_matches(['\r', '\n']);
+        let mark = ["```", "~~~"].into_iter().find(|m| bare.trim_start_matches(' ').starts_with(m));
+        if let Some(mark) = mark {
+            fence = if fence.is_empty() { mark } else if fence == mark { "" } else { fence };
+        } else if fence.is_empty() {
+            if let Some(file) = saved_file(bare) {
+                names.push(file);
+                continue;
+            }
+            let next = lines.peek().and_then(|n| saved_file(n.trim_end_matches(['\r', '\n'])));
+            if let (Some(name), Some(file)) = (bare.strip_prefix("Attachment: "), next) {
+                names.push(if name.trim().is_empty() { file } else { name.trim() });
+                lines.next();
+                continue;
+            }
+        }
+        rest.push_str(line);
+    }
+    names.extend(tail.into_iter().rev());
+    // Only the mark Telegram puts in front is left: no words.
+    if !names.is_empty() && rest.trim() == crate::telegram::PREFIX.trim_end() {
+        rest.clear();
+    }
+    (rest, names)
+}
+
+/// What a title, a preview or a search shows of a text: the words, or the files' names when there are none.
+pub(crate) fn readable(text: &str) -> String {
+    let (rest, names) = files_apart(text);
+    match (names.is_empty(), rest.trim()) {
+        (true, _) => text.into(),
+        (false, "") => names.join(", "),
+        (false, words) => words.into(),
+    }
 }
 
 /// A thread's title: the one a local model gave it, or the first line of its opening message.
@@ -745,7 +817,8 @@ pub(crate) fn thread_title(m: &Message) -> String {
         return t.clone();
     }
     // Nothing but quotes and attachments: the first of them says more than no title.
-    let line = own_lines(m).next().or_else(|| lines(m).next());
+    let text = readable(&m.text);
+    let line = own_lines(m).next().or_else(|| text_lines(&text).next());
     title(line.or(m.question.as_ref().and_then(|q| q["title"].as_str())).unwrap_or(""))
 }
 
@@ -1129,6 +1202,7 @@ fn root(c: &Connection, origin: Option<i64>) -> Option<i64> {
 
 /// The first line; a long one ends at a word, with "…".
 pub(crate) fn title(text: &str) -> String {
+    let text = readable(text);
     let line = text.trim().lines().next().unwrap_or("");
     if line.chars().nth(80).is_none() {
         return line.into();
@@ -1744,7 +1818,7 @@ impl Db {
             // older best matches get missed.
             let mut s = c.prepare(&format!(
                 "SELECT m.id, m.bot_id, m.created_at, m.role, snippet(messages_fts, 0, char(57344), char(57345), '…', 12),
-                   instr(m.text, char(57344)) + instr(m.text, char(57345)) > 0
+                   instr(m.text, char(57344)) + instr(m.text, char(57345)) > 0, m.text
                  FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid
                  WHERE messages_fts MATCH ?1 AND messages_fts.rowid >= coalesce((SELECT rowid FROM messages_fts
                    WHERE messages_fts MATCH ?1 ORDER BY rowid DESC LIMIT 1 OFFSET 1999), 0) AND {IN_CHAT} AND EXISTS (SELECT 1 FROM bots WHERE bots.id = m.bot_id)
@@ -1756,19 +1830,20 @@ impl Db {
                 if r.get(5)? {
                     snippet.retain(|ch| !MARKS.contains(&ch));
                 }
+                let snippet = without_files(&r.get::<_, String>(6)?, snippet, query.split_whitespace().next().unwrap_or(""));
                 Ok(json!({ "id": r.get::<_, i64>(0)?, "botId": r.get::<_, String>(1)?, "at": r.get::<_, i64>(2)?,
                     "role": r.get::<_, String>(3)?, "snippet": snippet }))
             })?.collect::<rusqlite::Result<_>>()?;
         }
         let mut s = c.prepare(
             "SELECT id, bot_id, status, title, hay FROM (SELECT t.id, t.bot_id, t.status, t.title,
-               coalesce(t.title, '') || ' ' || coalesce(t.result, '') || ' ' || coalesce(t.error, '') || ' ' || coalesce(m.text, '') AS hay
+               coalesce(t.title, '') || char(10) || coalesce(t.result, '') || char(10) || coalesce(t.error, '') || char(10) || coalesce(m.text, '') AS hay
                FROM tasks t LEFT JOIN messages m ON m.id = t.id)
              WHERE instr(lower(hay), lower(?1)) > 0 OR id = ?2 ORDER BY id DESC LIMIT 5",
         )?;
         let tasks = s.query_map(params![query, query.parse::<i64>().ok()], |r| {
             Ok(json!({ "id": r.get::<_, i64>(0)?, "bot": r.get::<_, String>(1)?, "status": r.get::<_, String>(2)?,
-                "title": r.get::<_, Option<String>>(3)?, "snippet": snip(&r.get::<_, String>(4)?, query) }))
+                "title": r.get::<_, Option<String>>(3)?, "snippet": snip(&readable(&r.get::<_, String>(4)?), query) }))
         })?.collect::<rusqlite::Result<_>>()?;
         Ok((messages, tasks))
     }
@@ -3587,6 +3662,20 @@ mod tests {
     }
 
     #[test]
+    fn saved_file_lines_are_left_out_of_what_is_shown() {
+        let p = "File path: /d/attachments/0123456789abcdef0123456789abcdef";
+        assert_eq!(readable(&format!("look\n\nAttachment: a.png\n{p}/a.png\n")), "look");
+        assert_eq!(readable(&format!("Attachment: My photo.png\n{p}/My_photo.png\n\n\n{p}/b.pdf")), "My photo.png, b.pdf");
+        assert_eq!(readable(&format!("see\n```\n\nAttachment: a.png\n{p}/a.png\n\n\nAttachment: b.pdf\n{p}/b.pdf")), "see\n```");
+        // Code, quotes and other paths stay.
+        for own in [format!("```\n{p}/a.png\n```"), format!("> {p}/a.png"), "File path: /etc/hosts".into(), "Attachment: x (non scaricato: oltre 20 MB)".into()] {
+            assert_eq!(readable(&own), own);
+        }
+        assert_eq!(without_files("plain", "as found".into(), "plain"), "as found");
+        assert!(!without_files(&format!("plain\n{p}/a.png"), "File path".into(), "plain").contains("File path"));
+    }
+
+    #[test]
     fn push_subs_end_with_their_session_and_stop_at_the_cap() {
         let db = Db::open(&file("push")).unwrap();
         let n = |db: &Db| db.c().query_row("SELECT count(*) FROM push_subs", [], |r| r.get::<_, i64>(0)).unwrap();
@@ -3931,7 +4020,9 @@ mod tests {
         for (text, want) in [
             ("  Paint it\nin green", "Paint it"), ("> quoted\n>\n> more\n\nmy question", "my question"),
             ("Attachment: a.png\nFile path: /x/a.png\n\nlook", "look"), ("Attachment: a.png\nFile path: /x/a.png\n", "Attachment: a.png"),
-            ("[da Telegram] ciao", "ciao"), ("[da Telegram]\nAttachment: v.ogg\nFile path: /x\nsenti", "senti"), ("> only a quote", "> only a quote"),
+            ("[da Telegram] ciao", "ciao"),
+            ("Attachment: a.png\nFile path: /d/attachments/0123456789abcdef0123456789abcdef/a.png\n", "a.png"),
+            ("[da Telegram]\nAttachment: v.ogg\nFile path: /d/attachments/0123456789abcdef0123456789abcdef/v.ogg\n", "v.ogg"), ("[da Telegram]\nAttachment: v.ogg\nFile path: /x\nsenti", "senti"), ("> only a quote", "> only a quote"),
         ] {
             assert_eq!(thread_title(&db.add_message(&a, "user", text, None, false, None)), want, "{text:?}");
         }

@@ -519,8 +519,12 @@ impl App {
         let failed = last.as_ref().filter(|m| m.role == "bot" && m.error && m.text != "Stopped.").map(|m| (m.reply_to.unwrap_or(m.id), m.created_at));
         let failed = failed.filter(|&(run, at)| !self.db.dismissed(&b.id, run, at));
         let preview = last.map(|m| {
-            let t: String = m.text.chars().filter(|c| !"#*_`>[]".contains(*c)).collect();
-            let t = adapters::short(&t);
+            let (rest, files) = crate::db::files_apart(&m.text);
+            let t: String = rest.chars().filter(|c| !"#*_`>[]".contains(*c)).collect();
+            let mut t = adapters::short(&t);
+            if t.is_empty() {
+                t = adapters::short(&files.join(", "));
+            }
             if t.is_empty() { m.question.and_then(|q| q["title"].as_str().map(String::from)).unwrap_or_default() } else { t }
         });
         let mut v = json!({

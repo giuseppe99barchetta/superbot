@@ -5,7 +5,8 @@
   import { ask } from "../lib/confirm.svelte.ts";
   import { move } from "../lib/motion.ts";
   import { MAX_NOTE, noteState, type NoteMode } from "../lib/notes.ts";
-  import { parseAttachments } from "../lib/workspace.ts";
+  import { joinDraft, parseAttachments, splitDraft } from "../lib/workspace.ts";
+  import { pastedFiles } from "../lib/paste.ts";
   import Attachments from "./Attachments.svelte";
   import type { Bot } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
@@ -18,6 +19,14 @@
   // In a chat, one that became a message shows as that message; a task's goes on in another task.
   const list = $derived((store.notes[bot.id] ?? []).filter((n) => n.run === run && !(chat && n.next !== null)));
   const d = $derived(store.noteDrafts[run]);
+  const parts = $derived(splitDraft(d?.text ?? "", bot.id));
+  function write(text: string, atts = parts.atts) { d!.text = joinDraft(text, atts); store.noteEdited(run); }
+  function paste(e: ClipboardEvent) {
+    const files = pastedFiles(e.clipboardData);
+    if (!files.length || late || offline) return;
+    e.preventDefault();
+    store.attachFiles(bot.id, files, run);
+  }
   const live = $derived(steers && !d?.choose);
   const late = $derived(!!d?.late || (!running && !!d?.open && !!d.text.trim()));
   const offline = $derived(!store.online || store.stale);
@@ -71,7 +80,8 @@
     {#if d?.open || d?.late}
       <form data-run={run} onsubmit={(e) => { e.preventDefault(); send(); }}>
         <label for="{uid}-t">Note to {bot.name}</label>
-        <textarea id="{uid}-t" bind:this={area} bind:value={d.text} rows="2" maxlength={MAX_NOTE} hidden={talking} readonly={d.busy} aria-describedby="{uid}-h" onkeydown={keydown} oninput={() => store.noteEdited(run)}></textarea>
+        <Attachments items={parts.items} disabled={d.busy} done={() => area?.focus()} remove={(i) => write(parts.text, parts.atts.filter((_, j) => j !== i))} />
+        <textarea id="{uid}-t" bind:this={area} bind:value={() => parts.text, write} rows="2" maxlength={MAX_NOTE - (d.text.length - parts.text.length)} hidden={talking} readonly={d.busy} aria-describedby="{uid}-h" onkeydown={keydown} onpaste={paste}></textarea>
         {#if store.voice}<VoicePanel bot={bot.id} {run} off={d.busy || offline} />{/if}
         {#if live || late}
           <p class="fine" id="{uid}-h">{late ? "It ended before your note." : "Reads it at its next step. It finishes the command it is running first."}</p>

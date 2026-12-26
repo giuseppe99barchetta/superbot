@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Message } from "./types.ts";
-import { attachments, branchContext, codeBlocks, fileUrl, importNews, oldProjects, parseAttachments, staticHtml, viewKind, type Imported } from "./workspace.ts";
+import { attachments, branchContext, codeBlocks, fileUrl, importNews, joinDraft, oldProjects, parseAttachments, plainText, splitDraft, staticHtml, viewKind, withoutFiles, type Imported } from "./workspace.ts";
 
 test("branches end at the selected message and include at most twenty turns", () => {
   const history = Array.from({length: 30}, (_, id) => ({id, role:"user", text:"turn "+id} as Message));
@@ -80,4 +80,48 @@ test("staticHtml: the policy comes before the file, and lets no script run", () 
   const doc = staticHtml("<script>x()</script>");
   assert.ok(doc.startsWith('<meta http-equiv="Content-Security-Policy" content="default-src \'none\';'));
   assert.ok(!doc.includes("script-src") && doc.endsWith("<script>x()</script>"));
+});
+
+const ID = "0123456789abcdef0123456789abcdef";
+const att = (name: string) => `Attachment: ${name}\nFile path: /data/bots/b/attachments/${ID}/${name}\n`;
+
+test("a draft splits into its text and file blocks and joins back without changing a character", () => {
+  for (const text of ["", "hello", "hello ", "hello\n", "hello\n\n", "\n\n", "  a\n\nb  ", "/compact"]) {
+    for (const atts of [[att("a.png")], [att("a.png"), att("b_long.pdf")]]) {
+      const draft = joinDraft(text, atts), got = splitDraft(draft, "b");
+      assert.deepEqual([got.text, got.atts], [text, atts], JSON.stringify(draft));
+    }
+    assert.equal(splitDraft(text, "b").text, text);
+  }
+  assert.equal(joinDraft("hi", [att("a.png")]), "hi\n\n" + att("a.png")); // as the composer always wrote it
+  assert.equal(splitDraft("hi\n\n" + att("a.png").trimEnd(), "b").text, "hi"); // trimmed, as send() does
+  const old = splitDraft(att("a.png") + "typed after", "b");
+  assert.deepEqual([old.text, old.atts, old.items[0].name, old.items[0].res?.path], ["typed after", [att("a.png")], "a.png", `${ID}/a.png`]);
+  for (const own of ["File path: /etc/hosts", att("a.png").replace(/^(?=.)/gm, "> "), "```\n" + att("a.png") + "```"]) assert.deepEqual(splitDraft(own, "b").atts, [], own);
+});
+
+test("an answer loses only the lines of saved files; previews fall back to the name", () => {
+  const code = "```\n" + att("c.txt") + "```", quoted = `> File path: /data/bots/b/attachments/${ID}/q.txt`;
+  const text = `Done.\n\n${code}\n${quoted}\nFile path: /etc/hosts\nFile path: /data/bots/b/attachments/${ID}/r.pdf`;
+  assert.equal(withoutFiles(text), `Done.\n\n${code}\n${quoted}\nFile path: /etc/hosts\n`);
+  assert.deepEqual(attachments(text, "b").map((f) => f.path), [`${ID}/r.pdf`]);
+  assert.equal(plainText(att("a.png") + "\n\n" + att("b.pdf")), "a.png, b.pdf");
+  assert.equal(plainText("look\n\n" + att("a.png")), "look");
+  assert.equal(plainText("[da Telegram]\n" + att("v.ogg")), "v.ogg");
+});
+
+test("a fence opened while typing leaves the files as files: typing, reload, send", () => {
+  const atts = [att("a.png"), att("b.pdf")];
+  let draft = joinDraft("", atts);
+  for (const ch of "see ```js\nx\n``` and ~~~\nmore") {
+    const now = splitDraft(draft, "b"); // what the field shows, also after a reload
+    draft = joinDraft(now.text + ch, now.atts);
+    const next = splitDraft(draft, "b");
+    assert.deepEqual([next.text, next.atts], [now.text + ch, atts], JSON.stringify(draft));
+  }
+  const sent = draft.trim(); // as send() does
+  assert.deepEqual(splitDraft(sent, "b").atts, atts);
+  assert.equal(parseAttachments(sent, "b").items.length, 2);
+  assert.equal(plainText(sent), "see ```js\nx\n``` and ~~~\nmore");
+  assert.equal(plainText("~~~\n\n" + atts[0]), "~~~");
 });

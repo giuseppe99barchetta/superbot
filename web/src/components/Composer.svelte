@@ -8,6 +8,8 @@
   import { loadPrompts, promptsOf, slashWord, filterPrompts, preview } from "../lib/prompts.svelte.ts";
   import type { Prompt } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
+  import Attachments from "./Attachments.svelte";
+  import { joinDraft, splitDraft } from "../lib/workspace.ts";
   import ModelPicker from "./ModelPicker.svelte";
   import ProjectPick from "./ProjectPick.svelte";
   import ThreadMenu from "./ThreadMenu.svelte";
@@ -16,6 +18,9 @@
   let area = $state<HTMLTextAreaElement>();
   let dock = $state<HTMLElement>();
   const b = $derived(store.active);
+  // The field shows the words; the files attached are chips over it. Both are the one draft.
+  const parts = $derived(splitDraft(store.input, b?.id));
+  const write = (text: string) => (store.input = joinDraft(text, parts.atts));
   // Sending, its error and the text are the store's, per Bot: they outlive this component and never mix Bots.
   const out = $derived(b ? store.sending[b.id] : undefined);
   const busy = $derived(out?.state === "busy");
@@ -56,9 +61,9 @@
   let pop = $state<HTMLElement>();
   let off = $state<string | null>(null); // the text for which Esc closed the list
   let pa = $state(0); // the active option
-  const word = $derived(b ? slashWord(store.input) : null);
+  const word = $derived(b ? slashWord(parts.text) : null);
   $effect(() => { if (b && word !== null) loadPrompts(b.id); });
-  const hits = $derived(b && word !== null && off !== store.input ? filterPrompts(promptsOf(b.id), word) : []);
+  const hits = $derived(b && word !== null && off !== parts.text ? filterPrompts(promptsOf(b.id), word) : []);
   const popOpen = $derived(hits.length > 0 && !busy);
   $effect(() => { void [word, hits.length]; pa = 0; });
   $effect(() => {
@@ -72,14 +77,14 @@
   });
   function choose(p: Prompt) {
     off = p.text; // a prompt that itself starts with "/" doesn't open the list again
-    store.input = p.text;
+    write(p.text);
     area?.focus();
   }
   function popKey(e: KeyboardEvent) {
     if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.altKey || e.metaKey) return false;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); pa = (pa + (e.key === "ArrowDown" ? 1 : -1) + hits.length) % hits.length; return true; }
     if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey) { e.preventDefault(); if (!e.repeat) choose(hits[pa]); return true; }
-    if (e.key === "Escape") { e.preventDefault(); off = store.input; return true; }
+    if (e.key === "Escape") { e.preventDefault(); off = parts.text; return true; }
     return false;
   }
 
@@ -125,7 +130,7 @@
   /** An unsure message goes again where it went first, which may not be what the row says now. */
   const elsewhere = $derived(out?.state === "unsure" && ((out.thread ?? null) !== to || (to === null && (out.project ?? null) !== project)));
 
-  const slash = $derived(store.input.startsWith("/") && !popOpen);
+  const slash = $derived(parts.text.startsWith("/") && !popOpen);
 </script>
 
 <div class="dock" bind:this={dock}>
@@ -150,8 +155,9 @@
       {#if store.only !== "routines"}<ProjectPick value={project} pick={file} thread={to !== null} disabled={busy || talking} />{/if}
       {#if question}<button type="button" class="to answer" title={question.title} disabled={busy || talking} onclick={() => aim(question.thread!)}><Icon name="reply" /><span class="th-t">Answer: {question.title}</span></button>{/if}
     </div>
+    <Attachments items={parts.items} disabled={busy} done={() => area?.focus()} remove={(i) => (store.input = joinDraft(parts.text, parts.atts.filter((_, j) => j !== i)))} />
     <textarea bind:this={area} rows="1" role="combobox" aria-haspopup="listbox" aria-autocomplete="list" aria-expanded={popOpen} aria-controls="slash-list" aria-activedescendant={popOpen ? `slash-o-${pa}` : undefined} autocomplete="off" enterkeyhint="send" aria-label={to === null ? `Message ${b?.name ?? ""}` : `Message ${b?.name ?? ""}, reply in the thread ${store.threadTitle(to)}`} placeholder={to === null ? `Message ${b?.name ?? ""}…` : "Reply in this thread…"}
-      hidden={talking} readonly={busy} bind:value={store.input} onpaste={paste} onkeydown={keydown} onkeyup={release} onblur={release}></textarea>
+      hidden={talking} readonly={busy} bind:value={() => parts.text, write} onpaste={paste} onkeydown={keydown} onkeyup={release} onblur={release}></textarea>
     {#if b && store.voice}<VoicePanel bot={b.id} off={busy || held || offline} />{/if}
     <div class="composer-bar" hidden={talking}>
       <input type="file" multiple hidden bind:this={picker} onchange={attach} />
