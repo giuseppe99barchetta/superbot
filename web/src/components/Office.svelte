@@ -53,11 +53,11 @@
 
   const bots = $derived([...store.bots.filter((b) => b.primary), ...store.bots.filter((b) => !b.primary && !b.hidden)]);
   const now = $derived.by(() => { void clock; const t = Date.now(); return at({ bots: store.bots, jobs: jobs(store.board ?? [], chatRuns(store.day?.runs ?? [], store.bots)), cards: merge(store.day?.cards ?? [], store.cards, t) }, null, t - 864e5, botState, true); });
-  let has: Crew | undefined; // who had which job a moment ago: it stays with them
+  let has: Crew | undefined, places: Record<string, number> | undefined; // who had which job a moment ago, and who did which: it stays with them
   const live = $derived.by((): View => {
     void clock;
-    const d: Data = { bots: store.bots, tasks: store.board ?? [], now, doing: store.doing, harnesses: store.harnesses, paused: store.paused, talk, staff: store.staff, t: Date.now() }, n = store.night?.now, on = n?.state === "working" || n?.state === "testing", job = d.tasks.find((k) => k.id === n?.taskId), team = staff(bots, d, has), who = whose(team);
-    if (loaded) has = team.crew; // before the jobs are read nobody has one, and that is no news
+    const d: Data = { bots: store.bots, tasks: store.board ?? [], now, doing: store.doing, harnesses: store.harnesses, paused: store.paused, talk, staff: store.staff, t: Date.now() }, n = store.night?.now, on = n?.state === "working" || n?.state === "testing", job = d.tasks.find((k) => k.id === n?.taskId), team = staff(bots, d, has, places), who = whose(team);
+    if (loaded) ({ crew: has, held: places } = team); // before the jobs are read nobody has one, and that is no news
     return { d, bots, ...team, wires: links(now, d.tasks, bots, who), night: on ? { bot: job ? who(job.bot, job.id) : null, title: job?.title || (n!.jobId ? `Job #${n!.jobId}` : "") } : null };
   });
   let seen = $state.raw<View | null>(null); // the live office, as last seen
@@ -113,7 +113,7 @@
     for (const w of all) {
       const el = li[w.b.id], down = !!w.path || !w.at.desk;
       if (!el) continue;
-      for (const [k, v] of [["--x", w.x + EDGE], ["--y", w.y + EDGE], ["--drop", down ? 1 + (small && !w.path ? w.at.low ?? 0 : 0) : lower(w.at as Seat, map!.seats.indexOf(w.at as Seat)) ? 14 + (crowd && !tiny ? 34 / cam.s : 15) : 14]] as const) el.style.setProperty(k, String(v));
+      for (const [k, v] of [["--x", w.x + EDGE], ["--y", w.y + EDGE], ["--drop", down ? 1 + (small && !w.path ? w.at.low ?? 0 : 0) : lower(w.at as Seat, map!.seats.indexOf(w.at as Seat)) ? 14 + (crowd ? (tiny ? 18 : 34) / cam.s /* as high as a name is on the screen */ : 15) : 14]] as const) el.style.setProperty(k, String(v));
       el.toggleAttribute("data-quiet", mute.has(w)); el.toggleAttribute("data-spot", !w.at.desk); el.toggleAttribute("data-walk", !!w.path); el.toggleAttribute("data-up", !!w.at.up && !w.path);
     }
   }

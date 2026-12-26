@@ -62,12 +62,15 @@ export type Body = Bot & { of?: string; /** Which one more it is, from 2. It has
 export type Crew = Record<string, (string | null)[]>;
 export const DESKS = 17; // in the smaller of the two layouts, so a phone and a wide window show the same people
 
+/** The order in which jobs began. Two of the same millisecond always in the same order, whatever list they come from. */
+const begun = (x: Job, y: Job) => (x.start ?? 0) - (y.start ?? 0) || x.key.localeCompare(y.key, "en", { numeric: true });
+
 /** A job stays with who has it until it ends: nobody takes over the job of another. The next one is of the first who is free.
  *  `was`: before this. With no desk left a job has no person: the Bot's bubble tells it. */
 export function crew(bots: Pick<Bot, "id">[], work: Record<string, Job[]>, was: Crew = {}, desks = DESKS): Crew {
   const out: Crew = {}, left: Record<string, string[]> = {};
   for (const { id } of bots) {
-    const keys = [...work[id]].sort((x, y) => (x.start ?? 0) - (y.start ?? 0)).map((j) => j.key), l = (out[id] = (was[id] ?? []).map((k) => (k && keys.includes(k) ? k : null)));
+    const keys = [...work[id]].sort(begun).map((j) => j.key), l = (out[id] = (was[id] ?? []).map((k) => (k && keys.includes(k) ? k : null)));
     left[id] = keys.filter((k) => !l.includes(k));
   }
   let free = desks - bots.length - Object.values(out).reduce((n, l) => n + l.slice(1).filter(Boolean).length, 0);
@@ -94,16 +97,21 @@ function cast(shown: Bot[], bots: Bot[], last: number): Map<string, Pick<Body, "
 /** With no full staff, how one more person of a Bot comes to its job and goes: by car from outside, or on foot from the lounge. By who it is, so always the same, on every device. */
 export const drives = (id: string) => ([...id].reduce((n, c) => Math.imul(n ^ c.charCodeAt(0), 16777619) >>> 0, 2166136261) >>> 7) % 2 > 0;
 
-/** Everybody in the office and what each one does. */
-export function staff(bots: Bot[], d: Data, was?: Crew): Pick<View, "people" | "st" | "crew"> {
+/** Everybody in the office and what each one does. `held`: the place of who did each job, as you saw it. A job read later than it began would count otherwise. */
+export function staff(bots: Bot[], d: Data, was?: Crew, held: Record<string, number> = {}): Pick<View, "people" | "st" | "crew"> & { held: Record<string, number> } {
   const work = Object.fromEntries(bots.map((b) => {
     const l = d.now.bots[b.id]?.jobs ?? []; let over = l.length - Math.max(1, b.active); // one just ended and the list is being read again: it is the one with no word any more
     return [b.id, over > 0 ? l.filter((j) => d.doing[runOf(j, b)] || over-- <= 0) : l];
   })), full = d.staff ?? 0, people: Body[] = [], st: Record<string, Status> = {};
   // Who did what is counted from the day's jobs, so after a reload, and on every device, each has its own again. A dismissed failure counts too: without it the jobs after it would change hands.
-  const did = Object.fromEntries(bots.map((b) => [b.id, pack([...[...d.now.ended, ...d.now.gone].filter((j) => j.bot === b.id), ...work[b.id]].sort((x, y) => (x.start ?? 0) - (y.start ?? 0)), d.t)]));
+  const did = Object.fromEntries(bots.map((b) => [b.id, pack([...[...d.now.ended, ...d.now.gone].filter((j) => j.bot === b.id), ...work[b.id]].sort(begun), d.t)]));
   const had: Crew = Object.fromEntries(bots.map((b) => [b.id, was?.[b.id] ?? did[b.id].reduce<(string | null)[]>((l, { job, row }) => { while (l.length <= row) l.push(null); if (work[b.id].includes(job)) l[row] = job.key; return l; }, [])]));
-  const team = crew(bots, work, had, Math.max(DESKS, full * bots.length + 1)), extras = cast(bots, d.bots, Math.max(full, ...Object.values(team).map((l) => l.length), ...Object.values(did).flat().map((o) => o.row + 1)));
+  const team = crew(bots, work, had, Math.max(DESKS, full * bots.length + 1)), seen = { ...held };
+  for (const b of bots) {
+    for (const o of did[b.id]) if (!work[b.id].includes(o.job) && held[o.job.key]) o.row = held[o.job.key] - 1;
+    team[b.id].forEach((k, i) => { if (k) seen[k] = i + 1; });
+  }
+  const extras = cast(bots, d.bots, Math.max(full, ...Object.values(team).map((l) => l.length), ...Object.values(did).flat().map((o) => o.row + 1)));
   let room = DESKS - bots.length - Object.values(team).reduce((n, l) => n + l.slice(1).filter(Boolean).length, 0); // who has a job comes first
   for (const b of bots) {
     const all = work[b.id], row = new Map(did[b.id].map((o) => [o.job, o.row + 1])), lastOf = (n: number) => d.now.ended.find((j) => j.bot === b.id && (row.get(j) ?? 1) === n); // one that ended before it began is the Bot's own
@@ -119,7 +127,7 @@ export function staff(bots: Bot[], d: Data, was?: Crew): Pick<View, "people" | "
       st[id] = { ...statusOf(b, d, { job: x.job, last: x.last, first, busy: !!x.job || (first && (all.length ? b.active > all.length : b.working || b.active > 0)), alone: !l.some((y) => y !== x && y.job) && !more.length, asks, at: x.at, others: first ? [...more, ...Array<State>(unread).fill("working")] : [], own: (run) => (l.find((y) => y.job && runOf(y.job, b) === run) ?? l[0]) === x }), cards: x.cards };
     }
   }
-  return { people, st, crew: team };
+  return { people, st, crew: team, held: seen };
 }
 /** The person of a Bot that has this run, or had it last; the Bot itself when nobody has it. */
 export type Whose = (bot: string, run?: number | null) => string;

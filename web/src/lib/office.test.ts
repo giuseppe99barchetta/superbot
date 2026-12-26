@@ -129,6 +129,20 @@ test("one more person comes with a job, stays a while after it and goes; how it 
   const map = build("wide"), at = (ago: number) => { const { v } = see(foot, ago), seat = seating(v.people, map.seats); return places(v.people, v.st, seat, map.spots, {}, T)[`${foot}#2`]; }; assert.ok(at(UP_AFTER - 1).desk); assert.equal(at(UP_AFTER + 1).room, "lounge", "done: it rests there, not at its desk");
   const many = Array.from({ length: DESKS }, (_, i) => bot({ id: `m${i}` })); assert.equal(staff(many, data(many, [task({ bot: "m0", startedAt: T - 9e6 }), task({ id: 2, bot: "m0", startedAt: T - 8e6, status: "done", finishedAt: T - 9000 })])).people.length, DESKS, "never in the place of a Bot");
 });
+test("two jobs begun in the same millisecond, or read in another order than they began: who did what stays so, and a failure is told", () => {
+  const start = T - 9000, fail = { status: "failed" as const, finishedAt: T - 1000, error: "No" }, one = bot({ active: 1 }), ends = (n: number, ids = [9, 10]) => ids.map((id) => task({ id, startedAt: start, ...(id === n && fail) }));
+  const see = (b: Bot, tasks: Task[], was?: ReturnType<typeof staff>, runs: Day["runs"] = []) => staff([b], { ...data([b], tasks), now: at({ bots: [b], jobs: jobs(tasks, runs), cards: [] }, null, T - 864e5, botState, true) }, was?.crew, was?.held);
+  for (const ids of [[9, 10], [10, 9]]) {
+    const both = see(bot({ active: 2 }), ends(0, ids)); assert.deepEqual(both.crew.a, ["t9", "t10"]);
+    for (const was of [both, undefined]) {
+      assert.deepEqual(told(see(one, ends(10, ids), was)), ["a t9 thinking", "a#2  error"], was ? "live" : "reloaded"); assert.deepEqual(told(see(one, ends(9, ids), was)), ["a  error", "a#2 t10 thinking"], was ? "live" : "reloaded");
+      const gone = (n: number) => told(see(one, ends(n, ids).map((t) => (t.id === n ? { ...t, dismissed: true } : t)), was)); assert.deepEqual(gone(10), ["a t9 thinking"]); assert.deepEqual(gone(9), ["a  idle", "a#2 t10 thinking"]);
+    }
+  }
+  const chat: Day["runs"] = [{ bot: "a", run: 77, from: start - 500, to: null, costUsd: null, thread: 2, failed: false }], first = see(one, ends(0, [9])), late = see(bot({ active: 2 }), ends(0, [9]), first, chat), over = see(one, ends(9, [9]), late, chat);
+  assert.deepEqual(late.crew.a, ["t9", `ca-${start - 500}`], "a chat that began before is read after"); const gap = see(one, [], late, chat); // it has ended, and the list with its end isn't read yet
+  for (const v of [over, see(one, ends(9, [9]), over, chat), see(one, ends(9, [9]), gap, chat)]) assert.deepEqual([v.st.a.st, v.st["a#2"].job?.run], ["error", 77], "who failed says so");
+});
 test("no more people than desks: who has one keeps it, and the Bot tells the jobs left over", () => {
   const bots = [bot({ id: "a", active: 3 }), bot({ id: "b", active: 2 })], work = { a: jobs([task(), task({ id: 2 }), task({ id: 3 })], []), b: jobs([task({ id: 4, bot: "b" }), task({ id: 5, bot: "b" })], []) };
   assert.deepEqual(crew(bots, work, {}, 3), { a: ["t1", "t2"], b: ["t4"] }); assert.deepEqual(crew(bots, work, { b: ["t4", "t5"] }, 3), { a: ["t1"], b: ["t4", "t5"] }); assert.deepEqual(crew(bots, work, {}, 1), { a: ["t1"], b: ["t4"] }, "a Bot is always there");
@@ -229,11 +243,11 @@ test("a failed answer in a chat is told for an hour, and once: from the day, or 
 });
 
 test("what was dismissed is nowhere in the Office, and still on the Bridge", () => {
-  const b = bot(), fail = (id: number, o: Partial<Task> = {}) => task({ id, status: "failed", finishedAt: T - 5000 * id, ...o }), tasks = [fail(1, { dismissed: true }), fail(2)], runs: Day["runs"] = [{ bot: "a", run: 9, from: T - 9000, to: T - 1000, costUsd: null, thread: 1, failed: true, dismissed: true }];
+  const b = bot(), fail = (id: number, o: Partial<Task> = {}) => task({ id, status: "failed", finishedAt: T - 5000 * id, ...o }), tasks = [fail(1, { dismissed: true }), fail(2, { startedAt: T - 60_000 })], runs: Day["runs"] = [{ bot: "a", run: 9, from: T - 9000, to: T - 1000, costUsd: null, thread: 1, failed: true, dismissed: true }];
   const now = (l: Task[], office: boolean) => at({ bots: [b], jobs: jobs(l, runs), cards: [] }, null, T - 864e5, botState, office), s = (l: Task[]) => statusOf(b, { ...data([b], l), now: now(l, true) });
   assert.deepEqual(failures(now(tasks, true), [b]).map((j) => j.task), [2]); assert.deepEqual(now(tasks, false).ended.map((j) => j.key), ["ca-" + (T - 9000), "t1", "t2"]);
   assert.deepEqual([s(tasks).st, s(tasks).since], ["error", T - 10_000], "the one before is still there"); assert.equal(s([tasks[0]]).st, "idle");
-  assert.equal(s([tasks[0], fail(3, { finishedAt: T - 100 })]).st, "error", "a new failure shows");
+  assert.equal(s([tasks[0], fail(3, { startedAt: T - 1000, finishedAt: T - 100 })]).st, "error", "a new failure shows");
   const mark = (t: number | null, l: Task[]) => at({ bots: [b], jobs: jobs(l, []), cards: [] }, t, 0).bots.a.st; // the Bridge with one project on show
   assert.deepEqual([mark(null, [tasks[0]]), mark(null, [tasks[1]]), mark(T, [tasks[0]])], ["", "err", "err"], "no mark now; back then it had failed");
   assert.equal(at({ bots: [b], jobs: jobs([done({ dismissed: true })], []), cards: [] }, null, 0, botState, true).ended.length, 1, "only a failure can be");
