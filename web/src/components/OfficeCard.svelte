@@ -219,7 +219,7 @@
         {#if over.length}<button type="button" class="btn" aria-haspopup="dialog" onclick={openHand}>Hand on a job…</button>{/if}</div>
 {/snippet}
 {#snippet clear()}{@const l = bad.filter((j) => j.run !== null)}{#if !gone}
-        {#if l.length > 1}<div><button type="button" class="btn" title="Of every Bot, out of the Office. Their tasks and chats stay" aria-disabled={hold.on || clearing} disabled={offline} onclick={() => dismiss(l)}>Dismiss all {l.length} failed{id !== EVERYONE && l.some((j) => j.bot !== id) ? ", of every Bot" : ""}</button></div>{/if}
+        {#if l.length > 1}<div><button type="button" class="btn" title="Of every Bot, out of the Office. Their tasks and chats stay" aria-disabled={hold.on || clearing} disabled={offline} onclick={() => dismiss(l)}>Dismiss all {l.length} failed{id !== EVERYONE && l.some((j) => j.bot !== own) ? ", of every Bot" : ""}</button></div>{/if}
         {#if kept}<p class="bad" role="alert">Couldn't dismiss: {kept}</p>{/if}{/if}
 {/snippet}
 {#snippet close()}<button type="button" class="btn-icon" aria-label="Close" onclick={() => store.closeSide()}><Icon name="close" /></button>{/snippet}

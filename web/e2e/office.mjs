@@ -1,5 +1,5 @@
 // The Office (ADR 0030): mock API + SSE over the built app, an invented team. Needs `npm run build`; Playwright via env PW, axe-core via env AXE (optional). Screenshots to $SHOTS.
-// Run: node e2e/office.mjs [states|failed|dismiss|since|mail|again|looks|small|relay|live|calm|lost|leak|quiet60|names|asks|trades|reach|card|answer|twice|both|write|files|long|screen|phone|typing|touch|fill|menu|replay|past|things|wrong|many|staff|people|rush|follow|meeting|wall|changes|hand|blink|cpu ...]   (none = all; cpu goes last, alone)
+// Run: node e2e/office.mjs [states|failed|dismiss|since|mail|again|looks|small|relay|live|calm|lost|leak|quiet60|names|asks|trades|reach|card|answer|twice|both|write|files|long|screen|phone|typing|touch|fill|menu|replay|past|things|wrong|many|staff|fourth|people|rush|follow|meeting|wall|changes|hand|blink|cpu ...]   (none = all; cpu goes last, alone)
 // To look at it yourself: node e2e/office.mjs serve   (one address for each scenario, until Ctrl+C)
 import http from "node:http"; import fs from "node:fs"; import path from "node:path"; import { execFileSync } from "node:child_process";
 const args = process.argv.slice(2), dist = new URL("../dist/", import.meta.url).pathname, shots = process.env.SHOTS ?? "shots";
@@ -506,6 +506,13 @@ G.staff = () => each([...LOOKS, [{ width: 1280, height: 800 }, "dark"], [{ width
   await set(2); ok((await p.locator('li[data-id="dev#3"]').count()) === 0, `${n}: two for each Bot, at once, and one more only for a third job`); await set(3);
   await tool(p, "Wall mode"); await p.locator(".is-wall").waitFor(); await wait(900); if (!phone) ok(await p.evaluate(() => [...document.querySelectorAll(".office li[data-id] .bot")].every((e) => { const r = e.getBoundingClientRect(); return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; })), `${n}: on a wall all 30 are in sight`); await shot(p, `staff-wall-${vp.width}-${scheme}`); await p.keyboard.press("Escape"); await wait(500);
   w.staff = 0; w.send({ type: "settings" }); await p.waitForFunction(() => document.querySelectorAll(".office .bot").length < 20); await wait(400); const off = await where(p); ok(["lead", "arch", "rev", "sys"].every((id) => off[id] === before[id]), `${n}: turned off, the office is as it was`, [off, before]); await end();
+});
+/** A job more than the places brings one more person, and leaves the view where you put it. */
+G.fourth = () => each([[WIDE, "dark"], [PHONE, "light"]], async ([vp, scheme]) => {
+  const { p, w, end } = await open("many", vp, { scheme }), n = `a fourth job, ${vp.width}`, count = (k) => p.waitForFunction((k) => document.querySelectorAll(".office .bot").length === k, k), view = () => p.locator(".of-world").evaluate((e) => e.style.transform + e.style.getPropertyValue("--s"));
+  w.staff = 3; w.send({ type: "settings" }); await count(30); await wait(400); await tool(p, "Zoom in"); await tool(p, "Zoom in"); await wait(400); const a = await view(), was = await where(p);
+  for (const id of [940, 941]) { w.tasks.push({ ...w.tasks.find((t) => t.id === 430), id, title: `Job ${id}`, status: "queued", startedAt: null }); w.task(id, "running"); }
+  await count(31); await wait(500); const now = await where(p); ok(a === (await view()), `${n}: the view stays where you put it`, [a, await view()]); ok(["rev#2", "rev#3", "des#3", "home#3"].every((id) => was[id] === now[id]), `${n}: nobody else changes desk`, [was, now]); w.task(941, "done"); await count(30); await wait(300); ok(a === (await view()), `${n}: also when it ends`); await end();
 });
 /** One more job, one more person at its own desk; it ends, and both go. When the Bot's own ends, the other goes on at the Bot's desk, and the card that was open follows it. */
 G.people = () => each([[WIDE, "dark"], [PHONE, "light"]], async ([vp, scheme]) => {

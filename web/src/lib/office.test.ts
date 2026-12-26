@@ -236,6 +236,14 @@ test("the full staff: who has a job keeps it when another's ends, also after a r
   assert.deepEqual(told(team(bot({ active: 4 }), [1, 2, 3, 4].map((id) => task({ id, startedAt: T - 9000 + id })), { staff: 3 })).length, 4, "more jobs than places: one more person, while it lasts");
   assert.deepEqual(told(team(bot({ harness: "gone" }), [], o)), ["a  offline", "a#2  offline", "a#3  offline"]);
 });
+test("the full staff: a dismissed failure moves nobody's job, a folder leaves from who did the work, and the Bot sits at the table while another of it chats", () => {
+  const M = 60_000, A = task({ status: "failed", startedAt: T - 30 * M, finishedAt: T - 10 * M }), B = task({ id: 2, status: "failed", startedAt: T - 29 * M, finishedAt: T - 1000 }), C = task({ id: 3, startedAt: T - 28 * M }), b = bot({ active: 1 });
+  const see = (tasks: Task[]) => told(staff([b], { ...data([b], tasks, { staff: 3 }), now: at({ bots: [b], jobs: jobs(tasks, []), cards: [] }, null, T - 864e5, botState, true) }));
+  assert.deepEqual(see([A, B, C]), ["a  error", "a#2  error", "a#3 t3 thinking"]); assert.deepEqual(see([{ ...A, dismissed: true }, B, C]), ["a  idle", "a#2  error", "a#3 t3 thinking"]);
+  const over = [task({ startedAt: T - 9000 }), done({ id: 2, startedAt: T - 8000, finishedAt: T - 1000 })]; assert.deepEqual(passage({ id: 2, status: "done" }, over, whose(team(b, over, { staff: 3 }))), ["a#2", "z"]);
+  const talk = { id: 5, bots: [{ id: "a", name: "A" }], speaking: "z", turn: 2, turns: 4, since: T - M }, runs = [{ bot: "a", run: 77, from: T - 5000, to: null, costUsd: null, thread: 1, failed: false }];
+  assert.deepEqual(told(team(bot({ active: 1, working: true, run: 77 }), [], { staff: 3, runs, talk }, { a: [null, `ca-${T - 5000}`] })).map((x) => x.split(" ").at(-1)), ["meeting", "thinking", "idle"]);
+});
 test("the full staff has a desk each, in its own room, and a free way to it; the usual rooms stay for fewer people", () => {
   assert.equal(needs(TEN), undefined);
   for (const n of [2, 3, 4, 6]) for (const kind of ["wide", "tall"] as const) {

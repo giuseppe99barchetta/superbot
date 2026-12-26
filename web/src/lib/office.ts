@@ -78,7 +78,7 @@ export function crew(bots: Pick<Bot, "id">[], work: Record<string, Job[]>, was: 
 
 /** The full staff's names and looks: each its own, the same every time. What the user named comes first, and the Bots themselves keep what they have. */
 function cast(people: Body[], bots: Bot[]) {
-  const names = bots.flatMap((b) => [...(b.person ? [b.person] : []), ...Object.values(b.people ?? {})]), looks = new Set(bots.map((b) => b.color.toLowerCase() + b.shape)), cuts = Object.keys(CUTS);
+  const names = bots.flatMap((b) => [b.name, ...(b.person ? [b.person] : []), ...Object.values(b.people ?? {})]), looks = new Set(bots.map((b) => b.color.toLowerCase() + b.shape)), cuts = Object.keys(CUTS);
   for (const x of people.filter((x) => x.place).sort((a, b) => a.place! - b.place!)) { // by place: who comes only with a job changes nobody else's
     const at = cuts.indexOf(x.shape) + x.place! - 1, color = x.color.toLowerCase(); // the colour stays the Bot's: whose they are
     x.shape = cuts.map((_, i) => cuts[(at + i) % cuts.length]).find((c) => !looks.has(color + c)) ?? cuts[at % cuts.length]; looks.add(color + x.shape);
@@ -92,8 +92,8 @@ export function staff(bots: Bot[], d: Data, was?: Crew): Pick<View, "people" | "
     const l = d.now.bots[b.id]?.jobs ?? []; let over = l.length - Math.max(1, b.active); // one just ended and the list is being read again: it is the one with no word any more
     return [b.id, over > 0 ? l.filter((j) => d.doing[runOf(j, b)] || over-- <= 0) : l];
   })), full = d.staff ?? 0, people: Body[] = [], st: Record<string, Status> = {};
-  // The full staff: who did what is counted from the day's jobs, so after a reload, and on every device, each has its own again.
-  const did = full ? Object.fromEntries(bots.map((b) => [b.id, pack([...d.now.ended.filter((j) => j.bot === b.id), ...work[b.id]].sort((x, y) => (x.start ?? 0) - (y.start ?? 0)), d.t)])) : {};
+  // The full staff: who did what is counted from the day's jobs, so after a reload, and on every device, each has its own again. A dismissed failure counts too: without it the jobs after it would change hands.
+  const did = full ? Object.fromEntries(bots.map((b) => [b.id, pack([...[...d.now.ended, ...d.now.gone].filter((j) => j.bot === b.id), ...work[b.id]].sort((x, y) => (x.start ?? 0) - (y.start ?? 0)), d.t)])) : {};
   const had: Crew | undefined = full ? Object.fromEntries(bots.map((b) => [b.id, was?.[b.id] ?? did[b.id].reduce<(string | null)[]>((l, { job, row }) => { while (l.length <= row) l.push(null); if (work[b.id].includes(job)) l[row] = job.key; return l; }, [])])) : was;
   const team = crew(bots, work, had, full ? Infinity : DESKS, full > 0);
   for (const b of bots) {
@@ -106,15 +106,15 @@ export function staff(bots: Bot[], d: Data, was?: Crew): Pick<View, "people" | "
       const first = x.n === 1, asks = x.cards.length > 0 || (first && nobody), unread = first ? Math.max(0, b.active - Math.max(all.length + (all.length && !x.job ? 1 : 0), asks ? 0 : 1)) : 0; // counted, but not read yet: only at work
       const id = first ? b.id : `${b.id}#${x.n}`;
       people.push(first ? b : { ...b, id, of: b.id, ...(full ? { place: x.n } : { n: x.n }) });
-      st[id] = { ...statusOf(b, d, { job: x.job, last: full ? did[b.id].filter((o) => o.row === x.n - 1 && o.job.end !== null).map((o) => o.job).sort((p, q) => q.end! - p.end!)[0] : first ? d.now.bots[b.id]?.last : undefined, first, busy: !!x.job || (first && (all.length ? b.active > all.length : b.working || b.active > 0)), alone: l.length === 1 && !more.length, asks, at: x.at, others: first ? [...more, ...Array<State>(unread).fill("working")] : [], own: (run) => (l.find((y) => y.job && runOf(y.job, b) === run) ?? l[0]) === x }), cards: x.cards };
+      st[id] = { ...statusOf(b, d, { job: x.job, last: full ? did[b.id].filter((o) => o.row === x.n - 1 && o.job.end !== null && !d.now.gone.includes(o.job)).map((o) => o.job).sort((p, q) => q.end! - p.end!)[0] : first ? d.now.bots[b.id]?.last : undefined, first, busy: !!x.job || (first && (all.length ? b.active > all.length : b.working || b.active > 0)), alone: l.length === 1 && !more.length, asks, at: x.at, others: first ? [...more, ...Array<State>(unread).fill("working")] : [], own: (run) => (l.find((y) => y.job && runOf(y.job, b) === run) ?? l[0]) === x }), cards: x.cards };
     }
   }
   if (full) cast(people, d.bots);
   return { people, st, crew: team };
 }
-/** The person of a Bot that has this run; the Bot itself when nobody has it. */
+/** The person of a Bot that has this run, or, of the full staff, had it last; the Bot itself when nobody has it. */
 export type Whose = (bot: string, run?: number | null) => string;
-export const whose = (v: Pick<View, "people" | "st">): Whose => (bot, run) => (run == null ? undefined : v.people.find((x) => x.of === bot && v.st[x.id].job?.run === run)?.id) ?? bot;
+export const whose = (v: Pick<View, "people" | "st">): Whose => (bot, run) => (run == null ? undefined : v.people.find((x) => x.of === bot && (v.st[x.id].job ?? v.st[x.id].last)?.run === run)?.id) ?? bot;
 
 interface Part { job: Job | null; /** The last one it ended. */ last?: Job; /** At work, or counted but not read yet. */ busy: boolean; /** The Bot itself. */ first: boolean; /** It has no other job. */ alone: boolean; asks: boolean; at: number | null; others: State[]; /** Did it hand over what this run handed over? */ own: (run: number | null) => boolean }
 /** First match wins: offline, you, a meeting, work, limit, error, done, idle. The same order as botState, but a failure is told for an hour, not until the next answer. */
@@ -126,7 +126,7 @@ function statusOf(b: Bot, d: Data, { job, last, first, busy, alone, asks, at, ot
   if (!d.harnesses.includes(b.harness)) return is("offline", null);
   if (asks) return is("waiting_user", at, { others: [...(speaks ? ["speaking" as const] : job && doing?.does !== "waiting_user" ? [jobState(job, b, d)] : []), ...others] });
   if (speaks) return is("speaking", turn ? job!.start : null);
-  if (turn || (first && !job && !b.working && d.talk?.bots.some((x) => x.id === b.id))) return is("meeting", d.talk!.since, { others: [] });
+  if (turn || (first && !job && !(busy && b.working) && d.talk?.bots.some((x) => x.id === b.id))) return is("meeting", d.talk!.since, { others: [] });
   if (busy) {
     const asked = d.tasks.filter((k) => k.asker === b.id && k.bot !== b.id);
     if (asked.some((k) => k.createdAt > t - SEND_FOR && own(k.origin))) return is("delegating", null);
@@ -238,5 +238,5 @@ export function passage({ id, status }: Moved, tasks: Task[], who: Whose = (bot)
   const way: [string | undefined, string | undefined] = status === "running" ? [of(k.after) ?? back ?? k.asker, k.bot]
     : status === "done" && !tasks.some((x) => x.after === id && x.status !== "cancelled") ? [k.bot, k.asker] : [undefined, undefined];
   if (!way[0] || !way[1] || way[0] === way[1]) return null;
-  return status === "running" ? [way[0] === k.asker ? who(way[0], k.origin) : way[0], who(way[1], id)] : [way[0], who(way[1], k.origin)]; // whose job is over isn't there any more
+  return status === "running" ? [who(way[0], way[0] === k.asker ? k.origin : k.after), who(way[1], id)] : [who(way[0], id), who(way[1], k.origin)]; // whose job is over is there only with the full staff
 }

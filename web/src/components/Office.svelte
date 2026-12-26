@@ -130,7 +130,7 @@
     size.observe(box!);
     return () => { off.abort(); size.disconnect(); s.destroy(); stage = cam = undefined; };
   });
-  const plan = $derived(view ? JSON.stringify(needs(view.people)) : undefined); // as text: the same desks build nothing again
+  const plan = $derived(view ? JSON.stringify(needs(view.people.filter((x) => (x.place ?? 1) <= store.staff))) : undefined); // as text: the same desks build nothing again. Who comes only with a job takes a free desk: a new building would undo your zoom
   let laid: string | undefined;
   function lay(kind: Building["kind"]) { laid = plan; stage!.layout(kind, plan ? JSON.parse(plan) : undefined); fresh = true; map = stage!.map; cam!.fit(wall); if (store.peek && store.peek !== EVERYONE) cam!.look(holder ?? store.peek); }
   $effect(() => { if (plan !== laid) untrack(() => { if (map) lay(map.kind); }); }); // before the next one: people go to desks that are there
