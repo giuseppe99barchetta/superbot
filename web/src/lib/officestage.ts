@@ -1,16 +1,16 @@
 // The only file of the Office (ADR 0030) that touches the canvas and time. It draws the whole office at 1:1; pan and zoom are CSS, so moving the view draws nothing.
 // Frames per second: 30 while somebody walks or a drone flies, 8 while somebody works, 2 with everybody idle, 0 when hidden, asleep, offline or saving power.
-import { cached, canvas, drone, envelope, FEET, folder, furn, grid, mix, person, pouf, screen, solid, sprite, type Arms, type Eyes, type Face, type Paint, type Pic, type Pose } from "./officeart.ts";
-import { boardOf, build, EDGE, paintBuilding, paintWindow, route, sag, strung, windowsOf, type Building, type Kind, type Light, type Place, type Seat } from "./officemap.ts";
+import { cached, canvas, car, drone, envelope, FEET, folder, furn, grid, mix, person, pouf, screen, solid, sprite, type Arms, type Eyes, type Face, type Paint, type Pic, type Pose } from "./officeart.ts";
+import { boardOf, build, EDGE, paintBuilding, paintWindow, route, sag, sizeOf, strung, windowsOf, type Building, type Kind, type Light, type Place, type Seat } from "./officemap.ts";
 import { bulb, BULB, DECOR, outside, type Look, type Shine } from "./officeseason.ts";
-import { deptOf, places, resting, seating, type Link, type Body, type State, type Status } from "./office.ts";
+import { deptOf, drives, places, resting, seating, type Link, type Body, type State, type Status } from "./office.ts";
 
 export const POSE: Record<State, [Arms, Eyes]> = {
   planning: ["up", "up"], thinking: ["rest", "up"], reading: ["rest", "scan"], coding: ["type", ""], writing: ["type", ""], configuring: ["type", ""], automating: ["type", ""], designing: ["type", ""], testing: ["rest", "scan"], reviewing: ["hold", "scan"], delegating: ["up", "joy"], waiting_agent: ["rest", "up"], waiting_user: ["up", "wait"], speaking: ["up", ""], meeting: ["rest", ""],
   limited: ["slump", "sleep"], error: ["slump", "err"], completed: ["up", "joy"], offline: ["slump", ""], working: ["type", ""], terminal: ["type", ""], tool: ["hold", ""], idle: ["rest", "sleep"],
 };
 const LAMP: Record<Light, string> = { day: "", dusk: "#6d6796", night: "#3a4478" }; // "": no lamp needed
-const SPEED = 84; // px a second, on foot
+const SPEED = 84, DRIVE = 60; // px a second, on foot and by car
 type Put = (img: Pic, x: number, y: number) => void;
 
 /** A pool of light in flat steps, so it stays pixel art. */
@@ -27,15 +27,27 @@ const tinted = (f: Pic, by: string) => { const c = canvas(f.width, f.height), g 
 /** A dot of a line, with a dark edge: it must show on every floor. */
 const dot = (r: Paint, x: number, y: number, n: number, c: string) => { r(x - 1, y, n + 2, n, "#1b182455"); r(x, y - 1, n, n + 2, "#1b182455"); r(x, y, n, n, c); };
 
-export interface Walker { b: Body; at: Place; x: number; y: number; band: number; path: [number, number][] | null; face?: Face; i: number; spr?: Pic; top: number }
+export interface Walker { b: Body; at: Place; x: number; y: number; band: number; path: [number, number][] | null; face?: Face; i: number; spr?: Pic; top: number; /** Still in its car. */ rides?: boolean; /** Its job is over and it is no longer in the office: it is on its way out. */ gone?: boolean }
+interface Car { stall: NonNullable<Building["lot"]>["stalls"][number]; color: string; x: number; y: number; path: [number, number][] | null; out: boolean }
+/** Goes on along its path; true at the end of it. */
+function step(o: { x: number; y: number; path: [number, number][] | null; face?: Face }, go: number): boolean {
+  while (go > 0 && o.path!.length) {
+    const [x, y] = o.path![0], dx = x - o.x, dy = y - o.y, far = Math.hypot(dx, dy);
+    if (far > 0.5) o.face = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? "left" : "right") : dy < 0 ? "back" : "front";
+    if (far <= go) { o.x = x; o.y = y; go -= far; o.path!.shift(); } else { o.x += (dx / far) * go; o.y += (dy / far) * go; go = 0; }
+  }
+  if (o.path!.length) return false;
+  o.path = null; return true;
+}
 /** A thing as it is drawn now: in a season some are another piece, and `on` is what shines on it. */
 interface Stand { t: Building["things"][number]; key: string; img: Pic; x: number; y: number; on: Shine[]; dressed: boolean }
 interface Flight { a: Walker; b: Walker; color: string; t: number }
-export interface Scene { people: Body[]; st: Record<string, Status>; wires: Link[]; /** Who has the request you follow, or will: the others fade. */ team?: Set<string>; /** The Bot on Night Shift. */ night: string | null; light: Light; t: number; /** What the battery and the board show: the part left (null: not known), and the colour of who each waiting job is for. */ quota: number | null; queue: string[]; /** Who wrote to you, and you haven't read it. */ mail: string[]; /** What the office is decorated for. */ season: Look | null; /** One stands on the bookcase. */ trophy?: boolean }
+export interface Scene { people: Body[]; st: Record<string, Status>; wires: Link[]; /** Who has the request you follow, or will: the others fade. */ team?: Set<string>; /** The Bot on Night Shift. */ night: string | null; light: Light; t: number; /** What the battery and the board show: the part left (null: not known), and the colour of who each waiting job is for. */ quota: number | null; queue: string[]; /** Who wrote to you, and you haven't read it. */ mail: string[]; /** What the office is decorated for. */ season: Look | null; /** One stands on the bookcase. */ trophy?: boolean; /** Looking back: a moment lasts less than the way from the car to a desk, so nobody comes or goes on foot. */ past?: boolean }
 
 export class Stage {
   map!: Building;
   who = new Map<string, Walker>();
+  cars = new Map<string, Car>();
   frames = 0;
   #g: CanvasRenderingContext2D; #s: Scene | null = null; #seat: Record<string, Seat> = {}; #at: Record<string, Place> = {}; #flights: Flight[] = [];
   #shade!: Pic; #shaded = ""; #back = { key: "", img: null as Pic | null }; #t0 = performance.now(); #last = 0; #timer: ReturnType<typeof setTimeout> | undefined; #raf = 0; #key = "";
@@ -45,31 +57,56 @@ export class Stage {
   set asleep(v: boolean) { if (v !== this.#asleep) { this.#asleep = v; this.kick(); } }
   links = false; pick: string | null = null;
 
-  constructor(public el: HTMLCanvasElement, private onmove: () => void) { this.#g = el.getContext("2d")!; document.addEventListener("visibilitychange", this.kick); }
+  el: HTMLCanvasElement; #onmove: () => void;
+
+  constructor(el: HTMLCanvasElement, onmove: () => void) { this.el = el; this.#onmove = onmove; this.#g = el.getContext("2d")!; document.addEventListener("visibilitychange", this.kick); }
   destroy() { document.removeEventListener("visibilitychange", this.kick); this.#stop(); this.#s = null; }
   /** `need`: see `build`. */
   layout(kind: Kind, need?: Parameters<typeof build>[1]) {
-    this.map = build(kind, need); this.el.width = this.map.w + 2 * EDGE; this.el.height = this.map.h + EDGE + 22;
-    this.#shade = canvas(this.el.width, this.el.height); this.#shaded = ""; this.who.clear(); this.#flights = []; this.#at = {}; this.#key = this.#back.key = ""; // the same kind can have other rooms
+    this.map = build(kind, need); [this.el.width, this.el.height] = sizeOf(this.map);
+    this.#shade = canvas(this.el.width, this.el.height); this.#shaded = ""; this.who.clear(); this.cars.clear(); this.#flights = []; this.#at = {}; this.#key = this.#back.key = ""; // the same kind can have other rooms
   }
   /** New data. `live`: it happened while you watch, so people walk; otherwise they are already there. */
   set(s: Scene, live: boolean) {
     this.#s = s; this.#seat = seating(s.people, this.map.seats, this.#seat); this.#at = places(s.people, s.st, this.#seat, this.map.spots, this.#at, s.t);
     const walk = live && !this.calm && !this.#asleep && !document.hidden;
     if (!walk) this.#flights = []; // nothing stays in mid-air
-    for (const id of this.who.keys()) if (!s.people.some((b) => b.id === id)) this.who.delete(id);
+    const act = walk && !s.past, extra = (b: Body) => !!b.of && !b.stays;
+    if (!act) for (const c of this.cars.values()) { const [x, y] = c.stall.way.at(-1)!; Object.assign(c, { x, y, path: null }); }
+    for (const [id, w] of this.who) if (!s.people.some((b) => b.id === id) && !(act && w.gone)) { if (act && extra(w.b)) this.#leave(id, w); else this.who.delete(id); }
+    for (const [id, c] of this.cars) if (!this.who.has(id) && !c.path) this.cars.delete(id);
     s.people.forEach((b, i) => {
       const to = this.#at[b.id], w = this.who.get(b.id);
-      if (!w) return void this.who.set(b.id, { b, at: to, x: to.x, y: to.y, band: to.band, path: null, i, top: 0 });
-      w.b = b;
-      if (!walk && w.path) Object.assign(w, { path: null, x: to.x, y: to.y });
+      if (!w) {
+        const c = extra(b) && drives(b.id) ? this.#park(b, act) : undefined, from = !act || !extra(b) ? undefined : c?.stall ?? this.#sofa();
+        return void this.who.set(b.id, { b, at: to, x: (from ?? to).x, y: (from ?? to).y, band: to.band, path: from ? route(this.map, from, to) : null, rides: !!from && !!c, i, top: 0 });
+      }
+      w.b = b; w.gone = false;
+      if (!walk && w.path) Object.assign(w, { path: null, rides: false, x: to.x, y: to.y });
       if (w.at === to) return;
+      if (w.rides) return void Object.assign(w, { path: route(this.map, this.cars.get(b.id)!.stall, to), at: to, band: to.band });
       Object.assign(w, walk ? { path: route(this.map, w.path ? { x: w.x, y: w.y, band: w.band } : w.at, to) } : { x: to.x, y: to.y }, { at: to, band: to.band });
     });
     const key = JSON.stringify([s.light, s.night, Math.ceil((s.quota ?? 0) * 8), s.queue, s.mail, s.season, s.trophy, s.wires, [...s.team ?? "*"], this.calm, this.links, this.pick, s.people.map((b) => [b.id, b.name, b.color, b.shape, b.look, b.primary, s.st[b.id].st, s.st[b.id].on, this.#at[b.id].x, this.#at[b.id].y])]);
     if (key !== this.#key) { this.#key = key; this.kick(); }
-    this.onmove();
+    this.#onmove();
   }
+  /** A free place in the lounge, where who doesn't drive comes from and goes to. */
+  #sofa(): Place { const l = this.map.spots.filter((x) => x.room === "lounge"), used = new Set(Object.values(this.#at)); return l.find((x) => !used.has(x)) ?? l[0]; }
+  /** Its car: on its way in, or parked already. With every stall taken it has none, and comes on foot. */
+  #park(b: Body, comes: boolean): Car | undefined {
+    const stall = this.cars.get(b.id)?.stall ?? this.map.lot?.stalls.find((s) => ![...this.cars.values()].some((c) => c.stall === s));
+    if (!stall) return undefined;
+    const [x, y] = comes ? stall.way[0] : stall.way.at(-1)!, c: Car = { stall, color: b.color, x, y, path: comes ? stall.way.slice(1) : null, out: false };
+    this.cars.set(b.id, c); return c;
+  }
+  /** Its time here is over: back to its car, which then drives off, or to the lounge. */
+  #leave(id: string, w: Walker) {
+    const c = this.cars.get(id), to = c?.stall ?? this.#sofa();
+    if (w.rides || (!c && w.at.room === "lounge" && !w.path)) { this.who.delete(id); if (c) this.#off(c); return; }
+    Object.assign(w, { gone: true, path: route(this.map, w.path ? { x: w.x, y: w.y, band: w.band } : w.at, to), at: to, band: to.band });
+  }
+  #off(c: Car) { c.out = true; c.path = [...c.stall.way].reverse(); }
   /** The courier takes a folder from one Bot to another, in the colour of who sends it. */
   fly(from: string, to: string) {
     const a = this.who.get(from), b = this.who.get(to);
@@ -78,7 +115,7 @@ export class Stage {
   }
   get fps() {
     if (document.hidden || this.#asleep || this.still || this.calm || !this.#s) return 0;
-    if (this.#flights.length || [...this.who.values()].some((w) => w.path)) return 30;
+    if (this.#flights.length || [...this.who.values(), ...this.cars.values()].some((w) => w.path)) return 30;
     return this.#s.people.some((b) => !resting(this.#s!.st[b.id].st)) ? 8 : 2;
   }
   #stop() { clearTimeout(this.#timer); cancelAnimationFrame(this.#raf); }
@@ -91,19 +128,19 @@ export class Stage {
 
   #move(dt: number) {
     let moved = false;
-    for (const w of this.who.values()) if (w.path) {
+    for (const [id, c] of this.cars) if (c.path) {
+      const w = this.who.get(id), there = step(c, DRIVE * dt);
       moved = true;
-      for (let go = SPEED * dt; go > 0 && w.path.length; ) {
-        const [x, y] = w.path[0], dx = x - w.x, dy = y - w.y, far = Math.hypot(dx, dy);
-        if (far > 0.5) w.face = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? "left" : "right") : dy < 0 ? "back" : "front";
-        if (far <= go) { w.x = x; w.y = y; go -= far; w.path.shift(); } else { w.x += (dx / far) * go; w.y += (dy / far) * go; go = 0; }
-      }
-      if (!w.path.length) w.path = null;
+      if (there && c.out) this.cars.delete(id); else if (w?.rides) Object.assign(w, there ? { rides: false, x: c.stall.x, y: c.stall.y } : { x: c.x, y: c.y }); // its name comes with the car
+    }
+    for (const [id, w] of this.who) if (w.path && !w.rides) {
+      moved = true;
+      if (step(w, SPEED * dt) && w.gone) { const c = this.cars.get(id); this.who.delete(id); if (c) this.#off(c); }
     }
     this.#flights = this.#flights.filter((f) => (f.t += dt / 2) < 1);
-    if (moved) this.onmove();
+    if (moved) this.#onmove();
   }
-  #st = (w: Walker) => this.#s!.st[w.b.id].st;
+  #st = (w: Walker): State => this.#s!.st[w.b.id]?.st ?? "idle";
   /** What a Bot looks like now. */
   #pose(w: Walker, beat: number) {
     const s = this.#st(w), o: Pose = { gear: deptOf(w.b), lead: w.b.primary, off: s === "offline" };
@@ -120,7 +157,7 @@ export class Stage {
     const s = this.#s, g = this.#g, { map } = this;
     if (!s || !map) return;
     this.frames++; this.#move(dt);
-    const beat = this.calm ? 3 : Math.floor((performance.now() - this.#t0) / 125), key = `${map.kind}-${s.light}-${!!s.season}`, dark = LAMP[s.light], walkers = [...this.who.values()], near = (w: Walker) => !s.team || s.team.has(w.b.id);
+    const beat = this.calm ? 3 : Math.floor((performance.now() - this.#t0) / 125), key = `${map.kind}-${s.light}-${!!s.season}`, dark = LAMP[s.light], walkers = [...this.who.values()].filter((w) => !w.rides), near = (w: Walker) => !s.team || s.team.has(w.b.id);
     if (this.#back.key !== key) this.#back = { key, img: paintBuilding(map, s.light, !!s.season) };
     const r: Paint = (x, y, w, h, c) => { g.fillStyle = c; g.fillRect(Math.round(x), Math.round(y), w, h); }, put: Put = (img, x, y) => g.drawImage(img, Math.round(x), Math.round(y));
     g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, this.el.width, this.el.height); g.drawImage(this.#back.img!, 0, 0); g.translate(EDGE, EDGE);
@@ -132,6 +169,7 @@ export class Stage {
     for (const seat of map.seats) { const w = owner.get(seat); if (w && !off(seat) && (w.at !== seat || w.path)) all.push({ y: seat.y - 1, f: () => put(furn("chair"), seat.x - 9, seat.y - 19) }); }
     // The people of a Bot stand on a mat of its colour, and who rests has a seat of that colour: whose they are shows from afar.
     for (const [seat, w] of owner) if (w.b.stays) { r(seat.desk - 2, seat.top + 24, 48, 4, mix(w.b.color, "#1b1824", 0.3)); if (off(seat) && w.at.sit) all.push({ y: seat.rest!.y - 1, f: () => put(pouf(w.b.color), seat.rest!.x - 13, seat.rest!.y - 13) }); }
+    for (const c of this.cars.values()) all.push({ y: c.y, f: () => { r(c.x - 18, c.y - 2, 36, 3, "#1b182455"); put(car(c.color, c.out && !!c.path), c.x - 20, c.y - 19); } });
     for (const w of walkers) { this.#pose(w, beat); all.push({ y: w.y + (w.at.z && !w.path ? 6 : 0), f: () => { if (w.path || !w.at.desk) r(w.x - 8, w.y - 1, 16, 3, "#1b182440"); g.globalAlpha = near(w) ? 1 : .35; put(w.b.stays && s.light === "day" && resting(this.#st(w)) && !w.path ? shaded(w.spr!) : w.spr!, w.x - 16, w.top - FEET); g.globalAlpha = 1; } }); }
     all.sort((a, b) => a.y - b.y).forEach((x) => x.f());
     if (dark) this.#night(owner, dark);
@@ -140,6 +178,7 @@ export class Stage {
     if (s.season) for (const w of windowsOf(map)) { const q = map.rooms.find((q) => q.band === 0 && w.x >= q.X && w.x < q.X + q.W)!; for (let i = -1; i <= w.w; i++) r(w.x + i, q.Y + 8 + sag(w.x + i - q.X - 4), 1, 1, s.light === "day" ? "#5d576c" : "#8d86a0"); }
     // the windows glow, so what stands in front of them is put back, in the dark unless it shines
     if (dark) for (const { t, key, img, x, y, on } of stands) if (y - img.height < 26 && !t.seat) put(on.length ? img : this.#dim(key, img, dark), x, y - img.height);
+    if (dark) for (const c of this.cars.values()) if (c.path) { const k = c.out ? 1 : -1; for (const [d, w, v] of [[18, 3, "#fff1c9"], [26, 13, "#fff1c955"], [36, 9, "#fff1c922"]] as const) r(c.x + k * d - w / 2, c.y - 11 + (w > 3 ? 1 : 0), w, w > 3 ? 4 : 2, v); } // its lights
     if (s.season) this.#shine(stands, walkers, step, r);
     if (s.light === "night") this.#moon(r);
     for (const [seat, w, st] of lit) put(screen(st, beat + w.i), seat.desk + 23, seat.top - 13);
@@ -255,7 +294,8 @@ export class Camera {
   /** Nobody moved it since `fit()`: a window of another size fits it again. */ #whole = false; #small = false;
   /** Past its edge, so that the card doesn't cover the Bot it is about. */
   #cover: { x: number; y: number } | null = null; #film = 0;
-  constructor(private box: HTMLElement, private world: HTMLElement, private stage: Stage, private onzoom: () => void) {}
+  private box: HTMLElement; private world: HTMLElement; private stage: Stage; private onzoom: () => void;
+  constructor(box: HTMLElement, world: HTMLElement, stage: Stage, onzoom: () => void) { this.box = box; this.world = world; this.stage = stage; this.onzoom = onzoom; }
   get s() { return this.k / (devicePixelRatio || 1); }
   get range(): [number, number] { const d = devicePixelRatio || 1; return [Math.max(1, Math.round(d)), Math.round(5 * d)]; }
   put(ease = false) {
@@ -285,7 +325,7 @@ export class Camera {
   fit(small = false) {
     const W = this.box.clientWidth, H = this.box.clientHeight, { width, height } = this.stage.el, d = devicePixelRatio || 1, tall = this.stage.map.kind === "tall", across = (W / (width - 2 * EDGE)) * d, whole = Math.floor(across);
     this.#whole = true; this.#small = small; this.#cover = null; this.k = Math.max(this.range[0], tall ? (small ? 0 : whole / d < 1.3 ? Math.round(across) : whole) : Math.max(small || this.stage.map.big ? this.range[0] : Math.ceil(1.5 * d), Math.min(this.range[1], Math.min(W / (width - 2 * EDGE), (H - 12) / (height - 36)) * d)));
-    this.x = tall ? Math.max((W - width * this.s) / 2, -EDGE * this.s) : (W - width * this.s) / 2; this.y = tall && !small ? 12 : tall ? -EDGE * this.s : Math.max(H - height * this.s, -EDGE * this.s); this.put(); this.onzoom();
+    this.x = Math.max((W - width * this.s) / 2, -EDGE * this.s); /* no room for the parking place too: it is what is cut, not a room */ this.y = tall && !small ? 12 : tall ? -EDGE * this.s : Math.max(H - height * this.s, -EDGE * this.s); this.put(); this.onzoom();
   }
   /** For a wall: a Bot from nearer, with what is around it. */
   near(id: string) {

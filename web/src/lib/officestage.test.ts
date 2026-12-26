@@ -1,0 +1,46 @@
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { drives, type Body, type Status } from "./office.ts";
+import type { Scene } from "./officestage.ts";
+
+// A page with a canvas that draws nothing, and a clock moved by hand.
+const pen = new Proxy({}, { get: () => () => {}, set: () => true });
+(globalThis as any).document = { hidden: false, addEventListener() {}, removeEventListener() {}, createElement: () => ({ width: 0, height: 0, getContext: () => pen }) };
+const { Stage } = await import("./officestage.ts");
+const ids = Array.from({ length: 40 }, (_, i) => `b${i}#2`), CAR = ids.find(drives)!, FOOT = ids.find((x) => !drives(x))!;
+const bot = (id: string) => ({ id, name: "Developer", color: "#e8702e", shape: "bean", harness: "claude", primary: false, ...(id.includes("#") && { of: id.slice(0, -2), place: 2 }) }) as Body;
+function office(t: TestContext, kind: "wide" | "tall" = "wide") {
+  let now = 0, next: (() => void) | undefined; const st: Record<string, Status> = {};
+  t.mock.method(performance, "now", () => now); t.mock.timers.enable({ apis: ["setTimeout"] });
+  (globalThis as any).requestAnimationFrame = (f: () => void) => { next = f; return 1; }; (globalThis as any).cancelAnimationFrame = () => { next = undefined; }; (document as any).hidden = false;
+  const stage = new Stage(document.createElement("canvas"), () => {}); stage.layout(kind);
+  /** `on`: who is there, at work. */
+  const show = (on: string[], live = true, o: Partial<Scene> = {}) => { const people = ["b", ...on].map(bot); for (const b of people) st[b.id] = { st: b.of ? "coding" : "idle", since: 0, job: null, others: [] }; stage.set({ people, st: Object.fromEntries(people.map((b) => [b.id, st[b.id]])), wires: [], night: null, light: "day", t: 1000, quota: null, queue: [], mail: [], season: null, ...o }, live); };
+  const run = (s: number) => { for (const end = now + s * 1000; now < end; ) { now += 34; t.mock.timers.tick(34); const f = next; next = undefined; f?.(); } };
+  return { stage, show, run, at: (id: string) => stage.who.get(id), car: (id: string) => stage.cars.get(id) };
+}
+
+for (const kind of ["wide", "tall"] as const) test(`${kind}: by car it comes in, parks, gets out and walks to its desk; done, it goes the way it came`, (t) => {
+  const { stage, show, run, at, car } = office(t, kind); show([], false); show([CAR]);
+  const stall = car(CAR)!.stall, w = at(CAR)!; assert.ok(w.rides && car(CAR)!.path && stage.fps === 30); run(0.2); assert.deepEqual([w.x, w.y], [car(CAR)!.x, car(CAR)!.y], "in its car");
+  for (let i = 0; i < 100 && w.rides; i++) run(0.1); assert.ok(!car(CAR)!.path && w.path, "parked, and on foot"); assert.ok(Math.hypot(w.x - stall.x, w.y - stall.y) < 12, "from beside the car");
+  run(20); assert.ok(!w.path && w.at.desk && w.x === w.at.x); assert.ok(car(CAR), "the car waits"); assert.ok(stage.fps < 30);
+  show([]); assert.ok(at(CAR)!.gone); run(2); show([]); assert.ok(at(CAR)!.path, "other news don't stop it"); for (let i = 0; i < 300 && at(CAR); i++) run(0.1); assert.ok(!at(CAR) && car(CAR)!.out, "it drives off"); run(8); assert.equal(stage.cars.size, 0); assert.ok(stage.fps < 30);
+});
+test("on foot it comes from the lounge and goes back there, and there is no car", (t) => {
+  const { stage, show, run, at } = office(t); show([], false); show([FOOT]); const w = at(FOOT)!, sofa = stage.map.spots.filter((x) => x.room === "lounge"); assert.ok(!w.rides && w.path && sofa.some((x) => x.x === w.x && x.y === w.y)); assert.equal(stage.cars.size, 0);
+  run(20); assert.ok(w.at.desk && !w.path); show([]); assert.equal(at(FOOT)!.at.room, "lounge"); run(20); assert.equal(at(FOOT), undefined);
+});
+test("at first load, with less motion, hidden or looking back nobody comes or goes: who works sits, its car is parked", (t) => {
+  const { stage, show, run, at, car } = office(t), sits = () => { const w = at(CAR)!, c = car(CAR)!; assert.ok(!w.rides && !w.path && w.at.desk && w.x === w.at.x && !c.path); assert.deepEqual([c.x, c.y], c.stall.way.at(-1)); };
+  show([CAR], false); sits(); show([], false); assert.equal(stage.who.size + stage.cars.size, 1);
+  stage.calm = true; show([CAR]); sits(); show([]); assert.equal(stage.who.size + stage.cars.size, 1); stage.calm = false;
+  show([CAR], true, { past: true }); sits(); show([], true, { past: true }); assert.equal(stage.who.size + stage.cars.size, 1);
+  show([CAR]); run(0.3); assert.ok(at(CAR)!.rides); (document as any).hidden = true; show([CAR]); sits(); (document as any).hidden = false;
+  show([]); run(1); show([], false); assert.equal(stage.who.size + stage.cars.size, 1, "on its way out when the page went: gone");
+});
+test("called again on its way out it turns back; done while still in the car, it drives off; with the stalls all taken the others walk", (t) => {
+  const { stage, show, run, at, car } = office(t); show([CAR], false); show([]); run(1.5); const w = at(CAR)!, x = [w.x, w.y]; show([CAR]); assert.deepEqual([w.gone, w.x, w.y, !!w.path], [false, ...x, true]); run(20); assert.ok(w.at.desk && !w.path && car(CAR) && !car(CAR)!.out);
+  show([], false); show([CAR]); run(0.2); show([]); assert.ok(!at(CAR) && car(CAR)!.out); show([CAR]); assert.ok(at(CAR)!.rides && !car(CAR)!.out); show([]); run(9); assert.equal(stage.cars.size, 0);
+  const many = Array.from({ length: 60 }, (_, i) => `c${i}#2`).filter(drives).slice(0, 14); show(many); assert.equal(stage.cars.size, 10); assert.equal(new Set([...stage.cars.values()].map((c) => c.stall)).size, 10); assert.equal([...stage.who.values()].filter((w) => w.rides).length, 10);
+});

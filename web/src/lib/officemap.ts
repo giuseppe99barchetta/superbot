@@ -14,7 +14,9 @@ interface Thing { name: string; x: number; y: number; w: number; h: number; seat
 /** The things that tell something (lib/officethings.ts). As a card's id they can't be taken for a Bot. */
 export type ThingId = "#queue" | "#quota" | "#system" | "#next" | "#backup" | "#done" | "#meeting";
 export interface Spot { id: ThingId; x: number; y: number; w: number; h: number }
-export interface Building { kind: Kind; /** Drawn for more people than usual. */ big: boolean; w: number; h: number; rooms: Room[]; seats: Seat[]; spots: Place[]; things: Thing[]; tells: Spot[]; aisles: number[]; doors: number[][] }
+/** The parking place: beside the building, or under it on a phone. Each stall is where its driver stands; `at`: where the car does, [x, the ground under it], and `way`: from the street to there. */
+export interface Lot { x: number; y: number; w: number; h: number; gate: [x: number, y: number]; stalls: (Place & { way: [number, number][] })[] }
+export interface Building { kind: Kind; /** Drawn for more people than usual. */ big: boolean; w: number; h: number; rooms: Room[]; seats: Seat[]; spots: Place[]; things: Thing[]; tells: Spot[]; aisles: number[]; doors: number[][]; /** Not with a building made for more people. */ lot?: Lot }
 
 const CELL = 16, WALL = 32;
 export const EDGE = 10;
@@ -73,10 +75,13 @@ export function build(kind: Kind, need?: Partial<Record<RoomId, number>>): Build
   });
   if (need) { const part = new Map(["lounge", "open"].flatMap((id) => { const l = spots.filter((s) => s.room === id); return l.map((s, i) => [s, (i + 0.5) / l.length] as const); })); spots.sort((a, b) => (part.get(a) ?? 0) - (part.get(b) ?? 0)); } // both places to rest fill up together
   for (const t of things) { const f = furn(t.name); t.w = f.width; t.h = f.height; const on = tells.find((o) => o.id === t.is); if (on) on.w = t.x + t.w - on.x; /* two racks are one thing */ else if (t.is) tells.push({ id: t.is, x: t.x, y: t.y - t.h, w: t.w, h: t.h }); }
-  return { kind, big: !!need, w: L.cols * CELL, h: y * CELL, rooms, seats, spots, things, tells, aisles, doors: L.doors.map((l) => l.map((c) => c * CELL)) };
+  const w = L.cols * CELL, h = y * CELL, wide = kind === "wide", band = wide ? 1 : L.bands.length - 1, gate = (wide ? [w, aisles[1]] : [w / 2, h]) as [number, number]; // on wide screens there is room to spare at the sides, on a phone below
+  const lot: Lot = wide ? { x: w + 8, y: -6, w: 58, h: h + 16, gate, stalls: Array.from({ length: 10 }, (_, i) => { const y = 44 + i * 32; return { room: "open" as const, band, x: w + 12, y, via: w + 12, way: [[w + 90, y], [w + 37, y]] as [number, number][] }; }).sort((a, b) => Math.abs(a.y - gate[1]) - Math.abs(b.y - gate[1])) }
+    : { x: -8, y: h + 10, w: w + 16, h: 56, gate, stalls: [2, 3, 1, 4, 0].map((i) => { const x = 32 + i * 56; return { room: "open" as const, band, x, y: h + 20, via: gate[0], way: [[w + 34, h + 62], [x + 10, h + 62], [x, h + 44]] as [number, number][] }; }) };
+  return { kind, big: !!need, lot: need ? undefined : lot, w, h, rooms, seats, spots, things, tells, aisles, doors: L.doors.map((l) => l.map((c) => c * CELL)) };
 }
 /** The board of the meeting room: empty here, the stage pins the queue on it. */
-export const boardOf = ({ X, Y, W }: Pick<Room, "X" | "Y" | "W">) => ({ x: X + W / 2 - 40, y: Y + 9, w: 72, h: 17 });
+export const boardOf = ({ X, Y, W }: Pick<Room, "X" | "Y" | "W">) => ({ x: X + W / 2 - 32, y: Y + 9, w: 72, h: 17 });
 /** From one place to another: out to the aisle, through the doors, in again. */
 export function route(map: Building, a: Pick<Place, "x" | "y" | "band"> & { via?: number }, b: Place): [number, number][] {
   const p: [number, number][] = [], go = (x: number, y: number) => p.push([x, y]); let x = a.via ?? a.x, i = a.band;
@@ -90,11 +95,21 @@ export function route(map: Building, a: Pick<Place, "x" | "y" | "band"> & { via?
 // ---------- The empty building: floors, walls, what hangs on them. Painted once per layout and light ----------
 const CAP = "#383444";
 export const noise = (x: number, y: number) => { const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return n - Math.floor(n); };
+export const sizeOf = ({ kind, w, h, lot }: Building): [number, number] => [w + 2 * EDGE + (lot && kind === "wide" ? lot.w : 0), h + EDGE + 22 + (lot && kind === "tall" ? lot.h - 8 : 0)];
+/** Outside: the asphalt, a stall for each car, a pavement along the wall and the way in. */
+function paintLot(r: Paint, { kind, w, h, rooms, lot }: Building) {
+  if (!lot) return;
+  const wide = kind === "wide", [gx, gy] = lot.gate, floor = rooms.find((q) => (wide ? q.band === 1 && q.X + q.W === w : q.Y + q.H === h))!.floor, line = "#d9d5df";
+  r(lot.x, lot.y, lot.w, lot.h, "#585566");
+  for (let i = 0; i < (lot.w * lot.h) / 90; i++) r(lot.x + noise(i, 4) * (lot.w - 2), lot.y + noise(i, 5) * (lot.h - 1), 2, 1, i % 2 ? "#504d5e" : "#615e70");
+  if (wide) { r(lot.x, lot.y, 8, lot.h, "#a9a5b2"); r(lot.x + 8, lot.y, 1, lot.h, "#77738a"); for (let y = lot.y + 12; y < lot.y + lot.h; y += 14) r(lot.x, y, 8, 1, "#94909f"); for (const y of new Set(lot.stalls.flatMap((s) => [s.y - 24, s.y + 8]))) r(lot.x + 11, y, 45, 1, line); r(gx, gy - 14, 8, 20, floor); r(gx, gy - 14, 8, 2, mix(floor, INK, 0.3)); r(gx, gy + 6, 8, 2, CAP); }
+  else { r(lot.x, lot.y, lot.w, 13, "#a9a5b2"); r(lot.x, lot.y + 13, lot.w, 1, "#77738a"); for (let x = lot.x + 12; x < lot.x + lot.w; x += 14) r(x, lot.y, 1, 13, "#94909f"); for (const x of new Set(lot.stalls.flatMap((s) => [s.x - 28, s.x + 28]))) r(x, lot.y + 17, 1, 20, line); r(gx - 14, gy, 28, 10, floor); r(gx - 16, gy, 2, 10, "#5d576c"); r(gx + 14, gy, 2, 10, "#5d576c"); }
+}
 /** `dressed`: the string of the season is up, in place of the one of the lounge. */
 export function paintBuilding(map: Building, light: Light, dressed = false): Pic {
-  const c = canvas(map.w + 2 * EDGE, map.h + EDGE + 22), g = c.getContext("2d")!, r: Paint = (x, y, w, h, v) => { g.fillStyle = v; g.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); };
+  const c = canvas(...sizeOf(map)), g = c.getContext("2d")!, r: Paint = (x, y, w, h, v) => { g.fillStyle = v; g.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); };
   g.translate(EDGE, EDGE);
-  r(-EDGE + 2, map.h + 4, map.w + 2 * EDGE - 4, 14, "#262330"); r(-8, -6, map.w + 16, map.h + 16, CAP); r(-8, map.h + 10, map.w + 16, 5, "#4d4859"); r(-8, -6, map.w + 16, 1, "#5d576c");
+  r(-EDGE + 2, map.h + 4, map.w + 2 * EDGE - 4, 14, "#262330"); r(-8, -6, map.w + 16, map.h + 16, CAP); r(-8, map.h + 10, map.w + 16, 5, "#4d4859"); r(-8, -6, map.w + 16, 1, "#5d576c"); paintLot(r, map);
   for (const q of map.rooms) {
     const { X, Y, W, H, F, floor } = q, a = floor, b = mix(floor, INK, 0.07), hi = mix(floor, "#ffffff", 0.22), end = Y + H;
     r(X, F, W, H - WALL, a);
@@ -140,7 +155,7 @@ export const strung = (map: Building): { x: number; y: number; z: number }[] => 
 function hang(r: Paint, { id, X, Y, W }: Room) {
   const y = Y + 9, m = X + W / 2, frame = (x: number, w: number, h: number, v: string) => { r(x - 1, y - 1, w + 2, h + 2, "#46414f"); r(x, y, w, h, v); };
   if (id === "server") { frame(m - 60, 28, 14, "#14121c"); [3, 6, 4, 8, 5].forEach((h, i) => r(m - 57 + i * 5, y + 12 - h, 3, h, "#5fd4e6")); frame(m + 32, 28, 14, "#14121c"); r(m + 35, y + 4, 22, 1, "#ffc55c"); r(m + 35, y + 8, 14, 1, "#8e95ad"); }
-  if (id === "meeting") { frame(m - 40, 72, 17, "#fbf8f2"); }
+  if (id === "meeting") { frame(m - 32, 72, 17, "#fbf8f2"); }
   if (id === "lounge") { for (let i = 0; i < Math.floor((W - 24) / 16); i++) { const x = X + 14 + i * 16, d = [0, 2, 3, 2][i % 4]; r(x, Y + 8 + d, 16, 1, "#5d576c"); r(x + 7, Y + 9 + d, 3, 3, ["#ffc55c", "#ff9a8a", "#7fe3f2"][i % 3]); } }
   if (id === "homelab") { frame(X + 26, 16, 14, "#f7f2ea"); r(X + 30, y + 3, 8, 8, "#e0785a"); r(X + 33, y + 5, 2, 4, "#fff3dc"); frame(X + W - 48, 34, 14, "#22354a"); r(X + W - 45, y + 3, 7, 4, "#7fe3f2"); r(X + W - 36, y + 3, 7, 4, "#5b8296"); r(X + W - 27, y + 3, 9, 4, "#ffc55c"); r(X + W - 45, y + 9, 18, 2, "#5b8296"); }
   if (id === "creative") { ["#8b5cf6", "#e9b44c", "#5f8fa8", "#d9745c", "#f7f2ea"].forEach((v, i) => { r(X + 40 + i * 13, y + (i % 2) * 3, 10, 12, "#46414f"); r(X + 41 + i * 13, y + 1 + (i % 2) * 3, 8, 10, v); r(X + 43 + i * 13, y + 4 + (i % 2) * 3, 4, 3, mix(v, "#ffffff", 0.45)); }); }

@@ -217,6 +217,10 @@ const FURN: Record<string, () => Pic> = {
   lamp: () => sprite(18, 42, (r) => { r(3, 1, 12, 9, "#fff1c9"); r(3, 1, 12, 2, "#fffaf0"); r(2, 7, 14, 3, "#f3d99a"); r(8, 10, 2, 27, "#4a4658"); r(4, 37, 10, 3, "#4a4658"); }),
   box: () => sprite(20, 18, (r) => { r(1, 3, 18, 14, "#c99d6c"); r(1, 3, 18, 3, "#e2bb8c"); r(8, 3, 4, 14, "#efe0c4"); }),
 };
+/** The car of who comes from outside, in the colour of its Bot. `flip`: it goes to the right. */
+export const car = (color: string, flip: boolean) => cached(`car-${color}-${flip}`, () => sprite(40, 20, (p) => { const r: Paint = (x, y, w, h, c) => p(flip ? 40 - x - w : x, y, w, h, c), lo = mix(color, INK, 0.28), hi = mix(color, "#ffffff", 0.4);
+  r(12, 1, 17, 2, hi); r(10, 3, 21, 5, color); r(8, 6, 25, 2, color); r(12, 3, 8, 5, "#bfe6f0"); r(22, 3, 7, 5, "#a7d3e0"); r(13, 3, 2, 3, "#ffffff"); r(1, 8, 38, 7, color); r(1, 8, 38, 1, hi); r(1, 12, 38, 3, lo); r(20, 8, 1, 6, lo); r(23, 10, 3, 1, lo); r(1, 9, 2, 2, "#fff1c9"); r(37, 9, 2, 2, "#e5484d");
+  for (const x of [6, 27]) { r(x, 13, 7, 5, "#26222f"); r(x + 1, 12, 5, 7, "#26222f"); r(x + 2, 14, 3, 3, "#b9b4c2"); } }));
 /** A beanbag in the colour of a Bot. */
 export const pouf = (c: string) => cached(`pouf-${c}`, () => sprite(26, 18, (r) => { r(6, 1, 14, 4, c); r(3, 4, 20, 6, c); r(1, 9, 24, 7, mix(c, INK, 0.18)); r(6, 2, 7, 2, mix(c, "#ffffff", 0.35)); r(5, 8, 16, 3, mix(c, INK, 0.32)); }));
 export const furn = (name: string) => cached(`f-${name}`, FURN[name]);

@@ -26,7 +26,7 @@ export interface Data { bots: Bot[]; tasks: Task[]; now: Now; doing: Record<numb
 export interface View { d: Data; /** On show, the primary first. */ bots: Bot[]; /** Them, and one more of a Bot for each other job it has: see `staff`. */ people: Body[]; st: Record<string, Status>; crew: Crew; wires: Link[]; night: { bot: string | null; title: string } | null; /** Looking back (replay.ts). */ past?: { name: string; walk: boolean; moves: Moved[] } }
 export interface Status { st: State; since: number | null; /** What it works on; null: nothing, or not read yet. */ job: Job | null; last?: Job; /** What else it has: a job with no desk, or not read yet; its own, while it asks you something else. */ others: State[]; /** The questions that are its own. */ cards?: number[]; until?: number; on?: string; error?: string }
 
-export const HOLD = 900, DONE_FOR = 60_000, UP_AFTER = 120_000, SEND_FOR = 2600, FAILED_FOR = 3_600_000, LOUNGE_AFTER = 600_000, LONG = 900_000;
+export const HOLD = 900, DONE_FOR = 60_000, UP_AFTER = 120_000, HOME_AFTER = 300_000, SEND_FOR = 2600, FAILED_FOR = 3_600_000, LOUNGE_AFTER = 600_000, LONG = 900_000;
 
 /** The next word of a run. Most tools last less than a blink: such a word stays HOLD, or it would only flicker. */
 export function heard(old: Doing | undefined, e: { does: string; since: number }, t: number): Doing {
@@ -91,6 +91,9 @@ function cast(shown: Bot[], bots: Bot[], last: number): Map<string, Pick<Body, "
   return out;
 }
 
+/** With no full staff, how one more person of a Bot comes to its job and goes: by car from outside, or on foot from the lounge. By who it is, so always the same, on every device. */
+export const drives = (id: string) => ([...id].reduce((n, c) => Math.imul(n ^ c.charCodeAt(0), 16777619) >>> 0, 2166136261) >>> 7) % 2 > 0;
+
 /** Everybody in the office and what each one does. */
 export function staff(bots: Bot[], d: Data, was?: Crew): Pick<View, "people" | "st" | "crew"> {
   const work = Object.fromEntries(bots.map((b) => {
@@ -100,10 +103,11 @@ export function staff(bots: Bot[], d: Data, was?: Crew): Pick<View, "people" | "
   // Who did what is counted from the day's jobs, so after a reload, and on every device, each has its own again. A dismissed failure counts too: without it the jobs after it would change hands.
   const did = Object.fromEntries(bots.map((b) => [b.id, pack([...[...d.now.ended, ...d.now.gone].filter((j) => j.bot === b.id), ...work[b.id]].sort((x, y) => (x.start ?? 0) - (y.start ?? 0)), d.t)]));
   const had: Crew = Object.fromEntries(bots.map((b) => [b.id, was?.[b.id] ?? did[b.id].reduce<(string | null)[]>((l, { job, row }) => { while (l.length <= row) l.push(null); if (work[b.id].includes(job)) l[row] = job.key; return l; }, [])]));
-  const team = crew(bots, work, had, Math.max(DESKS, full * bots.length + 1)), extras = cast(bots, d.bots, Math.max(full, ...Object.values(team).map((l) => l.length)));
+  const team = crew(bots, work, had, Math.max(DESKS, full * bots.length + 1)), extras = cast(bots, d.bots, Math.max(full, ...Object.values(team).map((l) => l.length), ...Object.values(did).flat().map((o) => o.row + 1)));
+  let room = DESKS - bots.length - Object.values(team).reduce((n, l) => n + l.slice(1).filter(Boolean).length, 0); // who has a job comes first
   for (const b of bots) {
     const all = work[b.id], row = new Map(did[b.id].map((o) => [o.job, o.row + 1])), lastOf = (n: number) => d.now.ended.find((j) => j.bot === b.id && (row.get(j) ?? 1) === n); // one that ended before it began is the Bot's own
-    const l = Array.from({ length: Math.max(1, full, team[b.id].length) }, (_, i) => ({ n: i + 1, job: all.find((j) => j.key === team[b.id][i]) ?? null, last: lastOf(i + 1), cards: [] as number[], at: null as number | null })).filter((x) => x.n <= Math.max(1, full) || x.job || fell(x.last, d.t)); // who failed stays while it is told
+    const l = Array.from({ length: Math.max(1, full, team[b.id].length, ...row.values()) }, (_, i) => ({ n: i + 1, job: all.find((j) => j.key === team[b.id][i]) ?? null, last: lastOf(i + 1), cards: [] as number[], at: null as number | null })).filter((x) => x.n <= Math.max(1, full) || x.job || fell(x.last, d.t) /* who failed stays while it is told */ || (!full && room > 0 && !!x.last && x.last.end! > d.t - (drives(`${b.id}#${x.n}`) ? UP_AFTER : HOME_AFTER) && room-- > 0)); // and who is done, for a while
     // A question is of who waits with it, the newest first; with nobody waiting, the run that asked is over, and the Bot itself has it.
     const open = d.now.open.filter((c) => c.bot === b.id).sort((x, y) => y.at - x.at), waits = l.filter((x) => x.job && d.doing[runOf(x.job, b)]?.does === "waiting_user"), nobody = !open.length && !waits.length && b.attention === "wait";
     for (const c of open) { const i = waits.findIndex((x) => x.job!.thread === c.thread), x = i < 0 ? l[0] : waits.splice(i, 1)[0]; x.cards.push(c.id); x.at = c.at; }
@@ -221,10 +225,10 @@ export function seating(people: Body[], seats: Seat[], was: Record<string, Seat>
 /** Where each Bot is. `was`: the place it had, kept while it is still right, so nobody changes chair for no reason. */
 export function places(bots: Body[], st: Record<string, Status>, seat: Record<string, Seat>, spots: Place[], was: Record<string, Place>, t: number): Record<string, Place> {
   const taken = new Set<Place>(), out: Record<string, Place> = {};
-  const missed = (b: Bot) => was[b.id] === seat[b.id] && (st[b.id].since ?? 0) < t - LOUNGE_AFTER - 60_000; // the lounge was full when its time came: it doesn't get up because somebody else left
+  const after = (b: Body) => (b.of ? UP_AFTER : LOUNGE_AFTER), missed = (b: Body) => was[b.id] === seat[b.id] && (st[b.id].since ?? 0) < t - after(b) - 60_000; // the lounge was full when its time came: it doesn't get up because somebody else left
   // The four chairs are for who waits for another Bot. A meeting has the table for itself: its two ends and the middle, so no name covers a face.
   const chairs = spots.filter((x) => x.room === "meeting"), used = Object.values(seat).some((s) => s.room === "open"), lounge = spots.filter((x) => x.room === "lounge" || (x.room === "open" && !used)), sits = (b: Bot) => st[b.id].st === "speaking" || st[b.id].st === "meeting", met = bots.some(sits);
-  const wants = (b: Body): Place[] => (b.of && b.stays && seat[b.id]?.rest && resting(st[b.id].st) && (st[b.id].since ?? 0) < t - UP_AFTER ? [seat[b.id].rest!] : sits(b) ? chairs.slice(2) : st[b.id].st === "waiting_agent" ? (met ? [] : chairs.slice(0, 4)) : !seat[b.id] || (st[b.id].st === "idle" && (st[b.id].since ?? 0) < t - LOUNGE_AFTER && !missed(b)) ? lounge : []);
+  const wants = (b: Body): Place[] => (b.of && b.stays && seat[b.id]?.rest && resting(st[b.id].st) && (st[b.id].since ?? 0) < t - UP_AFTER ? [seat[b.id].rest!] : sits(b) ? chairs.slice(2) : st[b.id].st === "waiting_agent" ? (met ? [] : chairs.slice(0, 4)) : !seat[b.id] || (st[b.id].st === "idle" && (st[b.id].since ?? 0) < t - after(b) && !missed(b)) ? lounge : []);
   for (const b of bots) if (wants(b).includes(was[b.id])) { out[b.id] = was[b.id]; taken.add(was[b.id]); }
   for (const b of bots) if (!out[b.id]) { const s = wants(b).find((x) => !taken.has(x)); if (s) taken.add(s); out[b.id] = s ?? seat[b.id] ?? lounge.at(-1) ?? spots.at(-1)!; }
   return out;

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { at, jobs } from "./bridge.ts";
 import { botState } from "./store.svelte.ts";
-import { bubble, called, chatRuns, craft, crew, deptOf, DESKS, failures, handOn, heard, HOLD, inFull, lasting, links, LONG, named, needs, news, noteRun, passage, places, seating, staff, STATES, turned, urgent, wake, whose, word, type Body, type Data, type Status } from "./office.ts";
+import { bubble, called, chatRuns, craft, crew, deptOf, DESKS, drives, failures, HOME_AFTER, UP_AFTER, handOn, heard, HOLD, inFull, lasting, links, LONG, named, needs, news, noteRun, passage, places, seating, staff, STATES, turned, urgent, wake, whose, word, type Body, type Data, type Status } from "./office.ts";
 import { CUTS, sign, TONES, wears } from "./officeart.ts";
 import { Chime } from "./officesound.ts";
 import { build, route, type Seat, type Place } from "./officemap.ts";
@@ -116,9 +116,18 @@ test("with the full staff off: each of a Bot's people is who it is with it on, w
   const all = see([], undefined, TEN, 3).more, two = see([j(1), j(2)]), four = see([j(1), j(2), rev(3), rev(4)]); assert.deepEqual(Object.keys(two.more), ["Developer#2"]);
   for (const v of [two, four]) for (const [id, x] of Object.entries(v.more)) assert.equal(x, all[id]);
   const left = [j(1, { status: "done", finishedAt: T - 5000 }), j(2)]; for (const was of [two.crew, undefined]) { const v = see(left, was); assert.deepEqual([v.st.Developer.st, v.st["Developer#2"].job?.key, v.more], ["completed", "t2", two.more], "the Bot's own ends: the other stays who it is, at its desk"); }
-  assert.deepEqual(Object.keys(see([j(1), j(2, { status: "done", finishedAt: T - 90_000 + 900 })]).more), [], "nobody without a job"); const bad = see([j(1), j(2, { status: "failed", finishedAt: T - 5000, error: "No" })]); assert.equal(bad.st["Developer#2"].st, "error", "but who failed, while it is told");
+  const bad = see([j(1), j(2, { status: "failed", finishedAt: T - 5000, error: "No" })]); assert.equal(bad.st["Developer#2"].st, "error", "but who failed, while it is told");
   const mine = active([j(1), j(2)]).map((b) => (b.id === "Developer" ? { ...b, people: { 2: "Bobby" } } : b)); assert.equal(see([j(1), j(2)], undefined, mine).people.find((x) => x.of)!.person, "Bobby");
   const early = task({ status: "failed", startedAt: null, finishedAt: T - 5000, error: "No folder" }); assert.equal(st(bot(), [early]).st, "error", "a job that never began is told too");
+});
+test("one more person comes with a job, stays a while after it and goes; how it comes and goes is always the same", () => {
+  const bots = Array.from({ length: 40 }, (_, i) => `b${i}`), ids = bots.map((id) => `${id}#2`), by = ids.filter(drives); assert.ok(by.length > 10 && by.length < 30, `some drive, some don't: ${by.length} of 40`); assert.deepEqual(ids.filter(drives), by);
+  const car = by[0].slice(0, -2), foot = ids.find((x) => !drives(x))!.slice(0, -2);
+  const see = (id: string, ago: number, o: Partial<Task> = {}, n = 0) => { const b = bot({ id, active: 1 }), l = [task({ bot: id, startedAt: T - 9e6 }), task({ id: 2, bot: id, startedAt: T - 8e6, status: "done", finishedAt: T - ago, ...o })], d = data([b], l, { staff: n }), v = staff([b], d); return { v, d, there: v.people.length > 1 }; };
+  assert.deepEqual([see(car, UP_AFTER - 1).there, see(car, UP_AFTER + 1).there, see(foot, UP_AFTER + 1).there, see(foot, HOME_AFTER + 1).there], [true, false, true, false]);
+  assert.equal(see(foot, UP_AFTER + 1, { status: "cancelled" }).there, true); assert.equal(see(car, UP_AFTER + 1, { status: "failed" }).v.st[`${car}#2`].st, "error", "who failed stays while it is told"); assert.equal(see(car, 3_600_001, { status: "failed" }).there, false);
+  const map = build("wide"), at = (ago: number) => { const { v } = see(foot, ago), seat = seating(v.people, map.seats); return places(v.people, v.st, seat, map.spots, {}, T)[`${foot}#2`]; }; assert.ok(at(UP_AFTER - 1).desk); assert.equal(at(UP_AFTER + 1).room, "lounge", "done: it rests there, not at its desk");
+  const many = Array.from({ length: DESKS }, (_, i) => bot({ id: `m${i}` })); assert.equal(staff(many, data(many, [task({ bot: "m0", startedAt: T - 9e6 }), task({ id: 2, bot: "m0", startedAt: T - 8e6, status: "done", finishedAt: T - 9000 })])).people.length, DESKS, "never in the place of a Bot");
 });
 test("no more people than desks: who has one keeps it, and the Bot tells the jobs left over", () => {
   const bots = [bot({ id: "a", active: 3 }), bot({ id: "b", active: 2 })], work = { a: jobs([task(), task({ id: 2 }), task({ id: 3 })], []), b: jobs([task({ id: 4, bot: "b" }), task({ id: 5, bot: "b" })], []) };

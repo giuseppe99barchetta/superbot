@@ -43,7 +43,7 @@ try {
   const p = await (await br.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "dark" })).newPage(); p.setDefaultTimeout(15000); p.on("pageerror", (e) => errors.push(String(e)));
   await p.goto(url); await p.locator("#login-password").fill(PASS); await p.locator("button.go").click(); await p.locator(".nav-item").first().waitFor(); const nav = p.locator(".nav-item", { hasText: "Office" });
   ok((await get("/api/state")).office === false && (await nav.count()) === 0, "off by default: not in the menu"); await send("PUT", "/api/settings", { office: true }); await nav.click(); await p.locator(".office .bot").first().waitFor(); ok(true, "turned on in Settings: it comes without a reload");
-  const seat = (name) => p.locator(".office .bot").filter({ has: p.locator(".nm", { hasText: name }) }), st = (name) => seat(name).getAttribute("data-st"), is = (name, want) => until(`${name}: ${want}`, async () => (await st(name)) === want);
+  const seat = (name) => p.locator(`.office li:not([data-id*="#"]) .bot`).filter({ has: p.locator(".nm", { hasText: name }) }), st = (name) => seat(name).getAttribute("data-st"), is = (name, want) => until(`${name}: ${want}`, async () => (await st(name)) === want);
   ok((await st("SuperBot")) === "idle", "nobody works: idle");
   // AC16: a tool, its end, a tool; then two at once
   const boss = await bot("SuperBot"), dev = await bot("Developer"), run = (await send("POST", `/api/bots/${boss.id}/messages`, { text: `Look at ${MARK}` })).id, n = (k) => until(`${k} activities`, () => told(run).length >= k && told(run));
@@ -55,7 +55,7 @@ try {
   step(8, run); await is("SuperBot", "completed");
   // A second task of the same Bot: one more person of it, with what that run does; it ends, and only the Bot is left
   const more = await delegate(boss.id, dev.id, "Write the exporter"), one = p.locator(`li[data-id="${dev.id}"] .bot`), other = p.locator(`li[data-id="${dev.id}#2"] .bot`), does = (l) => l.getAttribute("data-st"); await other.waitFor(); step(1, more); step(2, more); step(3, more); await until("each its own word", async () => (await does(other)) === "reading" && (await does(one)) === "testing"); ok(true, "two tasks of one Bot: two people, each with its own run's word"); if (shots) await p.screenshot({ path: `${shots}/real-two-1280-dark.png` });
-  for (const k of [4, 5, 6, 7, 8]) step(k, more); await other.waitFor({ state: "detached" }); ok((await does(one)) === "testing" && (await get("/api/bots")).length === 4, "it ends: that person goes, the Bot works on, and there was never another Bot");
+  for (const k of [4, 5, 6, 7, 8]) step(k, more); await until("its job is over", async () => ["completed", "idle"].includes(await does(other))); ok((await does(one)) === "testing" && (await get("/api/bots")).length === 4, "it ends: that person has done and stays a while, the Bot works on, and there was never another Bot");
   const answer = await until("the answer goes to who asked", async () => { const b = await bot("SuperBot"); return b.run !== run && b.run; }); for (let k = 1; k < 9; k++) step(k, answer); await is("SuperBot", "completed");
   // AC17
   const acts = lines.filter((l) => l.includes('"type":"activity"')); ok(acts.length > 6 && acts.every((l) => !l.includes(MARK) && Object.keys(JSON.parse(l)).sort().join() === "bot,does,run,since,task,type"), "an activity is a word and a time: no command, no path", acts); ok(!(await p.locator("#main").evaluate((e, m) => e.outerHTML.includes(m), MARK)), "nor is there any in the page");
