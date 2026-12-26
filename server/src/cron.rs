@@ -133,8 +133,9 @@ fn run_due(app: &Arc<App>, prune: bool) {
         if !r.enabled || r.last_run_at.is_some_and(|t| t / 60_000 == minute) || !matches(&r.cron, &now) {
             continue;
         }
-        app.db.routine_ran(&r.id, now.timestamp_millis());
-        fire(app, &r, &now, Start::Due);
+        if !fire(app, &r, &now, Start::Due) {
+            app.db.routine_ran(&r.id, now.timestamp_millis());
+        }
         app.push_routine(&r.bot_id, &r.id); // even if it was skipped: its next run is another one now
     }
     if seen != Some(minute) {
@@ -162,8 +163,8 @@ fn catch_up(app: &Arc<App>, routines: &[crate::db::Routine], from: i64, now: &ch
     let late: Vec<_> = routines.iter().filter_map(|r| Some((r, missed(r, from, minute)?))).collect();
     app.db.skip_runs(&late.iter().map(|(r, m)| (r.id.as_str(), m * 60_000)).collect::<Vec<_>>(), minute - 1);
     for (r, m) in late {
-        if minute - m <= CATCH_UP && !matches(&r.cron, now) && fire(app, r, now, Start::CatchUp) {
-            app.db.routine_ran(&r.id, now.timestamp_millis());
+        if minute - m <= CATCH_UP && !matches(&r.cron, now) {
+            fire(app, r, now, Start::CatchUp);
         }
         app.push_routine(&r.bot_id, &r.id);
     }
@@ -177,17 +178,18 @@ fn fire(app: &Arc<App>, r: &crate::db::Routine, now: &chrono::DateTime<Local>, s
         "clear" => app.db.open_cards(&r.bot_id, now.timestamp_millis()).is_empty(),
         _ => false,
     };
-    ready && run(app, r, start)
+    ready && run(app, r, start, Some(now.timestamp_millis()))
 }
 
-/// Starts a routine as its schedule does. False: the skipped run it was for is gone (see `Db::start_run`).
-pub fn run(app: &Arc<App>, r: &crate::db::Routine, start: Start) -> bool {
+/// Starts a routine as its schedule does; `at`: the check that found its time had come. False: the skipped run it was for is gone (see `Db::start_run`).
+pub fn run(app: &Arc<App>, r: &crate::db::Routine, start: Start, at: Option<i64>) -> bool {
     let is_report = r.instruction == "/superbot usage-report";
     let (text, status) = if is_report { (r.name.clone(), "done") } else { (format!("{}: {}", r.name, r.instruction), "queued") };
-    let Some(msg) = app.db.start_run(r, &text, status, start) else { return false };
+    let answer = is_report.then(|| report(app, &r.bot_id, crate::db::now()));
+    let Some((msg, answer)) = app.db.start_run(r, &text, status, answer.as_deref(), start, at) else { return false };
     app.push_message(&msg);
-    if is_report {
-        app.say(&r.bot_id, msg.id, &report(app, &r.bot_id, crate::db::now()), false);
+    if let Some(m) = answer {
+        app.push_message(&m);
     } else {
         app.enqueue(msg);
     }

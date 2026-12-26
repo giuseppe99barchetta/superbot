@@ -3415,7 +3415,9 @@ impl Db {
 
     /// A scheduled run: its message and its line in the history, together. For a skipped one, whoever comes first takes it:
     /// the routine and its last line are read again here, not from the caller's copy. None: there was nothing to run.
-    pub fn start_run(&self, r: &Routine, text: &str, status: &str, start: Start) -> Option<Message> {
+    /// `at` is noted as its last run and `answer`, one that needs no harness, is given in the same step: stopped halfway, it
+    /// would count as run without having been.
+    pub fn start_run(&self, r: &Routine, text: &str, status: &str, answer: Option<&str>, start: Start, at: Option<i64>) -> Option<(Message, Option<Message>)> {
         let mut c = self.c();
         let t = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
         let waits = "SELECT 1 FROM routines WHERE id = ?1 AND enabled AND (catch_up OR ?2)
@@ -3425,8 +3427,12 @@ impl Db {
         }
         let msg = insert_message(&t, &New { bot: &r.bot_id, role: "routine", text, status: Some(status), ..Default::default() }).unwrap();
         t.execute("INSERT INTO routine_runs (routine_id, origin, message_id, at) VALUES (?, 'cron', ?, ?)", params![r.id, msg.id, now()]).unwrap();
+        if let Some(at) = at {
+            t.execute("UPDATE routines SET last_run_at = ? WHERE id = ?", params![at, r.id]).unwrap();
+        }
+        let answer = answer.map(|a| add_bubble(&t, &r.bot_id, Some(msg.id), a, None, false).unwrap());
         t.commit().unwrap();
-        Some(msg)
+        Some((msg, answer))
     }
 
     /// The runs (routine, time in ms) that came while the server was off, and up to which minute that has been looked at:
@@ -4813,6 +4819,22 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
+    /// A server killed while a routine starts: it hasn't run, so the next check starts it, in the same minute too.
+    #[test]
+    fn a_routine_stopped_halfway_has_not_run() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        db.c().execute("INSERT INTO bots (id, name, color, shape, harness, created_at) VALUES ('b', 'B', '', '', 'claude', 1)", []).unwrap();
+        let r = db.add_routine("b", "n", "* * * * *", "i", "always");
+        let start = || db.start_run(&r, "t", "done", Some("report"), Start::Due, Some(7));
+        let left = || (db.routine(&r.id).unwrap().last_run_at, db.c().query_row("SELECT count(*) FROM messages", [], |r| r.get::<_, i64>(0)).unwrap());
+        db.c().execute_batch("CREATE TRIGGER cut BEFORE INSERT ON messages WHEN NEW.role = 'bot' BEGIN SELECT RAISE(ABORT, 'cut'); END").unwrap();
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(start)).is_err());
+        assert_eq!(left(), (None, 0));
+        db.c().execute_batch("DROP TRIGGER cut").unwrap();
+        let (msg, answer) = start().unwrap();
+        assert_eq!((left(), answer.unwrap().reply_to), ((Some(7), 2), Some(msg.id)));
+    }
+
     /// "Run now" and the catch-up take the same skipped run: one of them, in either order.
     #[test]
     fn a_skipped_run_starts_once() {
@@ -4826,7 +4848,7 @@ mod tests {
             db.skip_runs(&[(&id, 1)], 1);
             r
         };
-        let start = |r: &Routine, how| db.start_run(r, "t", "queued", how).is_some();
+        let start = |r: &Routine, how| db.start_run(r, "t", "queued", None, how, None).is_some();
         let r = skipped();
         assert_eq!([Start::RunNow, Start::CatchUp, Start::RunNow].map(|s| start(&r, s)), [true, false, false]);
         let r = skipped();

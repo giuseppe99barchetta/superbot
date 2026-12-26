@@ -1903,7 +1903,7 @@ async fn run_skipped(State(app): State<AppState>, Path(id): Path<String>) -> Res
     if !r.enabled {
         return Err(ApiError(StatusCode::CONFLICT, "Routine paused".into()));
     }
-    if !cron::run(&app, &r, db::Start::RunNow) {
+    if !cron::run(&app, &r, db::Start::RunNow, None) {
         return Err(ApiError(StatusCode::CONFLICT, "No skipped run to start: it ran already".into()));
     }
     app.push_routine(&r.bot_id, &id);
