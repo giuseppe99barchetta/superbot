@@ -211,10 +211,10 @@ export class Stage {
     for (const { t, img, x, y } of stands) all.push({ y, f: () => { r(x + 2, y - 1, img.width - 4, 2, "#1b182430"); put(img, x, y - img.height); if (t.is === "#quota") r(t.x + 5, t.y - 4 - left, 8, left, left > 2 ? "#7fe3f2" : left > 1 ? "#ffc55c" : "#ff6b6b"); if (t.name === "feeder" && s.cats === "eat") for (const b of [2, 24]) { r(x + b, y - 6, 8, 2, "#b9773f"); r(x + b + 2, y - 6, 2, 1, "#e0a066"); } if (t.seat) this.#desk(t.seat, owner.get(t.seat)!, lit, beat, put, r); } });
     for (const seat of map.seats) { const w = owner.get(seat); if (w && this.cast !== "none" && (w.at !== seat || w.path)) all.push({ y: seat.y - 1, f: () => put(furn("chair"), seat.x - 9, seat.y - 19) }); }
     for (const c of this.cars.values()) all.push({ y: c.y, f: () => { r(c.x - 18, c.y - 2, 36, 3, "#1b182455"); put(car(c.color, c.out && !!c.path), c.x - 20, c.y - 19); } });
-    if (s.cats) for (const t of this.#toys) { const on = this.cats.some((c) => c.toy === t && !c.path), k = on ? (beat >> 1) % 4 : 0; all.push({ y: t.at.y + 5, f: () => put(toy(t.name, k % 2), t.at.x - 20 - [0, 1, 3, 1][k], t.at.y - 7) }); }
+    if (s.cats) for (const t of this.#toys) { const on = this.cats.some((c) => c.toy === t && !c.path), k = on ? (beat >> 1) % 4 : 0; all.push({ y: t.at.y + 5, f: () => put(this.#under(toy(t.name, k % 2), t.at.x - 20 - [0, 1, 3, 1][k], t.at.y - 7, walkers), t.at.x - 20 - [0, 1, 3, 1][k], t.at.y - 7) }); }
     this.cats.forEach((c, i) => { const does = c.path ? "walk" : c.does, goes = c.path?.find(([x]) => Math.abs(x - c.x) > 0.5), flip = goes ? goes[0] > c.x : does === "eat" && !i; // the first one eats from the left
       const turn = (beat + i * 3) >> 1, frame = does === "sit" ? +((turn >> 2) % 3 === 0) : does === "walk" || does === "eat" || does === "play" ? turn % 2 : 0;
-      all.push({ y: c.y + 4, f: () => put(cat(i, does, frame, flip), c.x - 11, c.y - 14) }); });
+      all.push({ y: c.y + 4, f: () => put(this.#under(cat(i, does, frame, flip), c.x - 11, c.y - 14, walkers), c.x - 11, c.y - 14) }); });
     for (const w of walkers) { this.#pose(w, beat); all.push({ y: w.y + (w.at.z && !w.path ? 6 : 0), f: () => { if (w.path || !w.at.desk) r(w.x - 8, w.y - 1, 16, 3, "#1b182440"); g.globalAlpha = near(w) ? 1 : .35; put(w.spr!, w.x - 16, w.top - FEET); g.globalAlpha = 1; } }); }
     all.sort((a, b) => a.y - b.y).forEach((x) => x.f());
     if (dark) this.#night(owner, dark);
@@ -239,6 +239,14 @@ export class Stage {
     for (const w of walkers) this.#air(w, beat, r);
     this.#lines(beat, r);
     for (const f of this.#flights) this.#drone(f, beat, put, r);
+  }
+  /** A cat or a toy without what would cover somebody: people come first. */
+  #under(img: Pic, x: number, y: number, people: Walker[]): Pic {
+    const X = Math.round(x), Y = Math.round(y), over = people.map((w) => ({ spr: w.spr!, dx: Math.round(w.x - 16) - X, dy: Math.round(w.top - FEET) - Y })).filter(({ spr, dx, dy }) => dx < img.width && dy < img.height && dx + spr.width > 0 && dy + spr.height > 0);
+    if (!over.length) return img;
+    const cut = canvas(img.width, img.height), g = cut.getContext("2d")!; g.drawImage(img, 0, 0); g.globalCompositeOperation = "destination-out";
+    for (const { spr, dx, dy } of over) g.drawImage(spr, dx, dy);
+    return cut;
   }
   /** The big piece of a season is wider than the plant it stands for, and comes forward. */
   #stand(t: Building["things"][number]): Stand {

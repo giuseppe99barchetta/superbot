@@ -148,10 +148,10 @@ const { chromium } = await import(process.env.PW ?? "playwright"); fs.mkdirSync(
 const WIDE = { width: 1440, height: 900 }, PHONE = { width: 390, height: 844 }; let br = await chromium.launch();
 /** Counts what the office draws, from outside: frames (one clear each), their cost, the drone's flights, screens that are lit. */
 const spy = () => {
-  const C = CanvasRenderingContext2D.prototype, { clearRect, drawImage } = C, raf = window.requestAnimationFrame, S = (window.spy = { frames: 0, ms: [], drone: [], people: [] });
+  const C = CanvasRenderingContext2D.prototype, { clearRect, drawImage } = C, raf = window.requestAnimationFrame, S = (window.spy = { frames: 0, ms: [], drone: [], people: [], cats: [] });
   const main = (c) => c.canvas.parentElement?.classList.contains("of-world");
-  C.clearRect = function (...a) { if (main(this)) { S.frames++; S.drone.push(null); S.people = []; } return clearRect.apply(this, a); };
-  C.drawImage = function (i, ...a) { if (main(this) && i.width === 24 && i.height === 12) S.drone[S.drone.length - 1] = [a[0] + 22, performance.now() | 0, a[1] + 46, Object.fromEntries([...document.querySelectorAll(".office li[data-id]")].map((e) => [e.dataset.id, ["--x", "--y"].map((k) => +e.style.getPropertyValue(k))]))]; if (main(this) && a.length === 2 && i.width === 32) S.people.push(i); return drawImage.apply(this, [i, ...a]); };
+  C.clearRect = function (...a) { if (main(this)) { S.frames++; S.drone.push(null); S.people = []; S.cats = []; } return clearRect.apply(this, a); };
+  C.drawImage = function (i, ...a) { if (main(this) && i.width === 24 && i.height === 12) S.drone[S.drone.length - 1] = [a[0] + 22, performance.now() | 0, a[1] + 46, Object.fromEntries([...document.querySelectorAll(".office li[data-id]")].map((e) => [e.dataset.id, ["--x", "--y"].map((k) => +e.style.getPropertyValue(k))]))]; if (main(this) && a.length === 2 && i.width === 32) S.people.push(i); if (main(this) && i.width === 22 && i.height === 15) S.cats.push([a[0], a[1]]); return drawImage.apply(this, [i, ...a]); };
   window.requestAnimationFrame = (f) => raf((t) => { const n = S.frames, t0 = performance.now(); f(t); if (S.frames > n) S.ms.push(performance.now() - t0); });
 };
 const enter = async (p) => { if (!(await p.locator(".office").count())) { const nav = p.locator(".nav-item", { hasText: "Office" }); await nav.waitFor(); await nav.click(); } await p.locator(".office .bot").first().waitFor(); };
@@ -986,7 +986,7 @@ G.cats = async () => { const on = `localStorage.setItem("officeCats", "on")`;
     await tool(p, "Cats"); await wait(300); ok(!(await box.count()) && (await drawn()) === bare, `${n}: off again, as before`); await end(); });
   // They walk to the bowl, and the drawing rests when they do. Not in the replay.
   { const { p, w, end } = await open("empty", WIDE, { init: `${on}; Math.random = () => window.luck ?? .4` }); w.feeder = { at: null }; w.send({ type: "settings" }); await wait(500); const rate = async (ms) => { const a = await frames(p); await wait(ms); return ((await frames(p)) - a) / (ms / 1000); };
-    const rest = await rate(2000); w.feeder = { at: Date.now() }; w.send({ type: "meal", at: w.feeder.at }); await wait(200); const walk = await rate(700); await wait(6000); const eat = await rate(2000); ok(rest <= 3 && walk > 4 && walk < 14 && eat > 4 && eat < 10, "cats: 2 frames a second at rest, 10 walking, 8 eating", [rest, walk, eat]);
+    const rest = await rate(2000); w.feeder = { at: Date.now() }; w.send({ type: "meal", at: w.feeder.at }); await wait(200); const walk = await rate(700); const at = () => p.evaluate(() => JSON.stringify(spy.cats)), late = Date.now() + 20_000; let was, now = await at(); do { was = now; await wait(500); now = await at(); } while (was !== now && Date.now() < late); ok(was === now, "cats: both get to the bowls"); const eat = await rate(2000); ok(rest <= 3 && walk > 4 && walk < 14 && eat > 4 && eat < 10, "cats: 2 frames a second at rest, 10 walking, 8 eating", [rest, walk, eat]);
     w.feeder = null; w.send({ type: "settings" }); await p.evaluate(() => (window.luck = .1)); await tool(p, "Cats"); await tool(p, "Cats"); await wait(300); const play = await rate(2000); ok(play > 4 && play < 10, "cats: 8 with one that plays", play);
     await p.locator("#of-back").click(); await p.locator(".of-past").waitFor(); await wait(400); ok(!(await p.locator('li[data-thing="#cats"]').count()), "cats: not looking back"); await end(); }
   // Settings: the token is shown once, and it is nowhere once hidden.
