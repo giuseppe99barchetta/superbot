@@ -1,6 +1,6 @@
 // The only file of the Office (ADR 0030) that touches the canvas and time. It draws the whole office at 1:1; pan and zoom are CSS, so moving the view draws nothing.
 // Frames per second: 30 while somebody walks or a drone flies, 8 while somebody works, 2 with everybody idle, 0 when hidden, asleep, offline or saving power.
-import { cached, canvas, car, drone, envelope, FEET, folder, furn, grid, mix, person, pouf, screen, solid, sprite, type Arms, type Eyes, type Face, type Paint, type Pic, type Pose } from "./officeart.ts";
+import { cached, canvas, car, drone, envelope, FEET, folder, furn, grid, mix, person, pouf, robot, screen, solid, sprite, type Arms, type Eyes, type Face, type Paint, type Pic, type Pose } from "./officeart.ts";
 import { boardOf, build, EDGE, paintBuilding, paintWindow, route, sag, sizeOf, strung, windowsOf, type Building, type Kind, type Light, type Place, type Seat } from "./officemap.ts";
 import { bulb, BULB, DECOR, outside, type Look, type Shine } from "./officeseason.ts";
 import { deptOf, drives, places, resting, seating, type Link, type Body, type State, type Status } from "./office.ts";
@@ -55,6 +55,7 @@ export class Stage {
   /** Not live: it stays as it is. */ still = false;
   /** Nobody can see it. */ #asleep = false;
   set asleep(v: boolean) { if (v !== this.#asleep) { this.#asleep = v; this.kick(); } }
+  /** Who is drawn: people, robots that stay at their desk, or nobody. */ cast: "people" | "robots" | "none" = "people";
   links = false; pick: string | null = null;
 
   el: HTMLCanvasElement; #onmove: () => void;
@@ -69,25 +70,27 @@ export class Stage {
   /** New data. `live`: it happened while you watch, so people walk; otherwise they are already there. */
   set(s: Scene, live: boolean) {
     this.#s = s; this.#seat = seating(s.people, this.map.seats, this.#seat); this.#at = places(s.people, s.st, this.#seat, this.map.spots, this.#at, s.t);
-    const walk = live && !this.calm && !this.#asleep && !document.hidden;
+    const desks = this.cast !== "people"; // nobody comes or goes: everybody is at its desk, a robot at the table only for a meeting
+    if (desks) { this.cars.clear(); for (const b of s.people) if (this.#seat[b.id] && !(this.cast === "robots" && ["speaking", "meeting"].includes(s.st[b.id].st))) this.#at[b.id] = this.#seat[b.id]; }
+    const walk = live && !this.calm && !this.#asleep && !document.hidden, feet = walk && !desks;
     if (!walk) this.#flights = []; // nothing stays in mid-air
-    const act = walk && !s.past, extra = (b: Body) => !!b.of && !b.stays;
+    const act = feet && !s.past, extra = (b: Body) => !!b.of && !b.stays;
     if (!act) for (const c of this.cars.values()) { const [x, y] = c.stall.way.at(-1)!; Object.assign(c, { x, y, path: null }); }
     for (const [id, w] of this.who) if (!s.people.some((b) => b.id === id) && !(act && w.gone)) { if (act && extra(w.b)) this.#leave(id, w); else this.who.delete(id); }
     for (const [id, c] of this.cars) if (!this.who.has(id) && !c.path) this.cars.delete(id);
     s.people.forEach((b, i) => {
       const to = this.#at[b.id], w = this.who.get(b.id);
       if (!w) {
-        const c = extra(b) && drives(b.id) ? this.#park(b, act) : undefined, from = !act || !extra(b) ? undefined : c?.stall ?? this.#sofa();
+        const c = !desks && extra(b) && drives(b.id) ? this.#park(b, act) : undefined, from = !act || !extra(b) ? undefined : c?.stall ?? this.#sofa();
         return void this.who.set(b.id, { b, at: to, x: (from ?? to).x, y: (from ?? to).y, band: to.band, path: from ? route(this.map, from, to) : null, rides: !!from && !!c, i, top: 0 });
       }
       w.b = b; w.gone = false;
-      if (!walk && w.path) Object.assign(w, { path: null, rides: false, x: to.x, y: to.y });
+      if (!feet && w.path) Object.assign(w, { path: null, rides: false, x: to.x, y: to.y });
       if (w.at === to) return;
       if (w.rides) return void Object.assign(w, { path: route(this.map, this.cars.get(b.id)!.stall, to), at: to, band: to.band });
-      Object.assign(w, walk ? { path: route(this.map, w.path ? { x: w.x, y: w.y, band: w.band } : w.at, to) } : { x: to.x, y: to.y }, { at: to, band: to.band });
+      Object.assign(w, feet ? { path: route(this.map, w.path ? { x: w.x, y: w.y, band: w.band } : w.at, to) } : { x: to.x, y: to.y }, { at: to, band: to.band });
     });
-    const key = JSON.stringify([s.light, s.night, Math.ceil((s.quota ?? 0) * 8), s.queue, s.mail, s.season, s.trophy, s.wires, [...s.team ?? "*"], this.calm, this.links, this.pick, s.people.map((b) => [b.id, b.name, b.color, b.shape, b.look, b.primary, s.st[b.id].st, s.st[b.id].on, this.#at[b.id].x, this.#at[b.id].y])]);
+    const key = JSON.stringify([this.cast, s.light, s.night, Math.ceil((s.quota ?? 0) * 8), s.queue, s.mail, s.season, s.trophy, s.wires, [...s.team ?? "*"], this.calm, this.links, this.pick, s.people.map((b) => [b.id, b.name, b.color, b.shape, b.look, b.primary, s.st[b.id].st, s.st[b.id].on, this.#at[b.id].x, this.#at[b.id].y])]);
     if (key !== this.#key) { this.#key = key; this.kick(); }
     this.#onmove();
   }
@@ -146,6 +149,7 @@ export class Stage {
     const s = this.#st(w), o: Pose = { gear: deptOf(w.b), lead: w.b.primary, off: s === "offline" };
     w.top = w.y;
     if (w.path) return void (w.spr = person(w.b, { ...o, face: w.face, step: beat % 4 }));
+    if (this.cast !== "people") return void (w.spr = robot(w.b, !resting(s) && s !== "error" && s !== "limited", s === "offline"));
     const [arms, eyes] = POSE[s], spot = w.at, slow = (beat + w.i * 3) >> 1;
     Object.assign(o, { face: spot.face, arms, eyes, beat: arms === "up" ? (slow >> 1) % 2 : slow % 2 });
     if (s === "idle") Object.assign(o, { beat: 0, eyes: spot.mug || spot.face === "back" ? "happy" : "sleep" }, spot.mug && { arms: "mug", beat: (slow >> 3) % 4 === 0 ? 1 : 0 });
@@ -157,7 +161,7 @@ export class Stage {
     const s = this.#s, g = this.#g, { map } = this;
     if (!s || !map) return;
     this.frames++; this.#move(dt);
-    const beat = this.calm ? 3 : Math.floor((performance.now() - this.#t0) / 125), key = `${map.kind}-${s.light}-${!!s.season}`, dark = LAMP[s.light], walkers = [...this.who.values()].filter((w) => !w.rides), near = (w: Walker) => !s.team || s.team.has(w.b.id);
+    const beat = this.calm ? 3 : Math.floor((performance.now() - this.#t0) / 125), key = `${map.kind}-${s.light}-${!!s.season}`, dark = LAMP[s.light], walkers = this.cast === "none" ? [] : [...this.who.values()].filter((w) => !w.rides), near = (w: Walker) => !s.team || s.team.has(w.b.id);
     if (this.#back.key !== key) this.#back = { key, img: paintBuilding(map, s.light, !!s.season) };
     const r: Paint = (x, y, w, h, c) => { g.fillStyle = c; g.fillRect(Math.round(x), Math.round(y), w, h); }, put: Put = (img, x, y) => g.drawImage(img, Math.round(x), Math.round(y));
     g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, this.el.width, this.el.height); g.drawImage(this.#back.img!, 0, 0); g.translate(EDGE, EDGE);
@@ -166,7 +170,7 @@ export class Stage {
     const board = boardOf(map.rooms.find((q) => q.id === "meeting")!), left = Math.ceil((s.quota ?? 0) * 8);
     s.queue.slice(0, 10).forEach((c, i) => { const x = board.x + 5 + (i % 5) * 13, y = board.y + (i > 4 ? 2 : 9); r(x, y, 10, 6, "#b9b4c2"); r(x, y, 10, 5, c); }); // the lower row first: on a phone the room's sign covers the other
     for (const { t, img, x, y } of stands) all.push({ y, f: () => { r(x + 2, y - 1, img.width - 4, 2, "#1b182430"); put(img, x, y - img.height); if (t.is === "#quota") r(t.x + 5, t.y - 4 - left, 8, left, left > 2 ? "#7fe3f2" : left > 1 ? "#ffc55c" : "#ff6b6b"); if (t.seat) this.#desk(t.seat, owner.get(t.seat)!, lit, beat, put, r); } });
-    for (const seat of map.seats) { const w = owner.get(seat); if (w && !off(seat) && (w.at !== seat || w.path)) all.push({ y: seat.y - 1, f: () => put(furn("chair"), seat.x - 9, seat.y - 19) }); }
+    for (const seat of map.seats) { const w = owner.get(seat); if (w && !off(seat) && this.cast !== "none" && (w.at !== seat || w.path)) all.push({ y: seat.y - 1, f: () => put(furn("chair"), seat.x - 9, seat.y - 19) }); }
     // The people of a Bot stand on a mat of its colour, and who rests has a seat of that colour: whose they are shows from afar.
     for (const [seat, w] of owner) if (w.b.stays) { r(seat.desk - 2, seat.top + 24, 48, 4, mix(w.b.color, "#1b1824", 0.3)); if (off(seat) && w.at.sit) all.push({ y: seat.rest!.y - 1, f: () => put(pouf(w.b.color), seat.rest!.x - 13, seat.rest!.y - 13) }); }
     for (const c of this.cars.values()) all.push({ y: c.y, f: () => { r(c.x - 18, c.y - 2, 36, 3, "#1b182455"); put(car(c.color, c.out && !!c.path), c.x - 20, c.y - 19); } });
@@ -182,6 +186,12 @@ export class Stage {
     if (s.season) this.#shine(stands, walkers, step, r);
     if (s.light === "night") this.#moon(r);
     for (const [seat, w, st] of lit) put(screen(st, beat + w.i), seat.desk + 23, seat.top - 13);
+    // without faces what a person would tell is on the desk: a red light, a battery
+    if (this.cast !== "people") for (const [seat, w] of owner) {
+      const st = this.#st(w), x = seat.desk, y = seat.top;
+      if (st === "error") { r(x + 1, y - 4, 5, 5, "#5c1c22"); r(x + 2, y - 5, 3, 5, "#ff6b6b"); }
+      if (st === "limited") { r(x + 27, y - 9, 12, 7, "#f4f1f7"); r(x + 39, y - 7, 2, 3, "#f4f1f7"); r(x + 28, y - 8, 10, 5, "#1b1824"); r(x + 29, y - 7, 2, 3, "#ffc55c"); }
+    }
     for (const [seat, w] of owner) if (s.mail.includes(w.b.id)) put(envelope(), seat.desk + 4, seat.top - 1); // after the dark, like the screens: it must be seen at night too
     // the screen lights the face, and only the face: a larger box would cut headphones and hair in two
     if (dark) for (const w of walkers) if (near(w) && !resting(this.#st(w)) && w.face !== "back") { const y = Math.round(w.top) - FEET; g.drawImage(w.spr!, 10, 16, 12, 9, Math.round(w.x) - 6, y + 16, 12, 9); }
@@ -230,7 +240,7 @@ export class Stage {
   }
   /** Small things in the air. Idle: grey z, no sign. The others belong to a real state. */
   #air(w: Walker, beat: number, r: Paint) {
-    if (w.path) return;
+    if (w.path || this.cast !== "people") return;
     const s = this.#st(w), x = Math.round(w.x), y = Math.round(w.y), b = (beat + w.i * 5) % 24;
     const z = (px: number, py: number, n: number, c: string) => { r(px, py, n, 1, c); for (let i = 1; i < n - 1; i++) r(px + n - 1 - i, py + i, 1, 1, c); r(px, py + n - 1, n, 1, c); };
     if (s === "idle" && !(w.b.stays && w.b.of) && !w.at.mug && w.at.face !== "back") { const k = b >> 3; z(x + 9, y - 33 - k, 3, "#8d8899"); if (k) z(x + 13, y - 38 - k, 4, "#aaa5b5"); }

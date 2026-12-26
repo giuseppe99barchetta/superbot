@@ -33,6 +33,7 @@
   import Notes from "./Notes.svelte";
   import OfficeLook from "./OfficeLook.svelte";
   import OfficeSay from "./OfficeSay.svelte";
+  import Avatar from "./Avatar.svelte";
   import QuestionCard from "./QuestionCard.svelte";
   import RunActs from "./RunActs.svelte";
   import SeeChanges from "./SeeChanges.svelte";
@@ -44,6 +45,8 @@
     const s = st[b.id].st, g = c.getContext("2d")!;
     g.clearRect(0, 0, 32, 32); g.drawImage(person(b, { gear: deptOf(b), lead: b.primary, eyes: POSE[s][1], off: s === "offline" }), 0, -4);
   };
+
+  const cast = $derived(store.cast === "people");
 
   // ---- A thing of the room ----
   let load = $state<LoadView | null>(null);
@@ -207,6 +210,7 @@
   }
 </script>
 
+{#snippet pic(x: Body)}{#if cast}<canvas width="32" height="32" aria-hidden="true" {@attach face(x)}></canvas>{:else}<span class="pic"><Avatar bot={{ name: x.name, color: x.color, shape: x.shape }} size={40} label={false} /></span>{/if}{/snippet}
 {#snippet mark(k: string)}{#if k !== "idle"}<svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(k)} /></svg>{/if}{/snippet}
 {#snippet to(x: Body)}<button type="button" class="lnk" onclick={() => store.openCard(x.id)}>{named(x)}</button>{/snippet}
 {#snippet follow(thread: number | null | undefined)}{@const f = thread == null ? null : flow(thread, d)}{#if f}<dt>Request</dt><dd><button type="button" class="lnk" onclick={() => store.openCard(cardOf(thread!))}><span class="sr-only">Follow it: </span>{f.said}</button></dd>{/if}{/snippet}
@@ -232,10 +236,10 @@
   {#if id === EVERYONE}
     <header><div><h2 id="card-t" tabindex="-1">Everyone</h2></div>{@render close()}</header>
     <ul class="all">
-      {#each everyone as x (x.id)}<li><button type="button" data-st={st[x.id].st} onclick={() => store.openCard(x.id)}><canvas width="32" height="32" aria-hidden="true" {@attach face(x)}></canvas><span><b>{called(x)}</b><small>{[inFull(st[x.id], d), ...st[x.id].others.map((o) => STATES[o][1])].join(", ")}</small></span>{@render mark(st[x.id].st)}</button></li>{/each}
+      {#each everyone as x (x.id)}<li><button type="button" data-st={st[x.id].st} onclick={() => store.openCard(x.id)}>{@render pic(x)}<span><b>{called(x)}</b><small>{[inFull(st[x.id], d), ...st[x.id].others.map((o) => STATES[o][1])].join(", ")}</small></span>{@render mark(st[x.id].st)}</button></li>{/each}
     </ul>
     {#if !gone}<p class="sr-only" role="status">{said}</p>{#if bad.length > 1 || kept}<div class="body">{@render clear()}</div>{/if}{/if}
-    {#if !gone && bots.some((x) => !x.person)}<div class="body"><p class="dim">Your Bots can have a person's name in here. Elsewhere nothing changes.</p><div><button type="button" class="btn" onclick={nameAll}>Give everyone a name</button></div></div>{/if}
+    {#if !gone && cast && bots.some((x) => !x.person)}<div class="body"><p class="dim">Your Bots can have a person's name in here. Elsewhere nothing changes.</p><div><button type="button" class="btn" onclick={nameAll}>Give everyone a name</button></div></div>{/if}
   {:else if thing}
     <header><div><h2 id="card-t" tabindex="-1">{thing.name}</h2></div>{@render close()}</header>
     <div class="body">
@@ -256,7 +260,7 @@
       {#if whole && !gone}<div><button type="button" class="btn" onclick={() => move("view", () => store.openThread(whole.id))}><Icon name="chat" />Open its chat</button></div>{/if}
     </div>
   {:else if b && me}
-    <header><canvas width="32" height="32" aria-hidden="true" {@attach face(me)}></canvas><div><h2 id="card-t" tabindex="-1">{called(me)}</h2><p>{ROOMS[deptOf(b)].name}</p></div>{#if !gone}<button type="button" class="btn-icon" aria-label="Open chat" title="Open chat" aria-disabled={hold.on} onclick={() => { if (!hold.on) move("view", () => store.openChat(b.id)); }}><Icon name="chat" /></button>{/if}{@render close()}</header>
+    <header>{@render pic(me)}<div><h2 id="card-t" tabindex="-1">{called(me)}</h2><p>{ROOMS[deptOf(b)].name}</p></div>{#if !gone}<button type="button" class="btn-icon" aria-label="Open chat" title="Open chat" aria-disabled={hold.on} onclick={() => { if (!hold.on) move("view", () => store.openChat(b.id)); }}><Icon name="chat" /></button>{/if}{@render close()}</header>
     <div class="body">
       <p class="now" data-st={s.st}>{@render mark(s.st)}{inFull(s, d)}{#if s.since}<span class="num">{shortly(d.t - s.since)}</span>{/if}</p>
       {#if s.error}<p class="msg err">{s.error}</p>{/if}
@@ -298,8 +302,8 @@
         {#if active}<dt>Last activity</dt><dd>{hhmm(active)}</dd>{/if}
       </dl>{/if}
       {#if !me.of && (gone || !fell.length)}{@render day()}{/if}
-      {#if !gone && !me.of}{#key own}<OfficeLook bot={b} />{/key}{/if}
-      {#if !gone && (!me.of || me.place)}<form class="nick" onsubmit={(e) => { e.preventDefault(); void rename(nick.trim()); }}>
+      {#if !gone && cast && !me.of}{#key own}<OfficeLook bot={b} />{/key}{/if}
+      {#if !gone && cast && (!me.of || me.place)}<form class="nick" onsubmit={(e) => { e.preventDefault(); void rename(nick.trim()); }}>
         <label for="of-nick">Name in the Office</label>
         <input class="input" id="of-nick" maxlength="40" autocomplete="off" placeholder="None" aria-invalid={!!refused} aria-describedby="of-nick-h" bind:value={nick} oninput={() => { refused = ""; }} />
         <button type="button" class="btn-icon" aria-label="Another name" title="Another name" onclick={() => rename(newName(taken()))}><Icon name="retry" /></button>
@@ -315,7 +319,7 @@
         <select class="input" value={picked.task} onchange={(e) => { handing = +e.currentTarget.value; }}>{#each over as j (j.key)}<option value={j.task}>{title(j)}, {hhmm(j.end!)}{j.st === "fail" ? ", failed" : ""}</option>{/each}</select></label>
       <div><h3 id="ho-to">To</h3><p class="dim" id="ho-d">Nothing is sent: you get a draft to finish and send.</p></div>
       <ul class="all" aria-labelledby="ho-to" aria-describedby="ho-d">
-        {#each bots.filter((x) => x.id !== id) as x (x.id)}{@const no = cant(x)}<li><button type="button" data-st={no ? undefined : st[x.id].st} aria-disabled={!!no} onclick={() => hand(x)}><canvas width="32" height="32" aria-hidden="true" {@attach face(x)}></canvas><span><b>{called(x)}</b><small>{no || inFull(st[x.id], d)}{store.draftOf(x.id).trim() ? ". Has a draft of yours" : ""}</small></span>{#if !no}<Icon name="right" />{/if}</button></li>{/each}
+        {#each bots.filter((x) => x.id !== id) as x (x.id)}{@const no = cant(x)}<li><button type="button" data-st={no ? undefined : st[x.id].st} aria-disabled={!!no} onclick={() => hand(x)}>{@render pic(x)}<span><b>{called(x)}</b><small>{no || inFull(st[x.id], d)}{store.draftOf(x.id).trim() ? ". Has a draft of yours" : ""}</small></span>{#if !no}<Icon name="right" />{/if}</button></li>{/each}
       </ul>
     </dialog>
     {/if}
@@ -326,7 +330,7 @@
   .of-card { position: absolute; top: 14px; right: 14px; width: min(340px, calc(100% - 28px)); max-height: calc(100% - 28px); overflow: auto; overscroll-behavior: contain; border-radius: var(--r-lg); background: var(--bg-raised); box-shadow: var(--float); cursor: default; user-select: text; -webkit-user-select: text; touch-action: pan-y; scrollbar-width: thin; animation: card-in var(--motion-enter) var(--motion-ease-out); }
   @keyframes card-in { from { opacity: 0; transform: translateY(var(--motion-shift)); } }
   header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 10px; padding: 14px 10px 10px 16px; background: var(--bg-raised); }
-  canvas { width: 40px; height: 40px; image-rendering: pixelated; flex: none; } header canvas { width: 48px; height: 48px; border-radius: var(--r-sm); background: var(--bg-sunken); }
+  canvas { width: 40px; height: 40px; image-rendering: pixelated; flex: none; } .pic { display: grid; flex: none; } header canvas { width: 48px; height: 48px; border-radius: var(--r-sm); background: var(--bg-sunken); }
   header div { flex: 1; min-width: 0; } h2 { margin: 0; font-size: var(--t-lg); font-weight: var(--w-bold); line-height: 1.2; overflow-wrap: anywhere; } h2:focus { outline: none; } header p { margin: 2px 0 0; font-size: var(--t-sm); color: var(--fg-dim); }
   .body, .acts { display: grid; grid-template-columns: minmax(0, 1fr); } .body { gap: 14px; padding: 2px 16px 18px; } .body > * { margin: 0; }
   .sign { width: 15px; height: 15px; fill: currentColor; flex: none; }

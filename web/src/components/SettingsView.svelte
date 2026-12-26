@@ -16,6 +16,7 @@
   import type { MeetingRules, Setting, SettingsView, Tools } from "../lib/types.ts";
   import type { IconName } from "../lib/icons.ts";
   import Avatar from "./Avatar.svelte";
+  import Characters from "./Characters.svelte";
   import Icon from "./Icon.svelte";
   import { tick } from "svelte";
   import { move } from "../lib/motion.ts";
@@ -245,13 +246,16 @@
         <label for="set-compact"><b>Compact layout</b><span>Reduce spacing between chats and messages.</span></label>
         <input type="checkbox" role="switch" id="set-compact" checked={store.compact} onchange={() => store.toggleDensity()} />
       </div>
-      <div class="field-switch">
-        <label for="set-motion"><b>Animations</b><span>Bots move while they work. Off also when your system asks for less motion.</span></label>
-        <input type="checkbox" role="switch" id="set-motion" checked={store.motion} onchange={(e) => store.setMotion(e.currentTarget.checked)} />
-      </div>
+      <Characters />
+      {#if store.cast === "people"}
       <div class="field-switch">
         <label for="set-people"><b>People instead of robots</b><span>Each Bot has the face of its person in the Office, with the look chosen there. On this device.</span></label>
         <input type="checkbox" role="switch" id="set-people" checked={store.avatars === "people"} onchange={(e) => store.setAvatars(e.currentTarget.checked ? "people" : "robots")} />
+      </div>
+      {/if}
+      <div class="field-switch">
+        <label for="set-motion"><b>Animations</b><span>Bots move while they work. Off also when your system asks for less motion.</span></label>
+        <input type="checkbox" role="switch" id="set-motion" checked={store.motion} onchange={(e) => store.setMotion(e.currentTarget.checked)} />
       </div>
       {#if store.password}{@render serverPart(office)}{/if}
       {#if !store.phone}
@@ -457,7 +461,7 @@
 {#snippet office()}
   {@const s = setting("office")}
   {#if s}<div class="field-switch">
-    <label for="set-office"><b>Office</b><span>Your Bots as people in a small office, doing what they really do now. In the menu of every device. It only shows, and uses no tokens.</span>{@render note(s)}</label>
+    <label for="set-office"><b>Office</b><span>Your Bots in a small office, doing what they really do now. In the menu of every device. It only shows, and uses no tokens.</span>{@render note(s)}</label>
     <input type="checkbox" role="switch" id="set-office" checked={!!s.value} onchange={(e) => save(s, e.currentTarget.checked, e.currentTarget)} />
   </div>{/if}
   {@const full = setting("office_staff")}{@const per = setting("max_workers_per_bot")?.value}{@const all = setting("max_workers")?.value}

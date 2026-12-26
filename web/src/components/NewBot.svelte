@@ -65,6 +65,7 @@
           <!-- svelte-ignore a11y_autofocus -->
           <input bind:value={name} autofocus maxlength="40" autocomplete="off" placeholder="e.g. Writer" required />
         </label>
+        {#if store.cast !== "none"}
         <fieldset><legend>Look</legend>
           <div class="nb-shapes">
             {#each Object.keys(SHAPES) as s (s)}
@@ -72,6 +73,7 @@
             {/each}
           </div>
         </fieldset>
+        {/if}
         <fieldset><legend>Color</legend>
           <div class="nb-colors">
             {#each COLORS as c, i (c)}

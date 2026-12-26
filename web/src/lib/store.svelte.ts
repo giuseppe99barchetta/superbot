@@ -379,6 +379,11 @@ export class Store {
   /** What stands for a Bot, on this device: only Avatar.svelte reads it. */
   avatars = $state<"robots" | "people">(ls.get("avatars") === "people" ? "people" : "robots");
   setAvatars(v: "robots" | "people") { this.avatars = v; ls.set("avatars", v === "robots" ? null : v); }
+  /** Who you see for each Bot, on this device. Anything but "people" wins over `avatars`. */
+  cast = $state<"people" | "robots" | "none">((["robots", "none"] as const).find((x) => x === ls.get("cast")) ?? "people");
+  setCast(c: "people" | "robots" | "none") { this.cast = c; ls.set("cast", c === "people" ? null : c); }
+  /** The full staff is people who rest: outside "people" only who works is there. */
+  get fullStaff() { return this.cast === "people" ? this.staff : 0; }
   /** The Office's choices, for this device only. */
   officeNames = $state(ls.get("officeNames") !== "off");
   setOfficeNames(on: boolean) { this.officeNames = on; ls.set("officeNames", on ? null : "off"); }

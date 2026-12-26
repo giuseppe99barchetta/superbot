@@ -5,7 +5,7 @@
   import { MediaQuery } from "svelte/reactivity";
   import { store, botState, EVERYONE } from "../lib/store.svelte.ts";
   import { at, jobs, merge, type Job } from "../lib/bridge.ts";
-  import { bubble, chatRuns, deptOf, failures, lasting, links, named, needs, news, noteRun, passage, resting, staff, turned, urgent, wake, whose, type Body, type Crew, type Data, type Marks, type Status, type Talk, type View, STATES } from "../lib/office.ts";
+  import { bubble, chatRuns, deptOf, failures, lasting, links, named, needs, news, noteRun, passage, resting, staff, turned, urgent, wake, whose, type Body, type Crew, type Data, type Marks, type Status, type Talk, type View, STATES, unnamed } from "../lib/office.ts";
   import { season } from "../lib/officeseason.ts";
   import { due, things, tightest, trophy } from "../lib/officethings.ts";
   import { flow, threadOf } from "../lib/officeflow.ts";
@@ -56,7 +56,7 @@
   let has: Crew | undefined, places: Record<string, number> | undefined; // who had which job a moment ago, and who did which: it stays with them
   const live = $derived.by((): View => {
     void clock;
-    const d: Data = { bots: store.bots, tasks: store.board ?? [], now, doing: store.doing, harnesses: store.harnesses, paused: store.paused, talk, staff: store.staff, t: Date.now() }, n = store.night?.now, on = n?.state === "working" || n?.state === "testing", job = d.tasks.find((k) => k.id === n?.taskId), team = staff(bots, d, has, places), who = whose(team);
+    const d: Data = { bots: store.bots, tasks: store.board ?? [], now, doing: store.doing, harnesses: store.harnesses, paused: store.paused, talk, staff: store.fullStaff, t: Date.now() }, n = store.night?.now, on = n?.state === "working" || n?.state === "testing", job = d.tasks.find((k) => k.id === n?.taskId), team = staff(bots, d, has, places), who = whose(team);
     if (loaded) ({ crew: has, held: places } = team); // before the jobs are read nobody has one, and that is no news
     return { d, bots, ...team, wires: links(now, d.tasks, bots, who), night: on ? { bot: job ? who(job.bot, job.id) : null, title: job?.title || (n!.jobId ? `Job #${n!.jobId}` : "") } : null };
   });
@@ -65,7 +65,7 @@
   // Looking back (ADR 0034): the same scene at a past time. It can't be taken for now: "Replay" stays on show, and nothing in it acts.
   let wall = $state(false); // for a second monitor: see "Wall mode"
   let replay = $state(false), then = $state.raw<View | null>(null), playing = $state(false);
-  const view = $derived(then ?? seen), held = $derived(frozen && !then);
+  const view = $derived.by(() => { const v = then ?? seen; return v && store.cast !== "people" ? unnamed(v) : v; }), held = $derived(frozen && !then);
   function toLive() {
     replay = false; then = null;
     void tick().then(() => { if (document.activeElement === document.body) document.getElementById("of-back")?.focus({ preventScroll: true }); });
@@ -103,7 +103,7 @@
   /** Names and bubbles follow the people: written by hand, 30 times a second while somebody walks. */
   function place() {
     if (!box || !cam) return;
-    const small = cam.s < 1.7, tiny = cam.s < 1.2, crowd = !!store.staff;
+    const small = cam.s < 1.7, tiny = cam.s < 1.2, crowd = !!store.fullStaff;
     box.toggleAttribute("data-small", small); box.toggleAttribute("data-tiny", tiny);
     const all = [...(stage?.who.values() ?? [])], home = (id: string) => { const w = stage!.who.get(id); return !w || !!w.at.desk; };
     // Who rests of the full staff has no name on show, unless the Bot itself is elsewhere: then the first of them says whose people they are.
@@ -142,7 +142,7 @@
     size.observe(box!);
     return () => { off.abort(); size.disconnect(); s.destroy(); stage = cam = undefined; };
   });
-  const plan = $derived(view ? JSON.stringify(needs(view.people.filter((x) => (x.place ?? 1) <= store.staff))) : undefined); // as text: the same desks build nothing again. Who comes only with a job takes a free desk: a new building would undo your zoom
+  const plan = $derived(view ? JSON.stringify(needs(view.people.filter((x) => (x.place ?? 1) <= store.fullStaff))) : undefined); // as text: the same desks build nothing again. Who comes only with a job takes a free desk: a new building would undo your zoom
   let laid: string | undefined;
   function lay(kind: Building["kind"]) { laid = plan; stage!.layout(kind, plan ? JSON.parse(plan) : undefined); fresh = true; map = stage!.map; cam!.fit(wall); if (store.peek && store.peek !== EVERYONE) cam!.look(holder ?? store.peek); }
   $effect(() => { if (plan !== laid) untrack(() => { if (map) lay(map.kind); }); }); // before the next one: people go to desks that are there
@@ -156,6 +156,7 @@
     if (!stage || !map) return;
     Object.assign(stage, { still: held, calm: rests, links: lines || !!request, pick: request ? null : store.peek });
     if (!view) return;
+    if (stage.cast !== store.cast) { stage.cast = store.cast; fresh = true; } // a change of characters is there at once
     stage.set({ people: view.people, st: view.st, wires, team: holder ? lit : undefined, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past || wall ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, mail, season: store.officeTree ? season(view.d.t)?.look ?? null : null, trophy: trophy(miles, view.d.t), past: !!view.past }, !fresh && (!view.past || view.past.walk));
     // A passage is shown once, and only if it happened while you were looking.
     if (view.past) { if (view.past.walk && !fresh && view.d.t !== flown) for (const m of view.past.moves) { const way = passage(m, view.d.tasks, whose(view)); if (way) stage.fly(...way); } flown = view.d.t; }
@@ -187,7 +188,7 @@
   $effect(() => {
     if (!seen) return;
     const { people, st } = seen, old = told, next = (told = Object.fromEntries(people.map((b) => [b.id, st[b.id].st === "waiting_user" ? "needs you" : st[b.id].st === "error" ? "failed" : ""])));
-    if (old && people.some((b) => next[b.id] !== (old[b.id] ?? ""))) said = people.filter((b) => next[b.id] && next[b.id] !== old[b.id]).map((b) => `${named(b)} ${next[b.id]}`).join(", ");
+    if (old && people.some((b) => next[b.id] !== (old[b.id] ?? ""))) said = people.filter((b) => next[b.id] && next[b.id] !== old[b.id]).map((b) => `${store.cast === "people" ? named(b) : b.name} ${next[b.id]}`).join(", ");
   });
   // The two sounds, if they are on: only for what happens while you are here. After a gap, a reload or a hidden page what is already there is no news.
   let marks: Marks | undefined;
@@ -322,7 +323,7 @@
     {#if failed.length}<button type="button" class="btn of-need" title="Failed in the last 24 hours" onclick={() => next(fell)}><span class="dot" data-fail aria-hidden="true"></span><span>{failed.length} failed</span></button>{/if}
     {#if map?.kind === "wide"}{@render tools()}{/if}
   </header>{/if}
-  <div class="of-stage" data-light={light} class:is-lost={offline && !then} class:is-past={!!then} data-nameless={store.officeNames ? undefined : ""} data-crowd={store.staff ? "" : undefined} bind:this={box}>
+  <div class="of-stage" data-light={light} class:is-lost={offline && !then} class:is-past={!!then} data-nameless={store.officeNames ? undefined : ""} data-cast={store.cast} data-crowd={store.fullStaff ? "" : undefined} bind:this={box}>
     <div class="of-world" bind:this={world}>
       <canvas bind:this={cv} aria-hidden="true"></canvas>
       <div aria-hidden="true">{#each map?.rooms ?? [] as r (r.id)}<span class="of-sign" data-room={r.id} style:--x={r.X + EDGE + (r.X ? 3 : 0)} style:--y={r.Y + EDGE}>{r.name}</span>{/each}</div>
@@ -336,7 +337,7 @@
         {#each (map && view?.people) || [] as b (b.id)}{@const s = view!.st[b.id]}{@const quiet = !!b.stays && !!b.of && resting(s.st)}{@const word = quiet ? "" : bubble(s, view!.d)}{@const long = lasting(s, view!.d.t)}
           <li data-id={b.id} class:is-over={over === b.id} class:is-team={lit.has(b.id)} {@attach (el) => { li[b.id] = el; untrack(place); return () => { delete li[b.id]; }; }}>
             <svelte:element this={wall ? "div" : "button"} type={wall ? undefined : "button"} class="bot" data-st={s.st} aria-expanded={wall ? undefined : store.peek === b.id}>
-              <span class="nm">{#if b.person}{@const [first, ...more] = b.person.split(" ")}<b>{first}{#if more.length}<span class="more">{" "}{more.join(" ")}</span>{/if}</b>{/if}<span>{b.name}<span class="sr-only">, </span></span></span>
+              <span class="nm">{#if b.person && store.cast === "people"}{@const [first, ...more] = b.person.split(" ")}<b>{first}{#if more.length}<span class="more">{" "}{more.join(" ")}</span>{/if}</b>{/if}<span>{b.name}<span class="sr-only">, </span></span></span>
               <span class="bub-wrap">{#if word}<span class="bub"><svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(s.st)} /></svg><span><b>{word}</b>{#if long}{" "}<span class="long">{long}</span>{/if}</span>
                 {#each s.others.slice(0, s.others.length > 2 ? 1 : 2) as o, i (i)}<svg class="sign" viewBox="0 0 9 9" aria-hidden="true"><path d={sign(o)} /></svg><b>{STATES[o][0]}</b>{/each}
                 {#if s.others.length > 2}<span class="num">+{s.others.length - 1}</span>{/if}</span>{/if}</span>
@@ -410,6 +411,7 @@
   /* Names put away (View menu): only out of sight, the button is still called by them; the one you reach or tap shows its own. */
   /* The same for who rests of the full staff: who works stands out, and the Bot itself always has its name and role. */
   .of-stage[data-nameless] .bot:not(:focus-visible, [aria-expanded="true"]) .nm, li:global([data-quiet]) .bot:not(:hover, :focus-visible, [aria-expanded="true"]) .nm { width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); }
+  [data-cast="none"] .bub-wrap { translate: 0 calc(14px * var(--s)); } /* no head to stay clear of */
   .bub-wrap { position: absolute; left: 0; right: 0; top: 0; height: 0; filter: drop-shadow(0 1px 0 color-mix(in srgb, var(--ink) 50%, transparent)); }
   .bub { --bb: var(--paper); --bi: var(--ink); position: absolute; left: 50%; bottom: 0; translate: -50% 0; display: grid; grid-template-columns: auto auto; align-items: center; column-gap: 5px; justify-items: start; line-height: 16px; padding: 3px 7px 7px; font-size: var(--t-xs); font-weight: var(--w-semi); white-space: nowrap; color: var(--bi); background: var(--bb);
     clip-path: polygon(3px 0, calc(100% - 3px) 0, calc(100% - 3px) 3px, 100% 3px, 100% calc(100% - 7px), calc(100% - 3px) calc(100% - 7px), calc(100% - 3px) calc(100% - 4px), calc(50% + 4px) calc(100% - 4px), calc(50% + 4px) 100%, 50% 100%, 50% calc(100% - 4px), 3px calc(100% - 4px), 3px calc(100% - 7px), 0 calc(100% - 7px), 0 3px, 3px 3px); }

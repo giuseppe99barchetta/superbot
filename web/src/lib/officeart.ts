@@ -1,6 +1,7 @@
 // All the pictures of the Office (ADR 0030), drawn by this code: original, no image files, nobody real. World pixels, one cell = 16.
 // Its colours are the drawing's own, not the interface's: they don't come from tokens.css.
 // `sprite` paints on a small grid, adds the outline by itself and gives a canvas. Everything is cached by key.
+import { shapeOf } from "./botshape.ts";
 export type Paint = (x: number, y: number, w: number, h: number, c: string) => void;
 export type Look = { id: string; color: string; shape: string; /** What the user chose, `gem.3`: a haircut and the place of a pair in TONES. */ look?: string | null };
 export type Face = "front" | "back" | "left" | "right";
@@ -112,6 +113,22 @@ export function person(look: Look, { arms = "rest", beat = 0, step = -1, face = 
       else { const w = step === 0 ? 1 : step === 2 ? -1 : 0; arm(9, ay, 4 + w); arm(21, ay, 4 - w); }
       if (arms === "mug") { r(17, ay - beat * 2, 4, 4, "#f4efe6"); r(17, ay - beat * 2, 4, 1, "#7a4a35"); r(21, ay + 1 - beat * 2, 1, 2, "#f4efe6"); }
     }, mix(base, "#120e1a", 0.8));
+  });
+}
+/** The Bot's robot, on the same grid as a person: no arms, no closed eyes, no mood. `lit`: at work. */
+const HEADS: Record<string, [x: number, y: number, w: number, h: number, cut: number]> = { round: [8, 11, 16, 15, 3], box: [8, 11, 16, 14, 1], wide: [6, 13, 20, 12, 3], tv: [8, 11, 16, 14, 0], dome: [8, 11, 16, 15, 4] };
+export function robot({ color, shape }: Pick<Look, "color" | "shape">, lit: boolean, off = false): Pic {
+  const [head, eyes] = shapeOf(shape), [x, y, w, h, n] = HEADS[head];
+  return cached(["robot", color, head, eyes, lit, off].join(), () => {
+    const hi = mix(color, "#ffffff", 0.34), sh = mix(color, "#2a1f4a", 0.26), dk = mix(color, "#1b1230", 0.55), eye = off ? "#3b3747" : lit ? "#f7f2ea" : "#a9a4b6";
+    return sprite(W, H, (r) => {
+      r(15, y - 4, 2, 4, sh); r(14, y - 7, 4, 3, lit ? color : "#8d8899");
+      for (let j = 0; j < h; j++) { const c = Math.max(0, n - j, head === "dome" ? 0 : n - (h - 1 - j)); r(x + c, y + j, w - 2 * c, 1, color); r(x + w - 2 - c, y + j, 2, 1, sh); }
+      r(x + n + 1, y + 1, 4, 1, hi);
+      r(10, y + 4, 12, 7, INK);
+      if (eyes === "bar") r(12, y + 7, 8, 1, eye); else for (const e of [12, 18]) r(e, y + (eyes === "pill" ? 5 : 6), 2, eyes === "pill" ? 4 : eyes === "big" ? 3 : 2, eye);
+      r(11, 27, 10, 8, sh); r(12, 28, 7, 5, color); r(9, 35, 14, 4, dk); r(11, 36, 2, 2, hi); r(19, 36, 2, 2, hi);
+    }, mix(color, "#120e1a", 0.8));
   });
 }
 /** What tells the department: one thing to wear per room. Hair, face and colour tell who. */

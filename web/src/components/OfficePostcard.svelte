@@ -18,7 +18,7 @@
   async function make(v: View) {
     const t = Date.now();
     made = { n: tally(store.board!, store.day!.cards, t), t, up: store.officeTree ? season(t) : null };
-    try { file = await postcard(v, store.staff, made.up?.look ?? null, made.n, t); } catch { wrong = "The postcard couldn't be made."; }
+    try { file = await postcard(v, store.fullStaff, made.up?.look ?? null, made.n, t, store.cast); } catch { wrong = "The postcard couldn't be made."; }
   }
   let pressed: EventTarget | null = null; // as in ChangesDialog: a selection that ends outside doesn't close it
   const can = $derived(!!file && !!navigator.canShare?.({ files: [file] }));

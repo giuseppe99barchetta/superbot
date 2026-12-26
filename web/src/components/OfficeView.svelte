@@ -2,11 +2,12 @@
   // The Office's "View" menu (ADR 0030): what used to be icons without a name. A native popover, as ThreadMenu: the bar can't cut it.
   import { store } from "../lib/store.svelte.ts";
   import { about } from "../lib/officeseason.ts";
+  import Characters from "./Characters.svelte";
   import Icon from "./Icon.svelte";
 
   let { t, lines = $bindable(), saving = $bindable(), still, full, sounds, fullscreen, wall, postcard }: { /** The time on show. */ t: number; lines: boolean; saving: boolean; /** Animations are off on this device: low power stays on. */ still: boolean; full: boolean; sounds: (on: boolean) => void; fullscreen: () => void; wall: () => void; postcard: () => void } = $props();
   let btn = $state<HTMLButtonElement>(), pop = $state<HTMLElement>();
-  const items = () => [...pop!.querySelectorAll<HTMLElement>("input:enabled, button")];
+  const items = () => [...pop!.querySelectorAll<HTMLElement>('input:enabled:not([type="radio"]:not(:checked)), button')];
   /** Under its button, or over it where the bar is at the bottom; always inside the window. */
   function place() {
     if (!btn || !pop) return;
@@ -29,6 +30,8 @@
 <button type="button" class="btn-icon" id="of-view" bind:this={btn} popovertarget="of-view-pop" aria-haspopup="dialog" aria-label="View" title="View"><Icon name="sliders" /></button>
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div class="th-menu" id="of-view-pop" popover="auto" role="dialog" aria-label="View" tabindex="-1" bind:this={pop} onbeforetoggle={(e) => { if (e.newState === "open") place(); }} ontoggle={(e) => { if (e.newState === "open") items()[0].focus(); }} onkeydown={arrows}>
+  <Characters compact />
+  <hr />
   {@render item("links", "lines", "Lines between Bots", "", lines, (on) => (lines = on))}
   {@render item("users", "names", "Names and roles", "The label under each Bot", store.officeNames, (on) => store.setOfficeNames(on))}
   {@render item("battery", "power", "Low power", still ? "Animations are off on this device" : "Moves only when something changes", still || saving, (on) => (saving = on), still)}

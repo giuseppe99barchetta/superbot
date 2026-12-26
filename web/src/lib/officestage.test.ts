@@ -44,3 +44,8 @@ test("called again on its way out it turns back; done while still in the car, it
   show([], false); show([CAR]); run(0.2); show([]); assert.ok(!at(CAR) && car(CAR)!.out); show([CAR]); assert.ok(at(CAR)!.rides && !car(CAR)!.out); show([]); run(9); assert.equal(stage.cars.size, 0);
   const many = Array.from({ length: 60 }, (_, i) => `c${i}#2`).filter(drives).slice(0, 14); show(many); assert.equal(stage.cars.size, 10); assert.equal(new Set([...stage.cars.values()].map((c) => c.stall)).size, 10); assert.equal([...stage.who.values()].filter((w) => w.rides).length, 10);
 });
+for (const cast of ["robots", "none"] as const) test(`${cast}: nobody walks or drives, everybody is at its desk at once`, (t) => {
+  const { stage, show, at } = office(t); show([CAR], false); stage.cast = cast; show([CAR, FOOT]);
+  assert.equal(stage.cars.size, 0); for (const id of ["b", CAR, FOOT]) { const w = at(id)!; assert.ok(!w.path && !w.rides && w.at.desk && w.x === w.at.x && w.y === w.at.y, id); }
+  assert.ok(stage.fps < 30); show([]); assert.equal(stage.who.size, 1, "done, it is just gone");
+});

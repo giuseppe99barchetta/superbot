@@ -192,6 +192,11 @@ export function wake(d: Data, st: Record<string, Status>): number {
 const name = (d: Pick<Data, "bots">, id: string) => d.bots.find((b) => b.id === id)?.name ?? "a Bot";
 /** Its own name if it is one more of a Bot, else the Bot's. */
 export const named = (b: Pick<Body, "name" | "person" | "place">) => (b.place && b.person) || b.name;
+/** Without people there are no people's names, anywhere: a view with them taken out. */
+export function unnamed<V extends Pick<View, "d" | "bots" | "people">>(v: V): V {
+  const off = <B extends Bot>(l: B[]): B[] => l.map((b) => ({ ...b, person: null, people: {} }));
+  return { ...v, bots: off(v.bots), people: off(v.people), d: { ...v.d, bots: off(v.d.bots) } };
+}
 /** Its person's name, if it has one, and always what it is. */
 export const called = (b: Pick<Body, "name" | "person">) => (b.person ? `${b.person} · ${b.name}` : b.name);
 export const bubble = (s: Status, d: Pick<Data, "bots">) => (s.st === "limited" ? `Until ${hhmm(s.until!)}` : s.on ? `Waits for ${name(d, s.on)}` : STATES[s.st][0]);

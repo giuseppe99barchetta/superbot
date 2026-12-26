@@ -59,6 +59,18 @@ test("robots stand for the Bots until people are asked for, and that is kept", (
   assert.equal(saved.has("avatars"), false);
 });
 
+test("who you see for each Bot is kept, and only people have a full staff", () => {
+  const s = new Store();
+  assert.equal(s.cast, "people");
+  s.staff = 3;
+  for (const c of ["robots", "none"] as const) {
+    s.setCast(c);
+    assert.deepEqual([new Store().cast, s.fullStaff], [c, 0]);
+  }
+  s.setCast("people");
+  assert.deepEqual([saved.has("cast"), s.fullStaff], [false, 3]);
+});
+
 test("closing details before phone history is ready leaves the main pane visible", () => {
   const s = new Store();
   s.pane = "panel";

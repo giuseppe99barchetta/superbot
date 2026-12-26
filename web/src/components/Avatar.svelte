@@ -1,15 +1,9 @@
 <script lang="ts" module>
   // Avatar C "Vivo": a robot with a head, a graphite visor and an antenna. Stored shape names stay the same, so
   // existing Bots keep their look: each is a head and a pair of eyes. Order matters: New Bot shows them in this order.
-  export const SHAPES: Record<string, [Head, Eyes]> = {
-    waddle: ["round", "big"], drop: ["wide", "pill"], cloud: ["dome", "happy"], bean: ["tv", "dots"], onigiri: ["wide", "big"], peanut: ["tv", "pill"],
-    pebble: ["round", "bar"], square: ["box", "pill"], jelly: ["dome", "dots"], gem: ["tv", "bar"], gear: ["box", "bar"], heart: ["round", "happy"],
-  };
-  // Shapes from before the robots.
-  const OLD: Record<string, string> = { round: "waddle", star: "gear", flower: "gear", scallop: "gear", splat: "gear", blob: "pebble", egg: "drop", wide: "bean", triangle: "onigiri", pentagon: "gem", hexagon: "gem" };
-  type Head = "round" | "box" | "wide" | "tv" | "dome";
-  type Eyes = "dots" | "pill" | "bar" | "happy" | "big";
-  export const shapeOf = (s: string) => SHAPES[s] ?? SHAPES[OLD[s]] ?? SHAPES.waddle;
+  import { shapeOf, SHAPES, type Head } from "../lib/botshape.ts";
+  import { inkOn } from "../lib/ink.ts";
+  export { shapeOf, SHAPES };
   const TOP: Record<Head, number> = { round: 11, box: 12, wide: 16, tv: 12, dome: 13 }; // where the antenna meets the head
   // Light colors get a thin outline so they show on a light surface.
   export const isLight = (c: string) => { const n = parseInt(c.slice(1), 16); return /^#[0-9a-f]{6}$/i.test(c) && 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255) > 200; };
@@ -34,16 +28,20 @@
     celebrating = left > 0;
     if (left > 0) { const timer = setTimeout(() => (celebrating = false), left); return () => clearTimeout(timer); }
   });
-  const happy = $derived(live && celebrating && st === "");
-  const sleeping = $derived(live && st === "" && !happy);
+  // Out of "people" nobody has a mood: no sleep, joy, wide or crossed eyes. The words and the dot still tell the state.
+  const moods = $derived(store.cast === "people");
+  const happy = $derived(moods && live && celebrating && st === "");
+  const idle = $derived(live && st === "" && !happy);
+  const sleeping = $derived(moods && idle);
   const n = $derived(st === "work" && (bot.active ?? 0) > 1 ? Math.min(bot.active!, 9) : 0); // shortcut: shows 9 above 9 workers
   const look = $derived(shapeOf(bot.shape));
   const top = $derived(TOP[look[0]]);
   const WORD = { "": "", work: "working", wait: "needs you", err: "failed" };
-  const status = $derived(happy ? "completed work" : sleeping ? "idle" : WORD[st]);
+  const status = $derived(happy ? "completed work" : idle ? "idle" : WORD[st]);
   // The one place that chooses what stands for a Bot: its robot, or its person of the Office. A Bot not made yet (New Bot) has no person: that comes from its id.
-  const human = $derived(store.avatars === "people" && !!bot.id);
+  const human = $derived(moods && store.avatars === "people" && !!bot.id);
   const eyes = $derived(happy ? "joy" : sleeping ? "sleep" : st === "wait" || st === "err" ? st : "");
+  const eyed = $derived(moods ? st : "");
   const FACE = 28; // the head and shoulders of the sprite, hats included; whole pixels first, then the browser makes it smaller: every pixel looks the same size
   const face: Attachment<HTMLCanvasElement> = (c) => {
     const { id, name, color, shape, look, primary } = bot, g = c.getContext("2d")!, k = Math.ceil((size * devicePixelRatio) / FACE);
@@ -56,6 +54,7 @@
 <span class="av" data-st={st || "idle"} style:--s="{size}px" role={label ? "img" : undefined} aria-label={label ? aria : undefined} aria-hidden={label ? undefined : "true"}>
   <span class="av-ring"></span>
   {#if human}<canvas aria-hidden="true" {@attach face}></canvas>{/if}
+  {#if store.cast === "none"}<span class="av-tile" style:--c={bot.color} style:--ink={inkOn(bot.color)} aria-hidden="true">{[...bot.name][0]}</span>{:else}
   <svg viewBox="0 0 48 48" aria-hidden="true" style:--c={bot.color}>
     {#if !human}
     <circle class="av-glow" cx="24" cy={top - 7} r="6.5" />
@@ -70,8 +69,8 @@
     <rect x="11" y="21" width="26" height="16" rx="8" fill="var(--visor)" />
     <g class="av-eyes">
       {#if sleeping}<path d="M15 28q3 4 6 0M27 28q3 4 6 0" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" />
-      {:else if st === "err"}<path d="M15 26l6 6m0-6-6 6m12-6 6 6m0-6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
-      {:else if st === "wait"}<circle cx="18" cy="28" r="4.3" /><circle cx="30" cy="28" r="4.3" />
+      {:else if eyed === "err"}<path d="M15 26l6 6m0-6-6 6m12-6 6 6m0-6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+      {:else if eyed === "wait"}<circle cx="18" cy="28" r="4.3" /><circle cx="30" cy="28" r="4.3" />
       {:else if happy}<path d="M15 30.5q3-5 6 0M27 30.5q3-5 6 0" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" />
       {:else if look[1] === "dots"}<circle cx="18" cy="29" r="3.2" /><circle cx="30" cy="29" r="3.2" />
       {:else if look[1] === "pill"}<rect x="15" y="25.5" width="5" height="7" rx="2.5" /><rect x="28" y="25.5" width="5" height="7" rx="2.5" />
@@ -92,10 +91,12 @@
       </g>
     {/if}
   </svg>
+  {/if}
   {#if st}<span class="av-dot" class:num={n}>{n || (st === "wait" ? "!" : st === "err" ? "×" : "")}</span>{/if}
 </span>
 
 <style>
+  .av-tile { display: grid; place-items: center; width: 86%; height: 86%; margin: 7%; box-sizing: border-box; border: 1px solid var(--line-strong); border-radius: 28%; background: var(--c); color: var(--ink); font-size: calc(var(--s) * .42); font-weight: var(--w-semi); line-height: 1; }
   .av-sleep {
     fill: var(--av-sleep-ink, var(--fg-dim));
     font-weight: var(--w-bold);

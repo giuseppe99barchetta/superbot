@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { at, jobs } from "./bridge.ts";
 import { botState } from "./store.svelte.ts";
-import { bubble, called, chatRuns, craft, crew, deptOf, DESKS, drives, failures, HOME_AFTER, UP_AFTER, handOn, heard, HOLD, inFull, lasting, links, LONG, named, needs, news, noteRun, passage, places, seating, staff, STATES, turned, urgent, wake, whose, word, type Body, type Data, type Status } from "./office.ts";
+import { bubble, called, chatRuns, craft, crew, deptOf, DESKS, drives, failures, HOME_AFTER, UP_AFTER, handOn, heard, HOLD, inFull, lasting, links, LONG, named, needs, news, noteRun, passage, places, seating, staff, STATES, turned, unnamed, urgent, wake, whose, word, type Body, type Data, type Status } from "./office.ts";
 import { CUTS, sign, TONES, wears } from "./officeart.ts";
 import { Chime } from "./officesound.ts";
 import { build, route, type Seat, type Place } from "./officemap.ts";
@@ -335,4 +335,9 @@ test("a question that waits for its turn is not lost to a job that ends just the
   t.mock.method(performance, "now", () => now); t.mock.timers.enable({ apis: ["setTimeout"] }); c.play = (r) => { heard.push(r); play(r); };
   c.ring("done"); now = 200; c.ring("need"); now = 5001; c.ring("done"); assert.deepEqual(heard, ["done"]);
   t.mock.timers.tick(5000); assert.deepEqual(heard, ["done", "need"]); now = 10_002; c.ring("done"); assert.deepEqual(heard, ["done", "need", "done"]);
+});
+test("without people a view holds no person's name, not even for one more of a Bot", () => {
+  const b = bot({ person: "Ada", people: { "2": "Bo" } }), d = data([b]), v = unnamed({ d, bots: [b], people: [b, { ...b, id: "a#2", of: "a", place: 2, person: "Bo" }] });
+  assert.deepEqual([v.people.map(named), v.people.map(called), /Ada|Bo\b/.test(JSON.stringify(v))], [["A", "A"], ["A", "A"], false]);
+  assert.equal(b.person, "Ada", "the Bot itself keeps it");
 });
