@@ -55,7 +55,7 @@ async function flow(name, o, long) {
   mark(`say-${first}`); await p.getByText(`Halfway: ${long}`).waitFor();
   ok(await p.locator(".msg.live", { hasText: "Writing about Quick question" }).isVisible(), `${w}: the live draft stays while the other writes`);
   if (w >= 600) { // the Bridge's panel: two runs of the chat, each with its own words and its own Stop
-    await p.locator(".nav-item", { hasText: "Bridge" }).click(); await p.locator(`.node:visible[aria-label^="${name}"]`).click();
+    await p.locator(".nav-item", { hasText: "Bridge" }).click(); await p.locator(`.node:visible:has(b:text-is("${name}"))`).click();
     const jobs = p.locator(".in-body .job"), other = jobs.filter({ has: p.getByRole("button", { name: `Stop : ${long}` }) }); await jobs.nth(1).waitFor();
     ok(await jobs.count() === 2 && await p.locator(".in-body .tk-live").count() === 1 && await other.count() === 1 && await other.locator(".tk-live").count() === 0, "the panel: the live words are only the live run's", await p.locator(".in-body").innerText());
     await shot(p, "aside-panel"); await other.getByRole("button", { name: /^Stop/ }).click(); await jobs.nth(1).waitFor({ state: "detached" });

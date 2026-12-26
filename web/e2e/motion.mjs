@@ -67,7 +67,7 @@ for (const mode of (process.env.MODES ?? "full,reduce,off").split(",")) {
   // back to the list, then the Bridge, then a chat from there (same pane)
   await p.getByRole("button", { name: "Back to Bots" }).click(); await p.waitForTimeout(400);
   await p.getByRole("button", { name: /^Bridge/ }).click(); await p.waitForTimeout(400);
-  await p.locator('.node:visible[aria-label^="Ada"]').click(); await p.waitForTimeout(300);
+  await p.locator('.node:visible:has(b:text-is("Ada"))').click(); await p.waitForTimeout(300);
   const open = p.locator(".br-bot").getByRole("button", { name: "Open chat" });
   if (await open.count()) { pr = probe(p); await open.click(); check("Bridge -> chat (same pane)", await pr, ["main|move"]); await p.waitForTimeout(400); }
   else ok(false, `${mode}: no chat button in the Bot’s panel (${JSON.stringify(await p.locator(".main").innerText().catch(() => "?"))})`);

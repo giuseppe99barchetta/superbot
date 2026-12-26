@@ -52,7 +52,7 @@ const axe = async (p, what) => {
 };
 const wide = async (p, what) => ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll(".notes")].every((e) => e.scrollWidth <= e.clientWidth + 1)), `nothing wider than the screen: ${what}`);
 const shot = (p, n) => shots && p.screenshot({ path: `${shots}/${n}.png` });
-const openChat = async (p, name) => { await p.locator(".nav-item", { hasText: "Bridge" }).first().click(); await p.locator(`.node:visible[aria-label^="${name}"]`).click(); };
+const openChat = async (p, name) => { await p.locator(".nav-item", { hasText: "Bridge" }).first().click(); await p.locator(`.node:visible:has(b:text-is("${name}"))`).click(); };
 
 async function desktop() {
   const p = await page({ viewport: { width: 1280, height: 800 }, colorScheme: "dark" });
