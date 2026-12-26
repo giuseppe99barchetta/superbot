@@ -118,7 +118,7 @@ test("the iPhone app's history: same moves as the browser's, one popstate each, 
 
 test("dialogs on the iPhone app's history: two closed together, or one opened while a Back is on its way, never hold the next Back", async () => {
   const win = new EventTarget(), hist = memoryHistory(win), nav = createNav({ hist, win, phone: () => true, standalone: false });
-  const wait = () => new Promise((r) => setTimeout(r, 15));
+  const wait = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r)); }; // the history's own delay: timers of one delay go in turn, so each round ends the Backs asked before it, however slow
   class D extends EventTarget { open = true; isConnected = true; close() { this.open = false; this.dispatchEvent(new Event("close")); } }
   const dlg = () => { const d = new D(); nav.opened(d as any); return d; };
   nav.write(true, { depth: 1 });
