@@ -104,7 +104,7 @@ fn base(dir: &FsPath, index: &FsPath) -> Option<String> {
 const DIFF: [&str; 7] = ["diff", "-U3", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=dirty"];
 
 /// Files made to hold secrets: their lines are never shown.
-fn secret_file(path: &str) -> bool {
+pub(crate) fn secret_file(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
     let (stem, ext) = name.split_once('.').unwrap_or((&name, ""));
     let sample = ["example", "sample", "template", "dist"].iter().any(|e| name.ends_with(e));

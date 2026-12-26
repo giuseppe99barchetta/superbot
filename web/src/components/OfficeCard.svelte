@@ -28,6 +28,7 @@
   import { health } from "../lib/health.svelte.ts";
   import type { Job } from "../lib/bridge.ts";
   import type { Bot, LoadView, MeetingRow, UsageRow } from "../lib/types.ts";
+  import Deliveries from "./Deliveries.svelte";
   import Icon from "./Icon.svelte";
   import Notes from "./Notes.svelte";
   import OfficeSay from "./OfficeSay.svelte";
@@ -236,6 +237,10 @@
   {:else if thing}
     <header><div><h2 id="card-t" tabindex="-1">{thing.name}</h2></div>{@render close()}</header>
     <div class="body">
+      {#if thing.id === "#done" && !gone && store.password}
+        <div><h3>Last deliveries</h3><Deliveries few /><button type="button" class="btn all-dv" onclick={() => move("view", () => store.workspace("Deliveries"))}><Icon name="folder" /><span>All deliveries</span></button></div>
+        <h3 class="next">Finished jobs</h3>
+      {/if}
       {#if thing.rows.length}<ul class="rows">{#each thing.rows as r (r.key)}<li>{#if r.task}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(r.task!))}>{r.what}</button>{:else}<b>{r.what}</b>{/if}<span class="dim">{r.more}</span>{#if r.thread != null}<button type="button" class="lnk dim" onclick={() => store.openCard(cardOf(r.thread!))}>Follow the request<span class="sr-only"> of {r.what}</span></button>{/if}</li>{/each}</ul>{:else}<p class="dim">{thing.none}</p>{/if}
       {#if whole}<div><button type="button" class="btn" onclick={whole[1]}>{whole[0]}</button></div>{/if}
     </div>
@@ -329,6 +334,7 @@
   dl { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 7px 12px; font-size: var(--t-sm); } dt, .dim, .past :is(time, .r) { color: var(--fg-dim); } dd { margin: 0; overflow-wrap: anywhere; }
   .nick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } .nick label { flex: 1 0 100%; font-size: var(--t-sm); font-weight: var(--w-semi); } .nick .input { flex: 1; min-width: 0; } .nick .input[aria-invalid="true"] { border-color: var(--fail-ink); } .nick p { flex: 1 0 100%; margin: 0; overflow-wrap: anywhere; } .bad { font-size: var(--t-sm); color: var(--fail-ink); }
   .rows { display: grid; gap: 12px; } .rows li { display: grid; gap: 2px; overflow-wrap: anywhere; } .rows b { font-weight: var(--w-semi); } .several { margin-bottom: -6px; } .acts p.does { margin-top: -8px; }
+  .all-dv { margin-top: 10px; } .body > .next { margin-bottom: -6px; padding-top: 14px; border-top: 1px solid var(--line); }
   .steps li { display: grid; gap: 2px; font-size: var(--t-sm); overflow-wrap: anywhere; } .steps li + li { margin-top: 10px; } .steps li > div { display: flex; flex-wrap: wrap; column-gap: 8px; } .steps li > div > :first-child { font-weight: var(--w-semi); }
   dl + dl, .body > :global(.see + dl), .nick, .past { padding-top: 14px; border-top: 1px solid var(--line); }
   h3 { margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); } :is(ul, ol) { list-style: none; margin: 0; padding: 0; } .dim { margin: 0; font-size: var(--t-sm); } .acts :global(.dim) { margin: 0; font-size: var(--t-sm); color: var(--fg-dim); }

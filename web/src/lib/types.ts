@@ -518,3 +518,9 @@ export interface PendingItem {
 /** An approval for a whole request that still holds. */
 export interface Grant { id: number; botId: string; thread: number; title: string; until: number }
 export type PendingAct = { action: "do" | "drop" | "done" | "reopen" } | { action: "later"; until: string };
+
+/** GET /api/deliveries: a file a Bot named in an answer. `id`: that answer, in the chat of `chat`; `bot`: who made it. */
+export interface Delivery {
+  id: number; at: number; bot: string; chat: string; thread: number; task: { id: number; title: string | null } | null;
+  name: string; area: string; path: string; size: number | null; state: "ok" | "gone" | "big";
+}

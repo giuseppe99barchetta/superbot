@@ -230,6 +230,7 @@ async fn main() {
         .route("/bots/{id}/messages", get(list_messages).post(send_message))
         .route("/messages/search", get(frontend::search))
         .route("/search", get(frontend::search_all))
+        .route("/deliveries", get(frontend::deliveries))
         .route("/recall", get(recall::search))
         .route("/recall/open", get(recall::open))
         .route("/recall/status", get(recall::status))

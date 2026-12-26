@@ -40,7 +40,7 @@ function queue(d: Data, board: boolean): Thing {
 /** Finished in the period the view knows: 24 hours when live, the period on show when looking back. */
 function done(v: View, board: boolean): Thing {
   const all = v.d.now.ended.filter((j) => j.task !== null && j.st === "done"), said = `${v.past ? "" : " in 24 hours"}`;
-  return { id: "#done", name: "Finished jobs", label: board ? `${all.length || "None"} done${said}` : "Finished: unknown", alert: "", none: board ? `Nothing finished${said}.` : "The tasks couldn't be read.",
+  return { id: "#done", name: "Work done", label: board ? `${all.length || "None"} done${said}` : "Finished: unknown", alert: "", none: board ? `Nothing finished${said}.` : "The tasks couldn't be read.",
     rows: all.slice(0, 20).map((j) => ({ key: j.key, what: v.d.tasks.find((k) => k.id === j.task)?.title || `Task #${j.task}`, more: `${named(v.d, j.bot)}, ${clock(j.end!, v.d.t)}`, task: j.task! })) };
 }
 

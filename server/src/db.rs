@@ -629,6 +629,25 @@ pub fn snip(text: &str, q: &str) -> String {
     format!("{pre}{before}{}{}{}{after}{post}", MARKS[0], &text[at..end], MARKS[1])
 }
 
+/// A message that names a file, with the task it answers (its title only if it has one).
+pub struct Named {
+    pub id: i64,
+    pub bot: String,
+    pub by_bot: bool,
+    pub text: String,
+    pub at: i64,
+    pub thread: i64,
+    pub task: Option<i64>,
+    pub title: Option<String>,
+}
+
+const NAMED: &str = "SELECT m.id, m.bot_id, m.role, m.text, m.created_at, coalesce(m.thread_id, m.id), t.id, t.title
+    FROM messages_fts CROSS JOIN messages m ON m.id = messages_fts.rowid LEFT JOIN tasks t ON t.id = m.reply_to AND m.role = 'bot'";
+
+fn named(r: &rusqlite::Row) -> rusqlite::Result<Named> {
+    Ok(Named { id: r.get(0)?, bot: r.get(1)?, by_bot: r.get::<_, String>(2)? == "bot", text: r.get(3)?, at: r.get(4)?, thread: r.get(5)?, task: r.get(6)?, title: r.get(7)? })
+}
+
 /// A task's progress bubble: it shows in the chat but is never new (no unread, no last message, no card).
 const PROGRESS: &str = "(role = 'bot' AND question IS NULL AND reply_to IN (SELECT id FROM tasks WHERE dir IS NOT NULL))";
 
@@ -1657,6 +1676,31 @@ impl Db {
              AND instr(lower(messages.text), lower(?1)) > 0 ORDER BY messages.id DESC LIMIT 50"
         )).unwrap();
         s.query_map(params![query, bot_id, before], message_row).unwrap().filter_map(Result::ok).collect()
+    }
+
+    /// The Bots' answers that name a file, newest first: `limit` of them before the message `before`, and if there are more.
+    pub fn answers_with_files(&self, before: i64, limit: usize) -> rusqlite::Result<(Vec<Named>, bool)> {
+        let c = self.c();
+        // CROSS JOIN: from the index, which has few of them, in its own order.
+        let mut s = c.prepare_cached(&format!("{NAMED} WHERE messages_fts MATCH '\"file path\" OR \"send file\"' AND messages_fts.rowid < ?1 AND m.role = 'bot'
+             ORDER BY messages_fts.rowid DESC LIMIT ?2"))?;
+        let mut all: Vec<Named> = s.query_map(params![before, limit as i64 + 1], named)?.collect::<rusqlite::Result<_>>()?;
+        let more = all.len() > limit;
+        all.truncate(limit);
+        Ok((all, more))
+    }
+
+    /// The messages of the user and of the Bots with these words of a path, oldest first.
+    pub fn naming(&self, words: &str) -> rusqlite::Result<Vec<Named>> {
+        let c = self.c();
+        let mut s = c.prepare_cached(&format!("{NAMED} WHERE messages_fts MATCH ?1 AND m.role IN ('user', 'bot') ORDER BY messages_fts.rowid"))?;
+        s.query_map([format!("\"{}\"", words.replace('"', "\"\""))], named)?.collect()
+    }
+
+    /// The user's notes with a file: when, and the text.
+    pub fn notes_with_files(&self) -> rusqlite::Result<Vec<(i64, String)>> {
+        let c = self.c();
+        c.prepare_cached("SELECT created_at, text FROM notes WHERE instr(text, 'File path:') > 0")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
     }
 
     /// The palette's search: chat messages by the full-text index (best first) and tasks by substring, under one lock.

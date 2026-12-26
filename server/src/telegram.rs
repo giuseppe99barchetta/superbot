@@ -44,7 +44,7 @@ const PHOTO_MAX: u64 = 10 << 20;
 /// The most files one answer sends.
 const MAX_FILES: usize = 5;
 /// The line of a Bot's answer that sends a file: "Send file: /absolute/path".
-const SEND_FILE: &str = "Send file:";
+pub(crate) const SEND_FILE: &str = "Send file:";
 /// Files from Telegram are kept this many days.
 const TG_KEEP_DAYS: u64 = 30;
 const DAY: Duration = Duration::from_secs(86_400);
@@ -1011,11 +1011,10 @@ async fn send_queued(app: &App, tg: &Tg) {
     }
 }
 
-/// The Bot's text without its "Send file: /path" lines, and those paths, at most MAX_FILES. Only a line of
-/// its own, as written: one in a code block (fenced or indented) or a quote is an example, and stays text.
-fn files_to_send(text: &str) -> (String, Vec<String>) {
-    let (mut keep, mut files, mut fence) = (vec![], vec![], None::<&str>);
-    for line in text.lines() {
+/// The lines of a Bot's text, and whether each is only an example: in a code block (fenced or indented) or a quote.
+pub(crate) fn marked_lines(text: &str) -> impl Iterator<Item = (&str, bool)> {
+    let mut fence = None::<&str>;
+    text.lines().map(move |line| {
         let t = line.trim_start();
         let indent = line.len() - t.len();
         if indent < 4 {
@@ -1027,8 +1026,16 @@ fn files_to_send(text: &str) -> (String, Vec<String>) {
                 fence = Some(f);
             }
         }
-        let quoted = t.starts_with('>') || indent >= 4 || fence.is_some();
-        match t.strip_prefix(SEND_FILE).map(str::trim).filter(|_| !quoted) {
+        (line, t.starts_with('>') || indent >= 4 || fence.is_some())
+    })
+}
+
+/// The Bot's text without its "Send file: /path" lines, and those paths, at most MAX_FILES. Only a line of
+/// its own, as written: one in a code block (fenced or indented) or a quote is an example, and stays text.
+fn files_to_send(text: &str) -> (String, Vec<String>) {
+    let (mut keep, mut files) = (vec![], vec![]);
+    for (line, quoted) in marked_lines(text) {
+        match line.trim_start().strip_prefix(SEND_FILE).map(str::trim).filter(|_| !quoted) {
             Some(path) if path.starts_with('/') => files.push(path.to_string()),
             _ => keep.push(line),
         }
@@ -1133,32 +1140,35 @@ async fn settle(app: &App, id: i64, result: Result<Value, Fail>, what: &str) {
 const OUTBOX: &str = "outbox";
 
 /// Names never sent: keys, certificates, databases, environment files.
-fn sensitive(name: &str) -> bool {
+pub(crate) fn sensitive(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     n.starts_with(".env") || n.starts_with("id_") || ["authorized_keys", "known_hosts", ".netrc", ".git-credentials"].contains(&n.as_str())
         || [".pem", ".key", ".p12", ".pfx", ".kdbx", ".db", ".db-wal", ".db-shm", ".db-journal"].iter().any(|e| n.ends_with(e))
         || n.contains(".sqlite")
 }
 
-/// The file `path` a Bot asked to send, opened, if it may go: under `DATA_DIR/bots/<bot>/attachments` or
-/// `WORKSPACE_DIR/outbox`, as written (no `..`), every folder from there on and the file itself opened
-/// without following a link; a regular file with no other hard link, at most MAX_OUT, and not a sensitive
-/// name. Checked on the open file, so a path swapped afterwards changes nothing. (file, name, size).
+/// Where a file a Bot named is, as written (no `..`): under `DATA_DIR/bots/<bot>/attachments`, with that Bot, or
+/// under `WORKSPACE_DIR/outbox`. The folder to start from and every name from there on. None: anywhere else.
+pub(crate) fn place<'a>(app: &'a App, path: &'a str) -> Option<(&'a std::path::Path, Vec<&'a str>, Option<&'a str>)> {
+    use std::path::{Component, Path};
+    let names = |base: &Path| {
+        let rest = Path::new(path).strip_prefix(base).ok()?;
+        rest.components().map(|c| if let Component::Normal(n) = c { n.to_str() } else { None }).collect::<Option<Vec<&str>>>()
+    };
+    if let Some(n) = names(&app.cfg.data_dir).filter(|n| n.len() > 3 && n[0] == "bots" && n[2] == "attachments") {
+        let bot = n[1];
+        return Some((&app.cfg.data_dir, n, Some(bot)));
+    }
+    names(&app.cfg.workspace).filter(|n| n.len() > 1 && n[0] == OUTBOX).map(|n| (app.cfg.workspace.as_path(), n, None))
+}
+
+/// The file `path` a Bot asked to send, opened, if it may go: in its own attachments or the outbox (`place`),
+/// every folder from there on and the file itself opened without following a link; a regular file with no
+/// other hard link, at most MAX_OUT, and not a sensitive name. Checked on the open file, so a path swapped
+/// afterwards changes nothing. (file, name, size).
 fn allowed(app: &App, bot: &str, path: &str) -> Option<(std::fs::File, String, u64)> {
     use std::os::unix::fs::MetadataExt;
-    use std::path::{Component, Path};
-    let path = Path::new(path);
-    let roots: [(&Path, Vec<&str>); 2] = [(&app.cfg.data_dir, vec!["bots", bot, "attachments"]), (&app.cfg.workspace, vec![OUTBOX])];
-    let (base, mut names, rest) = roots.into_iter().find_map(|(base, names)| {
-        let rest = path.strip_prefix(names.iter().fold(base.to_path_buf(), |p, n| p.join(n))).ok()?;
-        Some((base, names, rest))
-    })?;
-    for c in rest.components() {
-        match c {
-            Component::Normal(n) => names.push(n.to_str()?),
-            _ => return None,
-        }
-    }
+    let (base, mut names, _) = place(app, path).filter(|(_, _, owner)| owner.is_none_or(|o| o == bot))?;
     let name = names.pop().filter(|n| !sensitive(n))?;
     let dir = at::walk(base, &names, false).ok()?;
     let f = at::file(&dir, name, libc::O_RDONLY | libc::O_NONBLOCK).ok()?;

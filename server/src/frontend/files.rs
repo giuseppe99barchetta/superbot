@@ -9,6 +9,9 @@ pub struct Browse {
     area: String,
 }
 
+/// The largest file the browser gets.
+pub(super) const MAX_FILE: u64 = 10 * 1024 * 1024;
+
 // Keep each directory open while resolving the next component. Never follow a
 // link supplied by the workspace, including a swapped parent directory.
 fn child(dir: &fs::File, name: &str) -> PathBuf {
@@ -23,7 +26,7 @@ fn open(path: PathBuf) -> Res<fs::File> {
         .map_err(|_| not_found("File"))
 }
 
-fn visible(name: &str) -> bool {
+pub(super) fn visible(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('.')
         && !name.contains(['/', '\\'])
@@ -85,7 +88,7 @@ fn browse(root: PathBuf, q: Browse) -> Res<Response> {
         }
         return Ok(Json(json!({"entries":entries})).into_response());
     }
-    let data = read_file(file, 10 * 1024 * 1024)?;
+    let data = read_file(file, MAX_FILE)?;
     Ok((
         [
             (header::CONTENT_TYPE, "application/octet-stream"),

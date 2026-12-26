@@ -169,6 +169,14 @@ All JSON. Auth: the app's login cookie, HTTP Basic with `AUTH_PASSWORD` (any use
 - `POST /api/update` `{expect}`: only the user (the app's login or HTTP Basic); the Bots' token and no password get 403. `expect` is the full sha of `origin/main` the user saw; botd runs `prepare.sh --expect <sha>` (argv, no shell), which refuses any other commit, then `deploy.sh` to arm. 202 with the phase; 409 if one is being prepared, installed or rolled back, or if that commit is already armed (a newer one replaces an armed deploy); 503 when updates are off
 - `POST /api/update/ask` `{from, run?}`: `botctl update`. botd writes the approval card itself ("Update SuperBot to <sha7> (N new commits)") and starts the update only on Approve; Deny or no answer arm nothing (409)
 
+## Deliveries
+
+The files the Bots delivered (ADR 0038): the ones they named in an answer of their own, on a line `File path: /absolute/path` or `Send file: /absolute/path` (the system prompt tells them).
+
+- `GET /api/deliveries?before=&limit=50`: `{items, next}`, newest first. Only the user, logged in: a Bot's token gets 403. `limit` counts answers, not files (at most 50): a page may have no files; `next` is the `before` of the next one, null at the end.
+- An item: `id` and `chat` (the answer, and the chat it is in), `at`, `bot` (who made it), `thread`, `task` (`{id, title}`, null from a chat), `name`, `size`, `state` (`ok`, `gone`, `big`: over 10 MB), and `area` and `path` for `GET /api/bots/<bot>/files`.
+- Not in it: the user's own files, files made to hold secrets, hidden ones, links, and anything outside the Bots' attachments and `WORKSPACE_DIR/outbox`.
+
 ## Voice
 
 Speak instead of typing (ADR 0037), with `TELEGRAM_STT_CMD` set (`.env`; Telegram itself may be off).

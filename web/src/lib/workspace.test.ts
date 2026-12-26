@@ -21,11 +21,20 @@ test("artifact extraction separates fenced code and attachment paths", () => {
   assert.ok(fileUrl(files[0]).endsWith(encodeURIComponent(path)));
 });
 
+test("a file is looked for where its path says it is, whoever's chat names it", () => {
+  const id = "a".repeat(32), dev = { bot: "dev", area: "attachments", path: `${id}/r 1.md` }, line = `File path: /d/bots/dev/attachments/${id}/r 1.md`;
+  assert.deepEqual(attachments(`Done\r\n${line}\r\n  ${line} `, "lead"), [dev, dev]);
+  assert.deepEqual(parseAttachments(`Attachment: r 1.md\n${line}\nlook`, "lead").items, [{ name: "r 1.md", res: dev }]);
+  // an example is not a file; after it, one is
+  assert.deepEqual(attachments(`\`\`\`\n${line}\n\`\`\`\n> ${line}\n    ${line}\nSee ${line}`, "lead"), []);
+  assert.equal(attachments(`~~~md\n${line}\n~~~\n${line}`, "lead").length, 1);
+});
+
 test("parseAttachments: items, odd formats, text kept", () => {
   const id = "a".repeat(32), d = "b".repeat(32);
   const one = parseAttachments(`Attachment: my photo.png\nFile path: /data/bots/x/attachments/${id}/my_photo.png\n\nlook`, "bot");
   assert.equal(one.text, "look");
-  assert.deepEqual(one.items, [{ name: "my photo.png", res: { bot: "bot", area: "attachments", path: `${id}/my_photo.png` } }]);
+  assert.deepEqual(one.items, [{ name: "my photo.png", res: { bot: "x", area: "attachments", path: `${id}/my_photo.png` } }]);
   // several, CRLF, trailing spaces, spaces in the stored name
   const many = parseAttachments(`Attachment: a.txt \r\nFile path: /p/attachments/${id}/a.txt  \r\n\r\nAttachment: b c.pdf\r\nFile path: /p/attachments/${d}/b c.pdf\r\nok`, "bot");
   assert.deepEqual(many.items.map((i) => [i.name, i.res?.path]), [["a.txt", `${id}/a.txt`], ["b c.pdf", `${d}/b c.pdf`]]);

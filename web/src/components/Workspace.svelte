@@ -6,6 +6,7 @@
   import type { Routine } from "../lib/types.ts";
   import type { Resource } from "../lib/workspace.ts";
   import Icon from "./Icon.svelte";
+  import Deliveries from "./Deliveries.svelte";
   import Files from "./Files.svelte";
   import Memory from "./Memory.svelte";
   import Conversation from "./Conversation.svelte";
@@ -13,7 +14,7 @@
   import Flow from "./Flow.svelte";
   import RoutineEditor from "./RoutineEditor.svelte";
 
-  const tabs = ["Projects","Files","Memory","Split view","Workflows"];
+  const tabs = ["Projects","Deliveries","Files","Memory","Split view","Workflows"];
   const tab = $derived(store.workspaceTab);
   let bot = $state(store.file?.bot ?? store.activeId ?? "");
   let other = $state(store.bots.find(b=>b.id!==bot && !b.hidden)?.id ?? "");
@@ -47,6 +48,7 @@
     {#if error}<p role="alert">{error} <button class="link" onclick={()=>refresh++}>Retry</button></p>{/if}
     {#if tab==="Projects"}
       <ProjectsView onfile={open} onbrowse={()=>store.workspacePart("Files")}/>
+    {:else if tab==="Deliveries"}<Deliveries/>
     {:else}
       <div class="tools">
         <select aria-label="Workspace Bot" value={bot} onchange={e=>{

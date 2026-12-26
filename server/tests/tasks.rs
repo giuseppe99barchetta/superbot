@@ -1891,6 +1891,37 @@ fn hidden_bots_stay_out_of_prompts() {
     assert!(!listed("Ben") && listed("Cat"));
 }
 
+/// What the prompt tells a Bot to write is what the shelf reads: from the result of a task for another Bot, once, with its job.
+#[test]
+fn a_file_named_as_the_prompt_says_is_a_delivery() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let (a, b) = (s.bot("Ann"), s.bot("Ben"));
+    let fake = s.dir.join("bin/claude");
+    let sh = std::fs::read_to_string(&fake).unwrap();
+    std::fs::write(&fake, sh + "\nprintf %s \"$SYS\" > \"$FAKE_DIR/system-$BOT_ID\"\n").unwrap();
+    s.user(&b, "hi");
+    s.idle();
+    let prompt = s.read(&format!("system-{b}"));
+    let dir = prompt.split("copy it to ").nth(1).and_then(|p| p.split("/<32 random hex").next()).expect("the prompt says where").to_string();
+    assert!(prompt.contains("put a line `File path: /absolute/path`"));
+    let file = format!("{dir}/{}/report.md", "a".repeat(32));
+    std::fs::create_dir_all(std::path::Path::new(&file).parent().unwrap()).unwrap();
+    std::fs::write(&file, "# Report").unwrap();
+    s.script(&b, &format!("say 'File path: {file}'"));
+    s.script(&a, r#"case "$PROMPT" in "(Result"*) say ok;; *) botctl delegate --title "Weekly report" Ben "write it" > /dev/null; say "on it";; esac"#);
+    s.user(&a, "the report");
+    until("the result", || s.role(&a, "reply").len() == 1);
+    s.idle();
+    let v = s.json("GET", "/api/deliveries", Value::Null);
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{v}");
+    let i = &items[0];
+    assert_eq!((&i["bot"], &i["name"], &i["state"], &i["task"]["title"], &v["next"]), (&json!(b), &json!("report.md"), &json!("ok"), &json!("Weekly report"), &Value::Null));
+    let at = format!("/api/bots/{b}/files?area={}&path={}", i["area"].as_str().unwrap(), i["path"].as_str().unwrap());
+    assert_eq!(s.http("GET", &at, Value::Null), (200, "# Report".into()));
+    assert_eq!(s.http_as("GET", "/api/deliveries", &bot_auth(&s), Value::Null).0, 403);
+}
+
 // Subscription limits. The texts are real: Claude Code 2.1.351 (a session of 17/12/2026, time zone changed) and Codex 0.178 (its binary).
 
 const CLAUDE_LIMIT: &str = "You've hit your 5-hour limit · resets 7:40pm (Europe/Paris)";

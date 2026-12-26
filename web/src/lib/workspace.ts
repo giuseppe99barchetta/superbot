@@ -44,9 +44,25 @@ export function codeBlocks(m: Message) {
   }));
 }
 
+/** A file the app or a Bot saved, from its path: `…/bots/<Bot>/attachments/<id>/<name>`. The path tells whose it is: an answer that reaches
+ *  another chat still names it where it was made. `bot`: whose it is when it doesn't. */
+function saved(path: string, bot: string): Resource | null {
+  const hit = /(?:\/bots\/([^/]+))?\/attachments\/([a-f0-9]{32}\/[^/]+)$/.exec(path);
+  return hit && { bot: hit[1] ?? bot, area: "attachments", path: hit[2] };
+}
+
+/** The files a Bot's answer names, by the same rule as the server's deliveries: a line of its own, not in a code block or a quote. */
 export function attachments(text: string, bot: string): Resource[] {
-  return [...text.matchAll(/^File path: [^\r\n]*\/attachments\/([a-f0-9]{32}\/[\w.-]+)$/gm)]
-    .map(hit => ({ bot, area: "attachments", path: hit[1] }));
+  const found: Resource[] = [];
+  let fence = "";
+  for (const line of text.split(/\r?\n/)) {
+    const t = line.trimStart(), indented = line.length - t.length > 3;
+    if (!indented && fence) { if (t.startsWith(fence)) fence = ""; }
+    else if (!indented) fence = ["```", "~~~"].find((f) => t.startsWith(f)) ?? "";
+    const file = !indented && !fence && t.startsWith("File path:") && saved(t.slice(10).trim(), bot);
+    if (file) found.push(file);
+  }
+  return found;
 }
 
 export type Attached = { name: string; res?: Resource };
@@ -56,18 +72,17 @@ export const viewKind = (name: string) => (/\.(png|jpe?g|gif|webp|avif|bmp)$/i.t
 
 /** An HTML file as it is shown, in an iframe with `sandbox=""`: no script, nothing loaded from anywhere. */
 export const staticHtml = (content: string) => `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'">${content}`;
-const ATT = /^\s*Attachment:[ \t]*(.*?)\s*$/, PATH = /^\s*File path:[ \t]*(.+?)\s*$/, OURS = /\/attachments\/([a-f0-9]{32})\/([^/]+)$/;
+const ATT = /^\s*Attachment:[ \t]*(.*?)\s*$/, PATH = /^\s*File path:[ \t]*(.+?)\s*$/;
 /** Splits a sent message into what the user typed and the files the composer added for the Bot ("Attachment: name" + "File path: ..."; a lone
  *  path under /attachments/ too). Only files the app saved (/attachments/<id>/<file>) get a `res`, so the file endpoint can serve them. */
 export function parseAttachments(text: string, bot = ""): { text: string; items: Attached[] } {
   const lines = text.split(/\r?\n/), keep: string[] = [], items: Attached[] = [];
   for (let i = 0; i < lines.length; i++) {
     const a = ATT.exec(lines[i]), path = PATH.exec(a ? lines[i + 1] ?? "" : lines[i]);
-    const hit = path && OURS.exec(path[1]);
-    if (!path || (!a && !hit)) { keep.push(lines[i]); continue; }
+    const res = path && saved(path[1], bot);
+    if (!path || (!a && !res)) { keep.push(lines[i]); continue; }
     if (a) i++;
-    const file = hit ? hit[2] : path[1].split("/").at(-1)!;
-    items.push({ name: a?.[1] || file, ...(hit && { res: { bot, area: "attachments", path: `${hit[1]}/${hit[2]}` } }) });
+    items.push({ name: a?.[1] || path[1].split("/").at(-1)!, ...(res && { res }) });
   }
   return { text: keep.join("\n").trim(), items };
 }

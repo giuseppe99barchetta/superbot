@@ -2,17 +2,19 @@
 export const HARNESS_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", pi: "Pi" };
 export const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-export function when(ts: number) {
+/** Today, Yesterday, Tomorrow, or the date. */
+export function dayOf(ts: number) {
   const d = new Date(ts);
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const day = new Date(d); day.setHours(0, 0, 0, 0);
   const diff = Math.round((+today - +day) / 86400000); // a day of a clock change has 23 or 25 hours
-  const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  if (diff === 0) return `Today ${time}`;
-  if (diff === 1) return `Yesterday ${time}`;
-  if (diff === -1) return `Tomorrow ${time}`;
-  return `${d.toLocaleDateString([], { month: "short", day: "numeric" })} ${time}`;
+  if (diff === 0) return "Today";
+  if (diff === 1) return "Yesterday";
+  if (diff === -1) return "Tomorrow";
+  return d.toLocaleDateString([], { month: "short", day: "numeric" });
 }
+export const when = (ts: number) => `${dayOf(ts)} ${new Date(ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+export const kb = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 
 export const hhmm = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 /** "Sat 26 Dec, 09:47". */

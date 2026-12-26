@@ -9,9 +9,11 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
+mod deliveries;
 mod files;
 pub mod projects;
 pub mod workflow;
+pub use deliveries::deliveries;
 pub use files::{edit_memory, files, memory};
 use std::{
     fs,
