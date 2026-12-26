@@ -361,6 +361,8 @@ export class Store {
   compact = $state(ls.get("density") === "compact");
   taskAlerts = $state(ls.get("taskAlerts") === "on");
   /** The Office's choices, for this device only. */
+  officeNames = $state(ls.get("officeNames") !== "off");
+  setOfficeNames(on: boolean) { this.officeNames = on; ls.set("officeNames", on ? null : "off"); }
   officeTree = $state(ls.get("officeTree") !== "off");
   setOfficeTree(on: boolean) { this.officeTree = on; ls.set("officeTree", on ? null : "off"); }
   officeSounds = $state(ls.get("officeSounds") === "on");
