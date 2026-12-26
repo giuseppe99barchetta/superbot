@@ -35,6 +35,13 @@
     const d = memoryDraft[id];
     if (d?.before === from) d.before = to;
   }
+  /** Puts `to` in place of the draft. Whatever text that drops can be brought back from the notice. */
+  function replace(id: string, to: typeof draft | undefined, said: string) {
+    const was = $state.snapshot(memoryDraft[id]);
+    if (to) memoryDraft[id] = to;
+    else delete memoryDraft[id];
+    if (was && was.text !== to?.text) store.toast(said, {label:"Undo",run:() => replace(id, was, "Changes restored")});
+  }
   async function save(before: string, value: string) {
     if (busy) return;
     busy = true;
@@ -65,15 +72,17 @@
 </script>
 <p>What this Bot reads at the start of every run.</p>
 {#if current !== undefined}
-  <textarea bind:this={area} class="input" aria-label="Bot memory" rows="16" value={text} oninput={(e) => edit(e.currentTarget.value)} readonly={busy}></textarea>
   <div class="tools"><!-- aria-disabled: a button that goes off keeps the focus --><button class="btn primary" aria-disabled={busy || !draft} onclick={() => { if (draft) save(original!,text); }}>Save</button>
-    <button class="btn-ghost" aria-disabled={busy || !draft} onclick={() => { if (busy || !draft) return; delete memoryDraft[bot]; error = ""; }}>Undo changes</button>
+    <button class="btn-ghost" aria-disabled={busy || !draft} onclick={() => { if (busy || !draft) return; replace(bot, undefined, "Changes undone"); error = ""; }}>Undo changes</button>
     <small role="status">{busy ? "Saving…" : draft ? "Not saved yet" : "Saved"}</small></div>
+  <textarea bind:this={area} class="input" aria-label="Bot memory" rows="16" value={text} oninput={(e) => edit(e.currentTarget.value)} readonly={busy}></textarea>
 {:else if !error}<div class="skeleton" role="status" aria-label="Reading memory"></div>{/if}
 {#if error}<p class="notice" role="alert" {@attach (e) => e.scrollIntoView({ block: "nearest" })}><Icon name="info" /><span>{error}</span>{#if again}<button type="button" class="btn" bind:this={retry} aria-disabled={busy} onclick={() => { if (!busy) again!(); }}>Try again</button>{/if}</p>{/if}
 <style>
-  small { color:var(--fg-dim); font-size:var(--t-sm); } .tools { margin-top:12px; }
+  small { color:var(--fg-dim); font-size:var(--t-sm); } .tools { margin-bottom:12px; }
+  /* Above the text, and it stays there: with the keyboard open the page scrolls under it. */
+  :global(.workspace) .tools { position:sticky; top:0; z-index:1; background:var(--bg); margin:0 -2px 4px; padding:8px 2px; }
   textarea.input { width:100%; max-width:var(--measure); min-height:40vh; height:auto; line-height:1.6; padding:16px; resize:vertical; }
-  :global(.workspace) textarea.input { min-height:min(60vh,560px); } /* the Bot's panel has less room above Save */
+  :global(.workspace) textarea.input { min-height:min(60vh,560px); } /* the Bot's panel stays shorter */
   .notice { max-width:var(--measure); font-size:var(--t-md); color:var(--fg); } .notice > span { flex:1; min-width:0; overflow-wrap:anywhere; } .notice .btn { flex:none; }
 </style>

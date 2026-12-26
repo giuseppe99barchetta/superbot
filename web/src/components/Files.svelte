@@ -107,7 +107,7 @@
     <div class:split={editing && (html || markdown)}>
       {#if editing}<textarea aria-label="Artifact source" spellcheck="false" value={copy} oninput={(e) => edit(e.currentTarget.value)}></textarea>{/if}
       {#if html && !source}<iframe sandbox="" title="Static HTML preview" srcdoc={staticHtml(content)}></iframe>
-      {:else if markdown && !source}<!-- svelte-ignore a11y_no_noninteractive_tabindex (it scrolls: the keyboard has to reach it) --><div class="prose" tabindex="0" role="region" aria-label="File content">{@html md(content)}</div>
+      {:else if markdown && !source}<!-- svelte-ignore a11y_no_noninteractive_tabindex (the keyboard has to reach it to scroll, its own box or the page) --><div class="prose" tabindex="0" role="region" aria-label="File content">{@html md(content)}</div>
       {:else if !editing}<!-- svelte-ignore a11y_no_noninteractive_tabindex (as above) --><pre tabindex="0" role="region" aria-label="File content"><code>{content}</code></pre>{/if}
     </div>
   {/if}
@@ -141,7 +141,8 @@
 <style>
   .split { display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr)); }
   textarea { width:100%; min-height:54dvh; padding:16px; background:var(--bg-sunken); border:1px solid var(--line); border-radius:var(--r-md); font:14px/1.6 monospace; resize:vertical; }
-  .prose { max-width:var(--measure); overflow-wrap:anywhere; overflow:auto; max-height:65dvh; }
+  .prose { max-width:var(--measure); overflow-wrap:anywhere; }
+  .split .prose { overflow:auto; max-height:65dvh; } /* a box only beside the editor: read alone, the page is the one scroll */
   .prose :global(:is(p, li)) { max-width:46ch; } /* at most 68 letters a line: a "ch" is a zero, wider than most. Tables and code keep the full width */
   iframe, img { display:block; width:100%; border:0; border-radius:var(--r-md); }
   iframe { height:60vh; background:white; }

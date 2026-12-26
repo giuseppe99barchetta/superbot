@@ -77,6 +77,7 @@ for (const [W, H, phone, scheme] of [[1440, 900, false, "light"], [1440, 900, fa
     down = false; await p.keyboard.press("Enter"); await area.waitFor(); await alert.waitFor({ state: "detached" });
     ok(await focused() === "Bot memory", `${tag} read at last: the focus is on the text`, await focused());
     ok(await status.innerText() === "Saved" && await save.isDisabled() && await dim(save) < .5 && await dim(undo) < .5, `${tag} nothing changed: Saved, both buttons look off`, `${await status.innerText()} ${await dim(save)}`); await look("memory");
+    ok((await save.boundingBox()).y < (await area.boundingBox()).y, `${tag} Save and the state are above the text`);
     await area.press("End"); await area.pressSequentially("!");
     ok(await status.innerText() === "Not saved yet" && await save.isEnabled() && await dim(save) === 1, `${tag} one letter: Not saved yet, Save is on`, await status.innerText());
     slow = 300; await save.focus(); await p.keyboard.press("Enter"); await p.waitForTimeout(100);
@@ -94,6 +95,23 @@ for (const [W, H, phone, scheme] of [[1440, 900, false, "light"], [1440, 900, fa
     memory = "by the Bot"; await area.fill("mine"); await save.click(); await alert.waitFor(); await p.waitForTimeout(150);
     ok(await again.count() === 0 && memory === "by the Bot" && await area.inputValue() === "mine", `${tag} changed meanwhile: nothing overwritten, no useless Try again`);
     await undo.click(); ok(await area.inputValue() === "by the Bot" && await alert.count() === 0, `${tag} Undo changes shows the Bot's`);
+    const undone = p.locator(".toast", { hasText: "Changes undone" }), back = () => undone.first().getByRole("button", { name: "Undo" }).click();
+    await back(); ok(await area.inputValue() === "mine" && await status.innerText() === "Not saved yet", `${tag} after a conflict the undone text comes back`, await area.inputValue());
+    await save.click(); await alert.waitFor(); ok(memory === "by the Bot", `${tag} and still overwrites nothing`); await p.waitForTimeout(150);
+    await undo.click(); await area.fill("newer"); await back();
+    ok(await area.inputValue() === "mine", `${tag} Undo over newer text restores the old one`, await area.inputValue());
+    await p.locator(".toast", { hasText: "Changes restored" }).getByRole("button", { name: "Undo" }).click();
+    ok(await area.inputValue() === "newer", `${tag} and the newer one is not lost`, await area.inputValue());
+    const shut = p.locator(".toast").getByRole("button", { name: "Close message" }); while (await shut.count()) { const n = await shut.count(); await shut.first().click(); await p.waitForFunction((n) => document.querySelectorAll(".toast").length < n, n); }
+    await undo.click(); await p.locator(".toast").getByRole("button", { name: "Close message" }).click();
+
+    // Keyboard open: what is left of a phone's screen, with a long text and the caret at its end.
+    const full = p.viewportSize(); if (phone) await p.setViewportSize({ width: W, height: Math.round(H * .6) });
+    await area.fill("a line\n".repeat(80)); await area.press("Control+End"); await area.pressSequentially("!");
+    await area.evaluate((e) => e.scrollIntoView({ block: "end" }));
+    const seen = (l) => l.evaluate((e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight && e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); });
+    ok(await seen(save) && await seen(status), `${tag} Save and Not saved yet stay in sight while writing`); await look("memory-keyboard");
+    await undo.click(); await p.locator(".toast").getByRole("button", { name: "Close message" }).click(); await p.setViewportSize(full);
   });
 
   await step("Files", async () => {
@@ -113,6 +131,11 @@ for (const [W, H, phone, scheme] of [[1440, 900, false, "light"], [1440, 900, fa
     });
     ok(read.p === read.fg && read.quote === read.dim, `${tag} paragraphs are in the text's colour, a quote in its own`, JSON.stringify(read));
     ok(read.longest <= 68, `${tag} at most 68 characters a line`, read.longest); await look("document");
+    const scrolls = (l) => l.evaluate((e) => e.scrollHeight > e.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(e).overflowY));
+    ok(!await scrolls(prose) && await scrolls(p.locator(".view-body")), `${tag} reading: only the page scrolls`);
+    await p.locator(".view-body").evaluate((e) => e.scrollTop = 0); await prose.focus(); await p.keyboard.press("PageDown"); await p.waitForTimeout(200);
+    ok(await p.locator(".view-body").evaluate((e) => e.scrollTop) > 0, `${tag} and the keyboard scrolls it`);
+    await button("Edit copy").click(); ok(await scrolls(prose) && await prose.getAttribute("tabindex") === "0", `${tag} beside the editor it keeps its box`); await button("Close editor").click();
     await button("Edit copy").click(); const reset = button("Reset"); ok(await reset.isDisabled() && await dim(reset) < .5, `${tag} Reset with nothing to undo looks off`); await button("Close editor").click();
     await button("Back to files").click(); await row("old.txt").click(); await p.locator(".workspace pre").waitFor(); await look("source");
   });

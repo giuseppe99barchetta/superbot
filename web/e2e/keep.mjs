@@ -66,6 +66,8 @@ for (const [W, H, phone] of [[1280, 800, false], [390, 844, true], [320, 568, tr
     await press("Undo changes"); ok(await area.inputValue() === "Ada changed it" && await save.isDisabled(), `${W} Undo changes drops the draft`);
     await area.fill("on an old base"); memory.b1 = "changed while open"; await save.click(); await p.locator(".workspace [role=alert]").waitFor(); await p.waitForTimeout(200);
     await press("Undo changes"); ok(await area.inputValue() === "changed while open", `${W} refused with the view open: Undo changes shows the server's memory`, await area.inputValue());
+    const undone = p.locator(".toast", { hasText: "Changes undone" }); ok(await undone.count() === 2, `${W} each dropped draft can be brought back`, await undone.count());
+    while (await undone.count()) { const n = await undone.count(); await undone.first().getByRole("button", { name: "Close message" }).click(); await p.waitForFunction((n) => document.querySelectorAll(".toast").length < n, n); }
     memory.b1 = "Ada changed it"; await tab("Files"); await tab("Memory"); await area.waitFor();
     await area.fill("Ada saved"); await save.click(); await p.locator(".toast", { hasText: "Memory saved" }).waitFor();
     await tab("Files"); await tab("Memory"); await area.waitFor();
