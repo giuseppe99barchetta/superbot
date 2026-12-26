@@ -117,6 +117,8 @@
   // The card gets shorter at once, and what is under it moves up: the pause starts here, not at the server's news.
   async function answer(c: { id: number; options: string[] }, k: number) { hold.start(); if (await store.answer(own, c.id, k)) said = `${(me && named(me)) ?? "The Bot"} got your answer: ${c.options[k]}`; }
 
+  $effect(() => { void store.cast; said = ""; }); // as in Office.svelte: it may hold a person's name
+
   // Its row says how a Retry went: a message of the app would cover the card.
   async function retry(j: Job) {
     if (hold.on || again[j.key]?.busy) return;

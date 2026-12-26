@@ -72,7 +72,7 @@
       {:else if eyed === "err"}<path d="M15 26l6 6m0-6-6 6m12-6 6 6m0-6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
       {:else if eyed === "wait"}<circle cx="18" cy="28" r="4.3" /><circle cx="30" cy="28" r="4.3" />
       {:else if happy}<path d="M15 30.5q3-5 6 0M27 30.5q3-5 6 0" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" />
-      {:else if look[1] === "dots"}<circle cx="18" cy="29" r="3.2" /><circle cx="30" cy="29" r="3.2" />
+      {:else if look[1] === "dots" || (!moods && look[1] === "happy")}<circle cx="18" cy="29" r="3.2" /><circle cx="30" cy="29" r="3.2" />
       {:else if look[1] === "pill"}<rect x="15" y="25.5" width="5" height="7" rx="2.5" /><rect x="28" y="25.5" width="5" height="7" rx="2.5" />
       {:else if look[1] === "bar"}<rect x="14.5" y="27" width="19" height="4" rx="2" />
       {:else if look[1] === "happy"}<path d="M15 30.5q3-4 6 0M27 30.5q3-4 6 0" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" />

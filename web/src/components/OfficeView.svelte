@@ -15,6 +15,7 @@
     Object.assign(pop.style, { width: `${wide}px`, left: `${Math.max(16, Math.min(r.right - wide, innerWidth - wide - 16))}px`, top: over ? "auto" : `${r.bottom + 6}px`, bottom: over ? `${innerHeight - r.top + 10}px` : "auto", maxHeight: `${(over ? r.top : innerHeight - r.bottom) - 18}px` });
   }
   function arrows(e: KeyboardEvent) {
+    if ((e.target as HTMLInputElement).type === "radio" && e.key.startsWith("Arrow")) return; // the group's own: Tab goes on
     const l = items(), i = l.indexOf(document.activeElement as HTMLElement), next = { ArrowDown: (i + 1) % l.length, ArrowUp: (Math.max(i, 0) - 1 + l.length) % l.length, Home: 0, End: l.length - 1 }[e.key];
     if (next !== undefined) { e.preventDefault(); l[next].focus(); }
   }

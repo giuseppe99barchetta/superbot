@@ -56,7 +56,7 @@
   let has: Crew | undefined, places: Record<string, number> | undefined; // who had which job a moment ago, and who did which: it stays with them
   const live = $derived.by((): View => {
     void clock;
-    const d: Data = { bots: store.bots, tasks: store.board ?? [], now, doing: store.doing, harnesses: store.harnesses, paused: store.paused, talk, staff: store.fullStaff, t: Date.now() }, n = store.night?.now, on = n?.state === "working" || n?.state === "testing", job = d.tasks.find((k) => k.id === n?.taskId), team = staff(bots, d, has, places), who = whose(team);
+    const d: Data = { bots: store.bots, tasks: store.board ?? [], now, doing: store.doing, harnesses: store.harnesses, paused: store.paused, talk, staff: store.fullStaff, atWork: store.cast !== "people", t: Date.now() }, n = store.night?.now, on = n?.state === "working" || n?.state === "testing", job = d.tasks.find((k) => k.id === n?.taskId), team = staff(bots, d, has, places), who = whose(team);
     if (loaded) ({ crew: has, held: places } = team); // before the jobs are read nobody has one, and that is no news
     return { d, bots, ...team, wires: links(now, d.tasks, bots, who), night: on ? { bot: job ? who(job.bot, job.id) : null, title: job?.title || (n!.jobId ? `Job #${n!.jobId}` : "") } : null };
   });
@@ -190,6 +190,7 @@
     const { people, st } = seen, old = told, next = (told = Object.fromEntries(people.map((b) => [b.id, st[b.id].st === "waiting_user" ? "needs you" : st[b.id].st === "error" ? "failed" : ""])));
     if (old && people.some((b) => next[b.id] !== (old[b.id] ?? ""))) said = people.filter((b) => next[b.id] && next[b.id] !== old[b.id]).map((b) => `${store.cast === "people" ? named(b) : b.name} ${next[b.id]}`).join(", ");
   });
+  $effect(() => { void store.cast; said = ""; }); // what was said may hold a person's name, and isn't said again
   // The two sounds, if they are on: only for what happens while you are here. After a gap, a reload or a hidden page what is already there is no news.
   let marks: Marks | undefined;
   const chime = new Chime((r) => store.officeSounds && !replay && !frozen && !document.hidden && (r !== "need" || need.length > 0));

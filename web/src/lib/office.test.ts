@@ -336,6 +336,17 @@ test("a question that waits for its turn is not lost to a job that ends just the
   c.ring("done"); now = 200; c.ring("need"); now = 5001; c.ring("done"); assert.deepEqual(heard, ["done"]);
   t.mock.timers.tick(5000); assert.deepEqual(heard, ["done", "need"]); now = 10_002; c.ring("done"); assert.deepEqual(heard, ["done", "need", "done"]);
 });
+test("without people one more of a Bot goes with its job, and the Bot itself tells how it ended", () => {
+  const b = bot({ active: 1 }), at2 = (o: Partial<Task>) => [task({ startedAt: T - 9000 }), task({ id: 2, startedAt: T - 8000, finishedAt: T - 1000, ...o })];
+  for (const o of [{ status: "done" as const }, { status: "failed" as const, error: "No" }]) {
+    const v = staff([bot({ active: 2 })], data([bot({ active: 2 })], [task({ startedAt: T - 9000 }), task({ id: 2, startedAt: T - 8000 })]));
+    assert.equal(v.people.length, 2);
+    const after = staff([b], data([b], at2(o), { atWork: true }), v.crew, v.held);
+    assert.deepEqual([after.people.map((x) => x.id), after.st.a.last?.st], [["a"], o.status === "done" ? "done" : "fail"]);
+  }
+  const rest = bot(), ended = staff([rest], data([rest], [done({ startedAt: T - 9000 }), task({ id: 2, status: "failed", startedAt: T - 8000, finishedAt: T - 6000, error: "No" })], { atWork: true }));
+  assert.deepEqual([ended.people.length, ended.st.a.st], [1, "error"], "a failure of one more is told on the Bot");
+});
 test("without people a view holds no person's name, not even for one more of a Bot", () => {
   const b = bot({ person: "Ada", people: { "2": "Bo" } }), d = data([b]), v = unnamed({ d, bots: [b], people: [b, { ...b, id: "a#2", of: "a", place: 2, person: "Bo" }] });
   assert.deepEqual([v.people.map(named), v.people.map(called), /Ada|Bo\b/.test(JSON.stringify(v))], [["A", "A"], ["A", "A"], false]);
