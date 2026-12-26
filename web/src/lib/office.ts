@@ -106,7 +106,7 @@ export function staff(bots: Bot[], d: Data, was?: Crew, held: Record<string, num
   // Who did what is counted from the day's jobs, so after a reload, and on every device, each has its own again. A dismissed failure counts too: without it the jobs after it would change hands.
   const did = Object.fromEntries(bots.map((b) => [b.id, pack([...[...d.now.ended, ...d.now.gone].filter((j) => j.bot === b.id), ...work[b.id]].sort(begun), d.t)]));
   const had: Crew = Object.fromEntries(bots.map((b) => [b.id, was?.[b.id] ?? did[b.id].reduce<(string | null)[]>((l, { job, row }) => { while (l.length <= row) l.push(null); if (work[b.id].includes(job)) l[row] = job.key; return l; }, [])]));
-  const team = crew(bots, work, had, Math.max(DESKS, full * bots.length + 1)), seen = { ...held };
+  const team = crew(bots, work, had, Math.max(DESKS, full * bots.length + 1)), seen = Object.fromEntries(Object.entries(held).slice(-500)); // the latest are enough: a page can stay open for weeks
   for (const b of bots) {
     for (const o of did[b.id]) if (!work[b.id].includes(o.job) && held[o.job.key]) o.row = held[o.job.key] - 1;
     team[b.id].forEach((k, i) => { if (k) seen[k] = i + 1; });

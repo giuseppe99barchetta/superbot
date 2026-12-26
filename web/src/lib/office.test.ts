@@ -142,6 +142,7 @@ test("two jobs begun in the same millisecond, or read in another order than they
   const chat: Day["runs"] = [{ bot: "a", run: 77, from: start - 500, to: null, costUsd: null, thread: 2, failed: false }], first = see(one, ends(0, [9])), late = see(bot({ active: 2 }), ends(0, [9]), first, chat), over = see(one, ends(9, [9]), late, chat);
   assert.deepEqual(late.crew.a, ["t9", `ca-${start - 500}`], "a chat that began before is read after"); const gap = see(one, [], late, chat); // it has ended, and the list with its end isn't read yet
   for (const v of [over, see(one, ends(9, [9]), over, chat), see(one, ends(9, [9]), gap, chat)]) assert.deepEqual([v.st.a.st, v.st["a#2"].job?.run], ["error", 77], "who failed says so");
+  const old = { ...late, held: { ...Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`t${i + 100}`, 1])), ...late.held } }, kept = see(one, ends(9, [9]), old, chat); assert.ok(Object.keys(kept.held).length < 600, "a page left open doesn't keep every job it ever saw"); assert.equal(kept.st.a.st, "error", "but the latest");
 });
 test("no more people than desks: who has one keeps it, and the Bot tells the jobs left over", () => {
   const bots = [bot({ id: "a", active: 3 }), bot({ id: "b", active: 2 })], work = { a: jobs([task(), task({ id: 2 }), task({ id: 3 })], []), b: jobs([task({ id: 4, bot: "b" }), task({ id: 5, bot: "b" })], []) };
