@@ -277,6 +277,7 @@ async fn main() {
         .route("/tasks/{id}", get(show_task))
         .route("/tasks/{id}/messages", get(task_messages))
         .route("/tasks/{id}/cancel", post(cancel_task))
+        .route("/tasks/{id}/top", post(top_task))
         .route("/tasks/{id}/retry", post(retry_task))
         .route("/failed/dismiss", post(dismiss_failed))
         .route("/milestones", get(milestones))
@@ -1482,8 +1483,23 @@ async fn cancel_task(State(app): State<AppState>, Path(id): Path<i64>, Extension
     if from.is_some_and(|from| from != task.asker_id) {
         return Err(bad("Only the Bot that asked for this task can cancel it"));
     }
+    if body.as_ref().is_some_and(|Json(v)| v["queued"] == true) {
+        return if app.cancel_queued(id) { Ok(Json(json!({ "ok": true }))) } else { Err(not_queued()) };
+    }
     app.cancel(id).map_err(bad)?;
     Ok(Json(json!({ "ok": true })))
+}
+
+/// A queued task goes before the others. Only the user.
+async fn top_task(State(app): State<AppState>, Path(id): Path<i64>, Extension(user): Extension<User>) -> Res {
+    user_only(user)?;
+    app.db.task(id).ok_or_else(|| not_found("Task"))?;
+    let moved = app.to_top(id).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't move it: {e}")))?;
+    if moved { Ok(Json(json!({ "ok": true }))) } else { Err(not_queued()) }
+}
+
+fn not_queued() -> ApiError {
+    ApiError(StatusCode::CONFLICT, "It isn't in the queue any more".into())
 }
 
 /// A finished task again, as a new task: `{text?}` replaces its text. Only the user.

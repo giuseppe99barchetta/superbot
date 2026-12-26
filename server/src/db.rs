@@ -2304,6 +2304,16 @@ impl Db {
         s.query_map([crate::meeting::wait(&c).unwrap_or(0), now()], task_row).unwrap().filter_map(Result::ok).collect()
     }
 
+    /// Puts a queued task before all the others, with the queued ones it waits for: nobody comes before those.
+    /// Returns what moved; empty if it's no longer queued.
+    pub fn to_top(&self, id: i64) -> rusqlite::Result<Vec<i64>> {
+        let sql = "WITH RECURSIVE up(id) AS (SELECT id FROM tasks WHERE id = ? AND status = 'queued'
+              UNION SELECT a.id FROM up JOIN tasks t ON t.id = up.id JOIN tasks a ON a.id = t.after_id WHERE a.status = 'queued')
+            UPDATE tasks SET priority = 1 + (SELECT coalesce(max(priority), 0) FROM tasks WHERE status = 'queued' AND id NOT IN (SELECT id FROM up))
+            WHERE id IN (SELECT id FROM up) RETURNING id";
+        self.c().prepare(sql)?.query_map([id], |r| r.get(0))?.collect()
+    }
+
     /// Open tasks whose message went away with its Bot.
     pub fn lost_tasks(&self) -> Vec<i64> {
         self.ids("SELECT id FROM tasks WHERE status IN ('queued', 'running') AND id NOT IN (SELECT id FROM messages)", [])

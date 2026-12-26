@@ -3375,11 +3375,29 @@ impl App {
 
     /// Cancels an open task. If it's running, its outcome is delivered once the harness has exited.
     pub fn cancel(self: &Arc<Self>, id: i64) -> Result<(), String> {
+        self.end_task(id, "stopped", self.cancelled(id))
+    }
+
+    /// Cancels a task only if it hasn't started: it never stops one at work. False if it's no longer queued.
+    pub fn cancel_queued(self: &Arc<Self>, id: i64) -> bool {
+        self.finish_task(id, self.cancelled(id), true)
+    }
+
+    /// How a queued task ends when it's cancelled.
+    fn cancelled(&self, id: i64) -> End {
         let why = match self.db.task(id).is_some_and(|t| t.resume) {
             true => "Cancelled while it waited to go on after a usage limit.",
             false => "Cancelled before it started.",
         };
-        self.end_task(id, "stopped", ("cancelled", Some(why.into())))
+        ("cancelled", Some(why.into()))
+    }
+
+    /// Puts a queued task before the others. False if it's no longer queued.
+    pub fn to_top(self: &Arc<Self>, id: i64) -> rusqlite::Result<bool> {
+        let moved = self.db.to_top(id)?;
+        moved.iter().for_each(|id| self.push_task(*id));
+        self.schedule();
+        Ok(!moved.is_empty())
     }
 
     /// Stops a running task, or ends a queued one with `end`.

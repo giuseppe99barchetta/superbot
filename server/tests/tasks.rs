@@ -4708,6 +4708,41 @@ fn the_stream_is_the_users_only() {
 }
 
 #[test]
+fn the_user_puts_a_queued_task_first_or_cancels_it_before_it_starts() {
+    let s = Server::with(new_dir(), &[("MAX_WORKERS", "1"), ("AUTH_PASSWORD", "pw")]);
+    let bearer = bot_auth(&s);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&b, r#"mark "at-$BOT_RUN"; await "go-$BOT_RUN"; say done"#);
+    let give = |more: &[&str], text: &str| task_id(&s.ok(&a, &[&["delegate"], more, &["Ben", text]].concat()));
+    let now = give(&[], "now");
+    s.await_mark(&format!("at-{now}"));
+    let (urgent, one, two) = (give(&["--urgent"], "urgent"), give(&[], "one"), give(&[], "two"));
+    let after = give(&["--after", &two.to_string()], "after two");
+    let gone = give(&[], "gone");
+    let goes_too = give(&["--after", &gone.to_string()], "goes too");
+    let post = |id: i64, what: &str, auth: &str, body: Value| s.http_as("POST", &format!("/api/tasks/{id}/{what}"), auth, body).0;
+    assert_eq!(post(two, "top", &bearer, json!({})), 403, "a Bot doesn't reorder the user's queue");
+    assert_eq!(post(999_999, "top", USER, json!({})), 404);
+    assert_eq!(post(now, "top", USER, json!({})), 409, "it runs already");
+    assert_eq!(post(now, "cancel", USER, json!({ "queued": true })), 409);
+    assert_eq!(s.task(now).0, "running", "and isn't stopped");
+
+    let seen = updates(&s);
+    assert_eq!(post(after, "top", USER, json!({})), 200);
+    until("the pages hear of both that moved", || [two, after].iter().all(|id| seen.lock().unwrap().iter().any(|e| e["type"] == "task" && e["id"] == *id && e["status"] == "queued")));
+    assert_eq!(post(gone, "cancel", USER, json!({ "queued": true })), 200);
+    assert_eq!((s.task(gone).0, s.task(goes_too).0), ("cancelled".into(), "cancelled".into()));
+
+    let mut last = now;
+    for next in [two, after, urgent, one] {
+        s.mark(&format!("go-{last}"));
+        s.await_mark(&format!("at-{next}"));
+        last = next;
+    }
+    s.mark(&format!("go-{last}"));
+}
+
+#[test]
 fn a_finished_task_runs_again_as_a_new_one() {
     let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
     let bearer = bot_auth(&s);

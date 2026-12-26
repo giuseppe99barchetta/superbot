@@ -137,6 +137,9 @@ export const getTasks = (bot: string | null, since?: number) =>
 export const getTask = (id: number) => get<TaskDetail>(`/api/tasks/${id}`);
 export const getTaskMessages = (id: number) => get<Message[]>(`/api/tasks/${id}/messages`);
 export const cancelTask = (id: number) => api("POST", `/api/tasks/${id}/cancel`);
+/** Only if it hasn't started: 409 once it has. */
+export const cancelQueued = (id: number) => api("POST", `/api/tasks/${id}/cancel`, { queued: true });
+export const topTask = (id: number) => api("POST", `/api/tasks/${id}/top`);
 export const getNotes = (bot: string) => get<Note[]>(`/api/bots/${q(bot)}/notes`);
 /** To a run while it works. The same `clientId` again is the same note. 409: the run ended, or gave its answer. */
 export const addNote = (run: number, text: string, mode: Note["mode"], clientId: string) => api<Note>("POST", `/api/runs/${run}/notes`, { text, mode, clientId }, AbortSignal.timeout(20_000));
