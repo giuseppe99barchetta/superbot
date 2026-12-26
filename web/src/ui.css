@@ -621,6 +621,15 @@ html.has-titlebar .login { min-height: 0; }
   .side-nav .count { position: absolute; top: 4px; left: calc(50% + 6px); margin: 0; min-width: 18px; height: 18px; padding: 0 5px; }
   .side-nav .nav-meta { position: absolute; top: 3px; left: calc(50% + 5px); margin: 0; width: 14px; height: 14px; padding: 3px; box-sizing: border-box; overflow: hidden; color: transparent; } /* the dot stays; the words are still read */
 }
+/* A real phone, not a narrow desktop window: the safe area is already the air above the name, so the top part adds none of its own. */
+@media (max-width: 720px) and (pointer: coarse) {
+  .side-top { padding-block: 0; }
+  .side-top .btn-icon:focus-visible { outline-offset: -2px; } /* .app clips a ring outside its top edge */
+  .side-nav { padding-block: 0; }
+  .side-nav .nav-item { min-height: 52px; padding-block: 8px 4px; }
+  .side-nav .count { top: 2px; } .side-nav .nav-meta { top: 1px; }
+  .side-label { padding-top: 8px; } /* the filter's 44px reach 8px over its row: less, and they cover the tabs */
+}
 @media (max-width: 359.98px) { .side-nav { gap: 0; padding-inline: 4px; } .side-nav .nav-item { padding-inline: 0; } } /* four tabs, each label on one line */
 
 /* ---------- Touch screens (iPhone, iPad): no focus zoom, 44px targets ---------- */

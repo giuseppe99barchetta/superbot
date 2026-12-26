@@ -158,6 +158,10 @@ for (const [H, kb] of [[897, false], [897, true], [956, false], [956, true]]) {
     const g = await b(); ok(g.body === Math.max(g.ih, g.lvh) && g.scroll === 0, `${tag} home: body bottom ${g.body} (innerHeight ${g.ih}, lvh ${g.lvh}), page scroll ${g.scroll}`);
     const foot = await p.evaluate(() => { const f = document.querySelector(".side-foot"), r = f.getBoundingClientRect(); return { gap: innerHeight - r.bottom, pad: parseFloat(getComputedStyle(f).paddingBottom), last: [...f.children].pop().getBoundingClientRect().bottom, ih: innerHeight }; });
     ok(foot.gap === 0 && foot.pad === 34 && foot.last <= foot.ih - 34, `${tag} home: side footer at the bottom edge, user row above the home bar (row bottom ${foot.last}, viewport ${foot.ih})`);
+    const top = await p.evaluate(() => { const r = (q) => document.querySelector(q).getBoundingClientRect(), hit = [...document.querySelectorAll(".side-top button, .side-nav button, .filter-btn")].map((e) => e.getBoundingClientRect());
+      return { head: r(".side-top").top, btn: r(".side-top button").top, list: r(".bot-list").top, over: r(".side-nav").bottom - r(".filter-btn").top, small: hit.filter((q) => q.width < 44 || q.height < 44).length }; });
+    ok(top.head === 59 && top.btn === 59 && top.list <= 59 + 140, `${tag} home: the name right under the status bar, the Bots soon after (${JSON.stringify(top)})`);
+    ok(top.small === 0 && top.over <= 0, `${tag} home: 44px targets at the top, the filter clear of the tabs`);
     await p.locator(".bot-row").nth(3).click(); await p.waitForTimeout(450);
     const d = await b(); ok(d.dock === d.ih && d.ih - d.comp === 34, `${tag} chat: dock bottom ${d.dock}, composer ${d.ih - d.comp}px above the bottom edge`);
     await p.getByRole("button", { name: "Back to Bots" }).click(); await p.waitForTimeout(450);
