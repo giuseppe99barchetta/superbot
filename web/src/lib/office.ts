@@ -117,6 +117,8 @@ export function staff(bots: Bot[], d: Data, was?: Crew, held: Record<string, num
     const all = work[b.id], row = new Map(did[b.id].map((o) => [o.job, o.row + 1])), lastOf = (n: number) => d.now.ended.find((j) => j.bot === b.id && (row.get(j) ?? 1) === n); // one that ended before it began is the Bot's own
     /** At work only: the newest end of each place with no job now, a failure first. */
     const ownLast = () => { const seen = new Set<number>(), l = d.now.ended.filter((j) => { const n = row.get(j) ?? 1; return j.bot === b.id && !seen.has(n) && !!seen.add(n) && (n === 1 || !team[b.id][n - 1]); }); return l.find((j) => fell(j, d.t)) ?? l[0]; };
+    // With no desk left for it, the failure of one more stays told by the Bot, also while it does something else.
+    const lost = !!d.atWork && d.now.ended.some((j) => { const n = row.get(j) ?? 1; return j.bot === b.id && n > 1 && !team[b.id][n - 1] && fell(j, d.t); });
     const l = Array.from({ length: Math.max(1, full, team[b.id].length, ...row.values()) }, (_, i) => ({ n: i + 1, job: all.find((j) => j.key === team[b.id][i]) ?? null, last: d.atWork && !i ? ownLast() : lastOf(i + 1), cards: [] as number[], at: null as number | null })).filter((x) => x.n <= Math.max(1, full) || x.job || !d.atWork && (fell(x.last, d.t) /* who failed stays while it is told */ || (!full && room > 0 && !!x.last && x.last.end! > d.t - (drives(`${b.id}#${x.n}`) ? UP_AFTER : HOME_AFTER) && room-- > 0))); // and who is done, for a while
     // A question is of who waits with it, the newest first; with nobody waiting, the run that asked is over, and the Bot itself has it.
     const open = d.now.open.filter((c) => c.bot === b.id).sort((x, y) => y.at - x.at), waits = l.filter((x) => x.job && d.doing[runOf(x.job, b)]?.does === "waiting_user"), nobody = !open.length && !waits.length && b.attention === "wait";
@@ -127,6 +129,7 @@ export function staff(bots: Bot[], d: Data, was?: Crew, held: Record<string, num
       const id = first ? b.id : `${b.id}#${x.n}`;
       people.push({ ...b, ...(first ? {} : { id, of: b.id, place: x.n, look: null, ...extras.get(id) }), ...(x.n <= full && { stays: true }) });
       st[id] = { ...statusOf(b, d, { job: x.job, last: x.last, first, busy: !!x.job || (first && (all.length ? b.active > all.length : b.working || b.active > 0)), alone: !l.some((y) => y !== x && y.job) && !more.length, asks, at: x.at, others: first ? [...more, ...Array<State>(unread).fill("working")] : [], own: (run) => (l.find((y) => y.job && runOf(y.job, b) === run) ?? l[0]) === x }), cards: x.cards };
+      if (first && lost && st[id].st !== "error") st[id].others = ["error", ...st[id].others]; // first: a bubble has room for few
     }
   }
   return { people, st, crew: team, held: seen };

@@ -574,6 +574,8 @@ G.cast = () => each(LOOKS, async ([vp, scheme]) => {
   await choose("People"); ok((await heard()).length > 0 && (await p.locator(".office .nm b").count()) > 0, `${n}: people again, with their names`); await end();
   for (const v of ["robots", "none"]) {
     const s = await open("states", vp, { scheme, init: `localStorage.setItem("cast", "${v}"); localStorage.setItem("avatars", "people")` }), q = s.p;
+    s.w.add(970, "lead", "dev", "One more"); await wait(700); s.w.task(970, "failed"); const main = q.locator('li[data-id="dev"] .bub'); await wait(900);
+    ok((await q.locator('li[data-id="dev#2"]').count()) === 0 && /Coding[\s\S]*Failed/.test(await main.innerText().catch(() => "")) && /Developer failed/.test(await q.locator("#main > p[role=status]").innerText()), `${n}: ${v}: one more failed: the Bot shows both and says it`, [await main.textContent(), await q.locator("#main > p[role=status]").innerText()]);
     await wait(600); await shot(q, `cast-${v}-states-${vp.width}-${scheme}`); ok(!(await q.locator(".av > canvas").count()), `${n}: ${v} wins over "People instead of robots"`);
     if (vp === PHONE) await q.locator('.only-phone[aria-label^="Back"]:visible').first().click();
     await q.getByRole("button", { name: "Settings", exact: true }).click(); if (!(await q.locator("#set-motion").isVisible())) await q.getByRole("button", { name: /^Appearance/ }).first().click();

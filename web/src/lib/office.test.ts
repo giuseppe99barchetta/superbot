@@ -344,6 +344,8 @@ test("without people one more of a Bot goes with its job, and the Bot itself tel
     const after = staff([b], data([b], at2(o), { atWork: true }), v.crew, v.held);
     assert.deepEqual([after.people.map((x) => x.id), after.st.a.last?.st], [["a"], o.status === "done" ? "done" : "fail"]);
   }
+  const still = bot({ active: 1 }), failed = staff([still], data([still], at2({ status: "failed", error: "No" }), { atWork: true, doing: { 1: doing("testing") } }), { a: [`t1`, `t2`] });
+  assert.deepEqual([failed.people.length, failed.st.a.st, failed.st.a.others], [1, "testing", ["error"]], "both, while the Bot goes on with its own");
   const rest = bot(), ended = staff([rest], data([rest], [done({ startedAt: T - 9000 }), task({ id: 2, status: "failed", startedAt: T - 8000, finishedAt: T - 6000, error: "No" })], { atWork: true }));
   assert.deepEqual([ended.people.length, ended.st.a.st], [1, "error"], "a failure of one more is told on the Bot");
 });

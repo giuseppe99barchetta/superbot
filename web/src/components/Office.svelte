@@ -187,7 +187,7 @@
   let told: Record<string, string> | undefined;
   $effect(() => {
     if (!seen) return;
-    const { people, st } = seen, old = told, next = (told = Object.fromEntries(people.map((b) => [b.id, st[b.id].st === "waiting_user" ? "needs you" : st[b.id].st === "error" ? "failed" : ""])));
+    const { people, st } = seen, old = told, next = (told = Object.fromEntries(people.map((b) => { const s = st[b.id]; return [b.id, [s.st === "waiting_user" && "needs you", (s.st === "error" || s.others.includes("error")) && "failed"].filter(Boolean).join(" and ")]; })));
     if (old && people.some((b) => next[b.id] !== (old[b.id] ?? ""))) said = people.filter((b) => next[b.id] && next[b.id] !== old[b.id]).map((b) => `${store.cast === "people" ? named(b) : b.name} ${next[b.id]}`).join(", ");
   });
   $effect(() => { void store.cast; said = ""; }); // what was said may hold a person's name, and isn't said again
