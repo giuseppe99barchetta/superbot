@@ -1,5 +1,5 @@
 // The only file of the Office (ADR 0030) that touches the canvas and time. It draws the whole office at 1:1; pan and zoom are CSS, so moving the view draws nothing.
-// Frames per second: 30 while somebody walks or a drone flies, 15 while only a cat walks, 8 while somebody works or a cat eats or plays, 2 with everybody idle, 0 when hidden, asleep, offline or saving power.
+// Frames per second: 30 while somebody walks or a drone flies, 10 while only a cat walks, 8 while somebody works or a cat eats or plays, 2 with everybody idle, 0 when hidden, asleep, offline or saving power.
 import { cached, canvas, car, cat, drone, envelope, FEET, folder, furn, grid, mix, NAPS, person, robot, screen, solid, sprite, toy, TOYS, type Arms, type Eyes, type Face, type Nap, type Paint, type Pic, type Pose } from "./officeart.ts";
 import { boardOf, build, EDGE, nooks, paintBuilding, paintWindow, route, sag, sizeOf, strung, windowsOf, type Building, type Kind, type Light, type Place, type Seat } from "./officemap.ts";
 import { bulb, BULB, DECOR, outside, type Look, type Shine } from "./officeseason.ts";
@@ -156,7 +156,7 @@ export class Stage {
   get fps() {
     if (document.hidden || this.#asleep || this.still || this.calm || !this.#s) return 0;
     if (this.#flights.length || [...this.who.values(), ...this.cars.values()].some((w) => w.path)) return 30;
-    if (this.cats.some((c) => c.path)) return 15; // small and slow: half the frames do
+    if (this.cats.some((c) => c.path)) return 10; // small and slow: within the budget of who works
     return this.cats.some((c) => c.does === "eat" || c.does === "play") || this.#s.people.some((b) => !resting(this.#s!.st[b.id].st)) ? 8 : 2;
   }
   #stop() { clearTimeout(this.#timer); cancelAnimationFrame(this.#raf); }
