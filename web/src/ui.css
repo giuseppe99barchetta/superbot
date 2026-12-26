@@ -72,7 +72,8 @@ code { font-family: var(--mono); font-size: .875em; }
 /* ---------- Avatar C "Vivo" ---------- */
 .av { --cut: 3px; --d: max(12px, calc(var(--s) * .28)); position: relative; display: inline-grid; place-items: center; flex-shrink: 0;
   width: var(--s); height: var(--s); color: oklch(0.95 0.02 250); }
-.av > svg { width: 100%; height: 100%; overflow: visible; display: block; }
+.av > :is(svg, canvas) { grid-area: 1 / 1; width: 100%; height: 100%; overflow: visible; display: block; }
+.av > canvas { background: radial-gradient(closest-side, light-dark(transparent, oklch(0.4 0.008 80)) 98%, transparent); } /* dark hair on a dark surface */
 .av-eyes { fill: currentColor; transform-box: view-box; }
 .av-bulb { fill: light-dark(oklch(0.74 0.006 80), oklch(0.46 0.006 80)); }
 .av-glow { fill: var(--c); opacity: 0; }
@@ -559,7 +560,7 @@ select { min-height: 36px; padding: 0 32px 0 12px; border-radius: var(--r-sm); b
 .view-head h1, .chat-name { text-wrap:balance; }
 @media (prefers-reduced-motion:no-preference) {
   html:not([data-motion-off]) .skeleton { animation:soft-pulse 1.4s ease-in-out infinite alternate; }
-  html:not([data-motion-off]) .team-card .av[data-st="idle"] > svg { animation:idle-breathe 5s ease-in-out infinite; }
+  html:not([data-motion-off]) .team-card .av[data-st="idle"] > :is(svg, canvas) { animation:idle-breathe 5s ease-in-out infinite; }
   html:not([data-motion-off]) :is(.workspace,.pins,.shortcuts) details[open] > :not(summary),
   html:not([data-motion-off]) :is(.pins,.shortcuts)[open] > :not(summary) { animation:reveal-section .14s ease-out; }
 }

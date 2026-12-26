@@ -249,6 +249,10 @@
         <label for="set-motion"><b>Animations</b><span>Bots move while they work. Off also when your system asks for less motion.</span></label>
         <input type="checkbox" role="switch" id="set-motion" checked={store.motion} onchange={(e) => store.setMotion(e.currentTarget.checked)} />
       </div>
+      <div class="field-switch">
+        <label for="set-people"><b>People instead of robots</b><span>Each Bot has the face of its person in the Office, with the look chosen there. On this device.</span></label>
+        <input type="checkbox" role="switch" id="set-people" checked={store.avatars === "people"} onchange={(e) => store.setAvatars(e.currentTarget.checked ? "people" : "robots")} />
+      </div>
       {#if store.password}{@render serverPart(office)}{/if}
       {#if !store.phone}
         <details class="shortcuts">

@@ -1,6 +1,6 @@
 <script lang="ts">
   // How a Bot's person looks in the Office (ADR 0030): a haircut with its clothes, and a pair of skin and hair colour. Each choice is on at once, here and in the scene, and is saved.
-  // The avatar elsewhere stays, and so do the colour of the clothes, which says whose they are, and what the room gives to wear.
+  // The avatar elsewhere stays, unless Settings has people instead of robots, and so do the colour of the clothes, which says whose they are, and what the room gives to wear.
   import { untrack } from "svelte";
   import type { Attachment } from "svelte/attachments";
   import { store } from "../lib/store.svelte.ts";
@@ -52,7 +52,7 @@
       <fieldset><legend>Hair and clothes</legend><div>{#each cuts as c (c)}{@render pick("cut", `${c}.${tone}`, style(c), c === cut)}{/each}</div></fieldset>
       <fieldset><legend>Skin and hair colour</legend><div>{#each TONES as _, t (t)}{@render pick("tone", `${cut}.${t}`, colours(t), t === tone)}{/each}</div></fieldset>
       {#if refused}<p class="bad" role="alert">Couldn't save it: {refused}</p>{/if}
-      <p>Only in here: the robot in the chat stays the same.</p>
+      <p>{store.avatars === "people" ? "Everywhere on this device: Settings has people instead of robots." : "Only in here: the robot in the chat stays the same."}</p>
       <button type="button" class="btn-ghost" aria-disabled={now === null} onclick={() => { if (now !== null) { void wear(null); tell(); } }}>Back to its first look</button>
       <p class="sr-only" role="status">{said}</p>
     </div>{/if}

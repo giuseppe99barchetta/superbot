@@ -178,7 +178,7 @@
         <section>
           <h3>Computer</h3>
           <div class="computer" data-awake={b.active > 0}>
-            <span class="computer-screen" aria-hidden="true" style:--av-sleep-ink="oklch(0.8 0.01 80)"><Avatar bot={{ name: b.name, color: b.color, shape: b.shape, active: 0, working: false }} size={34} state={b.active || b.working ? "" : undefined} /></span>
+            <span class="computer-screen" aria-hidden="true" style:--av-sleep-ink="oklch(0.8 0.01 80)"><Avatar bot={{ id: b.id, look: b.look, primary: b.primary, name: b.name, color: b.color, shape: b.shape, active: 0, working: false }} size={34} state={b.active || b.working ? "" : undefined} /></span>
             <span class="t-main"><b>{b.name}'s computer</b><span>{b.active ? activity(b) || "Working…" : "Asleep"}</span></span>
             <button type="button" class="btn-ghost sm" onclick={() => store.openScreen()}><Icon name="monitor" /><span>Watch</span></button>
           </div>

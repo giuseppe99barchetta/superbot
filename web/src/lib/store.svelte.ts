@@ -376,6 +376,9 @@ export class Store {
   }
   compact = $state(ls.get("density") === "compact");
   taskAlerts = $state(ls.get("taskAlerts") === "on");
+  /** What stands for a Bot, on this device: only Avatar.svelte reads it. */
+  avatars = $state<"robots" | "people">(ls.get("avatars") === "people" ? "people" : "robots");
+  setAvatars(v: "robots" | "people") { this.avatars = v; ls.set("avatars", v === "robots" ? null : v); }
   /** The Office's choices, for this device only. */
   officeNames = $state(ls.get("officeNames") !== "off");
   setOfficeNames(on: boolean) { this.officeNames = on; ls.set("officeNames", on ? null : "off"); }

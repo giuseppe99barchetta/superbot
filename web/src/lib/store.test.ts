@@ -51,6 +51,14 @@ test("message pins are scoped to a chat and toggle independently", () => {
   assert.deepEqual(s.pins, [{ bot: "a", id: 14 }, { bot: "b", id: 13 }]);
 });
 
+test("robots stand for the Bots until people are asked for, and that is kept", () => {
+  assert.equal(new Store().avatars, "robots");
+  new Store().setAvatars("people");
+  assert.equal(new Store().avatars, "people");
+  new Store().setAvatars("robots");
+  assert.equal(saved.has("avatars"), false);
+});
+
 test("closing details before phone history is ready leaves the main pane visible", () => {
   const s = new Store();
   s.pane = "panel";

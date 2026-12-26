@@ -16,9 +16,12 @@
 </script>
 
 <script lang="ts">
+  import type { Attachment } from "svelte/attachments";
   import { store, botState, type BotState } from "../lib/store.svelte.ts";
+  import { deptOf } from "../lib/office.ts";
+  import { person } from "../lib/officeart.ts";
   import type { Bot } from "../lib/types.ts";
-  type Look = Pick<Bot, "name" | "color" | "shape"> & Partial<Pick<Bot, "id" | "attention" | "working" | "active">>;
+  type Look = Pick<Bot, "name" | "color" | "shape"> & Partial<Pick<Bot, "id" | "look" | "primary" | "attention" | "working" | "active">>;
   // `state` overrides the Bot's own (e.g. "" for the small one next to a message). `label` false: decorative.
   let { bot, size = 44, state: override, label = true }: { bot: Look; size?: number; state?: BotState; label?: boolean } = $props();
   const st = $derived(override ?? ("active" in bot ? botState(bot as Bot) : ""));
@@ -38,12 +41,23 @@
   const top = $derived(TOP[look[0]]);
   const WORD = { "": "", work: "working", wait: "needs you", err: "failed" };
   const status = $derived(happy ? "completed work" : sleeping ? "idle" : WORD[st]);
+  // The one place that chooses what stands for a Bot: its robot, or its person of the Office. A Bot not made yet (New Bot) has no person: that comes from its id.
+  const human = $derived(store.avatars === "people" && !!bot.id);
+  const eyes = $derived(happy ? "joy" : sleeping ? "sleep" : st === "wait" || st === "err" ? st : "");
+  const FACE = 28; // the head and shoulders of the sprite, hats included; whole pixels first, then the browser makes it smaller: every pixel looks the same size
+  const face: Attachment<HTMLCanvasElement> = (c) => {
+    const { id, name, color, shape, look, primary } = bot, g = c.getContext("2d")!, k = Math.ceil((size * devicePixelRatio) / FACE);
+    c.width = c.height = FACE * k; g.imageSmoothingEnabled = false;
+    g.drawImage(person({ id: id!, color, shape, look }, { gear: deptOf({ name, primary: !!primary }), lead: primary, eyes }), 2, 3, FACE, FACE, 0, 0, c.width, c.height);
+  };
   const aria = $derived(`${bot.name}${status ? `, ${status}` : ""}${n ? `, ${bot.active} workers` : ""}`);
 </script>
 
 <span class="av" data-st={st || "idle"} style:--s="{size}px" role={label ? "img" : undefined} aria-label={label ? aria : undefined} aria-hidden={label ? undefined : "true"}>
   <span class="av-ring"></span>
+  {#if human}<canvas aria-hidden="true" {@attach face}></canvas>{/if}
   <svg viewBox="0 0 48 48" aria-hidden="true" style:--c={bot.color}>
+    {#if !human}
     <circle class="av-glow" cx="24" cy={top - 7} r="6.5" />
     <g stroke={isLight(bot.color) ? "var(--line-strong)" : "none"} stroke-width="1.5">
       <rect x="22.8" y={top - 7} width="2.4" height="8" rx="1.2" fill={bot.color} /><circle class="av-bulb" cx="24" cy={top - 7} r="3.6" />
@@ -65,6 +79,7 @@
       {:else if look[1] === "happy"}<path d="M15 30.5q3-4 6 0M27 30.5q3-4 6 0" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" />
       {:else}<circle cx="18" cy="29" r="4.2" /><circle cx="30" cy="29" r="4.2" />{/if}
     </g>
+    {/if}
     {#if sleeping}
       <g class="av-sleep">
         <text x="31" y="15" font-size="8">z</text>

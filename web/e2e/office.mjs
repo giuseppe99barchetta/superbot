@@ -1,5 +1,5 @@
 // The Office (ADR 0030): mock API + SSE over the built app, an invented team. Needs `npm run build`; Playwright via env PW, axe-core via env AXE (optional). Screenshots to $SHOTS.
-// Run: node e2e/office.mjs [states|failed|dismiss|since|mail|again|looks|small|relay|live|calm|lost|leak|quiet60|names|asks|trades|reach|card|answer|twice|both|write|files|long|screen|phone|typing|touch|fill|menu|replay|past|things|wrong|many|staff|style|fourth|people|cars|rush|follow|meeting|wall|changes|hand|view|sounds|postcard|milestones|blink|cpu ...]   (none = all; cpu goes last, alone)
+// Run: node e2e/office.mjs [states|failed|dismiss|since|mail|again|looks|small|relay|live|calm|lost|leak|quiet60|names|asks|trades|reach|card|answer|twice|both|write|files|long|screen|phone|typing|touch|fill|menu|replay|past|things|wrong|many|staff|style|faces|fourth|people|cars|rush|follow|meeting|wall|changes|hand|view|sounds|postcard|milestones|blink|cpu ...]   (none = all; cpu goes last, alone)
 // To look at it yourself: node e2e/office.mjs serve   (one address for each scenario, until Ctrl+C)
 import http from "node:http"; import fs from "node:fs"; import path from "node:path"; import { execFileSync } from "node:child_process";
 const args = process.argv.slice(2), dist = new URL("../dist/", import.meta.url).pathname, shots = process.env.SHOTS ?? "shots";
@@ -116,6 +116,7 @@ function world(name = "day") {
     if (u === "/api/projects") return json(r, w.projects ?? { projects: [], threads: {} });
     if (u.endsWith("/screen/preview")) return w.screen ? r.writeHead(200, { "content-type": "image/svg+xml" }).end('<svg xmlns="http://www.w3.org/2000/svg" width="160" height="100"><rect width="160" height="100" fill="#246"/></svg>') : r.writeHead(404).end();
     if (u === "/api/health") return w.health ? json(r, w.health) : json(r, { error: "x" }, 500);
+    if (u === "/api/settings") return json(r, { settings: [{ key: "office", value: w.office }], telegram: { on: false } });
     if (u === "/api/limits") return json(r, w.limits ?? {});
     if (u.endsWith("/routines")) return json(r, w.routines?.[u.split("/")[3]] ?? []);
     if (u.endsWith("/away")) return json(r, null);
@@ -170,8 +171,8 @@ const clash = (p, touch = 3) => p.evaluate((touch) => {
   const hit = (a, b, m = 3) => a && b && a.left < b.right - m && b.left < a.right - m && a.top < b.bottom - m && b.top < a.bottom - m;
   for (const a of who) for (const b of who) { if (a.n < b.n && hit(a.nm, b.nm, touch)) out.push(`names ${a.n}/${b.n}`); if (a.n < b.n && hit(a.bub, b.bub)) out.push(`bubbles ${a.n}/${b.n}`); if (hit(a.bub, b.face, 1)) out.push(`bubble of ${a.n} on the face of ${b.n}`); if (a !== b && hit(a.nm, b.face, 1)) out.push(`name of ${a.n} on the face of ${b.n}`); }
   return out; }, touch);
-const axe = async (p, what) => { if (!process.env.AXE) return console.log("skip axe:", what); if (!(await p.evaluate(() => !!window.axe))) await p.addScriptTag({ path: process.env.AXE });
-  const v = await p.evaluate(async () => (await axe.run(document.querySelector("#main"))).violations.map((x) => [x.id, x.nodes.length, x.nodes[0].target[0], x.nodes[0].any[0]?.message])); ok(!v.length, `axe: ${what}`, v); };
+const axe = async (p, what, part = "#main") => { if (!process.env.AXE) return console.log("skip axe:", what); if (!(await p.evaluate(() => !!window.axe))) await p.addScriptTag({ path: process.env.AXE });
+  const v = await p.evaluate(async (part) => (await axe.run(document.querySelector(part))).violations.map((x) => [x.id, x.nodes.length, x.nodes[0].target[0], x.nodes[0].any[0]?.message]), part); ok(!v.length, `axe: ${what}`, v); };
 const wide = (p) => p.evaluate(() => document.documentElement.scrollWidth > innerWidth);
 /** Four pages at a time: more would only make each other late. */
 const each = async (l, f) => { const q = [...l]; await Promise.all([1, 2, 3, 4].map(async () => { while (q.length) await f(q.shift()); })); };
@@ -537,6 +538,19 @@ G.style = () => each([[WIDE, "light", 0], [WIDE, "dark", 3], [PHONE, "light", 3]
   if (staff) { await bot(p, "des#2").dispatchEvent("click"); await card(p).waitFor(); await wait(400); ok(!(await look.count()), `${n}: the look is the Bot's own, its other people have none to choose`); }
   if (!phone) { await p.keyboard.press("Escape"); await bot(p, "des").dispatchEvent("click"); await card(p).waitFor(); await p.locator("#of-back").click(); await p.locator(".of-past").waitFor(); await wait(300); ok(!(await look.count()), `${n}: looking back there is nothing to choose`); }
   await end(); });
+/** "People instead of robots" in Settings: off until asked; on, every avatar of a Bot is its person, in every view, and still tells who works, waits and failed. */
+G.faces = () => each(LOOKS, async ([vp, scheme]) => {
+  const { p, w, end } = await open("states", vp, { scheme }), n = `faces, ${vp.width} ${scheme}`, phone = vp === PHONE, count = () => p.evaluate(() => { const l = [...document.querySelectorAll(".av")].filter((e) => e.checkVisibility()); return [l.length, l.filter((e) => e.querySelector(":scope > canvas")).length, l.filter((e) => e.querySelector(".av-eyes")).length]; });
+  const row = (name) => p.locator(".side .bot-row", { hasText: name }).first(), pic = (name) => row(name).locator(".av > canvas").evaluate((c) => c.toDataURL());
+  const list = async () => { for (let i = 0; phone && i < 3 && !(await p.locator(".side .bot-row").first().isVisible()); i++) { await p.locator('.only-phone[aria-label^="Back"]:visible').first().click(); await wait(500); } };
+  const turn = async (on) => { await list(); await p.getByRole("button", { name: "Settings", exact: true }).click(); const box = p.locator("#set-people"); if (!(await box.isVisible())) await p.getByRole("button", { name: /^Appearance/ }).first().click(); await box.waitFor(); ok((await box.isChecked()) === !on, `${n}: it was ${on ? "off" : "on"}`); await box.click(); await box.scrollIntoViewIfNeeded(); await wait(300); await shot(p, `faces-settings-${on ? "on" : "off"}-${vp.width}-${scheme}`); await p.reload(); await wait(900); };
+  const all = async (what) => { const [k, people, robots] = await count(); ok(k > 0 && people === k && !robots, `${n}: ${what}: everybody has a face`, [k, people, robots]); ok(!(await wide(p)), `${n}: ${what}: no sideways scroll`); };
+  await turn(true); await p.locator(".nav-item", { hasText: "Bridge" }).click(); await wait(600); await all("Bridge"); await shot(p, `faces-bridge-${vp.width}-${scheme}`);
+  await list(); await all("list"); await axe(p, `${n}, list`, ".side"); await shot(p, `faces-list-${vp.width}-${scheme}`);
+  const st = async (name) => [await row(name).locator(".av").getAttribute("data-st"), await row(name).locator(".av").getAttribute("aria-label")]; ok(JSON.stringify([await st("Home"), await st("Developer"), await st("Personal")]) === JSON.stringify([["wait", "Home, needs you"], ["work", "Developer, working"], ["idle", "Personal, idle"]]), `${n}: who waits, works and rests is told as before`, [await st("Home"), await st("Developer"), await st("Personal")]);
+  const pers = w.bots.find((b) => b.id === "pers"), tell = () => w.send({ type: "bot", bot: w.view(pers) }), was = await pic("Personal"); pers.look = "bean.8"; tell(); await wait(400); const now = await pic("Personal"); ok(was !== now, `${n}: a look chosen in the Office is on here at once`); pers.attention = "err"; tell(); await wait(400); ok((await st("Personal"))[0] === "err" && (await pic("Personal")) !== now, `${n}: who failed has another face too`, await st("Personal"));
+  await row("Personal").click(); await p.locator(".composer").waitFor(); await wait(500); await all("chat"); await shot(p, `faces-chat-${vp.width}-${scheme}`); await p.locator(".chat-who").click(); await p.locator(".hero").waitFor(); await wait(500); await all("details"); await shot(p, `faces-details-${vp.width}-${scheme}`);
+  await turn(false); const [k, people, robots] = await count(); ok(k > 0 && !people && robots === k, `${n}: off again, the robots are back`, [k, people, robots]); await end(); });
 /** A job more than the places brings one more person, and leaves the view where you put it. */
 G.fourth = () => each([[WIDE, "dark"], [PHONE, "light"]], async ([vp, scheme]) => {
   const { p, w, end } = await open("many", vp, { scheme }), n = `a fourth job, ${vp.width}`, count = (k) => p.waitForFunction((k) => document.querySelectorAll(".office .bot").length === k, k), view = () => p.locator(".of-world").evaluate((e) => e.style.transform + e.style.getPropertyValue("--s"));
