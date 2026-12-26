@@ -156,8 +156,8 @@ GROUPS.names = async () => {
         const said = JSON.parse((await b.ariaSnapshot()).match(/button ("(?:[^"\\]|\\.)*")/)?.[1] ?? '""'); if (!seen.trim() || !words(said).includes(words(seen))) bad.push(`${seen} ≠ ${said}`); }
       ok(l.length > 5 && !bad.length, `${width}, ${of} Bots, ${t ?? "now"}: the names say what the map shows`, `${l.length}: ${bad.join("; ")}`); await a11y(p, `${width}, ${of} Bots, ${t ?? "now"}: map`); }
     await p.context().close(); } }));
+  const w = world(); w.tasks.find((t) => t.id === 412).costUsd = 1.23; const { p } = await open(w), said = await p.locator('.node:visible:has(b:text-is("Architect"))').ariaSnapshot(); ok(/Spec for CSV export · \$1\.23/.test(said), "two jobs: the map has no room for the cost, the name says it", said);
 };
-
 
 // AC10: what shows is what /tasks and /day say, worked out here again, on its own.
 GROUPS.times = async () => {
