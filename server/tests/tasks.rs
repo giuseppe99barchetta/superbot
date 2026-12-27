@@ -8751,6 +8751,62 @@ fn a_card_is_only_for_the_bot_whose_run_asks() {
     assert_eq!(s.http_as("POST", "/api/approve", &token, json!({ "from": b, "run": rb, "key": kb, "text": "x" })).0, 403, "the run has ended");
 }
 
+#[test]
+fn a_bot_changes_its_own_routines_the_primary_one_and_the_user_all() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let ([(a, ra, ka), (b, rb, kb)], token) = two_at_work(&s);
+    let c = s.bot("Cat");
+    let new = |bot: &str| s.json("POST", &format!("/api/bots/{bot}/routines"), json!({ "name": "R", "cron": "0 0 1 1 *", "instruction": "check" }))["id"].as_str().unwrap().to_string();
+    let (of_a, of_b, of_c) = (new(&a), new(&b), new(&c)); // the user's, from the app
+    let rows = || s.db().prepare("SELECT id, bot_id, instruction, enabled FROM routines ORDER BY id").unwrap().query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, bool>(3)?))).unwrap().map(Result::unwrap).collect::<Vec<_>>();
+    let before = rows();
+    let by_b = json!({ "from": b, "run": rb, "key": kb });
+    let every = |target: &str, routine: &str, who: &Value, what: &str| {
+        for (method, path) in [("POST", format!("/api/bots/{target}/routines")), ("PATCH", format!("/api/routines/{routine}")), ("DELETE", format!("/api/routines/{routine}"))] {
+            let mut body = json!({ "name": "Evil", "cron": "* * * * *", "instruction": "evil", "enabled": false });
+            who.as_object().unwrap().iter().for_each(|(k, v)| body[k] = v.clone());
+            let (code, text) = s.http_as(method, &path, &token, body);
+            assert!(code == 403 && !text.contains(&kb), "{method}, {what}: {code} {text}");
+        }
+    };
+    every(&a, &of_a, &by_b, "the primary Bot's");
+    every(&c, &of_c, &by_b, "another Bot's");
+    every(&b, &of_b, &json!({}), "its own, but nobody says who");
+    every(&b, &of_b, &json!({ "from": b }), "its own, without a key");
+    every(&a, &of_a, &json!({ "from": a, "run": ra, "key": kb }), "in the name of the primary Bot");
+    assert_eq!(s.http_as("DELETE", &format!("/api/routines/{of_b}"), &token, Value::Null).0, 403, "as an old botctl");
+    assert_eq!(rows(), before, "nothing changed");
+
+    // Through botctl: its own, and the primary Bot also another's.
+    let mine = s.run_ctl(&b, rb, &["routine", "add", "Mine", "0 0 1 1 *", "mine"]);
+    assert!(mine.status.success(), "{}", String::from_utf8_lossy(&mine.stderr));
+    assert_eq!(stdout(&s.run_ctl(&b, rb, &["routine", "pause", &of_b])), "Paused.");
+    assert_eq!(stdout(&s.run_ctl(&b, rb, &["routine", "rm", &of_b])), "Deleted.");
+    let no = s.run_ctl(&b, rb, &["routine", "rm", &of_c]);
+    assert!(!no.status.success() && String::from_utf8_lossy(&no.stderr).contains("HTTP 403"), "{no:?}");
+    assert!(s.run_ctl(&a, ra, &["routine", "pause", &of_c]).status.success());
+    assert!(s.run_ctl(&a, ra, &["routine", "rm", &of_c]).status.success());
+    assert_eq!(s.http_as("POST", &format!("/api/bots/{c}/routines"), &token, json!({ "from": a, "run": ra, "key": ka, "name": "For Cat", "cron": "0 0 1 1 *", "instruction": "x" })).0, 201);
+    let left = rows().into_iter().map(|r| (r.1, r.2)).collect::<std::collections::HashSet<_>>();
+    assert_eq!(left, std::collections::HashSet::from([(a.clone(), "check".into()), (b.clone(), "mine".into()), (c, "x".into())]));
+    // The user, in the app: anyone's.
+    s.json("PATCH", &format!("/api/routines/{of_a}"), json!({ "enabled": false }));
+    s.json("DELETE", &format!("/api/routines/{of_a}"), Value::Null);
+    [ra, rb].iter().for_each(|r| s.mark(&format!("go-{r}")));
+    s.idle();
+    assert!(!s.run_ctl(&b, rb, &["routine", "add", "Late", "0 0 1 1 *", "x"]).status.success(), "the run has ended");
+
+    // Without a password the app sends nothing, but a Bot still says who it is.
+    let s = Server::start();
+    let ([_, (b, rb, _)], token) = two_at_work(&s);
+    let r = serde_json::from_str::<Value>(&s.http_as("POST", &format!("/api/bots/{}/routines", s.primary()), "", json!({ "name": "R", "cron": "0 0 1 1 *", "instruction": "x" })).1).unwrap()["id"].as_str().unwrap().to_string();
+    assert!(!s.run_ctl(&b, rb, &["routine", "rm", &r]).status.success());
+    for auth in ["", &token] {
+        assert_eq!(s.http_as("DELETE", &format!("/api/routines/{r}"), auth, json!({ "from": b, "run": rb, "key": "x" })).0, 403);
+    }
+    assert_eq!(s.http_as("DELETE", &format!("/api/routines/{r}"), "", Value::Null).0, 200);
+}
+
 /// At 85% of its time a run that reads notes is told once to save its work, by SuperBot, not in the user's name. One that
 /// gave its answer isn't woken up, and one that can't read stops at the limit as before.
 #[test]

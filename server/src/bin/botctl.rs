@@ -11,6 +11,7 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
   botctl routine add "<name>" "<cron>" "<what to do>"
   botctl routine rm <id>                           Delete a routine
   botctl routine pause <id> | resume <id>
+                                                   Only your own ones; the primary Bot can change every Bot's
   botctl webhooks <routine-id>                     List a routine's webhooks (never their token)
   botctl webhook revoke <id>                       Revoke a webhook: its URL stops at once
   botctl runs <routine-id>                         The routine's last 20 runs: cron, webhook or test
@@ -215,12 +216,12 @@ fn run(args: &[String]) -> Result<String, String> {
     match a.as_slice() {
         ["routines"] | ["routine", "list"] => api("GET", &format!("/api/bots/{bot}/routines"), None),
         ["routine", "add", name, cron, what] => {
-            let body = format!("{{\"name\":{},\"cron\":{},\"instruction\":{}}}", json_str(name), json_str(cron), json_str(what));
+            let body = format!("{{{},\"name\":{},\"cron\":{},\"instruction\":{}}}", proof(), json_str(name), json_str(cron), json_str(what));
             api("POST", &format!("/api/bots/{bot}/routines"), Some(body)).map(|_| format!("Added routine \"{name}\" ({cron})."))
         }
-        ["routine", "rm" | "delete", id] => api("DELETE", &format!("/api/routines/{id}"), None).map(|_| "Deleted.".into()),
+        ["routine", "rm" | "delete", id] => api("DELETE", &format!("/api/routines/{id}"), Some(format!("{{{}}}", proof()))).map(|_| "Deleted.".into()),
         ["routine", cmd @ ("pause" | "resume"), id] => {
-            let body = format!("{{\"enabled\":{}}}", *cmd == "resume");
+            let body = format!("{{{},\"enabled\":{}}}", proof(), *cmd == "resume");
             api("PATCH", &format!("/api/routines/{id}"), Some(body)).map(|_| if *cmd == "pause" { "Paused." } else { "Resumed." }.into())
         }
         ["webhooks", routine] => api("GET", &format!("/api/routines/{routine}/webhooks"), None).map(|l| webhook_lines(&l)),

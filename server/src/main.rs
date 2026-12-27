@@ -1891,8 +1891,22 @@ fn routine_catch_up(v: &Value) -> Res<Option<bool>> {
     v.get("catch_up").map(|c| c.as_bool().ok_or_else(|| bad("catch_up must be true or false"))).transpose()
 }
 
-async fn create_routine(State(app): State<AppState>, Path(id): Path<String>, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
+/// Who may create, change or delete a routine of the Bot `owner`: the user; a run of that Bot or of the primary one, with its key.
+/// Without AUTH_PASSWORD the user's page sends nothing, so whoever says it is a Bot is taken for one.
+fn may_change_routines(app: &App, User(user): User, headers: &header::HeaderMap, v: &Value, owner: &str) -> Result<(), ApiError> {
+    if user || (v["from"].is_null() && user_view(user, headers)) {
+        return Ok(());
+    }
+    let (bot, _) = asking(app, v)?;
+    if bot.primary || bot.id == owner {
+        return Ok(());
+    }
+    Err(ApiError(StatusCode::FORBIDDEN, "This routine is another Bot's: only that Bot, the primary Bot or the user can change it.".into()))
+}
+
+async fn create_routine(State(app): State<AppState>, Path(id): Path<String>, Extension(user): Extension<User>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
     need_bot(&app, &id)?;
+    may_change_routines(&app, user, &headers, &v, &id)?;
     let field = |k: &str| v[k].as_str().map(str::trim).filter(|s| !s.is_empty());
     let (Some(name), Some(cron_expr), Some(instruction)) = (field("name"), field("cron"), field("instruction")) else {
         return Err(bad("name, cron, and instruction are required"));
@@ -1907,8 +1921,9 @@ async fn create_routine(State(app): State<AppState>, Path(id): Path<String>, Jso
     Ok((StatusCode::CREATED, Json(json!(app.db.routine(&routine.id)))))
 }
 
-async fn update_routine(State(app): State<AppState>, Path(id): Path<String>, Json(v): Json<Value>) -> Res {
+async fn update_routine(State(app): State<AppState>, Path(id): Path<String>, Extension(user): Extension<User>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res {
     let bot_id = app.db.routine(&id).ok_or_else(|| not_found("Routine"))?.bot_id;
+    may_change_routines(&app, user, &headers, &v, &bot_id)?;
     // Same rule as creating one: a text field that is sent must not be empty.
     let field = |k: &str| match v.get(k) {
         None | Some(Value::Null) => Ok(None),
@@ -1940,8 +1955,10 @@ async fn run_skipped(State(app): State<AppState>, Path(id): Path<String>) -> Res
     Ok((StatusCode::ACCEPTED, Json(json!({ "ok": true }))))
 }
 
-async fn delete_routine(State(app): State<AppState>, Path(id): Path<String>) -> Res {
+/// The page sends no body, a Bot who it is.
+async fn delete_routine(State(app): State<AppState>, Path(id): Path<String>, Extension(user): Extension<User>, headers: header::HeaderMap, body: axum::body::Bytes) -> Res {
     let bot_id = app.db.routine(&id).ok_or_else(|| not_found("Routine"))?.bot_id;
+    may_change_routines(&app, user, &headers, &serde_json::from_slice(&body).unwrap_or_default(), &bot_id)?;
     app.db.delete_routine(&id);
     app.push_routine(&bot_id, &id);
     Ok(Json(json!({ "ok": true })))
