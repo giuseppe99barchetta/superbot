@@ -6,7 +6,7 @@ export type RoomId = "direction" | "development" | "server" | "meeting" | "loung
 export type Kind = "wide" | "tall";
 export type Light = "day" | "dusk" | "night";
 /** A place to be: a desk's chair (`desk`, `top`), or a spot of the meeting room or the lounge. `via`: the x where you leave it for the aisle. */
-export interface Place { room: RoomId; band: number; x: number; y: number; via: number; desk?: number; top?: number; spot?: boolean; face?: Face; sit?: boolean; up?: boolean; mug?: boolean; z?: number; low?: number }
+export interface Place { room: RoomId; band: number; x: number; y: number; via: number; desk?: number; top?: number; spot?: boolean; face?: Face; sit?: boolean; up?: boolean; mug?: boolean; z?: number; low?: number; /** Its name this much higher, clear of what it looks at. */ lift?: number }
 export type Seat = Place & { desk: number; top: number };
 interface Room { id: RoomId; band: number; X: number; Y: number; W: number; H: number; /** Where its floor begins. */ F: number; name: string; floor: string; paint: string }
 interface Thing { name: string; x: number; y: number; w: number; h: number; seat?: Seat; is?: ThingId; /** The big piece of the season stands here. */ corner?: boolean }
@@ -44,7 +44,7 @@ export function build(kind: Kind, staffed = false): Building {
       if (id === "lounge") { const m = r.W / 2 - 4;
         put("bar", m - 64, 10); put("arcade", m + 12, 14); put("plant", m + 40, 12); things.at(-1)!.corner = true; put("sofa", m - 62, 57); put("beanbag", m + 14, 58); put("beanbag", m + 46, 56);
         if (r.W > 200) { put("shelf", 34, 8); put("lamp", -56, 12); put("cactus", -34, 12); put("tree", 34, 60); }
-        spot(m - 46, 53, { sit: true, z: 1 }); spot(m - 14, 53, { sit: true, z: 1, low: 16 }); spot(m + 27, 53, { sit: true, z: 1 }); spot(m + 59, 53, { sit: true, z: 1, low: 16 }); spot(m - 41, 24, { mug: true, up: true, via: m - 72 }); if (r.W > 200) spot(-46 + r.W, 26, { mug: true, up: true }); else if (!staffed) /* too close for two names where the whole office is small */ spot(m - 9, 24, { mug: true, up: true, via: m + 8 }); spot(m + 24, 27, { face: "back", up: true, via: m + 8 });
+        spot(m - 46, 53, { sit: true, z: 1 }); spot(m - 14, 53, { sit: true, z: 1, low: 16 }); spot(m + 27, 53, { sit: true, z: 1 }); spot(m + 59, 53, { sit: true, z: 1, low: 16 }); spot(m - 41, 24, { mug: true, up: true, via: m - 72 }); if (r.W > 200) spot(-46 + r.W, 26, { mug: true, up: true }); else if (!staffed) /* too close for two names where the whole office is small */ spot(m - 9, 24, { mug: true, up: true, via: m + 8 }); spot(m + 24, 27, { face: "back", up: true, lift: 13, via: m + 8 });
       } else if (id === "meeting") { const m = r.W / 2 + 4, d = h === 8 ? 12 : 0;
         const b = boardOf(r); tells.push({ id: "#queue", x: b.x - 1, y: b.y - 1, w: b.w + 2, h: b.h + 2 });
         put("seat", m - 26, 24 + d); put("seat", m + 8, 24 + d); put("table", m - 32, 54 + d, "#meeting"); put("seat", m - 54, 48 + d); put("seat", m + 36, 48 + d); put("plant", -24, 12); if (kind === "wide") put("tree", 2, 38); // on a phone it is in the lounge: here is a door

@@ -1,6 +1,6 @@
 // The only file of the Office (ADR 0030) that touches the canvas and time. It draws the whole office at 1:1; pan and zoom are CSS, so moving the view draws nothing.
 // Frames per second: 30 while somebody walks or a drone flies, 16 while a cat runs, 8 while one only walks or somebody works, 4 while a cat eats, plays or the like, 2 with everybody idle, 0 when hidden, asleep, offline or saving power.
-import { cached, canvas, car, cat, cup, drone, envelope, FEET, folder, furn, grid, heart, mix, NAPS, person, robot, screen, solid, sprite, toy, TOYS, type Arms, type Eyes, type Face, type Nap, type Paint, type Pic, type Pose } from "./officeart.ts";
+import { cached, canvas, car, cat, cup, drone, envelope, FEET, folder, furn, game, grid, heart, mix, NAPS, person, robot, screen, solid, sprite, toy, TOYS, type Arms, type Eyes, type Face, type Nap, type Paint, type Pic, type Pose } from "./officeart.ts";
 import { boardOf, build, EDGE, nooks, paintBuilding, paintWindow, route, sag, sizeOf, sofaBed, strung, trees, windowsOf, type Building, type Kind, type Light, type Place, type Seat } from "./officemap.ts";
 import { bulb, BULB, DECOR, outside, type Look, type Shine } from "./officeseason.ts";
 import { deptOf, places, resting, seating, type Link, type Body, type State, type Status } from "./office.ts";
@@ -220,6 +220,8 @@ export class Stage {
     if (moved) this.#onmove();
   }
   #st = (w: Walker): State => this.#s!.st[w.b.id]?.st ?? "idle";
+  /** Who plays at the arcade: at rest, and there already. Its place is the only one that is turned away. */
+  get player() { return [...this.who.values()].find((w) => w.at.spot && w.at.face === "back" && !w.path && this.#st(w) === "idle"); }
   /** At rest, and a cat beside it. */
   #stroked = (w: Walker) => this.cats.some((c) => c.to.pal === w && c.does === "pet" && !c.path);
   /** What a Bot looks like now. */
@@ -268,6 +270,8 @@ export class Stage {
     if (s.season) this.#shine(stands, walkers, step, r);
     if (s.light === "night") this.#moon(r);
     for (const [seat, w, st] of lit) put(screen(st, beat + w.i), seat.desk + 23, seat.top - 13);
+    const arcade = this.player && this.cast !== "none" && map.things.find((t) => t.name === "arcade"); // no frame more for it: it moves on when the office is drawn
+    if (arcade) { const x = arcade.x + 4, y = arcade.y - arcade.h + 9; put(this.#under(game(beat >> 1), x, y, walkers), x, y); }
     // without faces what a person would tell is on the desk: a red light, a battery
     if (this.cast !== "people") for (const [seat, w] of owner) {
       const st = this.#st(w), x = seat.desk, y = seat.top;

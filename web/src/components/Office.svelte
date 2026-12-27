@@ -164,7 +164,7 @@ import { past, periods, type Past } from "../lib/replay.ts";
     for (const w of stage?.who.values() ?? []) {
       const el = li[w.b.id], down = !!w.path || !w.at.desk;
       if (!el) continue;
-      for (const [k, v] of [["--x", w.x + EDGE], ["--y", w.y + EDGE], ["--drop", down ? 1 + (small && !w.path ? w.at.low ?? 0 : 0) : tiny && map!.seats.indexOf(w.at as Seat) % 2 > 0 /* two rows of names where the next ones would touch */ ? 14 + (plan ? 18 / cam.s /* as high as a name is on the screen */ : 15) : 14]] as const) el.style.setProperty(k, String(v));
+      for (const [k, v] of [["--x", w.x + EDGE], ["--y", w.y + EDGE], ["--drop", down ? 1 + (small && !w.path ? w.at.low ?? 0 : 0) : tiny && map!.seats.indexOf(w.at as Seat) % 2 > 0 /* two rows of names where the next ones would touch */ ? 14 + (plan ? 18 / cam.s /* as high as a name is on the screen */ : 15) : 14], ["--lift", w.at.lift ?? 0]] as const) el.style.setProperty(k, String(v));
       el.toggleAttribute("data-quiet", !!w.b.stays); // the pointer, the focus and a tap show it
        el.toggleAttribute("data-spot", !w.at.desk); el.toggleAttribute("data-walk", !!w.path); el.toggleAttribute("data-up", !!w.at.up && !w.path);
     }
@@ -466,7 +466,7 @@ import { past, periods, type Past } from "../lib/replay.ts";
   .of-stage:global([data-small]) .nm b, li:global([data-spot]) .nm b { max-width: 7ch; margin-inline: auto; } /* no wider than the next chair is far */
   .bot:is([data-st="idle"], [data-st="offline"]) .nm { font-weight: var(--w-reg); color: var(--chalk); background: color-mix(in srgb, var(--ink) 65%, transparent); }
   :is(.bot[aria-expanded="true"], .is-team .bot) .nm { color: var(--ink); background: var(--paper); box-shadow: 0 0 0 2px var(--ink); font-weight: var(--w-bold); }
-  li:global([data-up]) .nm { top: auto; bottom: calc(100% + 1px); }
+  li:global([data-up]) .nm { top: auto; bottom: calc(100% + 1px + var(--lift, 0) * var(--s, 1) * 1px); }
   /* Names put away (View menu): only out of sight, the button is still called by them; the one you reach or tap shows its own. */
   /* The same for who rests of the full staff: who works stands out. */
   .of-stage[data-nameless] .bot:not(:focus-visible, [aria-expanded="true"]) .nm, li:global([data-quiet]) .bot:not(:hover, :focus-visible, [aria-expanded="true"]) .nm { width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); }

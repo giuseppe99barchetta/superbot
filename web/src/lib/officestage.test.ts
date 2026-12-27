@@ -94,3 +94,8 @@ for (const [kind, staffed] of [["wide", false], ["tall", false], ["wide", true],
   const seats = stage.map.spots.filter((s) => s.room === "lounge" && s.sit).map((s) => s.x).sort((a, b) => a - b); if (staffed) assert.ok([...stage.who.values()].some((w) => w.at.x === seats[0] || w.at.x === seats[1]), "somebody sits there");
   for (let i = 0; i < 2400; i++) { run(1); for (const c of stage.cats) if (!c.path && ["sleep", "loaf"].includes(c.does)) { sofa += +(c.to.room === "lounge" && c.to.z === 10 && c.x > seats[0] && c.x < seats[1]); tree += +(c.to.z === 28); } } assert.ok(sofa > 60 && tree > 60, `${sofa} s on the sofa, ${tree} s on a tree`);
 });
+for (const [kind, staffed] of [["wide", false], ["tall", false], ["wide", true], ["tall", true]] as const) test(`${kind}${staffed ? ", the full staff" : ""}: the arcade has a player only while who rests stands at it, and draws no faster for it`, (t) => {
+  const { stage, show, run } = office(t, kind, staffed), rest = ids.slice(0, stage.map.spots.length), spot = stage.map.spots.find((s) => s.face === "back")!, cabinet = stage.map.things.find((x) => x.name === "arcade")!; assert.equal(stage.map.spots.filter((s) => s.face === "back").length, 1); assert.equal(spot.x, cabinet.x + 12, "right in front of it");
+  show([], false); assert.equal(stage.player, undefined, "nobody"); show([], false, {}, rest); const w = stage.player!; assert.ok(w && w.at === spot); assert.equal(stage.fps, 2);
+  show([w.b.id], true, {}, rest.filter((id) => id !== w.b.id)); assert.ok(w.path && stage.player !== w, "called to work, it leaves"); run(40); assert.notEqual(stage.player, w);
+});

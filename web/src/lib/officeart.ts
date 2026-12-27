@@ -248,6 +248,16 @@ export const toy = (name: (typeof TOYS)[number], turn: number) => cached(`toy-${
   else { r(3, 2, 5, 5, "#3fa9c4"); r(turn ? 5 : 3, turn ? 2 : 4, turn ? 1 : 5, turn ? 5 : 1, "#ffdc86"); r(4, 3, 1, 1, "#dff6fb"); }
 }));
 
+/** "Firefly", our own game on the arcade: a firefly flies through the night from spark to spark, and each one it gets lights a star. Nothing happens in its lowest rows, behind the head of who plays. */
+const SPARKS = [6, 3, 5, 2, 6, 4, 2, 5], GAP = 8; // how high each spark is, and how far from the next: at the end it starts again
+export const game = (step: number) => { const n = step % (SPARKS.length * GAP); return cached(`game-${n}`, () => sprite(16, 12, (r) => {
+  const got = Math.floor(n / GAP), k = (n % GAP) / GAP, [from, to] = [SPARKS[(got + 7) % 8], SPARKS[got]], y = Math.round(from + (to - from) * Math.min(1, k * 1.5));
+  r(0, 0, 16, 12, "#1d2a63"); for (let i = 0; i < 16; i++) { const h = [2, 3, 4, 3, 2, 1, 2, 3][((n >> 1) + i) % 8]; r(i, 12 - h, 1, h, "#2f7d5b"); } // the hills go by slower
+  for (let i = 0; i < 8; i++) r(i * 2, 0, 1, 1, i < got ? "#ffe9a8" : "#40508f");
+  for (let i = 0; i < 3; i++) r(5 + GAP * (i + 1) - (n % GAP), SPARKS[(got + i) % 8], 2, 2, i + got & 1 ? "#ff8fb4" : "#7fe3f2");
+  r(2, y, 3, 2, "#ffc55c"); r(5, y, 1, 1, "#fffaf0"); r(3, y - (n % 2 ? 1 : 0), 1, 1, "#dff6fb");
+}, "")); };
+
 // ---------- Furniture ----------
 export const LEAF = ["#3f7a5c", "#5a9b72", "#82bd8a"];
 /** The leaves of a plant: the seasons put flowers on them. */
