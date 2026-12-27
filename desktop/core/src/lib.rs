@@ -46,6 +46,21 @@ pub fn load_failed(allowed: &Url, finished: &Url) -> bool {
     !nav_allowed(allowed, finished)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Download { Save, Refuse, Saved, Failed, Quiet }
+
+/// What to do with a download of the page: `done` is None when it starts, then whether it worked.
+/// Only files of the configured origin are saved; the end of a refused one is quiet.
+pub fn download_step(allowed: &Url, target: &Url, done: Option<bool>) -> Download {
+    match (same_origin(allowed, target), done) {
+        (true, None) => Download::Save,
+        (false, None) => Download::Refuse,
+        (true, Some(true)) => Download::Saved,
+        (true, Some(false)) => Download::Failed,
+        (false, Some(_)) => Download::Quiet,
+    }
+}
+
 /// Log form of a URL: scheme+host(+port) for http(s), the bare scheme for anything else. Never the path
 /// (it may carry a token, e.g. /reset/<token>), the query or the fragment.
 pub fn log_url(u: &Url) -> String {
@@ -256,14 +271,22 @@ mod tests {
         for s in ["https://a.example.com.evil.com/", "https://b.example.com/", "http://a.example.com/", "https://a.example.com:444/"] {
             assert!(!same_origin(&a, &Url::parse(s).unwrap()), "{s}");
         }
-        // Downloads made by the page (backup export, postcard) are blob: URLs of its own origin.
-        assert!(same_origin(&a, &Url::parse("blob:https://a.example.com/0b7c-1").unwrap()));
-        for s in ["blob:https://b.example.com/0b7c-1", "blob:null/0b7c-1", "data:text/plain,x", "file:///etc/passwd"] {
-            assert!(!same_origin(&a, &Url::parse(s).unwrap()), "{s}");
+    }
+
+    #[test]
+    fn downloads_of_the_origin_are_saved_and_their_end_is_told() {
+        let a = validate_url("https://a.example.com").unwrap();
+        let steps = |s: &str| [None, Some(true), Some(false)].map(|done| download_step(&a, &Url::parse(s).unwrap(), done));
+        // What the page saves is a blob: URL of its own origin.
+        for s in ["blob:https://a.example.com/0b7c-1", "https://a.example.com/api/bots/x/files?path=y"] {
+            assert_eq!(steps(s), [Download::Save, Download::Saved, Download::Failed], "{s}");
+        }
+        for s in ["https://b.example.com/x", "blob:https://b.example.com/0b7c-1", "blob:null/0b7c-1", "data:text/plain,x", "file:///etc/passwd"] {
+            assert_eq!(steps(s), [Download::Refuse, Download::Quiet, Download::Quiet], "{s}");
         }
     }
 
-    /// Only a Mac can run these two, so this checks that the shell still has them: without the first WebKit cancels every
+    /// The wiring only, not the behaviour: a Mac alone can run these two, so this checks that the shell still has them: without the first WebKit cancels every
     /// download, without the second a click on the Dock leaves the window hidden.
     #[test]
     fn macos_downloads_and_dock_are_handled() {

@@ -86,25 +86,32 @@ fn external(u: &Url) {
 
 /// Files of the configured origin go to the Downloads folder (the path is already chosen, and never an existing file).
 /// The end is always told: the window shows nothing of its own. `success` says nothing about the HTTP status, which wry
-/// does not pass on: the page asks for the file first (checkDownloads in web/src/lib/desktop.ts).
+/// does not pass on: the page reads the file and hands over only a good one (saveChecked in web/src/lib/desktop.ts).
 #[cfg(target_os = "macos")]
 fn download(app: &AppHandle, own: &Url, ev: tauri::webview::DownloadEvent<'_>) -> bool {
     use tauri::webview::DownloadEvent::{Finished, Requested};
-    match ev {
-        Requested { url, .. } if !core::same_origin(own, &url) => {
+    let (url, done) = match ev {
+        Requested { url, .. } => (url, None),
+        Finished { url, success, .. } => (url, Some(success)),
+        _ => return true,
+    };
+    match core::download_step(own, &url, done) {
+        core::Download::Save | core::Download::Quiet => {}
+        core::Download::Refuse => {
             log(app, &format!("download deny {}", core::log_url(&url)));
             external(&url);
             return false;
         }
-        Finished { url, success, .. } if core::same_origin(own, &url) => {
-            log(app, if success { "download finished" } else { "download failed" });
-            if !success {
-                say(app, MessageDialogKind::Error, "The file could not be downloaded.");
-            } else if let Err(e) = app.notification().builder().title("Download finished").body("The file is in your Downloads folder.").show() {
+        core::Download::Saved => {
+            log(app, "download finished");
+            if let Err(e) = app.notification().builder().title("Download finished").body("The file is in your Downloads folder.").show() {
                 log(app, &format!("notification: {e}"));
             }
         }
-        _ => {}
+        core::Download::Failed => {
+            log(app, "download failed");
+            say(app, MessageDialogKind::Error, "The file could not be downloaded.");
+        }
     }
     true
 }
