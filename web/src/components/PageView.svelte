@@ -34,7 +34,6 @@
 </div>
 
 <style>
-  .said:empty { display: none; }
   .said p { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 48px; margin: 0; padding: 8px 8px 8px 14px; border-radius: var(--r-md); background: var(--bg-sunken); font-size: var(--t-sm); } .said span { flex: 1 1 14ch; }
   .body { display: flex; min-height: 0; } .body > p { margin: 0; padding: 4px; } .body .skeleton { flex: 1; height: 100%; max-width: none; margin: 0; }
   @media (pointer: coarse) { .link { min-height: var(--tap); } }

@@ -1275,7 +1275,8 @@ export class Store {
     this.answering[messageId] = k;
     if (m?.question) m.question.picked = k;
     try {
-      await api.sendMessage(botId, card.options[k], { messageId, option: k, ...(card.work && k === 0 ? { workDays: WORK_DAYS } : {}) }); // askApprove said it
+      const sent = (await api.sendMessage(botId, card.options[k], { messageId, option: k, ...(card.work && k === 0 ? { workDays: WORK_DAYS } : {}) })) as Partial<Message> | null; // askApprove said it
+      this.#asked(botId, sent?.at ?? Date.now());
       return true;
     } catch (err) {
       delete this.answering[messageId];

@@ -1810,6 +1810,7 @@ test("the page beside the chat: asked for by a message sent there while it is op
   s.setDraft("b", "to another"); await s.send("b"); assert.equal(s.pageAsked, null);
   s.setDraft("p", "sort it"); await s.send("p"); assert.equal(s.pageAsked, 777, "the server's time");
   s.openPage(3, "Prices"); assert.equal(s.pageAsked, 777); await s.open("b"); s.openPage(3, "Prices"); assert.equal(s.pageAsked, null, "from another chat"); await s.open("p"); s.openPage(3, "Prices"); s.setDraft("p", "again"); await s.send("p"); s.openPage(4, "Other"); assert.equal(s.pageAsked, null, "another page");
+  s.messages.p = [{ ...msg(8), question: { options: ["Yes", "No"], picked: null } } as unknown as Message]; assert.equal(await s.answer("p", 8, 0), true); assert.equal(s.pageAsked, 777, "a card answered is asking too");
   s.showDetails(); assert.deepEqual([s.panel, s.pageOpen], ["details", null]);
   s.openPage(3, "Prices"); assert.equal(s.panel, "page"); s.closePanel(); assert.deepEqual([s.panel, s.pageOpen], [null, null]);
   s.openPage(3, "Prices"); s.pageOver = true; assert.equal(s.chatVisible(), false, "a chat under it is not read"); s.pageOver = false; s.go("bridge"); assert.equal(s.pageOpen, null);

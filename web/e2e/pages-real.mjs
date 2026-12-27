@@ -6,6 +6,8 @@ const PASS = "pw-real-test", { SHOTS: shots } = process.env; if (shots) fs.mkdir
 let fails = 0; const ok = (c, m, x = "") => { if (!c) fails++; console.log(c ? "ok  " : "FAIL", m, c ? "" : JSON.stringify(x)?.slice(0, 600)); };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms)), left = []; process.on("exit", () => left.forEach((f) => f()));
 const until = async (what, f) => { for (let i = 0; i < 200; i++) { const v = await f().catch(() => null); if (v) return v; await wait(50); } throw new Error("timed out: " + what); };
+/** In the page's frame. A new version has a new one: if the old goes away while Playwright waits in it, it says "closed", and the wait starts again. */
+const seen = async (l) => { for (let i = 0; ; i++) try { return await l.waitFor(); } catch (e) { if (i === 5 || !/has been closed/.test(e)) throw e; } };
 const LONG = "Consumption-of-every-room-and-device-this-winter-against-the-last", html = (v) => `<!doctype html><style>body{font:16px system-ui;padding:16px}</style><h1>Prices ${v}</h1><p id=s>scripts off</p><script>document.getElementById("s").textContent="scripts on"</script>`;
 
 /** A server of its own, with three Bots and their pages. `put` has the Bot write one, as it does: a run and botctl. */
@@ -53,7 +55,7 @@ const shot = (p, name) => shots && wait(400).then(() => p.screenshot({ path: `${
 async function run(W, H, scheme) {
   const s = await server(), phone = W < 700, w = `${W} ${scheme}`, p = await enter(s, { viewport: { width: W, height: H }, colorScheme: scheme, ...(phone && { isMobile: true, hasTouch: true }) }), dlg = p.locator("dialog.page-dlg[open]");
   const inside = dlg.frameLocator("iframe").frameLocator("iframe"), menu = dlg.getByLabel("Version"), row = (t) => p.locator(".pg .row", { hasText: t }), prices = row("Business"), btn = (n) => dlg.getByRole("button", { name: n, exact: true });
-  const says = (v) => inside.getByText(`Prices ${v}`, { exact: true }).waitFor(), names = () => p.locator(".pg .row b").allTextContents(), here = dlg.getByText("A newer version is here."), focused = (l) => until("the focus", () => l.evaluate((e) => e === document.activeElement)).catch(() => false);
+  const says = (v) => seen(inside.getByText(`Prices ${v}`, { exact: true })), names = () => p.locator(".pg .row b").allTextContents(), here = dlg.getByText("A newer version is here."), focused = (l) => until("the focus", () => l.evaluate((e) => e === document.activeElement)).catch(() => false);
   // The list
   await toPages(p); await prices.waitFor(); const tabs = await p.locator(".workspace nav button").evaluateAll((l) => l.map((e) => [e.textContent, e.offsetTop])); ok(tabs.map((t) => t[0]).slice(0, 4).join() === "Projects,Deliveries,Pages,Files" && new Set(tabs.map((t) => t[1])).size === (phone ? 2 : 1), `${w}: a tab after Deliveries, on ${phone ? "two rows" : "one row"}`, tabs);
   const order = await names(); ok(order.join() === [LONG, "energy / today", "Prices", "Prices"].join(), `${w}: by name, a hidden Bot's too`, order);
@@ -109,7 +111,7 @@ async function chat(o, init) {
   await s.call("POST", `/api/bots/${s.business}/messages`, { text: LONGTEXT }); await until("its answer", async () => (await s.get(`/api/bots/${s.business}/messages`)).some((m) => m.role === "bot") && !(await s.get("/api/bots")).find((b) => b.id === s.business).working); await s.put("Prices", html("v11"));
   await p.locator(".bot-row", { hasText: "Business" }).first().click();
   const chip = p.locator(".msg.bot .chip.pg", { hasText: "Prices" }), panel = p.locator(".page-panel"), inside = panel.frameLocator("iframe").frameLocator("iframe"), text = p.locator(".composer textarea"); await chip.first().waitFor();
-  const h = { s, p, chip, panel, inside, text, menu: panel.getByLabel("Version"), btn: (n) => panel.getByRole("button", { name: n, exact: true }), says: (v) => inside.getByText(`Prices ${v}`, { exact: true }).waitFor(), said: (t) => panel.locator(".said").getByText(t).waitFor(),
+  const h = { s, p, chip, panel, inside, text, menu: panel.getByLabel("Version"), btn: (n) => panel.getByRole("button", { name: n, exact: true }), says: (v) => seen(inside.getByText(`Prices ${v}`, { exact: true })), said: (t) => panel.locator(".said").getByText(t).waitFor(),
     open: async () => { await chip.last().click(); await panel.locator("iframe").waitFor(); }, shut: () => panel.waitFor({ state: "detached" }),
     /** You write it: the Bot then writes the page. */
     say: async (words, v) => { s.next("Prices", html(v)); await text.fill(words); await p.locator('.composer [aria-label^="Send"]').first().click(); await until("the Bot's put", async () => p.locator(".msg.you", { hasText: words }).count()); },
