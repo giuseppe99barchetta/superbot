@@ -162,6 +162,12 @@ test("load earlier: one page at a time on top, down to the start; a reconnect re
   routes["/api/bots/p/messages?before=253"] = rows(253, 452); // a server rolled back to one that doesn't know `before`
   await s.load();
   assert.equal(s.messages.p.length, 200);
+  // The oldest one loaded is gone (an older database was restored): the page ends before it, one request and no more.
+  routes["/api/bots/p/messages?before=253"] = rows(1, 50);
+  calls.length = 0;
+  await s.load();
+  assert.equal(s.messages.p.length, 200);
+  assert.equal(calls.filter((c) => c.includes("before=")).length, 1);
   routes["/api/bots/p/messages?before=253"] = rows(53, 252);
   await s.load();
   assert.equal(s.messages.p.length, 402);

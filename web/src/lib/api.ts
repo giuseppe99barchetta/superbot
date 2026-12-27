@@ -52,6 +52,7 @@ export async function getMessages(bot: string, from = Infinity) {
     const page = await getEarlier(bot, list[0].id);
     if (!(page[0]?.id < list[0].id)) break; // nothing earlier, or a server from before `before`: it sends the last 200 again
     list = [...page.filter((m) => m.id >= from), ...list];
+    if (page[0].id <= from) break; // far enough, also when `from` itself is gone
   }
   return list;
 }
