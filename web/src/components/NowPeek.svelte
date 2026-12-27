@@ -16,7 +16,7 @@
 
   let { now, all, clock, onanswer }: { /** Live, of the project on show. */ now: Now; /** Every job, to name the one another waits for. */ all: Job[]; clock: number; onanswer: (id: number) => void } = $props();
   const running = $derived([...now.running].sort((a, b) => a.start! - b.start!));
-  const ASK = { approval: "Approval", question: "Question", handoff: "Handoff" }, WHEN = { idle: "Only if it is idle", clear: "Only if no question waits for you" };
+  const ASK = { approval: "Approval", question: "Question", handoff: "Handoff" }, WHEN = { idle: "Only if it is idle", clear: "Only if no question waits for you", check: "Only if a command's output changes" };
 
   // The routines and the update have no place in the Bridge's own data: read when it opens, then every half minute what may have changed.
   let tried = $state(false), update = $state<UpdateState | null>(null), updateState = $state<"" | "ok" | "off" | "failed">("");
@@ -62,7 +62,7 @@
     <ul role="list">{#each now.queued as j (j.key)}{@render row(store.bot(j.bot), j.title, waitNote(j, all, clock, store.board?.find((t) => t.id === j.task)?.waitsWhy), "", () => store.openTask(j.task!))}{:else}<li class="dim">The queue is empty.</li>{/each}</ul></section>
   <section aria-labelledby="nw-later">{@render head("later", "Later today", later?.length)}
     {#if store.bridgeProject}<p class="dim">Routines belong to no project: these are all of them.</p>{/if}
-    {#if later}<ul role="list">{#each later as { bot, r, at } (r.id)}{@render row(bot, r.name, [r.condition && r.condition !== "always" && WHEN[r.condition], !otherZone(r) && cronWords(r.cron)].filter(Boolean).join(" · "), hhmm(at), () => routines(bot))}{:else}<li class="dim">No routine runs before midnight.</li>{/each}</ul>
+    {#if later}<ul role="list">{#each later as { bot, r, at } (r.id)}{@render row(bot, r.name, [r.condition && r.condition !== "always" && WHEN[r.condition], r.once_at != null ? "Once" : !otherZone(r) && cronWords(r.cron)].filter(Boolean).join(" · "), hhmm(at), () => routines(bot))}{:else}<li class="dim">No routine runs before midnight.</li>{/each}</ul>
     {:else if tried}<p class="dim" role="status">The routines couldn't be read. <button type="button" class="link" onclick={read}>Try again</button></p>
     {:else}<div class="skeleton" role="status" aria-label="Loading"></div>{/if}</section>
   {#if updateState === "failed" || updateState === "ok"}

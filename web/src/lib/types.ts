@@ -265,7 +265,7 @@ export interface Model {
 }
 
 export interface Routine {
-  condition?: "always" | "idle" | "clear";
+  condition?: "always" | "idle" | "clear" | "check";
   id: string;
   bot_id: string;
   name: string;
@@ -279,6 +279,16 @@ export interface Routine {
   last_run?: { at: number; status: string } | null;
   /** Missed while the server was off: it runs once when the server is back, if not late. */
   catch_up?: boolean;
+  /** Turns itself off when it starts; `once_at`: the only time it runs (ms), instead of its cron. */
+  once?: boolean;
+  once_at?: number | null;
+  /** May have nothing to say: then nothing stays in the chat. */
+  quiet?: boolean;
+  /** In a session of its own, not the chat's. */
+  clean?: boolean;
+  /** With the condition "check": the command whose output it watches, and why it doesn't work, if so. */
+  check_cmd?: string | null;
+  check_error?: string | null;
   created_at: number;
 }
 
@@ -397,6 +407,7 @@ export interface Prompt { id: number; botId: string; name: string; text: string;
 /** /api/events */
 export type ServerEvent =
   | { type: "message"; message: Message; bot?: Bot }
+  | { type: "messageGone"; botId: string; id: number } // of a routine that had nothing to say
   | { type: "bot"; bot: Bot }
   | { type: "botDeleted"; botId: string }
   | { type: "draft"; botId: string; text: string }

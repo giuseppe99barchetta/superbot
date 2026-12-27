@@ -1133,6 +1133,13 @@ test("a logout anywhere makes every tab check its session", async () => {
 // ---- Ondata 4 ----
 const { taskDraft } = await import("./taskdraft.svelte.ts");
 
+test("messageGone: a routine with nothing to say leaves the chat, and only that", () => {
+  const s = fresh(), m = (id: number) => ({ id, botId: "b", role: "routine", text: "x", question: null, error: false, fromBot: null, replyTo: null, thread: id, progress: false, at: id }) as any;
+  s.messages.b = [m(1), m(2), m(3)];
+  s.apply({ type: "messageGone", botId: "b", id: 2 });
+  s.apply({ type: "messageGone", botId: "other", id: 3 });
+  assert.deepEqual(s.messages.b.map((x) => x.id), [1, 3]);
+});
 test("taskDraft: set by events, \"\" replaces (final), cleared when the task ends; chat drafts untouched", async () => {
   const s = fresh();
   await s.load();
