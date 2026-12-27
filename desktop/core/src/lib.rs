@@ -36,8 +36,10 @@ pub fn same_origin(allowed: &Url, target: &Url) -> bool {
 }
 
 /// The webview may stay on the configured origin; about:blank is the empty page every webview starts from.
+/// On macOS and Linux the frames of the page are asked for too: about:srcdoc is the text the page itself put in one (the preview
+/// of an HTML file, web/src/components/HtmlFrame.svelte). Where that text then tries to go is asked for again.
 pub fn nav_allowed(allowed: &Url, target: &Url) -> bool {
-    target.as_str() == "about:blank" || same_origin(allowed, target)
+    target.as_str() == "about:blank" || (target.scheme() == "about" && target.path() == "srcdoc") || same_origin(allowed, target)
 }
 
 /// A page that finished loading somewhere other than the configured origin is an error page (or a stray redirect).
@@ -301,11 +303,11 @@ mod tests {
     fn navigation_filter() {
         let a = validate_url("https://a.example.com:8443").unwrap();
         let u = |s: &str| Url::parse(s).unwrap();
-        for s in ["about:blank", "https://a.example.com:8443", "https://a.example.com:8443/", "https://A.Example.com:8443/x?y=1#z"] {
+        for s in ["about:blank", "about:srcdoc", "about:srcdoc#part", "https://a.example.com:8443", "https://a.example.com:8443/", "https://A.Example.com:8443/x?y=1#z"] {
             assert!(nav_allowed(&a, &u(s)), "{s}");
         }
         for s in ["https://a.example.com/", "https://a.example.com:8444/", "http://a.example.com:8443/", "https://b.example.com:8443/",
-                  "file:///etc/passwd", "javascript:alert(1)", "about:srcdoc", "data:text/html,x", "tauri://localhost/index.html"] {
+                  "file:///etc/passwd", "javascript:alert(1)", "about:config", "about:srcdoc2", "data:text/html,x", "tauri://localhost/index.html"] {
             assert!(!nav_allowed(&a, &u(s)), "{s}");
         }
         // default port and explicit port are the same origin

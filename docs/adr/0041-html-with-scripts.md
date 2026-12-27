@@ -13,6 +13,7 @@ A chart or a table with a filter needs scripts. The page is written by a Bot, pe
 - The app hands the page over with a message, and listens to none.
 - **Closed unless proven.** The header is only in Chromium and may change. The button is there from Chromium 160. Then `/frame.html` tries a WebRTC connection, with no server named, and shows the page only when the browser reports that the list blocked it. No header (a proxy dropped it), a browser that ignores it, no answer: a line says that scripts stay off.
 - Not on Safari and Firefox, which don't have the header, nor over plain HTTP outside loopback, where the browser doesn't tell its version. Not in the desktop app: its shell opens other addresses in the browser, a way out. There, a file that has scripts comes with a line that says they stay off.
+- The shell's filter is asked for the frames of the page too on macOS and Linux: it lets `about:srcdoc` through, the text of the still preview (before 0.1.8 it didn't, and every HTML file was blank there). Where that text tries to go is stopped by the policy around it, before the shell hears of it: nothing opens in the browser.
 
 ## Rejected
 

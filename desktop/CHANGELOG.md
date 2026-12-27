@@ -2,6 +2,9 @@
 
 One `## <version> - <date>` section per release: CI publishes it as the release notes. Changes to the web interface come with the server, not with this app.
 
+## 0.1.8 - 2026-12-27
+- **macOS and Linux:** HTML pages and HTML files of the Bots are shown: their preview was blank. Their scripts stay off in the app, as before.
+
 ## 0.1.7 - 2026-12-27
 - **macOS:** downloads work: files of the Bots, deliveries, backup exports and the Office postcard are saved in the Downloads folder, and the app tells you when they are done.
 - **macOS:** a click on the Dock icon brings back the window closed with the red button.
