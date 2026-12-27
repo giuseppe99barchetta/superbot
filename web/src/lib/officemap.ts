@@ -52,7 +52,7 @@ export function build(kind: Kind, staffed = false): Building {
       } else {
         const room = r.W - 12 - left - (rests && phone ? 154 : right), n = Math.floor(room / 46), pitch = room / n, top = r.F + (h === 8 ? 37 : 28), x0 = r.X + 6 + left, gap = (i: number) => 6 + left + pitch * i;
         for (let i = 0; i < n; i++) { const cx = Math.round(x0 + pitch * (i + 0.5));
-          if (id === "direction" && i === n - 1) { things.push({ name: "desk", x: cx - 22, y: top + 21, w: 0, h: 0, is: "#you" }); for (const [dx, low] of [[0, 9], [-32, 0], [30, 0]]) spot(cx - r.X + dx, 89, { face: "back", low, ask: true }); continue; } // yours, and three places in front of it
+          if (id === "direction" && i === n - 1) { things.push({ name: "desk", x: cx - 22, y: top + 21, w: 0, h: 0, is: "#you" }); for (const [dx, low] of [[0, 0], [-32, 9], [30, 9]]) spot(cx - r.X + dx, 89, { face: "back", low, ask: true }); continue; } // yours, and three places in front of it
           seats.push({ room: id, band, x: cx - 9, y: top + 7, via: Math.round(Math.max(r.X + 10, x0 + pitch * i)), top, desk: cx - 22 }); things.push({ name: "desk", x: cx - 22, y: top + 21, w: 0, h: 0, seat: seats.at(-1) }); }
         const low = h === 8 ? 92 : 77, mid = r.W / 2, pane = r.W / Math.floor(r.W / 66);
         if (id === "direction") { put("shelf", mid - 18, 14, "#done"); }

@@ -25,6 +25,7 @@
   import { milestones, system, type Absence, type Thing } from "../lib/officethings.ts";
   import { cardOf, flow, threadOf, type Flow, type Step } from "../lib/officeflow.ts";
   import { clock } from "../lib/limits.ts";
+  import { groups } from "../lib/pending.ts";
   import { changed } from "../lib/changes.ts";
   import { health } from "../lib/health.svelte.ts";
   import type { Job } from "../lib/bridge.ts";
@@ -100,14 +101,27 @@
 
   // ---- What you can do ----
   let saying = $state(false); // at work, but what you are writing to it is a message: its field stays until it is sent, also when you empty it
+  let fresh = $state(false); // "New request" was pressed: its field is there also next to a note or a question, and answers neither
   const asksIt = (c: { id: number }) => (me?.of ? !!s?.cards?.includes(c.id) : !team.some((x) => st[x.id].cards?.includes(c.id)));
   const cards = $derived((b?.pending ?? []).filter(asksIt)), jobs = $derived(mineNow.filter((j) => !turnOf(j))) /* a turn is the meeting's: nothing to stop here */, offline = $derived(!store.online || store.stale);
   const takes = $derived(!!b && jobs.some((j) => noteRun(b, j, d.tasks) !== null)); // a note, so no message
+  const says = $derived(!!b && !me?.of && (!takes || saying || fresh)), inThread = $derived(!!b && (store.toOf(own) !== null || (!store.draftOf(own).trim() && !!store.questionOf(b)))); // the field is there; what you write in it goes on in a thread
+  $effect.pre(() => { if (fresh && store.toOf(own) !== null) fresh = false; }); // aimed at a thread after all, from its chat or another tab
+  function askNew() { if (hold.on) return; if (!store.draftOf(own).trim()) store.setTo(own, null); fresh = true; }
   $effect.pre(() => { if (!takes) saying = false; else if (store.draftOf(id).trim() || store.talk.active(id)) saying = true; });
   const unsent = $derived(b && !me?.of ? store.unsentNotes(b, d.now.bots[own]?.jobs ?? []) : []);
   // Buttons come under the finger when the card opens, a question comes or goes, a job starts or ends. A tap meant for what was
   // there before (the second of a double tap on the person) does nothing; a focus that was on what went away goes to the title.
-  const hold = new Hold(), acts = $derived([gone, ...cards.map((c) => c.id), ...jobs.map((j) => j.key), ...bad.map((j) => j.key), !!b?.unread, !!store.changesOf, saying, ...(thing?.id === "#queue" ? thing.rows.map((r) => r.key) : []), ...(id === "#you" ? [...store.oldest, ...(store.pending?.items.filter((p) => p.state === "open") ?? [])].map((x) => x.id) : [])].join()); // gone: back to now, Stop comes under the finger; so it does when the window of the changes closes
+  const hold = new Hold(), acts = $derived([gone, ...cards.map((c) => c.id), ...jobs.map((j) => j.key), ...bad.map((j) => j.key), !!b?.unread, !!store.changesOf, says, fresh, ...(thing?.id === "#queue" ? thing.rows.map((r) => r.key) : []), ...(id === "#you" ? [...store.oldest, ...(store.pending?.items.filter((p) => p.state === "open") ?? [])].map((x) => x.id) : [])].join()); // gone: back to now, Stop comes under the finger; so it does when the window of the changes closes
+  // Your desk: the way to the list, which starts under the questions.
+  const todos = $derived(id === "#you" ? groups(store.pending?.items ?? [], d.t).todo.length : 0);
+  /** Only the card scrolls: `scrollIntoView` would take the whole office along. */
+  function toList() {
+    const h = document.getElementById("pd-h-todo"), card = h?.closest(".of-card");
+    if (!h || !card) return;
+    h.focus({ preventScroll: true });
+    card.scrollTop += h.getBoundingClientRect().top - card.querySelector("header")!.getBoundingClientRect().bottom - 8;
+  }
   let doing = $state<HTMLElement>(), said = $state("");
   let inside = false; // the last focus was in there: a button that is off, or gone, has already lost it
   $effect.pre(() => {
@@ -248,6 +262,7 @@
         {#if l.length > 1}<div><button type="button" class="btn" title="Of every Bot, out of the Office. Their tasks and chats stay" aria-disabled={hold.on || clearing} disabled={offline} onclick={() => dismiss(l)}>Dismiss all {l.length} failed{id !== EVERYONE && l.some((j) => j.bot !== own) ? ", of every Bot" : ""}</button></div>{/if}
         {#if kept}<p class="bad" role="alert">Couldn't dismiss: {kept}</p>{/if}{/if}
 {/snippet}
+{#snippet bridge()}{#if whole}<div><button type="button" class="btn" onclick={whole[1]}>{whole[0]}</button></div>{/if}{/snippet}
 {#snippet close()}<button type="button" class="btn-icon" aria-label="Close" onclick={() => store.closeSide()}><Icon name="close" /></button>{/snippet}
 
 <svelte:window onresize={keep} />
@@ -262,7 +277,7 @@
     {#if !gone}<p class="sr-only" role="status">{said}</p>{#if bad.length > 1 || kept}<div class="body">{@render clear()}</div>{/if}{/if}
     {#if !gone && cast && bots.some((x) => !x.person)}<div class="body"><p class="dim">Your Bots can have a person's name in here. Elsewhere nothing changes.</p><div><button type="button" class="btn" onclick={nameAll}>Give everyone a name</button></div></div>{/if}
   {:else if thing}
-    <header><div><h2 id="card-t" tabindex="-1">{thing.name}</h2></div>{@render close()}</header>
+    <header><div><h2 id="card-t" tabindex="-1">{thing.name}</h2></div>{#if thing.id === "#you" && todos}<button type="button" class="btn" onclick={toList}>{todos} to do</button>{/if}{@render close()}</header>
     <div class="body">
       {#if thing.id === "#done" && !gone && store.password}
         <div><h3>Last deliveries</h3><Deliveries few /><button type="button" class="btn all-dv" onclick={() => move("view", () => store.workspace("Deliveries"))}><Icon name="folder" /><span>All deliveries</span></button></div>
@@ -277,6 +292,7 @@
           <p class="sr-only" role="status">{said}</p></div>
         <!-- What is over the list may have just gone: the second of a double tap must not land on Do. -->
         <div class="todo" onclickcapture={(e) => { if (hold.on) { e.preventDefault(); e.stopPropagation(); } }}><PendingList few={5} items={store.pending?.items ?? []} grants={[]} other={0} now={d.t} say={(t) => (said = t)} showAll={() => {}} /></div>
+        {@render bridge()}
         {#if cast}<OfficeLook bot={store.officeMe} save={(look) => store.setOfficeLook(look)} />{/if}
       {:else if thing.rows.length}<ul class="rows">{#each thing.rows as r, i (r.key)}<li>{#if r.task}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(r.task!))}>{r.what}</button>{:else}<b>{r.what}</b>{/if}<span class="dim">{r.more}</span>{#if r.thread != null}<button type="button" class="lnk dim" onclick={() => store.openCard(cardOf(r.thread!))}>Follow the request<span class="sr-only"> of {r.what}</span></button>{/if}
         {#if thing.id === "#queue" && !gone && store.password}{@const n = behind(r.task!)}<div class="btns">
@@ -284,8 +300,8 @@
           <button type="button" class="btn-ghost" title={n ? "What waits for it is cancelled too" : undefined} aria-disabled={hold.on || (!!moving && !moving.error)} disabled={offline} onclick={() => reorder(r, false)}><Icon name="close" /><span>Cancel{n ? ` with ${n} after it` : ""}</span><span class="sr-only">: {r.what}</span></button></div>
           {#if moving?.id === r.task && moving?.error}<p class="bad" role="alert">{moving?.error}</p>{/if}{/if}</li>{/each}</ul>{:else}<p class="dim">{thing.none}</p>{/if}
       {#if thing.id === "#queue" && !gone}<p class="sr-only" role="status">{said}</p>{/if}
+      {#if thing.id !== "#you"}{@render bridge()}{/if}
       {#if thing.id === "#meeting" && !gone && store.password && !store.meeting}<div><button type="button" class="btn" aria-haspopup="dialog" onclick={() => store.openMeeting()}><Icon name="users" /><span>Call a meeting</span></button></div>{/if}
-      {#if whole}<div><button type="button" class="btn" onclick={whole[1]}>{whole[0]}</button></div>{/if}
     </div>
   {:else if request}{@const whole = store.requests[threadOf(id)!]}
     <header><div><h2 id="card-t" tabindex="-1">Request</h2></div>{@render close()}</header>
@@ -319,7 +335,9 @@
           <RunActs {j} bot={b} title={title(j)} hold={hold.on} />
         {/each}
         {#each unsent as run (run)}<Notes {run} bot={b} running={store.aside(b, run)} steers={store.aside(b, run) && !!b.steers} />{/each}
-        {#if !me.of && (!takes || saying)}<OfficeSay bot={b} hold={hold.on} {start} sent={() => { said = `Sent to ${b.name}`; saying = false; }} />{/if}
+        {#if says}{#key fresh}<OfficeSay bot={b} hold={hold.on} {fresh} start={start || fresh} sent={() => { said = `Sent to ${b.name}`; saying = fresh = false; }} />{/key}{/if}
+        {#if fresh && !store.draftOf(own).trim() && !store.talk.active(own)}<div><button type="button" class="btn-ghost" aria-disabled={hold.on} onclick={() => { if (!hold.on) fresh = saying = false; }}>Cancel the request</button></div>
+        {:else if !me.of && !fresh && !store.draftOf(own).trim() && (!says || inThread)}<div><button type="button" class="btn" aria-disabled={hold.on} disabled={offline} onclick={askNew}><Icon name="plus" /><span>New request</span></button></div>{/if}
         <p class="sr-only" role="status">{said}</p>
       </div>
       {#if fell.length}{@render day()}{/if}
@@ -387,7 +405,7 @@
   .nick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } .nick label { flex: 1 0 100%; font-size: var(--t-sm); font-weight: var(--w-semi); } .nick .input { flex: 1; min-width: 0; } .nick .input[aria-invalid="true"] { border-color: var(--fail-ink); } .nick p { flex: 1 0 100%; margin: 0; overflow-wrap: anywhere; } .bad { font-size: var(--t-sm); color: var(--fail-ink); }
   .rows { display: grid; gap: 12px; } .rows li { display: grid; gap: 2px; overflow-wrap: anywhere; } .rows b { font-weight: var(--w-semi); } .rows .btns { grid-column: 1; margin-top: 4px; } .rows :is(.btn, .btn-ghost):disabled { opacity: .45; cursor: default; } .several { margin-bottom: -6px; } .acts p.does { margin-top: -8px; }
   .all-dv { margin-top: 10px; } .body > .next { margin-bottom: -6px; padding-top: 14px; border-top: 1px solid var(--line); }
-  .todo { padding-top: 14px; border-top: 1px solid var(--line); } .todo :global(h3) { margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); } .body h3 .num, .todo :global(h3 .num) { color: var(--fg-dim); }
+  .todo { padding-top: 14px; border-top: 1px solid var(--line); } .todo :global(h3) { margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); } .body h3 .num, .todo :global(.dim) { color: var(--fg-dim); } .todo :global(.pd-b) { gap: 4px 2px; } .todo :global(.pd-b .btn-ghost) { padding-inline: 8px; } .todo :global(li[draggable="true"]) { cursor: grab; } .todo :global(h3 .num) { color: var(--fg-dim); }
   .steps li { display: grid; gap: 2px; font-size: var(--t-sm); overflow-wrap: anywhere; } .steps li + li { margin-top: 10px; } .steps li > div { display: flex; flex-wrap: wrap; column-gap: 8px; } .steps li > div > :first-child { font-weight: var(--w-semi); }
   dl + dl, .body > :global(.see + dl), .nick, .past { padding-top: 14px; border-top: 1px solid var(--line); }
   h3 { margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); } :is(ul, ol) { list-style: none; margin: 0; padding: 0; } .dim { margin: 0; font-size: var(--t-sm); } .acts :global(.dim) { margin: 0; font-size: var(--t-sm); color: var(--fg-dim); }

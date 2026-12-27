@@ -10,7 +10,7 @@
   import { absence, due, eats, MEAL, things, tightest, trophy, type Update } from "../lib/officethings.ts";
   import { flow, threadOf } from "../lib/officeflow.ts";
 import { past, periods, type Past } from "../lib/replay.ts";
-  import { groups } from "../lib/pending.ts";
+  import { groups, TODO } from "../lib/pending.ts";
   import { health } from "../lib/health.svelte.ts";
   import { sign } from "../lib/officeart.ts";
   import { EDGE, ROOMS, type Building, type Seat } from "../lib/officemap.ts";
@@ -154,6 +154,7 @@ import { past, periods, type Past } from "../lib/replay.ts";
   let main = $state<HTMLElement>(), box = $state<HTMLElement>(), world = $state<HTMLElement>(), cv = $state<HTMLCanvasElement>();
   let stage: Stage | undefined, cam: Camera | undefined;
   let map = $state.raw<Building | null>(null), zoom = $state([1, 1, 2]); // now, least, most
+  let beside = $state(false); // there is room for a card at the side: as the container query of OfficeCard
   let lines = $state(false), saving = $state(false), full = $state(false), posting = $state(false), said = $state("");
   const dark = new MediaQuery("prefers-color-scheme: dark"), less = new MediaQuery("prefers-reduced-motion: reduce");
   const still = $derived(less.current || !store.motion), calm = $derived(still || saving), rests = $derived(calm || (!!then && !playing));
@@ -177,10 +178,12 @@ import { past, periods, type Past } from "../lib/replay.ts";
     const drag = c.listen(signal, ".of-card, .of-tools, .is-wall *");
     // The second of a double tap that closed a window of the card: it neither takes the focus nor closes or changes what came up.
     for (const x of ["mousedown", "click"]) box!.addEventListener(x, (e) => { if (store.leftChanges.on) { e.preventDefault(); e.stopPropagation(); } }, { signal, capture: true });
+    let from: Element | null = null; // where the press began: out of the card, and let go on the office, it is no tap on it
+    box!.addEventListener("pointerdown", (e) => { from = e.target as Element; }, { signal, capture: true });
     box!.addEventListener("click", (e) => {
       const on = e.target as Element;
       if (wall) return leave(); // the button too: it has no click of its own
-      if ((e.detail && drag.moved()) /* the keyboard never drags */ || !on.isConnected) return;
+      if ((e.detail && drag.moved()) /* the keyboard never drags */ || !on.isConnected || (e.detail && from?.closest(".of-card") && !on.closest(".of-card"))) return;
       const bot = on.closest<HTMLElement>("li[data-id]");
       const room = map?.rooms.find((r) => r.id === on.closest<HTMLElement>("[data-room]")?.dataset.room);
       if (room) c.center(room.X + room.W / 2 + EDGE, room.Y + room.H / 2 + EDGE); // no need to drag (WCAG 2.5.7)
@@ -190,6 +193,7 @@ import { past, periods, type Past } from "../lib/replay.ts";
     world!.addEventListener("focusin", (e) => { const el = e.target as Element; if (el.matches(":focus-visible")) { box!.scrollTo(0, 0); const { id, thing } = el.closest<HTMLElement>("li")!.dataset; c.look(id ?? thing!); } }, { signal });
     const size = new ResizeObserver(() => {
       if (!box!.clientWidth) return;
+      beside = box!.clientWidth > 620;
       const kind = box!.clientWidth < 700 ? "tall" : "wide";
       if (map?.kind === kind) { c.resize(); if (store.peek && store.peek !== EVERYONE) c.look(holder ?? store.peek); return place(); }
       lay(kind);
@@ -197,6 +201,8 @@ import { past, periods, type Past } from "../lib/replay.ts";
     size.observe(box!);
     return () => { off.abort(); size.disconnect(); s.destroy(); stage = cam = undefined; };
   });
+  /** Where its label must end: on a phone yours stays in its room, or it would touch the bubble of the next one. */
+  const wallOf = (id: string) => { const r = id === "#you" && map!.kind === "tall" && map!.rooms.find((r) => r.id === "direction"); return r ? r.X + r.W : map!.w; };
   const plan = $derived(store.fullStaff > 0);
   let laid: boolean | undefined;
   function lay(kind: Building["kind"]) { laid = plan; stage!.layout(kind, plan); fresh = true; map = stage!.map; cam!.fit(wall); if (store.peek && store.peek !== EVERYONE) cam!.look(holder ?? store.peek); }
@@ -261,25 +267,38 @@ import { past, periods, type Past } from "../lib/replay.ts";
   /** The card of the first of them, and with each press of the next one. */
   function next(of: Bot[]) { if (replay) toLive(); store.openCard(of[(of.findIndex((b) => b.id === store.peek) + 1) % of.length].id); }
 
-  // ---- A file dropped on a person, or on its card: it waits in what you are writing to that Bot, nothing is sent ----
+  // ---- A file dropped on a person, or on its card: it waits in what you are writing to that Bot. A thing to do from your desk's card, dropped on a person: the window that asks opens. Nothing is sent by a drop ----
   let over = $state<string | null>(null);
   const el = (e: DragEvent) => (e.target instanceof Element ? e.target : (e.target as Text).parentElement!); // Firefox can drag over the text itself (bug 1709832)
   const under = (e: DragEvent) => { const on = el(e), id = on.closest<HTMLElement>("li[data-id]")?.dataset.id ?? (on.closest(".of-card") ? store.peek : null); return offline || then || wall || !view?.st[id ?? ""] ? null : id; };
+  const lifted = (e: DragEvent) => !!e.dataTransfer?.types.includes(TODO);
   function dragover(e: DragEvent) {
-    if (!e.dataTransfer?.types.includes("Files")) return;
+    if (!e.dataTransfer || !(lifted(e) || e.dataTransfer.types.includes("Files"))) return;
     e.preventDefault(); // elsewhere too, or the browser would open the file
-    over = under(e);
+    over = lifted(e) && !el(e).closest("li[data-id]") ? null : under(e);
     e.dataTransfer.dropEffect = over ? "copy" : "none";
   }
+  /** Only the item's number came with it: what it says, and whether it is still to do, is what this page knows now. */
+  function ask(e: DragEvent) {
+    e.preventDefault();
+    const to = over && view?.people.find((x) => x.id === over), id = +e.dataTransfer!.getData(TODO), item = groups(store.pending?.items ?? [], Date.now()).todo.find((p) => p.id === id);
+    over = null;
+    if (!to) return;
+    if (!item) return void store.toast("It was already changed elsewhere.", undefined, "pending");
+    if (store.peek !== "#you") store.openCard("#you");
+    main?.querySelector<HTMLElement>(`.of-card li[data-row="p${id}"]`)?.focus({ preventScroll: true }); // where the focus goes when the window closes
+    store.giving = { item, to: to.of ?? to.id };
+  }
   function drop(e: DragEvent) {
+    if (lifted(e)) return ask(e);
     if (!e.dataTransfer?.types.includes("Files")) return;
     e.preventDefault();
     const to = view?.people.find((x) => x.id === under(e)), b = store.bot(to?.of ?? to?.id ?? null);
     over = null;
     if (!to || !b || !view) return;
-    const files = Array.from(e.dataTransfer.files), note = el(e).closest<HTMLElement>("[data-run]")?.dataset.run, job = view.st[to.id].job, run = note ? +note : job && noteRun(b, job, view.d.tasks), at = run == null ? b.id : to.id; // a message goes to the Bot itself
+    const files = Array.from(e.dataTransfer.files), note = el(e).closest<HTMLElement>("[data-run]")?.dataset.run, job = view.st[to.id].job, asking = !note && !!el(e).closest(".of-card")?.querySelector("[data-fresh]") /* its "New request" is open: that takes the file */, run = asking ? null : note ? +note : job && noteRun(b, job, view.d.tasks), at = run == null ? b.id : to.id; // a message goes to the Bot itself
     if (store.peek !== at) store.openCard(at);
-    if (run == null) store.toQuestion(b.id);
+    if (run == null && !asking) store.toQuestion(b.id);
     void store.attachFiles(b.id, files, run ?? undefined);
   }
 
@@ -368,7 +387,7 @@ import { past, periods, type Past } from "../lib/replay.ts";
 <svelte:document onvisibilitychange={() => { if (document.hidden) return; gap ??= Date.now(); refresh(); }} onfullscreenchange={() => { full = !!document.fullscreenElement; if (!full) wall = false; }} />
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions: the card has a button for files -->
-<main class="main office" class:is-full={full} class:is-wall={wall} class:is-idle={wall && !hint} id="main" bind:this={main} ondragover={dragover} ondrop={drop} ondragleave={() => (over = null)}>
+<main class="main office" class:is-full={full} class:is-wall={wall} class:is-idle={wall && !hint} class:is-beside={beside} id="main" bind:this={main} ondragover={dragover} ondrop={drop} ondragleave={() => (over = null)}>
   {#if !wall}<header class="of-head">
     <button type="button" class="btn-icon only-phone" aria-label="Back" onclick={() => store.back()}><Icon name="back" /></button>
     <h1>Office</h1>
@@ -389,7 +408,7 @@ import { past, periods, type Past } from "../lib/replay.ts";
       <ul aria-label="Things in the office" class:mute onpointerout={() => (mute = false)} onfocusout={() => (mute = false)}>
         {#each map && !wall ? about : [] as x (x.id)}{@const at = map!.tells.find((o) => o.id === x.id)!}
           <li data-thing={x.id} style:--x={at.x + at.w / 2 + EDGE} style:--y={at.y + at.h / 2 + EDGE} {@attach (el) => { li[x.id] = el; return () => { delete li[x.id]; }; }}>
-            <button type="button" class="thing" data-alert={x.alert || undefined} data-edge={at.x + at.w / 2 > map!.w - (map!.kind === "tall" ? 90 : 50) || undefined} style:--far={map!.w - at.x - at.w / 2} style:--tw={at.w} style:--th={at.h} aria-expanded={store.peek === x.id}><span class="tag">{#if x.alert}<Icon name="info" />{/if}<span>{x.label}</span></span></button>
+            <button type="button" class="thing" data-alert={x.alert || undefined} data-edge={at.x + at.w / 2 > wallOf(x.id) - (map!.kind === "tall" ? 90 : 50) || undefined} style:--far={wallOf(x.id) - at.x - at.w / 2} style:--tw={at.w} style:--th={at.h} aria-expanded={store.peek === x.id}><span class="tag">{#if x.alert}<Icon name="info" />{/if}<span>{x.label}</span></span></button>
           </li>{/each}
       </ul>
       <ul aria-label="Bots in the office">
@@ -430,6 +449,8 @@ import { past, periods, type Past } from "../lib/replay.ts";
   /* On a wall: the scene, the time, and for a moment the way out. Messages wait until you leave: their words are private. */
   .is-wall { grid-template-rows: minmax(0, 1fr); } .is-wall .of-stage { border: 0; cursor: default; } .is-wall .bot { cursor: inherit; } .is-idle .of-stage { cursor: none; }
   :global(body:has(.is-wall) .toasts) { display: none !important; }
+  /* Beside the card, or a message would cover its Close. In full screen they are in here, right under it. */
+  :global(body:has(.office.is-beside .of-card) .toast-home > .toasts), .office.is-beside:has(:global(.of-card)) > :global(.toasts:popover-open) { right: 374px; }
   :global(body:has(.is-wall) .side) { visibility: hidden; content-visibility: hidden; } /* it is covered: no Tab gets there, and its faces don't move for nobody */
   .of-clock { position: absolute; z-index: 5; right: max(20px, env(safe-area-inset-right)); bottom: max(14px, env(safe-area-inset-bottom)); margin: 0; padding: 4px 14px; border-radius: var(--r-sm); color: var(--paper); background: color-mix(in srgb, var(--ink) 85%, transparent); font-size: clamp(26px, 3cqi, 56px); font-weight: var(--w-bold); font-variant-numeric: tabular-nums; line-height: 1.2; pointer-events: none; }
   .of-leave { position: absolute; z-index: 5; left: max(20px, env(safe-area-inset-left)); bottom: max(14px, env(safe-area-inset-bottom)); min-height: var(--tap); height: auto; padding-block: 8px; display: grid; justify-items: start; line-height: 1.3; box-shadow: var(--float); transition: opacity var(--motion-enter); } .of-leave span { font-size: var(--t-xs); font-weight: var(--w-reg); }
@@ -501,6 +522,8 @@ import { past, periods, type Past } from "../lib/replay.ts";
   .thing[data-alert="high"] .tag { background: var(--amber); } .thing[data-alert="full"] .tag { color: var(--paper); background: var(--red); }
   /* Your desk: your name is always there, over your head, and goes with the other names. */
   li[data-thing="#you"] .tag { top: auto; bottom: calc(100% + 2px); padding-inline: 7px; max-width: 32ch; } .of-stage:not([data-nameless]) li[data-thing="#you"] .thing .tag { opacity: 1; }
+  /* On a phone it ends at the wall of its room and is as short as can be, clear of the bubble next door. With all the rooms in sight there is no room for that: over your head. */
+  li[data-thing="#you"] .thing[data-edge] .tag :global(.ic) { display: none; } .of-stage:global([data-tiny]) li[data-thing="#you"] .thing .tag { left: 50%; right: auto; translate: -50% 0; }
   @media (pointer: coarse) { .thing { min-width: 44px; min-height: 44px; } }
   /* In front of it the folder and the amber name say it: a bubble would cover the desk. */
   li:global([data-ask]) .bub-wrap { width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } li:global([data-ask]) .bot:not([aria-expanded="true"]) .nm { color: var(--ink); background: var(--amber); }

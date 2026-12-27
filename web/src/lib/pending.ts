@@ -1,6 +1,9 @@
 // The pending list (ADR 0026), as plain functions of (items, time). Put off is not a state: when its day comes, it is to do again.
 import type { PendingItem } from "./types.ts";
 
+/** What a dragged thing to do carries: its id, and nothing another app could read as text. */
+export const TODO = "application/x-superbot-todo";
+
 export function groups(items: PendingItem[], now: number) {
   const off = (p: PendingItem) => p.until !== null && p.until > now;
   const open = items.filter((p) => p.state === "open"), old = (a: PendingItem, b: PendingItem) => a.createdAt - b.createdAt || a.id - b.id;

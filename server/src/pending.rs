@@ -25,10 +25,11 @@ const CLOSED_DAYS: i64 = 14;
 const TITLE: usize = 300;
 
 #[derive(Clone, Copy, Debug)]
-pub enum Act {
+pub enum Act<'a> {
     Later(i64),
     Done,
-    Do,
+    /// By the Bot the user chose; None: the one that wrote it, or the primary one if that is gone.
+    Do(Option<&'a str>),
     Drop,
     /// Back to what waits: something closed (with its day, if it had one), started, or put off.
     Reopen,
@@ -111,7 +112,7 @@ impl Db {
     /// `updated_at`; None from a Bot). `Do` gives the message to run, saved in the same
     /// transaction, always in a thread of its own: in the old one it would close the questions still open there.
     /// With it, the item as this very change left it (`all` as in `view`): read later, it could be the next one's, and an Undo would take that back.
-    pub fn act_pending(&self, id: i64, act: Act, seen: Option<i64>, at: i64, all: bool) -> Result<(Value, Option<db::Message>), Fail> {
+    pub fn act_pending(&self, id: i64, act: Act<'_>, seen: Option<i64>, at: i64, all: bool) -> Result<(Value, Option<db::Message>), Fail> {
         let mut c = self.c();
         let tx = c.transaction()?;
         let row = "SELECT bot_id, origin_id, title, state, until, updated_at FROM pending WHERE id = ?";
@@ -123,7 +124,7 @@ impl Db {
             Act::Later(t) => (open, "open", Some(t)),
             Act::Drop => (open, "dropped", until),
             Act::Done => (open || state == "doing", "done", until),
-            Act::Do => (open, "doing", None),
+            Act::Do(_) => (open, "doing", None),
             Act::Reopen => (!open || until > Some(at), "open", until.filter(|_| !open)),
         };
         if !can || seen.is_some_and(|v| v != updated) {
@@ -132,9 +133,13 @@ impl Db {
         // Always a later one, also within the same millisecond: pages tell by it what they saw.
         tx.execute("UPDATE pending SET state = ?, until = ?, updated_at = ? WHERE id = ?", params![state, until, at.max(updated + 1), id])?;
         let mut sent = None;
-        if let Act::Do = act {
-            let to = "SELECT id FROM bots WHERE id = ?1 OR primary_bot ORDER BY id = ?1 DESC LIMIT 1";
-            let to: String = tx.query_row(to, [bot], |r| r.get(0)).optional()?.ok_or(Fail::Bad("There is no Bot to send it to"))?;
+        if let Act::Do(to) = act {
+            // The one the user chose, or nobody: never another in its place.
+            let (sql, bot, none) = match to {
+                Some(to) => ("SELECT id FROM bots WHERE id = ?1", to, "That Bot is gone: choose another one"),
+                None => ("SELECT id FROM bots WHERE id = ?1 OR primary_bot ORDER BY id = ?1 DESC LIMIT 1", bot.as_str(), "There is no Bot to send it to"),
+            };
+            let to: String = tx.query_row(sql, [bot], |r| r.get(0)).optional()?.ok_or(Fail::Bad(none))?;
             let m = db::add_request(&tx, &to, &format!("Do this now, from the pending list (#{id}): {title}"))?;
             // It goes on with work of a project: there it stays.
             let project = "SELECT project_id FROM thread_project WHERE thread_id = ? AND project_id IS NOT NULL";
@@ -189,13 +194,18 @@ pub async fn add(State(app): State<AppState>, Json(v): Json<Value>) -> Res {
     Ok(Json(json!({ "id": id, "new": new })))
 }
 
-/// `{action, until?, seen?}`, `seen` the `updatedAt` a page shows, which it must give. `later` (with `until`, a day) and `done` from anyone, `do`, `drop` and `reopen` only from the user.
+/// `{action, until?, to?, seen?}`, `to` the Bot that does it (only with `do`; without, the one that wrote it), `seen` the `updatedAt` a page shows, which it must give. `later` (with `until`, a day) and `done` from anyone, `do`, `drop` and `reopen` only from the user.
 pub async fn act(State(app): State<AppState>, Path(id): Path<i64>, Extension(user): Extension<User>, headers: HeaderMap, Json(v): Json<Value>) -> Res {
     let by_bot = !user_view(user.0, &headers);
+    let to = match &v["to"] {
+        Value::Null => None,
+        Value::String(to) if v["action"] == "do" => Some(to.as_str()),
+        _ => return Err(bad("to is the id of a Bot, and goes only with do")),
+    };
     let act = match v["action"].as_str().unwrap_or_default() {
         "later" => Act::Later(day(v["until"].as_str().unwrap_or_default()).map_err(bad)?),
         "done" => Act::Done,
-        "do" => Act::Do,
+        "do" => Act::Do(to),
         "drop" => Act::Drop,
         "reopen" => Act::Reopen,
         _ => return Err(bad("action must be do, later, drop, done or reopen")),
@@ -282,23 +292,23 @@ mod tests {
         assert_eq!(at(&db, a), ("open".into(), None));
         act(a, Act::Later(1000), 200).unwrap();
         act(a, Act::Drop, 300).unwrap();
-        for x in [Act::Drop, Act::Done, Act::Do, Act::Later(5000)] {
+        for x in [Act::Drop, Act::Done, Act::Do(None), Act::Later(5000)] {
             assert!(taken(act(a, x, 301)), "{x:?} on a dropped one");
         }
         act(a, Act::Reopen, 302).unwrap();
         assert_eq!(at(&db, a), ("open".into(), Some(1000)), "undone exactly");
 
-        let m = act(a, Act::Do, 400).unwrap().1.unwrap();
+        let m = act(a, Act::Do(None), 400).unwrap().1.unwrap();
         assert_eq!((m.role.as_str(), m.thread, m.status.as_deref()), ("user", m.id, Some("queued")));
         assert_eq!(m.text, format!("Do this now, from the pending list (#{a}): One"));
         assert_eq!(at(&db, a), ("doing".into(), None));
-        for x in [Act::Do, Act::Later(5000), Act::Drop] {
+        for x in [Act::Do(None), Act::Later(5000), Act::Drop] {
             assert!(taken(act(a, x, 401)), "{x:?} while it is being done");
         }
         let version = || item(&db.c(), a, true).unwrap()["updatedAt"].as_i64().unwrap();
         let old = version();
         db.act_pending(a, Act::Reopen, Some(old), old, true).unwrap();
-        db.act_pending(a, Act::Do, Some(version()), old, true).unwrap();
+        db.act_pending(a, Act::Do(None), Some(version()), old, true).unwrap();
         assert!(version() == old + 2 && taken(db.act_pending(a, Act::Reopen, Some(old), old, true)), "the same millisecond, another version");
         act(a, Act::Reopen, 402).unwrap();
         assert_eq!(at(&db, a), ("open".into(), None));
@@ -321,7 +331,7 @@ mod tests {
         let (a, _) = db.add_pending(&bot, None, "Renew  the È key", None, 1).unwrap();
         assert_eq!(db.add_pending("other", None, "renew the è KEY", Some(9), 2).unwrap(), (a, false));
         assert_eq!(at(&db, a), ("open".into(), None), "nothing changed");
-        db.act_pending(a, Act::Do, None, 3, true).unwrap();
+        db.act_pending(a, Act::Do(None), None, 3, true).unwrap();
         assert!(!db.add_pending(&bot, None, "renew the è key", None, 4).unwrap().1, "being done");
         db.act_pending(a, Act::Done, None, 5, true).unwrap();
         assert!(db.add_pending(&bot, None, "renew the è key", None, 6).unwrap().1);
@@ -330,9 +340,30 @@ mod tests {
     }
 
     #[test]
+    fn given_to_a_bot_it_goes_to_that_one_or_to_nobody() {
+        let (path, db) = db("give");
+        let lead = db.create_bot("Lead", "c", "s", "claude", None, true).id;
+        let ben = db.create_bot("Ben", "c", "s", "claude", None, false).id;
+        let p = db.create_project("Demo").unwrap()["id"].as_str().unwrap().to_string();
+        let ask = db.add_user_message(&lead, "Look into it", None, None, Some(&p)).unwrap().0;
+        let (a, _) = db.add_pending(&lead, Some(ask.id), "Ship it", None, 1).unwrap();
+        let give = |to| db.act_pending(a, Act::Do(Some(to)), Some(1), 2, true);
+        assert!(matches!(give("gone"), Err(Fail::Bad(_))));
+        assert_eq!((at(&db, a).0, db.pending().len()), ("open".into(), 1), "nothing was saved nor sent, not even to the primary one");
+        let (v, m) = give(&ben).unwrap();
+        let m = m.unwrap();
+        assert_eq!((&m.bot_id, m.thread, m.text), (&ben, m.id, format!("Do this now, from the pending list (#{a}): Ship it")));
+        assert_eq!((&v["botId"], &v["chat"]), (&json!(lead), &json!({ "botId": ben, "messageId": m.id })), "who wrote it stays");
+        assert!(db.joined_since(m.id, 0), "in the project it came from");
+        assert!(matches!(give(&lead), Err(Fail::Taken(_))), "and it goes once");
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn do_goes_to_the_bot_or_the_primary_one_and_stays_in_the_project() {
         let (path, db) = db("do");
-        assert!(matches!(db.add_pending("gone", None, "Nobody", None, 1).map(|(id, _)| db.act_pending(id, Act::Do, None, 2, true)), Ok(Err(Fail::Bad(_)))));
+        assert!(matches!(db.add_pending("gone", None, "Nobody", None, 1).map(|(id, _)| db.act_pending(id, Act::Do(None), None, 2, true)), Ok(Err(Fail::Bad(_)))));
         assert_eq!(at(&db, 1).0, "open", "nothing was saved");
         let lead = db.create_bot("Lead", "c", "s", "claude", None, true).id;
         let ben = db.create_bot("Ben", "c", "s", "claude", None, false).id;
@@ -346,13 +377,13 @@ mod tests {
         let (t, _) = db.add_pending(&lead, Some(task.id), "From a task", None, 1).unwrap();
         assert_eq!(item(&db.c(), t, true).unwrap()["about"], v["about"]);
         assert!(db.pending_list(1, false).unwrap()[1].get("about").is_none(), "a Bot doesn't read the user's requests here");
-        let m = db.act_pending(a, Act::Do, None, 2, true).unwrap().1.unwrap();
+        let m = db.act_pending(a, Act::Do(None), None, 2, true).unwrap().1.unwrap();
         assert_eq!((&m.bot_id, m.thread), (&ben, m.id));
         assert!(db.joined_since(m.id, 0));
         assert_eq!(item(&db.c(), a, true).unwrap()["chat"], json!({ "botId": ben, "messageId": m.id }));
         let (b, _) = db.add_pending(&ben, Some(ask.id), "Then this", None, 1).unwrap();
         db.delete_bot(&ben);
-        assert_eq!(db.act_pending(b, Act::Do, None, 3, true).unwrap().1.unwrap().bot_id, lead);
+        assert_eq!(db.act_pending(b, Act::Do(None), None, 3, true).unwrap().1.unwrap().bot_id, lead);
         assert_eq!(item(&db.c(), a, true).unwrap()["chat"], Value::Null);
         drop(db);
         let _ = std::fs::remove_file(path);

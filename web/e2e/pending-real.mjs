@@ -31,7 +31,8 @@ echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}
   await say("seed the list"); let card;
   for (let i = 0; i < 100 && !card; i++) { card = (await get(`/api/bots/${bot}/messages`)).find((m) => m.question?.work); await wait(50); }
   await fetch(`${url}/api/bots/${bot}/messages`, { method: "POST", headers: head, body: JSON.stringify({ text: "Approve", answer: { messageId: card.id, option: 0, workDays: 3 } }) });
-  return { url, say, items, get, bot, end: () => { botd.kill(); fs.rmSync(root, { recursive: true, force: true }); } };
+  const add = async (name) => (await (await fetch(`${url}/api/bots`, { method: "POST", headers: head, body: JSON.stringify({ name }) })).json()).id;
+  return { url, say, items, get, bot, add, end: () => { botd.kill(); fs.rmSync(root, { recursive: true, force: true }); } };
 }
 
 async function scene([w, h], scheme) {
@@ -106,6 +107,11 @@ async function scene([w, h], scheme) {
     // Offline: the list stays, nothing can be pressed.
     await c.setOffline(true); await p.getByText("Offline. You can act when").waitFor(); const drop = row("Choose the new").getByRole("button", { name: "Drop" }); check(await drop.getAttribute("aria-disabled") === "true", "offline: off"); await drop.focus(); await p.keyboard.press("Enter"); await axe("offline");
     await c.setOffline(false); await p.waitForFunction(() => !document.querySelector('.pd [aria-disabled="true"]'), null, { timeout: 20000 }); check((await W.items()).find((i) => i.title.startsWith("Choose")).state === "open", "and it did nothing");
+
+    // "Give to…": to another Bot, and only the window's button sends it.
+    const ben = await W.add("Ben"); await W.say("one more"); await sect("todo").getByText("One more thing").waitFor(); const win = p.locator("dialog.give[open]"), theirs = async () => (await W.get(`/api/bots/${ben}/messages`)).filter((m) => m.role === "user");
+    await press(row("One more thing").getByRole("button", { name: "Give to…" })); await win.waitFor(); check(await win.locator(".dlg-go").isDisabled(), "nobody is chosen yet"); await win.locator("label", { hasText: "Ben" }).click(); await p.keyboard.press("Enter"); await wait(300); check(!(await theirs()).length, "chosen, and nothing sent"); await p.screenshot({ path: `${S}/B-give-${n}.png` });
+    await win.getByRole("button", { name: "Give to Ben" }).click(); await toast("Sent to Ben").waitFor(); const to = await theirs(), given = (await W.items()).find((i) => i.title === "One more thing" && i.state === "doing"); check(to.length === 1 && to[0].text === `Do this now, from the pending list (#${given?.id}): One more thing` && given.chat.botId === ben && given.botId === W.bot, "Ben has it, once", JSON.stringify([to, given])); check((await where()) !== "body", "given, the focus stays in the list", await where()); await side("given"); await press(sect("doing").getByRole("button", { name: "Done" })); await sect("doing").waitFor({ state: "detached" });
 
     // Withdraw, then the closed ones.
     await press(sect("held").getByRole("button", { name: "Withdraw" })); await sect("held").waitFor({ state: "detached" }); check((await where()) !== "body", "withdrawn by keyboard", await where()); check(await toast("Steps already under way aren’t stopped").isVisible() && await p.locator(".toast").count() === 1, "and it says so"); await p.screenshot({ path: `${S}/B-withdrawn-${n}.png` });

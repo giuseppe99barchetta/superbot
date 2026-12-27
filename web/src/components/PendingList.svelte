@@ -2,12 +2,14 @@
   // What is left for the user (ADR 0026): to do, put off, being done, approved in advance, closed. In the map's place where
   // there is room, under the decisions on a phone. Only the server's list is shown: a tap changes it there, then it is read again.
   import { tick, untrack } from "svelte";
+  import { MediaQuery } from "svelte/reactivity";
   import { store } from "../lib/store.svelte.ts";
   import { move } from "../lib/motion.ts";
   import { dayTime, hhmm } from "../lib/format.ts";
-  import { dayAfter, dayName, groups, nextMonday } from "../lib/pending.ts";
+  import { dayAfter, dayName, groups, nextMonday, TODO } from "../lib/pending.ts";
   import type { Grant, PendingAct, PendingItem } from "../lib/types.ts";
   import Avatar from "./Avatar.svelte";
+  import GiveDialog from "./GiveDialog.svelte";
   import Icon from "./Icon.svelte";
 
   let { items, grants, other, now, say, showAll, few }: { /** In the Office: only what is to do, and no more than this. */ few?: number; /** Those of the project on show, as `grants`. */ items: PendingItem[]; grants: Grant[]; /** To do in the others. */ other: number; now: number;
@@ -50,14 +52,22 @@
   const act = (p: PendingItem, a: PendingAct) => once(`p${p.id}`, () => store.actPending(p, a));
   /** Takes back the change that left it as `p`: refused if something else happened to it since. */
   const undo = (p: PendingItem, a: PendingAct) => ({ label: "Undo", run: () => void act(p, a) });
-  async function start(p: PendingItem) {
-    const chat = (await act(p, { action: "do" }))?.chat;
+  async function start(p: PendingItem, to?: string) {
+    const chat = (await act(p, { action: "do", to }))?.chat;
     if (chat) store.toast(`Sent to ${store.bot(chat.botId)?.name ?? "the Bot"}`, { label: "Open chat", run: () => open(chat.botId, chat.messageId) }, "pending");
   }
   async function drop(p: PendingItem) { const now = await act(p, { action: "drop" }); if (now) store.toast("Dropped", undo(now, { action: "reopen" }), "pending"); }
   async function plain(p: PendingItem, action: "done" | "reopen", what: string) { if (await act(p, { action })) say(what); }
   const open = (bot: string, message: number) => move("view", () => store.openChat(bot, message));
   const withdraw = (x: Grant) => once(`g${x.id}`, async () => { if (await store.withdraw(x.id)) { store.toast("Withdrawn. Steps already under way aren’t stopped.", undefined, "pending"); await store.loadPending(); } });
+
+  // ---- Give to…: from its button, or dropped on a Bot in the Office. Only the window's own button sends it ----
+  const mouse = new MediaQuery("(hover: hover) and (pointer: fine)"), drags = $derived(!!few && mouse.current && !offline); // a finger scrolls the list
+  $effect(() => () => { store.giving = null; });
+  function lift(e: DragEvent, p: PendingItem) {
+    if (!e.dataTransfer || off(`p${p.id}`)) return e.preventDefault();
+    e.dataTransfer.setData(TODO, `${p.id}`); e.dataTransfer.effectAllowed = "copy";
+  }
 
   // ---- Later: one menu for every row ----
   let menu = $state<HTMLElement>(), at = $state<{ p: PendingItem; btn: HTMLElement } | null>(null), picked = $state("");
@@ -77,9 +87,9 @@
   }
 </script>
 
-{#snippet row(key: string, botId: string, title: string, meta: string, buttons: import("svelte").Snippet, about: { id: number; botId: string; title: string } | null = null)}
+{#snippet row(key: string, botId: string, title: string, meta: string, buttons: import("svelte").Snippet, about: { id: number; botId: string; title: string } | null = null, item: PendingItem | null = null)}
   {@const b = store.bot(botId)}
-  <li data-row={key} tabindex="-1" aria-busy={busy.includes(key)}>
+  <li data-row={key} tabindex="-1" aria-busy={busy.includes(key)} draggable={(drags && !!item) || undefined} ondragstart={(e) => item && lift(e, item)}>
     {#if b}<Avatar bot={b} size={28} state="" label={false} />{:else}<span class="tl-ic"><Icon name="tasks" /></span>{/if}
     <div class="pd-t"><p>{title}</p>
       <p class="pd-m">{meta}</p>{#if about}<p class="pd-m pd-for"><span>For:</span><button type="button" class="link" title={about.title} onclick={() => { const c = store.requests[about.id]; if (c) move("view", () => store.openThread(about.id)); else open(about.botId, about.id); }}>{about.title}</button></p>{/if}
@@ -89,20 +99,25 @@
 {#snippet waits(p: PendingItem)}
   {@const no = off(`p${p.id}`)}
   <button type="button" class="btn" aria-disabled={no} onclick={() => start(p)}>Do</button>
+  <button type="button" class="btn-ghost" aria-disabled={no} aria-haspopup="dialog" onclick={() => { if (!no) store.giving = { item: p, to: null }; }}>Give to…</button>
   <button type="button" class="btn-ghost" aria-disabled={no} aria-haspopup="dialog" popovertarget="pd-later" onclick={(e) => { if (no) e.preventDefault(); else { at = { p, btn: e.currentTarget }; picked = ""; } }}>Later<Icon name="down" /></button>
   <button type="button" class="btn-ghost" aria-disabled={no} onclick={() => drop(p)}>Drop</button>
 {/snippet}
 {#snippet list(name: string, k: string, l: PendingItem[], meta: (p: PendingItem) => string)}
   {#if l.length}<section data-group={k} aria-labelledby="pd-h-{k}">
     <svelte:element this={few ? "h3" : "h2"} id="pd-h-{k}" tabindex="-1">{name} <span class="num">{l.length}</span></svelte:element>
+    {#if drags && k === "todo"}<p class="dim">Drag one onto a Bot, or use its buttons.</p>{/if}
     <ul role="list">{#each l.slice(0, few) as p (p.id)}
       {#snippet buttons()}{#if k !== "doing"}{@render waits(p)}{:else}{@const no = off(`p${p.id}`)}
         {#if p.chat && store.bot(p.chat.botId)}<button type="button" class="btn" onclick={() => open(p.chat!.botId, p.chat!.messageId)}>Open chat</button>{/if}
         <button type="button" class="btn-ghost" aria-disabled={no} onclick={() => plain(p, "done", "Done")}>Done</button>
         <button type="button" class="btn-ghost" aria-disabled={no} onclick={() => plain(p, "reopen", "Back in To do")}>Back to to do</button>{/if}{/snippet}
-      {@render row(`p${p.id}`, p.botId, p.title, meta(p), buttons, k === "todo" && p.about && p.thread ? { id: p.thread, ...p.about } : null)}
+      {@render row(`p${p.id}`, p.botId, p.title, meta(p), buttons, k === "todo" && p.about && p.thread ? { id: p.thread, ...p.about } : null, k === "todo" ? p : null)}
     {/each}</ul>{#if few && l.length > few}<p class="dim">And {l.length - few} more.</p>{/if}</section>{/if}
 {/snippet}
+
+<!-- The second of a double tap on the window's button must not land on what was under it. -->
+<svelte:window onclickcapture={(e) => { if (store.leftChanges.on && e.detail) { e.preventDefault(); e.stopPropagation(); } }} />
 
 <div class="pd" bind:this={box}>
   {#if store.pendingFailed}<p class="notice" role="status"><Icon name="info" /><span>Couldn't read the pending list.</span><button type="button" class="btn" onclick={() => store.loadPending()}>Try again</button></p>{/if}
@@ -128,6 +143,7 @@
       {/each}</ul></details>{/if}
     {#if other}<p class="br-other"><Icon name="clock" /><span>{other} to do in other projects</span><button type="button" class="btn" onclick={showAll}>Show all</button></p>{/if}
   {/if}
+  {#if store.giving}{#key store.giving}<GiveDialog {...store.giving} give={start} close={() => (store.giving = null)} />{/key}{/if}
   <!-- A native popover: it closes with Esc and a tap outside, and gives the focus back. The date is only taken with its button: iOS fires `change` while its wheel turns. -->
   <div class="th-menu pd-later" id="pd-later" popover="auto" role="dialog" aria-label="Put off until" tabindex="-1" bind:this={menu} onbeforetoggle={place} ontoggle={(e) => { if (e.newState === "open") menu?.querySelector("button")?.focus(); }}>
     {#if at}

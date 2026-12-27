@@ -544,7 +544,7 @@ export interface PendingItem {
 }
 /** An approval for a whole request that still holds. */
 export interface Grant { id: number; botId: string; thread: number; title: string; until: number }
-export type PendingAct = { action: "do" | "drop" | "done" | "reopen" } | { action: "later"; until: string };
+export type PendingAct = { action: "do"; /** The Bot that does it; without, the one that wrote it. */ to?: string } | { action: "drop" | "done" | "reopen" } | { action: "later"; until: string };
 
 /** GET /api/milestones: how many so far, and when the n-th one ended (null: not yet). */
 export interface Milestone { count: number; marks: { n: number; at: number | null }[] }

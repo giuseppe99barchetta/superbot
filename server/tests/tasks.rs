@@ -9549,6 +9549,47 @@ fn what_is_left_for_the_user_is_done_once_and_only_by_them() {
     assert!(!s.read("stderr").contains("LEAK") && !s.read("stderr").contains("MARK"), "{}", s.read("stderr"));
 }
 
+/// "Give to…": the user chooses who does it. Only they can, it goes to that Bot or to nobody, and two pages that give it to two Bots start one.
+#[test]
+fn a_pending_item_is_given_to_one_bot_once_and_only_by_the_user() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let a = s.primary();
+    let [ben, cat] = ["Ben", "Cat"].map(|n| s.json("POST", "/api/bots", json!({ "name": n }))["id"].as_str().unwrap().to_string());
+    s.script(&a, r#"keep_token; botctl pending add "Ship it" > /dev/null; say ok"#);
+    s.user(&a, "go");
+    s.idle();
+    s.script(&a, "say ok");
+    let bearer = format!("Bearer {}", s.read("token").trim());
+    let item = || page(&s, "GET", "/api/pending", Value::Null).1["items"][0].clone();
+    let old = item();
+    let give = |to: Value| page(&s, "PATCH", "/api/pending/1", json!({ "action": "do", "to": to, "seen": old["updatedAt"] }));
+    let sent = || [&a, &ben, &cat].map(|b| s.messages(b).iter().filter(|m| m["text"].as_str().is_some_and(|t| t.starts_with("Do this now"))).count());
+
+    let body = json!({ "action": "do", "to": ben, "seen": old["updatedAt"] });
+    for (auth, code) in [(bearer.as_str(), 403), ("Bearer x", 401), (USER, 403), ("", 401)] {
+        assert_eq!(s.http_as("PATCH", "/api/pending/1", auth, body.clone()).0, code, "{auth}: a Bot, nobody we know, not our page, no login");
+    }
+    // Wrong, it never falls back on the Bot that wrote it.
+    for to in [json!("gone"), json!(""), json!(7), json!([ben]), json!({ "id": ben })] {
+        assert_eq!(give(to.clone()).0, 400, "{to}");
+    }
+    for action in ["drop", "reopen", "done"] {
+        assert_eq!(page(&s, "PATCH", "/api/pending/1", json!({ "action": action, "to": ben, "seen": old["updatedAt"] })).0, 400, "{action}");
+    }
+    assert_eq!((item(), sent()), (old.clone(), [0, 0, 0]), "nothing changed, nothing sent");
+
+    let mut codes = std::thread::scope(|t| [&ben, &cat, &ben, &cat].map(|b| { let give = &give; t.spawn(move || give(json!(b)).0) }).map(|h| h.join().unwrap()));
+    codes.sort();
+    assert_eq!(codes, [200, 409, 409, 409]);
+    s.idle();
+    let [mine, x, y] = sent();
+    assert_eq!((mine, x + y), (0, 1), "one Bot, one message");
+    let to = if x == 1 { &ben } else { &cat };
+    let now = item();
+    assert_eq!((&now["state"], &now["botId"], &now["chat"]["botId"]), (&json!("doing"), &json!(a), &json!(to)));
+    assert_eq!(s.runs(to).len(), 1, "one run");
+}
+
 /// Without a password nobody is identified: the page may act, a Bot's token still may not.
 #[test]
 fn without_a_password_the_page_still_works_the_pending_list() {
