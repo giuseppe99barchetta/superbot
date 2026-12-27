@@ -98,4 +98,6 @@ for (const [kind, staffed] of [["wide", false], ["tall", false], ["wide", true],
   const { stage, show, run } = office(t, kind, staffed), rest = ids.slice(0, stage.map.spots.length), spot = stage.map.spots.find((s) => s.face === "back")!, cabinet = stage.map.things.find((x) => x.name === "arcade")!; assert.equal(stage.map.spots.filter((s) => s.face === "back").length, 1); assert.equal(spot.x, cabinet.x + 12, "right in front of it");
   show([], false); assert.equal(stage.player, undefined, "nobody"); show([], false, {}, rest); const w = stage.player!; assert.ok(w && w.at === spot); assert.equal(stage.fps, 2);
   show([w.b.id], true, {}, rest.filter((id) => id !== w.b.id)); assert.ok(w.path && stage.player !== w, "called to work, it leaves"); run(40); assert.notEqual(stage.player, w);
+  const plays = () => stage.player; show([], false); show([], true, {}, rest); assert.equal(plays(), undefined, "still on its way there"); run(60); const p = plays()!; assert.ok(p && p.at === spot, "there, it plays");
+  show([], false, { st: Object.fromEntries(["b", ...rest].map((id) => [id, { st: "coding", since: 0, job: null, others: [] }])) }, rest); assert.ok(p.at === spot && !plays(), "at work with no desk left, it stands there and doesn't play");
 });

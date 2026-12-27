@@ -253,7 +253,7 @@ const SPARKS = [6, 3, 5, 2, 6, 4, 2, 5], GAP = 8; // how high each spark is, and
 export const game = (step: number) => { const n = step % (SPARKS.length * GAP); return cached(`game-${n}`, () => sprite(16, 12, (r) => {
   const got = Math.floor(n / GAP), k = (n % GAP) / GAP, [from, to] = [SPARKS[(got + 7) % 8], SPARKS[got]], y = Math.round(from + (to - from) * Math.min(1, k * 1.5));
   r(0, 0, 16, 12, "#1d2a63"); for (let i = 0; i < 16; i++) { const h = [2, 3, 4, 3, 2, 1, 2, 3][((n >> 1) + i) % 8]; r(i, 12 - h, 1, h, "#2f7d5b"); } // the hills go by slower
-  for (let i = 0; i < 8; i++) r(i * 2, 0, 1, 1, i < got ? "#ffe9a8" : "#40508f");
+  for (let i = 0; i < 8; i++) r(i * 2, 0, 1, 1, i < (got || 8) ? "#ffe9a8" : "#40508f"); // all lit for a moment, then again from the first
   for (let i = 0; i < 3; i++) r(5 + GAP * (i + 1) - (n % GAP), SPARKS[(got + i) % 8], 2, 2, i + got & 1 ? "#ff8fb4" : "#7fe3f2");
   r(2, y, 3, 2, "#ffc55c"); r(5, y, 1, 1, "#fffaf0"); r(3, y - (n % 2 ? 1 : 0), 1, 1, "#dff6fb");
 }, "")); };
