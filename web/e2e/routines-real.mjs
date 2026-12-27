@@ -78,7 +78,7 @@ async function run(name, viewport, colorScheme) {
 
   // A Bot's command waits for the user
   await call("POST", `/api/bots/${bot.id}/messages`, { text: "watch the release" });
-  await p.locator(".ask", { hasText: "$ git ls-remote origin main || true" }).waitFor(); await shot("5-card");
+  await p.locator(".ask", { hasText: "Command: git ls-remote origin main || true" }).waitFor(); await shot("5-card");
   ok(!(await list()).some((x) => x.name === "Release"), `${name}: nothing saved before the answer`);
   await p.locator(".ask .opt", { hasText: "Approve" }).click(); await p.locator("dialog.dlg-confirm[open]").getByRole("button", { name: "Approve" }).click(); await p.getByText("It is watched").last().waitFor();
   ok((await list()).some((x) => x.name === "Release" && x.check_cmd === "git ls-remote origin main || true"), `${name}: approved and saved`);

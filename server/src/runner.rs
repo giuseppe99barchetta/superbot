@@ -3774,7 +3774,6 @@ fn clock(text: &str, now: DateTime<Local>) -> Option<i64> {
     Some(at.timestamp_millis())
 }
 
-/// The last `n` characters, after "…" when cut.
 /// What to say of the texts a routine that may be silent held back: None if it ended well and its last one is the signal.
 /// Otherwise all of them, without the lines that are only that.
 fn spoken(held: &[String], well: bool) -> Option<Vec<String>> {
@@ -3790,6 +3789,7 @@ fn spoken(held: &[String], well: bool) -> Option<Vec<String>> {
     Some(said.filter(|t| !t.trim().is_empty()).collect())
 }
 
+/// The last `n` characters, after "…" when cut.
 fn tail(s: &str, n: usize) -> String {
     match s.char_indices().rev().nth(n.saturating_sub(1)) {
         Some((i, _)) if i > 0 => format!("…{}", &s[i..]),
