@@ -1371,6 +1371,14 @@ test("the Bridge shows one panel at a time, and a part of it with none", () => {
   s.decisions(); assert.deepEqual([s.view, s.part, s.wantDecisions], ["bridge", "decide", true]);
 });
 
+test("your desk: the questions come in the order they were asked, not by when they expire; opening the Office reads what is to do", async () => {
+  const s = new Store(), ask = (id: number, expiresAt?: number) => ({ id, title: "Go on?", options: ["Yes"], expiresAt });
+  s.bots = [bot("a", { pending: [ask(3, 5)] as any }), bot("b", { pending: [ask(1), ask(2, 9)] as any })];
+  assert.deepEqual([s.cards.map((c) => c.id), s.oldest.map((c) => c.id)], [[3, 2, 1], [1, 2, 3]]);
+  routes["/api/pending"] = { items: [{ id: 4, state: "open", updatedAt: 1 }] };
+  s.view = "office"; await s.loadOffice(); await flush(); assert.equal(s.pending?.items.length, 1);
+});
+
 test("the pending list: read again on its update and after every change, and a refused one says so", async () => {
   const s = new Store(), reads = () => calls.filter((c) => c === "GET /api/pending").length, item = { id: 4, state: "open", updatedAt: 1 };
   routes["/api/pending"] = { items: [item] }; // no grants: not the user's

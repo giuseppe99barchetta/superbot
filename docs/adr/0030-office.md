@@ -139,5 +139,5 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
 - Tokens of a job are known when it ends. The context is known for Claude only, with no percentage: its size isn't.
 - On a phone lower than 844 points the last rooms stay under the tools even at the smallest size: smaller, the names would cover each other.
 - Two jobs of one Bot in the same request that ask you something at the same moment: each question shows once, but maybe at the other one's desk. The server doesn't say which run a question is of.
-- 17 desks (20 on a phone). More Bots than that stay in the lounge, and beyond its 7 places they stand on the same spot; "Everyone" lists them all.
+- 16 desks (19 on a phone). More Bots than that stay in the lounge, and beyond its 7 places they stand on the same spot; "Everyone" lists them all.
 - With one harness that doesn't tell the end of a tool, its last word would stay until the next one.

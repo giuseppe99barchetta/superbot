@@ -253,7 +253,7 @@ export function seating(people: Body[], seats: Seat[], was: Record<string, Seat>
   const sit = (l: Body[]) => l.filter((b) => !take(b, (s) => s.room === deptOf(b))).filter((b) => !take(b, (s) => s.room === "open")).forEach((b) => take(b, () => true));
   sit(people.filter((b) => !b.of).sort((a, b) => rank(a) - rank(b)));
   sit(people.filter((b) => b.of && !b.stays && !take(b, (s) => s === was[b.id])));
-  return out; // shortcut: over DESKS Bots (20 on a phone) the last ones have no desk and stay in the lounge; more desks come with an editor
+  return out; // shortcut: over DESKS Bots (19 on a phone) the last ones have no desk and stay in the lounge; more desks come with an editor
 }
 
 /** Where each Bot is. `was`: the place it had, kept while it is still right, so nobody changes chair for no reason. */
