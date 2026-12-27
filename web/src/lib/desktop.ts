@@ -92,6 +92,7 @@ type Win = { setTheme(t: "light" | "dark" | null): Promise<void>; minimize(): Pr
 type Tauri = { core?: { invoke(c: string, args?: Record<string, unknown>): Promise<unknown> }; window?: { getCurrentWindow(): Win } };
 const tauri = () => (globalThis as { __TAURI__?: Tauri }).__TAURI__;
 
+export const inDesktop = () => !!tauri();
 export const wantsTitleBar = () => showTitleBar(!!tauri()?.window, (navigator as { userAgentData?: { platform: string } }).userAgentData?.platform ?? navigator.platform);
 export const appWindow = () => tauri()!.window!.getCurrentWindow();
 /** What the shell answered to the last theme (macOS app only), shown in Settings > Diagnostics > Layout panel. */

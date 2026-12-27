@@ -1,0 +1,23 @@
+<!doctype html>
+<!-- Runs one HTML file of a Bot, apart from the app and off the network (ADR 0041). Public, holds no data. botd sends it with a policy and
+     `Connection-Allowlist: ()`; the frame inside takes both. The file is shown only after the browser itself said that it blocks a connection. -->
+<html lang="en"><meta charset="utf-8"><title>Page</title>
+<style>html,body{margin:0;height:100%;background:#fff;color:#222}iframe{display:block;border:0;width:100%;height:100%}p{margin:0;padding:16px;font:16px/1.5 system-ui}</style>
+<p role="status"></p><iframe sandbox="allow-scripts" title="Page" hidden></iframe>
+<script>
+  const frame = document.querySelector("iframe"), note = document.querySelector("p");
+  let page, off = false;
+  const show = () => { if (off && page !== undefined) { note.hidden = true; frame.hidden = false; frame.srcdoc = page; } };
+  // Only the app hands it a page: the page itself can send messages here too.
+  addEventListener("message", (e) => { if (e.source === parent && typeof e.data === "string") { page = e.data; show(); } });
+  setTimeout(() => { if (!off) note.textContent = "Scripts stay off: this browser didn't confirm that the page has no network."; }, 3000);
+  // WebRTC is the way out that a content policy doesn't close. Trying it (no server is named) makes a browser that enforces the list report it.
+  new ReportingObserver((all) => {
+    if (off || !all.some(({ type, body }) => type === "connection-allowlist" && body.connection === "webrtc" && body.disposition === "enforce")) return;
+    off = true; pc.close(); show();
+  }).observe();
+  const pc = new RTCPeerConnection();
+  pc.createDataChannel("");
+  pc.createOffer().then((o) => pc.setLocalDescription(o));
+</script>
+</html>

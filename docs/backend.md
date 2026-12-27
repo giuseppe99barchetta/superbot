@@ -84,6 +84,7 @@ See the [install guide](install.md): build, `.env`, systemd, access, updates. Se
 - Not in botd's own backups: `DATA_DIR/project/`, `knowledge/`, the Bots' browser profiles, and `WORKSPACE_DIR`. They belong to the host's backup.
 - `GET /healthz` returns `{"ok":true}` without auth.
 - `/manifest.webmanifest`, `/icon-192.png`, `/icon-512.png`, `/icon-maskable-512.png`, and `/apple-touch-icon.png` are served without auth too, so the app can be installed: they hold nothing private. The page, its scripts, styles, and font are public too, so the login page loads: they are the open-source app, no data. `/api` stays behind the login. The icons are drawn from the favicon once (`web/`), not at build time.
+- `/frame.html` is public and holds no data: a Bot's HTML page with scripts runs in it, off the network (ADR 0041). A proxy must pass its `Content-Security-Policy` and `Connection-Allowlist` headers on: without the second, scripts stay off.
 
 ## API
 

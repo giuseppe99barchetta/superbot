@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Message } from "./types.ts";
-import { attachments, branchContext, codeBlocks, fileUrl, importNews, joinDraft, oldProjects, parseAttachments, plainText, splitDraft, staticHtml, viewKind, withoutFiles, type Imported } from "./workspace.ts";
+import { attachments, branchContext, canRunHtml, codeBlocks, fileUrl, importNews, joinDraft, oldProjects, parseAttachments, plainText, splitDraft, staticHtml, viewKind, withoutFiles, type Imported } from "./workspace.ts";
 
 test("branches end at the selected message and include at most twenty turns", () => {
   const history = Array.from({length: 30}, (_, id) => ({id, role:"user", text:"turn "+id} as Message));
@@ -137,4 +137,15 @@ test("a fence opened while typing leaves the files as files: typing, reload, sen
   assert.equal(parseAttachments(sent, "b").items.length, 2);
   assert.equal(plainText(sent), "see ```js\nx\n``` and ~~~\nmore");
   assert.equal(plainText("~~~\n\n" + atts[0]), "~~~");
+});
+
+test("scripts are offered only by Chromium 160 or later, never in the desktop app", () => {
+  const nav = Object.getOwnPropertyDescriptor(globalThis, "navigator")!, g = globalThis as { __TAURI__?: object };
+  const can = (...brands: [string, string][]) => { Object.defineProperty(globalThis, "navigator", { configurable: true, value: brands.length ? { userAgentData: { brands: brands.map(([brand, version]) => ({ brand, version })) } } : {} }); return canRunHtml(); };
+  try {
+    assert.deepEqual([can(["Not;A=Brand", "999"], ["Chromium", "160"]), can(["Chromium", "1000"])], [true, true]);
+    assert.deepEqual([can(["Not;A=Brand", "999"], ["Chromium", "159"]), can(["Chromium", ""]), can()], [false, false, false]); // the last: Safari, Firefox, plain HTTP
+    g.__TAURI__ = {};
+    assert.equal(can(["Chromium", "160"]), false);
+  } finally { delete g.__TAURI__; Object.defineProperty(globalThis, "navigator", nav); }
 });

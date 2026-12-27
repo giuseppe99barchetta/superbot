@@ -1,4 +1,5 @@
 import type { Message } from "./types.ts";
+import { inDesktop } from "./desktop.ts";
 
 export type Resource = { bot: string; area: string; path: string };
 /** One step of a workflow; `after`: the step it waits for, -1 for none. */
@@ -129,6 +130,12 @@ export const staticHtml = (content: string) => `<!doctype html><meta http-equiv=
 /** `basefont` does nothing, and is parsed as `link` is: with an unknown tag the rest of the page would end up inside it. For frames an empty address
  *  put first wins over the file's own; the slash keeps a `=` after it from giving it a value. */
 const HARMLESS: Record<string, string> = { link: "<basefont", iframe: "<iframe srcdoc/", frame: "<frame src/" };
+/** Where "Run scripts" is offered: browsers that can take the network away from a page. The frame checks it again (public/frame.html). Not in the
+ *  desktop app: its shell opens addresses in the browser, a way out. No `userAgentData` (Safari, Firefox, plain HTTP): no. */
+export function canRunHtml() {
+  const brands = (navigator as { userAgentData?: { brands: { brand: string; version: string }[] } }).userAgentData?.brands;
+  return !inDesktop() && !!brands?.some((b) => b.brand === "Chromium" && Number(b.version) >= 160);
+}
 const ATT = /^\s*Attachment:[ \t]*(.*?)\s*$/, PATH = /^\s*File path:[ \t]*(.+?)\s*$/;
 /** Splits a sent message into what the user typed and the files the composer added for the Bot ("Attachment: name" + "File path: ..."; a lone
  *  path under /attachments/ too). Only files the app saved (/attachments/<id>/<file>) get a `res`, so the file endpoint can serve them. */

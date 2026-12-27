@@ -553,6 +553,8 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 
 // Web app: web/dist (built by `npm --prefix web run build`), embedded in the binary. Set WEB_DIR to serve from disk while editing it.
 
+const FRAME_POLICY: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts";
+
 async fn web(uri: axum::http::Uri, headers: axum::http::HeaderMap) -> Response {
     let (file, body): (&str, &'static [u8]) = match uri.path() {
         "/" | "/index.html" => ("index.html", include_bytes!("../../web/dist/index.html")),
@@ -565,6 +567,7 @@ async fn web(uri: axum::http::Uri, headers: axum::http::HeaderMap) -> Response {
         "/icon-maskable-512.png" => ("icon-maskable-512.png", include_bytes!("../../web/dist/icon-maskable-512.png")),
         "/apple-touch-icon.png" => ("apple-touch-icon.png", include_bytes!("../../web/dist/apple-touch-icon.png")),
         "/font.woff2" => ("font.woff2", include_bytes!("../../web/dist/font.woff2")),
+        "/frame.html" => ("frame.html", include_bytes!("../../web/dist/frame.html")),
         "/lab" => ("lab.html", include_bytes!("../../web/dist/lab.html")), // viewport test page, see web/public/lab.html
         _ => return (StatusCode::NOT_FOUND, "Not found").into_response(),
     };
@@ -584,12 +587,18 @@ async fn web(uri: axum::http::Uri, headers: axum::http::HeaderMap) -> Response {
     let tag = format!("\"{:016x}\"", body.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3))); // FNV-1a
     let same = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(',').any(|t| t.trim().ends_with(&tag)));
     let head = [(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-cache"), (header::ETAG, &format!("W/{tag}"))];
-    // The worker controls the whole origin (its path is the root already; said out loud so a proxy prefix can't narrow it silently).
-    let scope = (file == "sw.js").then_some(("service-worker-allowed", "/"));
+    let more: &[(&str, &str)] = match file {
+        // The worker controls the whole origin (its path is the root already; said out loud so a proxy prefix can't narrow it silently).
+        "sw.js" => &[("service-worker-allowed", "/")],
+        // Runs a Bot's page: no network, no origin (ADR 0041). On the 304 too.
+        "frame.html" => &[("content-security-policy", FRAME_POLICY), ("connection-allowlist", "()")],
+        _ => &[],
+    };
+    let more = AppendHeaders(more.to_vec());
     if same {
-        return (StatusCode::NOT_MODIFIED, head, AppendHeaders(scope)).into_response();
+        return (StatusCode::NOT_MODIFIED, head, more).into_response();
     }
-    (head, AppendHeaders(scope), body).into_response()
+    (head, more, body).into_response()
 }
 
 // Live updates: one Server-Sent Events stream with everything.

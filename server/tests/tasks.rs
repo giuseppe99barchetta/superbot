@@ -3885,7 +3885,7 @@ fn web_files_are_the_built_app_with_an_etag_that_answers_304() {
         (String::from_utf8_lossy(&res[..at]).to_ascii_lowercase(), res[at + 4..].to_vec())
     };
     let header = |head: &str, name: &str| head.lines().find_map(|l| l.strip_prefix(name).map(|v| v.trim().to_string()));
-    for (path, file) in [("/", "index.html"), ("/app.js", "app.js"), ("/styles.css", "styles.css")] {
+    for (path, file) in [("/", "index.html"), ("/app.js", "app.js"), ("/styles.css", "styles.css"), ("/frame.html", "frame.html")] {
         let (head, body) = raw(path, "");
         assert!(head.starts_with("http/1.0 200") || head.starts_with("http/1.1 200"), "{path}: {head}");
         assert_eq!(body, std::fs::read(format!("{}/../web/dist/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap(), "{path} is web/dist/{file}");
@@ -3893,6 +3893,14 @@ fn web_files_are_the_built_app_with_an_etag_that_answers_304() {
         let tag = header(&head, "etag:").expect("etag");
         let (again, body) = raw(path, &format!("If-None-Match: {tag}\r\n"));
         assert!(again.contains(" 304 ") && body.is_empty(), "{path} with its ETag: {again}");
+        // Without these a Bot's page with scripts has the network, or the app's origin (ADR 0041). Only that file has them.
+        for head in [&head, &again] {
+            let frame = path == "/frame.html";
+            assert_eq!(header(head, "connection-allowlist:").as_deref(), frame.then_some("()"), "{path}: {head}");
+            let policy = header(head, "content-security-policy:");
+            assert_eq!(policy.is_some(), frame, "{path}: {head}");
+            assert!(policy.is_none_or(|p| p.starts_with("default-src 'none';") && p.ends_with("frame-ancestors 'self'; sandbox allow-scripts")), "{path}: {head}");
+        }
         assert!(raw(path, "If-None-Match: \"other\"\r\n").0.contains(" 200 "), "{path} with another ETag");
     }
 }
