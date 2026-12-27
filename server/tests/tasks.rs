@@ -295,6 +295,8 @@ fn spawn(dir: &Path, port: u16, envs: &[(&str, &str)]) -> Child {
         .env_clear()
         .envs([("PATH", path.as_str()), ("PORT", &port.to_string()), ("SCREENS", "off"), ("AUTH_PASSWORD", "")])
         .envs([("LOAD_PROC_DIR", dir), ("HOME", dir), ("FAKE_DIR", dir), ("DATA_DIR", &dir.join("data")), ("WORKSPACE_DIR", &dir.join("workspace"))])
+        // The test folders are inside this checkout: without it, git in one that is no repository works on ours.
+        .env("GIT_CEILING_DIRECTORIES", dir.parent().unwrap())
         .envs(envs.iter().copied())
         .stdout(Stdio::null())
         // A test that reads the log creates the file first.
@@ -7639,6 +7641,17 @@ fn the_same_git_state_twice_is_no_progress() {
     let r2 = s.delegate(&a, &["--continue", &r1.to_string(), "Ben", "again"]);
     s.delivered(&a, r2);
     assert!(s.signals(r2).is_empty());
+}
+
+/// The fake harnesses run `git add -A; git commit`: in a folder that is no repository they must not reach the checkout around the tests.
+#[test]
+fn git_in_a_plain_folder_never_finds_the_checkout_around_the_tests() {
+    let s = Server::start();
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&b, r#"git rev-parse --git-dir > "$FAKE_DIR/found" 2> /dev/null; echo "exit $?" >> "$FAKE_DIR/found"; say ok"#);
+    let id = s.delegate(&a, &["--dir", &s.folder("plain"), "Ben", "look"]);
+    s.delivered(&a, id);
+    assert_eq!(s.read("found"), "exit 128\n");
 }
 
 /// Review 38 R1: a task folder inside somebody else's checkout, which ignores it, has no git state of its own.
