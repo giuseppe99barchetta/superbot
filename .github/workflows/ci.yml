@@ -45,7 +45,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # In three parts at once: one after the other they take 15 minutes.
+  # In parts that run at once: one after the other they take 40 minutes. For more or fewer, only this list changes.
   e2e:
     needs: test
     runs-on: ubuntu-24.04
@@ -53,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: [1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,6 +81,7 @@ jobs:
       - name: e2e tests
         env:
           PART: ${{ matrix.part }}
+          PARTS: ${{ strategy.job-total }}
         run: |
           BOTD="$PWD/target/debug/botd" PW="$RUNNER_TEMP/e2e/node_modules/playwright/index.mjs" \
             AXE="$RUNNER_TEMP/e2e/node_modules/axe-core/axe.min.js" .github/e2e.sh
