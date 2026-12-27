@@ -63,7 +63,7 @@ impl Adapter for Pi {
                 }
             }
             "tool_execution_start" => {
-                out.push(AgentEvent::Tool { name: str_of(e, "toolName").into(), detail: describe(&e["args"]), does: does(str_of(e, "toolName"), &e["args"]) })
+                out.push(AgentEvent::Tool { name: str_of(e, "toolName").into(), detail: describe(&e["args"]), does: does(str_of(e, "toolName"), &e["args"]), act: None })
             }
             "tool_execution_end" => out.extend([AgentEvent::ToolDone, AgentEvent::Activity]),
             "turn_end" if e["toolResults"].as_array().is_none_or(|r| r.is_empty()) => {}

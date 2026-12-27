@@ -139,6 +139,7 @@ fn views(c: &Connection, id: Option<&str>) -> rusqlite::Result<Vec<Value>> {
     s.query_map([id], |r| {
         let mut v = json!(project_row(r)?);
         v["requests"] = json!(r.get::<_, i64>("requests")?);
+        v["pushFree"] = json!(r.get::<_, bool>("push_free")?);
         v["lastAt"] = json!(r.get::<_, Option<i64>>("last_at")?);
         v["costUsd"] = json!(r.get::<_, Option<f64>>("cost")?);
         Ok(v)
@@ -573,6 +574,9 @@ impl Db {
         }
         (p.revision, p.updated_at) = (p.revision + 1, now());
         save(&tx, &p)?;
+        if moved {
+            tx.execute("UPDATE projects SET push_free = 0 WHERE id = ?", [id])?; // it was said of the other repository
+        }
         let mut v = view(&tx, id)?;
         if moved {
             v["earlier"] = json!(areas.earlier(&tx, id)?.len());

@@ -250,6 +250,12 @@ export interface SettingsView {
   telegram: { on: boolean };
 }
 
+/** GET /api/actions: what `guard_mode` watched. `week`: the last 7 days, per kind. */
+export interface Watched {
+  week: { kind: string; count: number; wouldAsk: number; free: number }[];
+  actions: { id: number; at: number; botId: string; run: number; harness: string; kind: string; what: string; project: string | null; decision: string }[];
+}
+
 /** GET /api/tools?harness= */
 export interface Tools {
   skills: { name: string; description: string }[];

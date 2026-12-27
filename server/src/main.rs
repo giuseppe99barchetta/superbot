@@ -16,6 +16,7 @@ mod meeting;
 mod night;
 mod pending;
 mod health;
+mod guard;
 mod gzip;
 mod frontend;
 mod profile;
@@ -297,6 +298,8 @@ async fn main() {
         .route("/load", get(show_load))
         .route("/load/explain", get(explain_load))
         .route("/settings", get(get_settings).put(put_settings))
+        .route("/actions", get(guard::list))
+        .route("/actions/projects/{id}", axum::routing::put(guard::free))
         .route("/night", get(night::show))
         .route("/night/jobs", post(night::add))
         .route("/night/jobs/{id}", axum::routing::delete(night::remove))

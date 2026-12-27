@@ -1064,7 +1064,7 @@ fn state(app: &AppState) -> rusqlite::Result<Value> {
 }
 
 /// Off the async workers: it runs git.
-async fn apart<T: Send + 'static>(work: impl FnOnce() -> Res<T> + Send + 'static) -> Res<T> {
+pub(crate) async fn apart<T: Send + 'static>(work: impl FnOnce() -> Res<T> + Send + 'static) -> Res<T> {
     tokio::task::spawn_blocking(work).await.unwrap_or_else(|_| Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR, "An internal error stopped it".into())))
 }
 

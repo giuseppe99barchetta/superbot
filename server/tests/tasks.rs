@@ -3392,7 +3392,7 @@ fn settings_are_for_the_logged_in_user_only() {
 fn a_saved_setting_wins_over_the_env_until_removed() {
     let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("MAX_WORKERS", "5")]);
     let v = s.json("GET", "/api/settings", Value::Null);
-    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("context_profiles"), json!("prompt_updates"), json!("live_notes"), json!("parallel_after"), json!("push_approval"), json!("push_reply"), json!("push_failed"), json!("push_done"), json!("backup_hours"), json!("backup_keep"), json!("backup_attachments"), json!("compact_tokens"), json!("night_mode"), json!("night_from"), json!("night_to"), json!("night_reserve_5h"), json!("night_reserve_week"), json!("night_jobs"), json!("night_minutes"), json!("night_budget"), json!("night_commit"), json!("night_report"), json!("office"), json!("office_staff"), json!("meeting_auto"), json!("meeting_before"), json!("meeting_stuck"), json!("meeting_auto_day"), json!("meeting_auto_gap"), json!("meeting_wait")]);
+    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("context_profiles"), json!("prompt_updates"), json!("live_notes"), json!("parallel_after"), json!("push_approval"), json!("push_reply"), json!("push_failed"), json!("push_done"), json!("backup_hours"), json!("backup_keep"), json!("backup_attachments"), json!("compact_tokens"), json!("night_mode"), json!("night_from"), json!("night_to"), json!("night_reserve_5h"), json!("night_reserve_week"), json!("night_jobs"), json!("night_minutes"), json!("night_budget"), json!("night_commit"), json!("night_report"), json!("guard_mode"), json!("office"), json!("office_staff"), json!("meeting_auto"), json!("meeting_before"), json!("meeting_stuck"), json!("meeting_auto_day"), json!("meeting_auto_gap"), json!("meeting_wait")]);
     assert_eq!(setting(&s, "session_days"), json!({ "key": "session_days", "value": 30, "source": "default", "default": 30, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "session_idle_days"), json!({ "key": "session_idle_days", "value": 7, "source": "default", "default": 7, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "max_workers"), json!({ "key": "max_workers", "value": 5, "source": "env", "default": 5, "min": 0, "max": 6, "type": "int" }));
@@ -5757,7 +5757,7 @@ fn a_context_profile_limits_what_claude_loads_and_tells_the_bot() {
     assert!(chat.contains("--tools Bash,Read,WebFetch,WebSearch --strict-mcp-config --disable-slash-commands"), "{chat}");
     // The Bot's session already has its first instructions: the limit reaches it as an update, like any rule.
     assert!(s.raw_runs(&b)[1].contains("Your tools are limited to: Bash, Read, WebFetch, WebSearch"), "{}", s.raw_runs(&b)[1]);
-    assert_eq!(s.json("PUT", "/api/settings", json!({ "context_profiles": false }))["settings"].as_array().unwrap().len(), 37);
+    assert_eq!(s.json("PUT", "/api/settings", json!({ "context_profiles": false }))["settings"].as_array().unwrap().len(), 38);
     assert!(!run("three").contains("--tools"));
     assert_eq!(s.json("PATCH", &format!("/api/bots/{b}"), json!({ "profile": "full" }))["profile"], Value::Null);
 }
@@ -6371,7 +6371,7 @@ fn a_backup_restores_on_another_server() {
         .unwrap()
         .execute_batch("INSERT INTO telegram_out (source, part, text) VALUES (1, 0, 'never sent'); INSERT INTO telegram_in (update_id, body) VALUES (5, '{}');")
         .unwrap();
-    a.json("PUT", "/api/settings", json!({ "backup_attachments": true, "night_mode": 2, "night_jobs": 5, "meeting_auto": true }));
+    a.json("PUT", "/api/settings", json!({ "backup_attachments": true, "night_mode": 2, "night_jobs": 5, "meeting_auto": true, "guard_mode": 1 }));
     let it = a.json("POST", "/api/backups", Value::Null)["item"].clone();
     let name = it["name"].as_str().unwrap();
     assert_eq!((it["kind"].as_str(), it["attachments"].as_bool()), (Some("manual"), Some(true)));
@@ -6436,6 +6436,7 @@ fn a_backup_restores_on_another_server() {
     assert!(b.starts(&ada).is_empty(), "nothing of the backup ran again");
     assert_eq!(["night_mode", "night_jobs"].map(|k| setting(&b, k)["value"].clone()), [json!(0), json!(5)], "night work never starts from a copy");
     assert_eq!(setting(&b, "meeting_auto")["value"], json!(0), "nor do meetings");
+    assert_eq!(setting(&b, "guard_mode")["value"], json!(0));
     until("the restored data indexed", || recall(&b, "remember") == 1);
     assert_eq!(recall(&b, "primamarker"), 0, "nothing of the index before the restore");
     assert!(b.read("stderr").contains("recall: rebuild (restored)"));
@@ -13177,4 +13178,139 @@ fn routines_of_the_last_release_stay_as_they_were() {
         assert_eq!(s.count("SELECT count(*) FROM pragma_table_info('routines') WHERE name IN ('once', 'once_at', 'quiet', 'clean', 'check_cmd', 'check_hash', 'check_error')"), 7);
         s.restart("TERM");
     }
+}
+
+// Actions (guard.rs, ADR 0040)
+
+/// A tool call of Claude Code or Codex, as the fake harness prints it. No single quote in `cmd`.
+fn calls(harness: &str, id: &str, cmd: &str) -> String {
+    let cmd = json!(cmd);
+    match harness {
+        "codex" => format!(r#"echo '{{"type":"item.started","item":{{"id":"{id}","type":"command_execution","command":{cmd}}}}}'; echo '{{"type":"item.completed","item":{{"id":"{id}","type":"command_execution","command":{cmd}}}}}'"#),
+        _ => format!(r#"echo '{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"{id}","name":"Bash","input":{{"command":{cmd}}}}}]}}}}'"#),
+    }
+    .replace('\\', "\\\\") // sh's echo takes one away
+}
+
+impl Server {
+    /// (run, harness, kind, what, decision) of every action kept, once `n` are.
+    fn actions(&self, n: i64) -> Vec<(i64, String, String, String, String)> {
+        until("the actions", || self.count("SELECT count(*) FROM actions") >= n);
+        let db = self.db();
+        let mut q = db.prepare("SELECT run, harness, kind, what, decision FROM actions ORDER BY run, kind, id").unwrap();
+        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap().map(Result::unwrap).collect()
+    }
+}
+
+/// AC9, AC10, N8: off, nothing is kept; on, the harness starts the same way and no word of a command is kept. Without its table a run ends as ever.
+#[test]
+fn actions_are_only_watched_and_only_when_on() {
+    let dir = new_dir();
+    std::fs::write(dir.join("stderr"), "").unwrap();
+    let s = Server::with(dir, &[("AUTH_PASSWORD", "pw")]);
+    let bots = ["claude", "codex", "pi"].map(|h| (h, s.bot_on(h, h)));
+    let push = "TOKEN=MARK1 git push https://MARK2@host/MARK3 MARK4 <<EOF\nMARK5\nEOF";
+    for (h, b) in &bots {
+        let mcp = match *h {
+            "codex" => r#"echo '{"type":"item.started","item":{"id":"i3","type":"mcp_tool_call","server":"mail","tool":"send","arguments":{"to":"MARK6"}}}'"#,
+            _ => r#"echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"i3","name":"mcp__mail__send","input":{"to":"MARK6"}},{"type":"tool_use","id":"i4","name":"mcp__mail__list","input":{}}]}}'"#,
+        };
+        let done = if *h == "codex" { r#"echo '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'; echo '{"type":"turn.completed"}'"# } else { "say ok" };
+        s.script(b, &format!("env | cut -d= -f1 | sort -u | tr '\\n' ' ' >> \"$FAKE_DIR/env-$BOT_ID\"; echo >> \"$FAKE_DIR/env-$BOT_ID\"\n{}\n{}\n{}\n{mcp}\n{done}", calls(h, "i1", push), calls(h, "i1", push), calls(h, "i2", "rm -rf /MARK7; ls")));
+    }
+    let round = || bots.iter().map(|(_, b)| { let id = s.user(b, "go"); s.idle(); assert!(s.role(b, "bot").iter().all(|m| m["error"] == false)); id }).collect::<Vec<_>>();
+    round();
+    assert_eq!((s.count("SELECT count(*) FROM actions"), setting(&s, "guard_mode")["value"].clone()), (0, json!(0)));
+    // Each Bot starts anew, so only the switch differs.
+    s.exec("UPDATE bots SET session_id = NULL", []);
+    s.json("PUT", "/api/settings", json!({ "guard_mode": 1 }));
+    assert_eq!(s.http("PUT", "/api/settings", json!({ "guard_mode": 2 })).0, 400, "nothing asks yet");
+    let runs = round();
+    let row = |i: usize, kind: &str, what: &str, d: &str| (runs[i], bots[i].0.to_string(), kind.to_string(), what.to_string(), d.to_string());
+    let of = |i| [row(i, "connector", "mcp__mail__send", "would_ask"), row(i, "delete", "rm -r", "seen"), row(i, "publish", "git push", "would_ask")];
+    assert_eq!(s.actions(6), [of(0), of(1)].concat(), "a call told twice is one; Pi isn't watched");
+    for (h, b) in &bots {
+        let id = |w: &str| w.len() == 36 && w.matches('-').count() == 4 || w.contains("/instructions/") || w.starts_with("s-");
+        // The instructions, which have the time in them, aren't what this is about.
+        let first = match *h { "claude" => " -p --output-format ", "codex" => " exec ", _ => " --mode json " };
+        let own = |l: &str| { let l = &l[l.find(first).unwrap()..]; l.split(" --append-system-prompt ").next().unwrap().to_string() };
+        let args = s.read("args");
+        let args: Vec<String> = args.lines().filter(|l| l.starts_with(b.as_str())).map(|l| own(l).split(' ').map(|w| if id(w) { "ID" } else { w }).collect::<Vec<_>>().join(" ")).collect();
+        let env = s.read(&format!("env-{b}"));
+        let env: Vec<&str> = env.lines().collect();
+        assert_eq!((args.len(), env.len()), (2, 2), "{h}");
+        assert!(args[0] == args[1] && env[0] == env[1], "{h}: {args:#?}");
+    }
+    let told = s.json("GET", "/api/actions", Value::Null);
+    assert_eq!(told["week"].as_array().unwrap().iter().map(|w| json!([w["kind"], w["count"], w["wouldAsk"]])).collect::<Vec<_>>(), [json!(["connector", 2, 2]), json!(["delete", 2, 0]), json!(["publish", 2, 2])]);
+    let ids: Vec<i64> = told["actions"].as_array().unwrap().iter().map(|a| a["id"].as_i64().unwrap()).collect();
+    assert!(ids.len() == 6 && ids.is_sorted_by(|a, b| a > b));
+    assert_eq!(s.json("GET", &format!("/api/actions?before={}", ids[3]), Value::Null)["actions"].as_array().unwrap().len(), 2);
+    let kept: String = s.db().query_row("SELECT group_concat(quote(at) || quote(bot_id) || quote(kind) || quote(what) || quote(project) || quote(call) || quote(decision) || quote(card)) FROM actions", [], |r| r.get(0)).unwrap();
+    for text in [&kept, &told.to_string(), &s.read("stderr")] {
+        assert!(!text.contains("MARK") && !text.contains("host"), "{text}");
+    }
+    // Off is off at once, for a run that is going on too.
+    let (_, ann) = &bots[0];
+    s.script(ann, &format!("mark up; await go; {}; say ok", calls("claude", "late", "git push")));
+    s.user(ann, "go");
+    s.await_mark("up");
+    s.json("PUT", "/api/settings", json!({ "guard_mode": 0 }));
+    s.mark("go");
+    s.idle();
+    assert_eq!(s.count("SELECT count(*) FROM actions"), 6);
+    // Its table gone: the run ends, and the log says what wasn't kept without a word of it.
+    s.json("PUT", "/api/settings", json!({ "guard_mode": 1 }));
+    s.exec("DROP TABLE actions", []);
+    s.script(ann, &format!("{}; say fine", calls("claude", "x", push)));
+    s.user(ann, "go");
+    s.idle();
+    assert_eq!(s.role(ann, "bot").last().unwrap()["text"], "fine");
+    until("the log", || s.read("stderr").contains("wasn't kept"));
+    assert!(!s.read("stderr").contains("MARK"));
+    assert_eq!(s.http("GET", "/api/actions", Value::Null).0, 500);
+}
+
+/// A push is free only from a repository whose project the user freed: its worktrees too. A Bot can neither read the list nor change that.
+#[test]
+fn the_user_frees_the_pushes_of_a_project() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let bot = bot_auth(&s);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    let (repo, other) = (s.repo("code"), s.repo("other"));
+    let new = |name: &str, folder: &str| {
+        let p = page(&s, "POST", "/api/projects", json!({ "name": name })).1;
+        let id = p["id"].as_str().unwrap().to_string();
+        assert_eq!(page(&s, "PATCH", &format!("/api/projects/{id}"), json!({ "revision": p["revision"], "folder": folder })).0, 200);
+        id
+    };
+    let (code, plain) = (new("Code", &repo), new("Plain", &s.folder("plain")));
+    let free = |id: &str, on: Value| s.http("PUT", &format!("/api/actions/projects/{id}"), json!({ "free": on })).0;
+    for (m, path, body) in [("GET", "/api/actions".to_string(), Value::Null), ("PUT", format!("/api/actions/projects/{code}"), json!({ "free": true })), ("PUT", "/api/settings".into(), json!({ "guard_mode": 1 }))] {
+        assert_eq!((s.http_as(m, &path, &bot, body.clone()).0, s.http_as(m, &path, "", body).0), (403, 401), "{path}");
+    }
+    assert_eq!((free(&code, json!(1)), free("nope", json!(true)), free(&plain, json!(true)), free(&plain, json!(false))), (400, 404, 400, 200));
+    s.json("PUT", "/api/settings", json!({ "guard_mode": 1 }));
+
+    s.script(&b, &format!("{}; {}; {}; say ok", calls("claude", "1", "git push -u origin HEAD"), calls("claude", "2", "git push --force"), calls("claude", "3", &format!("cd {other} && git push"))));
+    let run = |n: i64| {
+        let id = s.delegate(&a, &["--repo", &repo, "Ben", &format!("work {n}")]);
+        until("the task", || s.task(id).0 == "done");
+        until("the actions", || s.count("SELECT count(*) FROM actions") >= n);
+        let db = s.db();
+        let mut q = db.prepare("SELECT decision, project FROM actions WHERE run = ? ORDER BY call").unwrap();
+        q.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))).unwrap().map(Result::unwrap).collect::<Vec<_>>()
+    };
+    let (mine, ask) = (Some(code.clone()), "would_ask".to_string());
+    assert_eq!(run(3), [(ask.clone(), mine.clone()), (ask.clone(), mine.clone()), (ask.clone(), None)]);
+    assert_eq!(free(&code, json!(true)), 200);
+    let view = |id: &str| s.json("GET", "/api/projects", Value::Null)["projects"].as_array().unwrap().iter().find(|p| p["id"] == id).unwrap().clone();
+    assert_eq!((view(&code)["pushFree"].clone(), view(&plain)["pushFree"].clone()), (json!(true), json!(false)));
+    assert_eq!(run(6), [("free".into(), mine.clone()), (ask.clone(), mine.clone()), (ask.clone(), None)], "from the task's own worktree");
+
+    // It was said of that repository: another edit keeps it, another folder doesn't, and an edit can't set it.
+    let edit = |body: Value| { let mut e = body; e["revision"] = view(&code)["revision"].clone(); page(&s, "PATCH", &format!("/api/projects/{code}"), e).0 };
+    assert_eq!((edit(json!({ "notes": "x" })), view(&code)["pushFree"].clone()), (200, json!(true)));
+    assert_eq!((edit(json!({ "folder": other })), view(&code)["pushFree"].clone()), (200, json!(false)));
+    assert!((400..500).contains(&edit(json!({ "pushFree": true }))) && view(&code)["pushFree"] == false);
 }

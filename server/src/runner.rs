@@ -1383,6 +1383,7 @@ impl App {
                 state_dir: self.bot_dir(&bot.id),
                 notes: None,
                 talk: None,
+                watch: settings::get(&self.db, "guard_mode") > 0,
             };
             if attempt == 0 && native && session.is_some() {
                 let seen = (settings::get(&self.db, "prompt_updates") == 1).then(|| sys.seen(now()));
@@ -1474,7 +1475,10 @@ impl App {
                         self.push_task(msg.id);
                     }
                 }
-                AgentEvent::Tool { name, detail, does } => {
+                AgentEvent::Tool { name, detail, does, act } => {
+                    if let Some(act) = act {
+                        crate::guard::keep(self, act, &id, &bot.harness, msg.id);
+                    }
                     acted += 1;
                     self.tool_use(msg.id, &id, dir.is_some(), Some(does));
                     let status = tool_label(&name, &detail);
@@ -1629,7 +1633,7 @@ impl App {
         let (model, effort, _) = prev.and_then(|id| self.db.last_run(id)).unwrap_or_default();
         let run = RunInput {
             prompt: "/compact".into(), system: input.system.clone(), session_id: input.session_id.clone(), fork_to: None, cwd: input.cwd.clone(),
-            model: model.or(input.model.clone()), effort: effort.or(input.effort.clone()), profile: None, connectors: input.connectors, env: input.env.clone(), compact_at: input.compact_at, state_dir: input.state_dir.clone(), notes: None, talk: None,
+            model: model.or(input.model.clone()), effort: effort.or(input.effort.clone()), profile: None, connectors: input.connectors, env: input.env.clone(), compact_at: input.compact_at, state_dir: input.state_dir.clone(), notes: None, talk: None, watch: false,
         };
         let (model, effort) = (run.model.clone(), run.effort.clone());
         let (started, mut used, mut cost, mut detail, mut failed, mut compacted, mut heard) = (std::time::Instant::now(), [0u64; 3], None::<f64>, None::<Box<UsageDetail>>, false, false, false);
@@ -1786,7 +1790,7 @@ impl App {
         let input = RunInput {
             prompt, system, session_id: None, fork_to: None, cwd: dir.clone(), model: bot.model.clone(), effort: effort.clone(), profile: None, connectors: false,
             env: HashMap::from([("BOT_ID".into(), bot.id.clone()), ("BOT_RUN".into(), (-id).to_string())]),
-            compact_at: None, state_dir: self.bot_dir(&bot.id), notes: None, talk: Some(max_out),
+            compact_at: None, state_dir: self.bot_dir(&bot.id), notes: None, talk: Some(max_out), watch: false,
         };
         // The first reason stays.
         let stop = |abort: &watch::Sender<AbortReason>, why| { abort.send_if_modified(|r| r.is_none() && r.replace(why).is_none()); };

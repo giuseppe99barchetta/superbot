@@ -31,6 +31,7 @@ pub struct Claude {
     /// `RunInput::talk`: Claude Code has yet to say that it started with no tools.
     talk: bool,
     unproven: bool,
+    guard: Option<crate::guard::Guard>,
 }
 
 impl Claude {
@@ -92,6 +93,7 @@ impl Adapter for Claude {
         if let Some(max) = input.talk {
             return self.launch_talk(input, max);
         }
+        self.guard = crate::guard::Guard::new(input, false);
         self.id = input.fork_to.clone().or(input.session_id.clone()).unwrap_or_else(new_uuid);
         let file = input.state_dir.join(INSTRUCTIONS_DIR).join(new_uuid()); // a Bot may have several runs at once
         let mut a: Vec<String> = [
@@ -198,10 +200,11 @@ impl Adapter for Claude {
                         "text" if !str_of(c, "text").trim().is_empty() => out.push(AgentEvent::Text(str_of(c, "text").into())),
                         "tool_use" => {
                             self.tool_names.insert(str_of(c, "id").into(), str_of(c, "name").into());
-                            out.push(AgentEvent::Tool { name: str_of(c, "name").into(), detail: describe(&c["input"]), does: does(str_of(c, "name"), &c["input"]) })
+                            let act = self.guard.as_mut().and_then(|g| g.see(str_of(c, "name"), str_of(&c["input"], "command"), str_of(c, "id")));
+                            out.push(AgentEvent::Tool { name: str_of(c, "name").into(), detail: describe(&c["input"]), does: does(str_of(c, "name"), &c["input"]), act })
                         }
                         t if is_text(t) => {}
-                        t if self.talk && t.ends_with("tool_use") => out.push(AgentEvent::Tool { name: t.into(), detail: String::new(), does: "tool" }),
+                        t if self.talk && t.ends_with("tool_use") => out.push(AgentEvent::Tool { name: t.into(), detail: String::new(), does: "tool", act: None }),
                         _ => out.push(AgentEvent::Activity),
                     }
                 }
@@ -409,7 +412,7 @@ fn line(text: &str, uuid: Option<&str>) -> String {
 
 /// A `talk` run that may have tools counts as one that used them.
 fn unproven() -> AgentEvent {
-    AgentEvent::Tool { name: "a start with tools or MCP servers, or that didn't say".into(), detail: String::new(), does: "tool" }
+    AgentEvent::Tool { name: "a start with tools or MCP servers, or that didn't say".into(), detail: String::new(), does: "tool", act: None }
 }
 
 fn is_text(kind: &str) -> bool {
@@ -579,7 +582,7 @@ mod tests {
     fn a_copy_of_a_session() {
         let input = |from: Option<&str>, to: Option<&str>| RunInput {
             prompt: "go".into(), system: String::new(), session_id: from.map(String::from), fork_to: to.map(String::from), cwd: ".".into(), model: None, effort: None, profile: None,
-            connectors: true, env: Default::default(), state_dir: ".".into(), notes: None, compact_at: None, talk: None,
+            connectors: true, env: Default::default(), state_dir: ".".into(), notes: None, compact_at: None, talk: None, watch: false,
         };
         let mut c = Claude::default();
         let args = c.launch(&input(Some("old"), Some("new")), &mut Vec::new()).args.join(" ");
@@ -631,9 +634,11 @@ mod tests {
     fn only_a_talk_changes_the_command_line() {
         let input = |talk| RunInput {
             prompt: "go".into(), system: "sys".into(), session_id: Some("old".into()), fork_to: None, cwd: ".".into(), model: Some("opus".into()), effort: Some("high".into()), profile: None,
-            connectors: true, env: Default::default(), state_dir: "/s".into(), notes: None, compact_at: Some(9), talk,
+            connectors: true, env: Default::default(), state_dir: "/s".into(), notes: None, compact_at: Some(9), talk, watch: false,
         };
         let l = Claude::default().launch(&input(None), &mut Vec::new());
+        let watched = Claude::default().launch(&RunInput { watch: true, ..input(None) }, &mut Vec::new());
+        assert_eq!((watched.args.len(), watched.stdin.is_some(), watched.env), (l.args.len(), l.stdin.is_some(), l.env.clone()), "watching changes nothing");
         let file = l.file.unwrap().0.display().to_string();
         assert_eq!(l.args.join(" "), format!("-p --output-format stream-json --verbose --include-partial-messages --dangerously-skip-permissions --append-system-prompt-file {file} --resume old --model opus --effort high"));
         assert_eq!(l.env, [("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "9".to_string())]);
@@ -660,7 +665,7 @@ mod tests {
     fn a_profile_limits_tools_mcp_and_skills() {
         let input = |profile, connectors| RunInput {
             prompt: "go".into(), system: String::new(), session_id: None, fork_to: None, cwd: ".".into(), model: None, effort: None, profile, connectors,
-            env: Default::default(), state_dir: ".".into(), notes: None, compact_at: None, talk: None,
+            env: Default::default(), state_dir: ".".into(), notes: None, compact_at: None, talk: None, watch: false,
         };
         let args = |p| Claude::default().launch(&input(p, true), &mut Vec::new()).args.join(" ");
         assert!(!args(None).contains("--tools") && !args(None).contains("--strict-mcp-config"));

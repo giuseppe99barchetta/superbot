@@ -1,7 +1,7 @@
 //! Codex CLI: `codex exec --json`. Resumes with `codex exec resume <thread id>`. The message goes on stdin, so it doesn't show in `ps`.
 //! The first message of a session holds the instructions (`instructions_in_message`): what changed since travels with the next message (see `prompt.rs`).
 
-use super::{output, read_capped, short, str_of, tool_list, CONFIG_MAX, MAX_ENTRIES, Adapter, AgentEvent, Launch, ModelOption, RunInput};
+use super::{new_uuid, output, read_capped, short, str_of, tool_list, CONFIG_MAX, MAX_ENTRIES, Adapter, AgentEvent, Launch, ModelOption, RunInput};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -14,6 +14,9 @@ pub struct Codex {
     seen: Totals,
     /// A resumed thread whose totals so far could not be read: its next totals are not this run's own.
     unknown: bool,
+    guard: Option<crate::guard::Guard>,
+    /// This process: its item ids start again from 0 in the next one, also of the same run.
+    process: String,
 }
 
 impl Adapter for Codex {
@@ -37,6 +40,8 @@ impl Adapter for Codex {
             let last = home.and_then(|h| last_totals(&h, id));
             (self.seen, self.unknown) = (last.unwrap_or_default(), last.is_none());
         }
+        self.guard = crate::guard::Guard::new(input, true); // an event doesn't tell the folder of its command
+        self.process = new_uuid();
         let mut a: Vec<String> = vec!["exec".into()];
         if input.session_id.is_some() {
             a.push("resume".into());
@@ -74,7 +79,7 @@ impl Adapter for Codex {
             "item.started" | "item.updated" | "item.completed" if matches!(kind, "agent_message" | "reasoning" | "error") => {}
             "item.started" if kind == "command_execution" => {
                 let cmd = unwrap(str_of(item, "command"));
-                out.push(AgentEvent::Tool { name: "shell".into(), detail: short(cmd), does: crate::activity::of("shell", cmd) })
+                out.push(AgentEvent::Tool { name: "shell".into(), detail: short(cmd), does: crate::activity::of("shell", cmd), act: self.act("shell", str_of(item, "command"), item) })
             }
             "item.started" if !kind.is_empty() => {
                 let detail = match (item["server"].as_str(), item["tool"].as_str()) {
@@ -83,7 +88,11 @@ impl Adapter for Codex {
                 };
                 let files: Vec<&str> = item["changes"].as_array().into_iter().flatten().map(|c| str_of(c, "path")).collect();
                 let does = if item["server"].is_string() { "tool" } else { crate::activity::of(kind, &files.join("\n")) };
-                out.push(AgentEvent::Tool { name: kind.into(), detail, does });
+                let act = match (item["server"].as_str(), item["tool"].as_str()) {
+                    (Some(s), Some(t)) => self.act(&format!("mcp__{s}__{t}"), "", item),
+                    _ => None,
+                };
+                out.push(AgentEvent::Tool { name: kind.into(), detail, does, act });
                 if kind == "todo_list" {
                     out.push(AgentEvent::ToolDone); // the list stays open for the whole turn, the writing of it doesn't
                 }
@@ -271,6 +280,13 @@ fn windows(line: &Value, mtime: i64, now: i64) -> Option<Value> {
     })
 }
 
+impl Codex {
+    fn act(&mut self, tool: &str, command: &str, item: &Value) -> Option<crate::guard::Act> {
+        let call = item["id"].as_str().map(|id| format!("{}-{id}", self.process)).unwrap_or_default();
+        self.guard.as_mut()?.see(tool, command, &call)
+    }
+}
+
 /// "/bin/bash -lc 'echo hi'" -> "echo hi"
 fn unwrap(cmd: &str) -> &str {
     cmd.split_once(" -lc '")
@@ -301,6 +317,26 @@ mod tests {
         }
         let told: Vec<_> = out.iter().filter_map(|e| match e { AgentEvent::Tool { does, .. } => Some(*does), AgentEvent::ToolDone => Some("end"), _ => None }).collect();
         assert_eq!(told, ["testing", "end", "planning", "end", "writing", "end"], "the list stays open all turn: writing it ends at once");
+    }
+
+    /// Item ids start from 0 in each process: two of one run are two calls, one told twice is one. Off, no call is told.
+    #[test]
+    fn a_watched_call_has_an_id_of_its_process() {
+        let input = |watch| RunInput {
+            prompt: "go".into(), system: String::new(), session_id: None, fork_to: None, cwd: "/srv/app".into(), model: None, effort: None, profile: None, connectors: true,
+            env: Default::default(), state_dir: ".".into(), notes: None, compact_at: None, talk: None, watch,
+        };
+        let line: Value = serde_json::from_str(r#"{"type":"item.started","item":{"id":"item_0","type":"command_execution","command":"/bin/bash -lc 'git push'"}}"#).unwrap();
+        let calls = |watch| {
+            let (mut c, mut out) = (Codex::default(), Vec::new());
+            c.launch(&input(watch), &mut out);
+            c.on_event(&line, &mut out);
+            c.on_event(&line, &mut out);
+            out.into_iter().filter_map(|e| match e { AgentEvent::Tool { act, .. } => Some(act.and_then(|a| a.call)), _ => None }).collect::<Vec<_>>()
+        };
+        let (one, two) = (calls(true), calls(true));
+        assert!(one[0].as_ref().unwrap().ends_with("-item_0") && one[0] == one[1] && one[0] != two[0]);
+        assert_eq!(calls(false), [None, None]);
     }
 
     #[test]

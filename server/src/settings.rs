@@ -29,7 +29,7 @@ const fn saved(key: &'static str, default: i64, min: i64, max: i64) -> Setting {
     Setting { key, env: None, default, min, max, bool: false }
 }
 
-pub const ALL: [Setting; 37] = [
+pub const ALL: [Setting; 38] = [
     // 0 = automatic: only the machine's room counts (load.rs). A number is a cap on top of it.
     int0("max_workers", "MAX_WORKERS", 0, 6),
     int0("max_workers_per_bot", "MAX_WORKERS_PER_BOT", 0, 4),
@@ -73,6 +73,8 @@ pub const ALL: [Setting; 37] = [
     saved("night_budget", 2, 1, 20),
     flag("night_commit", 0),
     flag("night_report", 0),
+    // The Bots' actions that leave this machine or change it (guard.rs, ADR 0040): 0 off, 1 only keeps a list. Never on by itself.
+    saved("guard_mode", 0, 0, 1),
     // The Office (ADR 0030) is in the menu.
     flag("office", 0),
     // Everybody a Bot may have at work is always in the Office, each with a name and a look of its own.

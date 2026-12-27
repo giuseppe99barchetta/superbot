@@ -28,6 +28,7 @@
   import Feeder from "./Feeder.svelte";
   import Secrets from "./Secrets.svelte";
   import Night from "./Night.svelte";
+  import Actions from "./Actions.svelte";
   import RecallStatus from "./RecallStatus.svelte";
   import { debug } from "../lib/debug.svelte.ts";
   import { hist } from "../lib/nav.ts";
@@ -57,6 +58,7 @@
     ["bots", "Bots & models", "star", "Model, effort, context", "Bots"],
     ["secrets", "Secrets", "key", "Keys saved for your Bots", "Bots"],
     ["night", "Night work", "clock", "Jobs for while you are away", "Bots"],
+    ["actions", "Actions", "command", "What Bots publish, change or delete", "Bots"],
     ["meetings", "Meetings", "chat", "When Bots may start one by themselves", "Bots"],
     ["limits", "Limits", "users", "Parallel work, daily budget", "Bots"],
     ["router", "Model router", "bolt", "Pick the model for each task", "Bots"],
@@ -68,7 +70,7 @@
     ["updates", "Updates", "down", "This server's version", "Advanced & info"],
     ["diagnostics", "Diagnostics", "sliders", "Layout numbers and navigation log for a bug report", "Advanced & info"],
   ];
-  const SECTIONS = $derived(ALL_SECTIONS.filter(([k]) => (k !== "account" && k !== "stats" && k !== "backup" && k !== "router" && k !== "secrets" && k !== "night" && k !== "meetings") || store.password) // no password, no login to end
+  const SECTIONS = $derived(ALL_SECTIONS.filter(([k]) => (k !== "account" && k !== "stats" && k !== "backup" && k !== "router" && k !== "secrets" && k !== "night" && k !== "actions" && k !== "meetings") || store.password) // no password, no login to end
     .filter(([k]) => k !== "system" || health.data?.system || store.settingsSection === "system")); // open already: a failed read of the health doesn't close it
   const GROUPS = $derived([...new Set(SECTIONS.map((x) => x[4]))].map((g) => [g, SECTIONS.filter((x) => x[4] === g)] as const));
   const shown = (s: string) => store.settingsSection === s;
@@ -334,6 +336,11 @@
       {#if store.password}{@render serverPart(night)}{/if}
     </section>
 
+    <section id="set-actions" class="set-sec" hidden={!store.password || !shown("actions")} aria-label="Actions">
+      {@render head("Actions", "A list of what your Bots publish, change on this server or delete. Off until you turn it on")}
+      {#if store.password}{@render serverPart(actions)}{/if}
+    </section>
+
     <section id="set-meetings" class="set-sec" hidden={!store.password || !shown("meetings")} aria-label="Meetings">
       {@render head("Meetings", "Two Bots talk a question over and write the minutes. You can always start one from the Bridge")}
       {#if store.password}{@render serverPart(meetings)}{/if}
@@ -482,6 +489,8 @@
 {/snippet}
 
 {#snippet night()}<Night active={store.settingsOpen && shown("night")} {setting} {save} {note} {steps} />{/snippet}
+
+{#snippet actions()}<Actions active={store.settingsOpen && shown("actions")} {setting} {save} {note} />{/snippet}
 
 {#snippet meetings()}
   {@const auto = setting("meeting_auto")}

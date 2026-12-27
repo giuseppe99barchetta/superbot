@@ -29,8 +29,8 @@ pub enum AgentEvent {
     /// A finished text block: one chat bubble.
     Text(String),
     /// The agent started using a tool.
-    /// `does`: what it is for, see `activity.rs`.
-    Tool { name: String, detail: String, does: &'static str },
+    /// `does`: what it is for, see `activity.rs`. `act`: what `guard.rs` keeps of it, with `RunInput::watch`.
+    Tool { name: String, detail: String, does: &'static str, act: Option<crate::guard::Act> },
     /// A tool ended. Comes with `Activity`, which is what counts for never repeating a run.
     ToolDone,
     /// Anything else besides text, including events this adapter doesn't know: the run may have changed something.
@@ -124,6 +124,8 @@ pub struct RunInput {
     /// Only talk, in at most this many output tokens (`Adapter::talks`, ADR 0035). A `Tool` event then means that it could do
     /// more than that, and `TOO_LONG` that it goes on past them: whoever runs it stops it at either. None: a normal run.
     pub talk: Option<u64>,
+    /// Tell which tools are actions (`guard_mode`). Changes nothing of how the harness starts.
+    pub watch: bool,
 }
 
 /// The error of a `RunInput::talk` run that reached its limit and calls the model again.
@@ -741,6 +743,7 @@ mod tests {
             notes: None,
             compact_at: None,
             talk: None,
+            watch: false,
         };
         let mut codex = get("codex").unwrap();
         codex.launch(&input(Some("01a283a4-53ad-7391-ae66-8081678542a8")), &mut Vec::new());
@@ -788,6 +791,7 @@ mod tests {
             notes: None,
             compact_at: None,
             talk: None,
+            watch: false,
         };
         let mut codex = get("codex").unwrap();
         codex.launch(&input, &mut Vec::new());
@@ -953,7 +957,7 @@ for a; do [ "$last" = --append-system-prompt-file ] && { cat "$a" > system; stat
         RunInput {
             prompt: prompt.into(), system: "SECRET-system\nline two".into(), session_id: session.map(String::from), fork_to: None, cwd: dir.into(),
             model: Some("m1".into()), effort: Some("high".into()), profile: None, connectors: true,
-            env: HashMap::from([("PATH".into(), path), ("CODEX_HOME".into(), dir.display().to_string())]), state_dir: dir.join("bot"), notes: None, compact_at: None, talk: None,
+            env: HashMap::from([("PATH".into(), path), ("CODEX_HOME".into(), dir.display().to_string())]), state_dir: dir.join("bot"), notes: None, compact_at: None, talk: None, watch: false,
         }
     }
 

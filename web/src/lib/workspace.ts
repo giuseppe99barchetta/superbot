@@ -7,6 +7,7 @@ export type Step = { instruction: string; bot: string; after: number };
 export type Project = {
   id: string; name: string; folder: string | null; notes: string; bots: string[]; files: Resource[]; plan: Step[] | null;
   archivedAt: number | null; revision: number; createdAt: number; updatedAt: number; requests: number; lastAt: number | null; costUsd: number | null;
+  pushFree?: boolean; // its plain pushes don't count as something to ask (ADR 0040)
 };
 
 /** The projects this browser kept before they were on the server (ADR 0023), with their workflow, as they are: the server

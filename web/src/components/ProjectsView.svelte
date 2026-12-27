@@ -2,7 +2,7 @@
   // Workspace > Projects: the list, then one project. What was asked is on the left; folder, notes, Bots and files on the right.
   import { tick, untrack } from "svelte";
   import { store } from "../lib/store.svelte.ts";
-  import { getFolders } from "../lib/api.ts";
+  import { freePushes, getFolders, getSettings } from "../lib/api.ts";
   import { hhmm, money, plural } from "../lib/format.ts";
   import { move } from "../lib/motion.ts";
   import type { Thread } from "../lib/types.ts";
@@ -70,6 +70,13 @@
     try { await store.setFolder(id, v); if (p?.id === id) choosing = false; }
     catch (err) { pathErr = err instanceof Error ? err.message : String(err); }
     busy = false;
+  }
+  // Whether pushes are free matters only while actions are watched (ADR 0040).
+  let watching = $state(false);
+  $effect(() => { void store.settingsRev; if (pid && store.password) getSettings().then((v) => (watching = !!v.settings.find((s) => s.key === "guard_mode")?.value), () => {}); });
+  async function free(id: string, el: HTMLInputElement) {
+    const on = el.checked;
+    try { await freePushes(id, on); } catch (err) { el.checked = !on; store.toast(`Couldn't change it: ${err instanceof Error ? err.message : String(err)}`); }
   }
   const earlier = $derived(p && store.earlier[p.id]);
   const team = $derived(store.bots.filter((b) => !b.primary && !b.hidden));
@@ -141,6 +148,9 @@
         </form>
       {:else if p.folder}<p class="fp"><code>{p.folder}</code><button type="button" class="btn-ghost sm" aria-label="Change folder" onclick={choose}>Change</button></p><p class="dim">New work done here joins the project by itself.</p>
       {:else}<button type="button" class="btn" onclick={choose}><Icon name="folder" /> Choose a folder</button><p class="dim">A repository or any folder on the server. Work done there joins the project by itself.</p>{/if}
+      {#if watching && p.folder && !choosing}<div class="field-switch">
+        <label for="push-free"><b>Pushes are fine</b><span>Bots may push this repository to origin: the list in Settings &gt; Actions counts it as free. A forced push, or one to another remote, never is.</span></label>
+        <input type="checkbox" role="switch" id="push-free" checked={!!p.pushFree} onchange={(e) => free(p.id, e.currentTarget)} /></div>{/if}
       {#if earlier}<div class="notice calm past" role="status"><Icon name="clock" /><span>{earlier.again ? "The project was changed meanwhile, so nothing was added. " : ""}{earlier.count === null ? `Add the earlier requests of “${base(earlier.folder)}”?` : `${plural(earlier.count, "earlier request")} worked in “${base(earlier.folder)}”.`}</span>
         <button type="button" class="btn" onclick={() => store.adopt(p.id)}>Add {earlier.count === 1 ? "it" : "them"}</button><button type="button" class="btn-icon" aria-label="Don't add" onclick={() => { store.earlier[p.id] = undefined; }}><Icon name="close" /></button></div>{/if}
 
@@ -173,6 +183,7 @@
   .run { display: inline-flex; align-items: center; gap: 6px; font-size: var(--t-sm); color: var(--fg); white-space: nowrap; }
   .none { max-width: 46ch; padding: 12px 0 28px; } .none h2 { margin-top: 0; } .none p { margin: 0 0 16px; }
   .arch { margin-top: 20px; } .arch li { display: flex; align-items: center; justify-content: space-between; gap: 12px; max-width: 420px; padding: 4px 0; } .arch li span { min-width: 0; overflow-wrap: anywhere; }
+  .field-switch { margin-top: 10px; }
   .up { margin-left: -10px; }
   .ph { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin: 4px 0 18px; }
   .ph h2 { margin: 0; font-size: var(--t-xl); font-weight: var(--w-bold); outline: none; overflow-wrap: anywhere; } .ph form { display: flex; flex-wrap: wrap; gap: 8px; } .ph form .input { flex: 1 1 200px; min-width: 0; } .ph form p { flex: 1 1 100%; margin: 0; }

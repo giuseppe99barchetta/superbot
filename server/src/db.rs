@@ -1687,6 +1687,13 @@ impl Db {
         fill_threads(&c)?;
         // Projects (ADR 0023). After the threads: the old copies bring theirs.
         c.execute_batch(crate::projects::TABLES)?;
+        // The user lets the Bots push its repository (guard.rs). An older version doesn't look at it.
+        if let Err(e) = c.execute("ALTER TABLE projects ADD COLUMN push_free INTEGER NOT NULL DEFAULT 0", [])
+            && !e.to_string().contains("duplicate column")
+        {
+            return Err(e);
+        }
+        c.execute_batch(crate::guard::TABLE)?;
         crate::projects::import_copies(&c)?;
         c.execute_batch(crate::pending::TABLE)?;
         c.execute_batch(crate::night::TABLES)?;

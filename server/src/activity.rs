@@ -58,7 +58,7 @@ fn command(text: &str) -> &'static str {
     "terminal"
 }
 
-fn base(w: &str) -> &str {
+pub fn base(w: &str) -> &str {
     w.rsplit('/').next().unwrap_or(w)
 }
 
@@ -118,24 +118,38 @@ fn bare(part: &str) -> Vec<&str> {
     if w.first().is_some_and(|x| x.starts_with('#')) {
         return vec![];
     }
-    while let Some(&first) = w.first() {
+    w.drain(..wraps(&w, true));
+    w
+}
+
+/// How many words in front of a command only wrap it: 3 in `FOO=1 timeout 60 cargo test`. `sudo`: it counts as one of them.
+pub fn wraps(w: &[&str], sudo: bool) -> usize {
+    let mut i = 0;
+    while let Some(&first) = w.get(i) {
         let b = base(first);
         if first.split_once('=').is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) || matches!(b, "do" | "then" | "else" | "if" | "elif" | "while" | "until" | "!") {
-            w.remove(0);
-        } else if matches!(b, "sudo" | "time" | "nice" | "nohup" | "env" | "exec" | "command" | "xargs" | "timeout" | "flock" | "uv") {
-            w.remove(0);
-            while w.first().is_some_and(|x| x.starts_with('-')) {
-                let takes = b == "env" && w[0] == "-u" || b == "timeout" && matches!(w[0], "-k" | "-s") || b == "nice" && w[0] == "-n";
-                w.drain(..if takes { w.len().min(2) } else { 1 });
+            i += 1;
+        } else if sudo && b == "sudo" || matches!(b, "time" | "nice" | "nohup" | "env" | "exec" | "command" | "xargs" | "timeout" | "flock" | "uv") {
+            i += 1;
+            while let Some(x) = w.get(i).filter(|x| x.starts_with('-')) {
+                let takes = match b {
+                    "env" => matches!(*x, "-u" | "-C" | "--chdir"),
+                    "timeout" => matches!(*x, "-k" | "-s"),
+                    "nice" => *x == "-n",
+                    "flock" => matches!(*x, "-w" | "-E"),
+                    "xargs" => matches!(*x, "-n" | "-I" | "-P" | "-L" | "-d"),
+                    _ => false,
+                };
+                i += if takes { 2 } else { 1 };
             }
-            if matches!(b, "timeout" | "flock") || b == "uv" && w.first() == Some(&"run") {
-                w.drain(..w.len().min(1)); // how long, which lock
+            if matches!(b, "timeout" | "flock") || b == "uv" && w.get(i) == Some(&"run") {
+                i += 1; // how long, which lock
             }
         } else {
             break;
         }
     }
-    w
+    i.min(w.len())
 }
 
 /// The simple commands of a script, without the bodies of its heredocs, and the files they write to with `>`. What is in quotes stays whole.
