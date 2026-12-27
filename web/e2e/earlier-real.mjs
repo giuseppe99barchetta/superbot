@@ -45,7 +45,7 @@ const loaded = (p, n) => p.waitForFunction((n) => document.querySelectorAll(".me
 const toTop = (p) => p.locator(".messages").evaluate((e) => (e.scrollTop = 0));
 
 async function run(name, vp) {
-  const phone = name === "phone", ctx = await br.newContext({ viewport: vp, hasTouch: phone, isMobile: phone, locale: "en-US", colorScheme: phone ? "light" : "dark" });
+  const phone = name === "phone", ctx = await br.newContext({ viewport: vp, hasTouch: phone, isMobile: phone, locale: "en-US", colorScheme: phone ? "light" : "dark", serviceWorkers: "block" });
   const p = await ctx.newPage(), errs = []; p.setDefaultTimeout(8000); p.on("pageerror", (e) => { errs.push(String(e)); console.log("page error:", String(e.stack).slice(0, 500)); });
   await p.addInitScript((pin) => localStorage.setItem("messagePins", JSON.stringify([pin])), { bot: ben, id: 10_100 });
   await p.goto(base); await p.locator("#login-password").fill(PASS); await p.locator("button.go").click();

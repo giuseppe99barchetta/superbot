@@ -34,7 +34,7 @@ printf '%s\\n' '{"type":"assistant","message":{"content":[{"type":"text","text":
 
 async function scene([w, h], scheme) {
   const n = `${w}-${scheme}`, W = await world(), touch = w < 720, check = (c, m, x) => ok(c, `${n} ${m}`, x), errors = [];
-  const c = await br.newContext({ viewport: { width: w, height: h }, colorScheme: scheme, hasTouch: touch, isMobile: touch, reducedMotion: "reduce" }), p = await c.newPage(); p.setDefaultTimeout(15000); p.on("pageerror", (e) => errors.push(String(e)));
+  const c = await br.newContext({ viewport: { width: w, height: h }, colorScheme: scheme, hasTouch: touch, isMobile: touch, reducedMotion: "reduce", serviceWorkers: "block" }), p = await c.newPage(); p.setDefaultTimeout(15000); p.on("pageerror", (e) => errors.push(String(e)));
   let reads = 0; p.on("request", (r) => { if (/\/api\/meetings\/\d+$/.test(r.url())) reads++; });
   const dlg = p.locator("dialog.mt[open]"), start = dlg.getByRole("button", { name: "Start" }), bridge = p.locator(".br-meet"), said = dlg.locator('[role="status"]');
   const box = (name) => dlg.getByRole("checkbox", { name: new RegExp(`^${name}`) });
