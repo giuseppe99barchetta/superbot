@@ -5,11 +5,10 @@
   import type { Attachment } from "svelte/attachments";
   import { store } from "../lib/store.svelte.ts";
   import { patchBot } from "../lib/api.ts";
-  import { CUTS, person, TONES, wears } from "../lib/officeart.ts";
-  import type { Bot } from "../lib/types.ts";
+  import { CUTS, person, TONES, wears, type Look } from "../lib/officeart.ts";
   import Icon from "./Icon.svelte";
 
-  let { bot }: { bot: Bot } = $props();
+  let { bot, save }: { bot: Look; /** Yours, at your desk: kept on this device, so it is saved at once. */ save?: (look: string | null) => void } = $props();
   const uid = $props.id(), id = untrack(() => bot.id), cuts = Object.keys(CUTS);
   let open = $state(false), refused = $state(""), said = $state("");
   let want = $state<string | null>(); // being saved; the server's news of the change before must not move the choice back
@@ -21,6 +20,7 @@
   /** One change at a time: the last one asked meanwhile goes after it. Refused, it is again as it was. */
   async function wear(look: string | null) {
     if (look === now) return;
+    if (save) return save(look);
     let saved = bot.look ?? null;
     const going = want !== undefined;
     want = look; refused = ""; put(look);
@@ -45,15 +45,15 @@
 {/snippet}
 
 <section class="look" aria-labelledby="{uid}-t">
-  <h3 id="{uid}-t">Look in the Office</h3>
-  <details class="tk-more" bind:open><summary>Change its look</summary>
+  <h3 id="{uid}-t">{save ? "Your look in the Office" : "Look in the Office"}</h3>
+  <details class="tk-more" bind:open><summary>Change {save ? "your" : "its"} look</summary>
     {#if open}<div class="all">
       <button type="button" class="btn" onclick={surprise}><Icon name="retry" /><span>Surprise me</span></button>
       <fieldset><legend>Hair and clothes</legend><div>{#each cuts as c (c)}{@render pick("cut", `${c}.${tone}`, style(c), c === cut)}{/each}</div></fieldset>
       <fieldset><legend>Skin and hair colour</legend><div>{#each TONES as _, t (t)}{@render pick("tone", `${cut}.${t}`, colours(t), t === tone)}{/each}</div></fieldset>
       {#if refused}<p class="bad" role="alert">Couldn't save it: {refused}</p>{/if}
-      <p>{store.avatars === "people" ? "Everywhere on this device: Settings has people instead of robots." : "Only in here: the robot in the chat stays the same."}</p>
-      <button type="button" class="btn-ghost" aria-disabled={now === null} onclick={() => { if (now !== null) { void wear(null); tell(); } }}>Back to its first look</button>
+      <p>{save ? "On this device only." : store.avatars === "people" ? "Everywhere on this device: Settings has people instead of robots." : "Only in here: the robot in the chat stays the same."}</p>
+      <button type="button" class="btn-ghost" aria-disabled={now === null} onclick={() => { if (now !== null) { void wear(null); tell(); } }}>Back to {save ? "your" : "its"} first look</button>
       <p class="sr-only" role="status">{said}</p>
     </div>{/if}
   </details>

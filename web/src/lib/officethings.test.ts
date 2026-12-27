@@ -21,6 +21,10 @@ test("nothing known: each says so, and none raises its voice", () => {
   assert.deepEqual(Object.values(x).map((t) => t.label), ["Queue: unknown", "Usage: unknown", "System: unknown", "Routines: unknown", "Backup: unknown", "Finished: unknown", "Meeting: unknown"]);
   assert.ok(Object.values(x).every((t) => !t.alert && !t.rows.length && t.none)); assert.equal(Object.keys(x).length, 7);
 });
+test("your desk says your name and how many questions wait, never which; not looking back", () => {
+  const x = (asks: number, v = view()) => all(v, { you: { name: "Ann", asks } })["#you"];
+  assert.deepEqual([x(0), x(2)].map((d) => [d.label, d.alert, d.rows]), [["Ann", "", []], ["Ann: 2 to decide", "high", []]]); assert.equal(x(2, view([], { past: {} } as Partial<View>)), undefined);
+});
 test("the cats eat only while a real feeder's meal is just given", () => {
   assert.deepEqual([eats(null, T), eats({ at: null }, T), eats({ at: T }, T), eats({ at: T + 1000 }, T), eats({ at: T - MEAL + 1 }, T), eats({ at: T - MEAL }, T)], [false, false, true, true, true, false]);
   const x = (cats: Around["cats"], v = view()) => all(v, { cats })["#cats"];

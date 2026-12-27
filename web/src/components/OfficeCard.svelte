@@ -36,6 +36,7 @@
   import OfficeSay from "./OfficeSay.svelte";
   import Avatar from "./Avatar.svelte";
   import QuestionCard from "./QuestionCard.svelte";
+  import PendingList from "./PendingList.svelte";
   import RunActs from "./RunActs.svelte";
   import SeeChanges from "./SeeChanges.svelte";
   import ScreenShot from "./ScreenShot.svelte";
@@ -47,7 +48,7 @@
     g.clearRect(0, 0, 32, 32); g.drawImage(person(b, { gear: deptOf(b), lead: b.primary, eyes: POSE[s][1], off: s === "offline" }), 0, -4);
   };
 
-  const cast = $derived(store.cast === "people");
+  const cast = $derived(store.cast === "people"), TELEGRAM = "This server has no password, so approvals are answered in Telegram.";
 
   // ---- A thing of the room ----
   let load = $state<LoadView | null>(null);
@@ -63,6 +64,7 @@
       case "#backup": return store.password ? ["Open Backup", () => store.openSettings("backup")] : null;
       case "#cats": return store.password ? ["Open Settings", () => store.openSettings("general")] : null;
       case "#update": return ["Open Updates", () => store.openSettings("updates")];
+      case "#you": return ["Open the Bridge", () => move("view", () => store.bridge("pending"))];
       case "#meeting": return last ? [last.state === "running" ? "Open the meeting" : last.state === "done" ? "Read the minutes" : "Open the last meeting", () => store.openMeeting(last.id)] : null;
       default: return null;
     }
@@ -105,7 +107,7 @@
   const unsent = $derived(b && !me?.of ? store.unsentNotes(b, d.now.bots[own]?.jobs ?? []) : []);
   // Buttons come under the finger when the card opens, a question comes or goes, a job starts or ends. A tap meant for what was
   // there before (the second of a double tap on the person) does nothing; a focus that was on what went away goes to the title.
-  const hold = new Hold(), acts = $derived([gone, ...cards.map((c) => c.id), ...jobs.map((j) => j.key), ...bad.map((j) => j.key), !!b?.unread, !!store.changesOf, saying, ...(thing?.id === "#queue" ? thing.rows.map((r) => r.key) : [])].join()); // gone: back to now, Stop comes under the finger; so it does when the window of the changes closes
+  const hold = new Hold(), acts = $derived([gone, ...cards.map((c) => c.id), ...jobs.map((j) => j.key), ...bad.map((j) => j.key), !!b?.unread, !!store.changesOf, saying, ...(thing?.id === "#queue" ? thing.rows.map((r) => r.key) : []), ...(id === "#you" ? [...store.oldest, ...(store.pending?.items.filter((p) => p.state === "open") ?? [])].map((x) => x.id) : [])].join()); // gone: back to now, Stop comes under the finger; so it does when the window of the changes closes
   let doing = $state<HTMLElement>(), said = $state("");
   let inside = false; // the last focus was in there: a button that is off, or gone, has already lost it
   $effect.pre(() => {
@@ -118,7 +120,7 @@
   /** The keyboard came up and the card got shorter: what you are writing in stays in sight. */
   function keep() { const on = document.activeElement; if (doing?.contains(on)) (on!.closest("form") ?? on)!.scrollIntoView({ block: "nearest" }); }
   // The card gets shorter at once, and what is under it moves up: the pause starts here, not at the server's news.
-  async function answer(c: { id: number; options: string[] }, k: number) { hold.start(); if (await store.answer(own, c.id, k)) said = `${(me && named(me)) ?? "The Bot"} got your answer: ${c.options[k]}`; }
+  async function answer(c: { id: number; options: string[] }, k: number, bot = own) { hold.start(); if (await store.answer(bot, c.id, k)) said = `${(me && named(me)) ?? store.bot(bot)?.name ?? "The Bot"} got your answer: ${c.options[k]}`; }
 
   $effect(() => { void store.cast; said = ""; }); // as in Office.svelte: it may hold a person's name
 
@@ -267,12 +269,22 @@
         <div><h3>Milestones</h3>{#if miles}<ul class="rows">{#each milestones(miles, d.t) as m (m.what)}<li><b>{m.what}</b><span class="dim">{m.more}</span></li>{/each}</ul>{:else}<p class="dim" role="status">{miles === null ? "The milestones couldn't be read." : "Reading the milestones…"}</p>{/if}</div>
         <h3 class="next">Finished jobs</h3>
       {/if}
-      {#if thing.rows.length}<ul class="rows">{#each thing.rows as r, i (r.key)}<li>{#if r.task}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(r.task!))}>{r.what}</button>{:else}<b>{r.what}</b>{/if}<span class="dim">{r.more}</span>{#if r.thread != null}<button type="button" class="lnk dim" onclick={() => store.openCard(cardOf(r.thread!))}>Follow the request<span class="sr-only"> of {r.what}</span></button>{/if}
+      {#if thing.id === "#you"}
+        <div class="acts" bind:this={doing}><h3>Waiting for your answer{#if store.oldest.length}{" "}<span class="num">{store.oldest.length}</span>{/if}</h3>
+          {#each store.oldest as c (c.id)}{@const x = store.bot(c.botId)}<QuestionCard botId={c.botId} id={c.id} q={c} at={d.now.open.find((o) => o.id === c.id)?.at} from={x && { bot: x, where: "" }}
+            pile={{ off: offline || (!!c.approval && !store.password), ready: () => !hold.on, send: (k) => answer(c, k, c.botId), dismiss: () => store.dismissCard(c.botId, c.id) }} />{:else}<p class="dim">Nobody waits for you.</p>{/each}
+          {#if !store.password && store.cards.some((c) => c.approval)}<p class="dim">{TELEGRAM}</p>{/if}
+          <p class="sr-only" role="status">{said}</p></div>
+        <!-- What is over the list may have just gone: the second of a double tap must not land on Do. -->
+        <div class="todo" onclickcapture={(e) => { if (hold.on) { e.preventDefault(); e.stopPropagation(); } }}><PendingList few={5} items={store.pending?.items ?? []} grants={[]} other={0} now={d.t} say={(t) => (said = t)} showAll={() => {}} /></div>
+        {#if cast}<OfficeLook bot={store.officeMe} save={(look) => store.setOfficeLook(look)} />{/if}
+      {:else if thing.rows.length}<ul class="rows">{#each thing.rows as r, i (r.key)}<li>{#if r.task}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(r.task!))}>{r.what}</button>{:else}<b>{r.what}</b>{/if}<span class="dim">{r.more}</span>{#if r.thread != null}<button type="button" class="lnk dim" onclick={() => store.openCard(cardOf(r.thread!))}>Follow the request<span class="sr-only"> of {r.what}</span></button>{/if}
         {#if thing.id === "#queue" && !gone && store.password}{@const n = behind(r.task!)}<div class="btns">
           {#if i}<button type="button" class="btn" aria-disabled={hold.on || (!!moving && !moving.error)} disabled={offline} onclick={() => reorder(r, true)}><Icon name="up" /><span>Move to top</span><span class="sr-only">: {r.what}</span></button>{/if}
           <button type="button" class="btn-ghost" title={n ? "What waits for it is cancelled too" : undefined} aria-disabled={hold.on || (!!moving && !moving.error)} disabled={offline} onclick={() => reorder(r, false)}><Icon name="close" /><span>Cancel{n ? ` with ${n} after it` : ""}</span><span class="sr-only">: {r.what}</span></button></div>
           {#if moving?.id === r.task && moving?.error}<p class="bad" role="alert">{moving?.error}</p>{/if}{/if}</li>{/each}</ul>{:else}<p class="dim">{thing.none}</p>{/if}
       {#if thing.id === "#queue" && !gone}<p class="sr-only" role="status">{said}</p>{/if}
+      {#if thing.id === "#meeting" && !gone && store.password && !store.meeting}<div><button type="button" class="btn" aria-haspopup="dialog" onclick={() => store.openMeeting()}><Icon name="users" /><span>Call a meeting</span></button></div>{/if}
       {#if whole}<div><button type="button" class="btn" onclick={whole[1]}>{whole[0]}</button></div>{/if}
     </div>
   {:else if request}{@const whole = store.requests[threadOf(id)!]}
@@ -299,7 +311,7 @@
       <div class="acts" bind:this={doing}>
         {#each cards as c (c.id)}<QuestionCard botId={own} id={c.id} q={c} at={d.now.open.find((x) => x.id === c.id)?.at}
           pile={{ off: offline || (!!c.approval && !store.password), ready: () => !hold.on, send: (k) => answer(c, k), dismiss: () => store.dismissCard(own, c.id) }} />{/each}
-        {#if !store.password && cards.some((c) => c.approval)}<p class="dim">This server has no password, so approvals are answered in Telegram.</p>{/if}
+        {#if !store.password && cards.some((c) => c.approval)}<p class="dim">{TELEGRAM}</p>{/if}
         {#if b.unread && !me.of}<div><button type="button" class="btn" aria-disabled={hold.on} onclick={() => { if (!hold.on) move("view", () => store.openChat(b.id)); }}><Icon name="chat" />Read its reply</button></div>{/if}
         {#if me.of ? s.job && turnOf(s.job) : d.talk?.bots.some((x) => x.id === id)}<div><button type="button" class="btn" onclick={() => store.openMeeting(d.talk!.id)}>Open the meeting</button></div>{/if}
         {#each jobs as j (j.key)}
@@ -375,6 +387,7 @@
   .nick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } .nick label { flex: 1 0 100%; font-size: var(--t-sm); font-weight: var(--w-semi); } .nick .input { flex: 1; min-width: 0; } .nick .input[aria-invalid="true"] { border-color: var(--fail-ink); } .nick p { flex: 1 0 100%; margin: 0; overflow-wrap: anywhere; } .bad { font-size: var(--t-sm); color: var(--fail-ink); }
   .rows { display: grid; gap: 12px; } .rows li { display: grid; gap: 2px; overflow-wrap: anywhere; } .rows b { font-weight: var(--w-semi); } .rows .btns { grid-column: 1; margin-top: 4px; } .rows :is(.btn, .btn-ghost):disabled { opacity: .45; cursor: default; } .several { margin-bottom: -6px; } .acts p.does { margin-top: -8px; }
   .all-dv { margin-top: 10px; } .body > .next { margin-bottom: -6px; padding-top: 14px; border-top: 1px solid var(--line); }
+  .todo { padding-top: 14px; border-top: 1px solid var(--line); } .todo :global(h3) { margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); } .body h3 .num, .todo :global(h3 .num) { color: var(--fg-dim); }
   .steps li { display: grid; gap: 2px; font-size: var(--t-sm); overflow-wrap: anywhere; } .steps li + li { margin-top: 10px; } .steps li > div { display: flex; flex-wrap: wrap; column-gap: 8px; } .steps li > div > :first-child { font-weight: var(--w-semi); }
   dl + dl, .body > :global(.see + dl), .nick, .past { padding-top: 14px; border-top: 1px solid var(--line); }
   h3 { margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); } :is(ul, ol) { list-style: none; margin: 0; padding: 0; } .dim { margin: 0; font-size: var(--t-sm); } .acts :global(.dim) { margin: 0; font-size: var(--t-sm); color: var(--fg-dim); }

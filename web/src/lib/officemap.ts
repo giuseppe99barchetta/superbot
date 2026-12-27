@@ -6,12 +6,12 @@ export type RoomId = "direction" | "development" | "server" | "meeting" | "loung
 export type Kind = "wide" | "tall";
 export type Light = "day" | "dusk" | "night";
 /** A place to be: a desk's chair (`desk`, `top`), or a spot of the meeting room or the lounge. `via`: the x where you leave it for the aisle. */
-export interface Place { room: RoomId; band: number; x: number; y: number; via: number; desk?: number; top?: number; spot?: boolean; face?: Face; sit?: boolean; up?: boolean; mug?: boolean; z?: number; low?: number; /** Its name this much higher, clear of what it looks at. */ lift?: number }
+export interface Place { room: RoomId; band: number; x: number; y: number; via: number; desk?: number; top?: number; spot?: boolean; face?: Face; sit?: boolean; up?: boolean; mug?: boolean; z?: number; low?: number; /** In front of your desk: who asks you something. */ ask?: boolean; /** Its name this much higher, clear of what it looks at. */ lift?: number }
 export type Seat = Place & { desk: number; top: number };
 interface Room { id: RoomId; band: number; X: number; Y: number; W: number; H: number; /** Where its floor begins. */ F: number; name: string; floor: string; paint: string }
 interface Thing { name: string; x: number; y: number; w: number; h: number; seat?: Seat; is?: ThingId; /** The big piece of the season stands here. */ corner?: boolean }
 /** The things that tell something (lib/officethings.ts). As a card's id they can't be taken for a Bot. */
-export type ThingId = "#queue" | "#quota" | "#system" | "#next" | "#backup" | "#done" | "#meeting" | "#update" | "#cats";
+export type ThingId = "#queue" | "#quota" | "#system" | "#next" | "#backup" | "#done" | "#meeting" | "#update" | "#cats" | "#you";
 export interface Spot { id: ThingId; x: number; y: number; w: number; h: number }
 /** The parking place: beside the building, or under it on a phone. Each stall is where its driver stands; `at`: where the car does, [x, the ground under it], and `way`: from the street to there. */
 export interface Lot { x: number; y: number; w: number; h: number; gate: [x: number, y: number]; stalls: (Place & { way: [number, number][] })[] }
@@ -51,9 +51,11 @@ export function build(kind: Kind, staffed = false): Building {
         spot(m - 17, 27 + d, { via: m - 44 }); spot(m + 17, 27 + d, { via: m + 44 }); spot(m - 45, 48 + d, { face: "right", z: 1 }); spot(m + 45, 48 + d, { face: "left", z: 1 }); spot(m, 27 + d, { via: m - 44 }); // the last one only for a meeting: see places()
       } else {
         const room = r.W - 12 - left - (rests && phone ? 154 : right), n = Math.floor(room / 46), pitch = room / n, top = r.F + (h === 8 ? 37 : 28), x0 = r.X + 6 + left, gap = (i: number) => 6 + left + pitch * i;
-        for (let i = 0; i < n; i++) { const cx = Math.round(x0 + pitch * (i + 0.5)); seats.push({ room: id, band, x: cx - 9, y: top + 7, via: Math.round(Math.max(r.X + 10, x0 + pitch * i)), top, desk: cx - 22 }); things.push({ name: "desk", x: cx - 22, y: top + 21, w: 0, h: 0, seat: seats.at(-1) }); }
+        for (let i = 0; i < n; i++) { const cx = Math.round(x0 + pitch * (i + 0.5));
+          if (id === "direction" && i === n - 1) { things.push({ name: "desk", x: cx - 22, y: top + 21, w: 0, h: 0, is: "#you" }); for (const [dx, low] of [[0, 9], [-32, 0], [30, 0]]) spot(cx - r.X + dx, 89, { face: "back", low, ask: true }); continue; } // yours, and three places in front of it
+          seats.push({ room: id, band, x: cx - 9, y: top + 7, via: Math.round(Math.max(r.X + 10, x0 + pitch * i)), top, desk: cx - 22 }); things.push({ name: "desk", x: cx - 22, y: top + 21, w: 0, h: 0, seat: seats.at(-1) }); }
         const low = h === 8 ? 92 : 77, mid = r.W / 2, pane = r.W / Math.floor(r.W / 66);
-        if (id === "direction") { put("shelf", mid - 18, 14, "#done"); put("plant", -24, low); } // not on the left: the name of who leads is there
+        if (id === "direction") { put("shelf", mid - 18, 14, "#done"); }
         if (id === "development" && !band) { put("plant", Math.round(pane - 16), 10); put("cabinet", Math.round(2 * pane - 3.6), 10); } // between its windows
         else if (id === "development") { for (let i = 1; i < n; i++) if (i % 2) put("plant", gap(i) - 9, 10); else put("cabinet", gap(i) - 9, 10); }
         if (id === "server") { put("rack", 2, 17); put("rack", mid - 23, 17, "#system"); put("rack", mid - 1, 17, "#system"); put("rack", r.W - 25, 17); put("battery", -26, low, "#quota"); put("parcel", 6, low, "#update"); }
@@ -72,7 +74,7 @@ export function build(kind: Kind, staffed = false): Building {
     y += tall;
   });
   if (staffed) { const part = new Map(["lounge", "open"].flatMap((id) => { const l = spots.filter((s) => s.room === id); return l.map((s, i) => [s, (i + 0.5) / l.length] as const); })); spots.sort((a, b) => (part.get(a) ?? 0) - (part.get(b) ?? 0)); } // both places to rest fill up together
-  for (const t of things) { const f = furn(t.name); t.w = f.width; t.h = f.height; const on = tells.find((o) => o.id === t.is); if (on) on.w = t.x + t.w - on.x; /* two racks are one thing */ else if (t.is) tells.push({ id: t.is, x: t.x, y: t.y - t.h, w: t.w, h: t.h }); }
+  for (const t of things) { const f = furn(t.name); t.w = f.width; t.h = f.height; const on = tells.find((o) => o.id === t.is); if (on) on.w = t.x + t.w - on.x; /* two racks are one thing */ else if (t.is) { const h = t.is === "#you" ? 47 : t.h; tells.push({ id: t.is, x: t.x, y: t.y - h, w: t.w, h }); } /* you are part of your desk */ }
   const w = L.cols * CELL, h = y * CELL, wide = kind === "wide", band = wide ? 1 : L.bands.length - 1, gate = (wide ? [w, aisles[1]] : [w / 2, h]) as [number, number]; // on wide screens there is room to spare at the sides, on a phone below
   const lot: Lot = wide ? { x: w + 8, y: -6, w: 58, h: h + 16, gate, stalls: Array.from({ length: 10 }, (_, i) => { const y = 44 + i * 32; return { room: "open" as const, band, x: w + 12, y, via: w + 12, way: [[w + 90, y], [w + 37, y]] as [number, number][] }; }).sort((a, b) => Math.abs(a.y - gate[1]) - Math.abs(b.y - gate[1])) }
     : { x: -8, y: h + 10, w: w + 16, h: 56, gate, stalls: [2, 3, 1, 4, 0].map((i) => { const x = 32 + i * 56; return { room: "open" as const, band, x, y: h + 20, via: gate[0], way: [[w + 34, h + 62], [x + 10, h + 62], [x, h + 44]] as [number, number][] }; }) };

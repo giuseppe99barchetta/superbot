@@ -10,19 +10,20 @@
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
 
-  let { items, grants, other, now, say, showAll }: { /** Those of the project on show, as `grants`. */ items: PendingItem[]; grants: Grant[]; /** To do in the others. */ other: number; now: number;
+  let { items, grants, other, now, say, showAll, few }: { /** In the Office: only what is to do, and no more than this. */ few?: number; /** Those of the project on show, as `grants`. */ items: PendingItem[]; grants: Grant[]; /** To do in the others. */ other: number; now: number;
     say: (text: string) => void; showAll: () => void } = $props();
 
   const offline = $derived(!store.online || store.stale);
-  const g = $derived(groups(items, now));
+  const g = $derived.by(() => { const all = groups(items, now); return few ? { ...all, off: [], doing: [], closed: [] } : all; });
   const held = $derived(grants.filter((x) => x.until > now));
   const bare = $derived(!g.todo.length && !g.off.length && !g.doing.length && !held.length); // but for what is closed
   const short = (ms: number) => new Date(ms).toLocaleDateString([], { day: "numeric", month: "short" });
   const started = (ms: number) => (new Date(ms).toDateString() === new Date(now).toDateString() ? hhmm(ms) : `${short(ms)}, ${hhmm(ms)}`);
 
+  const HEAD = "[id^=pd-h-]"; // under a card's title it is one level down
   let box = $state<HTMLElement>();
   /** The first heading: on a phone the list starts below the decisions. */
-  export function focus() { box?.querySelector<HTMLElement>("h2")?.focus(); }
+  export function focus() { box?.querySelector<HTMLElement>(HEAD)?.focus(); }
 
   // The row in use left its group, by a tap here or somewhere else: the focus goes to the next one there, or to a heading.
   $effect.pre(() => {
@@ -33,8 +34,8 @@
       const all = [...group.querySelectorAll<HTMLElement>("li[data-row]")], i = all.indexOf(li), next = [...all.slice(i + 1), ...all.slice(0, i).reverse()];
       tick().then(() => {
         if (li.isConnected) return;
-        const head = group.querySelector<HTMLElement>("h2, summary");
-        (next.find((x) => x.isConnected) ?? (head?.isConnected ? head : box?.querySelector<HTMLElement>("h2")))?.focus();
+        const head = group.querySelector<HTMLElement>(`${HEAD}, summary`);
+        (next.find((x) => x.isConnected) ?? (head?.isConnected ? head : box?.querySelector<HTMLElement>(HEAD)))?.focus();
       });
     });
   });
@@ -92,15 +93,15 @@
   <button type="button" class="btn-ghost" aria-disabled={no} onclick={() => drop(p)}>Drop</button>
 {/snippet}
 {#snippet list(name: string, k: string, l: PendingItem[], meta: (p: PendingItem) => string)}
-  {#if l.length}<section data-group={k} aria-labelledby="pd-{k}">
-    <h2 id="pd-{k}" tabindex="-1">{name} <span class="num">{l.length}</span></h2>
-    <ul role="list">{#each l as p (p.id)}
+  {#if l.length}<section data-group={k} aria-labelledby="pd-h-{k}">
+    <svelte:element this={few ? "h3" : "h2"} id="pd-h-{k}" tabindex="-1">{name} <span class="num">{l.length}</span></svelte:element>
+    <ul role="list">{#each l.slice(0, few) as p (p.id)}
       {#snippet buttons()}{#if k !== "doing"}{@render waits(p)}{:else}{@const no = off(`p${p.id}`)}
         {#if p.chat && store.bot(p.chat.botId)}<button type="button" class="btn" onclick={() => open(p.chat!.botId, p.chat!.messageId)}>Open chat</button>{/if}
         <button type="button" class="btn-ghost" aria-disabled={no} onclick={() => plain(p, "done", "Done")}>Done</button>
         <button type="button" class="btn-ghost" aria-disabled={no} onclick={() => plain(p, "reopen", "Back in To do")}>Back to to do</button>{/if}{/snippet}
       {@render row(`p${p.id}`, p.botId, p.title, meta(p), buttons, k === "todo" && p.about && p.thread ? { id: p.thread, ...p.about } : null)}
-    {/each}</ul></section>{/if}
+    {/each}</ul>{#if few && l.length > few}<p class="dim">And {l.length - few} more.</p>{/if}</section>{/if}
 {/snippet}
 
 <div class="pd" bind:this={box}>
@@ -111,14 +112,14 @@
     {@render list("To do", "todo", g.todo, (p) => `${store.bot(p.botId)?.name ?? "A deleted Bot"} · added ${short(p.createdAt)}`)}
     {@render list("Put off", "off", g.off, (p) => `Back on ${p.day ? dayName(p.day) : short(p.until!)}`)}
     {@render list("Doing", "doing", g.doing, (p) => `Started ${started(p.updatedAt)}`)}
-    {#if held.length}<section data-group="held" aria-labelledby="pd-held">
-      <h2 id="pd-held" tabindex="-1">Approved in advance <span class="num">{held.length}</span></h2>
+    {#if held.length}<section data-group="held" aria-labelledby="pd-h-held">
+      <h2 id="pd-h-held" tabindex="-1">Approved in advance <span class="num">{held.length}</span></h2>
       <ul role="list">{#each held as x (x.id)}
         {#snippet buttons()}<button type="button" class="btn" onclick={() => open(x.botId, x.id)}>Open chat</button>
           {#if store.password}<button type="button" class="btn-ghost" aria-disabled={off(`g${x.id}`)} title="No Bot on this request can count on it any more. Steps already under way aren’t stopped." onclick={() => withdraw(x)}>Withdraw</button>{/if}{/snippet}
         {@render row(`g${x.id}`, x.botId, x.title, `until ${dayTime(x.until)}`, buttons)}
       {/each}</ul></section>{/if}
-    {#if bare}<h2 tabindex="-1">Nothing pending{store.bridgeProject ? " here" : ""}</h2><p class="dim">Tell {store.primary?.name ?? "SuperBot"} “keep this pending” and it shows up here.</p>{/if}
+    {#if bare}<svelte:element this={few ? "h3" : "h2"} id="pd-h-none" tabindex="-1">{few ? "Nothing to do" : `Nothing pending${store.bridgeProject ? " here" : ""}`}</svelte:element><p class="dim">Tell {store.primary?.name ?? "SuperBot"} “keep this pending” and it shows up here.</p>{/if}
     {#if g.closed.length}<details class="tk-more" data-group="closed"><summary>Closed <span class="num">{g.closed.length}</span></summary>
       <ul role="list">{#each g.closed as p (p.id)}
         <li data-row="p{p.id}" tabindex="-1"><span class="tl-ic"><Icon name={p.state === "done" ? "check" : "close"} /></span>

@@ -1375,12 +1375,13 @@ test("the pending list: read again on its update and after every change, and a r
   const s = new Store(), reads = () => calls.filter((c) => c === "GET /api/pending").length, item = { id: 4, state: "open", updatedAt: 1 };
   routes["/api/pending"] = { items: [item] }; // no grants: not the user's
   s.apply({ type: "pending" }); await s.read(async () => {}); const none = reads();
-  assert.equal(s.pending, null, "only while the Bridge shows");
+  assert.equal(s.pending, null, "only while the Bridge or the Office shows");
+  s.view = "office"; s.apply({ type: "pending" }); await s.read(async () => {}); assert.deepEqual([reads() - none, s.pending!.items], [1, [item]]); s.pending = null;
   s.view = "bridge"; s.apply({ type: "pending" }); await s.read(async () => {});
-  assert.deepEqual([reads() - none, s.pending], [1, { items: [item], grants: [] }]);
+  assert.deepEqual([reads() - none, s.pending], [2, { items: [item], grants: [] }]);
   routes["/api/pending/4"] = refuse(409, "x");
   assert.equal(await s.actPending(item as any, { action: "do" }), null);
-  assert.deepEqual([reads() - none, s.toasts.at(-1)!.text], [2, "It was already changed elsewhere."]);
+  assert.deepEqual([reads() - none, s.toasts.at(-1)!.text], [3, "It was already changed elsewhere."]);
   routes["/api/pending/4"] = { ...item, state: "doing" };
   assert.equal((await s.actPending(item as any, { action: "do" }))!.state, "doing");
   assert.deepEqual(bodies.at(-1), { action: "do", seen: 1 }, "with the version it showed");

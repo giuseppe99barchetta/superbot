@@ -95,9 +95,16 @@ for (const [kind, staffed] of [["wide", false], ["tall", false], ["wide", true],
   for (let i = 0; i < 2400; i++) { run(1); for (const c of stage.cats) if (!c.path && ["sleep", "loaf"].includes(c.does)) { sofa += +(c.to.room === "lounge" && c.to.z === 10 && c.x > seats[0] && c.x < seats[1]); tree += +(c.to.z === 28); } } assert.ok(sofa > 60 && tree > 60, `${sofa} s on the sofa, ${tree} s on a tree`);
 });
 for (const [kind, staffed] of [["wide", false], ["tall", false], ["wide", true], ["tall", true]] as const) test(`${kind}${staffed ? ", the full staff" : ""}: the arcade has a player only while who rests stands at it, and draws no faster for it`, (t) => {
-  const { stage, show, run } = office(t, kind, staffed), rest = ids.slice(0, stage.map.spots.length), spot = stage.map.spots.find((s) => s.face === "back")!, cabinet = stage.map.things.find((x) => x.name === "arcade")!; assert.equal(stage.map.spots.filter((s) => s.face === "back").length, 1); assert.equal(spot.x, cabinet.x + 12, "right in front of it");
+  const { stage, show, run } = office(t, kind, staffed), rest = ids.slice(0, stage.map.spots.filter((s) => !s.ask).length), spot = stage.map.spots.find((s) => s.face === "back" && !s.ask)!, cabinet = stage.map.things.find((x) => x.name === "arcade")!; assert.equal(stage.map.spots.filter((s) => s.face === "back" && !s.ask).length, 1); assert.equal(spot.x, cabinet.x + 12, "right in front of it");
   show([], false); assert.equal(stage.player, undefined, "nobody"); show([], false, {}, rest); const w = stage.player!; assert.ok(w && w.at === spot); assert.equal(stage.fps, 2);
   show([w.b.id], true, {}, rest.filter((id) => id !== w.b.id)); assert.ok(w.path && stage.player !== w, "called to work, it leaves"); run(40); assert.notEqual(stage.player, w);
   const plays = () => stage.player; show([], false); show([], true, {}, rest); assert.equal(plays(), undefined, "still on its way there"); run(60); const p = plays()!; assert.ok(p && p.at === spot, "there, it plays");
   show([], false, { st: Object.fromEntries(["b", ...rest].map((id) => [id, { st: "coding", since: 0, job: null, others: [] }])) }, rest); assert.ok(p.at === spot && !plays(), "at work with no desk left, it stands there and doesn't play");
+});
+test("a question brings its Bot to your desk and the answer sends it back; robots stay where they are", (t) => {
+  const { stage, show, run, at } = office(t), asks = { b: { st: "waiting_user" as const, since: 0, job: null, others: [] } }; show([], false); const w = at("b")!, own = w.at; assert.ok(own.desk);
+  show([], true, { st: asks }); assert.ok(w.path && w.at.ask); run(20); assert.ok(!w.path && w.x === w.at.x); assert.equal(stage.player, undefined, "it doesn't play");
+  show([]); assert.ok(w.path && w.at === own); run(20); assert.ok(!w.path && w.x === own.x);
+  stage.calm = true; show([], true, { st: asks }); assert.ok(!w.path && w.at.ask && w.x === w.at.x, "with less motion it is there already"); stage.calm = false;
+  for (const cast of ["robots", "none"] as const) { stage.cast = cast; show([], true, { st: asks }); assert.ok(!w.path && w.at === own, cast); }
 });

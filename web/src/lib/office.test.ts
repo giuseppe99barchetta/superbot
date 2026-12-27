@@ -192,6 +192,15 @@ test("rooms and desks come from the name; nobody is left out, nobody moves for n
   const later = places(team, { ...idle, Engineer: { ...idle.Engineer, since: T - 601_000 } }, seat, sofa, first, T);
   assert.deepEqual([later.Reviewer, later.Engineer], [sofa[0], sofa[1]]);
 });
+test("who asks you something goes in front of your desk: the three who have waited longest, and the next one when a place is free", () => {
+  for (const kind of ["wide", "tall"] as const) for (const staffed of [false, true]) {
+    const { seats, spots } = build(kind, staffed), front = spots.filter((s) => s.ask), team = ["a", "b", "c", "d"].map((id) => bot({ id, name: "Developer" })), seat = seating(team, seats), asked: Record<string, number> = { a: 1, b: 4, c: 3, d: 2 };
+    const go = (asks: string[], was: Record<string, Place> = {}) => places(team, Object.fromEntries(team.map((b) => [b.id, { st: asks.includes(b.id) ? "waiting_user" : "thinking", since: T, job: null, others: [], cards: asks.includes(b.id) ? [9, asked[b.id]] : [] } as Status])), seat, spots, was, T);
+    assert.equal(front.length, 3); const all = go(["a", "b", "c", "d"]); assert.deepEqual([all.b, new Set([all.a, all.c, all.d])], [seat.b, new Set(front)], "the newest waits at its own desk");
+    const next = go(["b", "c", "d"], all); assert.deepEqual([next.a, next.b, next.c, next.d], [seat.a, all.a, all.c, all.d], "answered, it goes back; who was there doesn't move");
+    assert.ok(Object.values(go([], next)).every((p) => !p.ask));
+  }
+});
 test("10 Bots and 5 more people: everybody has a desk of their own, and a Bot never gives its up", () => {
   const names = ["SuperBot", "Architect", "Developer", "Reviewer", "Designer", "SysAdmin", "Home", "Research", "Business", "Personal"], bots = names.map((name, i) => bot({ id: name, name, primary: !i })), more = ["Developer", "Developer", "Reviewer", "Architect", "SuperBot"].map((of, i) => ({ ...bots.find((b) => b.id === of)!, id: `${of}#${i + 2}`, of, place: i + 2 }));
   for (const kind of ["wide", "tall"] as const) {
@@ -299,7 +308,7 @@ test("the full staff: a dismissed failure moves nobody's job, a folder leaves fr
 test("the full staff has the usual rooms, with a desk for who works, places to rest for the others and a free way to them", () => {
   for (const kind of ["wide", "tall"] as const) {
     const map = build(kind, true), usual = build(kind), rest = map.spots.filter((p) => p.room === "lounge" || p.room === "open"), all = [...map.seats, ...map.spots]; assert.deepEqual([map.w, map.rooms.length], [usual.w, 9]); assert.ok(map.seats.length >= DESKS && rest.length >= RESTS, `${kind}: ${map.seats.length} desks, ${rest.length} places`);
-    for (const s of map.seats) { const r = map.rooms.find((q) => q.id === s.room)!; assert.ok(s.desk >= r.X && s.desk + 44 <= r.X + r.W && s.top + 21 < map.aisles[r.band]); assert.ok(!map.spots.some((p) => p.band === s.band && Math.abs(p.x - s.desk - 22) < 36 && Math.abs(p.y - s.y) < 60 && p.room === s.room), `${kind}: nobody rests at a desk`); }
+    for (const s of map.seats) { const r = map.rooms.find((q) => q.id === s.room)!; assert.ok(s.desk >= r.X && s.desk + 44 <= r.X + r.W && s.top + 21 < map.aisles[r.band]); assert.ok(!map.spots.some((p) => !p.ask && p.band === s.band && Math.abs(p.x - s.desk - 22) < 36 && Math.abs(p.y - s.y) < 60 && p.room === s.room), `${kind}: nobody rests at a desk`); }
     for (const a of rest) { const r = map.rooms.find((q) => q.id === a.room)!; assert.ok(a.x - 16 >= r.X && a.x + 16 <= r.X + r.W && a.y < map.aisles[a.band]); if (a.room === "open") for (const b of rest) assert.ok(a === b || b.room !== "open" || Math.abs(a.x - b.x) >= 48 || Math.abs(a.y - b.y) >= 40, `${kind}: ${a.x} and ${b.x}`); }
     for (const a of all) for (const [x, y] of route(map, a, map.seats[0])) assert.ok(x >= 0 && x <= map.w && y > 0 && y < map.h);
     map.doors.forEach((l, i) => l.forEach((x) => { assert.ok(!map.seats.some((s) => s.band === i + 1 && s.desk < x + 12 && s.desk + 44 > x - 12), `${kind}: a door comes down on a desk`); assert.ok(!map.spots.some((p) => p.room === "open" && p.band === i + 1 && Math.abs(p.x - x) < 22), `${kind}: or on who rests`); }));
@@ -318,7 +327,7 @@ test("the full staff: who rests is in the lounge or in the open space, never at 
   const lots = Array.from({ length: 20 }, (_, i) => bot({ id: `m${i}` })); assert.equal(staff(lots, data(lots, [], { staff: 3 })).people.length, 20, "the Bots come first");
 });
 test("the full staff: who has a job gets a desk before who failed, whose failure the Bot then tells; and who is not in here comes by car", () => {
-  const M = 60_000, bots = [...TEN, ...["Translator", "Support", "Archivist", "Tester", "Writer"].map((id) => bot({ id, name: id }))], job = (id: number, of: string, o: Partial<Task> = {}) => task({ id, bot: of, startedAt: T - 9 * M + id, ...o }), failed = (own: Partial<Task>) => [job(1, "SuperBot", own), job(2, "SuperBot", { status: "failed", finishedAt: T - 3 * M, error: "No" })];
+  const M = 60_000, bots = [...TEN, ...["Translator", "Support", "Tester", "Writer"].map((id) => bot({ id, name: id }))], job = (id: number, of: string, o: Partial<Task> = {}) => task({ id, bot: of, startedAt: T - 9 * M + id, ...o }), failed = (own: Partial<Task>) => [job(1, "SuperBot", own), job(2, "SuperBot", { status: "failed", finishedAt: T - 3 * M, error: "No" })];
   const see = (tasks: Task[]) => { const l = bots.map((b) => ({ ...b, active: tasks.filter((t) => t.bot === b.id && t.status === "running").length })), v = staff(l, data(l, tasks, { staff: 3 })); return { ...v, ids: v.people.filter((x) => x.of && !x.stays).map((x) => x.id) }; };
   const three = [3, 4, 5].map((id) => job(id, "Writer")), over = { status: "done" as const, finishedAt: T - 8 * M };
   for (const [own, says] of [[{}, (s: Status) => s.st === "thinking" && s.others[0] === "error"], [over, (s: Status) => s.st === "error" && s.error === "No"]] as const) {

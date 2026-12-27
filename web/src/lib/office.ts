@@ -61,7 +61,7 @@ export type Body = Bot & { of?: string; /** Which one more it is, from 2. It has
 /** The job (its key) of each person of a Bot, the Bot itself first. */
 export type Crew = Record<string, (string | null)[]>;
 /** In the smaller of the two layouts, so a phone and a wide window show the same people: desks, and with the full staff places to rest. */
-export const DESKS = 17, RESTS = 16;
+export const DESKS = 16, RESTS = 16;
 
 /** The order in which jobs began. Two of the same millisecond always in the same order, whatever list they come from. */
 const begun = (x: Job, y: Job) => (x.start ?? 0) - (y.start ?? 0) || x.key.localeCompare(y.key, "en", { numeric: true });
@@ -262,7 +262,9 @@ export function places(bots: Body[], st: Record<string, Status>, seat: Record<st
   const after = (b: Body) => (b.of ? UP_AFTER : LOUNGE_AFTER), missed = (b: Body) => was[b.id] === seat[b.id] && (st[b.id].since ?? 0) < t - after(b) - 60_000; // the lounge was full when its time came: it doesn't get up because somebody else left
   // The four chairs are for who waits for another Bot. A meeting has the table for itself: its two ends and the middle, so no name covers a face.
   const chairs = spots.filter((x) => x.room === "meeting"), lounge = spots.filter((x) => x.room === "lounge" || x.room === "open"), sits = (b: Bot) => st[b.id].st === "speaking" || st[b.id].st === "meeting", met = bots.some(sits);
-  const wants = (b: Body): Place[] => (sits(b) ? chairs.slice(2) : st[b.id].st === "waiting_agent" ? (met ? [] : chairs.slice(0, 4)) : !seat[b.id] || (st[b.id].st === "idle" && (st[b.id].since ?? 0) < t - after(b) && !missed(b)) ? lounge : []);
+  // In front of your desk: who has waited for your answer the longest, by the number of the question: its time isn't known at once. The others wait at their own.
+  const front = spots.filter((x) => x.ask), oldest = (b: Body) => Math.min(...(st[b.id].cards ?? [])), asks = bots.filter((b) => st[b.id].st === "waiting_user").sort((x, y) => oldest(x) - oldest(y) || 0 /* both without a number */).slice(0, front.length);
+  const wants = (b: Body): Place[] => (asks.includes(b) ? front : sits(b) ? chairs.slice(2) : st[b.id].st === "waiting_agent" ? (met ? [] : chairs.slice(0, 4)) : !seat[b.id] || (st[b.id].st === "idle" && (st[b.id].since ?? 0) < t - after(b) && !missed(b)) ? lounge : []);
   for (const b of bots) if (wants(b).includes(was[b.id])) { out[b.id] = was[b.id]; taken.add(was[b.id]); }
   for (const b of bots) if (!out[b.id]) { const s = wants(b).find((x) => !taken.has(x)); if (s) taken.add(s); out[b.id] = s ?? seat[b.id] ?? lounge.at(-1) ?? spots.at(-1)!; }
   return out;

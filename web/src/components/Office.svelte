@@ -10,6 +10,7 @@
   import { absence, due, eats, MEAL, things, tightest, trophy, type Update } from "../lib/officethings.ts";
   import { flow, threadOf } from "../lib/officeflow.ts";
 import { past, periods, type Past } from "../lib/replay.ts";
+  import { groups } from "../lib/pending.ts";
   import { health } from "../lib/health.svelte.ts";
   import { sign } from "../lib/officeart.ts";
   import { EDGE, ROOMS, type Building, type Seat } from "../lib/officemap.ts";
@@ -92,8 +93,10 @@ import { past, periods, type Past } from "../lib/replay.ts";
   // The cats, if they are on. They eat for a while after the feeder told a meal, and for no other reason.
   const cats = $derived.by(() => { void clock; return !store.officeCats ? null : eats(store.feeder, Date.now()) ? "eat" : "rest"; });
   $effect(() => { if (cats !== "eat") return; const timer = setTimeout(refresh, Math.max(0, store.feeder!.at! + MEAL - Date.now()) + 50); return () => clearTimeout(timer); });
+  // You at your desk: what waits for your answer, and what is to do. Not looking back, nor on a wall: then nobody sits there.
+  const you = $derived(view && !view.past && !wall ? { look: store.officeMe, asks: store.oldest.map((c) => store.bot(c.botId)?.color ?? "#6a6577"), todo: groups(store.pending?.items ?? [], view.d.t).todo.length } : null);
   // The things that say something true (ADR 0030): from what the app reads anyway, and the routines, read again when one is due.
-  const about = $derived(view ? things(view, { board: !!store.board, health: offline ? null : health.data, limits: store.limits, plans: store.plans, meeting: met?.m, update, cats: cats ? { feeder: store.feeder, eat: cats === "eat" } : undefined }) : []);
+  const about = $derived(view ? things(view, { board: !!store.board, health: offline ? null : health.data, limits: store.limits, plans: store.plans, meeting: met?.m, update, cats: cats ? { feeder: store.feeder, eat: cats === "eat" } : undefined, you: { name: store.me.name.trim().split(/\s+/)[0] || "You", asks: store.cards.length } }) : []);
   const pinned = $derived(about.find((x) => x.id === "#queue")?.rows.map((r) => view!.d.bots.find((b) => b.id === view!.d.tasks.find((k) => k.id === r.task)?.bot)?.color ?? "#6a6577") ?? []);
   const mail = $derived(view && !view.past && !wall ? view.bots.filter((b) => b.unread).map((b) => b.id) : []); // looking back: what was unread then isn't kept
   // The request you follow: its people stay lit, the others fade, and the lines are its own.
@@ -164,9 +167,9 @@ import { past, periods, type Past } from "../lib/replay.ts";
     for (const w of stage?.who.values() ?? []) {
       const el = li[w.b.id], down = !!w.path || !w.at.desk;
       if (!el) continue;
-      for (const [k, v] of [["--x", w.x + EDGE], ["--y", w.y + EDGE], ["--drop", down ? 1 + (small && !w.path ? w.at.low ?? 0 : 0) : tiny && map!.seats.indexOf(w.at as Seat) % 2 > 0 /* two rows of names where the next ones would touch */ ? 14 + (plan ? 18 / cam.s /* as high as a name is on the screen */ : 15) : 14], ["--lift", w.at.lift ?? 0]] as const) el.style.setProperty(k, String(v));
+      for (const [k, v] of [["--x", w.x + EDGE], ["--y", w.y + EDGE], ["--drop", down ? 1 + ((small || w.at.ask) && !w.path ? w.at.low ?? 0 : 0) : tiny && map!.seats.indexOf(w.at as Seat) % 2 > 0 /* two rows of names where the next ones would touch */ ? 14 + (plan ? 18 / cam.s /* as high as a name is on the screen */ : 15) : 14], ["--lift", w.at.lift ?? 0]] as const) el.style.setProperty(k, String(v));
       el.toggleAttribute("data-quiet", !!w.b.stays); // the pointer, the focus and a tap show it
-       el.toggleAttribute("data-spot", !w.at.desk); el.toggleAttribute("data-walk", !!w.path); el.toggleAttribute("data-up", !!w.at.up && !w.path);
+       el.toggleAttribute("data-spot", !w.at.desk); el.toggleAttribute("data-ask", !!w.at.ask && !w.path); el.toggleAttribute("data-walk", !!w.path); el.toggleAttribute("data-up", !!w.at.up && !w.path);
     }
   }
   $effect(() => {
@@ -177,7 +180,7 @@ import { past, periods, type Past } from "../lib/replay.ts";
     box!.addEventListener("click", (e) => {
       const on = e.target as Element;
       if (wall) return leave(); // the button too: it has no click of its own
-      if (drag.moved() || !on.isConnected) return;
+      if ((e.detail && drag.moved()) /* the keyboard never drags */ || !on.isConnected) return;
       const bot = on.closest<HTMLElement>("li[data-id]");
       const room = map?.rooms.find((r) => r.id === on.closest<HTMLElement>("[data-room]")?.dataset.room);
       if (room) c.center(room.X + room.W / 2 + EDGE, room.Y + room.H / 2 + EDGE); // no need to drag (WCAG 2.5.7)
@@ -209,7 +212,7 @@ import { past, periods, type Past } from "../lib/replay.ts";
     Object.assign(stage, { still: held, calm: rests, links: lines || !!request, pick: request ? null : store.peek });
     if (!view) return;
     if (stage.cast !== store.cast) { stage.cast = store.cast; fresh = true; } // a change of characters is there at once
-    stage.set({ people: view.people, st: view.st, wires, team: glow, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past || wall ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, mail, season: store.officeTree ? season(view.d.t)?.look ?? null : null, trophy: trophy(miles, view.d.t), parcel: !wall && about.some((x) => x.id === "#update"), cats: view.past ? null : cats, past: !!view.past }, !fresh && (!view.past || view.past.walk));
+    stage.set({ people: view.people, st: view.st, wires, team: glow, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past || wall ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, mail, you, season: store.officeTree ? season(view.d.t)?.look ?? null : null, trophy: trophy(miles, view.d.t), parcel: !wall && about.some((x) => x.id === "#update"), cats: view.past ? null : cats, past: !!view.past }, !fresh && (!view.past || view.past.walk));
     // A passage is shown once, and only if it happened while you were looking.
     if (view.past) { if (view.past.walk && !fresh && view.d.t !== flown) for (const m of view.past.moves) { const way = passage(m, view.d.tasks, whose(view)); if (way) stage.fly(...way); } flown = view.d.t; }
     if (frozen || view.past) store.moved = [];
@@ -372,7 +375,7 @@ import { past, periods, type Past } from "../lib/replay.ts";
     {#if view?.past}<p class="of-past"><Icon name="retry" /><b>Replay</b><span>{view.past.name}</span></p>{/if}
     {#if view?.night}<p class="of-shift"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M5 0h4v1H7v1H6v1H5v5h1v1h1v1h5v1h-1v1H4v-1H3v-1H2V9H1V4h1V3h1V2h1V1h1z" /></svg><b>Night Shift</b><span>{view.night.title}</span></p>{/if}
     {#if !replay}<button type="button" class="btn of-back" id="of-back" aria-label={store.awayFrom ? "While you were away" : "Replay"} title={store.awayFrom ? "While you were away" : "Replay the day"} disabled={!seen} onclick={() => (replay = true)}><Icon name="retry" /><span>{store.awayFrom ? "While you were away" : "Replay"}</span></button>{/if}
-    {#if need.length}<button type="button" class="btn of-need" onclick={() => next(need)}><span class="dot" aria-hidden="true"></span><span>{need.length} need{need.length === 1 ? "s" : ""} you{#if then}<span class="now">{" "}now</span>{/if}</span></button>{/if}
+    {#if seen && store.cards.length}<button type="button" class="btn of-need" onclick={() => { if (replay) toLive(); store.openCard("#you"); }}><span class="dot" aria-hidden="true"></span><span>{store.cards.length} need{store.cards.length === 1 ? "s" : ""} you{#if then}<span class="now">{" "}now</span>{/if}</span></button>{/if}
     {#if failed.length}<button type="button" class="btn of-need" title="Failed in the last 24 hours" onclick={() => next(fell)}><span class="dot" data-fail aria-hidden="true"></span><span>{failed.length} failed</span></button>{/if}
     {#if map?.kind === "wide"}{@render tools()}{/if}
     {#if chips}<div class="of-projects" role="group" aria-label="Projects at work">
@@ -496,7 +499,12 @@ import { past, periods, type Past } from "../lib/replay.ts";
   @media (hover: hover) { .thing:hover .tag { opacity: 1; pointer-events: auto; } } /* after a tap a finger would still "hover" */
   .mute .thing:not([aria-expanded="true"], [data-alert]) .tag { opacity: 0; pointer-events: none; }
   .thing[data-alert="high"] .tag { background: var(--amber); } .thing[data-alert="full"] .tag { color: var(--paper); background: var(--red); }
+  /* Your desk: your name is always there, over your head, and goes with the other names. */
+  li[data-thing="#you"] .tag { top: auto; bottom: calc(100% + 2px); padding-inline: 7px; max-width: 32ch; } .of-stage:not([data-nameless]) li[data-thing="#you"] .thing .tag { opacity: 1; }
   @media (pointer: coarse) { .thing { min-width: 44px; min-height: 44px; } }
+  /* In front of it the folder and the amber name say it: a bubble would cover the desk. */
+  li:global([data-ask]) .bub-wrap { width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } li:global([data-ask]) .bot:not([aria-expanded="true"]) .nm { color: var(--ink); background: var(--amber); }
+  @container stage (max-width: 620px) { li:global([data-ask]) .bot:not(:focus-visible, [aria-expanded="true"]) .nm { width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); } } /* on a phone they would cover the sign of the room below: the card says who */
   .of-sign { padding: 1px 7px; border-radius: 0 0 5px 0; font-size: var(--t-xs); font-weight: var(--w-med); line-height: 16px; white-space: nowrap; color: var(--chalk); background: var(--wall); cursor: pointer; }
   .of-sign::after { content: ""; position: absolute; inset: -4px; } @media (pointer: coarse) { .of-sign::after { inset: -13px; } }
   .of-tools { position: absolute; left: 50%; bottom: max(14px, env(safe-area-inset-bottom)); translate: -50% 0; display: flex; gap: 2px; padding: 4px; border-radius: var(--r-md); background: var(--bg-raised); box-shadow: var(--float); cursor: default; }

@@ -1,6 +1,6 @@
 // The only file of the Office (ADR 0030) that touches the canvas and time. It draws the whole office at 1:1; pan and zoom are CSS, so moving the view draws nothing.
 // Frames per second: 30 while somebody walks or a drone flies, 16 while a cat runs, 8 while one only walks or somebody works, 4 while a cat eats, plays or the like, 2 with everybody idle, 0 when hidden, asleep, offline or saving power.
-import { cached, canvas, car, cat, cup, drone, envelope, FEET, folder, furn, game, grid, heart, mix, NAPS, person, robot, screen, solid, sprite, toy, TOYS, type Arms, type Eyes, type Face, type Nap, type Paint, type Pic, type Pose } from "./officeart.ts";
+import { cached, canvas, car, cat, cup, drone, envelope, FEET, folder, furn, game, grid, heart, mix, NAPS, person, robot, screen, solid, sprite, toy, TOYS, type Arms, type Eyes, type Face, type Look as Wears, type Nap, type Paint, type Pic, type Pose } from "./officeart.ts";
 import { boardOf, build, EDGE, nooks, paintBuilding, paintWindow, route, sag, sizeOf, sofaBed, strung, trees, windowsOf, type Building, type Kind, type Light, type Place, type Seat } from "./officemap.ts";
 import { bulb, BULB, DECOR, outside, type Look, type Shine } from "./officeseason.ts";
 import { deptOf, places, resting, seating, type Link, type Body, type State, type Status } from "./office.ts";
@@ -54,7 +54,7 @@ const far = (c: { x: number; y: number }, p: { x: number; y: number }) => Math.h
 const some = <T>(l: readonly T[]): T => l[Math.floor(Math.random() * l.length)];
 const PETS = new Set(["cushion", "feeder", "tree"]);
 interface Flight { a: Walker; b: Walker; color: string; t: number }
-export interface Scene { people: Body[]; st: Record<string, Status>; wires: Link[]; /** Who has the request you follow, or will: the others fade. */ team?: Set<string>; /** The Bot on Night Shift. */ night: string | null; light: Light; t: number; /** What the battery and the board show: the part left (null: not known), and the colour of who each waiting job is for. */ quota: number | null; queue: string[]; /** Who wrote to you, and you haven't read it. */ mail: string[]; /** What the office is decorated for. */ season: Look | null; /** One stands on the bookcase. */ trophy?: boolean; /** The cats, if they are on: they eat only while a real feeder's meal is just given. */ cats?: "rest" | "eat" | null; /** An update waits to be installed: its parcel is there. */ parcel?: boolean; /** Looking back: a moment lasts less than the way from the car to a desk, so nobody comes or goes on foot. */ past?: boolean }
+export interface Scene { people: Body[]; st: Record<string, Status>; wires: Link[]; /** Who has the request you follow, or will: the others fade. */ team?: Set<string>; /** The Bot on Night Shift. */ night: string | null; light: Light; t: number; /** What the battery and the board show: the part left (null: not known), and the colour of who each waiting job is for. */ quota: number | null; queue: string[]; /** You at your desk: how you look, the colour of who asks each question, how many things are to do. null, or left out: nobody sits there. */ you?: { look: Wears; asks: string[]; todo: number } | null; /** Who wrote to you, and you haven't read it. */ mail: string[]; /** What the office is decorated for. */ season: Look | null; /** One stands on the bookcase. */ trophy?: boolean; /** The cats, if they are on: they eat only while a real feeder's meal is just given. */ cats?: "rest" | "eat" | null; /** An update waits to be installed: its parcel is there. */ parcel?: boolean; /** Looking back: a moment lasts less than the way from the car to a desk, so nobody comes or goes on foot. */ past?: boolean }
 
 export class Stage {
   map!: Building;
@@ -103,7 +103,7 @@ export class Stage {
       Object.assign(w, feet ? { path: route(this.map, w.path ? { x: w.x, y: w.y, band: w.band } : w.at, to) } : { x: to.x, y: to.y }, { at: to, band: to.band });
     });
     this.#pets(walk);
-    const key = JSON.stringify([this.cast, s.light, s.night, Math.ceil((s.quota ?? 0) * 8), s.queue, s.mail, s.season, s.trophy, s.parcel, s.cats, s.wires, [...s.team ?? "*"], this.calm, this.links, this.pick, s.people.map((b) => [b.id, b.name, b.color, b.shape, b.look, b.primary, s.st[b.id].st, s.st[b.id].on, this.#at[b.id].x, this.#at[b.id].y])]);
+    const key = JSON.stringify([this.cast, s.light, s.night, Math.ceil((s.quota ?? 0) * 8), s.queue, s.mail, s.you, s.season, s.trophy, s.parcel, s.cats, s.wires, [...s.team ?? "*"], this.calm, this.links, this.pick, s.people.map((b) => [b.id, b.name, b.color, b.shape, b.look, b.primary, s.st[b.id].st, s.st[b.id].on, this.#at[b.id].x, this.#at[b.id].y])]);
     if (key !== this.#key) { this.#key = key; this.kick(); }
     this.#onmove();
   }
@@ -220,7 +220,7 @@ export class Stage {
     if (moved) this.#onmove();
   }
   #st = (w: Walker): State => this.#s!.st[w.b.id]?.st ?? "idle";
-  /** Who plays at the arcade: at rest, and there already. Its place is the only one that is turned away. */
+  /** Who plays at the arcade: at rest, and there already. Who asks you something is turned away too, but not at rest. */
   get player() { return [...this.who.values()].find((w) => w.at.spot && w.at.face === "back" && !w.path && this.#st(w) === "idle"); }
   /** At rest, and a cat beside it. */
   #stroked = (w: Walker) => this.cats.some((c) => c.to.pal === w && c.does === "pet" && !c.path);
@@ -250,8 +250,9 @@ export class Stage {
     const stands = map.things.filter((t) => (t.is !== "#update" || s.parcel) && (s.cats || !PETS.has(t.name)) && (!t.seat || owner.has(t.seat))).map((t) => this.#stand(t)), step = this.calm ? 12 : beat >> 2; // calm: a moment with something in every window
     const board = boardOf(map.rooms.find((q) => q.id === "meeting")!), left = Math.ceil((s.quota ?? 0) * 8);
     s.queue.slice(0, 10).forEach((c, i) => { const x = board.x + 5 + (i % 5) * 13, y = board.y + (i > 4 ? 2 : 9); r(x, y, 10, 6, "#b9b4c2"); r(x, y, 10, 5, c); }); // the lower row first: on a phone the room's sign covers the other
-    for (const { t, img, x, y } of stands) all.push({ y, f: () => { r(x + 2, y - 1, img.width - 4, 2, "#1b182430"); put(img, x, y - img.height); if (t.is === "#quota") r(t.x + 5, t.y - 4 - left, 8, left, left > 2 ? "#7fe3f2" : left > 1 ? "#ffc55c" : "#ff6b6b"); if (t.name === "feeder" && s.cats === "eat") for (const b of [2, 24]) { r(x + b, y - 6, 8, 2, "#b9773f"); r(x + b + 2, y - 6, 2, 1, "#e0a066"); } if (t.seat) this.#desk(t.seat, owner.get(t.seat)!, lit, beat, put, r); } });
+    for (const { t, img, x, y } of stands) all.push({ y, f: () => { r(x + 2, y - 1, img.width - 4, 2, "#1b182430"); put(img, x, y - img.height); if (t.is === "#quota") r(t.x + 5, t.y - 4 - left, 8, left, left > 2 ? "#7fe3f2" : left > 1 ? "#ffc55c" : "#ff6b6b"); if (t.name === "feeder" && s.cats === "eat") for (const b of [2, 24]) { r(x + b, y - 6, 8, 2, "#b9773f"); r(x + b + 2, y - 6, 2, 1, "#e0a066"); } if (t.is === "#you") this.#yours(t, put, r); if (t.seat) this.#desk(t.seat, owner.get(t.seat)!, lit, beat, put, r); } });
     for (const seat of map.seats) { const w = owner.get(seat); if (w && this.cast !== "none" && (w.at !== seat || w.path)) all.push({ y: seat.y - 1, f: () => put(furn("chair"), seat.x - 9, seat.y - 19) }); }
+    if (s.you && this.cast !== "none") { const { x, y } = this.#you, me = this.cast === "people" ? person(s.you.look, { eyes: s.you.asks.length ? "" : "happy" }) : null; all.push({ y: y - 1, f: () => { put(furn("chair"), x - 9, y - 19); if (me) put(me, x - 16, y - FEET); } }); }
     for (const c of this.cars.values()) all.push({ y: c.y, f: () => { r(c.x - 18, c.y - 2, 36, 3, "#1b182455"); put(car(c.color, c.out && !!c.path), c.x - 20, c.y - 19); } });
     if (s.cats) for (const t of this.#toys) { const on = this.cats.some((c) => c.to.toy === t && !c.path), k = on ? (beat >> 1) % 4 : 0; all.push({ y: t.at.y + 5, f: () => put(this.#under(toy(t.name, k % 2), t.at.x - 20 - [0, 1, 3, 1][k], t.at.y - 7, walkers), t.at.x - 20 - [0, 1, 3, 1][k], t.at.y - 7) }); }
     this.cats.forEach((c, i) => { const does = !c.path ? c.does : c.pace === RUN ? "run" : "walk", goes = c.path?.find(([x]) => Math.abs(x - c.x) > 0.5), flip = goes ? goes[0] > c.x : does === "eat" && !i; // the first one eats from the left
@@ -333,12 +334,23 @@ export class Stage {
     mine.slice(0, 3).forEach((l, i) => put(folder(l.next ? "#cfcad6" : this.who.get(l.from)!.b.color, l.next), s.desk + 29 - i * 3, s.top + 1 - i * 2));
     if (st === "waiting_user" && here) { r(s.desk + 1, s.top - 4, 5, 5, "#8c5a1c"); r(s.desk + 2, s.top - 5, 3, 5, beat % 8 < 5 ? "#ffc55c" : "#c98a2c"); }
   }
+  /** Where you sit. */
+  get #you() { const t = this.map.things.find((t) => t.is === "#you")!; return { x: t.x + 22, y: t.y - 14 }; }
+  /** Your desk: a gold edge, a lamp, the tray of what is to do, and a folder for each question, in the colour of who asks. */
+  #yours({ x, y: foot }: { x: number; y: number }, put: Put, r: Paint) {
+    const y = foot - 21, { asks = [], todo = 0 } = this.#s!.you ?? {};
+    r(x + 3, y + 11, 38, 3, "#d9a441"); r(x + 3, y + 13, 38, 1, "#1b182433");
+    r(x + 5, y - 9, 6, 3, "#2f6b52"); r(x + 4, y - 7, 8, 2, "#3f8a69"); r(x + 7, y - 5, 2, 6, "#d9a441"); r(x + 5, y + 1, 6, 1, "#8a6420");
+    if (todo) { r(x + 14, y + 2, 13, 6, "#6a5a48"); for (let i = 0; i < Math.min(3, todo); i++) r(x + 15, y + 5 - i * 2, 11, 2, i % 2 ? "#fffdf7" : "#e9e2d4"); }
+    asks.slice(0, 3).forEach((c, i) => put(folder(c, false), x + 29 - i, y + 1 - i * 3));
+  }
   /** Small things in the air. Idle: grey z, no sign. The others belong to a real state. */
   #air(w: Walker, beat: number, r: Paint) {
     if (w.path || this.cast !== "people" || this.#stroked(w)) return;
     const s = this.#st(w), x = Math.round(w.x), y = Math.round(w.y), b = (beat + w.i * 5) % 24;
     const z = (px: number, py: number, n: number, c: string) => { r(px, py, n, 1, c); for (let i = 1; i < n - 1; i++) r(px + n - 1 - i, py + i, 1, 1, c); r(px, py + n - 1, n, 1, c); };
     if (s === "idle" && !w.at.mug && w.at.face !== "back") { const k = b >> 3; z(x + 9, y - 33 - k, 3, "#8d8899"); if (k) z(x + 13, y - 38 - k, 4, "#aaa5b5"); }
+    if (s === "waiting_user" && w.at.ask) this.#g.drawImage(folder(w.b.color, false), x + 6, y - 15);
     if (s === "completed") for (let i = 0; i < 6; i++) { const k = (b + i * 4) % 12; r(x - 14 + i * 5, y - 40 + k, 2, 2, ["#ffc55c", "#7fe3f2", "#ff8fb4"][i % 3]); }
     if (s === "error") for (let i = 0; i < 3; i++) { const k = (b + i * 8) % 24; r(x - 4 + i * 3 + (k >> 3), y - 36 - (k >> 1), 3 + (k >> 3), 3, k > 16 ? "#8d889966" : "#6a6577"); }
     if (s === "limited") { r(x - 18, y - 6, 8, 1, "#2b2838"); r(x - 19, y - 11, 3, 5, "#f4f1f7"); r(x - 18, y - 9, 1, 2, "#ffc55c"); }
@@ -348,7 +360,7 @@ export class Stage {
     if (s === "reading") { r(x - 13, y - 14, 10, 7, "#fffdf7"); r(x - 8, y - 14, 1, 7, "#b9b4c2"); for (let i = 0; i < 2; i++) { r(x - 12, y - 12 + i * 2, 3, 1, "#9db0c0"); r(x - 6, y - 12 + i * 2, 2, 1, "#9db0c0"); } }
   }
   #night(owner: Map<Seat, Walker>, dark: string) {
-    const m = this.#g, on = [...owner].filter(([s, w]) => w.at === s && !w.path && !resting(this.#st(w))), busy = new Set([...this.who.values()].filter((w) => !w.path && !resting(this.#st(w))).map((w) => w.at.room)), key = JSON.stringify([dark, this.#s!.season, [...busy], on.map(([s, w]) => [s.x, s.y, this.#st(w)])]);
+    const m = this.#g, on = [...owner].filter(([s, w]) => w.at === s && !w.path && !resting(this.#st(w))), busy = new Set([...this.who.values()].filter((w) => !w.path && !resting(this.#st(w))).map((w) => w.at.room)), key = JSON.stringify([dark, this.#s!.season, !!this.#s!.you, [...busy], on.map(([s, w]) => [s.x, s.y, this.#st(w)])]);
     if (key !== this.#shaded) { this.#shaded = key; this.#lamps(on, busy, dark); }
     m.setTransform(1, 0, 0, 1, 0, 0); m.globalCompositeOperation = "multiply"; m.drawImage(this.#shade, 0, 0); m.globalCompositeOperation = "destination-in"; m.drawImage(this.#back.img!, 0, 0); m.globalCompositeOperation = "source-over"; m.translate(EDGE, EDGE);
   }
@@ -364,6 +376,7 @@ export class Stage {
       if (!dressed || (!big && !on.length)) continue;
       g.save(); g.beginPath(); g.rect(q.X, q.Y, q.W, q.H); g.clip(); g.drawImage(pool(rx, ry, glow), x + (img.width >> 1) - rx, y - (big ? 28 : 10) - ry); g.restore(); // not through the walls
     }
+    if (this.#s!.you) { const { x, y } = this.#you; g.drawImage(pool(44, 34, moon ? "#221c13" : "#101517"), x - 41, y - 41); }
     for (const [s, w] of on) {
       const st = this.#st(w), special: Partial<Record<State, string>> = { error: "#260d0d", waiting_user: "#241b08", limited: "#0c0c0c" };
       g.drawImage(pool(44, 34, special[st] ?? (moon ? "#221c13" : "#101517")), s.x - 32, s.top - 34);

@@ -436,6 +436,11 @@ export class Store {
   setOfficeProjects(on: boolean) { this.officeProjects = on; ls.set("officeProjects", on ? "on" : null); }
   officeCats = $state(ls.get("officeCats") === "on");
   setOfficeCats(on: boolean) { this.officeCats = on; ls.set("officeCats", on ? "on" : null); }
+  /** How you look at your desk there; null: not chosen. */
+  officeLook = $state(ls.get("officeLook"));
+  setOfficeLook(look: string | null) { this.officeLook = look; ls.set("officeLook", look); }
+  /** Who sits there. The colour is of no Bot by default, and no Bot has that id. */
+  get officeMe() { return { id: "#you", color: "#3f5d8a", shape: "square", look: this.officeLook }; }
   officeSounds = $state(ls.get("officeSounds") === "on");
   setOfficeSounds(on: boolean) { this.officeSounds = on; ls.set("officeSounds", on ? "on" : null); }
   setTaskAlerts(on:boolean) { this.taskAlerts=on; ls.set("taskAlerts",on?"on":null); }
@@ -527,6 +532,8 @@ export class Store {
   /** Every card that waits for the user, from every Bot: soonest to expire first. */
   cards = $derived<Card[]>(this.bots.flatMap((b) => (b.pending ?? []).map((c) => ({ ...c, botId: b.id })))
     .sort((x, y) => (x.expiresAt ?? Infinity) - (y.expiresAt ?? Infinity) || x.id - y.id));
+  /** The same, the one that has waited longest first. */
+  oldest = $derived([...this.cards].sort((x, y) => x.id - y.id));
   running = $derived(this.bots.reduce((n, b) => n + b.active, 0));
   /** Bots with something unread or waiting for an answer: the tab title and favicon. */
   attentionCount = $derived(this.bots.filter((b) => !this.isRead(b) || ["wait", "err"].includes(botState(b))).length);
@@ -675,7 +682,7 @@ export class Store {
         break;
       case "page": this.pageRev++; break;
       case "projects": this.refresh(this.fetchProjects); break;
-      case "pending": if (this.view === "bridge") this.refresh(this.fetchPending); break;
+      case "pending": if (this.showsDay()) this.refresh(this.fetchPending); break;
       case "threads": this.#regroup(e.moved); break;
       case "session": this.checkSession(); break; // someone logged out: maybe this browser
 
@@ -755,8 +762,7 @@ export class Store {
         const ids = state.bots.map((b) => b.id).filter((id) => this.messages[id] || id === this.activeId);
         if (this.panel === "details" && state.bots.some((b) => b.id === this.details.bot)) { await this.fetchTasks(); await this.fetchRoutines(); }
         if (this.showsDay() || this.view === "workspace") await this.fetchBoard();
-        if (this.showsDay()) await this.fetchDay();
-        if (this.view === "bridge") await this.fetchPending();
+        if (this.showsDay()) { await this.fetchDay(); await this.fetchPending(); }
         if (this.showsNight()) await this.fetchNight();
         const [lists] = await Promise.all([Promise.all(ids.map((id) => api.getMessages(id, this.past[id]?.from))), this.fetchThreads(), this.fetchProjects(), this.fetchOnly().catch(() => {})]);
         this.me = state.me;
@@ -1680,7 +1686,7 @@ export class Store {
   };
   #plansRead = 0;
   /** What the Office needs when it opens; after that the updates keep it. */
-  async loadOffice() { this.moved = []; void this.fetchPlans(); await Promise.all([this.loadBoard(), this.loadDay(), this.loadNight()]); }
+  async loadOffice() { this.moved = []; void this.fetchPlans(); void this.loadPending(); await Promise.all([this.loadBoard(), this.loadDay(), this.loadNight()]); }
   /** Stops the job that runs and leaves night work off. */
   async stopNight() {
     try { await api.putSettings({ night_mode: 0 }); } catch (err) { this.toast(`Couldn't stop night work: ${message(err)}`); return false; }
