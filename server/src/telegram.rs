@@ -804,10 +804,11 @@ async fn commands_loop(app: Arc<App>, tg: Tg) {
     }
 }
 
-/// An approval card as text. One tap answers it here, so it says when a yes covers more than one step.
+/// An approval card as text: its title whole, server paths too, or the user would approve what they can't read.
+/// One tap answers it here, so it says when a yes covers more than one step.
 fn approval_text(who: &str, q: &Value) -> String {
     let work = if q["work"] == json!(true) { format!("\n\nApproval for the whole request: every Bot on it, for {} days. Only what is written here.", crate::db::WORK_DAYS) } else { String::new() };
-    format!("Approval needed{who}: {}{work}", card_text(q["title"].as_str().unwrap_or("")))
+    format!("Approval needed{who}: {}{work}", q["title"].as_str().unwrap_or(""))
 }
 
 /// /approvazioni: each pending approval, with the same buttons as when it arrived.
@@ -1073,7 +1074,7 @@ fn file_name(path: &str) -> &str {
     path.rsplit('/').find(|n| !n.is_empty()).unwrap_or("file")
 }
 
-/// A card's title or choice: the names of the files its "File path:" lines name, never the paths.
+/// The title or a choice of a card that is no approval (see `approval_text`): the names of the files its "File path:" lines name, never the paths.
 fn card_text(text: &str) -> String {
     let (kept, paths) = without_paths(text);
     [kept.as_str()].into_iter().filter(|t| !t.is_empty()).chain(paths.into_iter().map(file_name)).collect::<Vec<_>>().join("\n")
@@ -1082,7 +1083,7 @@ fn card_text(text: &str) -> String {
 /// What goes to Telegram for a Bot bubble, as HTML: answers to a request from Telegram, up to a
 /// day later, and approval cards, with buttons: all of them, or with the setting
 /// `telegram_approvals` off only those for a request from Telegram. The Bot's text is Markdown; the rest is ours.
-/// Answers to Telegram also send the files their "Send file:" lines name. Of the files its "File path:" lines name, only the names.
+/// Answers to Telegram also send the files their "Send file:" lines name. Of the files its "File path:" lines name, only the names, but in an approval's title.
 fn outgoing(app: &App, m: &Message, request: Option<&Message>) -> Option<(String, Option<Value>, Vec<String>)> {
     let q = m.question.as_ref();
     let approval = q.is_some_and(|q| q["approval"] == json!(true) && q["picked"].is_null());
@@ -1095,7 +1096,9 @@ fn outgoing(app: &App, m: &Message, request: Option<&Message>) -> Option<(String
     let bot = app.db.bot(&m.bot_id)?;
     let label = if bot.primary { String::new() } else { format!("[{}] ", bot.name) };
     let card = q.map(|q| {
-        let title = card_text(q["title"].as_str().unwrap_or(""));
+        let title = q["title"].as_str().unwrap_or("");
+        // Also one already answered: an approval's title is never shortened.
+        let title = if q["approval"] == json!(true) { title.to_string() } else { card_text(title) };
         if approval {
             approval_text("", q)
         } else {
@@ -1465,6 +1468,32 @@ pub(crate) mod tests {
         let m = app.db.add_message(&b.id, "bot", "", Some(&q), false, None);
         let Reply::Cards(c) = approvals(&app) else { panic!("cards") };
         assert!(whole(&app, &m) && c[1].0.contains("whole request: every Bot on it, for 3 days."));
+    }
+
+    #[test]
+    fn an_approval_shows_its_whole_title() {
+        let app = app("approval-whole");
+        let b = app.db.create_bot("Main", "#000", "circle", "pi", None, true);
+        let (asked, _) = answered(&app, "");
+        let card = |title: &str, picked: Value| {
+            let q = json!({ "title": title, "options": ["Approve", "Deny"], "approval": true, "expiresAt": now() + 60_000, "picked": picked });
+            app.db.add_message(&b.id, "bot", "", Some(&q), false, None)
+        };
+        let title = "Delete <b>&amp; 'it'?\nFile path: /srv/x/r.pdf\n- **File path:** `/srv/y/a & b.md`; rm -rf /srv/z";
+        let m = card(title, Value::Null);
+        let shown = html::plain(&outgoing(&app, &m, None).unwrap().0);
+        assert_eq!(shown, format!("Approval needed: {title}"));
+        let Reply::Cards(c) = approvals(&app) else { panic!("cards") };
+        assert_eq!(html::plain(&c[0].0), format!("Approval needed [Main]: {title}"));
+        // Answered in the app before it went out: no buttons, the same title.
+        let (text, buttons, _) = outgoing(&app, &card(title, json!(0)), Some(&asked)).unwrap();
+        assert!(buttons.is_none() && html::plain(&text).starts_with(title), "{text}");
+        // Longer than a message: every part fits, none of it is lost, and the buttons go with the last (`tg_queue`).
+        let long = format!("Run:\nFile path: /srv/x\n{}\nend", "a<b && c>d 😀 /srv/path; ".repeat(600));
+        let (text, buttons, _) = outgoing(&app, &card(&long, Value::Null), None).unwrap();
+        let parts = html::split(&text);
+        assert!(buttons.is_some() && parts.len() > 1 && parts.iter().all(|p| p.encode_utf16().count() <= 4096));
+        assert_eq!(parts.iter().map(|p| html::plain(p)).collect::<String>(), format!("Approval needed: {long}"));
     }
 
     #[test]
@@ -1840,10 +1869,6 @@ pub(crate) mod tests {
         let rows = buttons.unwrap();
         assert_eq!(rows["inline_keyboard"][0][0], json!({ "text": "1. r.pdf", "callback_data": format!("answer:{}:0", card.id) }));
         assert_eq!(rows["inline_keyboard"][1][0]["callback_data"], format!("answer:{}:1", card.id));
-        assert_eq!(approval_text("", &json!({ "title": "Send?\nFile path: /srv/x/r.pdf" })), "Approval needed: Send?\nr.pdf");
-        // The command of a routine shows whole, whatever is in it (see `approve_check`).
-        let cmd = "Command: : 'File path:/'; rm -rf ~/x; echo /date";
-        assert_eq!(approval_text("", &json!({ "title": format!("Run it:\n{cmd}") })), format!("Approval needed: Run it:\n{cmd}"));
         // No path of the server's.
         let other = "File path: below\nthe File path: /c";
         assert_eq!(without_paths(other), (other.into(), vec![]));
