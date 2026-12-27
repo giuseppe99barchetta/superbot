@@ -145,7 +145,7 @@ impl Adapter for Claude {
 
     /// Checked on 2.1.354: read when the tool in use ends, in the same turn; one that comes during the last answer starts another turn.
     fn note_line(&self, id: &str, text: &str) -> String {
-        line(&format!("(Note from the user while you work: {text})"), Some(id))
+        line(text, Some(id))
     }
 
     fn on_event(&mut self, e: &Value, out: &mut Vec<AgentEvent>) {
@@ -649,7 +649,7 @@ mod tests {
     fn a_line_is_one_line_whatever_the_text() {
         let l = c_line("a\nb \u{2028}\"c\u{2029}");
         assert!(l.ends_with("}\n") && l.matches(['\n', '\u{2028}', '\u{2029}']).count() == 1);
-        assert_eq!(serde_json::from_str::<Value>(&l).unwrap()["message"]["content"], "(Note from the user while you work: a\nb \u{2028}\"c\u{2029})");
+        assert_eq!(serde_json::from_str::<Value>(&l).unwrap()["message"]["content"], "a\nb \u{2028}\"c\u{2029}");
     }
 
     fn c_line(text: &str) -> String {

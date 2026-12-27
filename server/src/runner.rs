@@ -161,6 +161,8 @@ const HIDDEN: &str = "not shown: it may hold a secret";
 const DELETED: &str = "The Bot was deleted.";
 /// Why a run stops for a note with mode "restart".
 const NOTE: &str = "note";
+/// How much of its time a run has used when it is told to save its work.
+const WARN_AT: f64 = 0.85;
 const NO_APPROVAL: &str = "It isn't an approval of anything you asked.";
 /// Notes to one run that may wait to be read.
 const MAX_NOTES: usize = 5;
@@ -1117,9 +1119,11 @@ impl App {
         let own = dir.and_then(|_| self.db.task(msg.id)?.timeout_min);
         let timeout = own.map_or(self.cfg.run_timeout, |m| Duration::from_secs(60 * m as u64));
         let timer = tokio::spawn({
-            let abort = abort.clone();
+            let (app, id, bot, abort) = (self.clone(), msg.id, bot_id.to_string(), abort.clone());
             async move {
-                tokio::time::sleep(timeout).await;
+                tokio::time::sleep(timeout.mul_f64(WARN_AT)).await;
+                app.warn_of_limit(id, &bot, timeout.mul_f64(1.0 - WARN_AT));
+                tokio::time::sleep(timeout.mul_f64(1.0 - WARN_AT)).await;
                 abort.send_if_modified(|r| r.get_or_insert("timeout") == &"timeout");
             }
         });
@@ -2870,9 +2874,7 @@ impl App {
             if inbox.closed {
                 return Err((409, "It has already given its answer, so it can't read a note any more".into()));
             }
-            let harness = self.db.task(id).and_then(|t| t.harness).or_else(|| Some(self.db.bot(&msg.bot_id)?.harness)).unwrap_or_default();
-            let uuid = adapters::new_uuid();
-            let line = adapters::get(&harness).map(|a| a.note_line(&uuid, text)).unwrap_or_default();
+            let (uuid, line) = self.note_line(id, &msg.bot_id, &format!("(Note from the user while you work: {text})"));
             let mut n = self.db.add_note(id, &msg.bot_id, text, mode, client_id).map_err(oops)?;
             if inbox.tx.as_ref().is_some_and(|tx| tx.send(line.clone()).is_err()) {
                 self.db.set_note(n.id, "missed"); // the harness is gone, its run about to end
@@ -2902,6 +2904,31 @@ impl App {
         self.push_note(&n, &n.state);
         crate::night::WAKE.notify_one();
         Ok(n)
+    }
+
+    /// A text for the inbox of run `id`: the harness's id for it, and the line.
+    fn note_line(&self, id: i64, bot_id: &str, text: &str) -> (String, String) {
+        let harness = self.db.task(id).and_then(|t| t.harness).or_else(|| Some(self.db.bot(bot_id)?.harness)).unwrap_or_default();
+        let uuid = adapters::new_uuid();
+        let line = adapters::get(&harness).map(|a| a.note_line(&uuid, text)).unwrap_or_default();
+        (uuid, line)
+    }
+
+    /// Tells a run that its time is nearly over, if its harness reads notes and it hasn't given its answer (ADR 0021).
+    /// Not one of the user's notes, so not in their table: number 0, which no note has. It dies with the run.
+    fn warn_of_limit(&self, id: i64, bot_id: &str, left: Duration) {
+        let mins = (left.as_secs_f64() / 60.0).round().max(1.0) as u64;
+        let text = format!("(From SuperBot, not the user: this run reaches its time limit and is stopped in about {mins} minute{}. \
+            Save your work now, commit it if your task and rules allow commits, start nothing long, and end with a short summary: \
+            what is done, what is left, and where it is. {NO_APPROVAL})", if mins == 1 { "" } else { "s" });
+        let (uuid, line) = self.note_line(id, bot_id, &text);
+        let mut st = self.state();
+        let Some(run) = st.run(id).filter(|r| !r.ended && r.abort.borrow().is_none()) else { return };
+        let Some(inbox) = run.inbox.as_mut().filter(|i| !i.closed) else { return };
+        if let Some(tx) = &inbox.tx {
+            let _ = tx.send(line.clone()); // a harness that is gone needs none
+        }
+        inbox.unread.push((uuid, 0, line));
     }
 
     /// The notes that message or task `next` was to bring, and won't.

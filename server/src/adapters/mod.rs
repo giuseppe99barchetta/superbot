@@ -1072,7 +1072,7 @@ for a; do [ "$last" = --append-system-prompt-file ] && { cat "$a" > system; stat
             tokio::time::timeout(Duration::from_secs(10), run).await.expect("the run is stuck");
             assert_eq!(answers, if stuck { vec![false, true] } else { vec![false] }, "{case}");
             let got = std::fs::read_to_string(dir.join("got")).unwrap();
-            assert!(got.ends_with("end\n") && (stuck || got.contains(r#""content":"hi""#) && got.contains("work: blue)")), "{case}: {got}");
+            assert!(got.ends_with("end\n") && (stuck || got.contains(r#""content":"hi""#) && got.contains(r#""content":"blue""#)), "{case}: {got}");
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }

@@ -8707,6 +8707,28 @@ fn a_note_during_the_last_answer_is_still_read() {
     assert!((used.0, used.1, used.4.as_str()) == (200, 20, "complete") && (used.2 - 0.7).abs() < 1e-9 && (used.3 - 0.7).abs() < 1e-9, "{used:?}");
 }
 
+/// At 85% of its time a run that reads notes is told once to save its work, by SuperBot, not in the user's name. One that
+/// gave its answer isn't woken up, and one that can't read stops at the limit as before.
+#[test]
+fn a_run_near_its_time_limit_is_told_to_save() {
+    let s = Server::with(new_dir(), &[("RUN_TIMEOUT_MINUTES", "1")]);
+    let (a, b, c) = (s.primary(), s.bot("Ben"), s.bot_on("Cat", "codex"));
+    s.script(&a, &format!(r#"{NOTES} begin; mark up; next; say "$(heard)"; answer 0.5; read -r N && mark twice; mark over"#));
+    s.script(&b, &format!(r#"{NOTES} begin; say done; answer 0.5; read -r N && mark woken; sleep 100"#));
+    s.script(&c, r#"echo '{"type":"thread.started","thread_id":"th-1"}'; sleep 100"#);
+    let start = Instant::now();
+    let runs = [&a, &b, &c].map(|bot| s.user(bot, "work"));
+    until_for(58, "the warning", || !s.said(&a, runs[0]).is_empty());
+    assert!(start.elapsed() > Duration::from_secs(48), "not before");
+    let said = &s.said(&a, runs[0])[0];
+    assert!(said.starts_with("(From SuperBot, not the user:") && said.contains("about 1 minute.") && said.contains("commit") && !said.contains("Note from the user"), "{said}");
+    s.await_mark("over");
+    s.idle();
+    assert!(!s.dir.join("twice").exists() && !s.dir.join("woken").exists());
+    assert!(s.said(&c, runs[2]).last().unwrap().contains("1 minute limit"), "{:?}", s.said(&c, runs[2]));
+    assert_eq!((s.runs(&a).len(), s.notes(&a).len()), (1, 0), "it isn't one of the user's notes");
+}
+
 /// A harness that ends, or is stopped, with a note unread: it's missed, and nothing hangs.
 #[test]
 fn a_note_nobody_read_is_missed() {
