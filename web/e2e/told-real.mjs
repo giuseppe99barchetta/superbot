@@ -17,7 +17,7 @@ esac
 echo '{"type":"result","is_error":false}'
 `, { mode: 0o755 });
 fs.writeFileSync(`${root}/q.json`, JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: 'One thing first.\n```question\n{"title": "Which name?", "options": ["2.4", "3.0"]}\n```' }] } }) + "\n");
-const port = await free(), fronts = []; while (fronts.length < 16) { const f = await free(); if (f !== port && !fronts.includes(f)) fronts.push(f); }
+const port = await free(), fronts = []; while (fronts.length < 17) { const f = await free(); if (f !== port && !fronts.includes(f)) fronts.push(f); }
 const direct = `http://127.0.0.1:${port}`, proxies = [];
 const env = { PATH: `${root}/bin:/usr/bin:/bin`, HOME: root, DATA_DIR: `${root}/data`, WORKSPACE_DIR: `${root}/ws`, WEB_DIR: process.env.DIST ?? new URL("../dist", import.meta.url).pathname, LOAD_PROC_DIR: root,
   PORT: `${port}`, ALLOWED_HOSTS: ["127.0.0.1", ...fronts.map((f) => `127.0.0.1:${f}`)].join(), AUTH_PASSWORD: PASS, SCREENS: "off", RECALL: "off", BACKUP_HOURS: "0" };
