@@ -409,8 +409,8 @@
     </div>
   {:else if b && me}
     <header>{@render pic(me)}<div><h2 id="card-t" tabindex="-1">{called(me)}</h2><p>{ROOMS[deptOf(b)].name}</p></div>{#if !gone}<button type="button" class="btn-icon" aria-label="Open chat" title="Open chat" aria-disabled={hold.on} onclick={() => { if (!hold.on) move("view", () => store.openChat(b.id)); }}><Icon name="chat" /></button>{/if}{@render close()}</header>
-    <!-- A rule that goes moves up what is under the list, what comes late moves it down: that tap must not take a rule away, or change its look or its name. -->
-    <div class="body" onclickcapture={(e) => { if ((hold.on || late.on) && (e.target as Element).closest(late.on ? ".rules, .look, .nick" : ".look, .nick")) { e.preventDefault(); e.stopPropagation(); } }}>
+    <!-- A rule that goes moves up what is under the list, what comes late moves it down: that tap must not open a file, take a rule away, or change its look or its name. -->
+    <div class="body" onclickcapture={(e) => { if ((hold.on || late.on) && (e.target as Element).closest(late.on ? ".dv .f, .rules, .look, .nick" : ".look, .nick")) { e.preventDefault(); e.stopPropagation(); } }}>
       <p class="now" data-st={s.st}>{@render mark(s.st)}{inFull(s, d)}{#if s.since}<span class="num">{shortly(d.t - s.since)}</span>{/if}</p>
       {#if s.error}<p class="msg err">{s.error}</p>{/if}
       {#if gone}{#each d.now.open.filter((c) => c.bot === own && asksIt(c)) as c (c.id)}<p class="msg">{c.title}</p>{/each}{:else}
