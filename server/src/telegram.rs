@@ -1839,6 +1839,10 @@ pub(crate) mod tests {
         assert!(s[1].0 == "sendPhoto" && s[1].1.contains("PNGDATA"));
         assert!(answer.text.contains("File path: /srv/x/r.pdf"));
         // Nothing else in the answer: the names, not silence.
+        // A page (frontend/pages.rs): its name, not its address.
+        let (asked, answer) = answered(&app, "Ecco\nFile path: /pages/12/Prezzi più bassi.html");
+        let said = outgoing(&app, &answer, Some(&asked)).unwrap().0;
+        assert!(said.ends_with("In SuperBot: Prezzi più bassi.html") && !said.contains("/pages"), "{said}");
         let (asked, answer) = answered(&app, "File path: /srv/x/r <1>.pdf\nFile path: /srv/x/b.md");
         assert_eq!(outgoing(&app, &answer, Some(&asked)).unwrap().0, "In SuperBot: r &lt;1&gt;.pdf, b.md");
         // With other text the name stays too, but not of a file that is sent: another one called the same is told.

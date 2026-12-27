@@ -21,6 +21,16 @@ test("artifact extraction separates fenced code and attachment paths", () => {
   assert.ok(fileUrl(files[0]).endsWith(encodeURIComponent(path)));
 });
 
+test("a Bot's page named in an answer opens as a file does", () => {
+  const line = "File path: /pages/12/Prezzi più bassi.html", res = { bot: "lead", area: "pages", path: "12/Prezzi più bassi.html" };
+  assert.deepEqual(attachments(`Ecco\n${line}`, "lead"), [res]);
+  assert.equal(withoutFiles(`Ecco\n${line}`), "Ecco\n");
+  assert.equal(fileUrl(res), "/api/pages/12");
+  assert.equal(viewKind(res.path), "html");
+  for (const no of ["/srv/pages/12/a.html", "/pages/x/a.html", "/pages/12/a/b.html", "/pages/12", "/pages/../12/a.html"]) assert.deepEqual(attachments(`File path: ${no}`, "lead"), [], no);
+  assert.deepEqual(attachments(`\`\`\`\n${line}\n\`\`\``, "lead"), []);
+});
+
 test("a file is looked for where its path says it is, whoever's chat names it", () => {
   const id = "a".repeat(32), dev = { bot: "dev", area: "attachments", path: `${id}/r 1.md` }, line = `File path: /d/bots/dev/attachments/${id}/r 1.md`;
   assert.deepEqual(attachments(`Done\r\n${line}\r\n  ${line} `, "lead"), [dev, dev]);

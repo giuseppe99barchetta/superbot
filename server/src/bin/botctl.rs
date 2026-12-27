@@ -84,7 +84,8 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
   botctl pending done <id>                         It's finished
   botctl page put "<name>" <file.html>             Save a page the user comes back to, in Workspace, Pages: one HTML file with everything in it, at most
                                                    512 KB. The same name is the same page: a new version if it changed (the last 10 stay), else
-                                                   only marked as checked. In a routine, keep a template and a script, and write only the data
+                                                   only marked as checked. It prints a line to put in your answer: the chat opens the page from it.
+                                                   In a routine, keep a template and a script, and write only the data
   botctl page get "<name>" [--version N]           Print it as it is saved. To go back to a version, put it again
   botctl pages                                     Your pages, with their versions
   botctl secret run <NAME> [<NAME>...] -- <command> [args]

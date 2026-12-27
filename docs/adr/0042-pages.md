@@ -15,6 +15,7 @@ A price list or a dashboard that a routine writes every day was a new file, in a
 - **Only the run that proves it is the Bot's writes and reads, and only that Bot's pages** (as for approvals, ADR 0025). Only the user, logged in, lists and deletes them all. Without a password there is no Pages, and a `put` says so.
 - **Refused if a saved key or one of the server's own is in it**, name included. The refusal doesn't repeat it.
 - **It comes out as a file**, never as `text/html` on the app's origin, and is shown by the frame of ADR 0041: still, and with scripts only where they can be shut off from the network. Where they can't, a line says so, so a chart that needs them doesn't look broken. The prompt asks for pages that make sense without scripts.
+- **From the chat too.** `page put` prints a line, `File path: /pages/<id>/<name>.html`, that the Bot puts in its answer as it is. It is no path of a file: the chat shows it as it shows a file, opens the newest version over the chat, and leads to Pages. The line is the one files have, so Telegram already gets the name alone, and no address. The page is read as in Pages: only by the user, logged in.
 - **The live event has the id and nothing else.** A page that is open doesn't change by itself: it says that a newer version is there.
 
 ## Rejected

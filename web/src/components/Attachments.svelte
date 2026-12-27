@@ -27,7 +27,7 @@
   $effect(() => { // the size is the one the folder listing gives; unknown stays blank
     for (const it of items) {
       const r = it.res;
-      if (remove || !r || isImg(it) || sizes[r.path] !== undefined) continue;
+      if (remove || !r || r.area === "pages" || isImg(it) || sizes[r.path] !== undefined) continue;
       const [id, file] = r.path.split("/");
       sizes[r.path] = "";
       api<{ entries: { name: string; size: number }[] }>("GET", fileUrl({ ...r, path: id }))

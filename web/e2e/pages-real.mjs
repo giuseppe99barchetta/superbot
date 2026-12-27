@@ -11,7 +11,7 @@ const LONG = "Consumption-of-every-room-and-device-this-winter-against-the-last"
 /** A server of its own, with three Bots and their pages. `put` has the Bot write one, as it does: a run and botctl. */
 async function server() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pages-")); fs.mkdirSync(`${root}/bin`);
-  fs.writeFileSync(`${root}/bin/claude`, `#!/bin/bash\ncase "$*" in *"-p /usage"*) echo '{}'; exit;; esac\n[ -e ${root}/name ] && "${path.join(path.dirname(process.env.BOTD), "botctl")}" page put "$(cat ${root}/name)" ${root}/page.html > ${root}/said 2>&1\necho '{"type":"result","is_error":false}'\n`, { mode: 0o755 });
+  fs.writeFileSync(`${root}/bin/claude`, `#!/bin/bash\ncase "$*" in *"-p /usage"*) echo '{}'; exit;; esac\n[ -e ${root}/name ] && "${path.join(path.dirname(process.env.BOTD), "botctl")}" page put "$(cat ${root}/name)" ${root}/page.html > ${root}/said 2>&1\nprintf '{"type":"assistant","message":{"content":[{"type":"text","text":"Here it is\\\\n%s"}]}}\\n{"type":"result","is_error":false}\\n' "$(grep '^File path: ' ${root}/said)"\n`, { mode: 0o755 });
   const port = await new Promise((r) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });
   const botd = spawn(process.env.BOTD, [], { cwd: root, env: { PATH: `${root}/bin:/usr/bin:/bin`, HOME: root, DATA_DIR: `${root}/data`, WORKSPACE_DIR: `${root}/ws`, LOAD_PROC_DIR: root, PORT: `${port}`, AUTH_PASSWORD: PASS, SCREENS: "off", BACKUP_HOURS: "0", WEB_DIR: new URL("../dist", import.meta.url).pathname }, stdio: "ignore" });
   left.push(() => { botd.kill(); fs.rmSync(root, { recursive: true, force: true }); });
@@ -99,5 +99,16 @@ async function others() {
   await p.locator(".pg .row", { hasText: "energy" }).click(); await dlg.locator("iframe").waitFor(); ok(!(await line.count()), "a page without scripts: nothing to say");
   const ada = (await s.get("/api/bots")).find((x) => x.name === "Ada").id; await s.call("DELETE", `/api/bots/${ada}`); await dlg.getByText("This page was deleted.").waitFor(); ok(await p.locator(".pg .row").count() === 1, "a Bot that is deleted takes its pages along"); await p.context().close();
 }
-await Promise.all([run(1440, 900, "dark"), run(390, 844, "light"), others()].map((x) => x.catch((e) => ok(false, String(e.stack ?? e).slice(0, 500)))));
+/** The answer of a Bot that wrote a page has it, as a file: it opens over the chat, and leads to Pages. */
+async function fromChat(W, H) {
+  const s = await server(), phone = W < 700, p = await enter(s, { viewport: { width: W, height: H }, ...(phone && { isMobile: true, hasTouch: true }) }), view = p.locator("dialog.att-big[open]"), chip = p.locator(".msg.bot .chip", { hasText: "Prices.html" });
+  await s.put("Prices", html("v11")); await p.locator(".row, .bot-row, button", { hasText: "Business" }).first().click(); await chip.waitFor();
+  ok(await chip.count() === 1 && !(await p.locator("body").innerText()).includes("/page"), `${W}: the page is in the answer, its address nowhere, the list of Bots included`); await shot(p, `chat-${W}`);
+  await chip.click(); await view.frameLocator("iframe").frameLocator("iframe").getByText("Prices v11", { exact: true }).waitFor(); ok(true, `${W}: it opens over the chat`); await shot(p, `chat-open-${W}`);
+  const [file] = await Promise.all([p.waitForEvent("download"), view.getByRole("link", { name: "Download" }).click()]); ok(file.suggestedFilename() === "Prices.html" && fs.readFileSync(await file.path(), "utf8") === html("v11"), `${W}: Download saves it`, file.suggestedFilename());
+  await s.put("Prices", html("v12")); await view.getByRole("button", { name: "Close" }).click(); await view.waitFor({ state: "detached" }); await chip.first().click(); await view.frameLocator("iframe").frameLocator("iframe").getByText("Prices v12", { exact: true }).waitFor(); ok(true, `${W}: an older answer opens the newest version`);
+  await view.getByRole("button", { name: "Workspace" }).click(); await p.locator(".pg .row", { hasText: "Business" }).waitFor(); ok(true, `${W}: and Workspace leads to Pages`);
+  await p.context().close();
+}
+await Promise.all([fromChat(1440, 900), fromChat(390, 844), run(1440, 900, "dark"), run(390, 844, "light"), others()].map((x) => x.catch((e) => ok(false, String(e.stack ?? e).slice(0, 500)))));
 ok(!errors.length, "no page errors", errors); await br.close(); console.log(fails ? `${fails} failed` : "all ok"); process.exit(fails ? 1 : 0);

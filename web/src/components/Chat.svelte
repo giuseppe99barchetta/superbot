@@ -383,7 +383,7 @@
     if (!btn) return;
     copy(btn, btn.parentElement?.querySelector("code")?.textContent ?? "");
   }
-  const openFile = (file: Resource) => { store.artifact = null; store.file = file; store.workspace("Files"); };
+  const openFile = (file: Resource) => { if (file.area === "pages") return store.workspace("Pages"); store.artifact = null; store.file = file; store.workspace("Files"); };
   const from = (m: Message) => store.bot(m.fromBot);
   $effect(() => { if (b) store.wantNotes(b.id); });
   /** A question the server no longer counts as open: the user wrote instead of choosing. Its list has the oldest 20. */

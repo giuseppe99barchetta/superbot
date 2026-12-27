@@ -47,8 +47,10 @@ export function codeBlocks(m: Message) {
 }
 
 /** A file the app or a Bot saved, from its path: `…/bots/<Bot>/attachments/<id>/<name>`. The path tells whose it is: an answer that reaches
- *  another chat still names it where it was made. `bot`: whose it is when it doesn't. */
+ *  another chat still names it where it was made. `bot`: whose it is when it doesn't. Or a Bot's page, as `botctl page put` prints it. */
 function saved(path: string, bot: string): Resource | null {
+  const page = /^\/pages\/(\d+\/[^/]+\.html)$/.exec(path);
+  if (page) return { bot, area: "pages", path: page[1] };
   const hit = /(?:\/bots\/([^/]+))?\/attachments\/([a-f0-9]{32}\/[^/]+)$/.exec(path);
   return hit && { bot: hit[1] ?? bot, area: "attachments", path: hit[2] };
 }
@@ -158,6 +160,7 @@ export function branchContext(messages: Message[], id: number) {
 }
 
 export function fileUrl(file: Resource) {
+  if (file.area === "pages") return `/api/pages/${file.path.split("/")[0]}`; // its newest version
   const params = new URLSearchParams({area:file.area, path:file.path});
   return `/api/bots/${encodeURIComponent(file.bot)}/files?${params}`;
 }

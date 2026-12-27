@@ -122,6 +122,11 @@ fn fit<'a>(name: &'a str, html: &str, secrets: &[String]) -> Result<&'a str, Str
     Ok(name)
 }
 
+/// A page as a "File path:" line names it: no file, but the chat opens it as one (`saved` in web/src/lib/workspace.ts) and Telegram gets only the name.
+fn link(id: i64, name: &str) -> String {
+    format!("/pages/{id}/{}.html", name.replace('/', "-"))
+}
+
 fn text<'a>(v: &'a serde_json::Value, key: &str) -> Result<&'a str, ApiError> {
     v[key].as_str().ok_or_else(|| bad(format!("{key} is missing")))
 }
@@ -137,7 +142,8 @@ pub async fn put(State(app): State<AppState>, Json(v): Json<serde_json::Value>) 
     let done = app.db.put_page(&bot.id, name, html, caller.run, db::now()).map_err(failed)?;
     let Put { id, n, new } = done.ok_or_else(|| bad(format!("You have {MAX_PAGES} pages, no more fit: write one of them again, or ask the user to delete one")))?;
     app.push_page(id);
-    Ok(if new { format!("Saved as version {n} of \"{name}\". The user finds it in Workspace, Pages.") } else { format!("\"{name}\" is the same as its version {n}: marked as checked now.") })
+    let said = if new { format!("Saved as version {n} of \"{name}\". The user finds it in Workspace, Pages.") } else { format!("\"{name}\" is the same as its version {n}: marked as checked now.") };
+    Ok(format!("{said}\nTo have it open from the chat too, put this line on its own in your answer, as it is, outside code blocks:\n{} {}", crate::telegram::FILE_PATH, link(id, name)))
 }
 
 /// `botctl pages` and `botctl page get`: `{from, run, key}` for the list, with `name` and maybe `version` for one page.
@@ -242,6 +248,12 @@ mod tests {
         assert_eq!(db.pages(None).unwrap().len(), 1);
         assert_eq!(db.c().query_row("SELECT count(*) FROM page_versions", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_page_named_in_an_answer_has_one_name_after_its_id() {
+        assert_eq!(link(12, "Prezzi più bassi"), "/pages/12/Prezzi più bassi.html");
+        assert_eq!(link(3, "energy / today"), "/pages/3/energy - today.html");
     }
 
     #[test]

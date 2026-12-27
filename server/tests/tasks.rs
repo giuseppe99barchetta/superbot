@@ -13358,9 +13358,13 @@ fn a_bot_keeps_pages_and_only_its_own() {
     let (one, two) = ("<p>MARK-one \"è\"\t\\</p>\n", "<!doctype html>\r\n<p>MARK-two</p>");
     let (f1, f2) = (file("1.html", one), file("2.html", two));
     assert_eq!(ctl(&a, &ra, &["pages"]), (true, "You have no pages.".into()));
-    assert!(ctl(&a, &ra, &["page", "put", "Prices", &f1]).1.contains("version 1"));
+    let first = ctl(&a, &ra, &["page", "put", "Prices", &f1]).1;
+    // The line the chat makes a link of, by itself.
+    let link = format!("File path: /pages/{}/Prices.html", s.count("SELECT id FROM pages"));
+    assert!(first.contains("version 1") && first.lines().any(|l| l == link), "{first}");
     assert!(ctl(&a, &ra, &["page", "put", " Prices ", &f2]).1.contains("version 2"));
-    assert!(ctl(&a, &ra, &["page", "put", "Prices", &f2]).1.contains("the same as its version 2"));
+    let same = ctl(&a, &ra, &["page", "put", "Prices", &f2]).1;
+    assert!(same.contains("the same as its version 2") && same.lines().any(|l| l == link), "{same}");
     let raw = |args: &[&str]| String::from_utf8(s.botctl(&a, args).envs([("BOT_RUN", &ra[0]), ("BOT_RUN_KEY", &ra[1])]).output().unwrap().stdout).unwrap();
     assert_eq!((raw(&["page", "get", "Prices", "--version", "1"]), raw(&["page", "get", "Prices"])), (one.into(), two.into()));
     assert!(ctl(&a, &ra, &["pages"]).1.starts_with("Prices: changed ") && ctl(&a, &ra, &["pages"]).1.ends_with("versions 2 1"));

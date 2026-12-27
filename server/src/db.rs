@@ -819,9 +819,12 @@ fn text_lines(text: &str) -> impl Iterator<Item = &str> {
     text.strip_prefix(crate::telegram::PREFIX.trim_end()).unwrap_or(text).lines().map(str::trim).filter(|l| !l.is_empty())
 }
 
-/// The name in a line the app wrote for a file it saved: "File path: .../attachments/<32 hex>/<name>".
+/// The name in a line the app wrote for a file it saved: "File path: .../attachments/<32 hex>/<name>". Or for a Bot's page: "File path: /pages/<id>/<name>.html".
 fn saved_file(line: &str) -> Option<&str> {
     let (dir, name) = line.strip_prefix("File path: ")?.rsplit_once('/')?;
+    if let Some(id) = dir.strip_prefix("/pages/") {
+        return (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) && name.len() > 5 && name.ends_with(".html")).then_some(name);
+    }
     let (root, id) = dir.rsplit_once('/')?;
     let ours = root.ends_with("/attachments") && id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     (ours && !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))).then_some(name)
@@ -3898,8 +3901,10 @@ mod tests {
         assert_eq!(readable(&format!("look\n\nAttachment: a.png\n{p}/a.png\n")), "look");
         assert_eq!(readable(&format!("Attachment: My photo.png\n{p}/My_photo.png\n\n\n{p}/b.pdf")), "My photo.png, b.pdf");
         assert_eq!(readable(&format!("see\n```\n\nAttachment: a.png\n{p}/a.png\n\n\nAttachment: b.pdf\n{p}/b.pdf")), "see\n```");
+        let page = "File path: /pages/12/Prezzi più bassi.html"; // as `botctl page put` prints it
+        assert_eq!((readable(&format!("Ecco\n{page}")), readable(page)), ("Ecco".into(), "Prezzi più bassi.html".into()));
         // Code, quotes and other paths stay.
-        for own in [format!("```\n{p}/a.png\n```"), format!("> {p}/a.png"), "File path: /etc/hosts".into(), "Attachment: x (non scaricato: oltre 20 MB)".into()] {
+        for own in [format!("```\n{p}/a.png\n```"), format!("> {p}/a.png"), "File path: /etc/hosts".into(), "File path: /pages/x/a.html".into(), "File path: /pages/12/.html".into(), "Attachment: x (non scaricato: oltre 20 MB)".into()] {
             assert_eq!(readable(&own), own);
         }
         assert_eq!(without_files("plain", "as found".into(), "plain"), "as found");
