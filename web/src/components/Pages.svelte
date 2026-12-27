@@ -88,7 +88,7 @@
   {:else if !failed}<p class="dim" role="status">Reading the pages…</p>{/if}
 </div>
 
-<dialog class="dlg page-dlg" bind:this={dialog} aria-labelledby="page-t" closedby="any" onclose={() => { last = shown = undefined; }}>
+<dialog class="dlg page-dlg" bind:this={dialog} aria-labelledby="page-t" closedby="any" onclose={() => { if (!dialog?.open) last = shown = undefined; /* it comes late: a page may be open again */ }}>
   {#if page && shown}
     <header>
       <h2 id="page-t">{page.name}</h2>
