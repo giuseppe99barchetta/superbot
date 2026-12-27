@@ -173,6 +173,12 @@ fn run_field() -> String {
     run.map(|r| format!(",\"run\":{r}")).unwrap_or_default()
 }
 
+/// The JSON fields that say who asks, with the run's key: what the server believes only from that run.
+fn proof() -> String {
+    let var = |k: &str| json_str(&std::env::var(k).unwrap_or_default());
+    format!("\"from\":{},\"key\":{}{}", var("BOT_ID"), var("BOT_RUN_KEY"), run_field())
+}
+
 /// The options as JSON fields, then the Bot and the task.
 fn delegate_options<'a>(args: &[&'a str]) -> Result<(String, [&'a str; 2]), String> {
     let (mut fields, mut rest, mut it) = (String::new(), Vec::new(), args.iter());
@@ -292,8 +298,7 @@ fn run(args: &[String]) -> Result<String, String> {
             api("GET", &format!("/api/recall?q={}{q}&as={}&format=text", url(&question), url(&bot)), None)
         }
         ["handoff", text] => {
-            let body = format!("{{\"from\":{},\"text\":{}{}}}", json_str(&bot), json_str(text), run_field());
-            api("POST", "/api/handoff", Some(body))
+            api("POST", "/api/handoff", Some(format!("{{{},\"text\":{}}}", proof(), json_str(text))))
         }
         ["secret", "ask", name, text] => {
             let key = std::env::var("BOT_RUN_KEY").unwrap_or_default();
@@ -307,7 +312,7 @@ fn run(args: &[String]) -> Result<String, String> {
                 [text] if *text != "--work" => (text, ""),
                 _ => return Err("Usage: botctl approve [--work] \"<what you will do>\"".into()),
             };
-            let body = format!("{{\"from\":{},\"text\":{}{work}{}}}", json_str(&bot), json_str(text), run_field());
+            let body = format!("{{{},\"text\":{}{work}}}", proof(), json_str(text));
             // Anything but a yes is a no.
             api("POST", "/api/approve", Some(body)).and_then(|a| if a == "Approved" { Ok(a) } else { Err(a) })
         }
@@ -340,7 +345,7 @@ fn run(args: &[String]) -> Result<String, String> {
             Ok(format!("Created Bot \"{}\" (id {}).", bot["name"].as_str().unwrap_or_default(), bot["id"].as_str().unwrap_or_default()))
         }
         ["update", "--check"] => api("GET", "/api/version", None),
-        ["update"] => api("POST", "/api/update/ask", Some(format!("{{\"from\":{}{}}}", json_str(&bot), run_field()))),
+        ["update"] => api("POST", "/api/update/ask", Some(format!("{{{}}}", proof()))),
         _ => Ok(HELP.into()),
     }
 }

@@ -1683,13 +1683,21 @@ async fn screen_env(State(app): State<AppState>, Json(v): Json<Value>) -> Result
     Ok(info.env())
 }
 
+/// The Bot that asks and its run, from `{from, run, key}`: the key proves them, since anyone can write an id (ADR 0025).
+fn asking(app: &App, v: &Value) -> Result<(db::Bot, runner::Caller), ApiError> {
+    let run = v["run"].as_i64().unwrap_or(0);
+    let bot = v["from"].as_str().and_then(|id| app.db.bot(id)).filter(|b| app.owns_run(&b.id, run, v["key"].as_str().unwrap_or_default()));
+    let bot = bot.ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "Only a Bot's own run can do this, with botctl and while it works.".into()))?;
+    let caller = app.caller(&bot.id, Some(run)).map_err(bad)?;
+    Ok((bot, caller))
+}
+
 // A Bot hands its screen to the user: `botctl handoff`. Waits for "Done".
 
 async fn handoff(State(app): State<AppState>, Json(v): Json<Value>) -> Result<String, ApiError> {
-    let bot = v["from"].as_str().and_then(|id| app.db.bot(id)).ok_or_else(|| bad("Unknown Bot (BOT_ID)"))?;
+    let (bot, caller) = asking(&app, &v)?;
     let text = v["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("Say what you need"))?;
     let text: String = text.chars().take(300).collect();
-    let caller = app.caller(&bot.id, v["run"].as_i64()).map_err(bad)?;
     if !app.can_hand_off(caller) {
         return Err(bad("This run has no screen that the user can take over. Say in your answer what you need from them."));
     }
@@ -1709,15 +1717,14 @@ fn answered(answer: Option<String>, worker: bool) -> String {
 // A Bot asks the user before a risky action: `botctl approve`. Says Approved, Denied, or No answer.
 
 async fn approve(State(app): State<AppState>, Json(v): Json<Value>) -> Result<String, ApiError> {
-    let bot = v["from"].as_str().and_then(|id| app.db.bot(id)).ok_or_else(|| bad("Unknown Bot (BOT_ID)"))?;
+    let (bot, caller) = asking(&app, &v)?;
     let text = v["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("Say what you will do"))?;
     // Never cut: the user would approve a text that isn't the one the Bot asked with.
     if text.chars().count() > 300 {
         return Err(bad("Too long to approve: say what you will do in at most 300 characters, and ask again"));
     }
-    let caller = app.caller(&bot.id, v["run"].as_i64()).map_err(bad)?;
     let work = v["work"] == json!(true);
-    if work && (v["run"].is_null() || caller.worker || !caller.run.is_some_and(|run| app.db.asked_by_user(run))) {
+    if work && (caller.worker || !caller.run.is_some_and(|run| app.db.asked_by_user(run))) {
         return Err(bad("Only the chat that got the user's request can ask for all of it. Ask for this one step, without --work"));
     }
     Ok(app.approve(&bot, caller, text, work, app.cfg.ask_timeout).await.into())
@@ -1830,9 +1837,8 @@ async fn update_start(Extension(User(user)): Extension<User>, Json(v): Json<Valu
 /// `botctl update`: an approval card with the commit and the number of changes, written here, not by the Bot.
 /// Only "Approve" starts it; a no or no answer arms nothing.
 async fn update_ask(State(app): State<AppState>, Json(v): Json<Value>) -> Result<String, ApiError> {
-    let bot = v["from"].as_str().and_then(|id| app.db.bot(id)).ok_or_else(|| bad("Unknown Bot (BOT_ID)"))?;
+    let (bot, caller) = asking(&app, &v)?;
     let up = updater()?;
-    let caller = app.caller(&bot.id, v["run"].as_i64()).map_err(bad)?;
     let check = up.check().await;
     if let Some(e) = check["error"].as_str() {
         return Err(ApiError(StatusCode::CONFLICT, format!("Can't update: {e}")));

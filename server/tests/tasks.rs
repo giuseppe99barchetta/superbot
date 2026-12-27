@@ -364,10 +364,10 @@ fn bubbles_link_to_the_message_they_answer() {
 fn handoff_card_links_to_the_running_message() {
     let s = Server::start();
     let a = s.bot("Ann");
-    s.script(&a, "mark started; await go; say done");
+    s.script(&a, r#"echo "$BOT_RUN_KEY" > "$FAKE_DIR/key"; mark started; await go; say done"#);
     let id = s.user(&a, "log in somewhere");
     s.await_mark("started");
-    let mut handoff = s.botctl(&a, &["handoff", "Log in"]).spawn().unwrap();
+    let mut handoff = s.botctl(&a, &["handoff", "Log in"]).envs([("BOT_RUN", id.to_string()), ("BOT_RUN_KEY", s.read("key").trim().into())]).spawn().unwrap();
     until("the card", || s.role(&a, "bot").len() == 1);
     assert_eq!(s.role(&a, "bot")[0]["replyTo"], id);
     let _ = handoff.kill();
@@ -2636,7 +2636,7 @@ fn only_the_chat_that_got_the_request_asks_for_all_of_it() {
     assert_eq!(s.read("exits").lines().collect::<Vec<_>>(), ["1"; 3]);
     assert_eq!(s.read("refused").matches("HTTP 400").count(), 3, "{}", s.read("refused"));
     assert_eq!(s.count("SELECT count(*) FROM messages WHERE question IS NOT NULL"), 0, "no card");
-    assert_eq!(s.http("POST", "/api/approve", json!({ "from": a, "text": "x", "work": true })).0, 400, "no run");
+    assert_eq!(s.http("POST", "/api/approve", json!({ "from": a, "text": "x", "work": true })).0, 403, "no run");
     // Without a password nobody is the user.
     let s = Server::start();
     assert_eq!(s.http_as("POST", "/api/messages/1/withdraw", "", json!({})).0, 403);
@@ -8707,6 +8707,50 @@ fn a_note_during_the_last_answer_is_still_read() {
     assert!((used.0, used.1, used.4.as_str()) == (200, 20, "complete") && (used.2 - 0.7).abs() < 1e-9 && (used.3 - 0.7).abs() < 1e-9, "{used:?}");
 }
 
+/// Two Bots at work, `(run, key)` of each, and the Bots' token: Ann is the primary one, Ben isn't.
+fn two_at_work(s: &Server) -> ([(String, i64, String); 2], String) {
+    let bots = [s.primary(), s.bot("Ben")].map(|bot| {
+        s.script(&bot, r#"keep_token; echo "$BOT_RUN_KEY" > "$FAKE_DIR/key-$BOT_RUN"; mark "up-$BOT_RUN"; await "go-$BOT_RUN"; say ok"#);
+        let run = s.user(&bot, "work");
+        s.await_mark(&format!("up-{run}"));
+        (bot, run, s.read(&format!("key-{run}")).trim().to_string())
+    });
+    (bots, format!("Bearer {}", s.read("token").trim()))
+}
+
+/// A card shows up in a Bot's chat only if that Bot's own run, while it works, asks for it.
+#[test]
+fn a_card_is_only_for_the_bot_whose_run_asks() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("ASK_TIMEOUT_SECONDS", "1")]);
+    let ([(a, ra, ka), (b, rb, kb)], token) = two_at_work(&s);
+    let cards = || s.count("SELECT count(*) FROM messages WHERE question IS NOT NULL");
+    for path in ["/api/approve", "/api/handoff", "/api/update/ask"] {
+        for (what, body) in [
+            ("no run", json!({ "from": a })),
+            ("no key", json!({ "from": a, "run": ra })),
+            ("an empty key", json!({ "from": a, "run": ra, "key": "" })),
+            ("another's key", json!({ "from": a, "run": ra, "key": kb })),
+            ("another's run", json!({ "from": a, "run": rb, "key": kb })),
+            ("another's name", json!({ "from": b, "run": ra, "key": ka })),
+            ("nobody", json!({ "from": "nope", "run": rb, "key": kb })),
+        ] {
+            let mut body = body;
+            body["text"] = json!("Delete it all");
+            let (code, text) = s.http_as("POST", path, &token, body);
+            assert!(code == 403 && !text.contains(&ka) && !text.contains(&kb), "{path}, {what}: {code} {text}");
+        }
+    }
+    assert_eq!(cards(), 0);
+    for (path, answer) in [("/api/approve", "No answer: do not proceed"), ("/api/handoff", "The user hasn't answered yet")] {
+        let (code, text) = s.http_as("POST", path, &token, json!({ "from": b, "run": rb, "key": kb, "text": "x" }));
+        assert!(code == 200 && text.starts_with(answer), "{path}: {code} {text}");
+    }
+    assert_eq!((cards(), s.role(&b, "bot").len()), (2, 2), "both in its own chat");
+    [ra, rb].iter().for_each(|r| s.mark(&format!("go-{r}")));
+    s.idle();
+    assert_eq!(s.http_as("POST", "/api/approve", &token, json!({ "from": b, "run": rb, "key": kb, "text": "x" })).0, 403, "the run has ended");
+}
+
 /// At 85% of its time a run that reads notes is told once to save its work, by SuperBot, not in the user's name. One that
 /// gave its answer isn't woken up, and one that can't read stops at the limit as before.
 #[test]
@@ -10717,7 +10761,7 @@ fn a_message_starts_beside_a_run_at_work() {
     let task = task_id(&stdout(&out));
     let (origin, thread): (i64, i64) = s.db().query_row("SELECT t.origin_id, m.thread_id FROM tasks t JOIN messages m ON m.id = t.id WHERE t.id = ?", [task], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
     assert_eq!((origin, thread), (one, one));
-    let mut ask = s.botctl(&a, &["approve", "Do it"]).env("BOT_RUN", one.to_string()).spawn().unwrap();
+    let mut ask = s.botctl(&a, &["approve", "Do it"]).envs([("BOT_RUN", one.to_string()), ("BOT_RUN_KEY", s.read(&format!("key-{one}")).trim().into())]).spawn().unwrap();
     until("its card", || s.role(&a, "bot").iter().any(|m| m["replyTo"] == one && m["text"] == ""));
     let _ = ask.kill();
     let _ = ask.wait();
