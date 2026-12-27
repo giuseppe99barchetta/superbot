@@ -30,3 +30,15 @@ test("a cat that crosses who walks never covers them", (t) => {
   }
   assert.ok(seen > 300, "and what sticks out is there");
 });
+test("a cat on a desk hides nothing of who works there: not the person, not the screen, not what lies on it", (t) => {
+  t.mock.method(performance, "now", () => 1000); t.mock.timers.enable({ apis: ["setTimeout"] });
+  const el = document.createElement("canvas"), stage = new Stage(el, () => {}); stage.layout("wide");
+  const bots = ["a", "b"].map((id) => ({ id, name: "Developer", color: "#e8702e", shape: "bean", harness: "claude", primary: false }) as Body), st = Object.fromEntries(bots.map((b) => [b.id, { st: "coding" as const, since: 0, job: null, others: [] }]));
+  stage.set({ people: bots, st, wires: ["", "", ""].map(() => ({ from: "a", to: "b", next: false })), night: null, light: "day", t: 1000, quota: null, queue: [], mail: [], season: null, cats: "rest" }, false);
+  const at = stage.who.get("b")!.at as Required<typeof stage.map.seats[number]>, { cats } = stage, paint = () => { stage.kick(); return [...(el.getContext("2d") as unknown as Ink).px]; };
+  cats.length = 1;
+  for (const does of ["swat", "sleep", "loaf"] as const) for (const beat of [0, 250, 2000]) {
+    t.mock.method(performance, "now", () => 1000 + beat); stage.cats = []; const was = paint(); stage.cats = cats; const x = at.desk + 14, y = at.top + 7; Object.assign(cats[0], { to: { ...at, x, y, z: 15, at }, x, y, path: null, does, till: Infinity }); const now = paint(); let seen = 0;
+    now.forEach((c, i) => { if (c === was[i]) return; seen++; const px = i % el.width - 10 - at.desk, py = Math.floor(i / el.width) - 10 - at.top; assert.ok(px >= 1 && px <= 22 && py >= -3 && py <= 8, `${does}: ${px}, ${py}`); }); assert.ok(seen > 80, `${does}: it is there`);
+  }
+});

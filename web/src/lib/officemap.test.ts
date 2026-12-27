@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { build, nooks, windowsOf } from "./officemap.ts";
+import { build, nooks, trees, windowsOf } from "./officemap.ts";
 
 // Only the sizes of the drawings count here.
 (globalThis as any).document = { createElement: () => ({ getContext: () => ({ fillRect() {} }) }) };
@@ -18,5 +18,14 @@ for (const [kind, staffed] of [["wide", false], ["tall", false], ["wide", true],
     for (const s of [...map.seats, ...map.spots]) assert.ok(Math.abs(s.x - n.x) > 25 || s.y < n.y - 14 || s.y - 32 > n.y, `${n.room} ${n.x} covers who is at ${s.x}`);
     for (const t of map.things) assert.ok(t.x >= n.x + 14 || t.x + t.w <= n.x - 26 || t.y < n.y - 13 || t.y - t.h > n.y, `${n.room} ${n.x} covers ${t.name}`);
     assert.ok(!map.doors[n.band]?.some((d) => Math.abs(d - n.x) < 30), "a door");
+  }
+});
+for (const [kind, staffed] of [["wide", false], ["tall", false], ["wide", true], ["tall", true]] as const) test(`${kind}${staffed ? ", the full staff" : ""}: at most two trees for the cats, clear of doors, things, names and faces`, () => {
+  const map = build(kind, staffed), list = map.things.filter((t) => t.name === "tree"); assert.equal(list.length, kind === "wide" ? 2 : 1); assert.equal(trees(map).length, list.length);
+  for (const t of list) {
+    const q = map.rooms.find((q) => t.x >= q.X && t.x < q.X + q.W && t.y >= q.Y && t.y < q.Y + q.H)!; assert.ok(t.x + t.w <= q.X + q.W);
+    for (const o of map.things) if (o !== t) assert.ok(o.x >= t.x + t.w || o.x + o.w <= t.x || o.y <= t.y - t.h || o.y - o.h >= t.y, `${q.id}: ${o.name}`);
+    for (const s of [...map.seats, ...map.spots]) { assert.ok(Math.abs(s.x - t.x - 14) > 20 || s.y - 33 > t.y || s.y - 14 < t.y - t.h, `${q.id}: a face`); const name = s.y + (s.desk ? 16 : 3); assert.ok(Math.abs(s.x - t.x - 14) > 36 || name > t.y || name + 12 < t.y - t.h || s.up, `${q.id}: a name`); }
+    assert.ok(![...(map.doors[q.band] ?? []), ...(map.doors[q.band - 1] ?? [])].some((d) => d + 8 > t.x && d - 8 < t.x + t.w), "a door");
   }
 });

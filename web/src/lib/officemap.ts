@@ -43,11 +43,11 @@ export function build(kind: Kind, staffed = false): Building {
       const spot = (dx: number, dy: number, o: Partial<Place>) => spots.push({ room: id, spot: true, band, x: r.X + dx, y: r.F + dy, ...o, via: r.X + (o.via ?? dx) });
       if (id === "lounge") { const m = r.W / 2 - 4;
         put("bar", m - 64, 10); put("arcade", m + 12, 14); put("plant", m + 40, 12); things.at(-1)!.corner = true; put("sofa", m - 62, 57); put("beanbag", m + 14, 58); put("beanbag", m + 46, 56);
-        if (r.W > 200) { put("shelf", 34, 8); put("lamp", -56, 12); put("cactus", -34, 12); }
+        if (r.W > 200) { put("shelf", 34, 8); put("lamp", -56, 12); put("cactus", -34, 12); put("tree", 34, 60); }
         spot(m - 46, 53, { sit: true, z: 1 }); spot(m - 14, 53, { sit: true, z: 1, low: 16 }); spot(m + 27, 53, { sit: true, z: 1 }); spot(m + 59, 53, { sit: true, z: 1, low: 16 }); spot(m - 41, 24, { mug: true, up: true, via: m - 72 }); if (r.W > 200) spot(-46 + r.W, 26, { mug: true, up: true }); else if (!staffed) /* too close for two names where the whole office is small */ spot(m - 9, 24, { mug: true, up: true, via: m + 8 }); spot(m + 24, 27, { face: "back", up: true, via: m + 8 });
       } else if (id === "meeting") { const m = r.W / 2 + 4, d = h === 8 ? 12 : 0;
         const b = boardOf(r); tells.push({ id: "#queue", x: b.x - 1, y: b.y - 1, w: b.w + 2, h: b.h + 2 });
-        put("seat", m - 26, 24 + d); put("seat", m + 8, 24 + d); put("table", m - 32, 54 + d, "#meeting"); put("seat", m - 54, 48 + d); put("seat", m + 36, 48 + d); put("plant", -24, 12);
+        put("seat", m - 26, 24 + d); put("seat", m + 8, 24 + d); put("table", m - 32, 54 + d, "#meeting"); put("seat", m - 54, 48 + d); put("seat", m + 36, 48 + d); put("plant", -24, 12); if (kind === "wide") put("tree", 2, 38); // on a phone it is in the lounge: here is a door
         spot(m - 17, 27 + d, { via: m - 44 }); spot(m + 17, 27 + d, { via: m + 44 }); spot(m - 45, 48 + d, { face: "right", z: 1 }); spot(m + 45, 48 + d, { face: "left", z: 1 }); spot(m, 27 + d, { via: m - 44 }); // the last one only for a meeting: see places()
       } else {
         const room = r.W - 12 - left - (rests && phone ? 154 : right), n = Math.floor(room / 46), pitch = room / n, top = r.F + (h === 8 ? 37 : 28), x0 = r.X + 6 + left, gap = (i: number) => 6 + left + pitch * i;
@@ -58,7 +58,7 @@ export function build(kind: Kind, staffed = false): Building {
         else if (id === "development") { for (let i = 1; i < n; i++) if (i % 2) put("plant", gap(i) - 9, 10); else put("cabinet", gap(i) - 9, 10); }
         if (id === "server") { put("rack", 2, 17); put("rack", mid - 23, 17, "#system"); put("rack", mid - 1, 17, "#system"); put("rack", r.W - 25, 17); put("battery", -26, low, "#quota"); put("parcel", 6, low, "#update"); }
         if (id === "homelab") { put("house", mid - 21, 12, "#backup"); put("lamp", 4, 12); put("cactus", -20, low); put("cushion", 6, low); put("cushion", 32, low); put("feeder", mid - 17, low, "#cats"); }
-        if (id === "creative") { put("plotter", gap(1) - 20, 10); put("easel", 6, 10); if (r.W > 150) put("plant", -28, 11); }
+        if (id === "creative") { put("plotter", gap(1) - 20, 10); put("easel", 6, 10); if (r.W > 150) put("plant", -28, 11); if (n > 2) put("tree", Math.round(gap(2)) - 23, 10); }
         if (id === "business") { tells.push({ id: "#next", x: r.X + r.W / 2 + 25, y: r.Y + 8, w: 22, h: 16 }); put("globe", gap(1) - 9, 10); if (n > 2) put("cabinet", gap(n - 1) - 9, 10); }
         if (rests) { // places to rest, far enough from each other for a name: a row that sits, one that stands behind it, and on a phone one more in front
           const X = phone ? 134 : 180, m = phone ? 2 : 5, at = (i: number) => Math.round(X + ((r.W - X) / m) * (i + 0.5)), sit = (cx: number, dy: number, low = 0) => { put("beanbag", cx - 13, dy + 5); spot(cx, dy, { sit: true, z: 1, low }); };
@@ -90,6 +90,13 @@ export function nooks(map: Building): Place[] {
   }
   return list;
 }
+/** The cats' furniture: where each tree is scratched, and the bed on it. `z`: it is drawn in front of the tree also up there. */
+export const trees = (map: Building): { post: Place; bed: Place }[] => map.things.filter((t) => t.name === "tree").map((t) => {
+  const { id: room, band } = map.rooms.find((q) => t.x >= q.X && t.x < q.X + q.W && t.y >= q.Y && t.y < q.Y + q.H)!, at = (x: number, y: number, z: number): Place => ({ room, band, x: t.x + x, y: t.y + y, via: t.x + x, z });
+  return { post: at(22, 1, 4), bed: at(14, -27, 28) };
+});
+/** On the sofa a cat fits between the two who can sit there. */
+export function sofaBed(map: Building): Place { const [a, b] = map.spots.filter((s) => s.room === "lounge" && s.sit).sort((p, q) => p.x - q.x), x = (a.x + b.x) / 2; return { room: a.room, band: a.band, x, y: a.y - 4, via: x, z: 10 }; }
 /** From one place to another: out to the aisle, through the doors, in again. */
 export function route(map: Building, a: Pick<Place, "x" | "y" | "band"> & { via?: number }, b: Place): [number, number][] {
   const p: [number, number][] = [], go = (x: number, y: number) => p.push([x, y]); let x = a.via ?? a.x, i = a.band;

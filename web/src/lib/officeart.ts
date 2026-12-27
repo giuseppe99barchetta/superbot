@@ -5,7 +5,7 @@ import { shapeOf } from "./botshape.ts";
 export type Paint = (x: number, y: number, w: number, h: number, c: string) => void;
 export type Look = { id: string; color: string; shape: string; /** What the user chose, `gem.3`: a haircut and the place of a pair in TONES. */ look?: string | null };
 export type Face = "front" | "back" | "left" | "right";
-export type Arms = "rest" | "type" | "up" | "hold" | "mug" | "slump";
+export type Arms = "rest" | "type" | "up" | "hold" | "mug" | "slump" | "pet";
 export type Eyes = "" | "sleep" | "up" | "scan" | "joy" | "happy" | "err" | "wait";
 export interface Pose { arms?: Arms; beat?: number; step?: number; face?: Face; eyes?: Eyes; gear?: string; lead?: boolean; off?: boolean }
 export type Pic = HTMLCanvasElement;
@@ -110,6 +110,7 @@ export function person(look: Look, { arms = "rest", beat = 0, step = -1, face = 
       if (arms === "type") { arm(9, ay + 1, 3 - beat); arm(21, ay + 1, 2 + beat); r(beat ? 11 : 12, 32, 2, 2, skin); r(beat ? 18 : 19, 32, 2, 2, skin); }
       else if (arms === "up") { arm(9, ay, 4); r(21, ay, 2, 3, sh); r(23, ay - 5 - beat, 2, 7, sh); r(23, ay - 7 - beat, 2, 2, skin); }
       else if (arms === "hold" || arms === "mug") { arm(9, ay, 4); r(21, ay, 2, 2, sh); r(20, ay + 1 - beat, 3, 2, skin); }
+      else if (arms === "pet") { arm(9, ay, 4); r(21, ay, 3, 2, sh); r(24, ay + 1 + beat, 3, 2, sh); r(27, ay + 1 + beat, 3, 2, skin); }
       else { const w = step === 0 ? 1 : step === 2 ? -1 : 0; arm(9, ay, 4 + w); arm(21, ay, 4 - w); }
       if (arms === "mug") { r(17, ay - beat * 2, 4, 4, "#f4efe6"); r(17, ay - beat * 2, 4, 1, "#7a4a35"); r(21, ay + 1 - beat * 2, 1, 2, "#f4efe6"); }
     }, mix(base, "#120e1a", 0.8));
@@ -208,27 +209,38 @@ export const drone = (beat: number) => cached(`drone-${beat}`, () => sprite(24, 
 const COATS = [["#e8954a", "#b9652a"], ["#8d8899", "#5d586b"]];
 const CAT = {
   sleep: [".......bbbbbbb....", ".....bbdbbdbbdbb..", "b...bbbdbbdbbdbbb.", "bb.bbdbbbbbbbbbbbb", "bbbbbbdbbbbbbbbbbb", "beebeebdbbbbbbbbbb", "bbbpbbbdbbbbbbbbdb", ".wwwwwddddddddddd."],
+  sleepIn: ["........bbbbb.....", "......bbbbbbbbb...", ".....bbdbbdbbdbb..", "b...bbbdbbdbbdbbb.", "bb.bbdbbbbbbbbbbbb", "bbbbbbdbbbbbbbbbbb", "beebeebdbbbbbbbbbb", "bbbpbbbdbbbbbbbbdb", ".wwwwwddddddddddd."],
   tail: ["................b.", "...............bb.", "................b.", "................b.", "....bbbbbbbbbbbbb.", "....bbdbbdbbdbbb..", "....bbdbbdbbdbbb..", "....bbbbbbbbbbbb..", "....bbbbbbbbbbbb.."],
   stand: ["....bb.bb..bb.bb..", "....bb.bb..bb.bb..", "....ww.ww..ww.ww.."], step: [".....bbb....bbb...", ".....bbb....bbb...", ".....www....www..."],
   head: ["b..b..", "bbbbb.", "bebbbb", "bbbbbb", "pwwbb."],
-  side: ["....................", "b..b................", "bbbbbbbbbbbbbbb.....", "beebbbbdbbdbbdbbb...", "pbbbbbbdbbdbbdbbbbbb", "wwbwwwwwwwwwwbbb..bb", "...ww.ww....ww.ww..."],
-  back: ["......w.w....w.w....", "......b.b....b.b....", "bb...bbwwwwwwwwbb...", "bbbbbbwwwwwwwwwwbb..", "wbeebbbwwwwwwwwbbbb.", "pbbbbbdbbdbbdbbbb.bb", "bb..bbbbbbbbbbbb...b"],
   loaf: ["b..b..............", "bbbbb.............", "bebbbbbbbbbbbb....", "bbbbbbdbbdbbdbbb..", "pwwbbbdbbdbbdbbbb.", ".wwbbbbbbbbbbbbbb.", ".wwwwbbbbbbbbdddd."],
+  loafIn: ["b..b...bbbbbbb....", "bbbbb.bbbbbbbbb...", "beebbbbbbbbbbbbb..", "bbbbbbdbbdbbdbbbb.", "pwwbbbdbbdbbdbbbb.", ".wwbbbbbbbbbbbbbb.", ".wwwwbbbbbbbbdddd."],
   sit: [".b..b.......", ".bbbbb......", ".bebbbb.....", ".pwwbbb.....", "..wwbbbb....", "..wwbbbdb...", "..wwbbbbdb..", "..bbbbbbbb.b", "..bb.bbbbbbb", "..ww.wwbbbb."],
   wash: ["............", ".b..b.......", ".bbbbb......", "wbebbbb.....", "wbwwbbb.....", ".bbwbbbb....", "..wwbbbdb...", "..bbbbbbbb.b", "..bb.bbbbbbb", "..ww.wwbbbb."],
+  purr: [".b..b.......", ".bbbbb......", ".beebbb.....", ".pwwbbb.....", "..wwbbbb....", "..wwbbbdb..b", "..wwbbbbdb.b", "..bbbbbbbbbb", "..bb.bbbbbb.", "..ww.wwbbb.."],
+  scratch: ["wb.b..b.....", "wb.bbbbb....", ".bbbebbbb...", ".bbpwwbbb...", "..bbwwbbb...", "....wwbbdb..", "....wwbbbb..", "....bbbbdb..", "....bbbbbb.b", "....bbbbbbbb", "....bb.bbbb.", "....ww.www.."],
+  claw: ["...b..b.....", "...bbbbb....", "...bebbbb...", ".bbpwwbbb...", "wbbbwwbbb...", "wbbbwwbbdb..", "....wwbbbb..", "....bbbbdb.b", "....bbbbbb.b", "....bbbbbbbb", "....bb.bbbb.", "....ww.www.."],
+  run: ["..................b.", "b..b.............bb.", "bbbbbbbbbbbbbbbbbb..", "bebbbbbdbbdbbdbbb...", "pwwbbbbdbbdbbdbbbb..", ".bbbbbb......bbbbbb.", "wwb..............bww", "...................."],
+  bound: ["......bbbbbb...bb...", "b..bbbbbbbbbbbbb....", "bbbbbbbdbbdbbdbb....", "bebbbbbdbbdbbdbb....", "pwwbbbbbbbbbbbbb....", ".bbbbbb..bbbbb......", "....bbb..bbb........", ".....wwwww.........."],
   crouch: ["...............b..", "................b.", "b..b...........b..", "bbbbb.bbbbbbbbbb..", "bebbbbbdbbdbbdbb..", "pwwbbbbdbbdbbdbbb.", ".bbbb.bbb..bbbbb..", "www...ww....www..."],
   paw: ["................b.", "b..b...........b..", "bbbbb.bbbbbbbbbb..", "bebbbbbdbbdbbdbb..", "pwwbbbbdbbdbbdbbb.", "bbbbbbbbb..bbbbb..", "ww....bb....bbb...", "......ww....www..."],
 };
-/** How a cat rests: curled up, on its side, on its back, on its paws, or sitting and washing. */
-export const NAPS = ["sleep", "side", "back", "loaf", "sit"] as const;
-export type Nap = (typeof NAPS)[number] | "walk" | "eat" | "play";
+/** How a cat rests: curled up, on its paws, or sitting and washing. It breathes and blinks: flat on the floor it looked dead. */
+export const NAPS = ["sleep", "loaf", "sit"] as const;
+/** `swat`: at what stands on a desk. */
+export type Nap = (typeof NAPS)[number] | "walk" | "run" | "eat" | "play" | "scratch" | "swat" | "pet";
+/** The two pictures of what it does; the other things have legs, a tail and a head of their own. */
+const DOES: Partial<Record<Nap, [keyof typeof CAT, keyof typeof CAT]>> = { sleep: ["sleep", "sleepIn"], loaf: ["loaf", "loafIn"], sit: ["sit", "wash"], play: ["crouch", "paw"], swat: ["crouch", "paw"], scratch: ["scratch", "claw"], pet: ["purr", "purr"], run: ["run", "bound"] };
 export const cat = (i: number, does: Nap, beat: number, flip: boolean) => cached(`cat-${i}-${does}-${beat}-${flip}`, () => {
   const [b, d] = COATS[i % COATS.length], pal = { b, d, w: "#fbf6ec", p: "#ff9a9a", e: INK }, w = 22;
   return sprite(w, 15, (p) => { const r: Paint = (x, y, rw, h, c) => p(flip ? w - x - rw : x, y, rw, h, c);
-    if (does !== "walk" && does !== "eat") { const rows = CAT[does === "play" ? (beat ? "paw" : "crouch") : does === "sit" && beat ? "wash" : does]; return grid(r, rows, does === "sit" ? 5 : 1, 14 - rows.length, pal); }
+    const own = DOES[does]; if (own) { const rows = CAT[own[beat]]; return grid(r, rows, rows[0].length < 18 ? 5 : 1, 14 - rows.length, pal); }
     grid(r, CAT.tail, 3, 2, pal); grid(r, does === "walk" && beat ? CAT.step : CAT.stand, 3, 11, pal); grid(r, CAT.head, 2, does === "eat" ? 8 + beat : 2, pal); });
 });
 
+export const heart = (r: Paint, x: number, y: number) => grid(r, ["XX.XX", "XXXXX", ".XXX.", "..X.."], x, y, { X: "#ff6b8f" });
+/** What a cat pushes off a desk. */
+export const cup = (down: boolean) => cached(`cup-${down}`, () => sprite(9, 8, (r) => { if (down) { r(1, 2, 5, 4, "#4f8fb0"); r(1, 2, 5, 1, "#8cc3dc"); r(6, 2, 1, 4, "#6e4a35"); r(2, 6, 7, 1, "#6e4a35"); } else { r(1, 1, 4, 6, "#4f8fb0"); r(1, 1, 4, 1, "#6e4a35"); r(1, 2, 1, 5, "#8cc3dc"); r(5, 3, 1, 2, "#4f8fb0"); } }));
 export const TOYS = ["yarn", "mouse", "ball"] as const;
 export const toy = (name: (typeof TOYS)[number], turn: number) => cached(`toy-${name}-${turn}`, () => sprite(12, 9, (r) => {
   if (name === "yarn") { r(3, 1, 5, 7, "#d9577e"); r(2, 2, 7, 5, "#d9577e"); for (let i = 0; i < 3; i++) r(turn ? 3 + i * 2 : 3, turn ? 2 : 2 + i * 2, turn ? 1 : 5, turn ? 5 : 1, "#ffa3bd"); r(8, 7, 3, 1, "#d9577e"); }
@@ -265,6 +277,7 @@ const FURN: Record<string, () => Pic> = {
   globe: () => sprite(20, 28, (r) => { r(5, 1, 10, 14, "#6f9ec4"); r(3, 4, 14, 8, "#6f9ec4"); r(6, 3, 5, 4, "#cfe0b0"); r(9, 8, 6, 4, "#cfe0b0"); r(9, 16, 2, 6, "#8c6a52"); r(4, 22, 12, 4, "#6e503c"); }),
   lamp: () => sprite(18, 42, (r) => { r(3, 1, 12, 9, "#fff1c9"); r(3, 1, 12, 2, "#fffaf0"); r(2, 7, 14, 3, "#f3d99a"); r(8, 10, 2, 27, "#4a4658"); r(4, 37, 10, 3, "#4a4658"); }),
   cushion: () => sprite(24, 9, (r) => { r(4, 1, 16, 7, "#5f7fb8"); r(1, 3, 22, 4, "#5f7fb8"); r(4, 1, 16, 1, "#8fabd9"); r(3, 5, 18, 2, "#46639a"); }),
+  tree: () => sprite(28, 36, (r) => { r(1, 5, 26, 7, "#8f7ab8"); r(1, 5, 26, 1, "#b7a5d8"); r(4, 6, 20, 2, "#6b5894"); r(1, 11, 26, 1, "#6b5894"); r(11, 12, 6, 20, "#e0c08e"); for (let y = 13; y < 32; y += 2) r(11, y, 6, 1, "#b58c56"); r(16, 12, 1, 20, "#a37a48"); r(4, 12, 1, 8, "#4a4658"); r(3, 19, 3, 3, "#ffc55c"); r(3, 31, 22, 4, "#8c6a52"); r(3, 31, 22, 1, "#b08a6c"); }), // to scratch, with a bed on top
   feeder: () => sprite(34, 24, (r) => { r(10, 1, 14, 21, "#f4f1f7"); r(10, 1, 14, 2, "#ffffff"); r(21, 3, 3, 19, "#cbc5d4"); r(12, 5, 8, 8, "#3b3540"); r(12, 8, 8, 5, "#b9773f"); r(16, 16, 2, 2, "#7fe3f2"); r(1, 18, 32, 5, "#8d97a8"); r(1, 18, 32, 1, "#b9c1cd"); r(2, 19, 8, 2, "#3b3540"); r(24, 19, 8, 2, "#3b3540"); }), // its two bowls are empty: the stage fills them
   parcel: () => sprite(22, 20, (r) => { r(1, 5, 20, 14, "#d9a978"); r(1, 5, 20, 3, "#efcb9d"); r(1, 17, 20, 2, "#b98657"); r(9, 5, 4, 14, "#3fa9c4"); r(9, 5, 4, 3, "#7fe3f2"); r(6, 1, 4, 4, "#3fa9c4"); r(12, 1, 4, 4, "#3fa9c4"); r(7, 2, 2, 2, "#7fe3f2"); r(13, 2, 2, 2, "#7fe3f2"); r(10, 3, 2, 2, "#2c7f96"); r(15, 11, 4, 4, "#fffdf8"); r(16, 12, 2, 1, "#8d8899"); }), // an update that isn't installed: with a ribbon, the box of the open space has none
   box: () => sprite(20, 18, (r) => { r(1, 3, 18, 14, "#c99d6c"); r(1, 3, 18, 3, "#e2bb8c"); r(8, 3, 4, 14, "#efe0c4"); }),
