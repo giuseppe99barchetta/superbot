@@ -31,6 +31,7 @@
   /** In the chat of the Bot that keeps it; you send it. */
   function askFor(words?: string) {
     const p = page!;
+    store.showThread(null); // as openChat does, but before the draft has the page: it would keep the thread that was shown alone
     if (!store.askPage(p.bot, p, words)) return;
     dialog?.close();
     move("view", () => store.openChat(p.bot));
