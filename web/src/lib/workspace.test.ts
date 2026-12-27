@@ -76,10 +76,23 @@ test("viewKind: what opens over the chat; svg and the rest only download", () =>
     ["image", "image", "markdown", "markdown", "html", "html", null, null, null, null]);
 });
 
-test("staticHtml: the policy comes before the file, and lets no script run", () => {
+/** The file as the inner frame of `staticHtml` reads it. */
+const inFrame = (content: string) => /srcdoc="([^"]*)"><\/iframe>$/.exec(staticHtml(content))![1].replaceAll("&quot;", '"').replaceAll("&amp;", "&");
+
+test("staticHtml: the policy is on a page around the file, and no script can run", () => {
   const doc = staticHtml("<script>x()</script>");
-  assert.ok(doc.startsWith('<meta http-equiv="Content-Security-Policy" content="default-src \'none\';'));
-  assert.ok(!doc.includes("script-src") && doc.endsWith("<script>x()</script>"));
+  assert.ok(doc.startsWith('<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\';'));
+  assert.ok(!doc.includes("script-src") && doc.includes('<iframe sandbox="" '));
+});
+
+test("staticHtml: the file stays in its frame, character for character", () => {
+  for (const text of ["", `<p title="a&quot;b">"x" & 'y' &amp;amp; $& $1</p></iframe><p>after`, "<!doctype html>\n<li>links <linker> <iframes> </iframe> &lt;link>"]) assert.equal(inFrame(text), text);
+});
+
+test("staticHtml: what the policy doesn't stop is made harmless: links, and frames in the file", () => {
+  assert.equal(inFrame("<link rel=prerender href=x><LINK\nrel=a><link/rel=b><li<link>nk rel=c><link>"), "<basefont rel=prerender href=x><basefont\nrel=a><basefont/rel=b><li<basefont>nk rel=c><basefont>");
+  // The first of two attributes with one name wins. The slash: without it, `<iframe ="…">` would give the new srcdoc a value.
+  assert.equal(inFrame('<iframe src=x></iframe><IFRAME/srcdoc="&lt;link rel=prerender>"><iframe ="y"><frame src=x>'), '<iframe srcdoc/ src=x></iframe><iframe srcdoc//srcdoc="&lt;link rel=prerender>"><iframe srcdoc/ ="y"><frame src/ src=x>');
 });
 
 const ID = "0123456789abcdef0123456789abcdef";

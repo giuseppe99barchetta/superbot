@@ -17,7 +17,12 @@ const att = [
 ].map(([id, text]) => ({ id, botId: "b1", role: "user", text, question: null, error: false, fromBot: null, replyTo: null, at: Date.now() - 1000 * (20 - id) }));
 const E = "e".repeat(32), F = "f".repeat(32), G = "1".repeat(32), H = "2".repeat(32), P = "3".repeat(32);
 let SHOT; // a picture of real size, for the Bot: the 1x1 one above does not grow when it loads
-const docs = { [`${E}/note.md`]: "# Titolo\n\n**forte** <img src=x onerror=\"window.pwned=1\">", [`${F}/pagina.html`]: "<h1>Pagina</h1><script>parent.pwned=1;document.body.append('ESEGUITO')</script>" };
+// Another site: opening a file must not even connect to it, and a click on a link must not ask it for anything.
+const seen = { connections: 0, asked: [] }, site = http.createServer((q, r) => { seen.asked.push(q.url); r.end("ELSEWHERE"); }).on("connection", () => seen.connections++);
+await new Promise((k) => site.listen(0, "127.0.0.1", k)); const S = `http://127.0.0.1:${site.address().port}`;
+const reach = `<link rel=prerender href=${S}/link><LINK rel=prerender href=${S}/upper><link/rel=prerender href=${S}/slash><li<link>nk rel=prerender href=${S}/split><svg><foreignObject><link rel=prerender href=${S}/svg></foreignObject></svg>
+<iframe src=${S}/frame></iframe><iframe srcdoc="&lt;link rel=prerender href=${S}/nested>"></iframe><img src=${S}/img><style>@import "${S}/css";</style><meta http-equiv=refresh content="0;url=${S}/refresh"><a href="${S}/click">fuori</a>`;
+const docs = { [`${E}/note.md`]: "# Titolo\n\n**forte** <img src=x onerror=\"window.pwned=1\">", [`${F}/pagina.html`]: `<!doctype html><html><head><link rel=stylesheet href=${S}/font.css><style>body{display:flex}</style></head><body><h1>Pagina</h1><p>"A" &amp;amp; B</p><script>parent.pwned=1;document.body.append('ESEGUITO')</script>${reach}</body></html>` };
 const fromBot = { id: 16, botId: "b1", role: "bot", text: [`Fatto:`, `File path: /d/bots/b1/attachments/${P}/schermata.png`, `File path: /d/bots/b1/attachments/${E}/note.md`, `File path: /d/bots/b1/attachments/${F}/pagina.html`, `File path: /d/bots/b1/attachments/${G}/dati.zip`, `File path: /d/bots/b1/attachments/${H}/perso.md`].join("\n"), question: null, error: false, fromBot: null, replyTo: null, at: Date.now() };
 const thread = [...base, ...att, fromBot];
 const sizes = { [B]: ["relazione_finale.pdf", 2048000], [C]: ["dati.csv", 900], [G]: ["dati.zip", 900] };
@@ -42,7 +47,7 @@ const srv = http.createServer((q_, r) => { const q = q_;
 }).listen(0);
 const url = `http://127.0.0.1:${srv.address().port}/`;
 let fails = 0; const ok = (c, m) => { console.log(c ? "ok  " : "FAIL", m); if (!c) fails++; };
-const br = await chromium.launch();
+const br = await chromium.launch({ channel: "chromium" }); // the whole browser: the headless shell never prerenders or connects ahead
 const loaded = (img) => img.evaluate((i) => i.decode().then(() => i.naturalWidth > 0, () => false)); // decode() waits for the file
 { const p = await br.newPage(); await p.setContent("<body style=background:teal>"); SHOT = await p.screenshot(); await p.close(); }
 for (const [W, H, mobile] of [[1280, 800, false], [390, 844, true]]) {
@@ -78,11 +83,20 @@ for (const [W, H, mobile] of [[1280, 800, false], [390, 844, true]]) {
   if (process.env.OUT) await p.waitForTimeout(600), await p.screenshot({ path: path.join(process.env.OUT, `markdown-${W}x${H}.png`) });
   await shut();
   await mine.locator("button.chip", { hasText: "pagina.html" }).click();
-  const frame = dlg.locator("iframe"); await dlg.frameLocator("iframe").getByText("Pagina").waitFor();
-  ok(await frame.getAttribute("sandbox") === "" && !/ESEGUITO/.test(await dlg.frameLocator("iframe").locator("body").innerText()), `${W}: HTML opens with no script`);
+  const frame = dlg.locator("iframe"), doc = dlg.frameLocator("iframe").frameLocator("iframe"), h1 = doc.getByRole("heading", { name: "Pagina" }), quiet = () => !seen.connections && !seen.asked.length; await h1.waitFor();
+  ok(await frame.getAttribute("sandbox") === "" && !/ESEGUITO/.test(await doc.locator("body").innerText()), `${W}: HTML opens with no script`);
+  ok(await doc.getByText('"A" &amp; B', { exact: true }).isVisible() && await h1.evaluate((e) => e.parentElement === document.body), `${W}: and looks as it is written, a stylesheet link in it or not`);
+  await p.waitForTimeout(700); ok(quiet(), `${W}: opening it contacts no other site ${JSON.stringify(seen)}`);
   ok(await p.evaluate(() => !window.pwned), `${W}: nothing from the files ran`);
   if (process.env.OUT) await p.waitForTimeout(600), await p.screenshot({ path: path.join(process.env.OUT, `html-${W}x${H}.png`) });
-  await p.keyboard.press("Escape"); await dlg.waitFor({ state: "detached" });
+  await doc.getByText("fuori").click(); await p.waitForTimeout(700); ok(!seen.asked.length, `${W}: a click on its link loads nothing ${seen.asked}`);
+  await dlg.getByRole("button", { name: "Close" }).focus(); await p.keyboard.press("Escape"); await dlg.waitFor({ state: "detached" });
+  { site.closeAllConnections(); seen.connections = 0; seen.asked = []; // the same file in Workspace
+    const w = await ctx.newPage(); await w.goto(url); await w.getByText("Ada").first().click(); await w.locator("button.chip", { hasText: "pagina.html" }).click(); await w.locator("dialog.att-big").getByRole("button", { name: "Workspace" }).click();
+    await w.getByRole("button", { name: "Back to files" }).waitFor(); await w.locator("dialog.att-big").waitFor({ state: "detached" });
+    await w.frameLocator('iframe[title="Static HTML preview"]').frameLocator("iframe").getByRole("heading", { name: "Pagina" }).waitFor(); await w.waitForTimeout(700); ok(quiet(), `${W}: nor does Workspace ${JSON.stringify(seen)}`);
+    if (process.env.OUT) await w.screenshot({ path: path.join(process.env.OUT, `html-workspace-${W}x${H}.png`) });
+    await w.close(); seen.connections = 0; seen.asked = []; }
   await mine.locator("button.chip", { hasText: "perso.md" }).click(); await dlg.getByRole("alert").waitFor();
   ok(true, `${W}: a file that is gone says so`); await shut();
   ok(await mine.locator("button.chip", { hasText: "dati.zip" }).count() === 1, `${W}: another file of a Bot stays a button to Workspace`);
@@ -93,4 +107,4 @@ for (const [W, H, mobile] of [[1280, 800, false], [390, 844, true]]) {
   if (process.env.OUT) await p.screenshot({ path: path.join(process.env.OUT, `allegati-${W}x${H}.png`) });
   await ctx.close();
 }
-await br.close(); srv.close(); process.exit(fails ? 1 : 0);
+await br.close(); srv.close(); site.close(); process.exit(fails ? 1 : 0);

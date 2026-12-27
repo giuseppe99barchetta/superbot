@@ -120,8 +120,14 @@ export type Attached = { name: string; res?: Resource };
 /** What opens over the chat, by file name; null: it only downloads. No svg: it would not render through the files endpoint and can hold script. */
 export const viewKind = (name: string) => (/\.(png|jpe?g|gif|webp|avif|bmp)$/i.test(name) ? "image" : /\.(md|markdown)$/i.test(name) ? "markdown" : /\.html?$/i.test(name) ? "html" : null);
 
-/** An HTML file as it is shown, in an iframe with `sandbox=""`: no script, nothing loaded from anywhere. */
-export const staticHtml = (content: string) => `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'">${content}`;
+/** An HTML file as it is shown, in an iframe with `sandbox=""`: no script, nothing loaded from anywhere. The file is in a second frame: the policy
+ *  of the page around it also stops where a click on a link would take that frame. A policy doesn't stop two things, so they are changed in the file:
+ *  `<link rel=prerender>`, and the connection a browser opens for a frame's address before it refuses it. */
+export const staticHtml = (content: string) => `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'"><style>html,body{margin:0;height:100%}iframe{display:block;width:100%;height:100%;border:0}</style><iframe sandbox="" title="Document" srcdoc="${
+  content.replace(/<(link|iframe|frame)(?=[\s/>])/gi, (_, tag: string) => HARMLESS[tag.toLowerCase()]).replaceAll("&", "&amp;").replaceAll('"', "&quot;")}"></iframe>`;
+/** `basefont` does nothing, and is parsed as `link` is: with an unknown tag the rest of the page would end up inside it. For frames an empty address
+ *  put first wins over the file's own; the slash keeps a `=` after it from giving it a value. */
+const HARMLESS: Record<string, string> = { link: "<basefont", iframe: "<iframe srcdoc/", frame: "<frame src/" };
 const ATT = /^\s*Attachment:[ \t]*(.*?)\s*$/, PATH = /^\s*File path:[ \t]*(.+?)\s*$/;
 /** Splits a sent message into what the user typed and the files the composer added for the Bot ("Attachment: name" + "File path: ..."; a lone
  *  path under /attachments/ too). Only files the app saved (/attachments/<id>/<file>) get a `res`, so the file endpoint can serve them. */
