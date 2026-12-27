@@ -110,5 +110,7 @@ async function fromChat(W, H) {
   await view.getByRole("button", { name: "Workspace" }).click(); await p.locator(".pg .row", { hasText: "Business" }).waitFor(); ok(true, `${W}: and Workspace leads to Pages`);
   await p.context().close();
 }
-await Promise.all([fromChat(1440, 900), fromChat(390, 844), run(1440, 900, "dark"), run(390, 844, "light"), others()].map((x) => x.catch((e) => ok(false, String(e.stack ?? e).slice(0, 500)))));
+const all = (runs) => Promise.all(runs.map((x) => x.catch((e) => ok(false, String(e.stack ?? e).slice(0, 500)))));
+await all([run(1440, 900, "dark"), run(390, 844, "light"), others()]);
+await all([fromChat(1440, 900), fromChat(390, 844)]); // not with the others: five at once are too slow for what they wait for
 ok(!errors.length, "no page errors", errors); await br.close(); console.log(fails ? `${fails} failed` : "all ok"); process.exit(fails ? 1 : 0);
