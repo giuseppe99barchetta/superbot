@@ -1,5 +1,5 @@
 // The server's HTTP API, typed. Errors throw with the server's message and `status`; none when no answer came.
-import type { Changes, Patch, RouterView, Away, BackupItem, BackupList, BackupReport, Bot, Day, Delivery, Grant, Health, Limits, LoadView, Meeting, MeetingPlan, MeetingRow, MeetingRules, Message, Milestones, Model, Note, PendingAct, PendingItem, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Thread, Tools, UpdateState, UsageRow, VersionView, Stats, Watched } from "./types.ts";
+import type { Changes, Patch, RouterView, Away, BackupItem, BackupList, BackupReport, Bot, Day, Delivery, Grant, Health, Limits, LoadView, Meeting, MeetingPlan, MeetingRow, MeetingRules, Message, Milestones, Model, Note, Page, PendingAct, PendingItem, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Thread, Tools, UpdateState, UsageRow, VersionView, Stats, Watched } from "./types.ts";
 import type { Imported, Project, Step } from "./workspace.ts";
 import type { Secret } from "./secrets.ts";
 import type { NightView } from "./night.ts";
@@ -244,6 +244,11 @@ export const freePushes = (project: string, free: boolean) => api("PUT", `/api/a
 export const getMilestones = () => get<Milestones>("/api/milestones");
 /** The files the Bots delivered (user only), newest first. `next`: the `before` of what is older. */
 export const getDeliveries = (before?: number) => get<{ items: Delivery[]; next: number | null }>(`/api/deliveries${before ? `?before=${before}` : ""}`);
+
+// The pages the Bots keep (user only). A version comes with `getFile`.
+export const getPages = () => get<Page[]>("/api/pages");
+export const pageUrl = (id: number, n: number) => `/api/pages/${id}?v=${n}`;
+export const deletePage = (id: number) => api("DELETE", `/api/pages/${id}`);
 
 // Backups (user only). A passphrase only ever goes in a JSON body, never in the address.
 export const getBackups = () => get<BackupList>("/api/backups");

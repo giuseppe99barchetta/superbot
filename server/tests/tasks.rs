@@ -13322,3 +13322,108 @@ fn the_user_frees_the_pushes_of_a_project() {
     assert_eq!((edit(json!({ "folder": other })), view(&code)["pushFree"].clone()), (200, json!(false)));
     assert!((400..500).contains(&edit(json!({ "pushFree": true }))) && view(&code)["pushFree"] == false);
 }
+
+// Pages (frontend/pages.rs, ADR 0042)
+
+/// AC6, N7: a Bot writes its pages with botctl, only from its own run and only its own; the user reads and deletes them all.
+#[test]
+fn a_bot_keeps_pages_and_only_its_own() {
+    const KEY: &str = "MARK-key-value-1";
+    let dir = new_dir();
+    std::fs::write(dir.join("stderr"), "").unwrap();
+    let mut s = Server::with(dir, &[("AUTH_PASSWORD", "pw")]);
+    let (a, b) = (s.bot("Ann"), s.bot("Ben"));
+    for bot in [&a, &b] {
+        s.script(bot, r#"printf %s "$SYS" > "$FAKE_DIR/system"; printf '%s %s' "$BOT_RUN" "$BOT_RUN_KEY" > "$FAKE_DIR/run-$BOT_ID"; keep_token; mark "on-$BOT_ID"; await "go-$BOT_ID"; say ok"#);
+        s.user(bot, "work");
+        s.await_mark(&format!("on-{bot}"));
+    }
+    let told = s.read("system");
+    assert!(told.contains(" page put \"<name>\" <file.html>`") && told.contains("make sense without scripts"));
+    assert_eq!(s.http("PUT", "/api/secrets/KEY_A", json!({ "value": KEY, "bots": [b] })).0, 204);
+    let run = |bot: &str| s.read(&format!("run-{bot}")).split(' ').map(String::from).collect::<Vec<_>>();
+    let ((ra, rb), bearer) = ((run(&a), run(&b)), format!("Bearer {}", s.read("token").trim()));
+    let ctl = |bot: &str, r: &[String], args: &[&str]| {
+        let o = s.botctl(bot, args).envs([("BOT_RUN", &r[0]), ("BOT_RUN_KEY", &r[1])]).output().unwrap();
+        (o.status.success(), if o.status.success() { stdout(&o) } else { String::from_utf8(o.stderr).unwrap() })
+    };
+    let file = |name: &str, text: &str| { let p = s.dir.join(name); std::fs::write(&p, text).unwrap(); p.display().to_string() };
+
+    let mut live = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    live.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    write!(live, "GET /api/events HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nAuthorization: {USER}\r\n\r\n", s.port).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+
+    // Two versions, one id; the same again is no version. What `get` prints is what was put, to the last byte.
+    let (one, two) = ("<p>MARK-one \"è\"\t\\</p>\n", "<!doctype html>\r\n<p>MARK-two</p>");
+    let (f1, f2) = (file("1.html", one), file("2.html", two));
+    assert_eq!(ctl(&a, &ra, &["pages"]), (true, "You have no pages.".into()));
+    assert!(ctl(&a, &ra, &["page", "put", "Prices", &f1]).1.contains("version 1"));
+    assert!(ctl(&a, &ra, &["page", "put", " Prices ", &f2]).1.contains("version 2"));
+    assert!(ctl(&a, &ra, &["page", "put", "Prices", &f2]).1.contains("the same as its version 2"));
+    let raw = |args: &[&str]| String::from_utf8(s.botctl(&a, args).envs([("BOT_RUN", &ra[0]), ("BOT_RUN_KEY", &ra[1])]).output().unwrap().stdout).unwrap();
+    assert_eq!((raw(&["page", "get", "Prices", "--version", "1"]), raw(&["page", "get", "Prices"])), (one.into(), two.into()));
+    assert!(ctl(&a, &ra, &["pages"]).1.starts_with("Prices: changed ") && ctl(&a, &ra, &["pages"]).1.ends_with("versions 2 1"));
+    assert!(ctl(&a, &ra, &["page", "get", "Prices", "--version", "9"]).1.contains("Version not found"));
+
+    // Another Bot's: not seen, not read, and a page of the same name is another one.
+    assert_eq!(ctl(&b, &rb, &["pages"]), (true, "You have no pages.".into()));
+    assert!(ctl(&b, &rb, &["page", "get", "Prices"]).1.contains("Page not found"));
+    assert!(ctl(&b, &rb, &["page", "put", "Prices", &f1]).1.contains("version 1"));
+    // In the name of another, with no key or another's; and what only the user may.
+    for (who, r) in [(&a, [ra[0].clone(), rb[1].clone()]), (&a, rb.clone().try_into().unwrap()), (&a, [ra[0].clone(), String::new()])] {
+        for args in [&["pages"][..], &["page", "get", "Prices"], &["page", "put", "Prices", &f1]] {
+            let (done, out) = ctl(who, &r, args);
+            assert!(!done && out.contains("403") && !out.contains("MARK"), "{args:?}: {out}");
+        }
+    }
+    let list = s.json("GET", "/api/pages", Value::Null);
+    let (ann, ben) = (&list[0], &list[1]);
+    assert_eq!((ann["bot"].clone(), ann["name"].clone(), ann["versions"].as_array().unwrap().iter().map(|v| json!([v["n"], v["bytes"]])).collect::<Vec<_>>()), (json!(a), json!("Prices"), vec![json!([2, two.len()]), json!([1, one.len()])]));
+    assert_eq!((ben["bot"].clone(), ben["versions"].as_array().unwrap().len()), (json!(b), 1));
+    let id = ann["id"].as_i64().unwrap();
+    let path = format!("/api/pages/{id}");
+    for (m, p) in [("GET", "/api/pages"), ("GET", &path), ("DELETE", &path)] {
+        assert_eq!((s.http_as(m, p, &bearer, Value::Null).0, s.http_as(m, p, "", Value::Null).0), (403, 401), "{m} {p}");
+    }
+    assert_eq!((s.http("GET", &path, Value::Null), s.http("GET", &format!("{path}?v=1"), Value::Null)), ((200, two.into()), (200, one.into())));
+    assert_eq!((s.http("GET", &format!("{path}?v=9"), Value::Null).0, s.http("GET", "/api/pages/999", Value::Null).0), (404, 404));
+    let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    write!(c, "GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nAuthorization: {USER}\r\n\r\n", s.port).unwrap();
+    let mut head = String::new();
+    c.read_to_string(&mut head).unwrap();
+    let head = head.split("\r\n\r\n").next().unwrap().to_lowercase();
+    for h in ["content-type: application/octet-stream", "content-disposition: attachment", "x-content-type-options: nosniff", "cache-control: no-store"] {
+        assert!(head.contains(h), "{h}: {head}");
+    }
+
+    // A saved key in it, or too big: refused, and the key isn't said again. The biggest that fits does.
+    let (done, out) = ctl(&a, &ra, &["page", "put", "Prices", &file("3.html", &format!("<p>{KEY}</p>"))]);
+    assert!(!done && out.contains("400") && !out.contains(KEY), "{out}");
+    let big = "\"".repeat(512 * 1024);
+    assert!(ctl(&a, &ra, &["page", "put", "Big", &file("4.html", &big)]).0);
+    assert!(!ctl(&a, &ra, &["page", "put", "Big", &file("5.html", &(big + "x"))]).0);
+    assert!(!ctl(&a, &ra, &["page", "put", "Prices"]).0, "half a command is no help page");
+
+    // Kept over a crash. Deleted by the user: gone, and said.
+    assert_eq!((s.http("DELETE", &format!("/api/pages/{}", ben["id"]), Value::Null).0, s.http("DELETE", &format!("/api/pages/{}", ben["id"]), Value::Null).0), (204, 404));
+    let mut seen = Vec::new();
+    let _ = live.read_to_end(&mut seen);
+    let seen = String::from_utf8_lossy(&seen).to_string();
+    let events: Vec<&str> = seen.lines().filter(|l| l.contains("\"page\"")).collect();
+    let (of_ann, of_ben) = (format!(r#"data: {{"id":{id},"type":"page"}}"#), format!(r#"data: {{"id":{},"type":"page"}}"#, ben["id"]));
+    assert_eq!((events.len(), events.iter().filter(|e| **e == of_ann).count(), events.iter().filter(|e| **e == of_ben).count()), (6, 3, 2), "{events:?}");
+    assert!(!seen.contains("MARK") && !s.read("stderr").contains("MARK"));
+    s.restart("KILL");
+    assert_eq!(s.http("GET", &path, Value::Null), (200, two.into()));
+    assert_eq!(s.http("DELETE", &format!("/api/bots/{a}"), Value::Null).0 / 100, 2);
+    assert_eq!((s.json("GET", "/api/pages", Value::Null), s.count("SELECT count(*) FROM page_versions")), (json!([]), 0));
+
+    // Without a password there is no Pages to look at: it isn't promised.
+    let open = Server::start();
+    let p = open.primary();
+    open.script(&p, &format!("botctl page put Prices {f1} 2> \"$FAKE_DIR/said\"; say ok"));
+    open.user(&p, "go");
+    open.idle();
+    assert!(open.read("said").contains("only on a server with a password") && open.count("SELECT count(*) FROM pages") == 0);
+}

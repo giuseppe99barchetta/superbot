@@ -192,6 +192,15 @@ The files the Bots delivered (ADR 0038): the ones they named in an answer of the
 - An item: `id` and `chat` (the answer, and the chat it is in), `at`, `bot` (who made it), `thread`, `task` (`{id, title}`, null from a chat), `name`, `size`, `state` (`ok`, `gone`, `big`: over 10 MB), and `area` and `path` for `GET /api/bots/<bot>/files`.
 - Not in it: the user's own files, files made to hold secrets, hidden ones, links, and anything outside the Bots' attachments and `WORKSPACE_DIR/outbox`.
 
+## Pages
+
+HTML that a Bot writes again and again under the same name (ADR 0042, `frontend/pages.rs`). Tables `pages` and `page_versions` (gzip; the last 10 of each page).
+
+- `POST /api/pages` `{from, run, key, name, html}`: `botctl page put`. 403 if the run isn't that Bot's; 400 for a name that isn't 1 to 64 characters on one line, an empty page, more than 512 KB, a 21st page, a saved key in it, or a server without `AUTH_PASSWORD`. The same text as the newest version adds none and moves only `at`.
+- `POST /api/pages/mine` `{from, run, key, name?, version?}`: `botctl pages` without a name, `botctl page get` with one. Only that Bot's.
+- `GET /api/pages`: `[{id, bot, name, at, versions: [{n, at, bytes}]}]`, the versions from the newest; `at` of a page is the last time it was written, of a version when it changed. `GET /api/pages/:id?v=N`: the HTML of a version, or the newest, as a file (`application/octet-stream`, `attachment`, `nosniff`, `no-store`); 404 for one that is no longer kept. `DELETE /api/pages/:id`. All three only for the user, logged in: a Bot's token gets 403.
+- Event `{type: "page", id}` after every write, also the same as before, and after a deletion.
+
 ## Voice
 
 Speak instead of typing (ADR 0037), with `TELEGRAM_STT_CMD` set (`.env`; Telegram itself may be off).

@@ -413,6 +413,7 @@ export interface Prompt { id: number; botId: string; name: string; text: string;
 /** /api/events */
 export type ServerEvent =
   | { type: "message"; message: Message; bot?: Bot }
+  | { type: "page"; id: number } // written, found the same, or deleted
   | { type: "messageGone"; botId: string; id: number } // of a routine that had nothing to say
   | { type: "bot"; bot: Bot }
   | { type: "botDeleted"; botId: string }
@@ -547,6 +548,9 @@ export type PendingAct = { action: "do" | "drop" | "done" | "reopen" } | { actio
 /** GET /api/milestones: how many so far, and when the n-th one ended (null: not yet). */
 export interface Milestone { count: number; marks: { n: number; at: number | null }[] }
 export interface Milestones { jobs: Milestone; reviews: Milestone }
+
+/** GET /api/pages: a page a Bot keeps. `at`: the last time it wrote it, also the same as before; `versions`: from the newest, `at` when it changed. */
+export interface Page { id: number; bot: string; name: string; at: number; versions: { n: number; at: number; bytes: number }[] }
 
 /** GET /api/deliveries: a file a Bot named in an answer. `id`: that answer, in the chat of `chat`; `bot`: who made it. */
 export interface Delivery {

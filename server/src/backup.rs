@@ -1540,6 +1540,7 @@ pub(crate) mod tests {
         let c = Connection::open(d.join("app.sqlite")).unwrap();
         let q = r#"{"title":"Push","options":["Approve","Deny"],"approval":true,"work":true,"picked":0,"until":99999999999999}"#;
         c.execute("INSERT INTO messages (id, bot_id, role, text, question, thread_id, created_at) VALUES (99, ?1, 'bot', '', ?2, 99, 1), (98, ?1, 'bot', '', 'not json', 98, 1)", [&bot, q]).unwrap();
+        c.execute_batch("INSERT INTO pages (id, bot_id, name, at) SELECT 4, id, 'Prices', 9 FROM bots; INSERT INTO page_versions VALUES (4, 3, x'0102', 1, 5, NULL), (4, 2, x'03', 1, 4, NULL);").unwrap();
         drop(c);
         let sbk = d.join("backups").join(create(&d.join("app.sqlite"), &d, &d.join("backups"), "manual", true, ROOMY).unwrap().name);
         assert_eq!(crate::db::Db::open(&d.join("app.sqlite")).unwrap().grants(99, 1).len(), 1);
@@ -1550,6 +1551,7 @@ pub(crate) mod tests {
         let live = crate::db::Db::open(&d.join("app.sqlite")).unwrap();
         let zed = live.create_bot("Zed", "#fff", "bean", "claude", None, false).id;
         drop(live);
+        Connection::open(d.join("app.sqlite")).unwrap().execute_batch("DELETE FROM page_versions; DELETE FROM pages;").unwrap();
         fs::write(d.join(format!("bots/{bot}/MEMORY.md")), "changed").unwrap();
         fs::write(d.join(format!("bots/{bot}/attachments/new.txt")), "new").unwrap();
         Connection::open(d.join("app.sqlite")).unwrap().execute("INSERT INTO sessions VALUES ('keep-me', 1, 1, 9999999999999)", []).unwrap();
@@ -1563,6 +1565,7 @@ pub(crate) mod tests {
         assert_eq!(n(&db, "SELECT count(*) FROM bots"), 1);
         assert_eq!(n(&db, "SELECT count(*) FROM sessions WHERE key IN ('keep-me', 'MARKER-SECRET-session')"), 2, "the user stays logged in");
         assert_eq!(n(&db, "SELECT count(*) FROM push_subs"), 1);
+        assert_eq!(n(&db, "SELECT count(*) FROM pages p JOIN page_versions v ON v.page_id = p.id WHERE p.id = 4 AND p.at = 9 AND ((v.n = 3 AND v.html = x'0102') OR (v.n = 2 AND v.html = x'03'))"), 2, "pages come back with their versions");
         assert_eq!(n(&db, "SELECT count(*) FROM tasks WHERE status = 'cancelled' AND error = 'Cancelled by a restore.' AND finished_at > 0"), 2);
         assert_eq!(n(&db, "SELECT count(*) FROM messages WHERE status IN ('queued', 'running')"), 0);
         assert!(crate::db::Db::open(&db).unwrap().grants(99, 1).is_empty(), "the approval didn't come back");

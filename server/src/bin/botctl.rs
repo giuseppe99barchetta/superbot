@@ -82,6 +82,11 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
                                                    Leave something to the user, or put it off to that day. They see it on the Bridge
   botctl pending later <id> <YYYY-MM-DD>           Put it off
   botctl pending done <id>                         It's finished
+  botctl page put "<name>" <file.html>             Save a page the user comes back to, in Workspace, Pages: one HTML file with everything in it, at most
+                                                   512 KB. The same name is the same page: a new version if it changed (the last 10 stay), else
+                                                   only marked as checked. In a routine, keep a template and a script, and write only the data
+  botctl page get "<name>" [--version N]           Print it as it is saved. To go back to a version, put it again
+  botctl pages                                     Your pages, with their versions
   botctl secret run <NAME> [<NAME>...] -- <command> [args]
                                                    Run a command with keys the user saved for you in its environment, e.g.
                                                    botctl secret run TMDB_KEY -- sh -c 'curl -H "Authorization: Bearer $TMDB_KEY" ...'
@@ -365,6 +370,20 @@ fn run(args: &[String]) -> Result<String, String> {
             let run = std::env::var("BOT_RUN").ok().and_then(|r| r.parse::<i64>().ok()).ok_or("Only while you work on a message or a task")?;
             api("GET", &format!("/api/approved?from={}&run={run}", url(&bot)), None)
         }
+        ["page", "put", name, file] => {
+            // Not sent if it can't fit: the server would close the line halfway.
+            if std::fs::metadata(file).map_err(|e| format!("{file}: {e}"))?.len() > 512 * 1024 {
+                return Err("The page is too big: at most 512 KB, with all that is in it".into());
+            }
+            let html = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+            api("POST", "/api/pages", Some(format!("{{{},\"name\":{},\"html\":{}}}", proof(), json_str(name), json_str(&html))))
+        }
+        ["page", "get", name] | ["page", "get", name, "--version", _] => {
+            let version = a.get(4).map(|n| n.parse::<i64>().map(|n| format!(",\"version\":{n}"))).transpose().map_err(|_| "--version needs a number")?;
+            api("POST", "/api/pages/mine", Some(format!("{{{},\"name\":{}{}}}", proof(), json_str(name), version.unwrap_or_default())))
+        }
+        ["page", ..] => Err("Usage: botctl page put \"<name>\" <file.html> | botctl page get \"<name>\" [--version N]".into()),
+        ["pages"] => api("POST", "/api/pages/mine", Some(format!("{{{}}}", proof()))),
         ["pending"] => api("GET", "/api/pending", None).map(|l| pending_lines(&l, chrono::Utc::now().timestamp_millis())),
         ["pending", "add", title] | ["pending", "add", title, "--until", _] | ["pending", "add", "--until", _, title] if !title.starts_with("--") => {
             let until = match a.as_slice() {
@@ -662,6 +681,7 @@ fn main() {
     }
     let args: Vec<String> = args.drain(1..).collect();
     match run(&args) {
+        Ok(out) if args[0] == "page" && args.get(1).is_some_and(|a| a == "get") => print!("{out}"), // as it is: put back, it is the same
         Ok(out) => println!("{out}"),
         Err(e) => {
             eprintln!("Error: {e}");

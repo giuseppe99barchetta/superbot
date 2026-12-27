@@ -132,6 +132,7 @@ export class Store {
   feeder = $state.raw<{ at: number | null } | null>(null); // the cats' feeder and its last meal; null: none is connected
   staff = $state(0); // how many people of each Bot are always in it; 0: only who works
   doing = $state<Record<number, Doing>>({}); // run (message or task) -> what it does now
+  pageRev = $state(0); // +1 when a Bot's page was written, checked or deleted: Pages reads them again
   settingsRev = $state(0); // +1 on every "settings" update: SettingsView reads again
 
   // ---- Login ----
@@ -672,6 +673,7 @@ export class Store {
         if (this.meeting?.id === e.id) this.meeting = null;
         if (!this.meetingOpen || this.meetingId !== e.id) this.toast(e.state === "done" ? "The meeting's minutes are ready." : "The meeting ended without minutes.", { label: "Open", run: () => this.openMeeting(e.id) }, "meeting");
         break;
+      case "page": this.pageRev++; break;
       case "projects": this.refresh(this.fetchProjects); break;
       case "pending": if (this.view === "bridge") this.refresh(this.fetchPending); break;
       case "threads": this.#regroup(e.moved); break;

@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::json;
 mod deliveries;
 mod files;
+pub mod pages;
 pub mod projects;
 pub mod workflow;
 pub use deliveries::deliveries;

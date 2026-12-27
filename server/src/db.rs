@@ -1694,6 +1694,7 @@ impl Db {
             return Err(e);
         }
         c.execute_batch(crate::guard::TABLE)?;
+        c.execute_batch(crate::frontend::pages::TABLES)?;
         crate::projects::import_copies(&c)?;
         c.execute_batch(crate::pending::TABLE)?;
         c.execute_batch(crate::night::TABLES)?;

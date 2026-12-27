@@ -7,6 +7,7 @@
   import type { Resource } from "../lib/workspace.ts";
   import Icon from "./Icon.svelte";
   import Deliveries from "./Deliveries.svelte";
+  import Pages from "./Pages.svelte";
   import Avatar from "./Avatar.svelte";
   import { memoryDraft } from "../lib/drafts.svelte.ts";
   import Files from "./Files.svelte";
@@ -16,7 +17,7 @@
   import Flow from "./Flow.svelte";
   import RoutineEditor from "./RoutineEditor.svelte";
 
-  const tabs = ["Projects","Deliveries","Files","Memory","Split view","Workflows"];
+  const tabs = ["Projects","Deliveries","Pages","Files","Memory","Split view","Workflows"];
   const tab = $derived(store.workspaceTab);
   let bot = $state(store.file?.bot ?? store.activeId ?? "");
   let other = $state("");
@@ -65,13 +66,14 @@
     <div><h1>Workspace</h1><p class="view-sub">{store.projects ? `${plural(store.openProjects.length, "project")} · ` : ""}{plural(store.bots.length, "Bot")}</p></div>
   </header>
   <nav aria-label="Workspace sections">
-    {#each tabs.filter((t) => t !== "Deliveries" || store.password) as item}<button aria-current={tab===item?"page":undefined} onclick={()=>store.workspacePart(item)}>{item}</button>{/each}
+    {#each tabs.filter((t) => (t !== "Deliveries" && t !== "Pages") || store.password) as item}<button aria-current={tab===item?"page":undefined} onclick={()=>store.workspacePart(item)}>{item}</button>{/each}
   </nav>
   <div class="view-body">
     {#if error}<p role="alert">{error}. <button type="button" class="link" onclick={()=>refresh++}>Try again</button></p>{/if}
     {#if tab==="Projects"}
       <ProjectsView onfile={open} onbrowse={()=>store.workspacePart("Files")}/>
     {:else if tab==="Deliveries"}<Deliveries/>
+    {:else if tab==="Pages"}<Pages/>
     {:else if tab==="Files"}<Files bind:bot/>
     {:else if tab==="Memory"}
       <div class="memory">
@@ -130,8 +132,8 @@
   .bots small { flex:none; color:var(--fg-dim); }
   @container main (max-width:680px) {
     .columns, .memory { grid-template-columns:minmax(0,1fr); }
-    nav { margin-inline:16px; display:grid; grid-template-columns:repeat(3,1fr); gap:4px; border:none; }
-    nav button { font-size:var(--t-sm); border:0; border-radius:var(--r-sm); }
+    nav { margin-inline:16px; display:grid; grid-template-columns:repeat(auto-fit,minmax(max(4.1rem,22%),1fr)); gap:4px; border:none; }
+    nav button { min-height:var(--tap); font-size:var(--t-sm); border:0; border-radius:var(--r-sm); }
     nav button[aria-current] { background:var(--bg-active); }
   }
 </style>

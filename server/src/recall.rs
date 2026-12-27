@@ -756,10 +756,15 @@ fn has_word(text: &str, v: &str) -> bool {
     !v.is_empty() && text.char_indices().any(|(i, _)| text[i..].strip_prefix(v).is_some_and(|after| !(first && word(text[..i].chars().next_back()) || last && word(after.chars().next()))))
 }
 
+/// Is one of these exact values in the text? A short one only as a whole word.
+pub fn has_value(text: &str, exact: &[String]) -> bool {
+    exact.iter().any(|v| if v.len() >= 8 { text.contains(v.as_str()) } else { has_word(text, v) })
+}
+
 /// Does the text hold something that looks like a secret? The whole chunk goes then: a word says a secret is
 /// there, not where it ends. A second guard after the path rules, not a guarantee.
 pub fn has_secret(text: &str, exact: &[String]) -> bool {
-    if exact.iter().any(|v| if v.len() >= 8 { text.contains(v.as_str()) } else { has_word(text, v) }) {
+    if has_value(text, exact) {
         return true;
     }
     if text.contains("PRIVATE KEY-----") || (text.contains("-----BEGIN") && text.contains("PRIVATE KEY")) {
