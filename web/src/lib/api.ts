@@ -1,5 +1,5 @@
 // The server's HTTP API, typed. Errors throw with the server's message and `status`; none when no answer came.
-import type { Changes, Patch, RouterView, Away, BackupItem, BackupList, BackupReport, Bot, Day, Delivery, Grant, Health, Limits, LoadView, Meeting, MeetingPlan, MeetingRow, MeetingRules, Message, Milestones, Model, Note, Page, PendingAct, PendingItem, Prompt, Routine, SettingsView, StateResponse, Task, TaskDetail, Thread, Tools, UpdateState, UsageRow, VersionView, Stats, Watched } from "./types.ts";
+import type { Changes, Patch, RouterView, Away, BackupItem, BackupList, BackupReport, Bot, Day, Delivery, Grant, Health, Limits, LoadView, Meeting, MeetingPlan, MeetingRow, MeetingRules, Message, Milestones, Model, Note, Page, PendingAct, PendingItem, Prompt, Routine, Rule, RulesView, SettingsView, StateResponse, Task, TaskDetail, Thread, Tools, UpdateState, UsageRow, VersionView, Stats, Watched } from "./types.ts";
 import type { Imported, Project, Step } from "./workspace.ts";
 import type { Secret } from "./secrets.ts";
 import type { NightView } from "./night.ts";
@@ -101,6 +101,10 @@ export const moveTurn = (message: number, thread: number | null, all = false) =>
 export const getPending = () => get<{ items: PendingItem[]; grants?: Grant[] }>("/api/pending");
 /** 409: it isn't as `p` any more. */
 export const actPending = (p: PendingItem, act: PendingAct) => api<PendingItem>("PATCH", `/api/pending/${p.id}`, { ...act, seen: p.updatedAt }, AbortSignal.timeout(15000));
+/** The rules the user gave a Bot. Each change answers with the whole list. */
+export const getRules = (bot: string) => get<RulesView>(`/api/bots/${q(bot)}/rules`);
+export const addRule = (bot: string, kind: Rule["kind"], text: string) => api<RulesView>("POST", `/api/bots/${q(bot)}/rules`, { kind, text }, AbortSignal.timeout(15000));
+export const removeRule = (bot: string, id: number) => api<RulesView>("DELETE", `/api/bots/${q(bot)}/rules/${id}`, undefined, AbortSignal.timeout(15000));
 export const withdraw = (message: number) => api<void>("POST", `/api/messages/${message}/withdraw`, {}, AbortSignal.timeout(15000));
 // Keys for the Bots (ADR 0027): only the names come back. 409: the name is taken and `replace` is false.
 export const getSecrets = () => get<Secret[]>("/api/secrets");

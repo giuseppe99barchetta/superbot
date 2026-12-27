@@ -29,7 +29,8 @@
   import { changed } from "../lib/changes.ts";
   import { health } from "../lib/health.svelte.ts";
   import type { Job } from "../lib/bridge.ts";
-  import type { Bot, LoadView, MeetingRow, Milestones, UsageRow } from "../lib/types.ts";
+  import { giveRule, KEEP, readRules, rules, takeRule } from "../lib/rules.svelte.ts";
+  import type { Bot, LoadView, MeetingRow, Milestones, Rule, UsageRow } from "../lib/types.ts";
   import Deliveries from "./Deliveries.svelte";
   import Icon from "./Icon.svelte";
   import Notes from "./Notes.svelte";
@@ -38,6 +39,7 @@
   import Avatar from "./Avatar.svelte";
   import QuestionCard from "./QuestionCard.svelte";
   import PendingList from "./PendingList.svelte";
+  import RuleDialog from "./RuleDialog.svelte";
   import RunActs from "./RunActs.svelte";
   import SeeChanges from "./SeeChanges.svelte";
   import ScreenShot from "./ScreenShot.svelte";
@@ -112,7 +114,7 @@
   const unsent = $derived(b && !me?.of ? store.unsentNotes(b, d.now.bots[own]?.jobs ?? []) : []);
   // Buttons come under the finger when the card opens, a question comes or goes, a job starts or ends. A tap meant for what was
   // there before (the second of a double tap on the person) does nothing; a focus that was on what went away goes to the title.
-  const hold = new Hold(), acts = $derived([gone, ...cards.map((c) => c.id), ...jobs.map((j) => j.key), ...bad.map((j) => j.key), !!b?.unread, !!store.changesOf, says, fresh, ...(thing?.id === "#queue" ? thing.rows.map((r) => r.key) : []), ...(id === "#you" ? [...store.oldest, ...(store.pending?.items.filter((p) => p.state === "open") ?? [])].map((x) => x.id) : [])].join()); // gone: back to now, Stop comes under the finger; so it does when the window of the changes closes
+  const hold = new Hold(), acts = $derived([gone, ...cards.map((c) => c.id), ...jobs.map((j) => j.key), ...bad.map((j) => j.key), !!b?.unread, !!store.changesOf, says, fresh, ...(rules.of[own]?.rules.map((r) => r.id) ?? []), ...(thing?.id === "#queue" ? thing.rows.map((r) => r.key) : []), ...(id === "#you" ? [...store.oldest, ...(store.pending?.items.filter((p) => p.state === "open") ?? [])].map((x) => x.id) : [])].join()); // gone: back to now, Stop comes under the finger; so it does when the window of the changes closes
   // Your desk: the way to the list, which starts under the questions.
   const todos = $derived(id === "#you" ? groups(store.pending?.items ?? [], d.t).todo.length : 0);
   /** Only the card scrolls: `scrollIntoView` would take the whole office along. */
@@ -200,6 +202,50 @@
     if (taker) { handed = taker; store.openCard(taker); }
   }
 
+  // ---- What you judge of its work: a rule in its memory, for all its jobs. The server says which are there ----
+  const judges = $derived(!!b && !me?.of && !gone && store.password), mineRules = $derived(rules.of[own]?.rules ?? []);
+  const judged = $derived(judges && past.some((j) => j.st === "done" || j.st === "fail"));
+  let judging = $state<Rule["kind"] | null>(null), ruling = $state(false), unruled = $state("");
+  $effect(() => { if (judges && !offline) void readRules(own); }); // as the card opens, back from a replay, and when the connection is back
+  function judge(e: MouseEvent & { currentTarget: HTMLElement }, kind: Rule["kind"]) {
+    if (hold.on) return;
+    e.currentTarget.focus({ preventScroll: true }); // as in `openHand`
+    judging = kind;
+  }
+  const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
+  async function saveRule(bot: Bot, kind: Rule["kind"], text: string) {
+    const same = (r: Rule) => r.kind === kind && r.text === text, old = rules.of[bot.id]?.rules.find(same);
+    let now;
+    try { now = await giveRule(bot.id, kind, text); } catch (e) { if ((e as { status?: number }).status === 409) void readRules(bot.id); throw e; }
+    const id = now.rules.find(same)?.id;
+    if (old || id === undefined) store.toast(old?.there ? `${bot.name} has that rule already` : `${bot.name} has the rule again`, undefined, "rule"); // no Undo: it would take away one from before
+    else store.toast(`${bot.name} has a new rule`, { label: "Undo", run: () => void undoRule(() => takeRule(bot.id, id)) }, "rule");
+  }
+  /** From a message of the app: the card may be closed by now. */
+  async function undoRule(go: () => Promise<unknown>) {
+    try { await go(); } catch (e) { store.toast(`Couldn't undo it: ${why(e)}`, undefined, "rule"); }
+    await nearRule(0, true);
+  }
+  /** What had the focus is gone: it goes to the rule that took its place, or the title. */
+  async function nearRule(i: number, undo = false) {
+    await tick();
+    const on = document.activeElement!; // after an Undo it may still be on the message that fades, or in Safari on what holds the page
+    if (on !== document.body && (!undo || on.closest(".of-card, dialog"))) return;
+    const l = document.querySelectorAll<HTMLElement>(".of-card li[data-rule]");
+    (l[Math.min(i, l.length - 1)] ?? document.getElementById("card-t"))?.focus({ preventScroll: !l.length });
+  }
+  async function changeRule(r: Rule, put: boolean) {
+    if (hold.on || ruling || offline) return;
+    const bot = own, i = mineRules.indexOf(r), { kind, text } = r;
+    ruling = true; unruled = "";
+    try {
+      await (put ? giveRule(bot, kind, text) : takeRule(bot, r.id));
+      if (put) said = "The rule is back in its memory"; else store.toast("Rule removed", { label: "Undo", run: () => void undoRule(() => giveRule(bot, kind, text)) }, "rule");
+    } catch (e) { unruled = `Couldn't ${put ? "put it back" : "remove it"}: ${why(e)}`; }
+    ruling = false; hold.start();
+    await nearRule(i);
+  }
+
   let usage = $state<UsageRow[] | null>(null);
   const ended = $derived(s?.last?.key);
   $effect(() => { // again when a job ends: only then its tokens are known
@@ -256,7 +302,16 @@
         {#if past.length}<ul>{#each past as j (j.key)}{#if fell.includes(j)}<li class="fell"><time>{hhmm(j.end!)}</time><div>{#if j.task === null}{title(j)}{:else}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(j.task!))}>{title(j)}</button>{/if}<p>Failed{j.error ? `: ${j.error.split("\n")[0]}` : ""}</p>{#if again[j.key]?.error}<p role="alert">Couldn't retry it: {again[j.key].error}</p>{:else if again[j.key]?.ok}<p class="dim">{again[j.key].ok}</p>{/if}</div>
           {#if !gone}<div class="btns">{#if j.task !== null}<button type="button" class="btn" aria-disabled={hold.on || again[j.key]?.busy} data-busy={again[j.key]?.busy} disabled={offline} onclick={() => retry(j)}><Icon name="retry" /><span>{again[j.key]?.busy ? "Starting…" : "Retry"}</span><span class="sr-only">: {title(j)}</span></button>{/if}{#if j.run !== null}<button type="button" class="btn-ghost" title="Take it out of the Office. Its task and chat stay" aria-disabled={hold.on || clearing} disabled={offline} onclick={() => dismiss([j])}><Icon name="close" /><span>Dismiss</span><span class="sr-only">: {title(j)}</span></button>{/if}</div>{/if}</li>{:else}<li><time>{hhmm(j.end!)}</time><span>{title(j)}</span><span class="r">{j.st === "stop" ? "stopped" : j.start ? duration(j.end! - j.start).replace(/ \d+s$/, "") : ""}</span></li>{/if}{/each}</ul>{:else}<p class="dim">Nothing finished.</p>{/if}
         {#if fell.length}{@render clear()}{/if}
-        {#if over.length}<button type="button" class="btn" aria-haspopup="dialog" onclick={openHand}>Hand on a job…</button>{/if}</div>
+        {#if over.length}<button type="button" class="btn" aria-haspopup="dialog" onclick={openHand}>Hand on a job…</button>{/if}
+        {#if judged}<div class="judge"><button type="button" class="btn" aria-haspopup="dialog" aria-disabled={hold.on} disabled={offline} onclick={(e) => judge(e, "keep")}>Well done</button><button type="button" class="btn" aria-haspopup="dialog" aria-disabled={hold.on} disabled={offline} onclick={(e) => judge(e, "change")}>Not like this</button></div>{/if}</div>
+{/snippet}
+<!-- Under the day, so what comes late moves none of its buttons. -->
+{#snippet ruled()}{@const off = hold.on || ruling}
+      {#if rules.failed[own] && !offline}<div class="past"><h3>Rules from you</h3><p class="dim" role="status">Couldn't read the rules.</p><button type="button" class="btn" onclick={() => readRules(own)}>Try again</button></div>
+      {:else if mineRules.length}<div class="past rules"><h3>Rules from you <span class="num">{mineRules.length} of {rules.of[own]!.max}</span></h3>
+        <ul>{#each mineRules as r (r.id)}<li data-rule tabindex="-1"><p><b>{KEEP[r.kind]}:</b> {r.text}</p>{#if !r.there}<p class="bad">Not in its memory any more, word for word</p>{/if}
+          <div class="btns">{#if !r.there}<button type="button" class="btn" aria-disabled={off} disabled={offline} onclick={() => changeRule(r, true)}>Put back<span class="sr-only">: {r.text}</span></button>{/if}<button type="button" class="btn-ghost" aria-disabled={off} disabled={offline} onclick={() => changeRule(r, false)}><Icon name="close" /><span>Remove</span><span class="sr-only">: {r.text}</span></button></div></li>{/each}</ul>
+        {#if unruled}<p class="bad" role="alert">{unruled}</p>{/if}</div>{/if}
 {/snippet}
 {#snippet clear()}{@const l = bad.filter((j) => j.run !== null)}{#if !gone}
         {#if l.length > 1}<div><button type="button" class="btn" title="Of every Bot, out of the Office. Their tasks and chats stay" aria-disabled={hold.on || clearing} disabled={offline} onclick={() => dismiss(l)}>Dismiss all {l.length} failed{id !== EVERYONE && l.some((j) => j.bot !== own) ? ", of every Bot" : ""}</button></div>{/if}
@@ -320,7 +375,8 @@
     </div>
   {:else if b && me}
     <header>{@render pic(me)}<div><h2 id="card-t" tabindex="-1">{called(me)}</h2><p>{ROOMS[deptOf(b)].name}</p></div>{#if !gone}<button type="button" class="btn-icon" aria-label="Open chat" title="Open chat" aria-disabled={hold.on} onclick={() => { if (!hold.on) move("view", () => store.openChat(b.id)); }}><Icon name="chat" /></button>{/if}{@render close()}</header>
-    <div class="body">
+    <!-- A rule that goes moves up what is under the list: the second of a double tap must not change its look, or its name. -->
+    <div class="body" onclickcapture={(e) => { if (hold.on && (e.target as Element).closest(".look, .nick")) { e.preventDefault(); e.stopPropagation(); } }}>
       <p class="now" data-st={s.st}>{@render mark(s.st)}{inFull(s, d)}{#if s.since}<span class="num">{shortly(d.t - s.since)}</span>{/if}</p>
       {#if s.error}<p class="msg err">{s.error}</p>{/if}
       {#if gone}{#each d.now.open.filter((c) => c.bot === own && asksIt(c)) as c (c.id)}<p class="msg">{c.title}</p>{/each}{:else}
@@ -363,6 +419,7 @@
         {#if active}<dt>Last activity</dt><dd>{hhmm(active)}</dd>{/if}
       </dl>{/if}
       {#if !me.of && (gone || !fell.length)}{@render day()}{/if}
+      {#if judges}{@render ruled()}{/if}
       {#if !gone && cast && !me.of}{#key own}<OfficeLook bot={b} />{/key}{/if}
       {#if !gone && cast && (!me.of || me.place)}<form class="nick" onsubmit={(e) => { e.preventDefault(); void rename(nick.trim()); }}>
         <label for="of-nick">Name in the Office</label>
@@ -372,6 +429,7 @@
         <p class={refused ? "bad" : "dim"} id="of-nick-h" aria-live="polite">{refused || (me.place ? "Leave it empty for the one it came with." : "Leave it empty for no name.")}</p>
       </form>{/if}
     </div>
+    {#if judging}{@const kind = judging}<RuleDialog bot={b} {kind} save={(text) => saveRule(b, kind, text)} close={() => { judging = null; hold.start(); }} />{/if}
     <!-- Out of .body, which takes the margins off what is in it. MWG dialog, light-dismiss-a-dialog. -->
     {#if handing !== null && picked}
     <dialog class="dlg hand" bind:this={dialog} aria-labelledby="ho-t" closedby="any" onclose={shut} onclick={(e) => { if (e.target === dialog) dialog?.close(); }}>
@@ -410,6 +468,7 @@
   dl + dl, .body > :global(.see + dl), .nick, .past { padding-top: 14px; border-top: 1px solid var(--line); }
   h3 { margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); } :is(ul, ol) { list-style: none; margin: 0; padding: 0; } .dim { margin: 0; font-size: var(--t-sm); } .acts :global(.dim) { margin: 0; font-size: var(--t-sm); color: var(--fg-dim); }
   .past ul { display: grid; gap: 6px; font-size: var(--t-sm); } .past li { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 8px; overflow-wrap: anywhere; } .past .fell { align-items: start; } .fell > div:not(.btns) { grid-column: 2 / -1; color: var(--fail-ink); } .btns { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 4px 8px; } .btns .btn-ghost:first-child { margin-left: -10px; } .fell p { margin: 0; } .past :is(.btn, .btn-ghost):disabled, .body > div > .btn:disabled { opacity: .45; cursor: default; } .bad { margin: 0; }
+  .judge { display: flex; flex-wrap: wrap; gap: 0 8px; } .past.rules ul { gap: 12px; } .past.rules li { grid-template-columns: minmax(0, 1fr); gap: 4px; border-radius: var(--r-sm); } .rules p { margin: 0; } .rules b { font-weight: var(--w-semi); } .rules .btns { grid-column: 1; } .rules .num { font-weight: var(--w-reg); }
   .lnk { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-strong); text-align: left; }
   .all { padding: 0 8px 12px; } .all button { width: 100%; display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 52px; padding: 4px 10px 4px 6px; border-radius: var(--r-sm); text-align: left; }
   .all button:hover { background: var(--bg-hover); } .all span { display: grid; min-width: 0; } .all b { font-weight: var(--w-semi); overflow-wrap: anywhere; } small { font-size: var(--t-sm); }

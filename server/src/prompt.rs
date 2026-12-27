@@ -85,7 +85,7 @@ fn tidy_note(mem: &str, file: &Path, tidy: bool) -> String {
     }
     let archive = file.with_file_name("attachments").join("memory-archive.md");
     format!(
-        "\n(SuperBot: your memory file is over {} KB. When you can, tidy it: move lasting facts into the sections, and move what is out of date to the end of {}. Edit only those lines, never rewrite the whole file: other runs may be adding to it.)",
+        "\n(SuperBot: your memory file is over {} KB. When you can, tidy it: move lasting facts into the sections, and move what is out of date to the end of {}. Edit only those lines, never rewrite the whole file: other runs may be adding to it. Leave the lines that start with `- [utente] Keep doing:` or `- [utente] Change:` as they are.)",
         TIDY_OVER / 1024,
         archive.display()
     )
@@ -182,9 +182,9 @@ mod tests {
         let file = Path::new("/d/bots/a/MEMORY.md");
         let day = |i: usize| if i.is_multiple_of(2) { format!("- 2026-12-22: n{i};") } else { format!("- 22/12 n{i};") };
         let diary: Vec<String> = (0..113).map(day).collect();
-        let mem = format!("# Ann\n- a rule, 22/12\n- [utente] 22/12: fact\n\n## Log\n{}\n## After\n- kept", diary.join("\n"));
+        let mem = format!("# Ann\n- a rule, 22/12\n- [utente] 22/12: fact\n- [utente] Change: 2026-12-22\n\n## Log\n{}\n## After\n- kept", diary.join("\n"));
         let view = memory_view(&mem, file, Some("botctl"), false);
-        assert!(view.starts_with("# Ann\n- a rule, 22/12\n- [utente] 22/12: fact\n\n## Log\n(SuperBot: 103 older"));
+        assert!(view.starts_with("# Ann\n- a rule, 22/12\n- [utente] 22/12: fact\n- [utente] Change: 2026-12-22\n\n## Log\n(SuperBot: 103 older"));
         assert!(view.contains("botctl recall") && view.ends_with(&format!("{}\n## After\n- kept", diary[103..].join("\n"))));
         assert_eq!(view.matches("(SuperBot:").count(), 1);
         assert!(!view.contains("n102;"));
@@ -197,7 +197,8 @@ mod tests {
     fn a_big_memory_asks_to_be_tidied_only_where_it_may_be_edited() {
         let file = Path::new("/d/bots/a/MEMORY.md");
         let big = "x".repeat(TIDY_OVER + 1);
-        assert!(memory_view(&big, file, None, true).contains("/d/bots/a/attachments/memory-archive.md"));
+        let asked = memory_view(&big, file, None, true);
+        assert!(asked.contains("/d/bots/a/attachments/memory-archive.md") && asked.contains("Leave the lines that start with `- [utente] Keep doing:`"));
         assert_eq!(memory_view(&big, file, None, false), big);
         assert_eq!(memory_view(&big[1..], file, None, true), &big[1..]);
     }

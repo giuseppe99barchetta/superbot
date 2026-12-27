@@ -252,6 +252,8 @@ async fn main() {
         .route("/bots/{id}/attachments", post(frontend::upload).layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024)))
         .route("/transcribe", post(stt::hear).layer(axum::extract::DefaultBodyLimit::max(stt::MAX_AUDIO)))
         .route("/bots/{id}/memory", post(remember).get(frontend::memory).put(frontend::edit_memory))
+        .route("/bots/{id}/rules", get(frontend::rules::list).post(frontend::rules::add_one))
+        .route("/bots/{id}/rules/{rule}", axum::routing::delete(frontend::rules::delete))
         .route("/bots/{id}/files", get(frontend::files))
         .route("/bots/{id}/read", post(mark_read))
         .route("/bots/{id}/away", get(away))

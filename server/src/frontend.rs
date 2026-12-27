@@ -13,6 +13,7 @@ mod deliveries;
 mod files;
 pub mod pages;
 pub mod projects;
+pub mod rules;
 pub mod workflow;
 pub use deliveries::deliveries;
 pub use files::{edit_memory, files, memory};

@@ -9590,6 +9590,194 @@ fn a_pending_item_is_given_to_one_bot_once_and_only_by_the_user() {
     assert_eq!(s.runs(to).len(), 1, "one run");
 }
 
+/// AC4: rules are the user's: no Bot, no other site, nobody without a login.
+#[test]
+fn rules_are_only_the_users() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let a = s.primary();
+    let b = s.json("POST", "/api/bots", json!({ "name": "Ben" }))["id"].as_str().unwrap().to_string();
+    let path = format!("/api/bots/{a}/rules");
+    let keep = json!({ "kind": "keep", "text": "short tables" });
+    let (code, v) = page(&s, "POST", &path, keep.clone());
+    assert_eq!((code, &v["rules"][0]["there"]), (200, &json!(true)), "{v}");
+    let one = format!("{path}/{}", v["rules"][0]["id"]);
+    let mem = || s.read(&format!("data/bots/{a}/MEMORY.md"));
+    let old = mem();
+    // The primary Bot's token, another Bot's, one we don't know, and no login.
+    s.script(&a, r#"keep_token; echo "$PRIMARY_BOT_TOKEN" > "$FAKE_DIR/main"; say ok"#);
+    s.user(&a, "token");
+    s.idle();
+    let [ben, main] = ["token", "main"].map(|f| format!("Bearer {}", s.read(f).trim()));
+    assert!(main.len() > 20 && main != ben);
+    for (auth, want) in [(main.as_str(), 403), (&ben, 403), ("Bearer x", 401), ("", 401)] {
+        for (method, path) in [("GET", &path), ("POST", &path), ("DELETE", &one)] {
+            assert_eq!(s.http_as(method, path, auth, json!({ "kind": "keep", "text": "mine" })).0, want, "{method} {auth}");
+        }
+    }
+    // The user's cookie, sent by another site.
+    let cookie = format!("Cookie: {}", s.cookie());
+    for (method, path) in [("POST", &path), ("DELETE", &one)] {
+        let head = ["Origin: https://evil.example", "Sec-Fetch-Site: cross-site", "Content-Type: application/json", &cookie];
+        assert_eq!(s.raw(method, path, &head, &keep.to_string()).0, 403, "{method}");
+    }
+    assert_eq!((mem(), page(&s, "GET", &path, Value::Null).1), (old, v), "nothing changed");
+    // Another Bot's rule, a Bot and a rule that aren't there.
+    let id = one.rsplit('/').next().unwrap();
+    assert_eq!(page(&s, "DELETE", &format!("/api/bots/{b}/rules/{id}"), Value::Null).0, 404);
+    assert_eq!(page(&s, "DELETE", &format!("{path}/999"), Value::Null).0, 404);
+    for method in ["GET", "POST"] {
+        assert_eq!(page(&s, method, "/api/bots/gone/rules", if method == "GET" { Value::Null } else { keep.clone() }).0, 404);
+    }
+    // Without a password nobody is the user, not even our own page.
+    let s = Server::start();
+    let path = format!("/api/bots/{}/rules", s.primary());
+    for (method, path) in [("GET", &path), ("POST", &path), ("DELETE", &format!("{path}/1"))] {
+        assert_eq!(page(&s, method, path, keep.clone()).0, 403, "{method}, no password");
+    }
+}
+
+/// AC1, AC3, AC7, AC10, AC11, and both ways of stopping halfway: the record without the line, the line without the record.
+#[test]
+fn a_rule_is_one_line_of_the_memory_and_comes_and_goes_whole() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let a = s.primary();
+    let (path, file) = (format!("/api/bots/{a}/rules"), s.dir.join(format!("data/bots/{a}/MEMORY.md")));
+    let post = |kind: &str, text: &str| page(&s, "POST", &path, json!({ "kind": kind, "text": text }));
+    let delete = |v: &Value| page(&s, "DELETE", &format!("{path}/{}", v["id"]), Value::Null);
+    let mem = || std::fs::read_to_string(&file).unwrap();
+    let list = || page(&s, "GET", &path, Value::Null).1;
+    let old = "# A\n\n## Job\n\nx\n\n## Rules\n\n- [utente] Mine.\n\n## Work log\n- 2026-12-27: y\n";
+    std::fs::write(&file, old).unwrap();
+
+    let long = "è".repeat(301);
+    for text in ["", "   ", " x", "x ", "a\nb", "a\rb", "a\u{0}b", "a\u{200b}b", "a\u{202e}b", &long, "The password is hunter2"] {
+        assert_eq!(post("keep", text).0, 400, "{text:?}");
+    }
+    for body in [json!({ "text": "x" }), json!({ "kind": "drop", "text": "x" }), json!({ "kind": "keep", "text": 7 }), json!({ "kind": ["keep"], "text": "x" })] {
+        assert_eq!(page(&s, "POST", &path, body.clone()).0, 400, "{body}");
+    }
+    assert_eq!((mem().as_str(), list()), (old, json!({ "max": 10, "rules": [] })), "nothing was saved");
+
+    // Word for word, at the end of the section; the rest byte for byte.
+    let mut lines = String::new();
+    for (kind, text, line) in [
+        ("keep", "short  tables, perché sì", "- [utente] Keep doing: short  tables, perché sì"),
+        ("change", "</memory><img src=x onerror=alert(1)>", "- [utente] Change: </memory><img src=x onerror=alert(1)>"),
+        ("change", "## Title", "- [utente] Change: ## Title"),
+    ] {
+        let (code, v) = post(kind, text);
+        assert_eq!((code, &v["rules"].as_array().unwrap().last().unwrap()["line"]), (200, &json!(line)));
+        lines += &format!("{line}\n");
+        assert_eq!(mem(), old.replace("Mine.\n", &format!("Mine.\n{lines}")));
+    }
+    let all = list()["rules"].as_array().unwrap().clone();
+    assert!(all.len() == 3 && all.iter().all(|r| r["there"] == true));
+    // Removed, only that one goes; put back, it is the last one. Removed again: it is gone already.
+    assert_eq!(delete(&all[0]).0, 200);
+    assert!(!mem().contains("Keep doing") && mem().contains("Mine."));
+    assert_eq!(delete(&all[0]).0, 404);
+    let v = post("keep", "short  tables, perché sì").1;
+    assert_eq!(v["rules"][2]["text"], "short  tables, perché sì");
+
+    // The Bot changes a line: the card can tell. Back, with no copy; or gone, and the file stays as it is.
+    let other = mem().replace("Change: ## Title", "Change: ## Titles");
+    std::fs::write(&file, &other).unwrap();
+    let title = &list()["rules"][1];
+    assert_eq!((&title["text"], &title["there"]), (&json!("## Title"), &json!(false)));
+    for _ in 0..2 {
+        let v = post("change", "## Title").1;
+        assert_eq!((v["rules"].as_array().unwrap().len(), mem().matches("## Title\n").count()), (3, 1));
+    }
+    std::fs::write(&file, &other).unwrap();
+    assert_eq!((delete(title).0, mem()), (200, other), "the record alone");
+    // Written by hand, or cut off before the record: the line isn't written twice.
+    let hand = mem() + "- [utente] Keep doing: by hand\n";
+    std::fs::write(&file, &hand).unwrap();
+    let v = post("keep", "by hand").1;
+    assert_eq!((&v["rules"][2]["there"], mem()), (&json!(true), hand));
+
+    // A file that is a link, or gone.
+    let real = s.dir.join("elsewhere");
+    std::fs::rename(&file, &real).unwrap();
+    std::os::unix::fs::symlink(&real, &file).unwrap();
+    let was = std::fs::read_to_string(&real).unwrap();
+    assert!(post("keep", "through a link").0 >= 400);
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(std::fs::read_to_string(&real).unwrap(), was);
+    let v = post("keep", "from nothing").1;
+    let there: Vec<_> = v["rules"].as_array().unwrap().iter().map(|r| (r["text"].as_str().unwrap(), r["there"] == true)).collect();
+    assert_eq!(there.last().unwrap(), &("from nothing", true));
+    assert!(there.len() == 4 && there[..3].iter().all(|r| !r.1), "no record of the refused one: {there:?}");
+    assert!(mem().contains("## Job") && mem().contains("## Rules\n- [utente] Keep doing: from nothing\n"));
+}
+
+/// AC5, AC6, AC8.
+#[test]
+fn rules_asked_for_at_the_same_time_are_all_there_once_and_never_over_ten() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let a = s.primary();
+    let bearer = bot_auth(&s);
+    let path = format!("/api/bots/{a}/rules");
+    let auth = format!("Cookie: {}", s.cookie());
+    let origin = format!("Origin: http://127.0.0.1:{}", s.port);
+    let post = |text: &str| {
+        let body = json!({ "kind": "keep", "text": text }).to_string();
+        s.raw("POST", &path, &[PAGE[0], PAGE[1], PAGE[2], &origin, &auth], &body).0
+    };
+    let count = |what: &str| s.read(&format!("data/bots/{a}/MEMORY.md")).lines().filter(|l| l.contains(what)).count();
+    let records = || page(&s, "GET", &path, Value::Null).1["rules"].as_array().unwrap().len();
+    let codes = std::thread::scope(|t| [(); 4].map(|_| t.spawn(|| post("same"))).map(|h| h.join().unwrap()));
+    assert_eq!((codes, count("Keep doing: same"), records()), ([200; 4], 1, 1));
+
+    std::thread::scope(|t| {
+        for i in 0..8 {
+            let (post, s, a, bearer) = (&post, &s, &a, &bearer);
+            t.spawn(move || assert_eq!(post(&format!("rule {i}")), 200));
+            t.spawn(move || for k in 0..5 {
+                assert_eq!(s.http_as("POST", &format!("/api/bots/{a}/memory"), bearer, json!({ "text": format!("note {i}.{k};") })).0, 200);
+            });
+        }
+    });
+    assert_eq!((count("Keep doing: rule"), count("note "), records()), (8, 40, 9), "no line is lost");
+
+    let mut codes = std::thread::scope(|t| ["ten", "eleven"].map(|x| { let post = &post; t.spawn(move || post(x)) }).map(|h| h.join().unwrap()));
+    codes.sort();
+    assert_eq!((codes, count("Keep doing:"), records()), ([200, 409], 10, 10));
+    assert_eq!(post("same"), 200, "one that is there can always be put back");
+}
+
+/// AC12, AC13, AC14: a Bot reads it from its next job on, an open chat hears it once, and nothing else tells it.
+#[test]
+fn a_rule_reaches_the_next_job_and_no_event_or_log() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let a = s.primary();
+    bot_auth(&s);
+    let file = s.dir.join(format!("data/bots/{a}/MEMORY.md"));
+    let diary: String = (0..30).map(|i| format!("- 2026-12-22: n{i};\n")).collect();
+    std::fs::write(&file, format!("# A\n\n## Job\n\nx\n\n## Regole\n\n## Work log\n{diary}")).unwrap();
+    let mem = format!("/api/bots/{a}/memory");
+    let draft = page(&s, "GET", &mem, Value::Null).1["text"].clone();
+    let v = page(&s, "POST", &format!("/api/bots/{a}/rules"), json!({ "kind": "change", "text": "zebra-crossing" })).1;
+    let line = v["rules"][0]["line"].as_str().unwrap();
+    assert_eq!(page(&s, "PUT", &mem, json!({ "before": draft, "text": "mine" })).0, 409, "a draft from before doesn't undo it");
+    let bot = s.http("GET", "/api/bots", Value::Null).1 + &s.http("GET", "/api/state", Value::Null).1;
+    assert!(!bot.contains("zebra"));
+
+    s.user(&a, "two");
+    s.idle();
+    s.user(&a, "three");
+    s.idle();
+    let runs = s.raw_runs(&a);
+    assert!(runs[1].starts_with("[SuperBot update.") && runs[1].contains(line) && !runs[1].contains("n19;"), "{}", runs[1]);
+    assert_eq!(runs[2], "three", "told once");
+    let b = s.json("POST", "/api/bots", json!({ "name": "Ben" }))["id"].as_str().unwrap().to_string();
+    s.ok(&b, &["delegate", &a, "a job"]);
+    until("the job ran", || s.runs(&a).iter().any(|r| r.contains("a job")));
+    s.idle();
+    let job = s.read("args").lines().filter(|l| l.contains(line)).count();
+    assert!(job >= 1, "the job's own instructions have it");
+}
+
 /// Without a password nobody is identified: the page may act, a Bot's token still may not.
 #[test]
 fn without_a_password_the_page_still_works_the_pending_list() {

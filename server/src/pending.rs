@@ -47,7 +47,7 @@ fn day(s: &str) -> Result<i64, &'static str> {
 }
 
 /// The title as it is kept. "Do" sends it as the user's words, so it must be all there to see.
-fn title<'a>(text: &'a str, secrets: &[String]) -> Result<&'a str, &'static str> {
+pub(crate) fn title<'a>(text: &'a str, secrets: &[String]) -> Result<&'a str, &'static str> {
     let text = text.trim();
     // Line breaks, and marks that change the direction of the text or don't show.
     let odd = |c: char| c.is_control() || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');

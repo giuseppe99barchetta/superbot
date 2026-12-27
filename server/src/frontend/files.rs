@@ -136,9 +136,63 @@ pub(crate) fn memory_head(bot_dir: PathBuf) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn read_memory(dir: &fs::File) -> Res<String> {
-    String::from_utf8(read_file(open(child(dir, "MEMORY.md"))?, 256 * 1024)?)
+const MAX_MEMORY: usize = 256 * 1024;
+
+pub(super) fn memory_folder(app: &AppState, id: &str) -> Res<fs::File> {
+    open(app.bot_dir(id))
+}
+
+pub(super) fn read_memory(dir: &fs::File) -> Res<String> {
+    String::from_utf8(read_file(open(child(dir, "MEMORY.md"))?, MAX_MEMORY as u64)?)
         .map_err(|_| bad("Memory must be UTF-8"))
+}
+
+/// Puts what `make` gives for the text in MEMORY.md in its place. The caller holds MEMORY_LOCK; a Bot's own tools
+/// don't, so the file is read again right before: changed meanwhile, `make` starts from the new text.
+/// False: it changed at each of the `tries`, and stays as it is.
+pub(super) fn change_memory(
+    dir: &fs::File,
+    tries: u32,
+    mut make: impl FnMut(&str) -> Res<String>,
+) -> Res<bool> {
+    let mut old = read_memory(dir)?;
+    for _ in 0..tries {
+        let new = make(&old)?;
+        if new == old {
+            return Ok(true);
+        }
+        if new.len() > MAX_MEMORY {
+            return Err(bad("Memory exceeds 256 KB"));
+        }
+        let temp = child(dir, &format!(".memory-{}", crate::short_id()));
+        let mut out = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&temp)
+            .map_err(|_| bad("Cannot write memory"))?;
+        let done = out
+            .write_all(new.as_bytes())
+            .and_then(|_| out.sync_all())
+            .map_err(|_| bad("Cannot save memory"))
+            .and_then(|_| read_memory(dir))
+            .and_then(|now| {
+                if now != old {
+                    old = now;
+                    return Ok(false);
+                }
+                fs::rename(&temp, child(dir, "MEMORY.md"))
+                    .map(|_| true)
+                    .map_err(|_| bad("Cannot save memory"))
+            });
+        if let Ok(true) = done {
+            crate::recall::kick();
+            return Ok(true);
+        }
+        let _ = fs::remove_file(temp);
+        done?;
+    }
+    Ok(false)
 }
 
 pub async fn memory(
@@ -171,36 +225,67 @@ pub async fn edit_memory(
         return Err(crate::forbidden());
     }
     need_bot(&app, &id)?;
-    if edit.text.len() > 256 * 1024 {
-        return Err(bad("Memory exceeds 256 KB"));
-    }
     let _guard = crate::runner::MEMORY_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let dir = open(app.bot_dir(&id))?;
-    // A browser textarea turns CRLF into LF, so compare without line-ending differences.
-    if read_memory(&dir)?.replace("\r\n", "\n") != edit.before.replace("\r\n", "\n") {
-        return Err(ApiError(
+    let changed = || {
+        ApiError(
             StatusCode::CONFLICT,
             "Memory changed since you opened it. Copy your edits, reload, and save again.".into(),
-        ));
+        )
+    };
+    // A browser textarea turns CRLF into LF, so compare without line-ending differences.
+    let same = |mem: &str| mem.replace("\r\n", "\n") == edit.before.replace("\r\n", "\n");
+    let saved = change_memory(&memory_folder(&app, &id)?, 1, |mem| {
+        if same(mem) { Ok(edit.text.clone()) } else { Err(changed()) }
+    })?;
+    if !saved {
+        return Err(changed());
     }
-    let temp = child(&dir, &format!(".memory-{}", crate::short_id()));
-    let mut out = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&temp)
-        .map_err(|_| bad("Cannot write memory"))?;
-    if out
-        .write_all(edit.text.as_bytes())
-        .and_then(|_| out.sync_all())
-        .and_then(|_| fs::rename(&temp, child(&dir, "MEMORY.md")))
-        .is_err()
-    {
-        let _ = fs::remove_file(temp);
-        return Err(bad("Cannot save memory"));
-    }
-    crate::recall::kick();
     Ok(Json(json!({"ok":true})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// AC9: the Bot writes with its own tools between our reading and our rename, each time for sure.
+    #[test]
+    fn a_bot_that_writes_meanwhile_loses_nothing() {
+        let folder = crate::backup::tests::tmp("memory-race");
+        let file = folder.join("MEMORY.md");
+        let write = |text: &str| fs::write(&file, text).unwrap();
+        let dir = || open(folder.clone()).ok().unwrap();
+        let text = || fs::read_to_string(&file).unwrap();
+        for (busy, tries, saved, want) in [
+            (0, 1, true, "a\nrule\n"),
+            (1, 3, true, "a\nbot 1\nrule\n"),
+            (2, 3, true, "a\nbot 1\nbot 2\nrule\n"),
+            (9, 3, false, "a\nbot 1\nbot 2\nbot 3\n"),
+            (1, 1, false, "a\nbot 1\n"),
+        ] {
+            write("a\n");
+            let mut n = 0;
+            let done = change_memory(&dir(), tries, |mem| {
+                n += 1;
+                if n <= busy {
+                    write(&format!("{mem}bot {n}\n"));
+                }
+                Ok(format!("{mem}rule\n"))
+            });
+            assert_eq!((done.ok(), text().as_str()), (Some(saved), want), "{busy} {tries}");
+        }
+        // It took the file away: an error, and it doesn't come back.
+        write("a\n");
+        let gone = change_memory(&dir(), 3, |mem| {
+            fs::remove_file(&file).unwrap();
+            Ok(format!("{mem}rule\n"))
+        });
+        assert!(gone.is_err() && !file.exists());
+        write("a\n");
+        assert!(change_memory(&dir(), 3, |_| Ok("x".repeat(MAX_MEMORY + 1))).is_err());
+        assert_eq!(text(), "a\n");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1, "no temporary file is left");
+        let _ = fs::remove_dir_all(folder);
+    }
 }

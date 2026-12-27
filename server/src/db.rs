@@ -1700,6 +1700,7 @@ impl Db {
         c.execute_batch(crate::frontend::pages::TABLES)?;
         crate::projects::import_copies(&c)?;
         c.execute_batch(crate::pending::TABLE)?;
+        c.execute_batch(crate::frontend::rules::TABLE)?;
         c.execute_batch(crate::night::TABLES)?;
         crate::meeting::migrate(&c)?;
         Ok(Db(Mutex::new(c)))
@@ -1773,6 +1774,7 @@ impl Db {
         c.execute("DELETE FROM bots WHERE id = ?", [id]).unwrap();
         c.execute("DELETE FROM prompts WHERE bot_id = ?", [id]).unwrap();
         c.execute("DELETE FROM notes WHERE bot_id = ?", [id]).unwrap();
+        c.execute("DELETE FROM rules WHERE bot_id = ?", [id]).unwrap();
         c.execute("DELETE FROM kv WHERE key GLOB 'aside:*' AND CAST(substr(key, 7) AS INTEGER) IN (SELECT id FROM messages WHERE bot_id = ?)", [id]).unwrap();
         c.execute("DELETE FROM kv WHERE key IN ('seen:' || ?1, 'budget:' || ?1, 'budget_sent:' || ?1)", [id]).unwrap();
     }

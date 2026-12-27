@@ -1,6 +1,6 @@
 # 0030: The Office
 
-Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot; what failed; how long; unread replies; follow a request; wall mode; meetings; dismissing what failed; one person for each job), 2026-12-26 (the "View" menu, the seasons, the sounds; the look of a person; the postcard; the milestones). Status: proposed (prototype). Off by default.
+Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot; what failed; how long; unread replies; follow a request; wall mode; meetings; dismissing what failed; one person for each job), 2026-12-26 (the "View" menu, the seasons, the sounds; the look of a person; the postcard; the milestones), 2026-12-27 (rules from what you judge). Status: proposed (prototype). Off by default.
 
 ## Context
 
@@ -8,7 +8,7 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
 
 ## Decision
 
-- **A view of the web app**, "Office", next to the Bridge. No new service, route or dependency (one column and two tables, below; two routes, to dismiss and for the milestones); no model call. It is a setting, off by default, and needs `AUTH_PASSWORD` to be turned on.
+- **A view of the web app**, "Office", next to the Bridge. No new service, route or dependency (one column and three tables, below; routes to dismiss, for the milestones and for the rules); no model call. It is a setting, off by default, and needs `AUTH_PASSWORD` to be turned on.
 - **botd tells one word about each run** (`server/src/activity.rs`): the adapters say when a tool starts and when it ends, a table turns the tool and its command into a word like `testing`. The command itself never leaves the server that way. An unknown command is "at the terminal", never "coding"; one that writes only documents (`.md`, `.txt`, `.csv`, `.log` and the like, by the ending of the name) is "writing".
 - **The words are kept for 30 days** in the table `activity` (run, Bot, word, time): a row at a run's start, one at each new word, and `end`. The replay reads it (ADR 0034). A run cut off by a crash has no `end`; the notice of the next start has the time.
 - **Only the development room codes**: elsewhere, changing files of any kind is called by the room's trade (server "configuring", homelab "automating", creative "designing", all others "writing"). The page decides it (`craft` in `lib/office.ts`); the server's word stays the same.
@@ -126,7 +126,19 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
   - **They eat for two minutes** from the time the server got the request: the feeder tells that it gave a meal, not for how long it lasts. After it each rests on its cushion for a while. With no feeder, or no meal, they never eat, and the feeder's card says so. The page learns of a meal from the live updates (`meal`, only a time) and from `/api/state`.
   - The feeder is one more thing of the rooms, there only with the cats: "Last meal: 08:00". Looking back there are no cats, as past meals aren't kept, and none on the postcard.
 
+- **What you judge becomes a rule** (2026-12-27): "Well done" and "Not like this", under a Bot's finished jobs, open a window with one question. What you write goes, word for word, as one line at the end of `## Rules` in that Bot's `MEMORY.md`: `- [utente] Keep doing: …` or `- [utente] Change: …`. The window shows the whole line before you save it. It holds for all the Bot's jobs from the next one on; no model is called.
+  - **In the file, and also in a table.** The table `rules` remembers which lines are yours. With the file alone a Bot could write such a line and the card would show it as yours, or change one and nobody would know. With the table alone the rule wouldn't be in the memory the Bot reads and you can edit.
+  - **At most 10 for each Bot, 300 characters each**: they are read again at every call to a model. No line breaks, no characters that don't show, nothing that may be a secret: refused, never mended.
+  - **Only the user, with `AUTH_PASSWORD`**: a Bot's token gets 403, and there is no `botctl` command. No event, log or part of the scene has the text.
+  - **Said twice, it is there once.** The same request puts back only what is missing, the line or the record, so a double tap, a lost answer, "Undo" and "Put back" are one call. The record is written first and taken away last: cut off halfway, the card shows a rule that isn't in the file, never hides one that is.
+  - **The file is read again right before it is replaced**, as Bots write it with their own tools and take no lock. Changed meanwhile: again from the new text, three times, then an error. The Memory page saves the same way, once.
+  - The words before the text can't change any more: the lines are found by being equal.
+
 ## Limits
+
+- **A Bot can still change its rules**: all of them run as the same system user as botd, so nothing stops one from writing its `MEMORY.md`, or the database. The card says which lines are no longer there word for word; it can't prevent it. That needs a user of its own for botd.
+- A Bot that writes its memory in the instant between the last reading and the rename loses that change, and one that saves the whole file from an old copy takes a new rule away. The second shows in the card, the first doesn't.
+- Rules that contradict each other aren't checked. A harmless rule with a word like "password" is refused: write it in Workspace, Memory, where it doesn't count among the 10.
 
 - A meal is trusted: who has the token can tell one that wasn't. A request that comes late, or is sent again, makes them eat then.
 - Typing while a job ends closes the note under your fingers: the words stay in the card, to be sent as a message from the chat.

@@ -542,6 +542,9 @@ export interface PendingItem {
   id: number; botId: string; title: string; state: "open" | "doing" | "done" | "dropped"; until: number | null; day: string | null;
   thread: number | null; about: { botId: string; title: string } | null; chat: { botId: string; messageId: number } | null; createdAt: number; updatedAt: number;
 }
+/** A rule the user gave a Bot in the Office. `line`: as it is in the Bot's MEMORY.md; `there`: it still is, word for word. */
+export interface Rule { id: number; kind: "keep" | "change"; text: string; line: string; there: boolean; at: number }
+export interface RulesView { max: number; rules: Rule[] }
 /** An approval for a whole request that still holds. */
 export interface Grant { id: number; botId: string; thread: number; title: string; until: number }
 export type PendingAct = { action: "do"; /** The Bot that does it; without, the one that wrote it. */ to?: string } | { action: "drop" | "done" | "reopen" } | { action: "later"; until: string };
