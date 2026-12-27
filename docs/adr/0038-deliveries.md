@@ -1,6 +1,6 @@
 # 0038: The files the Bots delivered
 
-Date: 2026-12-26. Status: accepted.
+Date: 2026-12-26, amended 2026-12-27 (those of one Bot). Status: accepted.
 
 ## Context
 
@@ -16,6 +16,7 @@ A Bot's report, picture or page was in the message that named it, and nowhere el
 - **Left out without a word**: a file the user sent and a Bot then named (the user named it first, in a message or in a note), secrets (by the rules of ADR 0031 and Telegram's together), hidden files, whatever is outside the Bots' attachments and the outbox, links, and files with a second name.
 - **A file that is gone, or over the 10 MB the browser gets, is in the list** and says so. It doesn't open.
 - **One list, by day**, in Workspace, and the last three in the card of the Office's bookcase. Not a grid: most are documents, and would all look the same. Read when it opens and on "Show older", never by itself; not when looking back, nor on a wall.
+- **Those of one Bot** (2026-12-27), in its card in the Office: `?bot=`, by the same rules and with the same login. They are the files it made, not the ones it passed on; the answers that can't name one are left out before the page is cut, so a page isn't full of the others'.
 - **The path tells whose a file is, in the chat too.** The chat reads the lines by the same rule.
 - **Only the user, logged in.** A Bot's token gets 403, and no password means no shelf.
 

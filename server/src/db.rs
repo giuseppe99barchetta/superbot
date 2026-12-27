@@ -1883,12 +1883,14 @@ impl Db {
     }
 
     /// The Bots' answers that name a file, newest first: `limit` of them before the message `before`, and if there are more.
-    pub fn answers_with_files(&self, before: i64, limit: usize) -> rusqlite::Result<(Vec<Named>, bool)> {
+    /// `maker`: only those that may name one this Bot made, in its own folder (its id is in the path) or, by itself, in the outbox.
+    pub fn answers_with_files(&self, before: i64, limit: usize, maker: Option<&str>) -> rusqlite::Result<(Vec<Named>, bool)> {
         let c = self.c();
         // CROSS JOIN: from the index, which has few of them, in its own order.
         let mut s = c.prepare_cached(&format!("{NAMED} WHERE messages_fts MATCH '\"file path\" OR \"send file\"' AND messages_fts.rowid < ?1 AND m.role = 'bot'
+             AND (?3 IS NULL OR instr(m.text, ?3) > 0 OR (m.bot_id = ?3 AND instr(m.text, 'outbox/') > 0))
              ORDER BY messages_fts.rowid DESC LIMIT ?2"))?;
-        let mut all: Vec<Named> = s.query_map(params![before, limit as i64 + 1], named)?.collect::<rusqlite::Result<_>>()?;
+        let mut all: Vec<Named> = s.query_map(params![before, limit as i64 + 1, maker], named)?.collect::<rusqlite::Result<_>>()?;
         let more = all.len() > limit;
         all.truncate(limit);
         Ok((all, more))
@@ -2339,6 +2341,15 @@ impl Db {
         );
         let mut s = c.prepare(&sql).unwrap();
         s.query_map([bot], task_row).unwrap().filter_map(Result::ok).collect()
+    }
+
+    /// How many tasks a Bot finished and failed since `since` (ms), by the Bridge's rule: one that was cancelled is neither.
+    pub fn ended_since(&self, bot: &str, since: i64) -> rusqlite::Result<(i64, i64)> {
+        self.c().query_row(
+            "SELECT coalesce(SUM(status = 'done'), 0), coalesce(SUM(status IN ('failed', 'interrupted')), 0) FROM tasks WHERE bot_id = ? AND finished_at >= ?",
+            params![bot, since],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
     }
 
     /// Every open task, the oldest first, then the finished ones, the newest first: the last 50, or

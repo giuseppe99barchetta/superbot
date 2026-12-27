@@ -1,5 +1,5 @@
 // The server's HTTP API, typed. Errors throw with the server's message and `status`; none when no answer came.
-import type { Changes, Patch, RouterView, Away, BackupItem, BackupList, BackupReport, Bot, Day, Delivery, Grant, Health, Limits, LoadView, Meeting, MeetingPlan, MeetingRow, MeetingRules, Message, Milestones, Model, Note, Page, PendingAct, PendingItem, Prompt, Routine, Rule, RulesView, SettingsView, StateResponse, Task, TaskDetail, Thread, Tools, UpdateState, UsageRow, VersionView, Stats, Watched } from "./types.ts";
+import type { Changes, Patch, RouterView, Away, BackupItem, BackupList, BackupReport, Bot, Day, Delivery, Grant, Health, Limits, LoadView, Meeting, MeetingPlan, MeetingRow, MeetingRules, Message, Milestones, Model, Note, Page, PendingAct, PendingItem, Prompt, Routine, Rule, RulesView, SettingsView, StateResponse, Task, TaskDetail, Thread, Tools, UpdateState, UsageRow, Week, VersionView, Stats, Watched } from "./types.ts";
 import type { Imported, Project, Step } from "./workspace.ts";
 import type { Secret } from "./secrets.ts";
 import type { NightView } from "./night.ts";
@@ -246,8 +246,10 @@ export const getActions = () => get<Watched>("/api/actions");
 export const freePushes = (project: string, free: boolean) => api("PUT", `/api/actions/projects/${q(project)}`, { free });
 
 export const getMilestones = () => get<Milestones>("/api/milestones");
-/** The files the Bots delivered (user only), newest first. `next`: the `before` of what is older. */
-export const getDeliveries = (before?: number) => get<{ items: Delivery[]; next: number | null }>(`/api/deliveries${before ? `?before=${before}` : ""}`);
+/** The files the Bots delivered (user only), or those `bot` made, newest first. `next`: the `before` of what is older. */
+export const getDeliveries = (before?: number, bot = "") => get<{ items: Delivery[]; next: number | null }>(`/api/deliveries?${before ? `before=${before}&` : ""}${bot && `bot=${q(bot)}`}`);
+/** The last 7 days of one Bot (user only). */
+export const getWeek = (bot: string) => get<Week>(`/api/bots/${q(bot)}/week`);
 
 // The pages the Bots keep (user only). A version comes with `getFile`.
 export const getPages = () => get<Page[]>("/api/pages");

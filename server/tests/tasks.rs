@@ -1976,7 +1976,36 @@ fn a_file_named_as_the_prompt_says_is_a_delivery() {
     assert_eq!((&i["bot"], &i["name"], &i["state"], &i["task"]["title"], &v["next"]), (&json!(b), &json!("report.md"), &json!("ok"), &json!("Weekly report"), &Value::Null));
     let at = format!("/api/bots/{b}/files?area={}&path={}", i["area"].as_str().unwrap(), i["path"].as_str().unwrap());
     assert_eq!(s.http("GET", &at, Value::Null), (200, "# Report".into()));
-    assert_eq!(s.http_as("GET", "/api/deliveries", &bot_auth(&s), Value::Null).0, 403);
+    // Of one Bot: who made it has it, who passed it on doesn't.
+    assert_eq!(s.json("GET", &format!("/api/deliveries?bot={b}"), Value::Null)["items"], v["items"]);
+    assert_eq!(s.json("GET", &format!("/api/deliveries?bot={a}"), Value::Null)["items"], json!([]));
+    for q in ["".into(), format!("?bot={b}")] {
+        assert_eq!(s.http_as("GET", &format!("/api/deliveries{q}"), &bot_auth(&s), Value::Null).0, 403);
+    }
+}
+
+#[test]
+fn the_week_of_one_bot_is_its_own_and_only_for_the_user() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let (a, b) = (s.bot("Ann"), s.bot("Ben"));
+    let week = |id: &str| s.json("GET", &format!("/api/bots/{id}/week"), Value::Null);
+    assert_eq!(week(&a), json!({ "done": 0, "failed": 0, "usage": [] }));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let (hour, day) = (3_600_000, 24 * 3_600_000);
+    let mut sql = String::new();
+    for (i, (bot, status, ago)) in [(&a, "done", hour), (&a, "done", 7 * day - hour), (&a, "done", 7 * day + hour), (&a, "failed", day), (&a, "interrupted", day), (&a, "cancelled", day), (&b, "done", day)].into_iter().enumerate() {
+        let end = now - ago;
+        sql += &format!("INSERT INTO tasks (id, asker_id, bot_id, status, created_at, finished_at) VALUES ({}, '{a}', '{bot}', '{status}', 1, {end});", 9000 + i);
+        sql += &format!("INSERT INTO usage (bot_id, harness, created_at, input, output, cached, ms, cost_run, cost_basis) VALUES ('{bot}', 'claude', {end}, 100, 10, 0, 5, 0.5, 'exact');");
+    }
+    s.db_write(&sql);
+    let v = week(&a);
+    assert_eq!((&v["done"], &v["failed"], v["usage"].as_array().unwrap().len()), (&json!(2), &json!(2), 1), "{v}");
+    let u = &v["usage"][0];
+    assert_eq!((&u["botId"], &u["runs"], &u["input"], &u["output"], &u["costUsd"]), (&json!(a), &json!(5), &json!(500), &json!(50), &json!(2.5)));
+    assert_eq!(week(&b)["done"], 1);
+    assert_eq!(s.http("GET", "/api/bots/nobody/week", Value::Null).0, 404);
+    assert_eq!(s.http_as("GET", &format!("/api/bots/{a}/week"), &bot_auth(&s), Value::Null).0, 403);
 }
 
 #[test]

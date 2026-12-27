@@ -12,9 +12,9 @@
   import { tick, untrack } from "svelte";
   import type { Attachment } from "svelte/attachments";
   import { store, EVERYONE } from "../lib/store.svelte.ts";
-  import { cancelQueued, getLoad, getUsage, patchBot, retryTask, topTask } from "../lib/api.ts";
+  import { cancelQueued, getLoad, getUsage, getWeek, patchBot, retryTask, topTask } from "../lib/api.ts";
   import { move } from "../lib/motion.ts";
-  import { duration, HARNESS_NAMES, hhmm, modelName, plural, shortly, tokens } from "../lib/format.ts";
+  import { costText, duration, HARNESS_NAMES, hhmm, modelName, plural, shortly, sumCost, tokens } from "../lib/format.ts";
   import { midnight } from "../lib/today.ts";
   import { newName } from "../lib/names.ts";
   import { Hold } from "../lib/hold.svelte.ts";
@@ -30,7 +30,7 @@
   import { health } from "../lib/health.svelte.ts";
   import type { Job } from "../lib/bridge.ts";
   import { giveRule, KEEP, readRules, rules, takeRule } from "../lib/rules.svelte.ts";
-  import type { Bot, LoadView, MeetingRow, Milestones, Rule, UsageRow } from "../lib/types.ts";
+  import type { Bot, LoadView, MeetingRow, Milestones, Rule, UsageRow, Week } from "../lib/types.ts";
   import Deliveries from "./Deliveries.svelte";
   import Icon from "./Icon.svelte";
   import Notes from "./Notes.svelte";
@@ -258,6 +258,22 @@
   });
   const used = $derived(usage?.length ? usage.reduce((n, u) => n + u.input + u.output, 0) : null), ctx = $derived(usage?.find((u) => u.harness === b?.harness)?.ctxLast);
 
+  // ---- Its last 7 days, and what it delivered: only its own, next to nobody else's ----
+  const works = $derived(!!b && !me?.of && !gone && store.password);
+  let week = $state.raw<Week | null>(null), weekless = $state(false);
+  /** They come late, and move what is under them: for a moment that takes no tap. What is over them always does. */
+  const late = new Hold();
+  const lastJob = $derived(d.now.ended.find((j) => j.bot === own)?.key); // also of one more person of it
+  $effect(() => {
+    void lastJob;
+    if (!works || offline) return; // and again when the connection is back
+    let old = false;
+    getWeek(own).then((w) => { if (!old) { week = w; weekless = false; } }, () => { if (!old) weekless = true; }).finally(() => late.start());
+    return () => { old = true; };
+  });
+  const sum = (of: (u: UsageRow) => number | null | undefined) => sumCost(week?.usage.map(of) ?? []);
+  const spent = $derived(costText(sum((u) => u.costUsd), sum((u) => u.costUnverifiedUsd))), untold = $derived(sum((u) => u.costUnknownRuns) ?? 0);
+
   // ---- Its name in the Office: the Bot's own name, which the others call it by, stays ----
   const current = $derived((me?.place ? me : b)?.person ?? "");
   let nick = $state(""), refused = $state(""), busy = false; // busy: one change at a time; the buttons stay enabled, or they would lose the focus
@@ -307,6 +323,14 @@
         {#if judged}<div class="judge"><button type="button" class="btn" aria-haspopup="dialog" aria-disabled={hold.on} disabled={offline} onclick={(e) => judge(e, "keep")}>Well done</button><button type="button" class="btn" aria-haspopup="dialog" aria-disabled={hold.on} disabled={offline} onclick={(e) => judge(e, "change")}>Not like this</button></div>{/if}</div>
 {/snippet}
 <!-- Under the day, so what comes late moves none of its buttons. -->
+{#snippet lately()}
+      <div class="past week"><h3>Last 7 days</h3>
+        {#if week}<dl><dt>Finished</dt><dd>{plural(week.done, "job")}</dd><dt>Failed</dt><dd>{plural(week.failed, "job")}</dd>
+          {#if week.usage.length}<dt>Tokens</dt><dd>{tokens(sum((u) => u.input + u.output)!)}, chats too</dd>{/if}
+          {#if spent}<dt>At API list prices</dt><dd>{spent}{untold ? `, ${plural(untold, "run")} without a cost` : ""}<span class="dim">Not money spent: what the API would charge.</span></dd>{/if}</dl>
+        {:else}<p class="dim" role="status">{weekless ? "The last 7 days couldn't be read." : "Reading the last 7 days…"}</p>{/if}</div>
+      <div class="past"><h3>Deliveries</h3><Deliveries few bot={own} come={() => late.start()} /></div>
+{/snippet}
 {#snippet ruled()}{@const off = hold.on || ruling}
       {#if rules.failed[own] && !offline}<div class="past"><h3>Rules from you</h3><p class="dim" role="status">Couldn't read the rules.</p><button type="button" class="btn" onclick={() => readRules(own)}>Try again</button></div>
       {:else if mineRules.length}<div class="past rules"><h3>Rules from you <span class="num">{mineRules.length} of {rules.of[own]!.max}</span></h3>
@@ -326,7 +350,7 @@
 <svelte:window onresize={keep} />
 <svelte:document onfocusin={(e) => { inside = !!doing?.contains(e.target as Node); }} />
 
-<section class="of-card" class:held={hold.on} aria-labelledby="card-t">
+<section class="of-card" class:held={hold.on || late.on} aria-labelledby="card-t">
   {#if id === EVERYONE}
     <header><div><h2 id="card-t" tabindex="-1">Everyone</h2></div>{@render close()}</header>
     <ul class="all">
@@ -385,8 +409,8 @@
     </div>
   {:else if b && me}
     <header>{@render pic(me)}<div><h2 id="card-t" tabindex="-1">{called(me)}</h2><p>{ROOMS[deptOf(b)].name}</p></div>{#if !gone}<button type="button" class="btn-icon" aria-label="Open chat" title="Open chat" aria-disabled={hold.on} onclick={() => { if (!hold.on) move("view", () => store.openChat(b.id)); }}><Icon name="chat" /></button>{/if}{@render close()}</header>
-    <!-- A rule that goes moves up what is under the list: the second of a double tap must not change its look, or its name. -->
-    <div class="body" onclickcapture={(e) => { if (hold.on && (e.target as Element).closest(".look, .nick")) { e.preventDefault(); e.stopPropagation(); } }}>
+    <!-- A rule that goes moves up what is under the list, what comes late moves it down: that tap must not take a rule away, or change its look or its name. -->
+    <div class="body" onclickcapture={(e) => { if ((hold.on || late.on) && (e.target as Element).closest(late.on ? ".rules, .look, .nick" : ".look, .nick")) { e.preventDefault(); e.stopPropagation(); } }}>
       <p class="now" data-st={s.st}>{@render mark(s.st)}{inFull(s, d)}{#if s.since}<span class="num">{shortly(d.t - s.since)}</span>{/if}</p>
       {#if s.error}<p class="msg err">{s.error}</p>{/if}
       {#if gone}{#each d.now.open.filter((c) => c.bot === own && asksIt(c)) as c (c.id)}<p class="msg">{c.title}</p>{/each}{:else}
@@ -429,6 +453,7 @@
         {#if active}<dt>Last activity</dt><dd>{hhmm(active)}</dd>{/if}
       </dl>{/if}
       {#if !me.of && (gone || !fell.length)}{@render day()}{/if}
+      {#if works}{@render lately()}{/if}
       {#if judges}{@render ruled()}{/if}
       {#if !gone && cast && !me.of}{#key own}<OfficeLook bot={b} />{/key}{/if}
       {#if !gone && cast && (!me.of || me.place)}<form class="nick" onsubmit={(e) => { e.preventDefault(); void rename(nick.trim()); }}>
@@ -478,6 +503,7 @@
   dl + dl, .body > :global(.see + dl), .nick, .past { padding-top: 14px; border-top: 1px solid var(--line); }
   h3 { margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); } :is(ul, ol) { list-style: none; margin: 0; padding: 0; } .dim { margin: 0; font-size: var(--t-sm); } .acts :global(.dim) { margin: 0; font-size: var(--t-sm); color: var(--fg-dim); }
   .past ul { display: grid; gap: 6px; font-size: var(--t-sm); } .past li { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 8px; overflow-wrap: anywhere; } .past .fell { align-items: start; } .fell > div:not(.btns) { grid-column: 2 / -1; color: var(--fail-ink); } .btns { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 4px 8px; } .btns .btn-ghost:first-child { margin-left: -10px; } .fell p { margin: 0; } .past :is(.btn, .btn-ghost):disabled, .body > div > .btn:disabled { opacity: .45; cursor: default; } .bad { margin: 0; }
+  .week dl { margin: 0; } .week dd .dim { display: block; }
   .judge { display: flex; flex-wrap: wrap; gap: 0 8px; } .past.rules ul { gap: 12px; } .past.rules li { grid-template-columns: minmax(0, 1fr); gap: 4px; border-radius: var(--r-sm); } .rules p { margin: 0; } .rules b { font-weight: var(--w-semi); } .rules .btns { grid-column: 1; } .rules .num { font-weight: var(--w-reg); }
   .lnk { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-strong); text-align: left; }
   .all { padding: 0 8px 12px; } .all button { width: 100%; display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 52px; padding: 4px 10px 4px 6px; border-radius: var(--r-sm); text-align: left; }

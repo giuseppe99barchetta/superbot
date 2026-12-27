@@ -553,6 +553,9 @@ export type PendingAct = { action: "do"; /** The Bot that does it; without, the 
 export interface Milestone { count: number; marks: { n: number; at: number | null }[] }
 export interface Milestones { jobs: Milestone; reviews: Milestone }
 
+/** GET /api/bots/:id/week: its tasks that ended in the last 7 days, and what its runs used, chats too. */
+export interface Week { done: number; failed: number; usage: UsageRow[] }
+
 /** GET /api/pages: a page a Bot keeps. `at`: the last time it wrote it, also the same as before; `versions`: from the newest, `at` when it changed. */
 export interface Page { id: number; bot: string; name: string; at: number; versions: { n: number; at: number; bytes: number }[] }
 

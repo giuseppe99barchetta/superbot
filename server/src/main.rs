@@ -257,6 +257,7 @@ async fn main() {
         .route("/bots/{id}/files", get(frontend::files))
         .route("/bots/{id}/read", post(mark_read))
         .route("/bots/{id}/away", get(away))
+        .route("/bots/{id}/week", get(week))
         .route("/bots/{id}/budget", axum::routing::put(put_budget))
         .route("/bots/{id}/stop", post(stop_bot))
         .route("/bots/{id}/routines", get(list_routines).post(create_routine))
@@ -1259,6 +1260,16 @@ async fn usage(State(app): State<AppState>, Query(q): Query<HashMap<String, Stri
         None => db::now() - 24 * 3_600_000,
     };
     Ok(Json(json!(app.db.usage(since, q.get("bot").map(String::as_str), q.get("project").map(String::as_str)))))
+}
+
+/// The last 7 days of one Bot, for its card in the Office (ADR 0030): `{done, failed, usage}`, its tasks that ended and the rows of
+/// `/usage`. Only the user.
+async fn week(State(app): State<AppState>, Extension(user): Extension<User>, Path(id): Path<String>) -> Res {
+    user_only(user)?;
+    app.db.bot(&id).ok_or_else(|| not_found("Bot"))?;
+    let since = db::now() - 7 * 24 * 3_600_000;
+    let (done, failed) = app.db.ended_since(&id, since).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't read the week: {e}")))?;
+    Ok(Json(json!({ "done": done, "failed": failed, "usage": app.db.usage(since, Some(&id), None) })))
 }
 
 /// Numbers for the Statistics page, `?days=N` (1 to 365) and optional `bot`, `harness`, `model`, `effort`, `project`. Only the user.

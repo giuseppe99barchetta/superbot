@@ -1,6 +1,6 @@
 # 0030: The Office
 
-Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot; what failed; how long; unread replies; follow a request; wall mode; meetings; dismissing what failed; one person for each job), 2026-12-26 (the "View" menu, the seasons, the sounds; the look of a person; the postcard; the milestones), 2026-12-27 (rules from what you judge; "This morning"). Status: proposed (prototype). Off by default.
+Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot; what failed; how long; unread replies; follow a request; wall mode; meetings; dismissing what failed; one person for each job), 2026-12-26 (the "View" menu, the seasons, the sounds; the look of a person; the postcard; the milestones), 2026-12-27 (rules from what you judge; "This morning"; the last 7 days and the deliveries of a Bot). Status: proposed (prototype). Off by default.
 
 ## Context
 
@@ -131,6 +131,10 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
   - **They eat for two minutes** from the time the server got the request: the feeder tells that it gave a meal, not for how long it lasts. After it each rests on its cushion for a while. With no feeder, or no meal, they never eat, and the feeder's card says so. The page learns of a meal from the live updates (`meal`, only a time) and from `/api/state`.
   - The feeder is one more thing of the rooms, there only with the cats: "Last meal: 08:00". Looking back there are no cats, as past meals aren't kept, and none on the postcard.
 
+- **A Bot's card has its last 7 days and what it delivered** (2026-12-27), under the last 24 hours. Jobs finished and failed (by the Bridge's rule: a cancelled one is neither), tokens, and the cost "At API list prices", with "Not money spent" next to it: a subscription is flat. Then its last three deliveries, and "Show more" for the older ones (ADR 0038).
+  - **Its own, next to nobody else's.** No average, no order, no comparison: Bots do different work, and a list of who did most would say the wrong thing. The statistics page has the sums.
+  - `GET /api/bots/:id/week` counts them from the tasks and the usage at each call; only the user. No model is called and nothing new is stored. Read when the card opens and when a job of that Bot ends; nothing on the wall, looking back, or without a password. One more person of a Bot has neither.
+  - They come late and move what is under them, so for 0.4 s the rules, the look and the name take no tap. The answers over them always do.
 - **What you judge becomes a rule** (2026-12-27): "Well done" and "Not like this", under a Bot's finished jobs, open a window with one question. What you write goes, word for word, as one line at the end of `## Rules` in that Bot's `MEMORY.md`: `- [utente] Keep doing: …` or `- [utente] Change: …`. The window shows the whole line before you save it. It holds for all the Bot's jobs from the next one on; no model is called.
   - **In the file, and also in a table.** The table `rules` remembers which lines are yours. With the file alone a Bot could write such a line and the card would show it as yours, or change one and nobody would know. With the table alone the rule wouldn't be in the memory the Bot reads and you can edit.
   - **At most 10 for each Bot, 300 characters each**: they are read again at every call to a model. No line breaks, no characters that don't show, nothing that may be a secret: refused, never mended.

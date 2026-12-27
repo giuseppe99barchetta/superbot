@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The files the Bots delivered (ADR 0038), newest first and by day, each with the job it comes from. `few`: only the last three, in the Office.
+  // The files the Bots delivered (ADR 0038), newest first and by day, each with the job it comes from. `few`: only the last three, in the Office; with `bot`, of that one, and the older ones on "Show more".
   // Read when it opens and on "Show older", never by itself. A file opens in the chat's own viewer, or downloads.
   import { tick } from "svelte";
   import { getDeliveries } from "../lib/api.ts";
@@ -11,12 +11,13 @@
   import FileView from "./FileView.svelte";
   import Icon from "./Icon.svelte";
 
-  let { few = false }: { few?: boolean } = $props();
+  let { few = false, bot, come }: { few?: boolean; bot?: string; /** There are more, or none: what is under them moved. */ come?: () => void } = $props();
   const THUMB = 2 << 20; // the thumbnail is the file itself: a bigger picture gets an icon
   let items = $state.raw<Delivery[]>([]), next = $state<number | null>(), busy = $state(false), failed = $state(""), said = $state(""), big = $state<Attached>();
   let broken = $state<Record<string, boolean>>({}), box = $state<HTMLElement>();
   const key = (d: Delivery) => `${d.area === "attachments" ? d.bot : ""}/${d.path}`;
-  const days = $derived((few ? items.slice(0, 3) : items).reduce<{ day: string; list: Delivery[] }[]>((all, d) => {
+  let all = $state(false);
+  const days = $derived((few && !all ? items.slice(0, 3) : items).reduce<{ day: string; list: Delivery[] }[]>((all, d) => {
     const day = few ? "" : dayOf(d.at), last = all.at(-1);
     if (last?.day === day) last.list.push(d); else all.push({ day, list: [d] });
     return all;
@@ -25,7 +26,7 @@
     if (busy) return;
     busy = true; failed = "";
     try {
-      const page = await getDeliveries(next ?? undefined), had = new Set(items.map(key)), more = page.items.filter((d) => !had.has(key(d)));
+      const page = await getDeliveries(next ?? undefined, bot), had = new Set(items.map(key)), more = page.items.filter((d) => !had.has(key(d)));
       const older = next != null;
       items = [...items, ...more]; next = page.next;
       if (older) {
@@ -35,11 +36,21 @@
       }
     } catch (e) { failed = (e as Error).message; }
     busy = false;
+    come?.();
+  }
+  /** Those read and not on show come first, then the older ones. */
+  async function show() {
+    const more = all ? 0 : items.length - 3;
+    all = true;
+    if (more <= 0) return load();
+    said = `${more} more`; come?.();
+    await tick();
+    if (next === null) box?.querySelectorAll<HTMLElement>(".f")[3].focus(); // the button is gone
   }
   load();
   whenBack(() => failed && !items.length, load);
   const who = (d: Delivery) => store.bot(d.bot)?.name ?? "A Bot";
-  const about = (d: Delivery) => d.state === "gone" ? "The file is gone" : [who(d), few ? when(d.at) : hhmm(d.at), !few && kb(d.size!)].filter(Boolean).join(", ") + (d.state === "big" ? ". Too big to open here" : "");
+  const about = (d: Delivery) => d.state === "gone" ? "The file is gone" : [!bot && who(d), few ? when(d.at) : hhmm(d.at), !few && kb(d.size!)].filter(Boolean).join(", ") + (d.state === "big" ? ". Too big to open here" : "");
   const ext = (name: string) => /\.(\w{1,5})$/.exec(name)?.[1].toLowerCase() ?? "file";
   const job = (d: Delivery) => (d.task ? d.task.title || `Task #${d.task.id}` : "In its chat");
 </script>
@@ -66,9 +77,9 @@
   {/each}
   {#if failed}<p role="alert">{failed}{#if next === undefined}. <button type="button" class="link" onclick={load}>Try again</button>{/if}</p>
   {:else if next === undefined}<p class="dim" role="status">Reading the deliveries…</p>
-  {:else if !items.length}<p class="dim">{next === null ? "Nothing delivered yet. Files your Bots make for you land here." : "Nothing in the latest answers."}</p>{/if}
-  {#if !few && next != null}<button type="button" class="btn older" aria-disabled={busy} data-busy={busy} onclick={load}>{busy ? "Reading…" : "Show older"}</button>{/if}
-  {#if !few}<p class="sr-only" role="status">{said}</p>{/if}
+  {:else if !items.length}<p class="dim">{next === null ? `Nothing delivered yet.${bot ? "" : " Files your Bots make for you land here."}` : "Nothing in the latest answers."}</p>{/if}
+  {#if bot ? next != null || (!all && items.length > 3) : !few && next != null}<button type="button" class="btn older" aria-disabled={busy} data-busy={busy} onclick={bot ? show : load}>{busy ? "Reading…" : bot ? "Show more" : "Show older"}</button>{/if}
+  {#if bot || !few}<p class="sr-only" role="status">{said}</p>{/if}
 </div>
 <FileView bind:file={big} />
 
