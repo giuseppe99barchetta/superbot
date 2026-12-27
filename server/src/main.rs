@@ -558,7 +558,7 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 
 const FRAME_POLICY: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts";
 /// The policy written in live.html, with the hash of its one script, and what a page can't say of itself. Change that script: the web tests give the new hash.
-const LIVE_POLICY: &str = "default-src 'none'; script-src 'sha256-yqqvqQRQPNdZpHwlRzirUwdJj7LHqaZIbNBi/rBmiTk='; worker-src blob:; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts";
+const LIVE_POLICY: &str = "default-src 'none'; script-src 'sha256-uhHq+czcvzTLBnH01wZG6v8UgDh3QhlV2pxz+TUu4qI='; worker-src blob:; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts";
 
 async fn web(uri: axum::http::Uri, headers: axum::http::HeaderMap) -> Response {
     let (file, body): (&str, &'static [u8]) = match uri.path() {

@@ -2,7 +2,7 @@
 <!-- Shows a Bot's live page (ADR 0043). Public, holds no data. The only script that runs here is the one below, allowed by its hash: here and in the
      header botd sends (LIVE_POLICY in server/src/main.rs; a test compares the three). The page's HTML is read in an inert document and copied through a
      list of what may be shown; its logic runs in a Worker, which has no page and no WebRTC, and can only ask for HTML, copied the same way. -->
-<html lang="en"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-yqqvqQRQPNdZpHwlRzirUwdJj7LHqaZIbNBi/rBmiTk='; worker-src blob:; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'"><title>Page</title>
+<html lang="en"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-uhHq+czcvzTLBnH01wZG6v8UgDh3QhlV2pxz+TUu4qI='; worker-src blob:; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'"><title>Page</title>
 <style>
   [hidden]{display:none!important}
   :where(th[data-sort]>button){all:unset;box-sizing:border-box;width:100%;min-height:24px;cursor:pointer}
@@ -31,10 +31,10 @@ function copy(from, to, most) {
   return all(from, to);
 }
 /** HTML for inside `to`: a template takes rows and options as they are. */
-function part(html, to) {
+function part(html, to, most) {
   const t = document.createElement("template"), svg = to.namespaceURI.endsWith("svg");
   t.innerHTML = svg ? `<svg>${html}</svg>` : html;
-  return copy(svg ? t.content.firstChild : t.content, document.createDocumentFragment(), ONCE);
+  return copy(svg ? t.content.firstChild : t.content, document.createDocumentFragment(), most);
 }
 
 const path = (e, top) => { const all = []; for (; e !== top; e = e.parentNode) all.unshift(e); return all; };
@@ -57,10 +57,11 @@ function put(to, next) {
 function filter() {
   const by = new Map();
   for (const { dataset: { filter: id }, value } of [...document.querySelectorAll("input[data-filter],select[data-filter]")].slice(0, 20)) by.set(id, [...(by.get(id) ?? []), value.trim().toLowerCase()]);
-  for (const [id, words] of by) { const t = document.getElementById(id); for (const r of t?.querySelectorAll(t.querySelector("tr") ? "tbody tr" : "li") ?? []) { const text = r.textContent.toLowerCase(); r.hidden = !words.every((w) => text.includes(w)); } }
+  for (const [id, words] of by) { const t = document.getElementById(id); for (const r of t?.querySelectorAll(t.tBodies ? ":scope > tbody > tr:not(:has(> th[data-sort]))" : ":scope > li") ?? []) { const text = r.textContent.toLowerCase(); r.hidden = !words.every((w) => text.includes(w)); } }
 }
 /** "1.200,50 €", "$1,200.50", "-3 %": the number and its unit. Null when it is none, or not only one. */
 function num(s) {
+  if (s.length > 60) return null; // a text. On WebKit a long row of dots would hold up the app for seconds
   const d = s.match(/\d[\d.,\s]*/g); if (d?.length !== 1) return null;
   const at = s.indexOf(d[0]), before = s.slice(0, at).trim(); if (!/^[-−+]?\s?(?:[A-Z]{3}|\p{Sc})?\s?[-−+]?$/u.test(before)) return null;
   const n = d[0].replace(/\s/g, "").replace(/[.,]+$/, ""), mark = Math.max(n.lastIndexOf("."), n.lastIndexOf(","));
@@ -73,7 +74,7 @@ const order = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" 
 function sort(th) {
   const at = document.activeElement, way = th.ariaSort === "ascending" ? 1 : -1;
   for (const body of th.closest("table").tBodies) {
-    const rows = [...body.rows].map((r) => { const c = r.cells[th.cellIndex], t = (c?.dataset.value ?? c?.textContent ?? "").trim(); return { r, t, v: num(t) }; });
+    const rows = [...body.rows].filter((r) => r !== th.parentNode).map((r) => { const c = r.cells[th.cellIndex], t = (c?.dataset.value ?? c?.textContent ?? "").trim(); return { r, t, v: num(t) }; });
     const full = rows.filter((x) => x.t), numbers = full.every((x) => x.v && x.v.unit === full[0].v.unit);
     rows.sort((x, y) => (!x.t || !y.t ? !x.t - !y.t : way * (numbers ? x.v.n - y.v.n : order.compare(x.t, y.t))));
     for (const { r } of rows) body.append(r);
@@ -83,7 +84,8 @@ function sort(th) {
 /** After new content: buttons in the headers, so that the keyboard gets there, and the user's filter and order again. */
 function arrange(first) {
   for (const th of document.querySelectorAll("th[data-sort]:not(:has(button))")) { const b = document.createElement("button"); b.type = "button"; b.append(...th.childNodes); th.append(b); }
-  if (!first) document.querySelectorAll("th[data-sort][aria-sort]").forEach(sort);
+  const done = new Set(); // one column for each table
+  if (!first) for (const th of document.querySelectorAll("th[data-sort][aria-sort]")) { const t = th.closest("table"); if (!done.has(t)) { done.add(t); sort(th); } }
   filter();
 }
 
@@ -125,9 +127,9 @@ function start(logic) {
     if (data === 1) return tell("broken");
     if (data === 0 && owed) { owed--; return watch(); }
     if (!can || !data) return stop("stopped"); // GLUE never does this
-    can = false; const from = performance.now();
+    can = false; const from = performance.now(); let room = ONCE; // for the whole update, not for each of its parts
     try {
-      for (const id in data) { const to = document.getElementById(id); if (to) put(to, part(data[id], to)); }
+      for (const id in data) { const to = document.getElementById(id); if (!to) continue; const next = part(data[id], to, room); room -= next.querySelectorAll("*").length; put(to, next); }
       if (document.getElementsByTagName("*").length > MOST) throw new RangeError("Too many elements");
       arrange();
     } catch { return stop("stopped"); }
