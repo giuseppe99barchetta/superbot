@@ -1753,7 +1753,15 @@ fn every_change_of_a_task_is_sent() {
         list.dedup();
         json!(list)
     };
-    let id = task_id(&s.ok(&a, &["delegate", "Ben", "one"]));
+    // Another one holds its lock until it was announced: an earlier run's end may start a free one before that, and pages then only hear "running".
+    let queue = |text: &str| {
+        let holder = task_id(&s.ok(&a, &["delegate", "--lock", "turn", "Ben", "hold"]));
+        s.await_mark(&format!("at-{holder}"));
+        let id = task_id(&s.ok(&a, &["delegate", "--lock", "turn", "Ben", text]));
+        s.mark(&format!("go-{holder}"));
+        id
+    };
+    let id = queue("one");
     let next = task_id(&s.ok(&a, &["delegate", "--after", &id.to_string(), "Cat", "two"]));
     s.await_mark(&format!("at-{id}"));
     shows(id, json!(["running", "Running: ls", null]));
@@ -1768,7 +1776,7 @@ fn every_change_of_a_task_is_sent() {
     assert_eq!(queued, 2, "created, and no longer waiting for the first");
 
     // Cancelled while it runs, and with it the chain that waited.
-    let id = task_id(&s.ok(&a, &["delegate", "Ben", "three"]));
+    let id = queue("three");
     let next = task_id(&s.ok(&a, &["delegate", "--after", &id.to_string(), "Cat", "four"]));
     s.await_mark(&format!("at-{id}"));
     s.json("POST", &format!("/api/tasks/{id}/cancel"), json!({}));
@@ -1779,7 +1787,7 @@ fn every_change_of_a_task_is_sent() {
     // Failed, and one that ends because its Bot is deleted.
     let id = task_id(&s.ok(&a, &["delegate", "Ben", "crash"]));
     shows(id, json!(["failed", null, null]));
-    let running = task_id(&s.ok(&a, &["delegate", "Ben", "five"]));
+    let running = queue("five");
     s.await_mark(&format!("at-{running}"));
     let waiting = task_id(&s.ok(&a, &["delegate", "--after", &running.to_string(), "Ben", "six"]));
     s.json("DELETE", &format!("/api/bots/{b}"), Value::Null);
