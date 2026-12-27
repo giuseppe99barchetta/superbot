@@ -24,8 +24,9 @@ async function line() {
     if (n.installed && q.url === "/styles.css") return r.writeHead(200, { "content-type": "text/css" }).end(fs.readFileSync(`${web}/styles.css`, "utf8").replaceAll("(display-mode:standalone)", "all"));
     const file = n.build && { "/": "index.html", "/sw.js": "sw.js" }[q.url.split("?")[0]];
     if (file) return r.writeHead(200, { "content-type": file === "sw.js" ? "text/javascript" : "text/html", "cache-control": "no-cache" }).end(fs.readFileSync(`${web}/${file}`, "utf8").replace(BUILD, n.build));
+    const lost = n.mode === "lost" && q.method === "POST" && /\/(messages|notes|run)$/.test(q.url); // now, not when the answer comes: the mode may be "ok" again by then
     const up = http.request({ host: "127.0.0.1", port, path: q.url, method: q.method, headers: q.headers }, (a) => {
-      if (n.mode === "lost" && q.method === "POST" && /\/(messages|notes|run)$/.test(q.url)) return a.resume();
+      if (lost) return a.resume();
       r.writeHead(a.statusCode, a.headers); r.flushHeaders();
       a.on("data", (d) => { if (n.mode !== "hang") r.write(d); }); a.on("end", () => { if (n.mode !== "hang") r.end(); });
     });
