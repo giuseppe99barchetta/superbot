@@ -24,7 +24,7 @@ const db = new DatabaseSync(`${root}/data/app.sqlite`); db.exec("PRAGMA busy_tim
 let n = 0; const file = (bot, name, data) => { const d = `${root}/data/bots/${bot}/attachments/${(++n).toString(16).padStart(32, "0")}`; fs.mkdirSync(d, { recursive: true }); if (data != null) fs.writeFileSync(`${d}/${name}`, data); return `File path: ${d}/${name}`; };
 let seq = 1000; const say = (bot, role, text, at, more = {}) => { const id = ++seq; db.prepare("INSERT INTO messages (id, bot_id, role, text, status, created_at, reply_to, from_bot, thread_id) VALUES (?, ?, ?, ?, 'done', ?, ?, ?, ?)").run(id, bot, role, text, at, more.to ?? null, more.from ?? null, more.thread ?? id); return id; };
 const now = Date.now(), day = 86_400_000, long = `release-notes-for-the-people-who-import-the-first-file-${"x".repeat(60)}.md`;
-for (let i = 0; i < 55; i++) say(maker, "bot", file(maker, `old-${i}.csv`, "a,b"), now - 9 * day + i * 1000);
+const old = []; for (let i = 0; i < 55; i++) { const line = file(maker, `old-${i}.csv`, "a,b"); old.push(line.slice(11)); say(maker, "bot", line, now - 9 * day + i * 1000); }
 say(maker, "bot", `${file(maker, long, "# Notes\n\nLong ones")}\n${file(maker, "gone.zip")}`, now - day);
 const big = file(maker, "big.zip", ""); fs.truncateSync(big.slice(11), 11 << 20); say(maker, "bot", big, now - day);
 const ask = say(lead, "user", "Build the import page", now - 60_000), job = say(maker, "peer", "Do it", now - 50_000, { from: lead, thread: ask });
@@ -86,6 +86,13 @@ async function run(W, H, scheme) {
   await p.context().close();
 }
 await Promise.all([run(1280, 800, "dark"), run(390, 844, "light")]);
+// The macOS app is not told the status of a download: a file gone since the list was read must end in words, not in a saved error page.
+{ const p = await page({ viewport: { width: 1280, height: 800 } }), saved = []; p.on("download", (d) => saved.push(d));
+  await p.addInitScript(() => { Object.defineProperty(navigator, "userAgentData", { get: () => undefined }); Object.defineProperty(navigator, "platform", { get: () => "MacIntel" }); window.__TAURI__ = { core: { invoke: async () => {} }, window: { getCurrentWindow: () => ({ setTheme: async () => {} }) } }; });
+  await p.reload(); await p.getByTitle("Workspace").click(); await p.locator(".workspace nav button", { hasText: "Deliveries" }).click(); const link = (name) => p.locator(".dv li", { hasText: name }).locator("a.f"); await link("old-53.csv").waitFor();
+  fs.rmSync(old[53]); await link("old-53.csv").click(); await p.getByText("Couldn't download old-53.csv").waitFor().catch(() => {}); ok(await p.getByText("Couldn't download old-53.csv").count() === 1 && !saved.length, "macOS app: a file that is gone: told, nothing saved", saved.length);
+  saved.length = 0; await link("old-54.csv").focus(); await p.keyboard.press("Enter"); await until("the download", async () => saved.length); await wait(300);
+  ok(saved.length === 1 && saved[0].suggestedFilename() === "old-54.csv" && fs.readFileSync(await saved[0].path(), "utf8") === "a,b", "macOS app: a good file is saved once, with its name"); await p.context().close(); }
 await fetch(`${url}/api/bots/${maker}`, { method: "DELETE", headers: auth });
 { const p = await page({ viewport: { width: 1280, height: 800 } }); await p.getByTitle("Workspace").click(); await p.locator(".workspace nav button", { hasText: "Deliveries" }).click(); await p.getByText("Nothing delivered yet. Files your Bots make for you land here.").waitFor(); ok(true, "nothing yet: it says what lands here"); await shot(p, "empty-1280"); }
 ok(!errors.length, "no page errors", errors); await br.close(); console.log(fails ? `${fails} failed` : "all ok"); process.exit(fails ? 1 : 0);

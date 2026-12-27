@@ -85,7 +85,8 @@ fn external(u: &Url) {
 }
 
 /// Files of the configured origin go to the Downloads folder (the path is already chosen, and never an existing file).
-/// The end is always told: the window shows nothing of its own.
+/// The end is always told: the window shows nothing of its own. `success` says nothing about the HTTP status, which wry
+/// does not pass on: the page asks for the file first (checkDownloads in web/src/lib/desktop.ts).
 #[cfg(target_os = "macos")]
 fn download(app: &AppHandle, own: &Url, ev: tauri::webview::DownloadEvent<'_>) -> bool {
     use tauri::webview::DownloadEvent::{Finished, Requested};

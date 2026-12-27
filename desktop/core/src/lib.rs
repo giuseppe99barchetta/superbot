@@ -263,6 +263,17 @@ mod tests {
         }
     }
 
+    /// Only a Mac can run these two, so this checks that the shell still has them: without the first WebKit cancels every
+    /// download, without the second a click on the Dock leaves the window hidden.
+    #[test]
+    fn macos_downloads_and_dock_are_handled() {
+        let shell: String = include_str!("../../app/src/main.rs").split_whitespace().collect();
+        for s in ["#[cfg(target_os=\"macos\")]letwin={letown=url.clone();win.on_download(move|w,ev|download(w.app_handle(),&own,ev))};win.build()?;",
+                  "#[cfg(target_os=\"macos\")]ifletRunEvent::Reopen{..}=ev{show(app);}"] {
+            assert!(shell.contains(s), "{s}");
+        }
+    }
+
     #[test]
     fn navigation_filter() {
         let a = validate_url("https://a.example.com:8443").unwrap();

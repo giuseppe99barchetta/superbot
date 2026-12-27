@@ -1,6 +1,7 @@
 // Desktop shell (Tauri): system notifications for live updates, only when the shell injects window.__TAURI__.
 // A click on a notification is handled by the shell (it shows the window and fires "superbot:open-chat"); where the OS
 // reports no click (Windows once the toast moved to the Action Center), coming back to the window soon after one opens that Bot's chat.
+import { getFile } from "./api.ts";
 import { toShow } from "./notify.ts";
 import type { Store } from "./store.svelte.ts";
 import type { Bot, ServerEvent } from "./types.ts";
@@ -13,7 +14,25 @@ export const BACK_MS = 30_000;
 /** Wraps `store.apply` like notify.watch does; a no-op in a normal browser. */
 export function watch(store: Store) {
   try { hook(store); } catch { /* the shell's extras must never stop the app from starting */ }
+  try { checkDownloads(store); } catch { /* same */ }
   try { pushStatus(store); } catch { /* same */ }
+}
+
+/** macOS app only: WebKit saves an error answer as if it were the file, and the shell isn't told the status. So the page asks
+    for the file first, and starts the download only after a good answer. */
+function checkDownloads(store: Store) {
+  if (!tauri()?.window || wantsTitleBar()) return;
+  document.addEventListener("click", (e) => {
+    const a = (e.target as Element).closest<HTMLAnchorElement>("a[download]");
+    if (!a || !e.isTrusted) return; // the page's own click(): a blob, or the one below
+    e.preventDefault();
+    const link = a.cloneNode() as HTMLAnchorElement, asked = new AbortController(); // a copy: the view may close meanwhile
+    getFile(link.href, asked.signal).then(async (r) => {
+      if (!r.ok) throw Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
+      asked.abort(); // the status was enough
+      link.click();
+    }).catch((err) => store.toast(`Couldn't download ${link.download}: ${err.message}`));
+  });
 }
 
 export type Summary = { unread: number; state: "idle" | "work" | "wait" };
