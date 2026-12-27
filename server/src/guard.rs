@@ -61,7 +61,8 @@ impl Guard {
 
     fn tell(&mut self, tool: &str, command: &str) -> Option<Told> {
         if let Some(name) = tool.strip_prefix("mcp__") {
-            return (!reads(name.rsplit("__").next().unwrap_or(""))).then(|| ("connector", plain(tool), None));
+            let (server, own) = name.rsplit_once("__").unwrap_or(("", name));
+            return (!reads(own) && !reads(past_server(server, own))).then(|| ("connector", plain(tool), None));
         }
         if !matches!(tool, "Bash" | "Monitor" | "shell") {
             return None;
@@ -153,6 +154,16 @@ fn reads(name: &str) -> bool {
     let mut c = name.chars();
     let verb: String = c.next().map(|x| x.to_ascii_lowercase()).into_iter().chain(c.take_while(char::is_ascii_lowercase)).collect();
     matches!(verb.as_str(), "get" | "list" | "read" | "search" | "find" | "fetch" | "view" | "show" | "describe" | "count" | "lookup")
+}
+
+/// A connector's tool without the name of its server in front, whole or as its initials: `search` for `notion-search` of Notion and
+/// `ha_search` of Home Assistant. Only the first word: `send_search` sends.
+fn past_server<'a>(server: &str, tool: &'a str) -> &'a str {
+    let Some((first, rest)) = tool.split_once(['_', '-']) else { return tool };
+    let (first, server) = (first.to_lowercase(), server.to_lowercase());
+    let words = || server.split(['_', '-']);
+    let initials: String = words().filter_map(|w| w.chars().next()).collect();
+    if words().any(|w| w == first) || first.chars().count() >= 2 && initials.ends_with(&first) { rest } else { tool }
 }
 
 /// The arguments that are no flag, nor the value of one that `takes` one.
@@ -718,7 +729,9 @@ mod tests {
     #[test]
     fn a_connector_is_an_action_unless_its_name_reads() {
         for (tool, want) in [
-            ("mcp__mail__send_message", true), ("mcp__a_b__delete-event", true), ("mcp__x__getaway", true), ("mcp__x__", true),
+            ("mcp__mail__send_message", true), ("mcp__a_b__delete-event", true), ("mcp__x__getaway", true), ("mcp__x__", true), ("mcp__x__send_search", true), ("mcp__x__x", true),
+            ("mcp__claude_ai_Home_Assistant__ha_call_service", true), ("mcp__claude_ai_Home_Assistant__ha_config_set_automation", true), ("mcp__claude_ai_Home_Assistant__a_get", true),
+            ("mcp__claude_ai_Home_Assistant__ha_search", false), ("mcp__claude_ai_Home_Assistant__ha_get_state", false), ("mcp__Notion__notion-search", false),
             ("mcp__mail__search_threads", false), ("mcp__x__getUser", false), ("mcp__x__ListFiles", false), ("mcp__x__get", false),
         ] {
             assert_eq!(guard(false).tell(tool, "").map(|t| (t.0, t.1)), want.then(|| ("connector", tool.to_string())), "{tool}");
