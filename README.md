@@ -35,7 +35,7 @@ You message Bots like teammates. They finish work end to end and only ask you wh
 - **Threads**: each request keeps its answers, tasks and questions together. The Bot puts a new message where it belongs; you can move or merge.
 - **Notes while it works**: correct a Bot without stopping it (Claude Code), or have it take the note when it ends or restarts (Codex, Pi).
 - **Memory and search**: Bots save your rules as plain files, and search chats, tasks and folders you choose, with sources.
-- **Routines**: run a Bot on a schedule or from a webhook. Bots can set up their own.
+- **Routines**: run a Bot on a schedule, once, from a webhook, or when the output of a command you approved changes. It can stay silent when there is nothing to say. Bots can set up their own.
 - **Computer use** *(optional)*: each Bot has its own screen and browser. Watch it live, take over for a login or CAPTCHA, hand it back.
 - **Approvals**: a Bot asks before a risky action, and you answer in the app or on Telegram. They are voluntary: nothing forces a Bot to ask.
 - **Telegram** *(optional)*: write to your Bots, send files, approve from your phone.

@@ -851,7 +851,7 @@ fn stop_all(app: &Arc<App>) -> String {
     let meeting = app.meeting().is_some_and(|m| app.stop_meeting(m.id, false));
     let mut routines = 0;
     for r in app.db.routines(None).into_iter().filter(|r| r.enabled) {
-        app.db.update_routine(&r.id, None, None, None, Some(false), None);
+        app.db.routine_on(&r.id, false);
         app.push_routine(&r.bot_id, &r.id);
         routines += 1;
     }
@@ -1471,7 +1471,7 @@ pub(crate) mod tests {
     fn stop_needs_a_fresh_confirmation() {
         let app = app("stop");
         let b = app.db.create_bot("Main", "#000", "circle", "pi", None, true);
-        let r = app.db.add_routine(&b.id, "r", "0 9 * * *", "do", "always");
+        let r = app.db.test_routine(&b.id, "r", "0 9 * * *", "do", "always");
         let tg = Tg { token: String::new(), chat: 42, base: String::new(), stt: None };
         let press = |from: i64, data: String| answer_button(&app, &tg, 0, &json!({ "from": { "id": from }, "message": { "chat": { "id": 42 } }, "data": data }));
         assert!(press(7, format!("stop:{}", now())).is_none(), "only the user");

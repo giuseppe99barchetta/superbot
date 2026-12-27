@@ -677,8 +677,10 @@ fn neutralize(c: &Connection) -> rusqlite::Result<()> {
     let t = c.unchecked_transaction()?;
     t.execute("UPDATE tasks SET status = 'cancelled', error = 'Cancelled by a restore.', finished_at = ? WHERE status IN ('queued', 'running')", [crate::db::now()])?;
     t.execute(&format!("UPDATE messages SET question = json_set(question, '$.revokedAt', ?1) WHERE {}", crate::db::GRANT), [crate::db::now()])?;
+    t.execute("UPDATE routines SET enabled = 0 WHERE once_at <= ?", [crate::db::now()])?;
     t.execute_batch(
-        "UPDATE messages SET status = 'done' WHERE status IN ('queued', 'running');
+        "UPDATE routines SET check_error = 'Restored from a backup, approve it again: ' || check_cmd, check_cmd = NULL, check_hash = NULL WHERE check_cmd IS NOT NULL;
+         UPDATE messages SET status = 'done' WHERE status IN ('queued', 'running');
          UPDATE meetings SET state = 'interrupted', reason = 'Ended by a restore', ended_at = created_at WHERE state = 'running';
          UPDATE telegram_out SET state = 'uncertain' WHERE state IN ('pending', 'sending');
          UPDATE telegram_in SET done = 1 WHERE done = 0;
@@ -1250,6 +1252,27 @@ pub(crate) mod tests {
 
     fn mode(p: &Path) -> u32 {
         fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    /// ADR 0039: a backup, maybe someone else's, runs no command by itself, nor what had its only time in the past.
+    #[test]
+    fn a_restored_command_has_to_be_approved_again() {
+        let (d, _) = data_dir("check");
+        let c = Connection::open(d.join("app.sqlite")).unwrap();
+        c.execute_batch(
+            "UPDATE routines SET run_condition = 'check', check_cmd = 'date', check_hash = 'h';
+             INSERT INTO routines (id, bot_id, name, cron, instruction, created_at, once, once_at) SELECT 'past', id, 'P', '0 0 1 1 *', 'i', 1, 1, 5 FROM bots;
+             INSERT INTO routines (id, bot_id, name, cron, instruction, created_at, once, once_at) SELECT 'next', id, 'N', '0 0 1 1 *', 'i', 1, 1, 9999999999999 FROM bots;",
+        )
+        .unwrap();
+        drop(c);
+        open_new(&d).unwrap();
+        let db = crate::db::Db::open(&d.join("app.sqlite")).unwrap();
+        let r = db.routine("r1").unwrap();
+        assert_eq!((r.condition.as_str(), r.check_cmd, r.check_hash, r.enabled), ("check", None, None, true));
+        assert_eq!(r.check_error.as_deref(), Some("Restored from a backup, approve it again: date"));
+        assert_eq!((db.routine("past").unwrap().enabled, db.routine("next").unwrap().enabled), (false, true));
+        let _ = fs::remove_dir_all(&d);
     }
 
     /// AC2.
