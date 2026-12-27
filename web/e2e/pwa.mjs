@@ -49,6 +49,14 @@ for (let i = 0; i < 6; i++) await post(`/api/bots/${main}/messages`, { text: `Re
 process.on("exit", () => botd.kill());
 let fails = 0; const ok = (c, m) => { console.log(c ? "ok  " : "FAIL", m); if (!c) fails++; };
 const within = async (ms, f) => { const t = Date.now(); while (Date.now() - t < ms) { if (await f().catch(() => false)) return Date.now() - t; await sleep(100); } return null; };
+/** Like ok, but a failure also says which notices were on the screen (CI shows only the FAIL lines). */
+const okOn = async (p, c, m) => ok(c, c ? m : `${m} (on screen: ${JSON.stringify(await p.locator(".toast").allInnerTexts().catch(String))})`);
+const look = (p) => p.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
+/** A deploy the open page looks for. Chrome merges a look with its own check after a load, which may have read the old worker already: look again, but only until the new one is asked for. */
+async function deploy(p, n, build) {
+  const from = n.log.length; n.build = build;
+  await within(20_000, async () => { await look(p); await sleep(400); return n.log.includes("GET /sw.js", from); });
+}
 const shot = (p, n) => shots && p.screenshot({ path: path.join(shots, `${n}.png`) });
 const br = await chromium.launch({ channel: "chromium" }); // the full one: the headless shell has no push
 async function open(n, w = 390, h = 844) {
@@ -102,27 +110,27 @@ const sections = {
     const ms = await within(30_000, () => p.getByText("sent from another device").first().isVisible()); clearInterval(tick);
     ok(ms !== null && !(await p.getByText("Connection lost").isVisible()), `network back: the message arrives with no touch (${ms} ms)`);
     ok((await get("/api/bots/t0000002/messages")).filter((m) => m.text === "half written").length === 0, "the unsure text did not go by itself");
-    n.log.length = 0; await p.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))); await sleep(1500);
+    n.log.length = 0; await look(p); await sleep(1500);
     ok(n.log.filter((x) => x === "GET /api/state").length === 1, "back in the foreground: one load");
     await p.context().close();
   },
   /** A deploy while a message is on its way, then without its answer: Update waits and says why, also from another chat, until Send again settles it. */
   async hold() {
     const n = await line(), p = await open(n), box = p.locator(".composer textarea"), there = async () => (await get("/api/bots/t0000006/messages")).filter((m) => m.role === "user" && m.text === "only once").length;
-    const button = p.locator(".toast .btn-ghost"), says = async (t, off) => (await button.innerText()) === t && (await button.isDisabled()) === off;
-    await chat(p, "Business"); await box.fill("only once"); n.build = "v2"; await p.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
-    ok(await within(20_000, () => says("Update", false)) !== null, "a draft alone doesn't hold Update");
+    const button = p.locator(".toast .btn-ghost", { hasText: "Update" }), says = async (t, off) => (await button.innerText()) === t && (await button.isDisabled()) === off;
+    await chat(p, "Business"); await box.fill("only once"); await deploy(p, n, "v2");
+    await okOn(p, await within(20_000, () => says("Update", false)) !== null, "a draft alone doesn't hold Update");
     n.mode = "lost"; await p.locator(".send").tap();
-    ok(await within(15_000, () => says("Update waits: sending to Business", true)) !== null, "on its way: Update waits and says why");
+    await okOn(p, await within(15_000, () => says("Update waits: sending to Business", true)) !== null, "on its way: Update waits and says why");
     await shot(p, "7-update-waits-sending");
-    ok(await within(35_000, () => says("Update waits: check Business's chat", true)) !== null && (await there()) === 1, "answer lost, the server has it: Update still waits");
-    await shot(p, "7-update-waits-unsure"); await p.goBack(); await sleep(500); ok(await says("Update waits: check Business's chat", true), "also away from that chat");
-    await button.tap({ force: true }).catch(() => {}); await sleep(500); ok((await p.locator('meta[name="build"]').getAttribute("content")) !== "v2", "a tap on it reloads nothing");
+    await okOn(p, await within(35_000, () => says("Update waits: check Business's chat", true)) !== null && (await there()) === 1, "answer lost, the server has it: Update still waits");
+    await shot(p, "7-update-waits-unsure"); await p.goBack(); await sleep(500); await okOn(p, await says("Update waits: check Business's chat", true), "also away from that chat");
+    await button.tap({ force: true }).catch(() => {}); await sleep(500); await okOn(p, (await p.locator('meta[name="build"]').getAttribute("content")) !== "v2", "a tap on it reloads nothing");
     n.mode = "ok"; await chat(p, "Business"); await p.getByRole("button", { name: "Send again" }).tap();
-    ok(await within(20_000, async () => (await box.inputValue()) === "" && await says("Update", false)) !== null && (await there()) === 1, `Send again: ${await there()} on the server, Update is free`);
-    await button.tap(); ok(await within(20_000, async () => (await p.locator('meta[name="build"]').getAttribute("content")) === "v2" && (await box.inputValue()) === "" && (await p.locator(".send-error").count()) === 0) !== null, "Update: the new version, nothing comes back");
+    await okOn(p, await within(20_000, async () => (await box.inputValue()) === "" && await says("Update", false)) !== null && (await there()) === 1, `Send again: ${await there()} on the server, Update is free`);
+    await button.tap(); await okOn(p, await within(20_000, async () => (await p.locator('meta[name="build"]').getAttribute("content")) === "v2" && (await box.inputValue()) === "" && (await p.locator(".send-error").count()) === 0) !== null, "Update: the new version, nothing comes back");
     await box.fill("from before"); await p.reload(); await within(20_000, async () => (await box.inputValue()) === "from before"); await p.locator(".send").tap();
-    ok(await within(20_000, async () => (await box.inputValue()) === "") !== null, "a draft from before a reload leaves the field once sent");
+    await okOn(p, await within(20_000, async () => (await box.inputValue()) === "") !== null, "a draft from before a reload leaves the field once sent");
     await p.context().close();
   },
   /** The app closed before the answer came, or after it was lost: it opens unsure, Send doesn't repeat it, Send again makes no second copy. */
@@ -189,14 +197,14 @@ const sections = {
       async () => (await get("/api/tasks?all=1")).filter((t) => t.title === "one workflow").length],
   ].map(async ([what, waits, send, again, there]) => {
     const n = await line(), p = await open(n, 1280, 800), button = p.locator(".toast .btn-ghost", { hasText: "Update" }), held = async () => /^Update waits/.test(await button.innerText()) && await button.isDisabled();
-    n.build = "v2"; await p.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))); await button.waitFor();
-    n.mode = "lost"; await send(p); ok(await within(15_000, held) !== null, `${what}: on its way, Update waits`);
+    await deploy(p, n, "v2"); await button.waitFor();
+    n.mode = "lost"; await send(p); await okOn(p, await within(15_000, held) !== null, `${what}: on its way, Update waits`);
     const places = { Bridge: () => p.getByTitle("Bridge").tap(), "a project": async () => { await tab(p, "Projects"); }, Files: () => tab(p, "Files"), Workflows: () => tab(p, "Workflows"), "another chat": () => chat(p, "Mara") };
-    const round = async (when) => { const free = []; for (const [k, go] of Object.entries(places)) { await go(); await sleep(250); if (!(await held())) free.push(k); } ok(!free.length, `${what}: ${when}, Update waits in every view${free.length ? ` but ${free}` : ""}`); };
-    await round("on its way"); ok(await within(35_000, async () => (await button.innerText()) === waits) !== null && (await there()) === 1, `${what}: the answer is lost, the server has it: ${await button.innerText()}`);
+    const round = async (when) => { const free = []; for (const [k, go] of Object.entries(places)) { await go(); await sleep(250); if (!(await held())) free.push(k); } await okOn(p, !free.length, `${what}: ${when}, Update waits in every view${free.length ? ` but ${free}` : ""}`); };
+    await round("on its way"); await okOn(p, await within(35_000, async () => (await button.innerText()) === waits) !== null && (await there()) === 1, `${what}: the answer is lost, the server has it: ${await button.innerText()}`);
     await round("without an answer"); await shot(p, `8-${what}-elsewhere`); n.mode = "ok"; await again(p);
-    ok(await within(20_000, async () => !(await held())) !== null && (await there()) === 1, `${what}: sent again, ${await there()} on the server, Update is free`);
-    await button.tap(); ok(await within(20_000, async () => (await p.locator('meta[name="build"]').getAttribute("content")) === "v2") !== null && (await there()) === 1, `${what}: Update opens the new version, still one`);
+    await okOn(p, await within(20_000, async () => !(await held())) !== null && (await there()) === 1, `${what}: sent again, ${await there()} on the server, Update is free`);
+    await button.tap(); await okOn(p, await within(20_000, async () => (await p.locator('meta[name="build"]').getAttribute("content")) === "v2") !== null && (await there()) === 1, `${what}: Update opens the new version, still one`);
     await p.context().close();
   })),
   /** Notifications (delivered through the DevTools protocol) go away when their chat is read, one tapped shows its chat, and the icon has the count. */
@@ -252,7 +260,7 @@ const sections = {
   })),
   /** A deploy: silent when the app opens on the new version already, one notice when it is open. */
   async update() {
-    const n = await line(), p = await open(n), c = p.context(), notices = (x) => x.locator(".toast").count(), look = (x) => x.evaluate(() => document.dispatchEvent(new Event("visibilitychange", { bubbles: true })));
+    const n = await line(), p = await open(n), c = p.context(), notices = (x) => x.locator(".toast").count();
     const version = (x) => x.locator('meta[name="build"]').getAttribute("content"), waiting = (x) => x.evaluate(async () => !!(await navigator.serviceWorker.getRegistration()).waiting);
     await chat(p, "Mara"); await p.locator(".composer textarea").fill("draft to keep");
     for (n.build of ["v2", "v3"]) { await look(p); await sleep(1500); }
@@ -264,7 +272,7 @@ const sections = {
     await shut(p); n.build = "v4";
     const q = await c.newPage(); let loads = 0; q.on("load", () => loads++); await q.goto(n.base); await sleep(3000);
     ok(await version(q) === "v4" && await notices(q) === 0 && loads === 1, "opened after a deploy: the new version, no notice, no second load");
-    n.build = "v5"; await look(q); await within(20_000, async () => (await notices(q)) === 1); await shut(q); n.build = "v6"; // v5 is left waiting
+    await deploy(q, n, "v5"); await within(20_000, async () => (await notices(q)) === 1); await shut(q); n.build = "v6"; // v5 is left waiting
     const r = await c.newPage(); await r.goto(n.base); await sleep(4000);
     ok(await version(r) === "v6" && await notices(r) === 0, "opened two deploys later, one still waiting: no notice");
     await shut(r); let slow = 0, last;
