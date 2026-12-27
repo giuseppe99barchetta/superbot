@@ -128,6 +128,40 @@ test("load: state, then the open Bot's messages; opens the primary Bot", async (
   assert.ok(s.syncedAt);
 });
 
+test("load earlier: one page at a time on top, down to the start; a reconnect reads as far back", async () => {
+  const s = fresh(), rows = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => msg(from + i));
+  await s.load();
+  assert.deepEqual(s.past.p, { more: false }); // a short chat has nothing before
+  routes["/api/bots/p/messages"] = rows(251, 450);
+  await s.load();
+  assert.equal(s.past.p.more, true);
+
+  await s.loadEarlier("p"); // no answer
+  assert.deepEqual([s.messages.p.length, s.past.p.busy, s.toasts.length], [200, false, 1]);
+
+  const page = deferred<unknown>();
+  routes["/api/bots/p/messages?before=251"] = page.promise;
+  calls.length = 0;
+  s.connect();
+  const loading = s.loadEarlier("p"), twice = s.loadEarlier("p");
+  await tick();
+  FakeES.all[0].send({ type: "message", message: msg(451), bot: bot("p", { primary: true }) });
+  page.resolve(rows(51, 250));
+  await Promise.all([loading, twice]);
+  assert.deepEqual(s.messages.p.map((m) => m.id), rows(51, 451).map((m) => m.id));
+  assert.deepEqual(calls.filter((c) => c.includes("before=")), ["GET /api/bots/p/messages?before=251"]);
+
+  routes["/api/bots/p/messages?from=51"] = rows(51, 452);
+  await s.load();
+  assert.equal(s.messages.p.length, 402);
+  assert.equal(s.past.p.more, true);
+
+  routes["/api/bots/p/messages?before=51"] = rows(1, 50);
+  await s.loadEarlier("p");
+  assert.equal(s.messages.p[0].id, 1);
+  assert.equal(s.past.p.more, false);
+});
+
 test("updates that cross a read wait for it and go on top", async () => {
   const s = fresh();
   await s.load();

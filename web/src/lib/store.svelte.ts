@@ -65,6 +65,7 @@ export type ToastAction = { label: string; run: () => void; wait?: () => string 
  *  `base`: the server's plan they were written from, or the page that shows them again would save them over a newer one.
  *  `unsure`: no answer came, it may have started. `edited`: the page now shows other steps, so it won't be sent again. */
 export type FlowRun = { plan: string; base: string; client: string; busy: boolean; unsure: boolean; edited?: boolean; error?: string };
+const PAGE = 200; // botd's MESSAGE_PAGE: a shorter page is the last one
 const MAX_FILE = 10 * 1024 * 1024; // the server's upload limit
 const pad = (n: number) => String(n).padStart(2, "0");
 /** A message's own id, so the server takes it once. getRandomValues, unlike randomUUID, works on plain http too. */
@@ -118,6 +119,7 @@ export class Store {
   bots = $state<Bot[]>([]);
   paused = $state<Record<string, number>>({}); // harness -> until when it takes no tasks, in ms
   messages = $state<Record<string, Message[]>>({}); // botId -> list, loaded on first open
+  past = $state<Record<string, { more: boolean; busy?: boolean; from?: number }>>({}); // botId -> is there anything before that list; `from`: how far back the user loaded it
   drafts = $state<Record<string, string | undefined>>({}); // botId -> streaming text
   limits = $state<Limits>({});
   limitsState = $state<"loading" | "ok" | "error">("loading");
@@ -390,8 +392,27 @@ export class Store {
     await this.read(async () => {
       const threads = this.fetchThreads(), list = await api.getMessages(id);
       await Promise.race([threads, new Promise((r) => setTimeout(r, 1000))]); // the chat shows once, already in threads, unless they are late
-      this.messages[id] ??= list;
+      if (!this.messages[id]) this.#show(id, list);
     }, true);
+  }
+  #show(id: string, list: Message[]) {
+    this.messages[id] = list;
+    if (this.past[id]?.from == null) this.past[id] = { ...this.past[id], more: list.length >= PAGE };
+  }
+  /** "Load earlier": one more page on top of the chat. In line with the other reads: a load that began before would take it away again. */
+  async loadEarlier(id: string) {
+    const past = this.past[id];
+    if (!past?.more || past.busy) return;
+    past.busy = true;
+    try {
+      await this.read(async () => {
+        const rows = await api.getEarlier(id, this.messages[id][0].id), list = this.messages[id];
+        if (!list) return; // the Bot was deleted
+        this.messages[id] = [...rows, ...list];
+        this.past[id] = { more: rows.length >= PAGE, from: this.messages[id][0].id };
+      });
+    } catch { this.toast("Couldn't load earlier messages. Try again."); }
+    finally { if (this.past[id]) this.past[id].busy = false; }
   }
   compact = $state(ls.get("density") === "compact");
   taskAlerts = $state(ls.get("taskAlerts") === "on");
@@ -579,6 +600,7 @@ export class Store {
       case "botDeleted":
         this.bots = this.bots.filter((b) => b.id !== e.botId);
         delete this.messages[e.botId];
+        delete this.past[e.botId];
         delete this.lastSuccess[e.botId];
         if (this.activeId === e.botId) this.open(this.primary?.id ?? null);
         break;
@@ -729,7 +751,7 @@ export class Store {
         if (this.showsDay()) await this.fetchDay();
         if (this.view === "bridge") await this.fetchPending();
         if (this.showsNight()) await this.fetchNight();
-        const [lists] = await Promise.all([Promise.all(ids.map((id) => api.getMessages(id))), this.fetchThreads(), this.fetchProjects(), this.fetchOnly().catch(() => {})]);
+        const [lists] = await Promise.all([Promise.all(ids.map((id) => api.getMessages(id, this.past[id]?.from))), this.fetchThreads(), this.fetchProjects(), this.fetchOnly().catch(() => {})]);
         this.me = state.me;
         this.harnesses = state.harnesses;
         this.defaultHarness = state.defaultHarness;
@@ -742,7 +764,7 @@ export class Store {
         this.#setOffice(state);
         this.voice = !!state.voice;
         for (const b of state.bots) for (const r of [b, ...(b.aside ?? [])]) if (r.run && r.does) this.doing[r.run] = heard(undefined, { does: r.does, since: r.doesSince ?? 0 }, 0);
-        ids.forEach((id, i) => { this.messages[id] = lists[i]; delete this.stops[`chat-${id}`]; });
+        ids.forEach((id, i) => { this.#show(id, lists[i]); delete this.stops[`chat-${id}`]; });
         for (const m of lists.flat()) if (m.question?.picked != null) delete this.answering[m.id];
         for (const b of state.bots) { this.drafts[b.id] = b.draft; this.#recall(b.id); }
         for (const id in this.notes) this.loadNotes(id);

@@ -1696,17 +1696,27 @@ impl Db {
         self.chat("bot_id = ?1 AND ?2 IS NULL", bot_id, None, limit)
     }
 
+    /// A page of what the Bot's chat shows before a message.
+    pub fn messages_before(&self, bot_id: &str, id: i64, limit: i64) -> Vec<Message> {
+        self.chat("bot_id = ?1 AND id < ?2", bot_id, Some(id), limit)
+    }
+
+    /// What the Bot's chat shows from a message to the end: a page that loaded that far reads it again.
+    pub fn messages_from(&self, bot_id: &str, id: i64) -> Vec<Message> {
+        self.chat("bot_id = ?1 AND id >= ?2", bot_id, Some(id), -1) // -1: no limit
+    }
+
     /// What the Bot's chat shows of one thread, the last 500.
     pub fn thread_messages(&self, bot_id: &str, thread: i64) -> Vec<Message> {
         self.chat("bot_id = ?1 AND thread_id = ?2", bot_id, Some(thread), 500)
     }
 
-    fn chat(&self, filter: &str, bot_id: &str, thread: Option<i64>, limit: i64) -> Vec<Message> {
+    fn chat(&self, filter: &str, bot_id: &str, id: Option<i64>, limit: i64) -> Vec<Message> {
         let c = self.c();
         let mut s = c
             .prepare(&format!("SELECT * FROM (SELECT *, {PROGRESS} AS progress FROM messages WHERE {filter} AND ({IN_CHAT} OR {PROGRESS}) ORDER BY id DESC LIMIT ?3) ORDER BY id"))
             .unwrap();
-        s.query_map(params![bot_id, thread, limit], message_row).unwrap().filter_map(Result::ok).collect()
+        s.query_map(params![bot_id, id, limit], message_row).unwrap().filter_map(Result::ok).collect()
     }
 
     /// Does the Bot's chat show anything of this thread? Only then can the user go on with it there. Of one that

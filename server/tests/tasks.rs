@@ -5679,6 +5679,16 @@ fn frontend_search_upload_and_schedule_preview() {
     assert_eq!(context.as_array().unwrap().len(), 11);
     assert_eq!(&context[0]["id"], mid);
     assert_eq!(s.json("GET", &format!("/api/bots/{other}/messages?around={mid}"), Value::Null), json!([]));
+    // Load earlier: the page before the oldest one shown, then everything from there for a page that reads again.
+    let shown = s.messages(&bot);
+    assert_eq!(shown.len(), 200);
+    let oldest = shown[0]["id"].as_i64().unwrap();
+    let before = s.json("GET", &format!("/api/bots/{bot}/messages?before={oldest}"), Value::Null);
+    let before = before.as_array().unwrap();
+    assert!(before.iter().any(|m| &m["id"] == mid) && before.iter().all(|m| m["id"].as_i64().unwrap() < oldest && m["botId"] == bot));
+    assert_eq!(s.json("GET", &format!("/api/bots/{bot}/messages?before={}", before[0]["id"]), Value::Null), json!([]));
+    let from = s.json("GET", &format!("/api/bots/{bot}/messages?from={}", before[0]["id"]), Value::Null);
+    assert_eq!(from.as_array().unwrap()[..], [&before[..], &shown[..]].concat()[..]);
     let first = hits[0]["id"].as_i64().unwrap();
     let page = s.json("GET", &format!("/api/messages/search?q=searchable&before={first}"), Value::Null);
     assert_eq!(page.as_array().unwrap().len(), 1);

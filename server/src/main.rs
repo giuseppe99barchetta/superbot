@@ -944,7 +944,12 @@ async fn stop_bot(State(app): State<AppState>, Path(id): Path<String>) -> Res {
 struct MessagePage {
     around: Option<i64>,
     thread: Option<i64>,
+    before: Option<i64>,
+    from: Option<i64>,
 }
+
+/// The web app's PAGE (store.svelte.ts): a shorter page is the last one.
+const MESSAGE_PAGE: i64 = 200;
 
 async fn list_messages(State(app): State<AppState>, Path(id): Path<String>, Query(page): Query<MessagePage>) -> Res {
     need_bot(&app, &id)?;
@@ -954,7 +959,13 @@ async fn list_messages(State(app): State<AppState>, Path(id): Path<String>, Quer
     if let Some(thread) = page.thread {
         return Ok(Json(json!(app.db.thread_messages(&id, thread))));
     }
-    Ok(Json(json!(app.db.messages(&id, 200))))
+    if let Some(mid) = page.before {
+        return Ok(Json(json!(app.db.messages_before(&id, mid, MESSAGE_PAGE))));
+    }
+    if let Some(mid) = page.from {
+        return Ok(Json(json!(app.db.messages_from(&id, mid))));
+    }
+    Ok(Json(json!(app.db.messages(&id, MESSAGE_PAGE))))
 }
 
 /// The user's requests, each with what belongs to it (ADR 0020). For the user's pages: the titles are their words.

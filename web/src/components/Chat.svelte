@@ -194,6 +194,34 @@
     shownFor = viewKey;
     away = !atBottom();
   });
+  // Earlier messages come in above what you read: it stays where it is on the screen (by hand: Safari has no scroll anchoring), and as open as it was.
+  let oldest: { bot: string; id: number } | null = null, held: { id: number; top: number; focus: boolean } | null = null;
+  const rowTop = (r: Element) => r.getBoundingClientRect().top;
+  $effect.pre(() => {
+    const id = recent?.[0]?.id, was = oldest && oldest.bot === bid ? oldest.id : undefined;
+    oldest = bid && id !== undefined ? { bot: bid, id } : null;
+    if (id === undefined || was === undefined || id >= was) return;
+    untrack(() => {
+      const edge = scroller?.querySelector(`[data-mid="${was}"]`), steps = edge?.closest("details");
+      for (const m of recent!) if (m.id < was) known.add(m.id);
+      foldAll = new Set([...foldAll, ...[...folded(recent!)].filter((x) => x < was)]);
+      if (edge && !steps) foldAll.delete(was); // a step alone, shown in full
+      if (steps?.open) { const k = segs.flatMap((s) => s.blocks).find((k) => k.rows.some((m) => m.id === was)); if (k) openSteps[`-${k.key}`] = true; } // its block starts earlier now
+      const row = [...scroller?.querySelectorAll<HTMLElement>("[data-mid]") ?? []].find((r) => Number(r.dataset.mid) >= was && !r.closest("details:not([open])"));
+      held = row ? { id: Number(row.dataset.mid), top: rowTop(row), focus: !!document.activeElement?.closest(".earlier") } : null;
+      said = `Earlier messages loaded, back to ${since(recent![0].at)}`;
+    });
+  });
+  $effect(() => {
+    void recent?.[0]?.id;
+    const row = held && scroller?.querySelector<HTMLElement>(`[data-mid="${held.id}"]`);
+    if (row) {
+      scroller!.scrollTop += rowTop(row) - held!.top;
+      if (held!.focus) { row.tabIndex = -1; row.focus({ preventScroll: true }); } // not on the button: it is far up now, or gone
+      away = !atBottom();
+    }
+    held = null;
+  });
   // Keyboard opens or closes: if you were at the bottom, stay there (`away` still holds the state from before the resize).
   $effect(() => {
     const vv = window.visualViewport;
@@ -403,6 +431,13 @@
   {/if}
 {/snippet}
 
+{#snippet earlier()}
+  {@const past = only === null ? store.past[b!.id] : undefined}
+  {#if past?.more}
+    <div class="earlier"><button type="button" class="btn-ghost" aria-disabled={!!past.busy} data-busy={!!past.busy} onclick={() => store.loadEarlier(b!.id)}><Icon name="up" /><span>{past.busy ? "Loading…" : "Load earlier"}</span></button></div>
+  {:else if past?.from != null}<div class="day">This is the start</div>{/if}
+{/snippet}
+
 {#snippet message(m: Message, prev: Message | undefined)}
   {#if m.role === "user"}
     {@render belongs(m.thread, `m-${m.id}`, m)}
@@ -549,9 +584,10 @@
               <button type="button" class="btn-icon sm away-x" aria-label="Dismiss summary" onclick={() => store.dismissAway(b.id)}><Icon name="close" /></button>
             </section>
           {/if}
+          {#if !older.length}{@render earlier()}{/if}
           {#each segs as s (s.key)}
             {@const th = threadOf.get(s.thread)}
-            {#if older.length && s.blocks[0]?.key === recent?.[0]?.id}<div class="day">Recent messages</div>{/if}
+            {#if older.length && s.blocks[0]?.key === recent?.[0]?.id}{@render earlier()}<div class="day">Recent messages</div>{/if}
             {#if s.day}<div class="day"><span>{dayLabel(s.day)}</span></div>{/if}
             <div class="sg" class:plain={!grouped} role={grouped ? "group" : undefined} aria-label={!grouped ? undefined : `${s.routine ? "Routine" : "Thread"}: ${store.threadTitle(s.thread)}`} style:--th={th && `var(--th-${th.color})`}>
               {#if grouped && only === null && th}
@@ -637,6 +673,7 @@
     background:var(--bg-raised); box-shadow:var(--edge),var(--lift); opacity:0; pointer-events:none; transition:opacity var(--motion-press); }
   .msg.you .msg-actions { top:auto; bottom:calc(100% - 6px); } /* above the short bubble, not over its text */
   .thread { padding-bottom:40px; }
+  .earlier { display:grid; justify-content:center; }
   .msg-actions.tapped, .msg-actions:focus-within:has(:focus-visible) { opacity: 1; pointer-events: auto; }
   @media (hover: hover) {
     .msg:hover .msg-actions, .msg-actions:focus-within { opacity: 1; pointer-events: auto; }
