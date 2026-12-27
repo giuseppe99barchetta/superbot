@@ -93,7 +93,7 @@ async function run(name, vp) {
 
   // The connection drops while you read far up: nothing goes away
   await p.locator('[data-mid="101"]').evaluate((e) => e.scrollIntoView({ block: "center" })); await settle(p); was = await top(p, 101);
-  const again = p.waitForResponse((r) => /\/messages\?from=1$/.test(r.url()), { timeout: 20_000 });
+  const again = p.waitForResponse((r) => Number(/\/messages\?before=(\d+)$/.exec(r.url())?.[1]) <= 200, { timeout: 20_000 });
   await p.evaluate(() => dispatchEvent(new Event("online"))); await again;
   await still(p, 101, was, `${name}: after a reconnect you are where you were`); ok((await ids(p))[0] === 1, `${name}: and what you loaded is still there`);
 

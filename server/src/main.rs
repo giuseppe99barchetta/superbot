@@ -945,7 +945,6 @@ struct MessagePage {
     around: Option<i64>,
     thread: Option<i64>,
     before: Option<i64>,
-    from: Option<i64>,
 }
 
 /// The web app's PAGE (store.svelte.ts): a shorter page is the last one.
@@ -961,9 +960,6 @@ async fn list_messages(State(app): State<AppState>, Path(id): Path<String>, Quer
     }
     if let Some(mid) = page.before {
         return Ok(Json(json!(app.db.messages_before(&id, mid, MESSAGE_PAGE))));
-    }
-    if let Some(mid) = page.from {
-        return Ok(Json(json!(app.db.messages_from(&id, mid))));
     }
     Ok(Json(json!(app.db.messages(&id, MESSAGE_PAGE))))
 }

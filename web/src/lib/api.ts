@@ -43,10 +43,18 @@ const q = encodeURIComponent;
 export type BotPatch = Partial<Pick<Bot, "name" | "color" | "shape" | "harness" | "model" | "effort" | "profile" | "person" | "look" | "connectors" | "hidden">> & { /** Whose name `person` is: one more of its staff. */ place?: number };
 
 export const getState = () => get<StateResponse>("/api/state");
-/** The last 200, or everything since the message `from`. */
-export const getMessages = (bot: string, from?: number) => get<Message[]>(`/api/bots/${q(bot)}/messages${from != null ? `?from=${from}` : ""}`);
 /** The 200 before a message. */
 export const getEarlier = (bot: string, before: number) => get<Message[]>(`/api/bots/${q(bot)}/messages?before=${before}`);
+/** The last 200, or back to the message `from`: a page at a time, so no answer is long. */
+export async function getMessages(bot: string, from = Infinity) {
+  let list = await get<Message[]>(`/api/bots/${q(bot)}/messages`);
+  while (list[0]?.id > from) {
+    const page = await getEarlier(bot, list[0].id);
+    if (!(page[0]?.id < list[0].id)) break; // nothing earlier, or a server from before `before`: it sends the last 200 again
+    list = [...page.filter((m) => m.id >= from), ...list];
+  }
+  return list;
+}
 /** One thread as this chat shows it, at most the last 500 messages. */
 export const getThreadMessages = (bot: string, thread: number) => get<Message[]>(`/api/bots/${q(bot)}/messages?thread=${thread}`);
 /** The user's requests that show in a Bot's chat; null: in any, with something new after `since` (ms). */

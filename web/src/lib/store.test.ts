@@ -151,7 +151,18 @@ test("load earlier: one page at a time on top, down to the start; a reconnect re
   assert.deepEqual(s.messages.p.map((m) => m.id), rows(51, 451).map((m) => m.id));
   assert.deepEqual(calls.filter((c) => c.includes("before=")), ["GET /api/bots/p/messages?before=251"]);
 
-  routes["/api/bots/p/messages?from=51"] = rows(51, 452);
+  // A page at a time, the messages missed meanwhile too, and not further back than what was loaded.
+  routes["/api/bots/p/messages"] = rows(253, 452);
+  routes["/api/bots/p/messages?before=253"] = rows(53, 252);
+  routes["/api/bots/p/messages?before=53"] = rows(1, 52);
+  calls.length = 0;
+  await s.load();
+  assert.deepEqual(calls.filter((c) => c.includes("/p/messages")), ["", "?before=253", "?before=53"].map((x) => `GET /api/bots/p/messages${x}`));
+  assert.deepEqual(s.messages.p.map((m) => m.id), rows(51, 452).map((m) => m.id));
+  routes["/api/bots/p/messages?before=253"] = rows(253, 452); // a server rolled back to one that doesn't know `before`
+  await s.load();
+  assert.equal(s.messages.p.length, 200);
+  routes["/api/bots/p/messages?before=253"] = rows(53, 252);
   await s.load();
   assert.equal(s.messages.p.length, 402);
   assert.equal(s.past.p.more, true);

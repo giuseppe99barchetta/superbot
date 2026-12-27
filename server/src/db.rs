@@ -1701,11 +1701,6 @@ impl Db {
         self.chat("bot_id = ?1 AND id < ?2", bot_id, Some(id), limit)
     }
 
-    /// What the Bot's chat shows from a message to the end: a page that loaded that far reads it again.
-    pub fn messages_from(&self, bot_id: &str, id: i64) -> Vec<Message> {
-        self.chat("bot_id = ?1 AND id >= ?2", bot_id, Some(id), -1) // -1: no limit
-    }
-
     /// What the Bot's chat shows of one thread, the last 500.
     pub fn thread_messages(&self, bot_id: &str, thread: i64) -> Vec<Message> {
         self.chat("bot_id = ?1 AND thread_id = ?2", bot_id, Some(thread), 500)

@@ -5679,7 +5679,7 @@ fn frontend_search_upload_and_schedule_preview() {
     assert_eq!(context.as_array().unwrap().len(), 11);
     assert_eq!(&context[0]["id"], mid);
     assert_eq!(s.json("GET", &format!("/api/bots/{other}/messages?around={mid}"), Value::Null), json!([]));
-    // Load earlier: the page before the oldest one shown, then everything from there for a page that reads again.
+    // Load earlier: the page before the oldest one shown, nothing before the first.
     let shown = s.messages(&bot);
     assert_eq!(shown.len(), 200);
     let oldest = shown[0]["id"].as_i64().unwrap();
@@ -5687,8 +5687,12 @@ fn frontend_search_upload_and_schedule_preview() {
     let before = before.as_array().unwrap();
     assert!(before.iter().any(|m| &m["id"] == mid) && before.iter().all(|m| m["id"].as_i64().unwrap() < oldest && m["botId"] == bot));
     assert_eq!(s.json("GET", &format!("/api/bots/{bot}/messages?before={}", before[0]["id"]), Value::Null), json!([]));
-    let from = s.json("GET", &format!("/api/bots/{bot}/messages?from={}", before[0]["id"]), Value::Null);
-    assert_eq!(from.as_array().unwrap()[..], [&before[..], &shown[..]].concat()[..]);
+    // However long the history, one answer is one page.
+    db.execute("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+        INSERT INTO messages (bot_id, role, text, created_at) SELECT ?, 'user', 'Long history', ? FROM n", rusqlite::params![bot, db_now()]).unwrap();
+    for query in ["", "?before=9999999", "?from=1"] {
+        assert_eq!(s.json("GET", &format!("/api/bots/{bot}/messages{query}"), Value::Null).as_array().unwrap().len(), 200, "{query}");
+    }
     let first = hits[0]["id"].as_i64().unwrap();
     let page = s.json("GET", &format!("/api/messages/search?q=searchable&before={first}"), Value::Null);
     assert_eq!(page.as_array().unwrap().len(), 1);
