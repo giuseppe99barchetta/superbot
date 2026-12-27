@@ -2,12 +2,14 @@
   // What Workspace's window and the panel beside the chat share: one page of a Bot (ADR 0042), its versions, what there is to say of it, its frame.
   import { when } from "../lib/format.ts";
   import type { PageReader } from "../lib/pages.svelte.ts";
-  export { versions };
+  import { bringBack } from "../lib/workspace.ts";
+  export { asking, versions };
 </script>
 
 <script lang="ts">
   import { whenBack } from "../lib/store.svelte.ts";
   import HtmlFrame from "./HtmlFrame.svelte";
+  import Icon from "./Icon.svelte";
   let { view, beside = false }: { view: PageReader; /** The chat's panel: it also says what came in by itself, and that an older version is on show. */ beside?: boolean } = $props();
   let box = $state<HTMLElement>();
   whenBack(() => view.bad, () => view.retry());
@@ -18,6 +20,11 @@
 {#snippet versions(view: PageReader, short = false)}
   {#if view.versions.length > 1 && !view.gone}<select class="input" aria-label="Version" bind:value={() => view.shown!.n, (n) => view.pick(n)}>{#each view.versions as v (v.n)}<option value={v.n}>{short ? "v" : "Version "}{v.n} · {when(v.at)}</option>{/each}</select>
   {:else}<span class="m v">Version {view.shown!.n} · {when(view.shown!.at)}</span>{/if}
+{/snippet}
+
+{#snippet asking(view: PageReader, ask: (words?: string) => void)}
+  {#if view.ask === "change"}<button type="button" class="btn" onclick={() => ask()}><Icon name="chat" />Ask for a change</button>
+  {:else if view.ask}<button type="button" class="btn" onclick={() => ask(bringBack(view.shown!.n))}><Icon name="retry" />Bring it back</button>{/if}
 {/snippet}
 
 <div role="status" class="said" bind:this={box}>

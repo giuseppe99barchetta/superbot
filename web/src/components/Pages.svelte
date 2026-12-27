@@ -7,11 +7,12 @@
   import { downloadText } from "../lib/download.ts";
   import { plural, when } from "../lib/format.ts";
   import { PageList, PageReader } from "../lib/pages.svelte.ts";
+  import { move } from "../lib/motion.ts";
   import { store } from "../lib/store.svelte.ts";
   import type { Page } from "../lib/types.ts";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
-  import PageView, { versions } from "./PageView.svelte";
+  import PageView, { asking, versions } from "./PageView.svelte";
 
   const pages = new PageList(), view = new PageReader();
   let box = $state<HTMLElement>(), dialog = $state<HTMLDialogElement>();
@@ -26,6 +27,13 @@
     view.open(p);
     await tick(); // opened with Close in it, which takes the focus
     if (!dialog!.open) { dialog!.showModal(); dialog!.scrollTop = 0; } // on a low screen it starts at its title, though the focus is on Close below it
+  }
+  /** In the chat of the Bot that keeps it; you send it. */
+  function askFor(words?: string) {
+    const p = page!;
+    if (!store.askPage(p.bot, p, words)) return;
+    dialog?.close();
+    move("view", () => store.openChat(p.bot));
   }
   async function remove() {
     const p = page!, all = p.versions.length > 1 ? `All ${plural(p.versions.length, "version")} are` : "It is";
@@ -67,6 +75,7 @@
     <PageView {view} />
     <footer>
       {#if !view.gone}<button type="button" class="btn danger-quiet del" onclick={remove}>Delete</button>{/if}
+      {@render asking(view, askFor)}
       {#if view.on}<button type="button" class="btn" onclick={() => downloadText(`${page.name}.html`, view.on!.text)}><Icon name="download" />Download</button>{/if}
       <!-- svelte-ignore a11y_autofocus (a dialog's first focus: else it lands inside the page, where Escape may not be heard) -->
       <button type="button" class="btn close" autofocus onclick={() => dialog?.close()}>Close</button>

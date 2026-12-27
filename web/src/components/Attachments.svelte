@@ -47,7 +47,7 @@
     <ul class="draft-atts" aria-label="Attached files" bind:this={row}>
       {#each items as it, i (i)}
         <li class="chip" title={it.name}>
-          {#if it.res && isImg(it)}<img src={fileUrl(it.res)} alt="" onerror={() => (broken[it.res!.path] = true)} />{:else}<Icon name="attach" />{/if}
+          {#if it.res && isImg(it)}<img src={fileUrl(it.res)} alt="" onerror={() => (broken[it.res!.path] = true)} />{:else}<Icon name={it.res?.area === "pages" ? "panel" : "attach"} />{/if}
           <span class="n">{it.name}</span>
           <button type="button" class="x" aria-label="Remove {it.name}" {disabled} onclick={() => drop(i)} onkeydown={(e) => { if (e.key === "Delete") { e.preventDefault(); drop(i); } }}><Icon name="close" /></button>
         </li>

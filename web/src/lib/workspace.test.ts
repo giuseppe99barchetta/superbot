@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Message } from "./types.ts";
-import { attachments, branchContext, canRunHtml, codeBlocks, fileUrl, hasScripts, importNews, joinDraft, oldProjects, parseAttachments, plainText, splitDraft, staticHtml, viewKind, withoutFiles, type Imported } from "./workspace.ts";
+import { aboutPage, bringBack, attachments, branchContext, canRunHtml, codeBlocks, fileUrl, hasScripts, importNews, joinDraft, oldProjects, parseAttachments, plainText, splitDraft, staticHtml, viewKind, withoutFiles, type Imported } from "./workspace.ts";
 
 test("branches end at the selected message and include at most twenty turns", () => {
   const history = Array.from({length: 30}, (_, id) => ({id, role:"user", text:"turn "+id} as Message));
@@ -163,4 +163,18 @@ test("scripts are offered only by Chromium 160 or later, never in the desktop ap
     g.__TAURI__ = {};
     assert.equal(can(["Chromium", "160"]), false);
   } finally { delete g.__TAURI__; Object.defineProperty(globalThis, "navigator", nav); }
+});
+
+test("a draft about a page: one line for it, once, with the files; the words of an earlier press go", () => {
+  const page = { id: 4, name: "energy / today" }, line = "Attachment: energy / today\nFile path: /pages/4/energy - today.html\n", other = { id: 5, name: "Prices" };
+  assert.equal(aboutPage("", page), line);
+  assert.equal(aboutPage(aboutPage("Sort it", page), page), `Sort it\n\n${line}`, "pressed twice");
+  const got = splitDraft(aboutPage(joinDraft("```\nopen", [att("a.png")]), page), "b");
+  assert.deepEqual([got.text, got.atts, got.items.at(-1)], ["```\nopen", [att("a.png"), line], { name: "energy / today", res: { bot: "b", area: "pages", path: "4/energy - today.html" } }], "also after a fence nobody closed");
+  assert.deepEqual(splitDraft(aboutPage(aboutPage("x", page), other)).items.map((i) => i.name), ["Prices"], "another page takes its place");
+  const back = aboutPage("and make it blue", page, bringBack(12));
+  assert.equal(back, `Bring back version 12 of this page.\n\nand make it blue\n\n${line}`);
+  assert.equal(splitDraft(aboutPage(back, page, bringBack(3))).text, "Bring back version 3 of this page.\n\nand make it blue");
+  assert.equal(splitDraft(aboutPage(back, other)).text, "and make it blue", "not a version of another page");
+  assert.equal(plainText(line), "energy / today");
 });

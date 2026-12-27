@@ -14,7 +14,7 @@ import { Hold } from "./hold.svelte.ts";
 import { taskDraft } from "./taskdraft.svelte.ts";
 import { keyOf, Talk, type Target } from "./voice.svelte.ts";
 import { away } from "./away.svelte.ts";
-import { importNews, joinDraft, oldProjects, plainText, splitDraft, type Project, type Step } from "./workspace.ts";
+import { aboutPage, importNews, joinDraft, oldProjects, plainText, splitDraft, type Project, type Step } from "./workspace.ts";
 import { untrack } from "svelte";
 import { backoffMs } from "./backoff.ts";
 import { clearCaches } from "./sw.ts";
@@ -1484,6 +1484,17 @@ export class Store {
     this.pageOpen = this.pageAsked = null;
   }
   openPage(id: number, name: string) { this.showPage({ id, name, chat: this.activeId! }); this.goTo(2, "page"); }
+  /** The page goes in the draft to a Bot, with `words` if any; you send it. False while a message is on its way, or may be. */
+  askPage(bot: string, page: { id: number; name: string }, words = "") {
+    if (!this.bot(bot)) return false;
+    if (["busy", "unsure"].includes(this.sending[bot]?.state ?? "")) { this.toast("Finish sending your message first."); return false; }
+    this.setDraft(bot, aboutPage(this.draftOf(bot), page, words));
+    if (this.pageOpen) this.pageOpen.chat = bot; // the one asked is the one it follows; not a new object, which would show the newest version
+    this.toWrite = true;
+    return true;
+  }
+  /** The text field takes the focus as soon as the chat is in sight. */
+  toWrite = $state(false);
   #asked(bot: string, at: number) { if (this.pageOpen?.chat === bot) this.pageAsked = at; }
 
   setTab(tab: string) { this.details.tab = tab; }

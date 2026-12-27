@@ -34,6 +34,8 @@ export class PageReader {
 
   newest = $derived(this.page?.versions[0]);
   told = $derived(!this.gone && !!this.newest && this.newest.n > this.#seen && this.newest.n !== this.#coming);
+  /** What the user can ask of the one on show: a change, or that an older one comes back, while it is kept. */
+  ask = $derived(this.gone || this.old || !this.shown ? null : this.shown.n >= this.#seen ? "change" : this.page!.versions.some((v) => v.n === this.shown!.n) ? "back" : null);
   /** One that is no longer kept stays in the menu while it is on show. */
   versions = $derived(!this.page || !this.shown || this.page.versions.some((v) => v.n === this.shown!.n) ? this.page?.versions ?? [] : [...this.page.versions, this.shown]);
 

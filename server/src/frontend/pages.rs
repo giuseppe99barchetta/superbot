@@ -83,8 +83,20 @@ impl Db {
             .collect()
     }
 
-    fn page_id(&self, bot: &str, name: &str) -> rusqlite::Result<Option<i64>> {
-        self.c().query_row("SELECT id FROM pages WHERE bot_id = ? AND name = ?", [bot, name], |r| r.get(0)).optional()
+    /// The Bot's page that `said` names: by its name, or by the path of a "File path:" line (`link`), which tells apart two Bots' pages with one name.
+    /// If only other Bots have it, whose it is.
+    fn page_said(&self, bot: &str, said: &str) -> rusqlite::Result<Option<Result<(i64, String), String>>> {
+        let id = said.strip_prefix("/pages/").map(|p| p.split('/').next().and_then(|id| id.parse::<i64>().ok()).unwrap_or(0));
+        let c = self.c();
+        let mut all = c.prepare("SELECT p.id, p.name, b.id, b.name FROM pages p JOIN bots b ON b.id = p.bot_id WHERE CASE WHEN ?1 IS NULL THEN p.name = ?2 ELSE p.id = ?1 END ORDER BY b.id != ?3, p.id")?;
+        let mut rows = all.query(params![id, said, bot])?;
+        while let Some(r) = rows.next()? {
+            let (page, name, owner): (i64, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
+            if id.is_none() || link(page, &name) == said {
+                return Ok(Some(if owner == bot { Ok((page, name)) } else { Err(r.get(3)?) }));
+            }
+        }
+        Ok(None)
     }
 
     /// The version `n`, or the newest.
@@ -127,18 +139,26 @@ fn link(id: i64, name: &str) -> String {
     format!("/pages/{id}/{}.html", name.replace('/', "-"))
 }
 
+/// The Bot's own page that `said` names. Another's is refused with whose it is, or the Bot that was asked for a change would write a second page.
+fn own(app: &crate::App, bot: &str, said: &str) -> Result<(i64, String), ApiError> {
+    let page = app.db.page_said(bot, said).map_err(failed)?.ok_or_else(|| not_found("Page"))?;
+    page.map_err(|owner| ApiError(StatusCode::CONFLICT, format!("This page is {owner}'s, not yours: only {owner} can read and write it. Don't write a page of your own in its place. Pass the request on to {owner}, or tell the user")))
+}
+
 fn text<'a>(v: &'a serde_json::Value, key: &str) -> Result<&'a str, ApiError> {
     v[key].as_str().ok_or_else(|| bad(format!("{key} is missing")))
 }
 
-/// `botctl page put`: `{from, run, key, name, html}`.
+/// `botctl page put`: `{from, run, key, name, html}`. `name` is the page's, or the path of its "File path:" line.
 pub async fn put(State(app): State<AppState>, Json(v): Json<serde_json::Value>) -> Result<String, ApiError> {
     let (bot, caller) = crate::asking(&app, &v)?;
     if crate::PASSWORD.get().unwrap().is_empty() {
         return Err(bad("Pages are only on a server with a password. Give the user the file in your answer instead"));
     }
     let html = text(&v, "html")?;
-    let name = fit(text(&v, "name")?, html, &crate::recall::secret_values(&app)).map_err(bad)?;
+    let said = text(&v, "name")?.trim();
+    let name = if said.starts_with("/pages/") { own(&app, &bot.id, said)?.1 } else { said.to_owned() };
+    let name = fit(&name, html, &crate::recall::secret_values(&app)).map_err(bad)?;
     let done = app.db.put_page(&bot.id, name, html, caller.run, db::now()).map_err(failed)?;
     let Put { id, n, new } = done.ok_or_else(|| bad(format!("You have {MAX_PAGES} pages, no more fit: write one of them again, or ask the user to delete one")))?;
     app.push_page(id);
@@ -158,7 +178,7 @@ pub async fn mine(State(app): State<AppState>, Json(v): Json<serde_json::Value>)
         let pages = app.db.pages(Some(&bot.id)).map_err(failed)?;
         return Ok(if pages.is_empty() { "You have no pages.".into() } else { pages.iter().map(line).collect::<Vec<_>>().join("\n") });
     }
-    let id = app.db.page_id(&bot.id, text(&v, "name")?.trim()).map_err(failed)?.ok_or_else(|| not_found("Page"))?;
+    let (id, _) = own(&app, &bot.id, text(&v, "name")?.trim())?;
     app.db.page_html(id, v["version"].as_i64()).map_err(failed)?.ok_or_else(|| not_found("Version"))
 }
 
@@ -242,7 +262,16 @@ mod tests {
         assert_eq!(db.put_page(&ann, "more", "x", None, 1).unwrap(), None);
         assert!(db.put_page(&ann, "p00", "y", None, 2).unwrap().unwrap().new, "the ones it has go on");
         let other = db.put_page(&ben, "p00", "Ben's", None, 1).unwrap().unwrap().id;
-        assert_eq!((db.page_id(&ben, "p00").unwrap(), db.page_id(&ben, "p01").unwrap()), (Some(other), None));
+        // Its own comes first; one that only Ann has says so. The path tells the two apart, and has to be the whole of it.
+        let said = |bot: &str, s: &str| db.page_said(bot, s).unwrap();
+        assert_eq!((said(&ben, "p00"), said(&ben, "p01"), said(&ben, "p99")), (Some(Ok((other, "p00".into()))), Some(Err("Ann".into())), None));
+        assert_eq!((said(&ben, &link(other, "p00")), said(&ann, &link(other, "p00"))), (Some(Ok((other, "p00".into()))), Some(Err("Ben".into()))));
+        for no in [link(other, "p01"), link(999, "p00"), "/pages/x/p00.html".into(), "/pages/".into(), format!("/pages/{other}")] {
+            assert_eq!(said(&ben, &no), None, "{no}");
+        }
+        let slash = db.put_page(&ben, "a / b", "x", None, 1).unwrap().unwrap().id;
+        assert_eq!(said(&ben, &link(slash, "a / b")), Some(Ok((slash, "a / b".into()))));
+        assert!(db.delete_page(slash).unwrap());
         assert_eq!((db.pages(Some(&ben)).unwrap().len(), db.pages(None).unwrap().len()), (1, 21));
         db.delete_bot(&ann);
         assert_eq!(db.pages(None).unwrap().len(), 1);

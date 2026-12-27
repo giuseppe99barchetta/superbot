@@ -13339,7 +13339,7 @@ fn a_bot_keeps_pages_and_only_its_own() {
         s.await_mark(&format!("on-{bot}"));
     }
     let told = s.read("system");
-    assert!(told.contains(" page put \"<name>\" <file.html>`") && told.contains("make sense without scripts"));
+    assert!(told.contains(" page put \"<name>\" <file.html>`") && told.contains("make sense without scripts") && told.contains(" page get \"<that path>\"`"));
     assert_eq!(s.http("PUT", "/api/secrets/KEY_A", json!({ "value": KEY, "bots": [b] })).0, 204);
     let run = |bot: &str| s.read(&format!("run-{bot}")).split(' ').map(String::from).collect::<Vec<_>>();
     let ((ra, rb), bearer) = ((run(&a), run(&b)), format!("Bearer {}", s.read("token").trim()));
@@ -13370,10 +13370,20 @@ fn a_bot_keeps_pages_and_only_its_own() {
     assert!(ctl(&a, &ra, &["pages"]).1.starts_with("Prices: changed ") && ctl(&a, &ra, &["pages"]).1.ends_with("versions 2 1"));
     assert!(ctl(&a, &ra, &["page", "get", "Prices", "--version", "9"]).1.contains("Version not found"));
 
-    // Another Bot's: not seen, not read, and a page of the same name is another one.
+    // Another Bot's: not in the list, not read, only whose it is; and a page of the same name is another one.
     assert_eq!(ctl(&b, &rb, &["pages"]), (true, "You have no pages.".into()));
-    assert!(ctl(&b, &rb, &["page", "get", "Prices"]).1.contains("Page not found"));
+    let anns = link.strip_prefix("File path: ").unwrap();
+    let whose = |args: &[&str]| { let (done, out) = ctl(&b, &rb, args); assert!(!done && out.contains("This page is Ann's, not yours") && !out.contains("MARK"), "{args:?}: {out}"); };
+    whose(&["page", "get", "Prices"]);
+    whose(&["page", "put", anns, &f1]);
+    assert!(ctl(&b, &rb, &["page", "get", "Other"]).1.contains("Page not found") && ctl(&b, &rb, &["page", "put", "/pages/999/Prices.html", &f1]).1.contains("Page not found"));
+    assert_eq!(s.count("SELECT count(*) FROM pages"), 1, "nothing was written");
     assert!(ctl(&b, &rb, &["page", "put", "Prices", &f1]).1.contains("version 1"));
+    // By the path of the line, the one it names, though now Ben has a "Prices" too.
+    whose(&["page", "get", anns]);
+    whose(&["page", "put", anns, &f1]);
+    assert_eq!(raw(&["page", "get", anns, "--version", "1"]), one);
+    assert!(ctl(&a, &ra, &["page", "put", anns, &f2]).1.contains("\"Prices\" is the same as its version 2"));
     // In the name of another, with no key or another's; and what only the user may.
     for (who, r) in [(&a, [ra[0].clone(), rb[1].clone()]), (&a, rb.clone().try_into().unwrap()), (&a, [ra[0].clone(), String::new()])] {
         for args in [&["pages"][..], &["page", "get", "Prices"], &["page", "put", "Prices", &f1]] {
@@ -13416,7 +13426,7 @@ fn a_bot_keeps_pages_and_only_its_own() {
     let seen = String::from_utf8_lossy(&seen).to_string();
     let events: Vec<&str> = seen.lines().filter(|l| l.contains("\"page\"")).collect();
     let (of_ann, of_ben) = (format!(r#"data: {{"id":{id},"type":"page"}}"#), format!(r#"data: {{"id":{},"type":"page"}}"#, ben["id"]));
-    assert_eq!((events.len(), events.iter().filter(|e| **e == of_ann).count(), events.iter().filter(|e| **e == of_ben).count()), (6, 3, 2), "{events:?}");
+    assert_eq!((events.len(), events.iter().filter(|e| **e == of_ann).count(), events.iter().filter(|e| **e == of_ben).count()), (7, 4, 2), "{events:?}");
     assert!(!seen.contains("MARK") && !s.read("stderr").contains("MARK"));
     s.restart("KILL");
     assert_eq!(s.http("GET", &path, Value::Null), (200, two.into()));

@@ -50,3 +50,12 @@ test("a version that is gone, one that can't be read, a page that is deleted", a
   status = 500; v.latest(); await rest(); assert.deepEqual([v.old, v.bad], [false, "Broken"]); status = 200; v.retry(); await rest(); assert.deepEqual([v.bad, v.on?.text], ["", "text of 14"]);
   v.follow([], 145, free); assert.deepEqual([v.gone, v.on?.text], [true, "text of 14"]);
 });
+
+test("what can be asked: a change of the newest, an older one back while it is kept, nothing of one that is gone", async () => {
+  const v = await opened(); assert.equal(v.ask, "change");
+  v.follow([page(15)]); assert.deepEqual([v.told, v.ask], [true, "change"], "a newer one that is only told changes nothing");
+  v.pick(12); await rest(); assert.equal(v.ask, "back"); v.latest(); await rest(); assert.equal(v.ask, "change");
+  v.pick(6); await rest(); v.follow([page(16)]); assert.deepEqual([v.on?.text, v.ask], ["text of 6", null], "on show, but no longer kept");
+  v.latest(); await rest(); v.follow([page(17)], 165, free); await rest(); assert.deepEqual([v.was, v.ask], [16, "change"]); v.pick(16); await rest(); assert.equal(v.ask, "back");
+  v.follow([]); assert.equal(v.ask, null); v.close(); assert.equal(v.ask, null);
+});

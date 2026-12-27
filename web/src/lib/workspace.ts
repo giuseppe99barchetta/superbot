@@ -84,7 +84,7 @@ export function attachments(text: string, bot: string): Resource[] {
 /** The uploads at the end of a text are the app's, whatever Markdown is open before them: apart from the rest, which keeps its exact characters. */
 function uploadsAtEnd(text: string) {
   const atts: string[] = [];
-  for (let m; (m = /(^|\n)(Attachment: [^\r\n]*\r?\nFile path: [^\r\n]*\/attachments\/[a-f0-9]{32}\/[^/\r\n]+)\r?\n?$/.exec(text)); ) {
+  for (let m; (m = /(^|\n)(Attachment: [^\r\n]*\r?\nFile path: (?:[^\r\n]*\/attachments\/[a-f0-9]{32}\/[^/\r\n]+|\/pages\/\d+\/[^/\r\n]+\.html))\r?\n?$/.exec(text)); ) {
     atts.unshift(m[2] + "\n");
     text = text.slice(0, m.index + m[1].length).replace(/\n\n$/, "");
   }
@@ -118,6 +118,15 @@ export function splitDraft(draft: string, bot = "") {
   return { text, atts, items: parseAttachments(atts.join(""), bot).items };
 }
 export const joinDraft = (text: string, atts: string[]) => atts.reduce((d, a) => (d ? `${d}\n\n${a}` : a), text);
+
+/** A draft about a Bot's page: its line goes with the files, in place of another page's, and `words` over what is written.
+ *  The words an earlier press put there go away: they were about what was on show then. */
+export function aboutPage(draft: string, page: { id: number; name: string }, words = "") {
+  const { text, atts } = splitDraft(draft), rest = text.replace(/^Bring back version \d+ of this page\.\s*/, "");
+  const line = `Attachment: ${page.name}\nFile path: /pages/${page.id}/${page.name.replaceAll("/", "-")}.html\n`; // as `link` in the server's pages.rs
+  return joinDraft(words && rest ? `${words}\n\n${rest}` : words || rest, [...atts.filter((a) => !/^File path: \/pages\//m.test(a)), line]);
+}
+export const bringBack = (n: number) => `Bring back version ${n} of this page.`;
 
 export type Attached = { name: string; res?: Resource };
 

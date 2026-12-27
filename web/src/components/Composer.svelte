@@ -3,6 +3,7 @@
   import Voice from "./Voice.svelte";
   import VoicePanel from "./VoicePanel.svelte";
   // Developer A: what you write to the Bot. Enter sends, Shift+Enter adds a line, the text is never lost.
+  import { tick } from "svelte";
   import { replyTo, store } from "../lib/store.svelte.ts";
   import { HARNESS_NAMES } from "../lib/format.ts";
   import { loadPrompts, promptsOf, slashWord, filterPrompts, preview } from "../lib/prompts.svelte.ts";
@@ -57,6 +58,8 @@
     if (b) await store.resend(b.id);
     area?.focus();
   }
+  // Asked for from a Bot's page, which may still cover this or be in another view.
+  $effect(() => { if (store.toWrite && store.chatVisible()) { store.toWrite = false; void tick().then(() => area?.focus({ preventScroll: true })); } });
   // ---- Saved prompts: "/" and a word offers this Bot's prompts. Choosing one fills the field (never sends it). ----
   let pop = $state<HTMLElement>();
   let off = $state<string | null>(null); // the text for which Esc closed the list

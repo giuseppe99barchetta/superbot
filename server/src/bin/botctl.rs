@@ -86,7 +86,8 @@ const HELP: &str = r#"botctl: your routines (scheduled tasks) and your work with
                                                    512 KB. The same name is the same page: a new version if it changed (the last 10 stay), else
                                                    only marked as checked. It prints a line to put in your answer: the chat opens the page from it.
                                                    In a routine, keep a template and a script, and write only the data
-  botctl page get "<name>" [--version N]           Print it as it is saved. To go back to a version, put it again
+  botctl page get "<name>" [--version N]           Print it as it is saved. To go back to a version, put it again.
+                                                   For both, the path of a "File path: /pages/..." line does as the name
   botctl pages                                     Your pages, with their versions
   botctl secret run <NAME> [<NAME>...] -- <command> [args]
                                                    Run a command with keys the user saved for you in its environment, e.g.

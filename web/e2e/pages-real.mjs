@@ -1,5 +1,5 @@
 // The Bots' pages (ADR 0042) against a REAL botd in an isolated HOME/DATA (never production), with a fake harness that writes them with the real botctl: the list in Workspace, a page
-// open while its Bot writes it again, its versions, deleting; and beside the chat, from its link. One group alone: list, beside, sizes, phone. BOTD = path of the botd binary, botctl next to it; needs web/dist; PW = path of playwright; AXE = axe.min.js (optional); SHOTS = screenshot folder (optional).
+// open while its Bot writes it again, its versions, deleting; and beside the chat, from its link. One group alone: list, beside, ask, sizes, phone. BOTD = path of the botd binary, botctl next to it; needs web/dist; PW = path of playwright; AXE = axe.min.js (optional); SHOTS = screenshot folder (optional).
 import { spawn } from "node:child_process"; import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import net from "node:net"; import { DatabaseSync } from "node:sqlite"; import { gzipSync } from "node:zlib";
 const pw = await import(process.env.PW ?? "playwright"), { chromium } = pw.default ?? pw;
 const PASS = "pw-real-test", { SHOTS: shots } = process.env; if (shots) fs.mkdirSync(shots, { recursive: true });
@@ -13,7 +13,7 @@ const LONG = "Consumption-of-every-room-and-device-this-winter-against-the-last"
 /** A server of its own, with three Bots and their pages. `put` has the Bot write one, as it does: a run and botctl. */
 async function server() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pages-")); fs.mkdirSync(`${root}/bin`);
-  fs.writeFileSync(`${root}/bin/claude`, `#!/bin/bash\ncase "$*" in *"-p /usage"*) echo '{}'; exit;; esac\n[ -e ${root}/name ] && "${path.join(path.dirname(process.env.BOTD), "botctl")}" page put "$(cat ${root}/name)" ${root}/page.html > ${root}/said 2>&1\nprintf '{"type":"assistant","message":{"content":[{"type":"text","text":"Here it is\\\\n%s"}]}}\\n{"type":"result","is_error":false}\\n' "$(grep '^File path: ' ${root}/said)"\n`, { mode: 0o755 });
+  fs.writeFileSync(`${root}/bin/claude`, `#!/bin/bash\ncase "$*" in *"-p /usage"*) echo '{}'; exit;; esac\nB="${path.join(path.dirname(process.env.BOTD), "botctl")}"; [ -e ${root}/name ] && { "$B" page get "$(cat ${root}/name)" > ${root}/got 2>&1; "$B" page put "$(cat ${root}/name)" ${root}/page.html > ${root}/said 2>&1; }\nprintf '{"type":"assistant","message":{"content":[{"type":"text","text":"Here it is\\\\n%s"}]}}\\n{"type":"result","is_error":false}\\n' "$(grep '^File path: ' ${root}/said)"\n`, { mode: 0o755 });
   const port = await new Promise((r) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });
   const botd = spawn(process.env.BOTD, [], { cwd: root, env: { PATH: `${root}/bin:/usr/bin:/bin`, HOME: root, DATA_DIR: `${root}/data`, WORKSPACE_DIR: `${root}/ws`, LOAD_PROC_DIR: root, PORT: `${port}`, AUTH_PASSWORD: PASS, SCREENS: "off", BACKUP_HOURS: "0", WEB_DIR: new URL("../dist", import.meta.url).pathname }, stdio: "ignore" });
   left.push(() => { botd.kill(); fs.rmSync(root, { recursive: true, force: true }); });
@@ -30,7 +30,9 @@ async function server() {
   /** What the Bot writes at its next message. */
   const next = (name, text) => { fs.writeFileSync(`${root}/name`, name); fs.writeFileSync(`${root}/page.html`, text); fs.rmSync(`${root}/said`, { force: true }); };
   const put = async (name, text) => { next(name, text); await call("POST", `/api/bots/${id("Business")}/messages`, { text: "write it" }); return until("the Bot's put", async () => fs.readFileSync(`${root}/said`, "utf8")); };
-  return { url, call, get, put, next, sql, prices, plain, business: id("Business") };
+  /** What botctl told the Bot: of the page as it was (got), and of what it wrote (said). */
+  const heard = (what) => until(what, async () => fs.existsSync(`${root}/said`) && fs.readFileSync(`${root}/${what}`, "utf8"));
+  return { url, call, get, put, next, heard, sql, prices, plain, business: id("Business") };
 }
 
 const br = await chromium.launch({ channel: "chromium" }), errors = []; // the whole browser, as in html-real
@@ -158,6 +160,32 @@ async function beside() {
   await s.call("DELETE", `/api/pages/${s.prices}`); await said("This page was deleted. Download it to keep what you see."); ok(!(await menu.count()) && await btn("Download").isVisible() && await inside.getByText("Prices v16").isVisible(), "deleted while open: told, still there to save"); await shot(p, "deleted-1440"); await btn("Close page").click(); await shut();
   await chip.last().click(); await panel.getByText("This page is no longer here: it was deleted, or its Bot was.").waitFor(); ok(await panel.getByRole("heading", { name: "Prices" }).isVisible(), "the link of a page that is gone: said, under its name"); await axeApp(p, "gone"); await shot(p, "gone-1440"); await p.context().close();
 }
+/** Asking from the page: its line in the draft, never sent by itself, and the Bot that gets it. */
+async function ask() {
+  const h = await chat({ viewport: { width: 1440, height: 900 } }), { s, p, chip, panel, text, menu, btn, says, open, shut, focus } = h, line = `/pages/${s.prices}/Prices.html`;
+  const atts = () => p.locator(".draft-atts .chip .n").allTextContents(), sent = p.locator(".msg.you"), send = () => p.locator('.composer [aria-label^="Send"]').first().click(), writing = () => until("the text field", () => text.evaluate((e) => e === document.activeElement)).catch(() => false);
+  const before = await sent.count(); await open(); await says("v11"); await btn("Ask for a change").click(); ok(await writing() && (await atts()).join() === "Prices" && await text.inputValue() === "" && await panel.count() === 1 && !(await btn("Bring it back").count()), "Ask for a change: the page is in the draft, the focus in the text field, the page still there", [await focus(), await atts()]); await shot(p, "ask-1440"); await axeApp(p, "asking");
+  await btn("Ask for a change").click(); ok((await atts()).length === 1, "pressed twice: once"); await p.getByRole("button", { name: "Remove Prices" }).click(); ok(!(await atts()).length && await writing(), "✕ takes it out"); await btn("Ask for a change").click(); await text.fill("Put the cheapest first");
+  s.next(line, html("v12")); await send(); await says("v12"); ok(await s.heard("got") === html("v11") && /^Saved as version 12 of "Prices"/.test(await s.heard("said")), "the Bot reads it and writes it by that path: the same page, which comes in by itself", await s.heard("said")); ok(await sent.last().locator(".chip.pg").innerText().then((t) => /Prices/.test(t)) && !(await p.locator("body").innerText()).includes("/pages/"), "what you sent has the page by its name");
+  // An older one
+  await until("the Bot is done", async () => !(await s.get("/api/bots")).find((b) => b.id === s.business).working); await menu.selectOption("8"); await says("v8"); ok(!(await btn("Ask for a change").count()), "an older version: only Bring it back"); await btn("Bring it back").click(); ok(await writing() && await text.inputValue() === "Bring back version 8 of this page." && (await atts()).join() === "Prices" && await menu.inputValue() === "8", "Bring it back: the words are there, the version stays on show", await text.inputValue()); await shot(p, "bring-1440"); await axeApp(p, "bringing back");
+  await text.pressSequentially(" But keep the title."); await menu.selectOption("7"); await says("v7"); await btn("Bring it back").click(); ok(await text.inputValue() === "Bring back version 7 of this page.\n\nBut keep the title.", "another version takes its place, your words stay", await text.inputValue()); await wait(300); ok(await sent.count() === before + 1, "nothing was sent by itself", await sent.count());
+  s.sql("DELETE FROM page_versions WHERE page_id = ? AND n = 6", s.prices); await menu.selectOption("6"); await panel.getByText("This version is gone").waitFor(); ok(!(await btn("Bring it back").count()) && !(await btn("Ask for a change").count()), "one that is gone can't be asked for"); await btn("Show the newest").click(); await says("v12");
+  // Over the chat
+  await btn("Wider, over the chat").click(); await until("covered", h.hidden); await btn("Ask for a change").click(); ok(await writing() && !(await h.hidden()) && await panel.count() === 1 && await text.inputValue() === "But keep the title.", "wider: it goes back beside the chat", await text.inputValue()); await p.setViewportSize({ width: 900, height: 800 }); await until("covered", h.hidden); await btn("Ask for a change").click(); await shut(); ok(await writing() && !(await h.hidden()) && (await atts()).join() === "Prices", "at 900 px the page closes, or it would hide the text field", await focus()); await shot(p, "ask-900"); await p.setViewportSize({ width: 1440, height: 900 });
+  // From Workspace, in the chat of the Bot that keeps it
+  await toPages(p); await p.locator(".pg .row", { hasText: "energy" }).click(); await p.locator("dialog.page-dlg[open]").getByRole("button", { name: "Ask for a change" }).click(); await until("Ada's chat", async () => await text.getAttribute("aria-label") === "Message Ada"); ok(await writing() && (await atts()).join() === "energy / today" && !(await p.locator("dialog[open]").count()), "from Workspace: its Bot's chat, a hidden one's too", [await focus(), await atts()]); await shot(p, "ask-workspace-1440");
+  s.next(`/pages/${s.plain}/energy - today.html`, "<h1>Energy</h1><p>13 kWh</p>"); await text.fill("Today's too"); await send(); ok(/^Saved as version 2 of "energy \/ today"/.test(await s.heard("said")), "a name with a slash is the same page", await s.heard("said"));
+  // Another Bot's page: Ada has a "Prices" too
+  await until("Ada is done", async () => (await s.get("/api/bots")).every((b) => !b.working)); const all = JSON.stringify(await s.get("/api/pages")); s.next(line, html("Ada's copy")); await text.fill("And this"); await send(); const no = [await s.heard("got"), await s.heard("said")]; ok(no.every((t) => /This page is Business's, not yours/.test(t)) && JSON.stringify(await s.get("/api/pages")) === all, "another Bot's page: it hears whose it is, and nothing is written", no); await p.context().close();
+}
+/** The same on a phone: the page makes way for the chat, and Back does what it did. */
+async function askPhone(W, H, scheme) {
+  const h = await chat({ viewport: { width: W, height: H }, colorScheme: scheme }), { p, panel, text, menu, btn, says, open, shut } = h, w = `${W} ${scheme}`, writing = () => until("the text field", () => text.evaluate((e) => e === document.activeElement)).catch(() => false);
+  await open(); await says("v11"); await menu.selectOption("5"); await says("v5"); await wait(400); const b = await fits(p, true); ok(!b.length && await btn("Bring it back").isVisible(), `${w}: Bring it back fits, room for a finger`, b); await btn("Bring it back").click(); await shut(); ok(await writing() && await text.inputValue() === "Bring back version 5 of this page." && await p.locator(".draft-atts .chip").count() === 1, `${w}: the chat, with the words and the page`, await h.focus()); await wait(400); ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth && scrollX === 0), `${w}: nothing moved sideways`); await axeApp(p, `asking ${w}`); await shot(p, `bring-${W}-${scheme}`);
+  await p.goBack(); await until("the list", async () => (await p.locator(".app").getAttribute("data-view")) === "list"); ok(!(await panel.count()), `${w}: Back is the list, not the page`); await wait(400);
+  await toPages(p); await p.locator(".pg .row", { hasText: "Business" }).click(); await p.locator("dialog.page-dlg[open]").getByRole("button", { name: "Ask for a change" }).click(); ok(await writing() && await text.inputValue() === "", `${w}: from Workspace too, and the words of before are gone`, [await h.focus(), await text.inputValue()]); await p.context().close();
+}
 /** Every width, both themes, text at 200%. */
 async function sizes() {
   for (const scheme of ["light", "dark"]) {
@@ -187,6 +215,6 @@ async function swipe() {
   await p.locator('.main [aria-label^="Back"]').first().click(); await wait(500); await toPages(p); const dlg = p.locator("dialog.page-dlg[open]"); for (const x of [13, 23]) { await p.locator(".pg .row", { hasText: "Business" }).click(); await dlg.locator("iframe").waitFor(); await wait(400); await pull(x); ok(await dlg.waitFor({ state: "detached" }).then(() => true, () => false), `and Workspace's window from ${x} px`); await wait(400); } await p.context().close();
 }
 const all = (runs) => Promise.all(runs.map((x) => x.catch((e) => ok(false, String(e.stack ?? e).slice(0, 500)))));
-const GROUPS = { list: () => [run(1440, 900, "dark"), run(390, 844, "light"), others()], beside: () => [beside()], sizes: () => [sizes()], phone: () => [phone(390, 844, "light"), phone(320, 640, "dark"), swipe()] }, only = process.argv[2];
+const GROUPS = { list: () => [run(1440, 900, "dark"), run(390, 844, "light"), others()], beside: () => [beside()], ask: () => [ask(), askPhone(390, 844, "light"), askPhone(320, 640, "dark")], sizes: () => [sizes()], phone: () => [phone(390, 844, "light"), phone(320, 640, "dark"), swipe()] }, only = process.argv[2];
 for (const [name, runs] of Object.entries(GROUPS)) if (!only || only === name) await all(runs()); // one after the other: five at once are too slow for what they wait for
 ok(!errors.length, "no page errors", errors); await br.close(); console.log(fails ? `${fails} failed` : "all ok"); process.exit(fails ? 1 : 0);

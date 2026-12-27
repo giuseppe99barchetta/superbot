@@ -1815,3 +1815,13 @@ test("the page beside the chat: asked for by a message sent there while it is op
   s.openPage(3, "Prices"); assert.equal(s.panel, "page"); s.closePanel(); assert.deepEqual([s.panel, s.pageOpen], [null, null]);
   s.openPage(3, "Prices"); s.pageOver = true; assert.equal(s.chatVisible(), false, "a chat under it is not read"); s.pageOver = false; s.go("bridge"); assert.equal(s.pageOpen, null);
 });
+
+test("a page asked about goes in the draft of that chat, which the panel then follows; not over a message on its way", async () => {
+  const s = fresh(); await s.load(); const page = { id: 3, name: "Prices" }, line = "Attachment: Prices\nFile path: /pages/3/Prices.html\n";
+  s.setDraft("b", "Sort it"); s.openPage(3, "Prices"); await s.open("b"); const opened = s.pageOpen;
+  assert.equal(s.askPage("b", page), true); assert.deepEqual([s.draftOf("b"), s.toWrite, s.pageOpen?.chat], [`Sort it\n\n${line}`, true, "b"]); assert.equal(s.pageOpen, opened, "its link was not pressed");
+  routes["/api/bots/b/messages"] = { ...msg(12, "b"), at: 999 }; assert.equal(await s.send("b"), true); assert.deepEqual([s.pageAsked, bodies.at(-1).text], [999, `Sort it\n\n${line}`.trim()]);
+  s.toWrite = false;
+  for (const state of ["busy", "unsure"] as const) { s.setDraft("p", "x"); s.sending.p = { text: "x", state, error: "" }; assert.equal(s.askPage("p", page), false); assert.deepEqual([s.draftOf("p"), s.toWrite], ["x", false]); delete s.sending.p; }
+  assert.equal(s.askPage("nobody", page), false);
+});
