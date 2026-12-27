@@ -13024,7 +13024,7 @@ fn a_bot_saves_no_command_without_a_yes_to_that_command() {
     until("the second card", || s.open_card(&a)["question"]["work"].is_null());
     let card = s.open_card(&a);
     let cmd = "git ls-remote  origin main || true";
-    assert_eq!(card["question"]["title"], format!("Routine \"Re'po\": run this command by itself, on schedule \"*/5 * * * *\", with your account and no Bot:\n$ {cmd}"));
+    assert_eq!(card["question"]["title"], format!("Routine \"Re'po\": run this command by itself, on schedule \"*/5 * * * *\", with your account and no Bot:\nCommand: {cmd}"));
     assert!(list().is_empty(), "nothing yet");
     assert_eq!(answer(&s, &a, &card, 1, USER).0, 202);
     assert_eq!(exit(), "1");
@@ -13042,7 +13042,7 @@ fn a_bot_saves_no_command_without_a_yes_to_that_command() {
     assert_eq!(exit(), "0", "{}", s.read("said"));
     ctl(&format!(r#"botctl routine set {id} --check "rm -rf x""#));
     let card = s.open_card(&a);
-    assert!(card["question"]["title"].as_str().unwrap().ends_with("$ rm -rf x"));
+    assert!(card["question"]["title"].as_str().unwrap().ends_with("Command: rm -rf x"));
     assert_eq!(s.routine_view(&a, &id)["check_cmd"], cmd);
     // Deleted meanwhile: nothing comes back.
     assert_eq!(s.http("DELETE", &format!("/api/routines/{id}"), Value::Null).0, 200);

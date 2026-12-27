@@ -1257,7 +1257,7 @@ pub(crate) mod tests {
     /// ADR 0039: a backup, maybe someone else's, runs no command by itself, nor what had its only time in the past.
     #[test]
     fn a_restored_command_has_to_be_approved_again() {
-        let (d, _) = data_dir("check");
+        let (d, _) = data_dir("check-restored");
         let c = Connection::open(d.join("app.sqlite")).unwrap();
         c.execute_batch(
             "UPDATE routines SET run_condition = 'check', check_cmd = 'date', check_hash = 'h';

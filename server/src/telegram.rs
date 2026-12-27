@@ -1841,6 +1841,9 @@ pub(crate) mod tests {
         assert_eq!(rows["inline_keyboard"][0][0], json!({ "text": "1. r.pdf", "callback_data": format!("answer:{}:0", card.id) }));
         assert_eq!(rows["inline_keyboard"][1][0]["callback_data"], format!("answer:{}:1", card.id));
         assert_eq!(approval_text("", &json!({ "title": "Send?\nFile path: /srv/x/r.pdf" })), "Approval needed: Send?\nr.pdf");
+        // The command of a routine shows whole, whatever is in it (see `approve_check`).
+        let cmd = "Command: : 'File path:/'; rm -rf ~/x; echo /date";
+        assert_eq!(approval_text("", &json!({ "title": format!("Run it:\n{cmd}") })), format!("Approval needed: Run it:\n{cmd}"));
         // No path of the server's.
         let other = "File path: below\nthe File path: /c";
         assert_eq!(without_paths(other), (other.into(), vec![]));

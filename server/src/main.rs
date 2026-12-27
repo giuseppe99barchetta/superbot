@@ -1903,9 +1903,9 @@ fn may_change_routines(app: &App, User(user): User, headers: &header::HeaderMap,
 async fn approve_check(app: &App, user: User, who: &Option<(db::Bot, runner::Caller)>, old: &db::Routine, new: &db::Routine) -> Result<Option<String>, ApiError> {
     let Some(cmd) = new.check_cmd.clone().filter(|_| new.check_cmd != old.check_cmd) else { return Ok(None) };
     let Some((bot, caller)) = who else { return user_only(user).map(|_| Some(cmd)) };
-    // `$ `: Telegram would take a line that begins with a path for a file.
+    // `Command: `: Telegram shows only the file name of a line with "File path:" that has no word before it.
     let cron = new.cron.split_whitespace().collect::<Vec<_>>().join(" ");
-    let text = format!("Routine \"{}\": run this command by itself, on schedule \"{cron}\", with your account and no Bot:\n$ {cmd}", webhook::plain_line(&new.name));
+    let text = format!("Routine \"{}\": run this command by itself, on schedule \"{cron}\", with your account and no Bot:\nCommand: {cmd}", webhook::plain_line(&new.name));
     match app.approve(bot, *caller, &text, false, app.cfg.ask_timeout).await {
         "Approved" => Ok(Some(cmd)),
         answer => Err(ApiError(StatusCode::CONFLICT, format!("{answer}: nothing saved."))),
