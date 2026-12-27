@@ -21,7 +21,7 @@ export async function readRules(bot: string) {
 }
 /** One after the other: each answer is the whole list, and the last one holds. */
 function write(bot: string, send: () => Promise<RulesView>) {
-  const p = line.then(async () => { writes++; try { return (rules.of[bot] = whole(await send())); } finally { writes++; } });
+  const p = line.then(async () => { writes++; try { const v = whole(await send()); rules.failed[bot] = false; return (rules.of[bot] = v); } finally { writes++; } });
   line = p.catch(() => {});
   return p;
 }

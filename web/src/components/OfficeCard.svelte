@@ -214,11 +214,12 @@
   }
   const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
   async function saveRule(bot: Bot, kind: Rule["kind"], text: string) {
-    const same = (r: Rule) => r.kind === kind && r.text === text, old = rules.of[bot.id]?.rules.find(same);
+    const same = (r: Rule) => r.kind === kind && r.text === text, known = rules.of[bot.id], old = known?.rules.find(same);
     let now;
     try { now = await giveRule(bot.id, kind, text); } catch (e) { if ((e as { status?: number }).status === 409) void readRules(bot.id); throw e; }
     const id = now.rules.find(same)?.id;
-    if (old || id === undefined) store.toast(old?.there ? `${bot.name} has that rule already` : `${bot.name} has the rule again`, undefined, "rule"); // no Undo: it would take away one from before
+    if (!known) store.toast(`${bot.name} has the rule`, undefined, "rule"); // the list wasn't read: it may be one from before
+    else if (old || id === undefined) store.toast(old?.there ? `${bot.name} has that rule already` : `${bot.name} has the rule again`, undefined, "rule"); // no Undo: it would take away one from before
     else store.toast(`${bot.name} has a new rule`, { label: "Undo", run: () => void undoRule(() => takeRule(bot.id, id)) }, "rule");
   }
   /** From a message of the app: the card may be closed by now. */

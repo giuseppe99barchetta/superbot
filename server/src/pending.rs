@@ -50,7 +50,7 @@ fn day(s: &str) -> Result<i64, &'static str> {
 pub(crate) fn title<'a>(text: &'a str, secrets: &[String]) -> Result<&'a str, &'static str> {
     let text = text.trim();
     // Line breaks, and marks that change the direction of the text or don't show.
-    let odd = |c: char| c.is_control() || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
+    let odd = |c: char| c.is_control() || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{ad}' | '\u{180e}' | '\u{2800}' | '\u{3164}' | '\u{e0000}'..='\u{e007f}');
     if text.is_empty() || text.chars().count() > TITLE || text.chars().any(odd) {
         return Err("Say it in one line of 1 to 300 characters");
     }
@@ -264,7 +264,7 @@ mod tests {
     fn a_title_is_one_visible_line_without_secrets() {
         assert_eq!(title("  Renew the backup key ", &[]), Ok("Renew the backup key"));
         assert!(title(&"è".repeat(300), &[]).is_ok() && title(&"è".repeat(301), &[]).is_err());
-        for wrong in ["", " ", "two\nlines", "a\u{1b}[2J", "a\u{202e}b", "a\u{2066}b", "a\u{200b}b", "a\u{2028}b"] {
+        for wrong in ["", " ", "two\nlines", "a\u{1b}[2J", "a\u{202e}b", "a\u{2066}b", "a\u{200b}b", "a\u{2028}b", "a\u{ad}b", "a\u{180e}b", "a\u{2800}b", "a\u{3164}b", "a\u{e0041}b"] {
             assert!(title(wrong, &[]).is_err(), "{wrong:?}");
         }
         assert!(title("The router password is hunter2", &[]).unwrap_err().contains("secret"));
