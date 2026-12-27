@@ -596,6 +596,11 @@ export class Store {
         if (m.botId === this.activeId) this.markRead();
         break;
       }
+      case "messageGone":
+        if (this.messages[e.botId]) this.messages[e.botId] = this.messages[e.botId].filter((m) => m.id !== e.id);
+        this.refresh(this.fetchThreads);
+        if (e.botId === this.details.bot) this.refresh(this.fetchRoutines);
+        break;
       case "bot": this.upsertBot(e.bot); break;
       case "botDeleted":
         this.bots = this.bots.filter((b) => b.id !== e.botId);

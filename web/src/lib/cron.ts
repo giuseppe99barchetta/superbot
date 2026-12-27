@@ -42,6 +42,25 @@ export function cronWords(cron: string): string | null {
   return hours && hours.length <= 4 ? `${day} at ${and(hours.map((h) => clock(h, m)))}` : null;
 }
 
+/** When a routine runs, in words: its only time, on the clock here, or its schedule on the server's. null: only the cron says it. */
+export function scheduleWords(r: Routine): string | null {
+  if (r.once_at == null) {
+    const words = cronWords(r.cron);
+    return words && words + (otherZone(r) ? " (server time)" : "");
+  }
+  const d = new Date(r.once_at), year = d.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" } as const;
+  return `Once, ${d.toLocaleDateString([], { day: "numeric", month: "short", ...year })} at ${clock(d.getHours(), d.getMinutes())}`;
+}
+
+/** The only time of a routine as the server's clock shows it, for a datetime-local field: day and hour are in its cron, the year isn't. */
+export function serverAt(r: Routine): string {
+  const [m, h, day, month] = r.cron.split(" ").map(Number), near = new Date(r.once_at!).getFullYear();
+  const off = (y: number) => Math.abs(+new Date(y, month - 1, day, h, m) - r.once_at!);
+  const year = [near - 1, near, near + 1].reduce((a, b) => (off(b) < off(a) ? b : a));
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${year}-${two(month)}-${two(day)}T${two(h)}:${two(m)}`;
+}
+
 /** The routine editor's own choice for a cron it could have written; null: only the cron says it. */
 export function simpleCron(cron: string): { frequency: "daily" | "weekdays" | "weekly" | "hourly"; time: string; weekday?: string } | null {
   const [, min, hour, dow] = /^(\d{1,2}) (\d{1,2}|\*) \* \* (\*|1-5|[0-7])$/.exec(cron.trim().replace(/\s+/g, " ")) ?? [];
@@ -59,7 +78,9 @@ export function otherZone(r: Routine): boolean {
 }
 
 /** How the last run went, in a word; "" when nothing recorded tells. */
-const ENDED: Record<string, string> = { queued: "waiting", running: "running now", done: "done", failed: "failed", stopped: "stopped", interrupted: "interrupted" };
+const ENDED: Record<string, string> = { queued: "waiting", running: "running now", done: "done", failed: "failed", stopped: "stopped", interrupted: "interrupted", silent: "nothing to say" };
+/** What a routine's condition waits for, after its schedule. */
+export const CONDITIONS = { always: "Every run", idle: "When idle", clear: "No pending questions", check: "When a command's output changes" };
 /** The last run. Without one on record: when the schedule last came, which starts nothing if the routine has a condition. */
 export function lastRun(r: Routine): { text: string; failed: boolean } | null {
   if (r.last_run?.status === "skipped") return { text: `skipped ${when(r.last_run.at)}`, failed: true };
@@ -69,7 +90,7 @@ export function lastRun(r: Routine): { text: string; failed: boolean } | null {
   }
   return r.last_run_at && (r.condition ?? "always") === "always" ? { text: `last ${when(r.last_run_at)}`, failed: false } : null;
 }
-export const nextRun = (r: Routine) => (!r.enabled ? "paused" : r.next_run_at ? `next ${when(r.next_run_at)}` : r.next_run_at === null ? "no run in the next year" : null);
+export const nextRun = (r: Routine) => (r.once_at != null && (r.enabled || r.once_at < Date.now()) ? null : !r.enabled ? "paused" : r.next_run_at ? `next ${when(r.next_run_at)}` : r.next_run_at === null ? "no run in the next year" : null);
 
 /** What follows "Retry 2 of 10" while the harness waits to try again: " in 8s". */
 export const retryIn = (at: number | null | undefined, now: number) => (at && at > now ? ` in ${duration(Math.ceil((at - now) / 1000) * 1000)}` : "");

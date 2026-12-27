@@ -4,7 +4,7 @@
   import { onMount } from "svelte";
   import { store, groupTasks, activity } from "../lib/store.svelte.ts";
   import { HARNESS_NAMES, WAITS_WHY, costText, duration, modelName, money, tokens, when } from "../lib/format.ts";
-  import { cronWords, lastRun, nextRun, otherZone, retryIn } from "../lib/cron.ts";
+  import { lastRun, nextRun, retryIn, scheduleWords } from "../lib/cron.ts";
   import { md } from "../lib/md.ts";
   import type { Task } from "../lib/types.ts";
   import Avatar from "./Avatar.svelte";
@@ -164,10 +164,10 @@
             <ul class="task-list" aria-labelledby="d-routines">
               {#each store.details.routines as r (r.id)}
                 {@const sw = store.switching[r.id]}
-                {@const words = cronWords(r.cron)}
+                {@const words = scheduleWords(r)}
                 {@const last = lastRun(r)}
-                <li><Icon name="routine" /><button class="t-main routine-edit" type="button" onclick={() => routineEditor?.open(b.id, r)}><b>{r.name}</b><span class="routine-when" title={r.cron}>{#if words}{words}{otherZone(r) ? " (server time)" : ""}{:else}<code>{r.cron}</code>{/if}{#if nextRun(r)}{" · "}{nextRun(r)}{/if}{#if last}{" · "}<span class:bad={last.failed}>{last.text}</span>{/if}</span></button>
-                  {#if r.enabled && r.last_run?.status === "skipped"}<button type="button" class="btn-ghost sm run-now" aria-label="Run now: {r.name}" disabled={store.starting[r.id]} onclick={() => store.runSkipped(r.id)}><Icon name="play" /><span>Run now</span></button>{/if}
+                <li><Icon name="routine" /><button class="t-main routine-edit" type="button" onclick={() => routineEditor?.open(b.id, r)}><b>{r.name}</b><span class="routine-when" title={r.cron}>{#if words}{words}{:else}<code>{r.cron}</code>{/if}{#if nextRun(r)}{" · "}{nextRun(r)}{/if}{#if last}{" · "}<span class:bad={last.failed}>{last.text}</span>{/if}{#if r.check_error}<br /><span class="bad">{r.check_error.split("\n")[0].replace(/:$/, "")}</span>{/if}</span></button>
+                  {#if (r.enabled || r.once_at != null) && r.last_run?.status === "skipped"}<button type="button" class="btn-ghost sm run-now" aria-label="Run now: {r.name}" disabled={store.starting[r.id]} onclick={() => store.runSkipped(r.id)}><Icon name="play" /><span>Run now</span></button>{/if}
                   <input type="checkbox" role="switch" checked={sw ? sw.to : r.enabled} aria-label="{r.name}{sw ? ': checking…' : ''}" title={sw ? "Checking…" : r.enabled ? "Pause" : "Resume"}
                     aria-disabled={!!sw} class:unknown={!!sw} onclick={(e) => { e.preventDefault(); if (!sw) store.switchRoutine(r.id); }} /></li>
               {/each}

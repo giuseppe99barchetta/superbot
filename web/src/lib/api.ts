@@ -135,7 +135,8 @@ export const patchBot = (bot: string, body: BotPatch) => api("PATCH", `/api/bots
 export const deleteBot = (bot: string) => api("DELETE", `/api/bots/${q(bot)}`);
 export const getModels = (harness: string) => api<Model[]>("GET", `/api/harnesses/${q(harness)}/models`);
 export const getRoutines = (bot: string) => get<Routine[]>(`/api/bots/${q(bot)}/routines`);
-export type RoutineDraft = Pick<Routine, "name" | "cron" | "instruction" | "condition" | "catch_up">;
+/** `at`: the only time it runs, on the server's clock ("2026-12-29T18:06"), instead of `cron`. */
+export type RoutineDraft = Pick<Routine, "name" | "instruction" | "condition" | "catch_up" | "once" | "quiet" | "clean"> & { cron?: string; at?: string; check?: string };
 export const patchRoutine = (id: string, body: Partial<RoutineDraft & { enabled: boolean }>) => api("PATCH", `/api/routines/${q(id)}`, body);
 export const createRoutine = (bot: string, body: RoutineDraft) => api<Routine>("POST", `/api/bots/${q(bot)}/routines`, body);
 /** "Run now" on a skipped run. */
@@ -144,14 +145,14 @@ export const deleteRoutine = (id: string) => api("DELETE", `/api/routines/${q(id
 export interface Webhook { id: string; label: string; hint: string; signed: boolean; createdAt: number; lastUsedAt: number | null; lastStatus: string | null }
 /** The answer to create and rotate: `token` and `secret` come once, never again. */
 export type NewWebhook = Webhook & { path: string; token: string; secret?: string };
-export interface RoutineRun { id: number; origin: "cron" | "webhook" | "test" | "skipped"; webhookId: string | null; status: string; at: number; bytes: number; signed: boolean; delivery: string | null }
+export interface RoutineRun { id: number; origin: "cron" | "webhook" | "test" | "check" | "skipped"; webhookId: string | null; status: string; at: number; bytes: number; signed: boolean; delivery: string | null }
 export const getWebhooks = (routine: string) => get<Webhook[]>(`/api/routines/${q(routine)}/webhooks`);
 export const createWebhook = (routine: string, body: { label: string; signed: boolean }) => api<NewWebhook>("POST", `/api/routines/${q(routine)}/webhooks`, body);
 export const rotateWebhook = (id: string) => api<NewWebhook>("POST", `/api/webhooks/${q(id)}/rotate`);
 export const revokeWebhook = (id: string) => api("DELETE", `/api/webhooks/${q(id)}`);
 export const testRoutine = (routine: string, payload: string) => api<{ status: string; run: number }>("POST", `/api/routines/${q(routine)}/test`, { payload });
 export const getRoutineRuns = (routine: string) => get<RoutineRun[]>(`/api/routines/${q(routine)}/runs?limit=10`);
-export const previewRoutine = (cron: string) => get<{ runs: number[] }>(`/api/routines/preview?cron=${q(cron)}`);
+export const previewRoutine = (by: "cron" | "at", value: string) => get<{ runs: number[] }>(`/api/routines/preview?${by}=${q(value)}`);
 /** One Bot's tasks, or everyone's (`since` in ms, for the dashboard). */
 export const getTasks = (bot: string | null, since?: number) =>
   get<Task[]>(bot ? `/api/tasks?bot=${q(bot)}` : `/api/tasks?all=1${since != null ? `&since=${since}` : ""}`);

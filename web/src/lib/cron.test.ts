@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cronWords, lastRun, nextRun, otherZone, retryIn, simpleCron } from "./cron.ts";
+import { cronWords, lastRun, nextRun, otherZone, retryIn, scheduleWords, serverAt, simpleCron } from "./cron.ts";
 import { when } from "./format.ts";
 import type { Routine } from "./types.ts";
 
@@ -56,6 +56,19 @@ test("nextRun: today, tomorrow, paused, never, older server", () => {
   assert.equal(otherZone(r({ next_run_at: +t })), false);
   assert.equal(otherZone(r({ next_run_at: +t + 3 * 3_600_000 })), true);
   assert.equal(otherZone(r({ cron: "*/5 * * * *", next_run_at: +t })), false);
+});
+test("a routine that runs once: its time in words, and as the server's clock has it", () => {
+  const d = new Date(); d.setMonth(d.getMonth() + 1, 15); d.setHours(18, 6, 0, 0);
+  const once = (at: Date, o: Partial<Routine> = {}) => r({ once: true, once_at: +at, next_run_at: +at, cron: `${at.getMinutes()} ${at.getHours()} ${at.getDate()} ${at.getMonth() + 1} *`, ...o });
+  assert.match(scheduleWords(once(d))!, new RegExp(`^Once, .*15.* at ${clock(18, 6)}$`));
+  assert.equal(nextRun(once(d)), null, "said already");
+  assert.equal(nextRun(once(d, { enabled: false, next_run_at: null })), "paused");
+  assert.equal(nextRun(once(new Date(Date.now() - 60_000), { enabled: false, next_run_at: null })), null, "it ran");
+  assert.equal(serverAt(once(new Date(2027, 0, 4, 9, 5))), "2027-01-04T09:05");
+  // New Year's Eve there, New Year's Day here.
+  assert.equal(serverAt(r({ once_at: +new Date(2027, 0, 1, 2, 0), cron: "0 23 31 12 *" })), "2026-12-31T23:00");
+  assert.equal(scheduleWords(r({})), `Every day at ${clock(9)}`);
+  assert.equal(lastRun(r({ last_run: { at: 1, status: "silent" } }))!.text, `last ${when(1)}: nothing to say`);
 });
 test("retryIn: whole seconds left, then nothing", () => {
   assert.equal(retryIn(8_000, 0), " in 8s");

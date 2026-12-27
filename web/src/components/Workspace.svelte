@@ -1,7 +1,7 @@
 <script lang="ts">
   import { store, whenBack } from "../lib/store.svelte.ts";
   import { getRoutines } from "../lib/api.ts";
-  import { cronWords, otherZone } from "../lib/cron.ts";
+  import { CONDITIONS, scheduleWords } from "../lib/cron.ts";
   import { plural } from "../lib/format.ts";
   import type { Routine } from "../lib/types.ts";
   import type { Resource } from "../lib/workspace.ts";
@@ -98,7 +98,7 @@
           <button class="btn" onclick={()=>editor.open(bot,undefined,true)}><Icon name="chart"/> Schedule report</button>
         </div>
         {#each routines ?? [] as r (r.id)}
-          <button class="line" onclick={()=>editor.open(bot,r)}><Icon name="routine"/><strong>{r.name}</strong><span title={r.cron}>{cronWords(r.cron) ?? r.cron}{otherZone(r) ? " (server time)" : ""}</span> · {r.condition==="idle"?"When idle":r.condition==="clear"?"No pending questions":"Every run"} · {r.enabled?"On":"Paused"}</button>
+          <button class="line" onclick={()=>editor.open(bot,r)}><Icon name="routine"/><strong>{r.name}</strong><span title={r.cron}>{scheduleWords(r) ?? r.cron}</span>{#if r.once_at==null}{" · "}{CONDITIONS[r.condition ?? "always"]}{/if}{#if r.check_error}{" · "}<span class="bad">the command doesn't work</span>{/if} · {r.enabled?"On":r.once_at!=null&&r.once_at<Date.now()?"Over":"Paused"}</button>
         {:else}{#if routines}<p>No scheduled workflows for this Bot.</p>{/if}{/each}
         {#if project}
           <div class="tools"><select aria-label="Workflow project" value={project.id} onchange={e=>{store.lastProject=e.currentTarget.value;}}>{#each store.openProjects as p (p.id)}<option value={p.id}>{p.name}</option>{/each}</select></div>
@@ -110,6 +110,7 @@
 </main>
 <RoutineEditor bind:this={editor} onchanged={()=>refresh++}/>
 <style>
+  .line .bad { color:var(--fail-ink); }
   nav { display:flex; gap:20px; margin:0 24px 18px; border-bottom:1px solid var(--line); overflow:auto; flex:none; }
   nav button { white-space:nowrap; padding:10px 0; color:var(--fg-dim); border-bottom:2px solid transparent; }
   nav button[aria-current] { color:var(--fg); border-color:var(--signal); }
