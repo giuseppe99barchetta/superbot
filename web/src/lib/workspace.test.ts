@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { Message } from "./types.ts";
-import { aboutPage, bringBack, attachments, branchContext, canRunHtml, codeBlocks, fileUrl, hasScripts, importNews, joinDraft, oldProjects, parseAttachments, plainText, splitDraft, staticHtml, viewKind, withoutFiles, type Imported } from "./workspace.ts";
+import { aboutPage, bringBack, attachments, branchContext, canRunHtml, codeBlocks, fileUrl, hasScripts, importNews, isLive, joinDraft, oldProjects, parseAttachments, plainText, splitDraft, staticHtml, viewKind, withoutFiles, type Imported } from "./workspace.ts";
 
 test("branches end at the selected message and include at most twenty turns", () => {
   const history = Array.from({length: 30}, (_, id) => ({id, role:"user", text:"turn "+id} as Message));
@@ -177,4 +179,20 @@ test("a draft about a page: one line for it, once, with the files; the words of 
   assert.equal(splitDraft(aboutPage(back, page, bringBack(3))).text, "Bring back version 3 of this page.\n\nand make it blue");
   assert.equal(splitDraft(aboutPage(back, other)).text, "and make it blue", "not a version of another page");
   assert.equal(plainText(line), "energy / today");
+});
+
+test("a live page has something of our own format, and no other script", () => {
+  const logic = `<script type="text/logic">let online = 1; page.on = (e) => page.html("a", "<b onclick=x>")</script>`;
+  for (const yes of [logic, `<script type='text/logic'>for(;;);`, `<input data-filter="t">`, `<input placeholder="a > b" data-filter=t>`, `<select class=x data-filter="t">`, `<table><th scope=col data-sort>Price`]) assert.equal(isLive(yes), true, yes);
+  // A page of before stays as it was: also one whose own scripts use the same names.
+  for (const no of ["<h1>Hi</h1>", `<th data-sort>A<script>sort()</script>`, `<input data-filter=t oninput="go()">`, `${logic}<script>x</script>`, `<script src=a.js></script>${logic}`, "<p>use data-sort</p>", "<th>A</th> data-sort", `<script type="text/logical">x</script>`]) assert.equal(isLive(no), false, no);
+  const t = performance.now(); for (const s of ['<script type="text/logic">', "<input", "<input data-filter ", "<th ", " on", " onaaaa"]) isLive(s.repeat(5e5 / s.length)); assert.ok(performance.now() - t < 1500, "a hostile one doesn't hold up the app");
+});
+
+test("the policy in live.html allows its one script, by its hash; server/src/main.rs has the same", () => {
+  const html = readFileSync(new URL("../../public/live.html", import.meta.url), "utf8"), scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  assert.equal(scripts.length, 1);
+  const policy = `default-src 'none'; script-src 'sha256-${createHash("sha256").update(scripts[0][1]).digest("base64")}'; worker-src blob:; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'`;
+  assert.ok(html.includes(`<meta http-equiv="Content-Security-Policy" content="${policy}">`), `in live.html: ${policy}`);
+  assert.ok(readFileSync(new URL("../../../server/src/main.rs", import.meta.url), "utf8").includes(`"${policy}; frame-ancestors 'self'; sandbox allow-scripts"`), "in main.rs");
 });

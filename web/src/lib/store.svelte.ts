@@ -129,6 +129,7 @@ export class Store {
   #metAuto = 0; // the last one told to have started by itself: its turns, or a reconnection, don't tell it again
   meetingRev = $state(0); // +1 when one may have changed: the window reads again
   office = $state(false); // the Office is on: a setting of the server
+  livePages = $state(false); // live pages start when they open: a setting of the server
   feeder = $state.raw<{ at: number | null } | null>(null); // the cats' feeder and its last meal; null: none is connected
   staff = $state(0); // how many people of each Bot are always in it; 0: only who works
   doing = $state<Record<number, Doing>>({}); // run (message or task) -> what it does now
@@ -1666,9 +1667,10 @@ export class Store {
   };
   loadNight = () => this.read(this.fetchNight);
   fetchOffice = async () => { this.#setOffice(await api.getState()); };
-  #setOffice({ office, staff, feeder }: { office?: boolean; staff?: number; feeder?: { at: number | null } | null }) {
+  #setOffice({ office, staff, feeder, livePages }: { office?: boolean; livePages?: boolean; staff?: number; feeder?: { at: number | null } | null }) {
     const on = (this.office = !!office);
     this.staff = staff ?? 0;
+    this.livePages = !!livePages;
     this.feeder = feeder ?? null;
     if (!on && this.view === "office") this.go("bridge"); // turned off elsewhere while it was on show
   }

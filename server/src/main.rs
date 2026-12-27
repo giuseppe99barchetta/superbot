@@ -557,6 +557,8 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 // Web app: web/dist (built by `npm --prefix web run build`), embedded in the binary. Set WEB_DIR to serve from disk while editing it.
 
 const FRAME_POLICY: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts";
+/// The policy written in live.html, with the hash of its one script, and what a page can't say of itself. Change that script: the web tests give the new hash.
+const LIVE_POLICY: &str = "default-src 'none'; script-src 'sha256-yqqvqQRQPNdZpHwlRzirUwdJj7LHqaZIbNBi/rBmiTk='; worker-src blob:; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts";
 
 async fn web(uri: axum::http::Uri, headers: axum::http::HeaderMap) -> Response {
     let (file, body): (&str, &'static [u8]) = match uri.path() {
@@ -571,6 +573,7 @@ async fn web(uri: axum::http::Uri, headers: axum::http::HeaderMap) -> Response {
         "/apple-touch-icon.png" => ("apple-touch-icon.png", include_bytes!("../../web/dist/apple-touch-icon.png")),
         "/font.woff2" => ("font.woff2", include_bytes!("../../web/dist/font.woff2")),
         "/frame.html" => ("frame.html", include_bytes!("../../web/dist/frame.html")),
+        "/live.html" => ("live.html", include_bytes!("../../web/dist/live.html")),
         "/lab" => ("lab.html", include_bytes!("../../web/dist/lab.html")), // viewport test page, see web/public/lab.html
         _ => return (StatusCode::NOT_FOUND, "Not found").into_response(),
     };
@@ -595,6 +598,8 @@ async fn web(uri: axum::http::Uri, headers: axum::http::HeaderMap) -> Response {
         "sw.js" => &[("service-worker-allowed", "/")],
         // Runs a Bot's page: no network, no origin (ADR 0041). On the 304 too.
         "frame.html" => &[("content-security-policy", FRAME_POLICY), ("connection-allowlist", "()")],
+        // Shows a Bot's live page: only our script, and no network (ADR 0043).
+        "live.html" => &[("content-security-policy", LIVE_POLICY), ("connection-allowlist", "()")],
         _ => &[],
     };
     let more = AppendHeaders(more.to_vec());
@@ -638,6 +643,7 @@ async fn state(State(app): State<AppState>, Extension(User(user)): Extension<Use
         "meeting": app.meeting().filter(|_| user).map(|m| json!({ "id": m.id, "turn": m.turn, "turns": m.turns, "auto": m.auto })),
         "office": settings::get(&app.db, "office") == 1,
         "staff": settings::staff(&app.db),
+        "livePages": settings::get(&app.db, "live_pages") == 1,
         "feeder": app.db.feeder().filter(|_| user),
         "voice": user && stt::command().is_some(),
     }))

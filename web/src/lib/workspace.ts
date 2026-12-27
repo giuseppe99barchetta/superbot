@@ -143,6 +143,13 @@ export const staticHtml = (content: string) => `<!doctype html><meta http-equiv=
 const HARMLESS: Record<string, string> = { link: "<basefont", iframe: "<iframe srcdoc/", frame: "<frame src/" };
 /** Has it anything to run: a script, or an `onclick` and the like? A guess on the text; wrong, it only shows a button too many. */
 export const hasScripts = (content: string) => /<script[\s/>]|[\s"'/]on[a-z]{3,}\s*=/i.test(content);
+/** The logic of a live page, as the Bots are told to write it. */
+const LOGIC = /<script\s+type=["']?text\/logic["']?\s*>/i;
+/** A live page (ADR 0043): it has a logic, a filter or an order in our own format, and no other script. With one, it is a page like the others. */
+export function isLive(content: string) {
+  const [first, ...rest] = content.split(LOGIC), html = first + rest.map((r) => { const end = r.search(/<\/script/i); return end < 0 ? "" : r.slice(end + 9); }).join("");
+  return (rest.length > 0 || /<(input|select|th)\b[^<]*?\sdata-(filter|sort)\b/i.test(html)) && !hasScripts(html);
+}
 /** Where "Run scripts" is offered: browsers that can take the network away from a page. The frame checks it again (public/frame.html). Not in the
  *  desktop app: its shell opens addresses in the browser, a way out. No `userAgentData` (Safari, Firefox, plain HTTP): no. */
 export function canRunHtml() {

@@ -29,7 +29,7 @@ const fn saved(key: &'static str, default: i64, min: i64, max: i64) -> Setting {
     Setting { key, env: None, default, min, max, bool: false }
 }
 
-pub const ALL: [Setting; 38] = [
+pub const ALL: [Setting; 39] = [
     // 0 = automatic: only the machine's room counts (load.rs). A number is a cap on top of it.
     int0("max_workers", "MAX_WORKERS", 0, 6),
     int0("max_workers_per_bot", "MAX_WORKERS_PER_BOT", 0, 4),
@@ -79,6 +79,8 @@ pub const ALL: [Setting; 38] = [
     flag("office", 0),
     // Everybody a Bot may have at work is always in the Office, each with a name and a look of its own.
     flag("office_staff", 0),
+    // Live pages (ADR 0043) start by themselves when they open. Off: they are shown still, everywhere, at once.
+    flag("live_pages", 1),
     // Meetings that start by themselves (meeting.rs, ADR 0036), off unless the user turns them on: before big or important work, and when work is stuck.
     flag("meeting_auto", 0),
     flag("meeting_before", 1),

@@ -74,10 +74,10 @@ jobs:
           sudo apt-get install -y bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --unshare-all --cap-drop ALL --ro-bind / / true
-      - name: Browser for the e2e tests
+      - name: Browsers for the e2e tests (WebKit for live-real)
         run: |
           npm install --prefix "$RUNNER_TEMP/e2e" --ignore-scripts --no-audit --no-fund playwright@1.66.1 axe-core@4.14.1
-          "$RUNNER_TEMP/e2e/node_modules/.bin/playwright" install --with-deps chromium
+          "$RUNNER_TEMP/e2e/node_modules/.bin/playwright" install --with-deps chromium webkit
       - name: e2e tests
         env:
           PART: ${{ matrix.part }}

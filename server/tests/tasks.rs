@@ -3392,7 +3392,7 @@ fn settings_are_for_the_logged_in_user_only() {
 fn a_saved_setting_wins_over_the_env_until_removed() {
     let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("MAX_WORKERS", "5")]);
     let v = s.json("GET", "/api/settings", Value::Null);
-    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("context_profiles"), json!("prompt_updates"), json!("live_notes"), json!("parallel_after"), json!("push_approval"), json!("push_reply"), json!("push_failed"), json!("push_done"), json!("backup_hours"), json!("backup_keep"), json!("backup_attachments"), json!("compact_tokens"), json!("night_mode"), json!("night_from"), json!("night_to"), json!("night_reserve_5h"), json!("night_reserve_week"), json!("night_jobs"), json!("night_minutes"), json!("night_budget"), json!("night_commit"), json!("night_report"), json!("guard_mode"), json!("office"), json!("office_staff"), json!("meeting_auto"), json!("meeting_before"), json!("meeting_stuck"), json!("meeting_auto_day"), json!("meeting_auto_gap"), json!("meeting_wait")]);
+    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("context_profiles"), json!("prompt_updates"), json!("live_notes"), json!("parallel_after"), json!("push_approval"), json!("push_reply"), json!("push_failed"), json!("push_done"), json!("backup_hours"), json!("backup_keep"), json!("backup_attachments"), json!("compact_tokens"), json!("night_mode"), json!("night_from"), json!("night_to"), json!("night_reserve_5h"), json!("night_reserve_week"), json!("night_jobs"), json!("night_minutes"), json!("night_budget"), json!("night_commit"), json!("night_report"), json!("guard_mode"), json!("office"), json!("office_staff"), json!("live_pages"), json!("meeting_auto"), json!("meeting_before"), json!("meeting_stuck"), json!("meeting_auto_day"), json!("meeting_auto_gap"), json!("meeting_wait")]);
     assert_eq!(setting(&s, "session_days"), json!({ "key": "session_days", "value": 30, "source": "default", "default": 30, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "session_idle_days"), json!({ "key": "session_idle_days", "value": 7, "source": "default", "default": 7, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "max_workers"), json!({ "key": "max_workers", "value": 5, "source": "env", "default": 5, "min": 0, "max": 6, "type": "int" }));
@@ -3407,6 +3407,9 @@ fn a_saved_setting_wins_over_the_env_until_removed() {
     assert_eq!(s.json("GET", "/api/state", Value::Null)["office"], json!(false), "off until it is turned on");
     s.json("PUT", "/api/settings", json!({ "office": true }));
     assert_eq!(s.json("GET", "/api/state", Value::Null)["office"], json!(true));
+    assert_eq!(s.json("GET", "/api/state", Value::Null)["livePages"], json!(true), "on until it is turned off");
+    s.json("PUT", "/api/settings", json!({ "live_pages": false }));
+    assert_eq!(s.json("GET", "/api/state", Value::Null)["livePages"], json!(false));
     let staff = |v: Value| { s.json("PUT", "/api/settings", v); s.json("GET", "/api/state", Value::Null)["staff"].clone() };
     assert_eq!((staff(json!({ "max_workers_per_bot": 2 })), staff(json!({ "office_staff": true }))), (json!(0), json!(2)), "off until it is turned on, then as many as may work");
     assert_eq!((staff(json!({ "max_workers_per_bot": 4 })), staff(json!({ "max_workers_per_bot": 0 }))), (json!(4), json!(3)), "at once, with no restart; automatic is 3");
@@ -3885,7 +3888,7 @@ fn web_files_are_the_built_app_with_an_etag_that_answers_304() {
         (String::from_utf8_lossy(&res[..at]).to_ascii_lowercase(), res[at + 4..].to_vec())
     };
     let header = |head: &str, name: &str| head.lines().find_map(|l| l.strip_prefix(name).map(|v| v.trim().to_string()));
-    for (path, file) in [("/", "index.html"), ("/app.js", "app.js"), ("/styles.css", "styles.css"), ("/frame.html", "frame.html")] {
+    for (path, file) in [("/", "index.html"), ("/app.js", "app.js"), ("/styles.css", "styles.css"), ("/frame.html", "frame.html"), ("/live.html", "live.html")] {
         let (head, body) = raw(path, "");
         assert!(head.starts_with("http/1.0 200") || head.starts_with("http/1.1 200"), "{path}: {head}");
         assert_eq!(body, std::fs::read(format!("{}/../web/dist/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap(), "{path} is web/dist/{file}");
@@ -3893,13 +3896,19 @@ fn web_files_are_the_built_app_with_an_etag_that_answers_304() {
         let tag = header(&head, "etag:").expect("etag");
         let (again, body) = raw(path, &format!("If-None-Match: {tag}\r\n"));
         assert!(again.contains(" 304 ") && body.is_empty(), "{path} with its ETag: {again}");
-        // Without these a Bot's page with scripts has the network, or the app's origin (ADR 0041). Only that file has them.
+        // Without these a Bot's page with scripts has the network, or the app's origin (ADR 0041, 0043). Only those two files have them.
         for head in [&head, &again] {
-            let frame = path == "/frame.html";
+            let frame = path == "/frame.html" || path == "/live.html";
             assert_eq!(header(head, "connection-allowlist:").as_deref(), frame.then_some("()"), "{path}: {head}");
             let policy = header(head, "content-security-policy:");
             assert_eq!(policy.is_some(), frame, "{path}: {head}");
             assert!(policy.is_none_or(|p| p.starts_with("default-src 'none';") && p.ends_with("frame-ancestors 'self'; sandbox allow-scripts")), "{path}: {head}");
+        }
+        // live.html says its policy by itself too, for a proxy that drops the header: the two are one.
+        if path == "/live.html" {
+            let text = std::fs::read_to_string(format!("{}/../web/dist/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+            let own = text.split("Policy\" content=\"").nth(1).unwrap().split('"').next().unwrap();
+            assert_eq!(header(&head, "content-security-policy:"), Some(format!("{own}; frame-ancestors 'self'; sandbox allow-scripts").to_ascii_lowercase()));
         }
         assert!(raw(path, "If-None-Match: \"other\"\r\n").0.contains(" 200 "), "{path} with another ETag");
     }
@@ -5765,7 +5774,7 @@ fn a_context_profile_limits_what_claude_loads_and_tells_the_bot() {
     assert!(chat.contains("--tools Bash,Read,WebFetch,WebSearch --strict-mcp-config --disable-slash-commands"), "{chat}");
     // The Bot's session already has its first instructions: the limit reaches it as an update, like any rule.
     assert!(s.raw_runs(&b)[1].contains("Your tools are limited to: Bash, Read, WebFetch, WebSearch"), "{}", s.raw_runs(&b)[1]);
-    assert_eq!(s.json("PUT", "/api/settings", json!({ "context_profiles": false }))["settings"].as_array().unwrap().len(), 38);
+    assert_eq!(s.json("PUT", "/api/settings", json!({ "context_profiles": false }))["settings"].as_array().unwrap().len(), 39);
     assert!(!run("three").contains("--tools"));
     assert_eq!(s.json("PATCH", &format!("/api/bots/{b}"), json!({ "profile": "full" }))["profile"], Value::Null);
 }

@@ -268,7 +268,7 @@
         <label for="set-motion"><b>Animations</b><span>Bots move while they work. Off also when your system asks for less motion.</span></label>
         <input type="checkbox" role="switch" id="set-motion" checked={store.motion} onchange={(e) => store.setMotion(e.currentTarget.checked)} />
       </div>
-      {#if store.password}{@render serverPart(office)}{/if}
+      {#if store.password}{@render serverPart(office)}{@render livePages()}{/if}
       {#if !store.phone}
         <details class="shortcuts">
           <summary>Keyboard shortcuts</summary>
@@ -486,6 +486,14 @@
     <input type="checkbox" role="switch" id="set-office_staff" checked={!!full.value} disabled={!s.value} onchange={(e) => save(full, e.currentTarget.checked, e.currentTarget)} />
   </div>{/if}
   {#if s?.value}<Feeder />{/if}
+{/snippet}
+
+{#snippet livePages()}
+  {@const s = setting("live_pages")}
+  {#if s}<div class="field-switch">
+    <label for="set-live_pages"><b>Live pages</b><span>A Bot's page with filters and calculations works as soon as it opens, on every device. It has no network. Off: it is only shown.</span>{@render note(s)}</label>
+    <input type="checkbox" role="switch" id="set-live_pages" checked={!!s.value} onchange={(e) => save(s, e.currentTarget.checked, e.currentTarget)} />
+  </div>{/if}
 {/snippet}
 
 {#snippet night()}<Night active={store.settingsOpen && shown("night")} {setting} {save} {note} {steps} />{/snippet}

@@ -24,4 +24,4 @@ A chart or a table with a filter needs scripts. The page is written by a Bot, pe
 ## Limits
 
 - `web/e2e/html-real.mjs` tries the ways out against a real botd. If a new Chromium fails it, take the button away.
-- Tried on Chromium only.
+- Tried on Chromium only. For filters and calculations on every device: live pages, ADR 0043.

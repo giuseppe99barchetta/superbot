@@ -308,6 +308,7 @@ export interface StateResponse {
   voice?: boolean; // the server can write down what you say; an older server leaves it out
   office?: boolean; // the Office is on (Settings); an older server leaves it out
   staff?: number; // how many people of each Bot are always in it, 0: only who works; an older server leaves it out
+  livePages?: boolean; // a live page starts when it opens (Settings, ADR 0043); an older server leaves it out
   feeder?: { at: number | null } | null; // the feeder of the Office's cats and its last meal (ms), null: none is connected; an older server leaves it out
   meeting?: MeetingAt | null; // the one at work; an older server leaves it out
 }
