@@ -187,9 +187,9 @@ export class Store {
   meetingOpen = $state(false); // the Meeting window
   meetingId = $state<number | null>(null); // the one it shows; null: the form
   meetingDraft = $state<{ question: string; material: string; bots: string[] }>({ question: "", material: "", bots: [] }); // kept when the window closes
-  /** The one at work if none is named, else the form. */
   /** A thing to do on its way to a Bot: the window that asks is open (PendingList), nothing is sent yet. */
   giving = $state.raw<{ item: PendingItem; to: string | null } | null>(null);
+  /** The one at work if none is named, else the form. */
   openMeeting(id = this.meeting?.id ?? null) { this.meetingId = id; this.meetingOpen = true; }
   fromBrowser = $state<string[]>([]); // what became of the projects this browser kept
   /** Past requests that worked in a folder just chosen, to add only if the user says so. `again`: the project changed since. */

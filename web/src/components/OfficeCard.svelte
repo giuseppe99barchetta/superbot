@@ -290,8 +290,8 @@
             pile={{ off: offline || (!!c.approval && !store.password), ready: () => !hold.on, send: (k) => answer(c, k, c.botId), dismiss: () => store.dismissCard(c.botId, c.id) }} />{:else}<p class="dim">Nobody waits for you.</p>{/each}
           {#if !store.password && store.cards.some((c) => c.approval)}<p class="dim">{TELEGRAM}</p>{/if}
           <p class="sr-only" role="status">{said}</p></div>
-        <!-- What is over the list may have just gone: the second of a double tap must not land on Do. -->
-        <div class="todo" onclickcapture={(e) => { if (hold.on) { e.preventDefault(); e.stopPropagation(); } }}><PendingList few={5} items={store.pending?.items ?? []} grants={[]} other={0} now={d.t} say={(t) => (said = t)} showAll={() => {}} /></div>
+        <!-- What is over the list may have just gone: the second of a double tap must not land on Do. Not in the window of "Give to…": nothing moves in there. -->
+        <div class="todo" onclickcapture={(e) => { if (hold.on && !(e.target as Element).closest("dialog")) { e.preventDefault(); e.stopPropagation(); } }}><PendingList few={5} items={store.pending?.items ?? []} grants={[]} other={0} now={d.t} say={(t) => (said = t)} showAll={() => {}} /></div>
         {@render bridge()}
         {#if cast}<OfficeLook bot={store.officeMe} save={(look) => store.setOfficeLook(look)} />{/if}
       {:else if thing.rows.length}<ul class="rows">{#each thing.rows as r, i (r.key)}<li>{#if r.task}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(r.task!))}>{r.what}</button>{:else}<b>{r.what}</b>{/if}<span class="dim">{r.more}</span>{#if r.thread != null}<button type="button" class="lnk dim" onclick={() => store.openCard(cardOf(r.thread!))}>Follow the request<span class="sr-only"> of {r.what}</span></button>{/if}
@@ -388,7 +388,7 @@
 </section>
 
 <style>
-  .of-card { position: absolute; top: 14px; right: 14px; width: min(340px, calc(100% - 28px)); max-height: calc(100% - 28px); overflow: auto; overscroll-behavior: contain; border-radius: var(--r-lg); background: var(--bg-raised); box-shadow: var(--float); cursor: default; user-select: text; -webkit-user-select: text; touch-action: pan-y; scrollbar-width: thin; animation: card-in var(--motion-enter) var(--motion-ease-out); }
+  .of-card { position: absolute; top: 14px; right: 14px; width: min(340px, calc(100% - 28px)); max-height: calc(100% - 28px); overflow: auto; scroll-padding-top: 76px; /* its head stays on top of what gets the focus */ overscroll-behavior: contain; border-radius: var(--r-lg); background: var(--bg-raised); box-shadow: var(--float); cursor: default; user-select: text; -webkit-user-select: text; touch-action: pan-y; scrollbar-width: thin; animation: card-in var(--motion-enter) var(--motion-ease-out); }
   @keyframes card-in { from { opacity: 0; transform: translateY(var(--motion-shift)); } }
   header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 10px; padding: 14px 10px 10px 16px; background: var(--bg-raised); }
   canvas { width: 40px; height: 40px; image-rendering: pixelated; flex: none; } .pic { display: grid; flex: none; } header canvas { width: 48px; height: 48px; border-radius: var(--r-sm); background: var(--bg-sunken); }

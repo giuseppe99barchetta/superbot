@@ -64,6 +64,8 @@
   // ---- Give to…: from its button, or dropped on a Bot in the Office. Only the window's own button sends it ----
   const mouse = new MediaQuery("(hover: hover) and (pointer: fine)"), drags = $derived(!!few && mouse.current && !offline); // a finger scrolls the list
   $effect(() => () => { store.giving = null; });
+  /** The row it was opened from may have gone meanwhile, and the focus with it. */
+  function shut() { store.giving = null; void tick().then(() => { if (document.activeElement === document.body) focus(); }); }
   function lift(e: DragEvent, p: PendingItem) {
     if (!e.dataTransfer || off(`p${p.id}`)) return e.preventDefault();
     e.dataTransfer.setData(TODO, `${p.id}`); e.dataTransfer.effectAllowed = "copy";
@@ -143,7 +145,7 @@
       {/each}</ul></details>{/if}
     {#if other}<p class="br-other"><Icon name="clock" /><span>{other} to do in other projects</span><button type="button" class="btn" onclick={showAll}>Show all</button></p>{/if}
   {/if}
-  {#if store.giving}{#key store.giving}<GiveDialog {...store.giving} give={start} close={() => (store.giving = null)} />{/key}{/if}
+  {#if store.giving}{#key store.giving}<GiveDialog {...store.giving} give={start} close={shut} />{/key}{/if}
   <!-- A native popover: it closes with Esc and a tap outside, and gives the focus back. The date is only taken with its button: iOS fires `change` while its wheel turns. -->
   <div class="th-menu pd-later" id="pd-later" popover="auto" role="dialog" aria-label="Put off until" tabindex="-1" bind:this={menu} onbeforetoggle={place} ontoggle={(e) => { if (e.newState === "open") menu?.querySelector("button")?.focus(); }}>
     {#if at}
