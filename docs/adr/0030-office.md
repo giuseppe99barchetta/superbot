@@ -1,6 +1,6 @@
 # 0030: The Office
 
-Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot; what failed; how long; unread replies; follow a request; wall mode; meetings; dismissing what failed; one person for each job), 2026-12-26 (the "View" menu, the seasons, the sounds; the look of a person; the postcard; the milestones), 2026-12-27 (rules from what you judge). Status: proposed (prototype). Off by default.
+Date: 2026-12-24, amended 2026-12-25 (no longer read-only; things that tell something; several jobs of a Bot; what failed; how long; unread replies; follow a request; wall mode; meetings; dismissing what failed; one person for each job), 2026-12-26 (the "View" menu, the seasons, the sounds; the look of a person; the postcard; the milestones), 2026-12-27 (rules from what you judge; "This morning"). Status: proposed (prototype). Off by default.
 
 ## Context
 
@@ -112,6 +112,11 @@ The Bridge says who works on what, in rows and lines. A picture says it at a gla
 
 - **The queue can be told what to do** from the card of the board: "Move to top" (`POST /api/tasks/:id/top`, only the user) and "Cancel" before a job starts. Both do nothing to a job that has started meanwhile: they say so. What a job waits for moves up with it; what waits for it is cancelled with it, and the button says how many.
 - **Two more choices in the View menu, off until you turn them on, each for its device.** "Projects": a row with the projects at work; the one you tap keeps lit only who works on it, until the next tap, also looking back. "While you were away": after half an hour away or more, one card with what needs you, what failed and what was finished since you left. It uses the replay's data (ADR 0034), comes once for each absence, never over a card you opened, and not at all if nothing happened. No model is called.
+- **"This morning", on until you turn it off in the View menu, for its device** (2026-12-27): a stand-up without a meeting. The first time the Office is on show in a day, one card says what needs you, what stopped and why, and what was finished. Nobody goes to the table: nobody meets. No model is called, and no title or reason is in the scene, on a wall or on the postcard.
+  - **It begins where the last one ended**, so a weekend loses nothing: six days back at most, as the replay; a day back the first time. A day begins at 5, so who works late is still in the old one. After noon it is called "Today".
+  - **Stopped** is a failure (with the first line of its reason), a review that asked for a decision or for changes, and a job that can't start (no memory, no usage, no free slot). Not one that waits for the job before it, nor what went on: a Retry, or the fixes the review asked for, unless they were cancelled. A failure dismissed in here is out.
+  - It takes the place of "While you were away" that time, never comes over a card you opened, and not if there is nothing to tell. A day whose data couldn't be read, or whose card couldn't be shown, isn't spent.
+  - Your desk's card has it all day, read again, from the same moment. From it you go to your desk, or to the replay of that time.
 
 - **The arcade is on only while somebody plays it** (2026-12-27): a Bot at rest that stands there. The game, "Firefly", is our own and only a picture that moves: it tells nothing about work, and brings no frame more than the office draws anyway. Its player's name hangs higher, clear of the screen. With less motion or low power it is a still picture.
 - **Cats, off until you turn them on in the View menu, each for its device** (2026-12-26). Two, with their cushions and their bowls in the home lab. They eat only when a real feeder gave a meal.

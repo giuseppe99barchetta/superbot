@@ -103,7 +103,7 @@ async function scene([w, h], scheme) {
 }
 /** The same meeting in the Office (ADR 0030): what the real server tells is enough to see who is at the table and who speaks. */
 async function office() {
-  const W = await world(), c = await br.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "dark", reducedMotion: "reduce" }), p = await c.newPage(), errors = []; p.setDefaultTimeout(15000); p.on("pageerror", (e) => errors.push(String(e)));
+  const W = await world(), c = await br.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "dark", reducedMotion: "reduce" }), p = await c.newPage(), errors = []; await c.addInitScript(() => localStorage.setItem("officeMorning", "off")); p.setDefaultTimeout(15000); p.on("pageerror", (e) => errors.push(String(e)));
   const st = (name, want) => p.locator(`.office .bot[data-st="${want}"]`).filter({ has: p.locator(".nm", { hasText: name }) }).waitFor(), table = p.locator('li[data-thing="#meeting"] .tag'), says = (text) => table.filter({ hasText: text }).waitFor({ state: "attached" });
   try {
     await W.call("PUT", "/api/settings", { office: true }); const bots = await W.get("/api/bots"), ids = ["Ann", "Ben"].map((n) => bots.find((b) => b.name === n).id);

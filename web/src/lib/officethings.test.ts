@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { at, jobs } from "./bridge.ts";
 import { hhmm } from "./format.ts";
-import { absence, due, eats, MEAL, milestones, system, things, tightest, trophy, type Around } from "./officethings.ts";
+import { absence, due, eats, MEAL, milestones, morning, newDay, system, things, tightest, trophy, type Around } from "./officethings.ts";
 import { byProject, type View } from "./office.ts";
 import { past } from "./replay.ts";
 import type { Bot, Health, Limits, Routine, Task } from "./types.ts";
@@ -119,4 +119,27 @@ test("the people of each project: only those at work, by name", () => {
   const v = view(tasks, { people: bots, st: { a: {}, b: {} } } as unknown as Partial<View>), all = byProject(v, (j) => { const name = tasks.find((k) => k.id === j.task)?.project; return name ? { id: name, name } : null; });
   assert.deepEqual(all.map((x) => [x.name, [...x.who].sort()]), [["Alpha", ["a", "b"]], ["Zeta", ["a"]]]);
   assert.deepEqual(byProject(v, (j) => ({ id: j.bot, name: "Same" })).map((x) => [x.id, x.name, [...x.who]]), [["a", "Same", ["a"]], ["b", "Same", ["b"]]], "two with the same name stay two");
+});
+
+test("this morning: what waits for you, what stands still and why, what was finished", () => {
+  const over = (id: number, ago: number, o: Partial<Task> = {}) => task({ id, status: "done", title: `Job ${id}`, startedAt: T - ago - H, finishedAt: T - ago, ...o }), v = (code: string, note = "Which one?\nMORE") => ({ verdict: { code, note } });
+  const tasks = [over(1, H), over(2, H, { bot: "gone" }), over(3, 9 * H),
+    over(4, 2 * H, { status: "failed", error: "It timed out\nMORE" }), over(5, 3 * H, { status: "failed", dismissed: true }), over(6, 3 * H, { status: "failed" }), over(7, 2 * H, { status: "interrupted", error: null }), // 6 went again as 8
+    over(8, H / 2, { continues: 6 }), over(9, H, { bot: "b", after: 1, ...v("blocked") }), over(10, 5 * H, { bot: "b", after: 3, ...v("changes") }), over(11, 4 * H, { continues: 3 }), // 11 are the fixes 10 asked for
+    task({ id: 12, title: null }), task({ id: 13, after: 14 }), task({ id: 14, status: "running", startedAt: T - H }), task({ id: 15, waitsWhy: "memory" }), task({ id: 16, bot: "gone" })];
+  const p = past({ id: "morning", name: "", from: T - 8 * H, to: T }, tasks, { runs: [{ bot: "b", run: 77, from: T - 2 * H, to: T - H - 1, costUsd: null, thread: null, failed: true }], cards: [], activity: [] }), w = view(tasks);
+  w.d.now.open.push({ id: 50, bot: "b", kind: "question", title: "Blue or red?", at: T - H, answer: null, thread: 1 });
+  const a = morning(p, w);
+  assert.equal(a.from, T - 8 * H);
+  assert.deepEqual(a.groups.map((g) => [g.name, g.rows.map((r) => [r.what, r.why].filter((x) => x !== undefined).join(": "))]), [["Needs you", ["Blue or red?"]],
+    ["Stopped", ["Job 9: Asked for a decision: Which one?", "In its chat: Failed", "Job 4: Failed: It timed out", "Job 7: Failed", "Task #12: Not started: waiting for a free slot or folder", "Job: Not started: waiting for free memory"]],
+    ["Finished", ["Job 8", "Job 1", "Job 11", "Job 10"]]]);
+  assert.ok(!/SECRET|MORE/.test(JSON.stringify(a)));
+  const again = (o: Partial<Task>) => morning(past(p.of, [tasks[3], over(20, H, { continues: 4, ...o })], { runs: [], cards: [], activity: [] }), view([])).groups.find((g) => g.name === "Stopped")?.rows.map((r) => r.task);
+  assert.deepEqual([again({}), again({ status: "cancelled" }), again({ status: "failed" })], [undefined, [4], [20]], "it went on only if what goes on with it wasn't cancelled");
+  assert.deepEqual(morning(past(p.of, [], { runs: [], cards: [], activity: [] }), view()).groups, [], "nothing at all");
+});
+test("a new day begins at 5: who works late is still in the old one", () => {
+  const h = (d: number, h: number) => new Date(2026, 11, d, h).getTime();
+  assert.deepEqual([newDay(undefined, T), newDay(h(22, 23), h(23, 1)), newDay(h(22, 23), h(23, 5)), newDay(h(23, 5), h(23, 23)), newDay(h(20, 9), T)], [true, false, true, false, true]);
 });

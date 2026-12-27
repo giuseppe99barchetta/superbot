@@ -4,14 +4,14 @@
   import { onMount, untrack } from "svelte";
   import { store } from "../lib/store.svelte.ts";
   import { getPast } from "../lib/api.ts";
-  import { before, office, PACE, past, periods, type Past } from "../lib/replay.ts";
+  import { before, office, PACE, past, periods, type Past, type Period } from "../lib/replay.ts";
   import type { View } from "../lib/office.ts";
   import type { Bot } from "../lib/types.ts";
   import { dayTime, hhmm } from "../lib/format.ts";
   import Icon from "./Icon.svelte";
 
-  let { bots, still, live, view = $bindable(null), playing = $bindable(false) }: { bots: Bot[]; /** No walking: slower, from one moment to the next. */ still: boolean; live: () => void; view?: View | null; playing?: boolean } = $props();
-  const list = periods(Date.now(), store.awayFrom);
+  let { bots, still, live, first: start, view = $bindable(null), playing = $bindable(false) }: { bots: Bot[]; /** No walking: slower, from one moment to the next. */ still: boolean; live: () => void; /** What to begin with, if not with the first of the list. */ first?: Period; view?: View | null; playing?: boolean } = $props();
+  const list = untrack(() => [...(start ? [start] : []), ...periods(Date.now(), store.awayFrom)]);
   let id = $state(list[0].id), p = $state.raw<Past | null>(null), t = $state(0), walk = $state(false), phase = $state<"reading" | "failed" | "">("reading"), said = $state("");
   let team: { all: Bot[]; shown: Bot[] } = { all: [], shown: [] }, seq = 0, play = $state<HTMLButtonElement>();
   async function load() {

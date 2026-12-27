@@ -35,7 +35,7 @@ db.close();
 
 ok((await fetch(`${url}/api/deliveries`, { headers: { authorization: "Bearer nope" } })).status === 401, "not logged in: refused");
 const page = async (o) => {
-  const c = await br.newContext({ ...o, serviceWorkers: "block" }), p = await c.newPage(); p.setDefaultTimeout(10000); p.on("pageerror", (e) => errors.push(String(e))); p.asked = []; p.on("request", (r) => { if (r.url().includes("/api/deliveries")) p.asked.push(r.url()); });
+  const c = await br.newContext({ ...o, serviceWorkers: "block" }), p = await c.newPage(); await c.addInitScript(() => localStorage.setItem("officeMorning", "off")); p.setDefaultTimeout(10000); p.on("pageerror", (e) => errors.push(String(e))); p.asked = []; p.on("request", (r) => { if (r.url().includes("/api/deliveries")) p.asked.push(r.url()); });
   p.lost = []; p.on("response", (r) => { if (r.status() === 404 && r.url().includes("/files?")) p.lost.push(r.url()); });
   await p.goto(url); await p.locator("#login-password").fill(PASS); await p.locator("button.go").click(); await p.locator(".nav-item").first().waitFor(); return p;
 };

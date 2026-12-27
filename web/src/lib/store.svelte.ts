@@ -44,6 +44,11 @@ const ls = {
   get(k: string): string | null { try { return localStorage.getItem(k); } catch { return null; } },
   set(k: string, v: string | null) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* not kept */ } },
 };
+/** undefined: never, or a clock that was ahead. */
+function stoodOf(v: string | null): { from: number; at: number } | undefined {
+  const [from, at] = (v ?? "").split(" ").map(Number);
+  return from > 0 && from <= at && at <= Date.now() ? { from, at } : undefined;
+}
 /** Of this tab only: another window may stay on another view. */
 const tab = {
   get(): string | null { try { return sessionStorage.getItem("view"); } catch { return null; } },
@@ -435,6 +440,11 @@ export class Store {
   setOfficeTree(on: boolean) { this.officeTree = on; ls.set("officeTree", on ? null : "off"); }
   officeAway = $state(ls.get("officeAway") === "on");
   setOfficeAway(on: boolean) { this.officeAway = on; ls.set("officeAway", on ? "on" : null); if (this.awayLost) { this.awayLost = false; this.awayTold = null; } }
+  officeMorning = $state(ls.get("officeMorning") !== "off");
+  setOfficeMorning(on: boolean) { this.officeMorning = on; ls.set("officeMorning", on ? null : "off"); }
+  /** The last "This morning" here: from when it told, and when it was first shown. The next one begins there. */
+  stood = $state.raw(stoodOf(ls.get("officeStood")));
+  setStood(from: number, at: number) { this.stood = { from, at }; ls.set("officeStood", `${from} ${at}`); }
   officeProjects = $state(ls.get("officeProjects") === "on");
   setOfficeProjects(on: boolean) { this.officeProjects = on; ls.set("officeProjects", on ? "on" : null); }
   officeCats = $state(ls.get("officeCats") === "on");

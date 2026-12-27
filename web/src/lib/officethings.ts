@@ -1,5 +1,6 @@
 // What the things in the Office say (ADR 0030), as plain functions of (data, time): no DOM, no timer, no request. What isn't known is
 // said to be unknown, never guessed. `alert`: something is wrong, so its label shows by itself; a quiet thing is mute.
+import type { Job } from "./bridge.ts";
 import type { Data, View } from "./office.ts";
 import type { ThingId } from "./officemap.ts";
 import type { Past } from "./replay.ts";
@@ -31,9 +32,11 @@ export function inOrder(queued: Task[]): Task[] {
   while (left.length) out.push(...left.splice(Math.max(0, left.findIndex((k) => !left.some((x) => x.id === k.after))), 1));
   return out;
 }
+/** What a job waits for, if that isn't over. */
+const ahead = (k: Task, d: Data) => d.tasks.find((x) => x.id === (k.waitsFor === undefined ? k.after : k.waitsFor) && (x.status === "queued" || x.status === "running"));
 /** Why a job waits. */
 export function waits(k: Task, d: Data): string {
-  const bot = d.bots.find((b) => b.id === k.bot), first = d.tasks.find((x) => x.id === (k.waitsFor === undefined ? k.after : k.waitsFor) && (x.status === "queued" || x.status === "running")), until = d.paused[k.harness ?? bot?.harness ?? ""] ?? 0;
+  const bot = d.bots.find((b) => b.id === k.bot), first = ahead(k, d), until = d.paused[k.harness ?? bot?.harness ?? ""] ?? 0;
   return first ? `after ${first.title || `task #${first.id}`}` : k.waitsWhy ? cut(WAITS_WHY[k.waitsWhy]) : until > d.t ? `out of usage until ${hhmm(until)}` : d.now.t === null ? "waiting for a free slot or folder" : "waiting"; // the server doesn't tell which; looking back, not even that is known
 }
 /** Who comes next and why it waits. */
@@ -142,11 +145,40 @@ const desk = ({ name, asks }: NonNullable<Around["you"]>): Thing => ({ id: "#you
 /** At most ten: the feeder only with the cats on, the parcel only when there is one. Looking back only what is kept is there: the queue and what was finished. */
 export const things = (v: View, a: Around): Thing[] => (v.past ? [queue(v.d, true), done(v, true)] : [...(a.you ? [desk(a.you)] : []), queue(v.d, a.board), quota(v.d, a.limits), system(a.health), next(v.d, a.plans), backup(a.health, v.d.t), done(v, a.board), meeting(v.d, a.meeting), ...parcel(a.update), ...cats(v.d, a.cats)]);
 
-export interface Absence { from: number; groups: { name: string; /** `task`: it opens it, else its Bot's card. */ rows: { key: string | number; bot: string; what: string; more: string; task: number | null }[] }[] }
+export interface Absence { from: number; groups: { name: string; /** `task`: it opens it, else its Bot's card. */ rows: { key: string | number; bot: string; what: string; more: string; /** Why it stands still. */ why?: string; task: number | null }[] }[] }
+type Row = Absence["groups"][number]["rows"][number];
+/** What both cards have: who is on show, what needs you now, and what ended in the period. */
+function told(p: Past, v: View) {
+  const shown = (x: { bot: string }) => v.bots.some((b) => b.id === x.bot), who = (id: string, at: number) => `${named(v.d, id)}, ${clock(at, v.d.t)}`;
+  const asks: Row[] = v.d.now.open.filter(shown).map((c) => ({ key: c.id, bot: c.bot, what: c.title, more: who(c.bot, c.at), task: null }));
+  const ended = (st: "done" | "fail") => p.jobs.filter((j) => j.st === st && j.end! > p.of.from && j.end! <= p.of.to && !j.dismissed && shown(j) && (st === "fail" || j.task !== null)).sort((a, b) => b.end! - a.end!);
+  return { shown, asks, ended, row: (j: Job): Row => ({ key: j.key, bot: j.bot, what: j.title, more: who(j.bot, j.end!), task: j.task }) };
+}
 /** While you were away: what waits for you now, what failed and what was finished. null: nothing of that. */
 export function absence(p: Past, v: View): Absence | null {
-  const shown = (x: { bot: string }) => v.bots.some((b) => b.id === x.bot), who = (id: string, at: number) => `${named(v.d, id)}, ${clock(at, v.d.t)}`;
-  const ended = (st: "done" | "fail") => p.jobs.filter((j) => j.st === st && j.end! > p.of.from && j.end! <= p.of.to && !j.dismissed && shown(j) && (st === "fail" || j.task !== null)).sort((a, b) => b.end! - a.end!).map((j) => ({ key: j.key, bot: j.bot, what: j.title, more: who(j.bot, j.end!), task: j.task }));
-  const groups = [{ name: "Needs you", rows: v.d.now.open.filter(shown).map((c) => ({ key: c.id, bot: c.bot, what: c.title, more: who(c.bot, c.at), task: null })) }, { name: "Failed", rows: ended("fail") }, { name: "Finished", rows: ended("done") }].filter((g) => g.rows.length);
+  const { asks, ended, row } = told(p, v);
+  const groups = [{ name: "Needs you", rows: asks }, { name: "Failed", rows: ended("fail").map(row) }, { name: "Finished", rows: ended("done").map(row) }].filter((g) => g.rows.length);
   return groups.length ? { from: p.of.from, groups } : null;
+}
+
+/** What a review said that stops the work. */
+export const VERDICT: Record<string, string> = { changes: "asked for changes", blocked: "asked for a decision" };
+/** The day of a stand-up begins at 5: who works late is still in the old one. */
+export const newDay = (last: number | undefined, now: number) => last === undefined || new Date(last - 5 * 3_600_000).toDateString() !== new Date(now - 5 * 3_600_000).toDateString();
+/** What its card is called at that time. */
+export const morningName = (t: number) => (new Date(t).getHours() < 12 ? "This morning" : "Today");
+/** This morning: what waits for you now, what stands still and why, and what was finished. What went wrong and went on (a Retry, the fixes a review asked for)
+ *  isn't still; a job that only waits for the one before it isn't either. */
+export function morning(p: Past, v: View): Absence {
+  const { shown, asks, ended, row } = told(p, v), by = new Map([...p.tasks, ...v.d.tasks].map((k) => [k.id, k])), first = (s: string) => s.trim().split("\n")[0];
+  const root = (id: number): number => { const up = by.get(id)?.continues; return up != null && up < id ? root(up) : id; };
+  const wentOn = (id: number, ...of: number[]) => { const roots = of.map(root); return [...by.values()].some((x) => x.id > id && x.continues != null && x.status !== "cancelled" && roots.includes(root(x.id))); };
+  const why = (j: Job) => {
+    const k = by.get(j.task ?? 0), back = VERDICT[k?.verdict?.code ?? ""];
+    if (j.st === "fail") return k && wentOn(k.id, k.id) ? "" : `Failed${j.error ? `: ${first(j.error)}` : ""}`;
+    return k && back && !wentOn(k.id, k.id, k.after ?? k.id) ? `${back.charAt(0).toUpperCase()}${back.slice(1)}${k.verdict!.note ? `: ${first(k.verdict!.note)}` : ""}` : "";
+  };
+  const done = ended("done"), still = [...ended("fail"), ...done].sort((a, b) => b.end! - a.end!).map((j): Row => ({ ...row(j), why: why(j) })).filter((r) => r.why), keys = new Set(still.map((r) => r.key));
+  const queue = inOrder(v.d.tasks.filter((k) => k.status === "queued" && shown(k) && !ahead(k, v.d))).map((k): Row => ({ key: `t${k.id}`, bot: k.bot, what: k.title || `Task #${k.id}`, more: named(v.d, k.bot), why: `Not started: ${waits(k, v.d)}`, task: k.id })); // no title: its text is the prompt, and that stays out of here
+  return { from: p.of.from, groups: [{ name: "Needs you", rows: asks }, { name: "Stopped", rows: [...still, ...queue] }, { name: "Finished", rows: done.filter((j) => !keys.has(j.key)).map(row) }].filter((g) => g.rows.length) };
 }

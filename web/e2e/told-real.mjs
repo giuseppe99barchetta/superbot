@@ -47,7 +47,7 @@ ok(await within(20_000, async () => (await bot("busy")).working && (await bot("w
 
 const br = await chromium.launch(), PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 }, wide = (width) => ({ viewport: { width, height: 800 } });
 async function open(n, o = PHONE, init) {
-  const c = await br.newContext({ ...o, serviceWorkers: "block" }); if (init) await c.addInitScript(init);
+  const c = await br.newContext({ ...o, serviceWorkers: "block" }); await c.addInitScript(() => localStorage.setItem("officeMorning", "off")); if (init) await c.addInitScript(init);
   const p = await c.newPage(); p.setDefaultTimeout(12_000); await p.goto(n.base, { timeout: 30_000 }); await p.locator("input[type=password]").fill(PASS); await p.locator(".go").click(); await p.locator(".bot-row").first().waitFor(); await sleep(400); return p;
 }
 const shot = (p, name) => shots && p.screenshot({ path: path.join(shots, `${name}.png`) }), nav = (p, t) => p.locator(".nav-item", { hasText: t }).click(), row = (p, id) => p.locator(`.bot-row[data-id="${id}"]`).click();

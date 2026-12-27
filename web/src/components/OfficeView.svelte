@@ -22,7 +22,7 @@
   function go(act: () => void) { pop?.hidePopover(); act(); }
 </script>
 
-{#snippet item(icon: "links" | "users" | "battery" | "star" | "bell" | "folder" | "clock" | "cat", id: string, label: string, note: string, on: boolean, set: (on: boolean) => void, off = false)}
+{#snippet item(icon: "links" | "users" | "battery" | "star" | "bell" | "folder" | "clock" | "sun" | "cat", id: string, label: string, note: string, on: boolean, set: (on: boolean) => void, off = false)}
   <label class:off><Icon name={icon} /><span><span id="ofv-{id}">{label}</span>{#if note}<small id="ofv-{id}-d">{note}</small>{/if}</span>
     <input type="checkbox" role="switch" aria-labelledby="ofv-{id}" aria-describedby={note ? `ofv-${id}-d` : undefined} checked={on} disabled={off} onchange={(e) => set(e.currentTarget.checked)} /></label>
 {/snippet}
@@ -36,6 +36,7 @@
   {@render item("links", "lines", "Lines between Bots", "", lines, (on) => (lines = on))}
   {@render item("users", "names", "Names and roles", "The label under each Bot", store.officeNames, (on) => store.setOfficeNames(on))}
   {@render item("folder", "projects", "Projects", "Tap one: only who works on it stays lit", store.officeProjects, (on) => store.setOfficeProjects(on))}
+  {@render item("sun", "morning", "This morning", "Once a day: what waits for you, what stopped and what is done", store.officeMorning, (on) => store.setOfficeMorning(on))}
   {@render item("clock", "away", "While you were away", "What ended and what waits for you, when you come back", store.officeAway, (on) => store.setOfficeAway(on))}
   {@render item("battery", "power", "Low power", still ? "Animations are off on this device" : "Moves only when something changes", still || saving, (on) => (saving = on), still)}
   {@render item("star", "tree", "Seasonal decorations", about(t), store.officeTree, (on) => store.setOfficeTree(on))}

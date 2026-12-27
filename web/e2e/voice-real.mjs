@@ -34,7 +34,7 @@ const bot = (name) => get("/api/bots").then((l) => l.find((b) => b.name === name
 const run = async (name, text) => { const b = await bot(name), m = await post(`/api/bots/${b.id}/messages`, { text }); await until(`${name} at work`, async () => (await bot(name)).run === m.id); return m.id; };
 const br = await chromium.launch({ args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", ...(WAV ? [`--use-file-for-fake-audio-capture=${WAV}`] : [])] }), errors = [];
 const page = async (o) => {
-  const c = await br.newContext({ ...o, serviceWorkers: "block" }), p = await c.newPage(); p.setDefaultTimeout(10000); p.on("pageerror", (e) => errors.push(String(e)));
+  const c = await br.newContext({ ...o, serviceWorkers: "block" }), p = await c.newPage(); await c.addInitScript(() => localStorage.setItem("officeMorning", "off")); p.setDefaultTimeout(10000); p.on("pageerror", (e) => errors.push(String(e)));
   p.sent = []; p.on("request", (r) => { if (r.method() === "POST" && /\/(messages|notes)$/.test(r.url())) p.sent.push(r.postData()); });
   await p.goto(url); await p.locator("#login-password").fill(PASS); await p.locator("button.go").click(); await p.locator(".nav-item").first().waitFor(); return p;
 };

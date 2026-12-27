@@ -7,9 +7,9 @@
   import { at, jobs, merge, type Job } from "../lib/bridge.ts";
   import { bubble, byProject, type AtWork, chatRuns, deptOf, failures, lasting, links, named, news, noteRun, passage, resting, staff, turned, urgent, wake, whose, type Body, type Crew, type Data, type Marks, type Status, type Talk, type View, STATES, unnamed } from "../lib/office.ts";
   import { season } from "../lib/officeseason.ts";
-  import { absence, due, eats, MEAL, things, tightest, trophy, type Update } from "../lib/officethings.ts";
+  import { absence, due, eats, MEAL, morning, newDay, things, tightest, trophy, type Update } from "../lib/officethings.ts";
   import { flow, threadOf } from "../lib/officeflow.ts";
-import { past, periods, type Past } from "../lib/replay.ts";
+import { past, periods, type Past, type Period } from "../lib/replay.ts";
   import { groups, TODO } from "../lib/pending.ts";
   import { health } from "../lib/health.svelte.ts";
   import { sign } from "../lib/officeart.ts";
@@ -17,6 +17,7 @@ import { past, periods, type Past } from "../lib/replay.ts";
   import { Camera, Stage } from "../lib/officestage.ts";
   import { Chime } from "../lib/officesound.ts";
   import { hhmm, shortly } from "../lib/format.ts";
+  import { clock as dated } from "../lib/limits.ts";
   import { getMeeting, getMeetings, getMilestones, getPast, getUpdate, getVersion } from "../lib/api.ts";
   import type { Bot, MeetingRow, Milestones } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
@@ -127,10 +128,31 @@ import { past, periods, type Past } from "../lib/replay.ts";
   const AWAY = "#away";
   let missed = $state.raw<Past | null>(null);
   const absent = $derived(missed && seen && !replay ? absence(missed, seen) : null);
-  const welcome = $derived(store.officeAway && !wall && !(store.phone && store.pane !== "main"));
+  const here = $derived(!wall && !(store.phone && store.pane !== "main")), welcome = $derived(store.officeAway && here);
+  // This morning: by itself the first time the Office is here in a day, from where the last one ended, and from your desk whenever you ask. It takes the place of that absence's card.
+  const MORNING = "#morning", DAY = 864e5;
+  let report = $state.raw<Past | null>(null), taking = $state<"reading" | "failed" | "">(""), begin = $state.raw<Period>(), takes = 0;
+  const stand = $derived(report && seen && !replay ? morning(report, seen) : null);
+  /** `asked`: from your desk, so its card is open while it is read. */
+  async function take(asked: boolean) {
+    const n = ++takes, to = Date.now(), old = store.stood, first = newDay(old?.at, to), from = Math.max((first ? old?.at : old?.from) ?? to - DAY, to - 6 * DAY); // /api/day gives a week at most
+    taking = "reading";
+    if (asked) { report = null; store.openCard(MORNING); }
+    try {
+      const of = { id: "morning", name: `Since ${dated(from, to)}`, from, to }, r = past(of, ...(await getPast(from, to)));
+      if (n !== takes) return;
+      taking = "";
+      if (!main || (asked ? store.peek !== MORNING : !here || !store.officeMorning || replay || document.hidden || store.peek)) return; // you went elsewhere while it was read: not shown yet
+      report = r;
+      if (first) store.setStood(from, to);
+      store.awayTold = store.awayFrom;
+      if (!asked && stand?.groups.length) store.openCard(MORNING);
+    } catch { if (n === takes) taking = "failed"; } // by itself it says nothing: it tries again the next time the Office is here
+  }
+  $effect(() => { if (here && store.officeMorning && !frozen && !replay) untrack(() => { if (!document.hidden && !store.peek && taking !== "reading" && newDay(store.stood?.at, Date.now())) void take(false); }); });
   $effect(() => {
     const from = store.awayFrom;
-    if (!welcome || frozen || replay || from === null || from === store.awayTold) return;
+    if (!welcome || frozen || replay || from === null || from === store.awayTold || (store.officeMorning && newDay(store.stood?.at, Date.now()))) return;
     store.awayTold = from;
     const [of] = periods(Date.now(), from);
     getPast(of.from, of.to).then((r) => {
@@ -140,7 +162,7 @@ import { past, periods, type Past } from "../lib/replay.ts";
       if (absent && !store.peek) store.openCard(AWAY);
     }, () => { if (!main || !welcome) store.awayTold = null; else store.awayLost = true; }); // not again by itself: the button in the head is still there
   });
-  const shown = $derived(!!view && !!store.peek && (store.peek === EVERYONE || (store.peek === AWAY && !!absent) || !!view.st[store.peek] || !!request || about.some((x) => x.id === store.peek)));
+  const shown = $derived(!!view && !!store.peek && (store.peek === EVERYONE || (store.peek === AWAY && !!absent) || (store.peek === MORNING && !replay) || !!view.st[store.peek] || !!request || about.some((x) => x.id === store.peek)));
   let asked = Date.now(); // at most once a minute: the server's clock may be behind this one, and would give the same time again
   $effect(() => { void clock; const t = Date.now(); if (!frozen && t - asked > 60_000 && (!store.plans || due(store.plans) < t - 5000)) { asked = t; void store.fetchPlans(); } });
   // The milestones: read when the Office opens, for the trophy, and each time the card of the bookcase does.
@@ -393,7 +415,7 @@ import { past, periods, type Past } from "../lib/replay.ts";
     <h1>Office</h1>
     {#if view?.past}<p class="of-past"><Icon name="retry" /><b>Replay</b><span>{view.past.name}</span></p>{/if}
     {#if view?.night}<p class="of-shift"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M5 0h4v1H7v1H6v1H5v5h1v1h1v1h5v1h-1v1H4v-1H3v-1H2V9H1V4h1V3h1V2h1V1h1z" /></svg><b>Night Shift</b><span>{view.night.title}</span></p>{/if}
-    {#if !replay}<button type="button" class="btn of-back" id="of-back" aria-label={store.awayFrom ? "While you were away" : "Replay"} title={store.awayFrom ? "While you were away" : "Replay the day"} disabled={!seen} onclick={() => (replay = true)}><Icon name="retry" /><span>{store.awayFrom ? "While you were away" : "Replay"}</span></button>{/if}
+    {#if !replay}<button type="button" class="btn of-back" id="of-back" aria-label={store.awayFrom ? "While you were away" : "Replay"} title={store.awayFrom ? "While you were away" : "Replay the day"} disabled={!seen} onclick={() => { begin = undefined; replay = true; }}><Icon name="retry" /><span>{store.awayFrom ? "While you were away" : "Replay"}</span></button>{/if}
     {#if seen && store.cards.length}<button type="button" class="btn of-need" onclick={() => { if (replay) toLive(); store.openCard("#you"); }}><span class="dot" aria-hidden="true"></span><span>{store.cards.length} need{store.cards.length === 1 ? "s" : ""} you{#if then}<span class="now">{" "}now</span>{/if}</span></button>{/if}
     {#if failed.length}<button type="button" class="btn of-need" title="Failed in the last 24 hours" onclick={() => next(fell)}><span class="dot" data-fail aria-hidden="true"></span><span>{failed.length} failed</span></button>{/if}
     {#if map?.kind === "wide"}{@render tools()}{/if}
@@ -435,9 +457,9 @@ import { past, periods, type Past } from "../lib/replay.ts";
       <p class="of-clock"><time>{time}</time></p>
       <button type="button" class="btn of-leave" id="of-leave">Leave wall mode<span>Esc, or a tap anywhere</span></button>
     {:else if map?.kind === "tall"}{@render tools()}{/if}
-    {#if store.peek && view && shown && !wall}{#key store.peek}<OfficeCard id={store.peek} {view} thing={about.find((x) => x.id === store.peek)} {request} away={store.peek === AWAY ? absent : null} replay={() => { store.closeSide(); replay = true; }} last={met?.m} miles={unread ? null : miles} />{/key}{/if}
+    {#if store.peek && view && shown && !wall}{#key store.peek}<OfficeCard id={store.peek} {view} thing={about.find((x) => x.id === store.peek)} {request} away={store.peek === AWAY ? absent : store.peek === MORNING ? stand : null} morning={{ state: taking, open: () => void take(true) }} replay={() => { begin = store.peek === MORNING ? report?.of : undefined; store.closeSide(); replay = true; }} last={met?.m} miles={unread ? null : miles} />{/key}{/if}
   </div>
-  {#if replay}<OfficeTime {bots} still={calm} live={toLive} bind:view={then} bind:playing />{/if}
+  {#if replay}<OfficeTime {bots} still={calm} live={toLive} first={begin} bind:view={then} bind:playing />{/if}
   <p class="sr-only" role="status">{said}</p>
   {#if posting}<OfficePostcard view={frozen || !store.board || !store.day ? null : seen} lost={offline || store.boardFailed || store.dayFailed} close={() => (posting = false)} />{/if}
 </main>

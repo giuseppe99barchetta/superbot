@@ -3,7 +3,7 @@
 import type { Job } from "./bridge.ts";
 import type { Task } from "./types.ts";
 import { jobState, STATES, type Data } from "./office.ts";
-import { inOrder, waits } from "./officethings.ts";
+import { inOrder, VERDICT, waits } from "./officethings.ts";
 import { duration, hhmm, shortly } from "./format.ts";
 
 export interface Step { key: string; bot: string; /** null: no task to open. */ task: number | null; what: string; more: string }
@@ -15,7 +15,6 @@ export const cardOf = (thread: number) => `#r${thread}`;
 export const threadOf = (id: string | null) => (id && /^#r\d+$/.test(id) ? +id.slice(2) : null);
 
 /** What a review said that stops the work; "" if it doesn't. */
-const VERDICT: Record<string, string> = { changes: "asked for changes", blocked: "asked for a decision" };
 const sentBack = (k: Task | undefined) => (k?.status === "done" && VERDICT[k.verdict?.code ?? ""]) || "";
 
 /** null: nothing of it is known. */

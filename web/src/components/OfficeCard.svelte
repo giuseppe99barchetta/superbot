@@ -8,13 +8,13 @@
 <script lang="ts">
   // The Office's card (ADR 0030): one Bot, one more person of it with its own job, or everyone as a list. Here you answer it, write to it, stop it and see its screen, with the
   // same parts and rules as the chat and the Bridge. Its own words never show what a Bot is writing, a command, a prompt or a path:
-  // only titles, times, numbers and the reason of a failure. The screen shows what it shows, so it is in here and never in the scene.
+  // only titles, times, numbers and the reason of a failure or of a stop. The screen shows what it shows, so it is in here and never in the scene.
   import { tick, untrack } from "svelte";
   import type { Attachment } from "svelte/attachments";
   import { store, EVERYONE } from "../lib/store.svelte.ts";
   import { cancelQueued, getLoad, getUsage, patchBot, retryTask, topTask } from "../lib/api.ts";
   import { move } from "../lib/motion.ts";
-  import { duration, HARNESS_NAMES, hhmm, modelName, shortly, tokens } from "../lib/format.ts";
+  import { duration, HARNESS_NAMES, hhmm, modelName, plural, shortly, tokens } from "../lib/format.ts";
   import { midnight } from "../lib/today.ts";
   import { newName } from "../lib/names.ts";
   import { Hold } from "../lib/hold.svelte.ts";
@@ -22,7 +22,7 @@
   import { person, sign } from "../lib/officeart.ts";
   import { ROOMS } from "../lib/officemap.ts";
   import { POSE } from "../lib/officestage.ts";
-  import { milestones, system, type Absence, type Thing } from "../lib/officethings.ts";
+  import { milestones, morningName, system, type Absence, type Thing } from "../lib/officethings.ts";
   import { cardOf, flow, threadOf, type Flow, type Step } from "../lib/officeflow.ts";
   import { clock } from "../lib/limits.ts";
   import { groups } from "../lib/pending.ts";
@@ -44,7 +44,7 @@
   import SeeChanges from "./SeeChanges.svelte";
   import ScreenShot from "./ScreenShot.svelte";
 
-  let { id, view, thing: told, request, away, replay, last, miles }: { id: string; view: View; /** What it says, when it is about a thing. */ thing?: Thing; /** How it stands, when it is about a request. */ request?: Flow | null; /** What it says, when it is about your absence. */ away?: Absence | null; /** Looks back at it. */ replay: () => void; /** The meeting at work, or the last one. */ last?: MeetingRow | null; /** Of the bookcase. null: they couldn't be read. */ miles?: Milestones | null } = $props();
+  let { id, view, thing: told, request, away, morning, replay, last, miles }: { id: string; view: View; /** What it says, when it is about a thing. */ thing?: Thing; /** How it stands, when it is about a request. */ request?: Flow | null; /** What it says, when it is about your absence. */ away?: Absence | null; /** Its card is "This morning": how the read went, and how to read it. */ morning: { state: "reading" | "failed" | ""; open: () => void }; /** Looks back at it. */ replay: () => void; /** The meeting at work, or the last one. */ last?: MeetingRow | null; /** Of the bookcase. null: they couldn't be read. */ miles?: Milestones | null } = $props();
   const { d, bots, people, st } = $derived(view), gone = $derived(!!view.past); // looking back: what was, and nothing that acts
   const face = (b: Body): Attachment<HTMLCanvasElement> => (c) => {
     const s = st[b.id].st, g = c.getContext("2d")!;
@@ -114,9 +114,9 @@
   const unsent = $derived(b && !me?.of ? store.unsentNotes(b, d.now.bots[own]?.jobs ?? []) : []);
   // Buttons come under the finger when the card opens, a question comes or goes, a job starts or ends. A tap meant for what was
   // there before (the second of a double tap on the person) does nothing; a focus that was on what went away goes to the title.
-  const hold = new Hold(), acts = $derived([gone, ...cards.map((c) => c.id), ...jobs.map((j) => j.key), ...bad.map((j) => j.key), !!b?.unread, !!store.changesOf, says, fresh, ...(rules.of[own]?.rules.map((r) => r.id) ?? []), ...(thing?.id === "#queue" ? thing.rows.map((r) => r.key) : []), ...(id === "#you" ? [...store.oldest, ...(store.pending?.items.filter((p) => p.state === "open") ?? [])].map((x) => x.id) : [])].join()); // gone: back to now, Stop comes under the finger; so it does when the window of the changes closes
+  const hold = new Hold(), acts = $derived([gone, ...cards.map((c) => c.id), ...jobs.map((j) => j.key), ...bad.map((j) => j.key), !!b?.unread, !!store.changesOf, !!away, says, fresh, ...(rules.of[own]?.rules.map((r) => r.id) ?? []), ...(thing?.id === "#queue" ? thing.rows.map((r) => r.key) : []), ...(id === "#you" ? [...store.oldest, ...(store.pending?.items.filter((p) => p.state === "open") ?? [])].map((x) => x.id) : [])].join()); // gone: back to now, Stop comes under the finger; so it does when the window of the changes closes
   // Your desk: the way to the list, which starts under the questions.
-  const todos = $derived(id === "#you" ? groups(store.pending?.items ?? [], d.t).todo.length : 0);
+  const todos = $derived(id === "#you" || id === "#morning" ? groups(store.pending?.items ?? [], d.t).todo.length : 0);
   /** Only the card scrolls: `scrollIntoView` would take the whole office along. */
   function toList() {
     const h = document.getElementById("pd-h-todo"), card = h?.closest(".of-card");
@@ -318,7 +318,9 @@
         {#if l.length > 1}<div><button type="button" class="btn" title="Of every Bot, out of the Office. Their tasks and chats stay" aria-disabled={hold.on || clearing} disabled={offline} onclick={() => dismiss(l)}>Dismiss all {l.length} failed{id !== EVERYONE && l.some((j) => j.bot !== own) ? ", of every Bot" : ""}</button></div>{/if}
         {#if kept}<p class="bad" role="alert">Couldn't dismiss: {kept}</p>{/if}{/if}
 {/snippet}
-{#snippet bridge()}{#if whole}<div><button type="button" class="btn" onclick={whole[1]}>{whole[0]}</button></div>{/if}{/snippet}
+{#snippet bridge()}{#if whole}<div class:btns={id === "#you"}><button type="button" class="btn" onclick={whole[1]}>{whole[0]}</button>{#if id === "#you"}<button type="button" class="btn" disabled={offline} onclick={morning.open}><Icon name="sun" />{morningName(d.t)}</button>{/if}</div>{/if}{/snippet}
+{#snippet groupsOf(a: Absence)}{#each a.groups as g (g.name)}<div><h3>{g.name}: {g.rows.length}</h3><ul class="rows">{#each g.rows.slice(0, 5) as r (r.key)}<li><button type="button" class="lnk" aria-disabled={hold.on} onclick={() => { if (hold.on) return; if (r.task === null) store.openCard(r.bot); else move("view", () => store.openTask(r.task!)); }}>{r.what}</button><span class="dim">{r.more}</span>{#if r.why}<span class="why">{r.why}</span>{/if}</li>{/each}</ul>
+        {#if g.rows.length > 5}<p class="dim">And {g.rows.length - 5} more.</p>{/if}</div>{/each}{/snippet}
 {#snippet close()}<button type="button" class="btn-icon" aria-label="Close" onclick={() => store.closeSide()}><Icon name="close" /></button>{/snippet}
 
 <svelte:window onresize={keep} />
@@ -367,11 +369,18 @@
       {#if request.earlier}<p class="dim">And {request.earlier} more before.</p>{/if}
       {#if whole && !gone}<div><button type="button" class="btn" onclick={() => move("view", () => store.openThread(whole.id))}><Icon name="chat" />Open its chat</button></div>{/if}
     </div>
+  {:else if id === "#morning"}
+    <header><div><h2 id="card-t" tabindex="-1">{morningName(d.t)}</h2>{#if away}<p>Since {clock(away.from, d.t)}</p>{/if}</div>{@render close()}</header>
+    <div class="body">
+      {#if away}{@render groupsOf(away)}{#if !away.groups.length}<p class="dim">Nothing was finished, nothing stopped and nobody waits for you.</p>{/if}
+        {#if todos}<p class="dim">{plural(todos, "thing")} to do on your desk.</p>{/if}
+        <div class="btns"><button type="button" class="btn" aria-disabled={hold.on} onclick={() => { if (!hold.on) store.openCard("#you"); }}>Open your desk</button><button type="button" class="btn" aria-disabled={hold.on} onclick={() => { if (!hold.on) replay(); }}><Icon name="retry" />Replay it</button></div>
+      {:else}<p class="dim" role="status">{morning.state === "failed" ? "It couldn't be read." : "Reading what happened"}</p>{#if morning.state === "failed"}<div><button type="button" class="btn" disabled={offline} onclick={() => { document.getElementById("card-t")?.focus({ preventScroll: true }); morning.open(); }}>Try again</button></div>{/if}{/if}
+    </div>
   {:else if away}
     <header><div><h2 id="card-t" tabindex="-1">While you were away</h2><p>Since {clock(away.from, d.t)}</p></div>{@render close()}</header>
     <div class="body">
-      {#each away.groups as g (g.name)}<div><h3>{g.name}: {g.rows.length}</h3><ul class="rows">{#each g.rows.slice(0, 5) as r (r.key)}<li><button type="button" class="lnk" aria-disabled={hold.on} onclick={() => { if (hold.on) return; if (r.task === null) store.openCard(r.bot); else move("view", () => store.openTask(r.task!)); }}>{r.what}</button><span class="dim">{r.more}</span></li>{/each}</ul>
-        {#if g.rows.length > 5}<p class="dim">And {g.rows.length - 5} more.</p>{/if}</div>{/each}
+      {@render groupsOf(away)}
       <div><button type="button" class="btn" onclick={replay}><Icon name="retry" />Replay it</button></div>
     </div>
   {:else if b && me}
@@ -462,7 +471,7 @@
   .acts { gap: 10px; } .acts h3 { margin: 4px 0 0; overflow-wrap: anywhere; } .acts :global(.ask) { margin: 0; padding: 14px; } .acts :global(.ask-opts .opt) { flex: 1 1 auto; } .acts :global(.btn-ghost:disabled), .acts :global(:is(.btn, .opt):disabled) { opacity: .45; cursor: default; }
   dl { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 7px 12px; font-size: var(--t-sm); } dt, .dim, .past :is(time, .r) { color: var(--fg-dim); } dd { margin: 0; overflow-wrap: anywhere; }
   .nick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } .nick label { flex: 1 0 100%; font-size: var(--t-sm); font-weight: var(--w-semi); } .nick .input { flex: 1; min-width: 0; } .nick .input[aria-invalid="true"] { border-color: var(--fail-ink); } .nick p { flex: 1 0 100%; margin: 0; overflow-wrap: anywhere; } .bad { font-size: var(--t-sm); color: var(--fail-ink); }
-  .rows { display: grid; gap: 12px; } .rows li { display: grid; gap: 2px; overflow-wrap: anywhere; } .rows b { font-weight: var(--w-semi); } .rows .btns { grid-column: 1; margin-top: 4px; } .rows :is(.btn, .btn-ghost):disabled { opacity: .45; cursor: default; } .several { margin-bottom: -6px; } .acts p.does { margin-top: -8px; }
+  .body > .btns { grid-column: 1; } .why { font-size: var(--t-sm); } .rows { display: grid; gap: 12px; } .rows li { display: grid; gap: 2px; overflow-wrap: anywhere; } .rows b { font-weight: var(--w-semi); } .rows .btns { grid-column: 1; margin-top: 4px; } .rows :is(.btn, .btn-ghost):disabled { opacity: .45; cursor: default; } .several { margin-bottom: -6px; } .acts p.does { margin-top: -8px; }
   .all-dv { margin-top: 10px; } .body > .next { margin-bottom: -6px; padding-top: 14px; border-top: 1px solid var(--line); }
   .todo { padding-top: 14px; border-top: 1px solid var(--line); } .todo :global(h3) { margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); } .body h3 .num, .todo :global(.dim) { color: var(--fg-dim); } .todo :global(.pd-b) { gap: 4px 2px; } .todo :global(.pd-b .btn-ghost) { padding-inline: 8px; } .todo :global(li[draggable="true"]) { cursor: grab; } .todo :global(h3 .num) { color: var(--fg-dim); }
   .steps li { display: grid; gap: 2px; font-size: var(--t-sm); overflow-wrap: anywhere; } .steps li + li { margin-top: 10px; } .steps li > div { display: flex; flex-wrap: wrap; column-gap: 8px; } .steps li > div > :first-child { font-weight: var(--w-semi); }
@@ -479,5 +488,5 @@
   /* A keyboard is open, or the phone lies on its side: the card takes what is left. */
   @container stage (max-width: 620px) and (max-height: 419.98px) { .of-card { inset: 0; width: 100%; max-height: 100%; border-radius: 0; animation: none; } }
   @media (max-width: 720px) { .nick .input { font-size: 16px; } } /* no zoom on iOS focus */
-  @media (pointer: coarse) { .acts :global(kbd) { display: none; } :is(.btn, .btn-ghost, .nick .input) { min-height: var(--tap); } .lnk { min-height: var(--tap); display: inline-flex; align-items: center; margin-block: -12px; } .rows:has(.dim.lnk) { gap: 24px; } .rows li:has(.dim.lnk), .steps li { gap: 5px; } .steps li + li { margin-top: 24px; } .steps li > div { display: contents; } .steps li .lnk { justify-self: start; } } /* one under the other: no target covers the next */
+  @media (pointer: coarse) { .acts :global(kbd) { display: none; } :is(.btn, .btn-ghost, .nick .input) { min-height: var(--tap); } .lnk { min-height: var(--tap); display: inline-flex; align-items: center; padding-block: 12px; margin-block: -12px; } /* the room for a finger is around the words: a title on two lines keeps clear of what is under it */ .rows:has(.dim.lnk) { gap: 24px; } .rows li:has(.dim.lnk), .steps li { gap: 5px; } .steps li + li { margin-top: 24px; } .steps li > div { display: contents; } .steps li .lnk { justify-self: start; } } /* one under the other: no target covers the next */
 </style>
