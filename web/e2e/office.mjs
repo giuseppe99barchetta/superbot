@@ -1011,7 +1011,6 @@ G.parcel = () => each(LOOKS, async ([vp, scheme]) => {
   ok((await box.innerText()).trim() === "Update available: 12 changes" && !(await lit(p)).length, `${n}: it is there, and mute`, await box.innerText()); ok((await drawn()) !== bare, `${n}: it is drawn`); await shot(p, `parcel-${vp.width}-${scheme}`);
   await box.click(); await c.waitFor(); await wait(500); const t = (await c.innerText()).replace(/\s+/g, " "); ok(t.includes("It waits for you to start it") && t.includes("change 0") && t.includes("change 9") && !t.includes("change 10") && t.includes("And 2 older"), `${n}: what it brings`, t); await axe(p, n); await shot(p, `parcel-card-${vp.width}-${scheme}`);
   w.armed = { commit: "abcdef1", count: 1, commits: commits.slice(3, 4) }; await p.keyboard.press("Escape"); await wait(200); await box.click(); await c.getByText("It installs as soon as no Bot is working").waitFor(); ok((await box.innerText()).trim() === "Update ready: 1 change", `${n}: read again when its card opens`); await p.keyboard.press("Escape");
-  if (vp === WIDE) { await p.locator("#of-back").click(); await p.locator(".of-past").waitFor(); await wait(400); ok(!(await box.count()), `${n}: not looking back`); await p.keyboard.press("Escape"); await box.waitFor(); }
   await box.click(); await c.getByRole("button", { name: "Open Updates" }).waitFor(); w.armed = undefined; w.phase = "installing"; await again(); await c.getByText("Being installed").waitFor(); w.fresh = { ...w.fresh, available: false, count: 0, commits: [] }; w.phase = "done"; await box.waitFor({ state: "detached" }); await wait(400); ok(!(await c.count()) && (await drawn()) === bare, `${n}: installed, it is gone and its card with it`);
   // The update ends between the two answers: the first tells of before, the second of after. With a newer one out, that stays.
   for (const left of [0, 1]) { w.fresh = { ...w.fresh, available: true, count: 2, commits: commits.slice(0, 2) }; w.phase = "installing"; let first = true; const both = /\/api\/(version|update)$/;
@@ -1021,6 +1020,8 @@ G.parcel = () => each(LOOKS, async ([vp, scheme]) => {
   w.fresh = { ...w.fresh, available: true, count: 2, commits: commits.slice(0, 2) }; w.phase = undefined; await again(); await box.waitFor();
   let failed = false; await p.route(/\/api\/version$/, (r) => { failed = true; return r.fulfill({ status: 503, contentType: "application/json", body: "{}" }); }); await again(); for (let i = 0; !failed && i < 150; i++) await wait(100); await wait(700);
   ok(failed && (await box.count()) === 1, `${n}: a 503 from the comparison keeps it`);
+  // Last: back to now, who rests may sit elsewhere, and the scene above is compared whole.
+  if (vp === WIDE) { await p.locator("#of-back").click(); await p.locator(".of-past").waitFor(); await wait(400); ok(!(await box.count()), `${n}: not looking back`); await p.keyboard.press("Escape"); await box.waitFor(); }
   await end(); });
 const want = (n) => !args.length || args.includes(n);
 await Promise.all(Object.keys(G).filter(want).map((n) => G[n]().catch((e) => ok(false, `${n} stopped`, String(e.stack).split("\n").slice(0, 4).join(" | "))))); await br.close(); if (want("cpu")) await cpu();
