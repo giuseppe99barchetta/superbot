@@ -61,12 +61,15 @@ export function createNav(env: Env) {
     if (!env.phone() || open.includes(d)) return;
     open.push(d);
     hist.pushState({ ...hist.state, dlg: open.length, base: undefined }, "");
-    d.addEventListener("close", () => { // on it, not on the document: one taken out of the page right after close() still gets here. Capture: before its own listeners
+    const closed = () => { // on it, not on the document: one taken out of the page right after close() still gets here. Capture: before its own listeners
+      if (d.open) return; // it comes late: the dialog is open again, with the same entry
+      d.removeEventListener("close", closed, true);
       const i = open.indexOf(d);
       if (i < 0) return;
       open.splice(i, 1);
       if (!waiting && spare()) { waiting = true; hist.back(); } // closed by the app or Esc, not by Back
-    }, { capture: true, once: true });
+    };
+    d.addEventListener("close", closed, true);
   }
 
   win.addEventListener("popstate", (e) => {

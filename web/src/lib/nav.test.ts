@@ -113,6 +113,18 @@ test("a dialog closed and taken out of the page at once gives its entry back", a
   assert.deepEqual(r.hist.state, { depth: 0 });
 });
 
+test("a dialog opened again before its late close arrives keeps its entry, and is still heard when it closes", async () => {
+  const r = rig(false); r.hist.pushState({ depth: 0 }, "");
+  const d = r.dialog(), late = () => d.dispatchEvent(new Event("close"));
+  d.open = true; r.nav.opened(d);
+  d.open = false; d.open = true; r.nav.opened(d); late(); await r.tick();
+  assert.deepEqual([r.hist.state.dlg, r.at()], [1, 2]);
+  d.open = false; late(); await r.tick();
+  assert.deepEqual([r.hist.state, r.at()], [{ depth: 0 }, 1]);
+  d.open = true; r.nav.opened(d); assert.equal(r.hist.state.dlg, 1); // and once more, from the start
+  d.open = false; late(); await r.tick(); assert.equal(r.at(), 1);
+});
+
 test("the iPhone app's history: same moves as the browser's, one popstate each, and kept over a reload", async () => {
   const kept = new Map<string, string>(), box = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) };
   const win = new EventTarget(), h = memoryHistory(win, box), seen: any[] = [];

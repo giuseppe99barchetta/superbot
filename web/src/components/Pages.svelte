@@ -54,7 +54,7 @@
   async function show(p: Page) {
     last = p; shown = p.versions[0]; seen = shown.n;
     await tick(); // opened with Close in it, which takes the focus
-    if (!dialog!.open) dialog!.showModal();
+    if (!dialog!.open) { dialog!.showModal(); dialog!.scrollTop = 0; } // on a low screen it starts at its title, though the focus is on Close below it
   }
   function pick(n: number) { shown = versions.find((v) => v.n === n); if (n === newest!.n) seen = n; }
   function latest() { pick(newest!.n); dialog?.querySelector<HTMLElement>("select, .close")?.focus(); }
