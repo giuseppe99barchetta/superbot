@@ -150,6 +150,7 @@ import { past, periods, type Past, type Period } from "../lib/replay.ts";
     } catch { if (n === takes) taking = "failed"; } // by itself it says nothing: it tries again the next time the Office is here
   }
   $effect(() => { if (here && store.officeMorning && !frozen && !replay) untrack(() => { if (!document.hidden && !store.peek && taking !== "reading" && newDay(store.stood?.at, Date.now())) void take(false); }); });
+  $effect(() => { if (!frozen && store.peek === MORNING && !report && !taking) untrack(() => void take(true)); }); // a phone's reload keeps the card, not what was read
   $effect(() => {
     const from = store.awayFrom;
     if (!welcome || frozen || replay || from === null || from === store.awayTold || (store.officeMorning && newDay(store.stood?.at, Date.now()))) return;
