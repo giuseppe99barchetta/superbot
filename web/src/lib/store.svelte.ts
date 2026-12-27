@@ -34,7 +34,7 @@ export type View = "chat" | "bridge" | "office" | "search" | "workspace";
 export type Part = "map" | "decide" | "tasks" | "day" | "pending";
 export type Pane = "list" | "main" | "panel"; // phone: the one pane on screen
 const PANES: Pane[] = ["list", "main", "panel"]; // by depth()
-export type Panel = "details" | "screen" | null; // the right-hand column
+export type Panel = "details" | "screen" | "page" | null; // the right-hand column
 export type Scheme = "light dark" | "light" | "dark";
 export type BotState = "wait" | "work" | "err" | "";
 export type Card = PendingCard & { botId: string };
@@ -807,17 +807,24 @@ export class Store {
   // On a phone one pane shows at a time. Each step in is a history entry, so the system's Back does what the
   // buttons do. Wide windows show everything and add no entries.
 
+  /** The page beside the chat, and the chat it was opened from. Opened again it is a new object: the panel then shows the newest version. */
+  pageOpen = $state.raw<{ id: number; name: string; chat: string } | null>(null);
+  /** When the user last wrote in that chat, by the server's clock: a version from after it may come in by itself. */
+  pageAsked = $state<number | null>(null);
+  /** The page covers the chat (not on a phone, where it is a pane of its own). */
+  pageOver = $state(false);
+
   isRead = (b: Bot) => !b.unread || (b.id === this.activeId && this.chatVisible());
-  chatVisible = () => this.view === "chat" && (!this.phone || this.pane === "main");
+  chatVisible = () => this.view === "chat" && (this.phone ? this.pane === "main" : !this.pageOver);
 
   goTo(level: number, panel: Panel = null) {
     if (level) this.pane = level === 1 ? "main" : "panel";
-    if (this.phone) nav.write(depth() < level, { depth: level, panel, view: this.view });
+    if (this.phone) nav.write(depth() < level, { depth: level, panel, view: this.view, page: this.pageOpen });
   }
 
   /** Phone: shows what the history entry says. True when the pane changed. */
   followHistory() {
-    const { depth: level = 0, panel = null, view: saved, task = null, thread = null, peek = null, usage = false, now = false, project = null, tab = "Projects", memory = null } = hist.state ?? {};
+    const { depth: level = 0, panel = null, view: saved, task = null, thread = null, peek = null, usage = false, now = false, project = null, tab = "Projects", memory = null, page = null } = hist.state ?? {};
     const view = ["team", "inbox", "tasks"].includes(saved) || (saved === "office" && !this.office) ? "bridge" : saved; // an entry from before there was one Bridge
     const was = this.pane;
     this.pane = PANES[level] ?? "panel";
@@ -832,8 +839,10 @@ export class Store {
     if (view === "bridge" && level === 1) { this.loadDay(); this.loadPending(); }
     if (panel !== "details" && this.panel === "details") this.hideDetails();
     if (panel !== "screen" && this.panel === "screen") this.hideScreen();
+    if (panel !== "page" && this.panel === "page") this.hidePage();
     if (panel === "details" && this.panel !== "details") this.showDetails();
     if (panel === "screen" && this.panel !== "screen") this.showScreen();
+    if (panel === "page" && page && this.pageOpen?.id !== page.id) this.showPage(page);
     setTimeout(() => this.markRead(), 300); // after the first frames of the pane: it re-checks that the chat is still shown
     return was !== this.pane;
   }
@@ -880,6 +889,7 @@ export class Store {
   go(view: View) {
     if (this.panel === "details") this.hideDetails();
     if (this.panel === "screen") this.hideScreen();
+    this.hidePage();
     this.view = view;
     this.peek = null; this.tasksSel = null; this.usageOpen = false; this.nowOpen = false;
     this.goTo(1);
@@ -923,6 +933,7 @@ export class Store {
     this.target = id && mid != null ? { bot: id, id: mid } : null;
     this.#toOpen = null;
     this.#setOnly(null);
+    if (this.pageOver) this.hidePage(); // or the chat would open under it
     this.view = "chat";
     this.goTo(1);
     this.open(id ?? null);
@@ -1203,6 +1214,7 @@ export class Store {
       // botd confirms with the queued message (202); anything else, e.g. a proxy's 200 login page, isn't a confirmation.
       const m = (await api.sendMessage(id, body, undefined, clientId, thread, project)) as Partial<Message> | null; // "//x" sends "/x" as written
       if (typeof m?.id !== "number" || m.botId !== id) throw new Error("no confirmation");
+      this.#asked(id, m.at ?? Date.now());
     } catch (err) {
       const s = status(err), refused = !!s && s < 500;
       // botd has this id with other words, file or thread: most likely another tab's try, but only the user can tell.
@@ -1349,7 +1361,8 @@ export class Store {
     delete d.error;
     d.clientId ??= newClientId();
     try {
-      await api.addNote(run, d.text.trim(), mode, d.clientId);
+      const note = await api.addNote(run, d.text.trim(), mode, d.clientId);
+      this.#asked(bot, note?.at ?? Date.now());
       delete this.noteDrafts[run];
       this.loadNotes(bot);
       return true;
@@ -1435,6 +1448,7 @@ export class Store {
   showDetails() {
     const id = this.activeId;
     if (this.panel === "screen") this.hideScreen(); // one right-hand panel at a time
+    this.hidePage();
     this.panel = "details";
     Object.assign(this.details, { bot: id, routines: null, usage: null });
     this.tasks = null;
@@ -1449,10 +1463,27 @@ export class Store {
   openDetails() { this.showDetails(); this.goTo(2, "details"); }
   closePanel = () => this.#closeOr(() => {
     if (this.panel === "screen") this.hideScreen();
+    else if (this.panel === "page") this.hidePage();
     else this.hideDetails();
     if (this.pane === "panel") this.pane = "main";
   });
   toggleDetails() { if (this.panel === "details") this.closePanel(); else this.openDetails(); }
+
+  // =================== A Bot's page, beside the chat ===================
+
+  showPage(page: NonNullable<Store["pageOpen"]>) {
+    if (this.panel === "details") this.hideDetails();
+    if (this.panel === "screen") this.hideScreen();
+    if (this.pageOpen?.id !== page.id || this.pageOpen.chat !== page.chat) this.pageAsked = null;
+    this.panel = "page";
+    this.pageOpen = page;
+  }
+  hidePage() {
+    if (this.panel === "page") this.panel = null;
+    this.pageOpen = this.pageAsked = null;
+  }
+  openPage(id: number, name: string) { this.showPage({ id, name, chat: this.activeId! }); this.goTo(2, "page"); }
+  #asked(bot: string, at: number) { if (this.pageOpen?.chat === bot) this.pageAsked = at; }
 
   setTab(tab: string) { this.details.tab = tab; }
   setAll(all: boolean) {
@@ -1680,6 +1711,7 @@ export class Store {
   }
   showScreen() {
     if (this.panel === "details") this.hideDetails();
+    this.hidePage();
     this.panel = "screen";
     this.loadScreen();
     clearInterval(this.#screenTimer);

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Message } from "./types.ts";
-import { attachments, branchContext, canRunHtml, codeBlocks, fileUrl, importNews, joinDraft, oldProjects, parseAttachments, plainText, splitDraft, staticHtml, viewKind, withoutFiles, type Imported } from "./workspace.ts";
+import { attachments, branchContext, canRunHtml, codeBlocks, fileUrl, hasScripts, importNews, joinDraft, oldProjects, parseAttachments, plainText, splitDraft, staticHtml, viewKind, withoutFiles, type Imported } from "./workspace.ts";
 
 test("branches end at the selected message and include at most twenty turns", () => {
   const history = Array.from({length: 30}, (_, id) => ({id, role:"user", text:"turn "+id} as Message));
@@ -88,6 +88,11 @@ test("viewKind: what opens over the chat; svg and the rest only download", () =>
 
 /** The file as the inner frame of `staticHtml` reads it. */
 const inFrame = (content: string) => /srcdoc="([^"]*)"><\/iframe>$/.exec(staticHtml(content))![1].replaceAll("&quot;", '"').replaceAll("&amp;", "&");
+
+test("hasScripts: a script or an inline handler, not a page of words", () => {
+  for (const yes of ["<script>x()</script>", "<SCRIPT src=a>", '<button onclick="x()">', "<svg/onload=x>", "<p\nonmouseover = x>"]) assert.ok(hasScripts(yes), yes);
+  for (const no of ["<h1>Prices</h1>", "<p>scripts on = off, no one=1</p>", "<scripted>", "&lt;script&gt;"]) assert.ok(!hasScripts(no), no);
+});
 
 test("staticHtml: the policy is on a page around the file, and no script can run", () => {
   const doc = staticHtml("<script>x()</script>");

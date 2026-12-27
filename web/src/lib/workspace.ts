@@ -132,6 +132,8 @@ export const staticHtml = (content: string) => `<!doctype html><meta http-equiv=
 /** `basefont` does nothing, and is parsed as `link` is: with an unknown tag the rest of the page would end up inside it. For frames an empty address
  *  put first wins over the file's own; the slash keeps a `=` after it from giving it a value. */
 const HARMLESS: Record<string, string> = { link: "<basefont", iframe: "<iframe srcdoc/", frame: "<frame src/" };
+/** Has it anything to run: a script, or an `onclick` and the like? A guess on the text; wrong, it only shows a button too many. */
+export const hasScripts = (content: string) => /<script[\s/>]|[\s"'/]on[a-z]{3,}\s*=/i.test(content);
 /** Where "Run scripts" is offered: browsers that can take the network away from a page. The frame checks it again (public/frame.html). Not in the
  *  desktop app: its shell opens addresses in the browser, a way out. No `userAgentData` (Safari, Firefox, plain HTTP): no. */
 export function canRunHtml() {

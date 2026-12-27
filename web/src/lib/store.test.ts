@@ -1801,3 +1801,16 @@ test("a meeting: where it is comes with the state and the updates; its end is to
   s.toasts[0].action?.run();
   assert.deepEqual([s.meetingOpen, s.meetingId], [true, 7]);
 });
+
+test("the page beside the chat: asked for by a message sent there while it is open, and gone with the view", async () => {
+  const s = fresh(); await s.load();
+  routes["/api/bots/p/messages"] = { ...msg(9), at: 777 }; routes["/api/bots/b/messages"] = { ...msg(10, "b"), at: 888 };
+  s.setDraft("p", "before"); await s.send("p"); s.openPage(3, "Prices");
+  assert.deepEqual([s.panel, s.pageOpen?.id, s.pageAsked], ["page", 3, null], "what was written before doesn't count");
+  s.setDraft("b", "to another"); await s.send("b"); assert.equal(s.pageAsked, null);
+  s.setDraft("p", "sort it"); await s.send("p"); assert.equal(s.pageAsked, 777, "the server's time");
+  s.openPage(3, "Prices"); assert.equal(s.pageAsked, 777); await s.open("b"); s.openPage(3, "Prices"); assert.equal(s.pageAsked, null, "from another chat"); await s.open("p"); s.openPage(3, "Prices"); s.setDraft("p", "again"); await s.send("p"); s.openPage(4, "Other"); assert.equal(s.pageAsked, null, "another page");
+  s.showDetails(); assert.deepEqual([s.panel, s.pageOpen], ["details", null]);
+  s.openPage(3, "Prices"); assert.equal(s.panel, "page"); s.closePanel(); assert.deepEqual([s.panel, s.pageOpen], [null, null]);
+  s.openPage(3, "Prices"); s.pageOver = true; assert.equal(s.chatVisible(), false, "a chat under it is not read"); s.pageOver = false; s.go("bridge"); assert.equal(s.pageOpen, null);
+});

@@ -146,6 +146,9 @@
   // ---- Scroll: stay at the bottom when something new comes, unless you scrolled up to read ----
   let scroller = $state<HTMLElement>();
   let away = $state(false); // scrolled up: show the jump button
+  let laid = "", top = 0; // the chat's size, and where it was, when `away` was last looked at
+  const room = () => `${scroller?.clientWidth}x${scroller?.clientHeight}`;
+  const look = () => { away = !atBottom(); top = scroller?.scrollTop ?? 0; };
   let shownFor: string | null = null;
   const atBottom = () => !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
   // Messages that arrive while the chat is open slide in; the history you open does not.
@@ -192,7 +195,7 @@
     else if (unread !== null) scroller.scrollTop = unread;
     else if (stick) scroller.scrollTop = scroller.scrollHeight;
     shownFor = viewKey;
-    away = !atBottom();
+    look();
   });
   // Earlier messages come in above what you read: it stays where it is on the screen (by hand: Safari has no scroll anchoring), and as open as it was.
   let oldest: { bot: string; id: number } | null = null, held: { id: number; top: number; focus: boolean } | null = null;
@@ -218,7 +221,7 @@
     if (row) {
       scroller!.scrollTop += rowTop(row) - held!.top;
       if (held!.focus) { row.tabIndex = -1; row.focus({ preventScroll: true }); } // not on the button: it is far up now, or gone
-      away = !atBottom();
+      look();
     }
     held = null;
   });
@@ -227,7 +230,15 @@
     const vv = window.visualViewport;
     const follow = () => { if (!away) requestAnimationFrame(() => scroller && (scroller.scrollTop = scroller.scrollHeight)); };
     vv?.addEventListener("resize", follow);
-    return () => vv?.removeEventListener("resize", follow);
+    // The same when a column beside opens, closes or is dragged: narrower, the text is longer. At once, so nothing is seen to jump.
+    const ro = new ResizeObserver(() => {
+      laid = room();
+      if (!scroller || away || (!atBottom() && scroller.scrollTop < top)) return; // the last: just moved up, to a message, and not told yet
+      if (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight >= 1) scroller.scrollTop = scroller.scrollHeight;
+      look();
+    });
+    if (scroller) ro.observe(scroller);
+    return () => { vv?.removeEventListener("resize", follow); ro.disconnect(); };
   });
   // Like iMessage: dragging the messages (not a tap) closes the keyboard. The field's own scroll never reaches here.
   const closeKeyboard = () => { const a = document.activeElement; if (a instanceof HTMLTextAreaElement && a.closest(".composer")) a.blur(); };
@@ -236,7 +247,7 @@
   // ---- Focus: on a phone the chat replaces the list, so the focus goes to its Back button ----
   let backBtn = $state<HTMLButtonElement>();
   $effect(() => {
-    if (store.phone && store.pane === "main" && store.view === "chat" && bid) tick().then(() => backBtn?.focus({ preventScroll: true }));
+    if (store.phone && store.pane === "main" && store.view === "chat" && bid) tick().then(() => { if (!main?.contains(document.activeElement)) backBtn?.focus({ preventScroll: true }); }); // unless a panel that closed gave it back to what opened it
   });
 
   const gone = $derived(b ? awayState[b.id] : null);
@@ -383,7 +394,7 @@
     if (!btn) return;
     copy(btn, btn.parentElement?.querySelector("code")?.textContent ?? "");
   }
-  const openFile = (file: Resource) => { if (file.area === "pages") return store.workspace("Pages"); store.artifact = null; store.file = file; store.workspace("Files"); };
+  const openFile = (file: Resource) => { store.artifact = null; store.file = file; store.workspace("Files"); };
   const from = (m: Message) => store.bot(m.fromBot);
   $effect(() => { if (b) store.wantNotes(b.id); });
   /** A question the server no longer counts as open: the user wrote instead of choosing. Its list has the oldest 20. */
@@ -393,7 +404,7 @@
 {#snippet actions(m: Message, md: boolean)}
   {@const pinned = pins.some(p => p.id === m.id)}
   {@const files = m.role === "user" ? [] : attachments(m.text, m.botId)}
-  {#if files.length}<Attachments items={files.map((res) => ({ name: res.path.split("/")[1], res }))} open={openFile} />{/if}
+  {#if files.length}<Attachments items={files.map((res) => ({ name: res.path.split("/")[1], res }))} open={openFile} beside />{/if}
   <div class="msg-actions" class:tapped={tapped === m.id || menu === m.id} role="group" aria-label="Message actions">
     <button type="button" class="act" data-act="copy" aria-label="Copy message" title="Copy"><Icon name="copy" /></button>
     <button type="button" class="act" data-act="reply" aria-label="Reply in this thread" title="Reply in this thread"><Icon name="reply" /></button>
@@ -442,7 +453,7 @@
   {#if m.role === "user"}
     {@render belongs(m.thread, `m-${m.id}`, m)}
     {@const u = parseAttachments(m.text, m.botId)}
-    <div class="msg you" class:fresh={fresh(m)} data-mid={m.id}>{#if u.items.length}<Attachments items={u.items} />{/if}{#if u.text || !u.items.length}<div class="bubble prose">{#each u.text.split("\n") as line, j (j)}{#if j}<br />{/if}{line}{/each}</div>{/if}<time datetime={new Date(m.at).toISOString()}>{hhmm(m.at)}</time>{@render actions(m, false)}</div>
+    <div class="msg you" class:fresh={fresh(m)} data-mid={m.id}>{#if u.items.length}<Attachments items={u.items} beside />{/if}{#if u.text || !u.items.length}<div class="bubble prose">{#each u.text.split("\n") as line, j (j)}{#if j}<br />{/if}{line}{/each}</div>{/if}<time datetime={new Date(m.at).toISOString()}>{hhmm(m.at)}</time>{@render actions(m, false)}</div>
     {@render noted(m)}
   {:else if m.role === "routine"}
     <div class="event" data-mid={m.id} data-kind="routine" class:fresh={fresh(m)}><Icon name="routine" /><span><b>Routine</b> · {m.text}</span><span class="event-meta">{hhmm(m.at)}</span></div>
@@ -542,7 +553,7 @@
 
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
     <section class="messages" class:empty-wrap={list && !list.length && !b.working} aria-label="Conversation with {b.name}" bind:this={scroller}
-      onscroll={() => (away = !atBottom())} ontouchmove={closeKeyboard} onclick={click} oncontextmenu={contextMenu}
+      onscroll={() => { if (room() === laid) look(); /* else it comes from a new size, and the observer is next */ }} ontouchmove={closeKeyboard} onclick={click} oncontextmenu={contextMenu}
       onloadcapture={() => { if (!away && scroller) scroller.scrollTop = scroller.scrollHeight; }}>
       {#if store.loadError && !list}<p class="placeholder">Can't reach the server: {store.loadError}</p>
       {:else if !list}<div class="skeleton" role="status" aria-label="Loading conversation"></div>
