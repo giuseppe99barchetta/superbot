@@ -5,6 +5,7 @@ mod activity;
 mod adapters;
 mod backup;
 mod changes;
+mod check;
 mod cleanup;
 mod cron;
 mod db;
@@ -1875,7 +1876,7 @@ async fn list_routines(State(app): State<AppState>, Path(id): Path<String>) -> R
     let list = tokio::task::spawn_blocking(move || {
         let view = |r: db::Routine| {
             let mut v = json!(r);
-            v["next_run_at"] = json!(r.enabled.then(|| cron::next_runs(&r.cron, 1).ok()?.first().copied()).flatten());
+            v["next_run_at"] = json!(r.enabled.then(|| r.once_at.or_else(|| cron::next_runs(&r.cron, 1).ok()?.first().copied())).flatten());
             v["last_run"] = json!(app.db.routine_runs(&r.id, 1).first().map(|l| json!({ "at": l["at"], "status": l["status"] })));
             v
         };
@@ -1884,75 +1885,72 @@ async fn list_routines(State(app): State<AppState>, Path(id): Path<String>) -> R
     Ok(Json(json!(list.await.map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't read the routines".into()))?)))
 }
 
-fn routine_condition(v: &Value) -> Res<Option<&str>> {
-    match v.get("condition") {
-        None => Ok(None),
-        Some(c) => match c.as_str() {
-            Some(s @ ("always" | "idle" | "clear")) => Ok(Some(s)),
-            _ => Err(bad("Unknown workflow condition")),
-        },
-    }
-}
-
-fn routine_catch_up(v: &Value) -> Res<Option<bool>> {
-    v.get("catch_up").map(|c| c.as_bool().ok_or_else(|| bad("catch_up must be true or false"))).transpose()
-}
-
 /// Who may create, change or delete a routine of the Bot `owner`: the user; a run of that Bot or of the primary one, with its key.
-/// Without AUTH_PASSWORD the user's page sends nothing, so whoever says it is a Bot is taken for one.
-fn may_change_routines(app: &App, User(user): User, headers: &header::HeaderMap, v: &Value, owner: &str) -> Result<(), ApiError> {
+/// Without AUTH_PASSWORD the user's page sends nothing, so whoever says it is a Bot is taken for one. The Bot, if it's one.
+fn may_change_routines(app: &App, User(user): User, headers: &header::HeaderMap, v: &Value, owner: &str) -> Result<Option<(db::Bot, runner::Caller)>, ApiError> {
     if user || (v["from"].is_null() && user_view(user, headers)) {
-        return Ok(());
+        return Ok(None);
     }
-    let (bot, _) = asking(app, v)?;
+    let (bot, caller) = asking(app, v)?;
     if bot.primary || bot.id == owner {
-        return Ok(());
+        return Ok(Some((bot, caller)));
     }
     Err(ApiError(StatusCode::FORBIDDEN, "This routine is another Bot's: only that Bot, the primary Bot or the user can change it.".into()))
 }
 
+/// The command `new` would run by itself, if it isn't the one of `old`: only the user may add it, or a Bot whose card they approve
+/// (ADR 0039). The card is written here, and shows all of the command. Waits for the answer.
+async fn approve_check(app: &App, user: User, who: &Option<(db::Bot, runner::Caller)>, old: &db::Routine, new: &db::Routine) -> Result<Option<String>, ApiError> {
+    let Some(cmd) = new.check_cmd.clone().filter(|_| new.check_cmd != old.check_cmd) else { return Ok(None) };
+    let Some((bot, caller)) = who else { return user_only(user).map(|_| Some(cmd)) };
+    // `$ `: Telegram would take a line that begins with a path for a file.
+    let cron = new.cron.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = format!("Routine \"{}\": run this command by itself, on schedule \"{cron}\", with your account and no Bot:\n$ {cmd}", webhook::plain_line(&new.name));
+    match app.approve(bot, *caller, &text, false, app.cfg.ask_timeout).await {
+        "Approved" => Ok(Some(cmd)),
+        answer => Err(ApiError(StatusCode::CONFLICT, format!("{answer}: nothing saved."))),
+    }
+}
+
 async fn create_routine(State(app): State<AppState>, Path(id): Path<String>, Extension(user): Extension<User>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res<(StatusCode, Json<Value>)> {
     need_bot(&app, &id)?;
-    may_change_routines(&app, user, &headers, &v, &id)?;
-    let field = |k: &str| v[k].as_str().map(str::trim).filter(|s| !s.is_empty());
-    let (Some(name), Some(cron_expr), Some(instruction)) = (field("name"), field("cron"), field("instruction")) else {
+    let who = may_change_routines(&app, user, &headers, &v, &id)?;
+    let has = |k: &str| v[k].as_str().is_some_and(|s| !s.trim().is_empty());
+    if !has("name") || !has("instruction") || !(has("cron") || has("at")) {
         return Err(bad("name, cron, and instruction are required"));
-    };
-    cron::parse(cron_expr).map_err(bad)?;
-    let (condition, catch_up) = (routine_condition(&v)?, routine_catch_up(&v)?);
-    let routine = app.db.add_routine(&id, name, cron_expr, instruction, condition.unwrap_or("always"));
-    if let Some(on) = catch_up {
-        app.db.set_catch_up(&routine.id, on);
     }
+    let blank = db::Routine::new(&id);
+    let mut routine = cron::edit(&blank, &v, db::now())?;
+    if approve_check(&app, user, &who, &blank, &routine).await?.is_some() {
+        need_bot(&app, &id)?; // it may have taken minutes
+        routine = cron::edit(&blank, &v, db::now())?;
+    }
+    app.db.add_routine(&routine).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't save: {e}")))?;
     app.push_routine(&id, &routine.id);
     Ok((StatusCode::CREATED, Json(json!(app.db.routine(&routine.id)))))
 }
 
 async fn update_routine(State(app): State<AppState>, Path(id): Path<String>, Extension(user): Extension<User>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res {
-    let bot_id = app.db.routine(&id).ok_or_else(|| not_found("Routine"))?.bot_id;
-    may_change_routines(&app, user, &headers, &v, &bot_id)?;
-    // Same rule as creating one: a text field that is sent must not be empty.
-    let field = |k: &str| match v.get(k) {
-        None | Some(Value::Null) => Ok(None),
-        Some(x) => x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(Some).ok_or_else(|| bad(format!("{k} can't be empty"))),
-    };
-    let (name, cron_expr, instruction) = (field("name")?, field("cron")?, field("instruction")?);
-    if let Some(c) = cron_expr {
-        cron::parse(c).map_err(bad)?;
-    }
-    let (condition, catch_up) = (routine_condition(&v)?, routine_catch_up(&v)?);
-    app.db.update_routine(&id, name, cron_expr, instruction, v["enabled"].as_bool(), condition);
-    if let Some(on) = catch_up {
-        app.db.set_catch_up(&id, on);
-    }
-    app.push_routine(&bot_id, &id);
+    let old = app.db.routine(&id).ok_or_else(|| not_found("Routine"))?;
+    let who = may_change_routines(&app, user, &headers, &v, &old.bot_id)?;
+    let approved = approve_check(&app, user, &who, &old, &cron::edit(&old, &v, db::now())?).await?;
+    // Read again, with what changed while the user thought about it.
+    let saved = app.db.edit_routine(&id, |cur| {
+        let new = cron::edit(cur, &v, db::now())?;
+        if new.check_cmd.is_some() && new.check_cmd != cur.check_cmd && new.check_cmd != approved {
+            return Err(ApiError(StatusCode::CONFLICT, "The routine changed meanwhile. Try again".into()));
+        }
+        Ok(new)
+    });
+    saved.ok_or_else(|| not_found("Routine"))??;
+    app.push_routine(&old.bot_id, &id);
     Ok(Json(json!(app.db.routine(&id))))
 }
 
 /// "Run now" on a run skipped while the server was off: as the schedule would have, once, whatever its condition.
 async fn run_skipped(State(app): State<AppState>, Path(id): Path<String>) -> Res<(StatusCode, Json<Value>)> {
     let r = app.db.routine(&id).ok_or_else(|| not_found("Routine"))?;
-    if !r.enabled {
+    if !r.enabled && r.once_at.is_none() {
         return Err(ApiError(StatusCode::CONFLICT, "Routine paused".into()));
     }
     if !cron::run(&app, &r, db::Start::RunNow, None) {

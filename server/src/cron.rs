@@ -2,9 +2,12 @@
 //! Supports *, numbers, lists (1,2), ranges (1-5), and steps (*/15, 1-10/2).
 //! Uses the server's local time (set TZ).
 
-use crate::db::Start;
+use crate::db::{Routine, Start};
 use crate::runner::App;
-use chrono::{Datelike, Local, Timelike};
+use crate::{bad, ApiError};
+use axum::http::StatusCode;
+use chrono::{Datelike, Local, LocalResult, NaiveDateTime, TimeZone, Timelike};
+use serde_json::Value;
 use std::sync::Arc;
 
 const RANGES: [(u32, u32); 5] = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 7)];
@@ -75,6 +78,99 @@ pub fn next_runs(expr: &str, n: usize) -> Result<Vec<i64>, String> {
     Ok(runs)
 }
 
+/// "2026-12-29T18:06" on the server's clock, in ms: after this minute and within a year. Of a time that comes twice, the first.
+pub fn at(text: &str, now: i64) -> Result<i64, String> {
+    at_in(text, now, |t| Local.from_local_datetime(t).map(|t| t.timestamp_millis()))
+}
+
+fn at_in(text: &str, now: i64, local: impl Fn(&NaiveDateTime) -> LocalResult<i64>) -> Result<i64, String> {
+    let t = NaiveDateTime::parse_from_str(&text.trim().replacen(' ', "T", 1), "%Y-%m-%dT%H:%M").map_err(|_| "Write the time as YYYY-MM-DD HH:MM")?;
+    let ms = match local(&t) {
+        LocalResult::Single(ms) => ms,
+        LocalResult::Ambiguous(a, b) => a.min(b), // `Local` gives the later one first
+        LocalResult::None => return Err("That time doesn't exist: the clocks go forward then".into()),
+    };
+    match ms {
+        _ if ms / 60_000 <= now / 60_000 => Err("That time has passed".into()),
+        _ if ms > now + 365 * 86_400_000 => Err("At most a year ahead".into()),
+        _ => Ok(ms),
+    }
+}
+
+/// The routine `r` as the request `v` makes it, if what comes out makes sense as a whole. The command of its check still has to
+/// be approved: see `create_routine` and `update_routine`.
+pub fn edit(r: &Routine, v: &Value, now: i64) -> Result<Routine, ApiError> {
+    let text = |k: &str| match v.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(x) => x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(|s| Some(s.to_string())).ok_or_else(|| bad(format!("{k} can't be empty"))),
+    };
+    let flag = |k: &str| v.get(k).map(|c| c.as_bool().ok_or_else(|| bad(format!("{k} must be true or false")))).transpose();
+    let mut n = r.clone();
+    n.name = text("name")?.unwrap_or(n.name);
+    n.instruction = text("instruction")?.unwrap_or(n.instruction);
+    match (text("at")?, text("cron")?) {
+        (Some(_), Some(_)) => return Err(bad("Give a time or a cron, not both")),
+        (Some(t), None) => {
+            let ms = at(&t, now).map_err(bad)?;
+            n.cron = Local.timestamp_millis_opt(ms).unwrap().format("%-M %-H %-d %-m *").to_string();
+            (n.once, n.once_at, n.enabled, n.catch_up) = (true, Some(ms), true, true);
+        }
+        (None, Some(cron)) => {
+            parse(&cron).map_err(bad)?;
+            n.once &= n.once_at.is_none();
+            (n.cron, n.once_at) = (cron, None);
+        }
+        (None, None) => {}
+    }
+    n.once = flag("once")?.unwrap_or(n.once);
+    n.quiet = flag("quiet")?.unwrap_or(n.quiet);
+    n.clean = flag("clean")?.unwrap_or(n.clean);
+    n.catch_up = flag("catch_up")?.unwrap_or(n.catch_up);
+    n.enabled = v["enabled"].as_bool().unwrap_or(n.enabled);
+
+    let condition = match v.get("condition") {
+        None => None,
+        Some(c) => Some(c.as_str().filter(|c| ["always", "idle", "clear", "check"].contains(c)).ok_or_else(|| bad("Unknown workflow condition"))?),
+    };
+    let check = match v.get("check") {
+        None | Some(Value::Null) => None,
+        Some(c) => Some(c.as_str().map(|c| c.trim_matches(' ')).filter(|c| (1..=500).contains(&c.len()) && c.bytes().all(|b| (0x20..0x7f).contains(&b)))
+            .ok_or_else(|| bad("The command is one line of at most 500 characters, all plain ASCII"))?),
+    };
+    n.condition = condition.or(check.map(|_| "check")).map_or(n.condition, String::from);
+    if check.is_some() && n.condition != "check" {
+        return Err(bad("A command goes with the condition check"));
+    }
+    let cmd = check.map(String::from).or(n.check_cmd.take()).filter(|_| n.condition == "check");
+    if cmd != r.check_cmd || n.condition != r.condition {
+        (n.check_hash, n.check_error) = (None, None);
+    }
+    n.check_cmd = cmd;
+    // One restored from a backup has none, and can still be paused or renamed.
+    if n.condition == "check" && n.check_cmd.is_none() && (v.get("check").is_some() || condition.is_some()) {
+        return Err(bad("Give the command to check, or another condition"));
+    }
+    if n.check_cmd.is_some() && (n.instruction == REPORT || n.cron.len() > 200) {
+        return Err(bad("A check needs something to do and a short cron"));
+    }
+    if n.once_at.is_some() && !n.once {
+        return Err(bad("To repeat it, give a cron"));
+    }
+    if n.once_at.is_some() && n.condition != "always" {
+        return Err(bad("A routine that runs at one time can't have a condition: it could miss it"));
+    }
+    if n.once && n.once_at.is_none() && n.condition != "check" {
+        return Err(bad("To run once, give the time (at), or a command to check"));
+    }
+    if n.enabled && !r.enabled && n.once_at.is_some_and(|t| t / 60_000 <= now / 60_000) {
+        return Err(ApiError(StatusCode::CONFLICT, "Its time has passed. Set a new time".into()));
+    }
+    Ok(n)
+}
+
+/// The instruction of the built-in report.
+const REPORT: &str = "/superbot usage-report";
+
 /// A built-in report reads recorded counters without starting another paid run.
 pub fn report(app: &App, bot: &str, now: i64) -> String {
     let since = now - 86_400_000;
@@ -130,6 +226,10 @@ fn run_due(app: &Arc<App>, prune: bool) {
         catch_up(app, &routines, from, &now);
     }
     for r in routines {
+        if let Some(at) = r.once_at.filter(|_| r.enabled) {
+            run_once(app, &r, at, &now);
+            continue;
+        }
         if !r.enabled || r.last_run_at.is_some_and(|t| t / 60_000 == minute) || !matches(&r.cron, &now) {
             continue;
         }
@@ -143,12 +243,27 @@ fn run_due(app: &Arc<App>, prune: bool) {
     }
 }
 
+/// A routine with a time of its own: when that comes, or after it if the server was off then.
+fn run_once(app: &Arc<App>, r: &Routine, at: i64, now: &chrono::DateTime<Local>) {
+    let late = now.timestamp() / 60 - at / 60_000;
+    if late < 0 {
+        return;
+    }
+    let ran = r.last_run_at.is_some_and(|t| t >= at); // under a version that knows only its cron
+    if ran || late > if r.catch_up { CATCH_UP } else { 0 } {
+        app.db.skip_once(r);
+    } else {
+        fire(app, r, now, Start::Due);
+    }
+    app.push_routine(&r.bot_id, &r.id);
+}
+
 /// How long after its time a missed run still starts by itself.
 const CATCH_UP: i64 = 6 * 60;
 
 /// The last minute after `from` and before `now` (minutes) when `r` should have run and didn't: the server was off.
-fn missed(r: &crate::db::Routine, from: i64, now: i64) -> Option<i64> {
-    let schedule = parse(&r.cron).ok().filter(|_| r.enabled)?;
+fn missed(r: &Routine, from: i64, now: i64) -> Option<i64> {
+    let schedule = parse(&r.cron).ok().filter(|_| r.enabled && r.once_at.is_none())?;
     let f: Vec<&str> = r.cron.split_whitespace().collect();
     // Not what it ran under a version that doesn't note its minutes. A year at most, like `next_runs`.
     let from = from.max(r.last_run_at.unwrap_or(0) / 60_000).max(now - 366 * 24 * 60);
@@ -158,12 +273,13 @@ fn missed(r: &crate::db::Routine, from: i64, now: i64) -> Option<i64> {
 
 /// The minutes nobody looked at since the last check: each routine that was due is noted as skipped, once. One with
 /// `catch_up` also runs, once, unless it is late or due right now anyway.
-fn catch_up(app: &Arc<App>, routines: &[crate::db::Routine], from: i64, now: &chrono::DateTime<Local>) {
+fn catch_up(app: &Arc<App>, routines: &[Routine], from: i64, now: &chrono::DateTime<Local>) {
     let minute = now.timestamp() / 60;
     let late: Vec<_> = routines.iter().filter_map(|r| Some((r, missed(r, from, minute)?))).collect();
-    app.db.skip_runs(&late.iter().map(|(r, m)| (r.id.as_str(), m * 60_000)).collect::<Vec<_>>(), minute - 1);
+    // A check misses nothing: the next one sees what changed meanwhile.
+    app.db.skip_runs(&late.iter().filter(|(r, _)| r.condition != "check").map(|(r, m)| (r.id.as_str(), m * 60_000)).collect::<Vec<_>>(), minute - 1);
     for (r, m) in late {
-        if minute - m <= CATCH_UP && !matches(&r.cron, now) {
+        if minute - m <= CATCH_UP && !matches(&r.cron, now) && (r.catch_up || r.condition != "check") {
             fire(app, r, now, Start::CatchUp);
         }
         app.push_routine(&r.bot_id, &r.id);
@@ -171,19 +287,23 @@ fn catch_up(app: &Arc<App>, routines: &[crate::db::Routine], from: i64, now: &ch
 }
 
 /// Runs a routine, unless its condition says to skip this one. True if it started.
-fn fire(app: &Arc<App>, r: &crate::db::Routine, now: &chrono::DateTime<Local>, start: Start) -> bool {
+fn fire(app: &Arc<App>, r: &Routine, now: &chrono::DateTime<Local>, start: Start) -> bool {
     let ready = match r.condition.as_str() {
         "always" => true,
         "idle" => app.bot_idle(&r.bot_id),
         "clear" => app.db.open_cards(&r.bot_id, now.timestamp_millis()).is_empty(),
+        "check" => {
+            crate::check::start(app, r, now.timestamp_millis()); // it starts the Bot, if its output changed
+            false
+        }
         _ => false,
     };
     ready && run(app, r, start, Some(now.timestamp_millis()))
 }
 
 /// Starts a routine as its schedule does; `at`: the check that found its time had come. False: the skipped run it was for is gone (see `Db::start_run`).
-pub fn run(app: &Arc<App>, r: &crate::db::Routine, start: Start, at: Option<i64>) -> bool {
-    let is_report = r.instruction == "/superbot usage-report";
+pub fn run(app: &Arc<App>, r: &Routine, start: Start, at: Option<i64>) -> bool {
+    let is_report = r.instruction == REPORT;
     let (text, status) = if is_report { (r.name.clone(), "done") } else { (format!("{}: {}", r.name, r.instruction), "queued") };
     let answer = is_report.then(|| report(app, &r.bot_id, crate::db::now()));
     let Some((msg, answer)) = app.db.start_run(r, &text, status, answer.as_deref(), start, at) else { return false };
@@ -199,7 +319,7 @@ pub fn run(app: &Arc<App>, r: &crate::db::Routine, start: Start, at: Option<i64>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use serde_json::json;
 
     #[test]
     fn next_runs_gives_as_many_as_asked() {
@@ -209,12 +329,72 @@ mod tests {
     }
 
     #[test]
+    fn a_time_of_its_own() {
+        const DAY: i64 = 86_400_000;
+        let utc = |t: &NaiveDateTime| LocalResult::Single(t.and_utc().timestamp_millis());
+        let now = utc(&"2027-02-27T10:00:30".parse().unwrap()).unwrap();
+        let ok = |t: &str| at_in(t, now, utc);
+        assert_eq!(ok("2027-02-27T10:01"), Ok(now + 30_000));
+        assert_eq!(ok("2027-02-27 10:01"), Ok(now + 30_000));
+        for (t, why) in [("2027-02-27T10:00", "passed"), ("2026-12-29T18:06", "passed"), ("2028-02-28T10:00", "year"), ("2027-02-29T10:00", "YYYY"), ("tomorrow", "YYYY"), ("", "YYYY")] {
+            assert!(ok(t).unwrap_err().contains(why), "{t}");
+        }
+        let leap = utc(&"2027-12-01T00:00:00".parse().unwrap()).unwrap();
+        assert!(at_in("2028-02-29T10:00", leap, utc).is_ok());
+        assert!(at_in("2027-03-28T02:30", now, |_| LocalResult::None).unwrap_err().contains("doesn't exist"));
+        assert_eq!(at_in("2027-10-31T02:30", now, |_| LocalResult::Ambiguous(now + DAY + 3_600_000, now + DAY)), Ok(now + DAY));
+    }
+
+    /// What comes out is checked, not only what is asked.
+    #[test]
+    fn an_edit_makes_sense_as_a_whole() {
+        let now = crate::db::now();
+        let soon = (Local::now() + chrono::Duration::days(2)).format("%Y-%m-%dT%H:%M").to_string();
+        let base = Routine { name: "n".into(), cron: "0 9 * * *".into(), instruction: "i".into(), ..Routine::new("b") };
+        let make = |r: &Routine, v: Value| edit(r, &v, now).unwrap_or_else(|e| panic!("{v}: {}", e.1));
+        let code = |r: &Routine, v: Value| edit(r, &v, now).err().map_or(200, |e| e.0.as_u16());
+
+        let once = make(&base, json!({ "at": soon }));
+        assert!(once.once && once.catch_up && once.once_at > Some(now) && once.cron.ends_with(" *") && once.cron != base.cron);
+        assert!(!make(&base, json!({ "at": soon, "catch_up": false })).catch_up);
+        for v in [json!({ "at": soon, "cron": "0 9 * * *" }), json!({ "at": "2020-01-01T10:00" }), json!({ "once": true }), json!({ "quiet": "yes" }), json!({ "clean": 1 }),
+            json!({ "at": soon, "condition": "idle" }), json!({ "at": soon, "check": "date" }), json!({ "condition": "check" }), json!({ "condition": "idle", "check": "date" }),
+            json!({ "check": "" }), json!({ "check": "a\nb" }), json!({ "check": "echo \u{202e}x" }), json!({ "check": "è" }), json!({ "check": "x".repeat(501) }), json!({ "check": 1 }),
+            json!({ "check": "date", "instruction": REPORT }), json!({ "name": " " }), json!({ "condition": "unknown" })] {
+            assert_eq!(code(&base, v.clone()), 400, "{v}");
+        }
+        assert_eq!(code(&once, json!({ "condition": "clear" })), 400);
+        assert_eq!(code(&once, json!({ "once": false })), 400);
+        let daily = make(&once, json!({ "cron": "0 8 * * *" }));
+        assert_eq!((daily.once, daily.once_at), (false, None));
+
+        // Spent: it needs a new time.
+        let spent = Routine { enabled: false, once_at: Some(now - 60_000), ..once.clone() };
+        assert_eq!(code(&spent, json!({ "enabled": true })), 409);
+        assert!(!make(&spent, json!({ "name": "other" })).enabled);
+        assert!(make(&spent, json!({ "at": soon })).enabled);
+        assert!(!make(&spent, json!({ "at": soon, "enabled": false })).enabled);
+
+        let check = Routine { check_hash: Some("h".into()), check_error: Some("e".into()), ..make(&base, json!({ "check": " df -h ", "once": true })) };
+        assert_eq!((check.condition.as_str(), check.check_cmd.as_deref(), check.once), ("check", Some("df -h"), true));
+        let same = make(&check, json!({ "check": "df -h", "cron": "* * * * *" }));
+        assert_eq!((same.check_hash.as_deref(), same.check_error.as_deref(), same.once), (Some("h"), Some("e"), true));
+        assert_eq!(make(&check, json!({ "check": "df" })).check_hash, None);
+        assert_eq!(code(&check, json!({ "check": null, "condition": "check" })), 200, "it keeps its own");
+        assert_eq!(code(&check, json!({ "condition": "idle" })), 400, "once needs the check");
+        let gone = make(&check, json!({ "condition": "idle", "once": false }));
+        assert_eq!((gone.check_cmd, gone.check_hash, gone.check_error), (None, None, None));
+        // From a backup: no command, and why.
+        let restored = Routine { check_cmd: None, check_hash: None, ..check };
+        let paused = make(&restored, json!({ "enabled": false }));
+        assert_eq!((paused.condition.as_str(), paused.check_error.as_deref()), ("check", Some("e")));
+        assert_eq!(code(&restored, json!({ "condition": "check" })), 400);
+    }
+
+    #[test]
     fn missed_is_the_last_time_nobody_looked() {
         let at = |d, h, mi| Local.with_ymd_and_hms(2026, 11, d, h, mi, 0).unwrap().timestamp() / 60;
-        let r = |cron: &str, enabled, ran: Option<i64>| crate::db::Routine {
-            condition: "always".into(), id: "r".into(), bot_id: "b".into(), name: "n".into(), cron: cron.into(), instruction: "i".into(),
-            enabled, last_run_at: ran.map(|m| m * 60_000 + 7), created_at: 0, catch_up: false,
-        };
+        let r = |cron: &str, enabled, ran: Option<i64>| Routine { cron: cron.into(), enabled, last_run_at: ran.map(|m| m * 60_000 + 7), ..Routine::new("b") };
         let (off, on) = (at(14, 7, 0), at(16, 9, 0));
         let daily = r("30 8 * * *", true, None);
         assert_eq!(missed(&daily, off, on), Some(at(16, 8, 30)), "the last of three");

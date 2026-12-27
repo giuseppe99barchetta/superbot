@@ -109,6 +109,8 @@ struct Run {
     parked: bool,
     /// It stepped aside: it's in `Chat::asides`, and the conversation goes on without it.
     aside: bool,
+    /// A routine's, in a session of its own: the conversation's session doesn't have what it was asked, nor what it says (ADR 0039).
+    clean: bool,
 }
 
 /// The user's notes on their way to a harness at work.
@@ -125,7 +127,7 @@ struct Inbox {
 impl Run {
     fn new(message: i64, screen: bool, steers: bool) -> Run {
         let key = crate::random_hex(16);
-        Run { message, screen, key, abort: watch::channel(None).0, status: "Thinking".into(), does: "thinking", does_since: now(), tools: 0, retry_at: None, since: now(), active_at: now(), draft: String::new(), draft_sent_at: 0, draft_shown: false, inbox: steers.then(Inbox::default), told: false, offered: Vec::new(), ended: false, session: None, base: None, parked: false, aside: false }
+        Run { message, screen, key, abort: watch::channel(None).0, status: "Thinking".into(), does: "thinking", does_since: now(), tools: 0, retry_at: None, since: now(), active_at: now(), draft: String::new(), draft_sent_at: 0, draft_shown: false, inbox: steers.then(Inbox::default), told: false, offered: Vec::new(), ended: false, session: None, base: None, parked: false, aside: false, clean: false }
     }
 
     /// For a harness that starts: the notes that came before it, then those to come.
@@ -157,6 +159,13 @@ type End = (&'static str, Option<String>);
 /// How many runs of a conversation may go on beside the one at work.
 const MAX_ASIDES: usize = 2;
 const PARKED: &str = "Waiting for a background command";
+/// How a routine's run that had nothing to say ends, and what its Bot answers then (ADR 0039).
+const SILENT: &str = "silent";
+const SIGNAL: &str = "[SILENT]";
+const MAY_BE_SILENT: &str = "(From SuperBot: if there is nothing the user needs to know, answer only [SILENT] and they see nothing of this run. \
+    An error, a check that didn't work, or a doubt is never silence: say it.)";
+/// How many routines with a session of their own the conversation hears of at once.
+const MAX_ROUTINES: usize = 10;
 const HIDDEN: &str = "not shown: it may hold a secret";
 const DELETED: &str = "The Bot was deleted.";
 /// Why a run stops for a note with mode "restart".
@@ -791,7 +800,8 @@ impl App {
                 let msg = self.db.message(msg.id).unwrap_or(msg); // it may have moved to another thread while it waited
                 let bot = self.db.bot(&bot_id);
                 let steers = bot.as_ref().is_some_and(|b| self.steers(&b.harness));
-                let run = Run { session: bot.and_then(|b| b.session_id), ..Run::new(msg.id, screen, steers) };
+                let clean = msg.role == "routine" && self.db.routine_of(msg.id).is_some_and(|r| r.clean);
+                let run = Run { session: bot.and_then(|b| b.session_id).filter(|_| !clean), clean, ..Run::new(msg.id, screen, steers) };
                 let abort = run.abort.clone();
                 s.run = Some(run);
                 let beside = !s.asides.is_empty();
@@ -822,10 +832,17 @@ impl App {
     /// One message of the conversation, to the end of its harness.
     async fn turn(self: Arc<Self>, bot_id: String, msg: Message, abort: watch::Sender<AbortReason>) {
         self.db.set_status(msg.id, "running");
+        if self.with_run(msg.id, |r| r.clean) {
+            self.db.set_kv(&format!("aside:{}", msg.id), msg.id); // from its first word: see `beside`
+        }
         let end = self.work(&bot_id, &msg, None, abort).await;
         if !self.closing.load(Ordering::SeqCst) {
-            self.db.set_status(msg.id, "done");
-            self.restart_chat(&msg, end.0);
+            if end.0 == SILENT && self.db.silence(msg.id) {
+                self.send(json!({ "type": "messageGone", "botId": bot_id, "id": msg.id }));
+            } else {
+                self.db.set_status(msg.id, "done");
+            }
+            self.restart_chat(&msg, if end.0 == SILENT { "done" } else { end.0 });
         } // else left "running": the next start reports it
     }
 
@@ -845,8 +862,10 @@ impl App {
         if self.closing.load(Ordering::SeqCst) || !makes_room(run, s.asides.len(), forks, next, after, now()) {
             return false;
         }
-        // What it says from here on is told to a later run, also after a restart: see `beside`.
-        self.db.set_kv(&format!("aside:{}", run.message), self.db.last_id());
+        // What it says from here on is told to a later run, also after a restart: see `beside`. Of a clean one, also what it said before.
+        if !run.clean {
+            self.db.set_kv(&format!("aside:{}", run.message), self.db.last_id());
+        }
         if let Some(run) = s.run.take() {
             s.asides.push(Run { aside: true, ..run });
         }
@@ -891,7 +910,21 @@ impl App {
         let secrets = crate::recall::secret_values(self);
         let clean = |s: &str| if crate::threads::sensitive(s, &secrets) { HIDDEN.to_string() } else { s.split_whitespace().collect::<Vec<_>>().join(" ").replace('"', "'") };
         let (mut text, mut work, mut told) = (String::new(), String::new(), Vec::new());
+        // Of the routines with a session of their own (told from their own message on), only the last result of each, and of the last ones:
+        // a night of them would fill the conversation. The others count as told.
+        let clean_run = |m: &Message, since: i64| m.role == "routine" && since == m.id;
+        let (mut routines, mut old) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+        for (m, _) in asides.iter().rev().filter(|(m, since)| clean_run(m, *since) && !live.contains_key(&m.id)) {
+            let routine = self.db.routine_of(m.id).map_or(m.id.to_string(), |r| r.id);
+            if routines.len() == MAX_ROUTINES || !routines.insert(routine) {
+                old.insert(m.id);
+            }
+        }
         for (m, since) in asides {
+            if old.contains(&m.id) {
+                told.push(m.id);
+                continue;
+            }
             if let Some((start, parked)) = live.get(&m.id) {
                 let title = if crate::threads::sensitive(&m.text, &secrets) { HIDDEN.into() } else { clean(&self.run_title(&m)) };
                 let at = DateTime::from_timestamp_millis(*start).unwrap_or_default().with_timezone(&Local).format("%H:%M");
@@ -903,7 +936,7 @@ impl App {
                 _ => format!("It was about: \"{}\"", clean(&self.run_title(&m))),
             };
             let said = self.db.said_since(m.id, since).into_iter().map(|t| if crate::threads::sensitive(&t, &secrets) { format!("({HIDDEN})") } else { t }).collect::<Vec<_>>().join("\n\n");
-            let said = if said.is_empty() { "nothing more".into() } else { tail(&said, 4000) };
+            let said = if said.is_empty() { "nothing more".into() } else { tail(&said, if clean_run(&m, since) { 1500 } else { 4000 }) };
             text += &format!("[Meanwhile another run of yours ended. {about} (#{}). What you told them since:\n{said}]\n\n", m.id);
             told.push(m.id);
         }
@@ -1208,11 +1241,16 @@ impl App {
             false => format!("Task #{}, which this one waited for, is done. Its result belongs to another request, so it isn't here.\n\n", t.id),
         }).unwrap_or_default() + &minutes;
         let before = if before.is_empty() { before } else { before + "Your task:\n" };
+        let quiet = msg.role == "routine" && self.db.routine_of(msg.id).is_some_and(|r| r.quiet);
+        let clean = self.with_run(msg.id, |r| r.clean);
         let prompt = match msg.role.as_str() {
-            "routine" => match self.db.run_for_message(msg.id) {
-                Some(run) => crate::webhook::prompt(&msg.text, &run, &crate::random_hex(8)),
-                None => format!("(Scheduled routine) {}", msg.text),
-            },
+            "routine" => {
+                let text = if quiet { format!("{}\n\n{MAY_BE_SILENT}", msg.text) } else { msg.text.clone() };
+                match self.db.run_for_message(msg.id) {
+                    Some(run) => crate::webhook::prompt(&text, &run, &crate::random_hex(8)),
+                    None => format!("(Scheduled routine) {text}"),
+                }
+            }
             "peer" => {
                 let text = if resume { GO_ON } else { &msg.text };
                 format!("(Task #{} from {}, another Bot. Your reply goes back to them, not the user.{up}{line})\n\n{before}{handoff_text}{text}", msg.id, from())
@@ -1233,25 +1271,25 @@ impl App {
         let approved = !is_command(msg) && !self.db.grants(msg.thread, now()).is_empty();
         let prompt = if approved { format!("(The user approved something in advance for this request: run \"botctl approved\" to read it.)\n{prompt}") } else { prompt };
 
-        let (beside, mut told) = if dir.is_none() { self.beside(msg) } else { Default::default() };
+        let (beside, mut told) = if dir.is_none() && !clean { self.beside(msg) } else { Default::default() };
         let prompt = beside + &prompt;
 
-        // Neither a task nor a run that stepped aside touches the session of the Bot's conversation. Under the state lock, so
+        // Neither a task, nor a run that stepped aside or has a session of its own touches the session of the Bot's conversation. Under the state lock, so
         // whoever comes next sees both the session and who uses it. True: what this run was told is in the conversation's session.
         let save_session = |s: Option<String>| self.with_run(msg.id, |r| {
             if r.session != s {
                 match dir {
                     Some(_) => self.db.set_task_session(msg.id, s.as_deref()),
-                    None if !r.aside => self.db.update_bot(&bot.id, BotPatch { session_id: Some(s.clone()), ..Default::default() }),
+                    None if !r.aside && !r.clean => self.db.update_bot(&bot.id, BotPatch { session_id: Some(s.clone()), ..Default::default() }),
                     None => {}
                 }
                 r.session = s;
             }
-            !r.aside
+            !r.aside && !r.clean
         });
         let (mut session, model) = match task {
             Some(t) => (t.session_id, t.model.or(route.map(|r| r.model)).or(bot.model.clone())),
-            None => (bot.session_id.clone(), bot.model.clone()),
+            None => (bot.session_id.clone().filter(|_| !clean), bot.model.clone()),
         };
         if handoff {
             session = None; // a session id never moves to a new session, nor between harnesses (start_task)
@@ -1358,6 +1396,8 @@ impl App {
             let (started, mut heard, mut used, mut cost) = (std::time::Instant::now(), false, [0u64; 3], None::<f64>);
             let (mut detail, mut saw_usage, new_session) = (None::<Box<UsageDetail>>, false, session.is_none());
             let id = bot.id.clone();
+            // What a routine that may be silent says waits for its end: only then is it known whether it said something.
+            let (mut held, mut unsaid) = (Vec::<String>::new(), String::new());
             let mut got_session = false;
             adapters::run(adapters::get(&bot.harness).unwrap(), input, abort.clone(), |e| { heard = true; match e {
                 AgentEvent::Session(s) => {
@@ -1392,6 +1432,7 @@ impl App {
                         to_record = None;
                     }
                 }
+                AgentEvent::TextDelta(t) if quiet => unsaid.push_str(&t),
                 AgentEvent::TextDelta(t) => {
                     let at = now();
                     let out = self.with_run(msg.id, |r| {
@@ -1422,7 +1463,12 @@ impl App {
                         self.clear_task_draft(msg.id, &id);
                     }
                     replies += 1;
-                    self.say(&id, msg.id, &t, false);
+                    if quiet {
+                        unsaid.clear();
+                        held.push(t);
+                    } else {
+                        self.say(&id, msg.id, &t, false);
+                    }
                     if dir.is_some() {
                         self.with_run(msg.id, |r| r.active_at = now());
                         self.push_task(msg.id);
@@ -1510,6 +1556,10 @@ impl App {
             if dir.is_some() {
                 self.clear_task_draft(msg.id, &id);
             }
+            if !unsaid.trim().is_empty() {
+                replies += 1;
+                held.push(unsaid);
+            }
             if !draft.trim().is_empty() {
                 replies += 1;
                 self.say(&id, msg.id, &draft, false);
@@ -1524,6 +1574,10 @@ impl App {
 
             // Copied out: held, it would block a stop, which holds the state that `fail` needs.
             let why = *abort.borrow();
+            match spoken(&held, why.is_none() && errors.is_empty()) {
+                Some(texts) => texts.iter().for_each(|t| self.say(&id, msg.id, t, false)),
+                None => return (SILENT, None),
+            }
             return match why {
                 Some("shutdown") => ("interrupted", None),
                 Some("deleted") => ("failed", Some(DELETED.into())),
@@ -2920,7 +2974,7 @@ impl App {
         let mins = (left.as_secs_f64() / 60.0).round().max(1.0) as u64;
         let text = format!("(From SuperBot, not the user: this run reaches its time limit and is stopped in about {mins} minute{}. \
             Save your work now, commit it if your task and rules allow commits, start nothing long, and end with a short summary: \
-            what is done, what is left, and where it is. {NO_APPROVAL})", if mins == 1 { "" } else { "s" });
+            what is done, what is left, and where it is. If the work isn't finished, say so in the first line. {NO_APPROVAL})", if mins == 1 { "" } else { "s" });
         let (uuid, line) = self.note_line(id, bot_id, &text);
         let mut st = self.state();
         let Some(run) = st.run(id).filter(|r| !r.ended && r.abort.borrow().is_none()) else { return };
@@ -2991,7 +3045,7 @@ impl App {
             return;
         }
         let ids: Vec<i64> = notes.iter().map(|n| n.id).collect();
-        let made = self.db.notes_message(&msg.bot_id, &self.notes_text(&notes, msg.id, st.run(msg.id).is_some_and(|r| r.told)), msg.id, &ids);
+        let made = self.db.notes_message(&msg.bot_id, &self.notes_text(&notes, msg.id, st.run(msg.id).is_some_and(|r| r.told && !r.clean)), msg.id, &ids);
         if let (Ok(m), Some(s)) = (&made, st.chats.get_mut(&msg.bot_id)) {
             s.queue.push_front(m.clone());
             self.start_drain(s, msg.bot_id.clone()); // the queue may be at rest, if this run had stepped aside
@@ -3721,6 +3775,21 @@ fn clock(text: &str, now: DateTime<Local>) -> Option<i64> {
 }
 
 /// The last `n` characters, after "…" when cut.
+/// What to say of the texts a routine that may be silent held back: None if it ended well and its last one is the signal.
+/// Otherwise all of them, without the lines that are only that.
+fn spoken(held: &[String], well: bool) -> Option<Vec<String>> {
+    let trim = |s: &str| s.trim_matches(|c: char| c.is_whitespace() || c == '*' || c == '`').to_string();
+    let signal = |line: &str| {
+        let t = trim(line);
+        trim(t.strip_suffix('.').unwrap_or(&t)) == SIGNAL
+    };
+    if well && held.last().is_some_and(|t| t.contains(SIGNAL) && t.lines().all(|l| trim(l).is_empty() || signal(l))) {
+        return None;
+    }
+    let said = held.iter().map(|t| t.lines().filter(|l| !signal(l)).collect::<Vec<_>>().join("\n"));
+    Some(said.filter(|t| !t.trim().is_empty()).collect())
+}
+
 fn tail(s: &str, n: usize) -> String {
     match s.char_indices().rev().nth(n.saturating_sub(1)) {
         Some((i, _)) if i > 0 => format!("…{}", &s[i..]),
@@ -3921,6 +3990,20 @@ mod tests {
     /// Real texts: Claude Code 2.1.351 (a session of 17/12/2026, time zone changed) and Codex 0.178 (its binary).
     const CLAUDE: &str = "You've hit your 5-hour limit \u{b7} resets 7:40pm (Europe/Paris)";
     const CODEX: &str = "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:15 PM.";
+
+    #[test]
+    fn silence_is_only_a_run_that_ended_well_with_nothing_else_to_say() {
+        let say = |held: &[&str], well| spoken(&held.iter().map(|s| s.to_string()).collect::<Vec<_>>(), well);
+        for t in ["[SILENT]", " [SILENT]\n", "**[SILENT]**", "`[SILENT]`.", "[SILENT].", "**[SILENT].**", "[SILENT]\n\n[SILENT]"] {
+            assert_eq!(say(&["Let me look.", t], true), None, "{t}");
+            assert_eq!(say(&["Let me look.", t], false), Some(vec!["Let me look.".into()]), "{t}: an error shows, with what it said");
+        }
+        assert_eq!(say(&["[SILENT]", "The disk is full"], true), Some(vec!["The disk is full".into()]));
+        assert_eq!(say(&["The disk is full\n[SILENT]"], true), Some(vec!["The disk is full".into()]));
+        assert_eq!(say(&["No [SILENT] here", "[silent]"], true), Some(vec!["No [SILENT] here".into(), "[silent]".into()]));
+        assert_eq!(say(&[], true), Some(vec![]));
+        assert_eq!(say(&["**"], true), Some(vec!["**".into()]));
+    }
 
     #[test]
     fn a_yes_withdrawn_before_the_bot_hears_it_is_not_one() {

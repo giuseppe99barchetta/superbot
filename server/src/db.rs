@@ -403,6 +403,30 @@ pub struct Routine {
     pub created_at: i64,
     /// Missed while the server was off: runs once when it is back, if that is within `cron::CATCH_UP`.
     pub catch_up: bool,
+    /// Turns itself off when it starts (ADR 0039).
+    pub once: bool,
+    /// The minute it runs, in ms: then `cron` only says the same to people, and to a version before this.
+    pub once_at: Option<i64>,
+    /// May have nothing to say: then nothing stays in the chat.
+    pub quiet: bool,
+    /// Runs in a session of its own, not in the chat's.
+    pub clean: bool,
+    /// With the condition "check": the command the user approved, and why it doesn't work, if so.
+    pub check_cmd: Option<String>,
+    pub check_error: Option<String>,
+    /// SHA-256 of its last output.
+    #[serde(skip)]
+    pub check_hash: Option<String>,
+}
+
+impl Routine {
+    /// Of the Bot, with nothing chosen yet.
+    pub fn new(bot_id: &str) -> Routine {
+        Routine {
+            condition: "always".into(), id: crate::short_id(), bot_id: bot_id.into(), name: String::new(), cron: String::new(), instruction: String::new(), enabled: true,
+            last_run_at: None, created_at: now(), catch_up: false, once: false, once_at: None, quiet: false, clean: false, check_cmd: None, check_error: None, check_hash: None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -531,7 +555,39 @@ fn routine_row(r: &Row) -> rusqlite::Result<Routine> {
         last_run_at: r.get("last_run_at")?,
         created_at: r.get("created_at")?,
         catch_up: r.get("catch_up")?,
+        once: r.get("once")?,
+        once_at: r.get("once_at")?,
+        quiet: r.get("quiet")?,
+        clean: r.get("clean")?,
+        check_cmd: r.get("check_cmd")?,
+        check_error: r.get("check_error")?,
+        check_hash: r.get("check_hash")?,
     })
+}
+
+/// Payloads of the last 20 runs only, per webhook (tests and checks: per routine).
+fn drop_payloads(c: &Connection, routine: &str, webhook: Option<&str>) -> rusqlite::Result<()> {
+    c.execute(
+        "UPDATE routine_runs SET payload = NULL WHERE payload IS NOT NULL AND routine_id = ?1 AND webhook_id IS ?2 AND origin != 'cron'
+          AND id NOT IN (SELECT id FROM routine_runs WHERE routine_id = ?1 AND webhook_id IS ?2 AND origin != 'cron' ORDER BY id DESC LIMIT ?3)",
+        params![routine, webhook, PAYLOADS_KEPT],
+    )
+    .map(|_| ())
+}
+
+/// Does a run of this routine wait or work?
+fn routine_busy(c: &Connection, id: &str) -> rusqlite::Result<bool> {
+    c.query_row("SELECT EXISTS (SELECT 1 FROM routine_runs r JOIN messages m ON m.id = r.message_id WHERE r.routine_id = ? AND m.status IN ('queued', 'running'))", [id], |r| r.get(0))
+}
+
+/// What the user or a Bot chooses of a routine, in one step. Not when it last ran: only its runs write that.
+fn save_routine(c: &Connection, r: &Routine) -> rusqlite::Result<()> {
+    c.execute(
+        "UPDATE routines SET name = ?, cron = ?, instruction = ?, enabled = ?, run_condition = ?, catch_up = ?, once = ?, once_at = ?, quiet = ?, clean = ?,
+           check_cmd = ?, check_hash = ?, check_error = ? WHERE id = ?",
+        params![r.name, r.cron, r.instruction, r.enabled, r.condition, r.catch_up, r.once, r.once_at, r.quiet, r.clean, r.check_cmd, r.check_hash, r.check_error, r.id],
+    )
+    .map(|_| ())
 }
 
 const HOUR: i64 = 3_600_000;
@@ -579,6 +635,18 @@ pub enum Accept {
     Paused,
 }
 
+/// What a routine's check led to (see `Db::checked`).
+pub enum Checked {
+    /// Nothing new, or the routine isn't the one it was for any more.
+    Nothing,
+    /// The first output, an empty one, or one that works again.
+    Noted,
+    /// It stopped working: the routine's line and why, for the chat.
+    Failed(Box<Message>, Box<Message>),
+    /// The Bot starts, with this message.
+    Changed(Box<Message>),
+}
+
 pub struct RunInfo {
     pub origin: String,
     pub label: String,
@@ -613,9 +681,9 @@ const GET_TASK: &str = "SELECT t.*, m.text, coalesce(m.thread_id, (SELECT o.thre
     FROM tasks t LEFT JOIN messages m ON m.id = t.id LEFT JOIN bots b ON b.id = t.bot_id";
 
 /// Messages the user sees in a Bot's chat. A task's own messages stay out of it, except the
-/// cards that need the user.
-const IN_CHAT: &str = "(role NOT IN ('peer', 'bot') OR coalesce(json_extract(question, '$.handoff'), 0) OR coalesce(json_extract(question, '$.approval'), 0)
-    OR coalesce(CASE role WHEN 'peer' THEN id ELSE reply_to END, 0) NOT IN (SELECT id FROM tasks WHERE dir IS NOT NULL))";
+/// cards that need the user. So does a routine that had nothing to say (see `Db::silence`).
+const IN_CHAT: &str = "(status IS NOT 'silent' AND (role NOT IN ('peer', 'bot') OR coalesce(json_extract(question, '$.handoff'), 0) OR coalesce(json_extract(question, '$.approval'), 0)
+    OR coalesce(CASE role WHEN 'peer' THEN id ELSE reply_to END, 0) NOT IN (SELECT id FROM tasks WHERE dir IS NOT NULL)))";
 
 /// Where a search snippet's highlight starts and ends: private-use characters, never shown.
 pub const MARKS: [char; 2] = ['\u{E000}', '\u{E001}'];
@@ -1368,6 +1436,14 @@ impl Db {
         // Off for the routines that were there, and for one an older version makes.
         let _ = c.execute("ALTER TABLE routines ADD COLUMN catch_up INTEGER NOT NULL DEFAULT 0", []);
         c.prepare("SELECT catch_up FROM routines LIMIT 0")?;
+        // ADR 0039: all off for the routines that were there. A rollback ignores them, and never starts a routine with the condition "check".
+        for col in ["once INTEGER NOT NULL DEFAULT 0", "once_at INTEGER", "quiet INTEGER NOT NULL DEFAULT 0", "clean INTEGER NOT NULL DEFAULT 0", "check_cmd TEXT", "check_hash TEXT", "check_error TEXT"] {
+            if let Err(e) = c.execute(&format!("ALTER TABLE routines ADD COLUMN {col}"), [])
+                && !e.to_string().contains("duplicate column")
+            {
+                return Err(e);
+            }
+        }
         let _ = c.execute("ALTER TABLE messages ADD COLUMN from_bot TEXT", []);
         let _ = c.execute("ALTER TABLE bots ADD COLUMN effort TEXT", []);
         let _ = c.execute("ALTER TABLE bots ADD COLUMN profile TEXT", []);
@@ -3403,31 +3479,55 @@ impl Db {
         self.c().query_row("SELECT * FROM routines WHERE id = ?", [id], routine_row).optional().ok().flatten()
     }
 
-    pub fn add_routine(&self, bot_id: &str, name: &str, cron: &str, instruction: &str, condition: &str) -> Routine {
-        let id = crate::short_id();
-        self.c()
-            .execute(
-                "INSERT INTO routines (id, bot_id, name, cron, instruction, created_at, run_condition) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                params![id, bot_id, name, cron, instruction, now(), condition],
-            )
-            .unwrap();
-        self.routine(&id).unwrap()
-    }
-
-    pub fn update_routine(&self, id: &str, name: Option<&str>, cron: Option<&str>, instruction: Option<&str>, enabled: Option<bool>, condition: Option<&str>) {
+    pub fn add_routine(&self, r: &Routine) -> rusqlite::Result<()> {
         let c = self.c();
-        let set = |col: &str, v: &dyn rusqlite::ToSql| {
-            c.execute(&format!("UPDATE routines SET {col} = ? WHERE id = ?"), params![v, id]).unwrap();
-        };
-        if let Some(v) = name { set("name", &v) }
-        if let Some(v) = cron { set("cron", &v) }
-        if let Some(v) = instruction { set("instruction", &v) }
-        if let Some(v) = enabled { set("enabled", &v) }
-        if let Some(v) = condition { set("run_condition", &v) }
+        let t = c.unchecked_transaction()?;
+        t.execute("INSERT INTO routines (id, bot_id, name, cron, instruction, created_at) VALUES (?, ?, '', '', '', ?)", params![r.id, r.bot_id, r.created_at])?;
+        save_routine(&t, r)?;
+        t.commit()
     }
 
+    /// Changes a routine to what `f` makes of it, read and written in one step: one that started meanwhile, or that the
+    /// user changed, isn't put back as it was. None: it's gone. An error of `f` changes nothing.
+    pub fn edit_routine<E>(&self, id: &str, f: impl FnOnce(&Routine) -> Result<Routine, E>) -> Option<Result<Routine, E>> {
+        let c = self.c();
+        let cur = c.query_row("SELECT * FROM routines WHERE id = ?", [id], routine_row).optional().unwrap()?;
+        Some(f(&cur).inspect(|new| save_routine(&c, new).unwrap()))
+    }
+
+    #[cfg(test)]
+    pub fn test_routine(&self, bot_id: &str, name: &str, cron: &str, instruction: &str, condition: &str) -> Routine {
+        let r = Routine { name: name.into(), cron: cron.into(), instruction: instruction.into(), condition: condition.into(), ..Routine::new(bot_id) };
+        self.add_routine(&r).unwrap();
+        r
+    }
+
+    #[cfg(test)]
     pub fn set_catch_up(&self, id: &str, on: bool) {
         self.c().execute("UPDATE routines SET catch_up = ? WHERE id = ?", params![on, id]).unwrap();
+    }
+
+    pub fn routine_on(&self, id: &str, on: bool) {
+        self.c().execute("UPDATE routines SET enabled = ? WHERE id = ?", params![on, id]).unwrap();
+    }
+
+    /// The routine a run's message is of.
+    pub fn routine_of(&self, message: i64) -> Option<Routine> {
+        let q = "SELECT * FROM routines WHERE id = (SELECT routine_id FROM routine_runs WHERE message_id = ? LIMIT 1)";
+        self.c().query_row(q, [message], routine_row).optional().ok().flatten()
+    }
+
+    /// Takes the message of a routine's run that had nothing to say out of the chat, and from what the conversation is told
+    /// next. False: it stays, since something hangs on it: a card, a task, a note of the user.
+    pub fn silence(&self, id: i64) -> bool {
+        let c = self.c();
+        let q = "UPDATE messages SET status = 'silent' WHERE id = ?1 AND role = 'routine' AND NOT EXISTS (SELECT 1 FROM messages o WHERE o.id != ?1 AND (o.thread_id = ?1 OR o.reply_to = ?1))
+            AND NOT EXISTS (SELECT 1 FROM tasks WHERE origin_id = ?1) AND NOT EXISTS (SELECT 1 FROM notes WHERE run_id = ?1)";
+        let gone = c.execute(q, [id]).unwrap() > 0;
+        if gone {
+            c.execute("DELETE FROM kv WHERE key = 'aside:' || ?", [id]).unwrap();
+        }
+        gone
     }
 
     pub fn routine_ran(&self, id: &str, at: i64) {
@@ -3445,9 +3545,15 @@ impl Db {
     pub fn start_run(&self, r: &Routine, text: &str, status: &str, answer: Option<&str>, start: Start, at: Option<i64>) -> Option<(Message, Option<Message>)> {
         let mut c = self.c();
         let t = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
-        let waits = "SELECT 1 FROM routines WHERE id = ?1 AND enabled AND (catch_up OR ?2)
+        // One that has spent its only time is off, and can still be run by hand.
+        let waits = "SELECT 1 FROM routines WHERE id = ?1 AND (enabled OR (?2 AND once_at IS NOT NULL)) AND (catch_up OR ?2)
             AND (SELECT origin FROM routine_runs WHERE routine_id = ?1 ORDER BY id DESC LIMIT 1) = 'skipped'";
         if start != Start::Due && !t.prepare(waits).unwrap().exists(params![r.id, start == Start::RunNow]).unwrap() {
+            return None;
+        }
+        // Off in the step that starts it: stopped anywhere after, it doesn't start again. "Run now" takes a run of before, not the next.
+        let spend = "UPDATE routines SET enabled = 0 WHERE id = ? AND enabled AND once_at IS ?";
+        if start == Start::Due && r.once && t.execute(spend, params![r.id, r.once_at]).unwrap() == 0 {
             return None;
         }
         let msg = insert_message(&t, &New { bot: &r.bot_id, role: "routine", text, status: Some(status), ..Default::default() }).unwrap();
@@ -3470,6 +3576,71 @@ impl Db {
         }
         t.execute("INSERT INTO kv (key, value) VALUES ('cron_minute', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [minute]).unwrap();
         t.commit().unwrap();
+    }
+
+    /// The only time of a routine passed with the server off, too long ago to run by itself: off, with the run noted as skipped,
+    /// together. Not if it ran under a version that knows only its cron.
+    pub fn skip_once(&self, r: &Routine) {
+        let mut c = self.c();
+        let t = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
+        let off = t.execute("UPDATE routines SET enabled = 0 WHERE id = ? AND enabled AND once_at IS ?", params![r.id, r.once_at]).unwrap() > 0;
+        if off && r.last_run_at < r.once_at {
+            t.execute("INSERT INTO routine_runs (routine_id, origin, at) VALUES (?, 'skipped', ?)", params![r.id, r.once_at]).unwrap();
+        }
+        t.commit().unwrap();
+    }
+
+    pub fn routine_busy(&self, id: &str) -> bool {
+        routine_busy(&self.c(), id).unwrap()
+    }
+
+    /// How the command of `r` went, at `at` (ms), and what follows, in one transaction. The routine is read again: paused, or
+    /// with another command or condition, or with a run of its own meanwhile, this counts for nothing.
+    pub fn checked(&self, r: &Routine, out: Result<&str, &str>, at: i64) -> Checked {
+        let mut c = self.c();
+        let t = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
+        let cur = t.query_row("SELECT * FROM routines WHERE id = ?", [&r.id], routine_row).optional().unwrap();
+        let same = |x: &Routine| x.enabled && x.condition == "check" && x.check_cmd == r.check_cmd;
+        let Some(cur) = cur.filter(same).filter(|x| !routine_busy(&t, &x.id).unwrap()) else { return Checked::Nothing };
+        let text = format!("{}: {}", cur.name, cur.instruction);
+        let line = |status| insert_message(&t, &New { bot: &cur.bot_id, role: "routine", text: &text, status: Some(status), ..Default::default() }).unwrap();
+        let done = match out {
+            Err(why) => {
+                t.execute("UPDATE routines SET check_error = ? WHERE id = ?", params![why, r.id]).unwrap();
+                match &cur.check_error {
+                    Some(old) if old == why => return Checked::Nothing,
+                    Some(_) => Checked::Noted, // the chat knows already
+                    None => {
+                        let msg = line("done");
+                        t.execute("INSERT INTO routine_runs (routine_id, origin, message_id, at) VALUES (?, 'check', ?, ?)", params![r.id, msg.id, now()]).unwrap();
+                        let said = match why.split_once('\n') {
+                            Some((why, err)) => format!("The check of this routine doesn't work, so it isn't watching. {why}\n```\n{err}\n```"),
+                            None => format!("The check of this routine doesn't work, so it isn't watching. {why}."),
+                        };
+                        let bubble = add_bubble(&t, &cur.bot_id, Some(msg.id), &said, None, true).unwrap();
+                        Checked::Failed(Box::new(msg), Box::new(bubble))
+                    }
+                }
+            }
+            Ok(out) => {
+                let hash = token_hash(out);
+                if cur.check_hash.as_ref() == Some(&hash) && cur.check_error.is_none() {
+                    return Checked::Nothing;
+                }
+                t.execute("UPDATE routines SET check_hash = ?, check_error = NULL WHERE id = ?", params![hash, r.id]).unwrap();
+                if out.is_empty() || cur.check_hash.is_none() || cur.check_hash == Some(hash) {
+                    Checked::Noted
+                } else {
+                    let msg = line("queued");
+                    t.execute("INSERT INTO routine_runs (routine_id, origin, message_id, bytes, payload, at) VALUES (?, 'check', ?, ?, ?, ?)", params![r.id, msg.id, out.len() as i64, out, now()]).unwrap();
+                    drop_payloads(&t, &r.id, None).unwrap();
+                    t.execute("UPDATE routines SET last_run_at = ?, enabled = enabled AND NOT once WHERE id = ?", params![at, r.id]).unwrap();
+                    Checked::Changed(Box::new(msg))
+                }
+            }
+        };
+        t.commit().unwrap();
+        done
     }
 
     /// A webhook or test run, decided in one transaction: a repeated delivery id gives the first run, then the
@@ -3513,12 +3684,10 @@ impl Db {
             params![routine, webhook, if webhook.is_some() { "webhook" } else { "test" }, msg.id, r.delivery, r.signed, r.payload.len() as i64, r.content_type, r.event, Some(r.payload).filter(|p| !p.is_empty()), now],
         )?;
         let run = t.last_insert_rowid();
-        // Payloads of the last 20 runs only, per webhook (tests: per routine).
-        t.execute(
-            "UPDATE routine_runs SET payload = NULL WHERE payload IS NOT NULL AND routine_id = ?1 AND webhook_id IS ?2 AND origin != 'cron'
-              AND id NOT IN (SELECT id FROM routine_runs WHERE routine_id = ?1 AND webhook_id IS ?2 AND origin != 'cron' ORDER BY id DESC LIMIT ?3)",
-            params![routine, webhook, PAYLOADS_KEPT],
-        )?;
+        if webhook.is_some() {
+            t.execute("UPDATE routines SET enabled = 0 WHERE id = ? AND once", [routine])?;
+        }
+        drop_payloads(&t, routine, webhook)?;
         t.commit()?;
         Ok(Accept::Queued(run, Box::new(msg)))
     }
@@ -4649,7 +4818,7 @@ mod tests {
     fn a_routine_run_tells_how_it_went() {
         let db = Db::open(std::path::Path::new(":memory:")).unwrap();
         let (_, ben) = two_bots(&db);
-        let r = db.add_routine(&ben, "n", "0 9 * * *", "i", "always").id;
+        let r = db.test_routine(&ben, "n", "0 9 * * *", "i", "always").id;
         let run = |status: &str, ends: &[&str], bubble: Option<(&str, bool)>| {
             let m = db.add_message(&ben, "routine", "n: i", None, false, Some(status)).id;
             db.c().execute("INSERT INTO routine_runs (routine_id, origin, message_id, at) VALUES (?, 'cron', ?, 1)", params![r, m]).unwrap();
@@ -4872,7 +5041,7 @@ mod tests {
     fn a_routine_stopped_halfway_has_not_run() {
         let db = Db::open(std::path::Path::new(":memory:")).unwrap();
         db.c().execute("INSERT INTO bots (id, name, color, shape, harness, created_at) VALUES ('b', 'B', '', '', 'claude', 1)", []).unwrap();
-        let r = db.add_routine("b", "n", "* * * * *", "i", "always");
+        let r = db.test_routine("b", "n", "* * * * *", "i", "always");
         let start = || db.start_run(&r, "t", "done", Some("report"), Start::Due, Some(7));
         let left = || (db.routine(&r.id).unwrap().last_run_at, db.c().query_row("SELECT count(*) FROM messages", [], |r| r.get::<_, i64>(0)).unwrap());
         db.c().execute_batch("CREATE TRIGGER cut BEFORE INSERT ON messages WHEN NEW.role = 'bot' BEGIN SELECT RAISE(ABORT, 'cut'); END").unwrap();
@@ -4890,7 +5059,7 @@ mod tests {
         db.c().execute("INSERT INTO bots (id, name, color, shape, harness, created_at) VALUES ('b', 'B', '', '', 'claude', 1)", []).unwrap();
         // `r` is the copy cron read before noting the skipped run.
         let skipped = || {
-            let id = db.add_routine("b", "n", "0 8 * * *", "i", "always").id;
+            let id = db.test_routine("b", "n", "0 8 * * *", "i", "always").id;
             db.set_catch_up(&id, true);
             let r = db.routine(&id).unwrap();
             db.skip_runs(&[(&id, 1)], 1);

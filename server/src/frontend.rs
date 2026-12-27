@@ -196,7 +196,10 @@ pub async fn preview(
 
 #[derive(Deserialize)]
 pub struct Schedule {
+    #[serde(default)]
     cron: String,
+    /// One time instead (see `cron::at`).
+    at: Option<String>,
 }
 
 pub async fn routine_preview(
@@ -205,6 +208,9 @@ pub async fn routine_preview(
     Query(q): Query<Schedule>,
 ) -> Res {
     browser(user, &headers)?;
+    if let Some(at) = &q.at {
+        return Ok(Json(json!({ "runs": [crate::cron::at(at, crate::db::now()).map_err(bad)?] })));
+    }
     if q.cron.len() > 200 {
         return Err(bad("Schedule is too long"));
     }
