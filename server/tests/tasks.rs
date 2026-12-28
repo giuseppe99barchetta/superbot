@@ -2376,7 +2376,7 @@ method=${url##*/}
 printf '%s %s\n' "$method" "$data" >> "$FAKE_DIR/curl-log"
 case "$url" in https://api.telegram.org/bottok:EN-123/*) ;; *) printf '{"ok":false}\n401'; exit 0;; esac
 if [ "$method" = sendMessage ]; then
-  if [ -e "$FAKE_DIR/send-hold" ]; then printf '{"ok":false,"parameters":{"retry_after":1}}\n429'; exit 0; fi
+  if [ -e "$FAKE_DIR/send-hold" ]; then printf '{"ok":false,"parameters":{"retry_after":3600}}\n429'; exit 0; fi
   case "$data" in *'"parse_mode"'*) if [ -e "$FAKE_DIR/send-badhtml" ]; then printf '%s\n400' '{"ok":false,"error_code":400,"description":"Bad Request: can'\''t parse entities: Unsupported start tag"}'; exit 0; fi;; esac
   if [ -e "$FAKE_DIR/send-429" ]; then rm "$FAKE_DIR/send-429"; printf '{"ok":false,"parameters":{"retry_after":2}}\n429'; exit 0; fi
   if [ -e "$FAKE_DIR/send-lost" ]; then rm "$FAKE_DIR/send-lost"; exit 28; fi
@@ -3174,10 +3174,12 @@ fn telegram_sends_survive_restarts_and_never_repeat() {
     // An answer still waiting at a restart goes out after it.
     std::fs::write(s.dir.join("send-hold"), "").unwrap();
     s.updates(json!([text_update(3, CHAT, "ccc")]));
-    // Answered too: stopped before, it is one that may have arrived.
-    until("tried", || texts(&s, "re: ccc") >= 1 && state(&s, "re: ccc") != "sending");
-    s.restart("TERM");
+    // Answered too, and told to wait an hour: stopped during a try, it would be one that may have arrived.
+    until("tried", || texts(&s, "re: ccc") >= 1 && state(&s, "re: ccc") == "pending");
+    s.stop("TERM");
     std::fs::remove_file(s.dir.join("send-hold")).unwrap();
+    s.exec("UPDATE kv SET value = ? WHERE key = 'tg_wait_until'", [chrono::Local::now().timestamp_millis() + 1000]); // the hour is over
+    s.start_again();
     until("sent after the restart", || state(&s, "re: ccc") == "sent");
     assert!(s.read("curl-args").lines().all(|l| l.starts_with("-q ")), "-q first");
 }
