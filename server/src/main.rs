@@ -122,6 +122,11 @@ fn pick<'a>(a: &[&'a str]) -> &'a str {
 
 #[tokio::main]
 async fn main() {
+    // Ignored, an option like --version would start a second server on the same data.
+    if let Some(arg) = std::env::args_os().nth(1) {
+        eprintln!("botd takes no options ({arg:?}): it is set up with environment variables, see .env.example.");
+        std::process::exit(1);
+    }
     // Bots run as the same system user: without this they could read AUTH_PASSWORD and the other
     // secrets from /proc/<botd>/environ or /proc/<botd>/mem. Not inherited past exec, so harnesses are unaffected.
     if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {

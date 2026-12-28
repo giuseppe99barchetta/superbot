@@ -3318,6 +3318,25 @@ fn a_malformed_deny_list_stops_botd_without_printing_it() {
     assert!(all.contains("CHILD_ENV_DENY") && !all.contains("marker-m6x"), "{all}");
 }
 
+/// `botd --version` used to start a second server on the same data.
+#[test]
+fn botd_with_an_option_stops_before_it_touches_anything() {
+    let dir = new_dir();
+    let mut child = DropKill(
+        Command::new(env!("CARGO_BIN_EXE_botd"))
+            .arg("--version")
+            .env_clear()
+            .envs([("PATH", "/usr/bin:/bin"), ("PORT", &free_port().to_string()), ("SCREENS", "off")])
+            .envs([("HOME", &dir), ("DATA_DIR", &dir.join("data")), ("WORKSPACE_DIR", &dir.join("workspace"))])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    until("botd refuses to start", || child.0.try_wait().unwrap().is_some());
+    assert_eq!(child.0.wait().unwrap().code(), Some(1));
+    assert!(!dir.join("data").exists());
+}
+
 impl Server {
     /// Status of a request with this Host header (none if empty) and the user's login.
     fn status_with_host(&self, path: &str, host: &str, auth: &str) -> u16 {
