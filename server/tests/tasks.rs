@@ -13434,13 +13434,16 @@ fn a_check_that_fails_says_so_once() {
 fn a_check_whose_routine_changed_meanwhile_counts_for_nothing() {
     let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
     let a = s.primary();
-    let cmd = format!("touch {0}/at-$$; while [ ! -e {0}/go ]; do sleep 0.05; done; echo new", s.dir.display());
-    let ids = ["Paused", "Changed", "Deleted"].map(|n| s.add_routine(&a, json!({ "name": n, "check": cmd, "enabled": false })));
+    let cmd = |n: &str| format!("touch {0}/at-{n}; while [ ! -e {0}/go ]; do sleep 0.05; done; echo new", s.dir.display());
+    let mut ids = ["0", "1", "2"].map(|n| (n, s.add_routine(&a, json!({ "name": n, "check": cmd(n), "enabled": false }))));
     let busy = s.add_routine(&a, json!({ "name": "Busy", "check": "echo new", "enabled": false }));
     // Two at a time: the third begins when one ends.
     s.look(&format!("UPDATE routines SET check_hash = 'old', enabled = id != '{busy}'"));
     let at = |s: &Server| std::fs::read_dir(&s.dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("at-")).count();
     until("two commands", || at(&s) == 2);
+    // Any of the three may be the one that waits: that one is deleted, the two at work are paused and changed.
+    ids.sort_by_key(|(n, _)| !s.dir.join(format!("at-{n}")).exists());
+    let ids = ids.map(|(_, id)| id);
     s.http("PATCH", &format!("/api/routines/{}", ids[0]), json!({ "enabled": false }));
     s.http("PATCH", &format!("/api/routines/{}", ids[1]), json!({ "check": "echo other", "cron": "0 0 1 1 *" })); // no look at the new one if a minute begins
     s.http("DELETE", &format!("/api/routines/{}", ids[2]), Value::Null);
@@ -13449,8 +13452,8 @@ fn a_check_whose_routine_changed_meanwhile_counts_for_nothing() {
     s.mark("go");
     std::thread::sleep(Duration::from_millis(700));
     assert_eq!(s.count("SELECT count(*) FROM routine_runs"), 0);
-    assert_eq!(s.count("SELECT count(*) FROM routines WHERE check_hash = 'old' AND name = 'Paused'"), 1);
-    assert_eq!(s.count("SELECT count(*) FROM routines WHERE check_hash IS NULL AND name = 'Changed'"), 1);
+    assert_eq!(s.count(&format!("SELECT count(*) FROM routines WHERE check_hash = 'old' AND id = '{}'", ids[0])), 1);
+    assert_eq!(s.count(&format!("SELECT count(*) FROM routines WHERE check_hash IS NULL AND id = '{}'", ids[1])), 1);
 
     // With a run of its own still at work it isn't looked at, and the change is seen after.
     s.script(&a, r#"mark working; await done; say ok"#);

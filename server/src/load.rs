@@ -793,7 +793,10 @@ mod tests {
             fs::write(share.join("2.json"), text).unwrap();
             assert_eq!(a.refusal(&work(1, false)), Some("memory"), "{text}");
         }
-        // Its botd is gone: its numbers don't count any more.
+        // Its botd is gone: its numbers don't count any more. Unlocked first: a child another test is starting may hold a copy.
+        if let Seat::In(lock) = &*b.seat() {
+            lock.unlock().unwrap();
+        }
         drop(b);
         assert_eq!(a.refusal(&work(1, false)), None);
         fs::remove_dir_all(&dir).unwrap();
