@@ -457,7 +457,7 @@ export class Store {
   get officeMe() { return { id: "#you", color: "#3f5d8a", shape: "square", look: this.officeLook }; }
   /** The update this device's Office last rang the bell for; null: it never looked. Read each time: another tab may have rung. */
   get officeBell() { return ls.get("officeBell") ?? this.#bell; }
-  set officeBell(commit: string | null) { this.#bell = commit; ls.set("officeBell", commit); }
+  set officeBell(commit: string | null) { this.#bell = commit; ls.set("officeBell", null); ls.set("officeBell", commit); } // away first: with a full storage the old one would stay, and the bell ring again and again
   #bell: string | null = null; // where nothing can be kept, for as long as the page is open
   officeSounds = $state(ls.get("officeSounds") === "on");
   setOfficeSounds(on: boolean) { this.officeSounds = on; ls.set("officeSounds", on ? "on" : null); }

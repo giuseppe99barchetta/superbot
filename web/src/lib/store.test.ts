@@ -1834,3 +1834,8 @@ test("a page asked about goes in the draft of that chat, which the panel then fo
   for (const state of ["busy", "unsure"] as const) { s.setDraft("p", "x"); s.sending.p = { text: "x", state, error: "" }; assert.equal(s.askPage("p", page), false); assert.deepEqual([s.draftOf("p"), s.toWrite], ["x", false]); delete s.sending.p; }
   assert.equal(s.askPage("nobody", page), false);
 });
+
+test("the bell of an update: kept on this device, and with a full storage it still doesn't ring twice", () => {
+  const s = new Store(), set = localStorage.setItem; s.officeBell = "aaaaaaa"; assert.equal(new Store().officeBell, "aaaaaaa");
+  try { localStorage.setItem = () => { throw new Error("full"); }; s.officeBell = "bbbbbbb"; assert.equal(s.officeBell, "bbbbbbb"); } finally { localStorage.setItem = set; }
+});

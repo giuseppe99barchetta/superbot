@@ -1,20 +1,20 @@
 <script lang="ts">
   // The company on the Office's sign (ADR 0030): its name, and one of a few symbols of ours. Saved on the server, for every device. MWG forms.
-  import { untrack } from "svelte";
   import type { Attachment } from "svelte/attachments";
   import { store } from "../lib/store.svelte.ts";
   import { putCompany } from "../lib/api.ts";
   import { emblem, EMBLEMS } from "../lib/officeart.ts";
   import { COMPANY } from "../lib/officethings.ts";
 
-  let name = $state(untrack(() => store.company.name)), symbol = $state(untrack(() => store.company.symbol)), saving = $state(false), refused = $state(""), said = $state("");
+  // What you changed here and didn't save; the rest follows the server, or Save would put back what another device has changed.
+  let typed = $state<string | null>(null), picked = $state<string | null>(null), saving = $state(false), refused = $state(""), said = $state("");
   const draw = (s: string): Attachment<HTMLCanvasElement> => (c) => c.getContext("2d")!.drawImage(emblem(s), 0, 0);
   async function save(e: SubmitEvent) {
     e.preventDefault();
     if (saving) return;
-    const want = { name: name.trim(), symbol };
+    const sent = [typed, picked], want = { name: (typed ?? store.company.name).trim(), symbol: picked ?? store.company.symbol };
     saving = true; refused = said = "";
-    try { await putCompany(want); store.company = { ...want, name: want.name || COMPANY.name }; if (!name.trim()) name = COMPANY.name; said = "Saved."; } catch (err) { refused = err instanceof Error ? err.message : String(err); }
+    try { await putCompany(want); store.company = { ...want, name: want.name || COMPANY.name }; if (typed === sent[0]) typed = null; if (picked === sent[1]) picked = null; said = "Saved."; } catch (err) { refused = err instanceof Error ? err.message : String(err); }
     saving = false;
   }
 </script>
@@ -22,8 +22,8 @@
 <form class="co" onsubmit={save}>
   <h3>Your company</h3>
   <label for="of-co">Name on the sign</label>
-  <input class="input" id="of-co" maxlength="40" autocomplete="off" aria-invalid={!!refused} aria-describedby="of-co-h" bind:value={name} oninput={() => { refused = said = ""; }} />
-  <fieldset><legend>Symbol</legend><div>{#each Object.entries(EMBLEMS) as [id, { says }] (id)}<label title={says}><input type="radio" name="of-co-symbol" value={id} aria-label={says} bind:group={symbol} onchange={() => { refused = said = ""; }} /><canvas width="14" height="14" aria-hidden="true" {@attach draw(id)}></canvas></label>{/each}</div></fieldset>
+  <input class="input" id="of-co" maxlength="40" autocomplete="off" aria-invalid={!!refused} aria-describedby="of-co-h" bind:value={() => typed ?? store.company.name, (v) => (typed = v)} oninput={() => { refused = said = ""; }} />
+  <fieldset><legend>Symbol</legend><div>{#each Object.entries(EMBLEMS) as [id, { says }] (id)}<label title={says}><input type="radio" name="of-co-symbol" value={id} aria-label={says} checked={(picked ?? store.company.symbol) === id} onchange={() => { picked = id; refused = said = ""; }} /><canvas width="14" height="14" aria-hidden="true" {@attach draw(id)}></canvas></label>{/each}</div></fieldset>
   <div class="end"><button type="submit" class="btn" aria-disabled={saving}>Save</button><p class:bad={!!refused} id="of-co-h" aria-live="polite">{refused || said || `Leave it empty for ${COMPANY.name}`}</p></div>
 </form>
 

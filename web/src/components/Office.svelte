@@ -292,7 +292,7 @@ import { past, periods, type Past, type Period } from "../lib/replay.ts";
     if (old && people.some((b) => next[b.id] !== (old[b.id] ?? ""))) said = people.filter((b) => next[b.id] && next[b.id] !== old[b.id]).map((b) => `${store.cast === "people" ? named(b) : b.name} ${next[b.id]}`).join(", ");
   });
   $effect(() => { void store.cast; said = ""; }); // what was said may hold a person's name, and isn't said again
-  // The two sounds, if they are on: only for what happens while you are here. After a gap, a reload or a hidden page what is already there is no news.
+  // The sounds, if they are on: only for what happens while you are here. After a gap, a reload or a hidden page what is already there is no news.
   let marks: Marks | undefined;
   const chime = new Chime((r) => store.officeSounds && !replay && !frozen && !document.hidden && (r !== "need" || need.length > 0));
   $effect(() => {

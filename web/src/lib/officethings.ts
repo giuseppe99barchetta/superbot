@@ -169,7 +169,7 @@ function cats({ t }: Data, c: Around["cats"]): Thing[] {
 /** Its card has the questions themselves, with their buttons: here only how many they are. */
 const desk = ({ name, asks }: NonNullable<Around["you"]>): Thing => ({ id: "#you", name: "Your desk", label: asks ? `${name}: ${asks} to decide` : name, alert: asks ? "high" : "", rows: [], none: "" });
 
-/** At most eleven: the feeder only with the cats on, the parcel only when there is one. Looking back only what is kept is there: the queue and what was finished. */
+/** At most twelve: the feeder only with the cats on, the parcel only when there is one. Looking back only what is kept is there: the queue and what was finished. */
 export const things = (v: View, a: Around): Thing[] => (v.past ? [queue(v.d, true), done(v, true)] : [...(a.you ? [desk(a.you)] : []), queue(v.d, a.board), quota(v.d, a.limits), system(a.health), next(v.d, a.plans), daily(v.d, a.jobs), backup(a.health, v.d.t), done(v, a.board), meeting(v.d, a.meeting), ...parcel(a.update), ...cats(v.d, a.cats), ...(a.company ? [{ id: "#company" as const, name: a.company, label: a.company, alert: "" as const, rows: [], none: "" }] : [])]);
 
 export interface Absence { from: number; groups: { name: string; /** `task`: it opens it, else its Bot's card. */ rows: { key: string | number; bot: string; what: string; more: string; /** Why it stands still. */ why?: string; task: number | null }[] }[] }
