@@ -184,7 +184,7 @@ const shot = (p, n) => p.screenshot({ path: `${shots}/${n}.png` });
 const is = async (p, id, st, ms = 1000) => { const t = Date.now(); while (Date.now() - t < ms) { if ((await state(p, id)) === st) return true; await wait(20); } return false; };
 const where = (p) => p.$$eval(".office li[data-id]", (l) => Object.fromEntries(l.map((e) => [e.dataset.id, `${e.style.getPropertyValue("--x")},${e.style.getPropertyValue("--y")}`])));
 /** The view has stopped: counted in frames, so on a busy machine it only takes longer. */
-const settled = (p) => p.evaluate(async () => { const e = document.querySelector(".of-world"); for (let i = 0, n = 0, was = ""; i < 600 && n < 10; i++) { await new Promise(requestAnimationFrame); const now = getComputedStyle(e).transform; n = now === was && !e.getAnimations().length ? n + 1 : 0; was = now; } });
+const settled = (p) => p.evaluate(async () => { const e = document.querySelector(".of-world"); for (let i = 0, n = 0, was = ""; i < 600 && n < 10; i++) { await new Promise(requestAnimationFrame); const now = getComputedStyle(e).transform; n = now === was && !e.getAnimations().length ? n + 1 : 0; was = now; if (n === 10) return; } throw new Error("the view never stopped"); });
 /** Full screen comes and goes in its own time: false if it doesn't. */
 const isFull = (p, on = true) => p.waitForFunction((on) => !!document.fullscreenElement === on, on).then(() => true, () => false);
 const walking = (p) => p.locator("li[data-walk]").count();
