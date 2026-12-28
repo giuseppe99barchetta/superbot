@@ -694,3 +694,18 @@ fn a_scan_waits_for_a_search_that_writes() {
         tx.execute("DELETE FROM chunk WHERE src = 1", []).unwrap();
     });
 }
+
+/// A rebuild waits for the searches at work: one that closed the old file meanwhile could delete, by its path, the new file's
+/// WAL, and what the scan wrote was never found again.
+#[test]
+fn a_rebuild_waits_for_a_search_at_work() {
+    let t = T::new("across", |_| vec![]);
+    let (e, search) = (&t.e, t.e.reader().unwrap().unwrap());
+    std::thread::scope(|s| {
+        let rebuild = s.spawn(|| e.rebuild("reindex", 1).map(drop));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!rebuild.is_finished());
+        drop(search);
+        rebuild.join().unwrap().unwrap();
+    });
+}

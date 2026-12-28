@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock, RwLock, RwLockReadGuard};
 use std::time::Duration;
 
 const SCHEMA: &str = "2"; // 2: `src.seen` is a scan counter, not a time
@@ -78,6 +78,21 @@ pub struct Engine {
     wake: Mutex<Wake>,
     cv: Condvar,
     last: Mutex<Stats>,
+    /// Shared by the open readers, exclusive while a rebuild swaps the files: SQLite opens and deletes the WAL by its path.
+    files: RwLock<()>,
+}
+
+/// A connection for one request. The fields drop in this order: it is closed before the files may be swapped.
+struct Reader<'a> {
+    c: Connection,
+    _files: RwLockReadGuard<'a, ()>,
+}
+
+impl std::ops::Deref for Reader<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.c
+    }
 }
 
 pub static ENGINE: OnceLock<Engine> = OnceLock::new();
@@ -193,7 +208,7 @@ pub fn synonyms(file: Option<&Path>) -> Vec<Vec<String>> {
 
 impl Engine {
     pub fn new(conf: Conf) -> Engine {
-        Engine { conf, indexing: AtomicBool::new(true), progress: AtomicU64::new(0), wake: Default::default(), cv: Condvar::new(), last: Default::default() }
+        Engine { conf, indexing: AtomicBool::new(true), progress: AtomicU64::new(0), wake: Default::default(), cv: Condvar::new(), last: Default::default(), files: Default::default() }
     }
 
     pub fn path(&self) -> PathBuf {
@@ -301,8 +316,8 @@ impl Engine {
         self.indexing.store(true, Ordering::Relaxed);
         let path = self.path();
         let side = |ext: &str| PathBuf::from(format!("{}{ext}", path.display()));
-        // A WAL left next to the new file would be replayed into it. A request still reading the old file can, for a
-        // few ms, open the new WAL by path: it gets an error, retries once (query_with), at worst asks another rebuild.
+        let _files = self.files.write().unwrap_or_else(|e| e.into_inner());
+        // A WAL left next to the new file would be replayed into it.
         for ext in ["-wal", "-shm"] {
             let _ = std::fs::remove_file(side(ext));
         }
@@ -456,12 +471,13 @@ impl Engine {
     // Reading
 
     /// A connection for one request. None: no index (RECALL=off, or the file isn't there yet).
-    fn reader(&self) -> Option<rusqlite::Result<Connection>> {
+    fn reader(&self) -> Option<rusqlite::Result<Reader<'_>>> {
+        let _files = self.files.read().unwrap_or_else(|e| e.into_inner());
         let path = self.path();
         (self.conf.on && path.exists()).then(|| {
             let c = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
             c.busy_timeout(Duration::from_secs(2))?;
-            Ok(c)
+            Ok(Reader { c, _files })
         })
     }
 }
@@ -1105,7 +1121,6 @@ impl Engine {
 
     /// Like `query` with these FTS5 queries in turn (the next only when the first found fewer than `k`).
     pub fn query_with(&self, db: &Db, scope: &Scope, ask: &Ask, queries: &[&str]) -> Result<(Vec<Hit>, bool), Failed> {
-        let mut indexing = self.indexing();
         let k = ask.k;
         let collect = |found: &mut Vec<Hit>, mut get: Search<'_>| -> rusqlite::Result<()> {
             for q in queries {
@@ -1121,24 +1136,19 @@ impl Engine {
             Ok(())
         };
         let mut docs = Vec::new();
-        for attempt in 0..2 {
-            docs.clear();
-            match self.reader() {
-                None => indexing = self.conf.on,
-                Some(Err(_)) => indexing = true,
-                Some(Ok(c)) => match collect(&mut docs, Box::new(|q| self.index_hits(&c, q, scope, &ask.kinds, ask.since, k))) {
-                    Ok(()) => {}
-                    // A reader that opened the file while a rebuild renamed it may see the new file's WAL: one more try
-                    // on a fresh connection before calling it damaged.
-                    Err(e) if corrupt(&e) && attempt == 0 => continue,
-                    Err(e) if corrupt(&e) => {
-                        self.reindex(None);
-                        return Err(Failed::Rebuilding);
-                    }
-                    Err(_) => indexing = true,
-                },
-            }
-            break;
+        let reader = self.reader();
+        let mut indexing = self.indexing(); // after the reader, which may have waited for a rebuild
+        match reader {
+            None => indexing = self.conf.on,
+            Some(Err(_)) => indexing = true,
+            Some(Ok(c)) => match collect(&mut docs, Box::new(|q| self.index_hits(&c, q, scope, &ask.kinds, ask.since, k))) {
+                Ok(()) => {}
+                Err(e) if corrupt(&e) => {
+                    self.reindex(None);
+                    return Err(Failed::Rebuilding);
+                }
+                Err(_) => indexing = true,
+            },
         }
         let mut chat = Vec::new();
         if ask.kinds.is_empty() || ask.kinds.iter().any(|x| x == "chat") {
