@@ -110,6 +110,12 @@ enum Fail {
     Unsure(String),
 }
 
+/// Sent when a part of a message with buttons didn't surely arrive: nobody answers what they saw only in part.
+const CUT: &str = "Una scheda potrebbe non essere arrivata intera: apri l'app per leggerla e rispondere.";
+
+/// How many cards /approvazioni sends at most.
+const MAX_CARDS: usize = 10;
+
 /// Text and, on its last part, buttons.
 type Out = (String, Option<Value>);
 
@@ -811,11 +817,11 @@ fn approval_text(who: &str, q: &Value) -> String {
     format!("Approval needed{who}: {}{work}", q["title"].as_str().unwrap_or(""))
 }
 
-/// /approvazioni: each pending approval, with the same buttons as when it arrived.
+/// /approvazioni: the pending approvals, with the same buttons as when they arrived: at most MAX_CARDS, then how many more there are.
 fn approvals(app: &App) -> Reply {
     let mut cards = vec![];
     for b in app.db.bots() {
-        for c in app.db.open_cards(&b.id, now()).into_iter().filter(|c| c["approval"] == json!(true)) {
+        for c in app.db.open_approvals(&b.id, now()) {
             let text = html::escape(&approval_text(&format!(" [{}]", b.name), &c));
             let btn = |i: usize, t: &str| json!({ "text": t, "callback_data": format!("approval:{}:{i}", c["id"]) });
             cards.push((text, Some(json!({ "inline_keyboard": [[btn(0, "Approve"), btn(1, "Deny")]] }))));
@@ -824,7 +830,12 @@ fn approvals(app: &App) -> Reply {
     if cards.is_empty() {
         return Reply::Plain("Nessuna approvazione in attesa.".into());
     }
-    cards.truncate(10);
+    let more = cards.len().saturating_sub(MAX_CARDS);
+    cards.truncate(MAX_CARDS);
+    if more > 0 {
+        let what = if more == 1 { "Un'altra approvazione".into() } else { format!("Altre {more} approvazioni") };
+        cards.push((html::escape(&format!("{what} in attesa: apri l'app per vedere tutto.")), None));
+    }
     Reply::Cards(cards)
 }
 
@@ -873,7 +884,7 @@ fn today_report(app: &App) -> String {
     let working: Vec<String> = bots.iter().filter(|b| !b.hidden && app.bot_view(b)["active"] != json!(0)).map(|b| md(&b.name)).collect();
     let open: Vec<_> = app.db.all_tasks(None).into_iter().filter(|t| t.finished_at.is_none()).collect();
     let running = open.iter().filter(|t| t.status == "running").count();
-    let waiting: usize = bots.iter().map(|b| app.db.open_cards(&b.id, now()).iter().filter(|c| c["approval"] == json!(true)).count()).sum();
+    let waiting: usize = bots.iter().map(|b| app.db.open_approvals(&b.id, now()).len()).sum();
     let mut out = vec![
         format!("Working: {}", if working.is_empty() { "nobody".into() } else { working.join(", ") }),
         format!("Tasks: {running} running, {} queued", open.len() - running),
@@ -943,7 +954,7 @@ fn answer_button(app: &Arc<App>, tg: &Tg, update: i64, q: &Value) -> Option<Stri
 /// The cursor and the queue live in the database: a restart skips nothing and resends nothing
 /// that may have arrived.
 async fn send_loop(app: Arc<App>, tg: Tg, wake: Arc<Notify>) {
-    let unsure = app.db.tg_unsure();
+    let unsure = app.db.tg_unsure(&parts(CUT));
     if unsure > 0 {
         log(&format!("{unsure} parts were being sent at the last stop; they may not have arrived: check by hand (telegram_out, state 'uncertain')"));
     }
@@ -1133,7 +1144,12 @@ fn outgoing(app: &App, m: &Message, request: Option<&Message>) -> Option<(String
 
 /// Sends one part. Tries again only when it surely didn't arrive; when unsure, marks it for a check by hand.
 /// HTML that Telegram can't parse goes again once, at once, as plain text.
-async fn send(app: &App, tg: &Tg, id: i64, text: String, markup: Option<String>, is_html: bool) {
+/// Buttons go only under a message that arrived whole: else the part goes without, and CUT after it.
+async fn send(app: &App, tg: &Tg, id: i64, text: String, mut markup: Option<String>, is_html: bool) {
+    if markup.is_some() && !app.db.tg_whole(id) {
+        app.db.tg_no_buttons(id, &parts(CUT));
+        markup = None;
+    }
     let mut body = json!({ "chat_id": tg.chat, "text": text });
     if is_html {
         body["parse_mode"] = json!("HTML");
@@ -1164,6 +1180,9 @@ async fn settle(app: &App, id: i64, result: Result<Value, Fail>, what: &str) {
         Ok(sent) => return app.db.tg_sent(id, sent["message_id"].as_i64().unwrap_or(0)),
         Err(f) => f,
     };
+    if matches!(f, Fail::Refused(_) | Fail::BadHtml | Fail::Unsure(_)) {
+        app.db.tg_no_buttons(id, &parts(CUT)); // before the state: a stop in between leaves "sending", never a silent loss
+    }
     app.db.tg_set(id, match f {
         Fail::Refused(_) | Fail::BadHtml => "failed",
         Fail::Unsure(_) => "uncertain",
@@ -1494,6 +1513,110 @@ pub(crate) mod tests {
         let parts = html::split(&text);
         assert!(buttons.is_some() && parts.len() > 1 && parts.iter().all(|p| p.encode_utf16().count() <= 4096));
         assert_eq!(parts.iter().map(|p| html::plain(p)).collect::<String>(), format!("Approval needed: {long}"));
+    }
+
+    #[test]
+    fn approvazioni_says_how_many_more_there_are() {
+        let app = app("approvals-more");
+        let b = app.db.create_bot("Main", "#000", "circle", "pi", None, true);
+        let add = |n: usize| {
+            for _ in 0..n {
+                let q = json!({ "title": "Deploy?", "options": ["Approve", "Deny"], "approval": true, "expiresAt": now() + 60_000 });
+                app.db.add_message(&b.id, "bot", "", Some(&q), false, None);
+            }
+        };
+        // Cards of another kind, older: they neither count nor hide the approvals.
+        for _ in 0..25 {
+            app.db.add_message(&b.id, "bot", "", Some(&json!({ "title": "Which?", "options": ["A", "B"] })), false, None);
+        }
+        let got = || {
+            let Reply::Cards(c) = approvals(&app) else { panic!("cards") };
+            let last = c.last().filter(|c| c.1.is_none()).map(|c| html::plain(&c.0));
+            (c.iter().filter(|c| c.1.is_some()).count(), last)
+        };
+        add(10);
+        assert_eq!(got(), (10, None));
+        add(1);
+        assert_eq!(got(), (10, Some("Un'altra approvazione in attesa: apri l'app per vedere tutto.".into())));
+        add(14);
+        assert_eq!(got(), (10, Some("Altre 15 approvazioni in attesa: apri l'app per vedere tutto.".into())));
+        assert!(today_report(&app).contains("Approvals waiting: 25"));
+    }
+
+    /// A card of three parts, each starting with its number, as a Bot's bubble or as /approvazioni queues it.
+    fn long_card(app: &App, bubble: bool) {
+        let parts: Vec<String> = (1..=3).map(|i| format!("part{i}")).collect();
+        let markup = json!({ "inline_keyboard": [[{ "text": "Approve", "callback_data": "approval:1:0" }]] }).to_string();
+        if bubble {
+            let m = app.db.add_message(&app.db.bots()[0].id, "bot", "", None, false, None);
+            app.db.tg_queue(m.id, &parts, Some(&markup), &[]);
+        } else {
+            let id = app.db.last_id() + 5000;
+            app.db.tg_store(&[(id, "{}".into())], id + 1).unwrap();
+            app.db.tg_deliver(id, None, &[(vec!["before".into()], None), (parts, Some(markup))]);
+        }
+    }
+
+    /// What was sent: each text, "+" if it had buttons.
+    fn texts(seen: &Seen) -> Vec<String> {
+        let body = |b: String| serde_json::from_str::<Value>(&b).unwrap();
+        sent(seen).into_iter().map(|(_, b)| body(b)).map(|v| format!("{}{}", v["text"].as_str().unwrap(), if v["reply_markup"].is_null() { "" } else { "+" })).collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn buttons_come_only_under_a_whole_card() {
+        // Refused, or no clear answer (502): the same. Whichever part it is.
+        let cases = [(400, 1, true), (502, 2, false), (400, 3, true)];
+        let run = |(code, bad, bubble): (u16, usize, bool)| async move {
+            let app = app(&format!("cut-{bad}"));
+            app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+            let (tg, seen) = fake(move |_, b| if String::from_utf8_lossy(b).contains(&format!("part{bad}")) { (code, vec![]) } else { ok(json!({ "message_id": 9 })) }).await;
+            long_card(&app, bubble);
+            send_queued(&app, &tg).await;
+            let mut want = vec!["part1", "part2", if bad == 3 { "part3+" } else { "part3" }, CUT];
+            if !bubble {
+                want.insert(0, "before");
+            }
+            assert_eq!(texts(&seen), want, "part {bad}, HTTP {code}");
+            assert!(app.db.tg_next().is_none());
+        };
+        tokio::join!(run(cases[0]), run(cases[1]), run(cases[2]));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_card_that_waits_goes_on_without_repeats() {
+        // 429 on the part before the buttons, then on the one with them: each tried again, none twice.
+        let app = app("cut-wait");
+        app.db.create_bot("Main", "#000", "circle", "nope", None, true);
+        let waits = std::sync::Mutex::new(vec!["part3", "part2"]);
+        let (tg, seen) = fake(move |_, b| {
+            let mut w = waits.lock().unwrap();
+            if w.last().is_some_and(|p| String::from_utf8_lossy(b).contains(p)) {
+                w.pop();
+                return (429, br#"{"ok":false,"parameters":{"retry_after":0}}"#.to_vec());
+            }
+            ok(json!({ "message_id": 9 }))
+        })
+        .await;
+        long_card(&app, false);
+        send_queued(&app, &tg).await;
+        assert_eq!(texts(&seen), ["before", "part1", "part2", "part2", "part3+", "part3+"]);
+        // Cut, and the last part must wait: it goes again, still without buttons, and one notice.
+        let waits = std::sync::Mutex::new(vec!["part3"]);
+        let (tg, seen) = fake(move |_, b| {
+            let b = String::from_utf8_lossy(b);
+            if b.contains("part1") {
+                return (400, vec![]);
+            }
+            if b.contains("part3") && waits.lock().unwrap().pop().is_some() {
+                return (429, br#"{"ok":false,"parameters":{"retry_after":0}}"#.to_vec());
+            }
+            ok(json!({ "message_id": 9 }))
+        })
+        .await;
+        long_card(&app, true);
+        send_queued(&app, &tg).await;
+        assert_eq!(texts(&seen), ["part1", "part2", "part3", "part3", CUT]);
     }
 
     #[test]
@@ -1949,7 +2072,7 @@ pub(crate) mod tests {
         let (asked, answer) = answered(&app, &format!("Send file: {}", ws.join("p.png").display()));
         assert_eq!(send_answer(&app, &tg, &asked, &answer).await, ["uncertain"]);
         assert_eq!(sent(&seen).into_iter().map(|s| s.0).collect::<Vec<_>>(), ["sendPhoto"]);
-        app.db.tg_unsure();
+        app.db.tg_unsure(&[]);
         assert!(app.db.tg_next().is_none());
     }
 

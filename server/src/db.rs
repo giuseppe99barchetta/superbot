@@ -2006,9 +2006,18 @@ impl Db {
     /// shortcut: scans the Bot's rows with json_extract; if /api/state passes ~50 ms on real history,
     /// add a partial index on (bot_id) WHERE question IS NOT NULL.
     pub fn open_cards(&self, bot_id: &str, at: i64) -> Vec<Value> {
+        self.cards(bot_id, at, "", 20)
+    }
+
+    /// The approvals among them, all: `open_cards` stops at 20 cards of any kind.
+    pub fn open_approvals(&self, bot_id: &str, at: i64) -> Vec<Value> {
+        self.cards(bot_id, at, "AND json_extract(m.question, '$.approval') = 1", -1)
+    }
+
+    fn cards(&self, bot_id: &str, at: i64, only: &str, limit: i64) -> Vec<Value> {
         let c = self.c();
         let mut s = c
-            .prepare(&format!("SELECT id, question, coalesce(thread_id, id) FROM messages m WHERE bot_id = ?2 AND {OPEN_CARD} AND {IN_CHAT} ORDER BY id LIMIT 20"))
+            .prepare(&format!("SELECT id, question, coalesce(thread_id, id) FROM messages m WHERE bot_id = ?2 {only} AND {OPEN_CARD} AND {IN_CHAT} ORDER BY id LIMIT {limit}"))
             .unwrap();
         let row = |r: &Row| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?));
         s.query_map(params![at, bot_id], row)
@@ -3485,9 +3494,32 @@ impl Db {
         self.c().execute("UPDATE telegram_out SET state = 'sent', mid = ? WHERE id = ?", params![mid, id]).unwrap();
     }
 
-    /// At start: a part being sent when botd stopped may have arrived. Never sent again.
-    pub fn tg_unsure(&self) -> usize {
-        self.c().execute("UPDATE telegram_out SET state = 'uncertain' WHERE state = 'sending'", []).unwrap()
+    /// Did every part before `id` of the same message arrive? They were queued together, so their ids are the ones just before it.
+    pub fn tg_whole(&self, id: i64) -> bool {
+        let sql = "SELECT o.part = (SELECT count(*) FROM telegram_out p WHERE p.id BETWEEN o.id - o.part AND o.id - 1 AND p.state = 'sent') FROM telegram_out o WHERE o.id = ?";
+        self.c().query_row(sql, [id], |r| r.get(0)).unwrap()
+    }
+
+    /// Takes the buttons off part `id` and queues `notice` in their place, once. A part without buttons: nothing.
+    pub fn tg_no_buttons(&self, id: i64, notice: &[String]) {
+        let mut c = self.c();
+        let t = c.transaction().unwrap();
+        if t.execute("UPDATE telegram_out SET markup = NULL WHERE id = ? AND markup IS NOT NULL", [id]).unwrap() > 0 {
+            tg_queue(&t, None, notice, None).unwrap();
+        }
+        t.commit().unwrap();
+    }
+
+    /// At start: a part being sent when botd stopped may have arrived. Never sent again; if it had buttons, `notice` is queued.
+    pub fn tg_unsure(&self, notice: &[String]) -> usize {
+        let mut c = self.c();
+        let t = c.transaction().unwrap();
+        if t.query_row("SELECT EXISTS (SELECT 1 FROM telegram_out WHERE state = 'sending' AND markup IS NOT NULL)", [], |r| r.get(0)).unwrap() {
+            tg_queue(&t, None, notice, None).unwrap();
+        }
+        let n = t.execute("UPDATE telegram_out SET state = 'uncertain' WHERE state = 'sending'", []).unwrap();
+        t.commit().unwrap();
+        n
     }
 
     pub fn pending(&self) -> Vec<Message> {
@@ -4029,7 +4061,7 @@ mod tests {
         let (p1, t, markup, html) = db.tg_next().unwrap();
         assert_eq!((t.as_str(), markup, html), ("p1", None, true));
         db.tg_set(p1, "sending");
-        assert_eq!(db.tg_unsure(), 1);
+        assert_eq!(db.tg_unsure(&["cut".into()]), 1, "no buttons on it: no notice");
         assert_eq!(db.tg_next().map(|n| (n.1, n.2)), Some(("p2".into(), Some("{}".into()))));
         db.tg_queue(m.id, &["x".into()], None, &["/f".into()]);
         db.tg_queue(m.id, &["x".into()], None, &["/f".into()]);
@@ -4042,6 +4074,11 @@ mod tests {
         let (p2, ..) = db.tg_next().unwrap();
         db.tg_plain(p2, "plain");
         assert_eq!(db.tg_next().map(|n| (n.0, n.1, n.3)), Some((p2, "plain".into(), false)));
+        // Stopped while sending the part with the buttons: the user hears of it, once.
+        db.tg_set(p2, "sending");
+        assert_eq!((db.tg_unsure(&["cut".into()]), db.tg_unsure(&["cut".into()])), (1, 0));
+        let c = Connection::open(&path).unwrap();
+        assert_eq!(c.query_row("SELECT count(*) FROM telegram_out WHERE text = 'cut' AND state = 'pending'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
     }
 
     #[test]
