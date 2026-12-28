@@ -30,7 +30,10 @@ jobs:
           sudo apt-get install -y bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --unshare-all --cap-drop ALL --ro-bind / / true
+      # The integration tests mostly wait: more of them at once than the 4 cores.
       - name: Rust tests
+        env:
+          RUST_TEST_THREADS: 12
         run: |
           rustup toolchain install stable --profile minimal
           cargo +stable test --locked
