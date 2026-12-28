@@ -3513,7 +3513,7 @@ impl Db {
     /// At start: a part being sent when botd stopped may have arrived. Never sent again; if it had buttons, `notice` is queued.
     pub fn tg_unsure(&self, notice: &[String]) -> usize {
         let mut c = self.c();
-        let t = c.transaction().unwrap();
+        let t = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap(); // it reads first: a deferred one fails at once if another connection is writing
         if t.query_row("SELECT EXISTS (SELECT 1 FROM telegram_out WHERE state = 'sending' AND markup IS NOT NULL)", [], |r| r.get(0)).unwrap() {
             tg_queue(&t, None, notice, None).unwrap();
         }
@@ -4079,6 +4079,24 @@ mod tests {
         assert_eq!((db.tg_unsure(&["cut".into()]), db.tg_unsure(&["cut".into()])), (1, 0));
         let c = Connection::open(&path).unwrap();
         assert_eq!(c.query_row("SELECT count(*) FROM telegram_out WHERE text = 'cut' AND state = 'pending'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    }
+
+    #[test]
+    fn the_start_waits_for_another_writer() {
+        let path = std::env::temp_dir().join(format!("sb-tg-busy-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = Db::open(&path).unwrap();
+        db.tg_queue(1, &["x".into()], Some("{}"), &[]);
+        db.tg_set(1, "sending");
+        let c = Connection::open(&path).unwrap();
+        c.execute_batch("BEGIN IMMEDIATE; INSERT INTO kv (key, value) VALUES ('x', 1)").unwrap();
+        let other = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            c.execute_batch("COMMIT").unwrap();
+        });
+        assert_eq!(db.tg_unsure(&["cut".into()]), 1);
+        other.join().unwrap();
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
