@@ -3174,7 +3174,8 @@ fn telegram_sends_survive_restarts_and_never_repeat() {
     // An answer still waiting at a restart goes out after it.
     std::fs::write(s.dir.join("send-hold"), "").unwrap();
     s.updates(json!([text_update(3, CHAT, "ccc")]));
-    until("tried", || texts(&s, "re: ccc") >= 1);
+    // Answered too: stopped before, it is one that may have arrived.
+    until("tried", || texts(&s, "re: ccc") >= 1 && state(&s, "re: ccc") != "sending");
     s.restart("TERM");
     std::fs::remove_file(s.dir.join("send-hold")).unwrap();
     until("sent after the restart", || state(&s, "re: ccc") == "sent");
