@@ -61,7 +61,7 @@ export function build(kind: Kind, staffed = false): Building {
         if (id === "server") { put("rack", 2, 17); put("rack", mid - 23, 17, "#system"); put("rack", mid - 1, 17, "#system"); put("rack", r.W - 25, 17); put("battery", -26, low, "#quota"); put("parcel", 6, low, "#update"); }
         if (id === "homelab") { put("house", mid - 21, 12, "#backup"); put("lamp", 4, 12); put("cactus", -20, low); put("cushion", 6, low); put("cushion", 32, low); put("feeder", mid - 17, low, "#cats"); }
         if (id === "creative") { put("plotter", gap(1) - 20, 10); put("easel", 6, 10); if (r.W > 150) put("plant", -28, 11); if (n > 2) put("tree", Math.round(gap(2)) - 23, 10); }
-        if (id === "business") { tells.push({ id: "#next", x: r.X + r.W / 2 + 25, y: r.Y + 8, w: 22, h: 16 }); { const b = chartOf(r); tells.push({ id: "#jobs", x: b.x - 1, y: b.y - 1, w: b.w + 2, h: b.h + 2 }); } put("globe", gap(1) - 9, 10); if (n > 2) put("cabinet", gap(n - 1) - 9, 10); }
+        if (id === "business") { tells.push({ id: "#next", x: r.X + r.W / 2 + 25, y: r.Y + 8, w: 22, h: 16 }); { const b = chartOf(r); tells.push({ id: "#jobs", x: b.x - 1, y: b.y - 1, w: b.w + 2, h: b.h + 2 }); } put("globe", r.W > 150 ? gap(1) - 9 : 6, 10); if (n > 2) put("cabinet", gap(n - 1) - 9, 10); }
         if (rests) { // places to rest, far enough from each other for a name: a row that sits, one that stands behind it, and on a phone one more in front
           const X = phone ? 134 : 180, m = phone ? 2 : 5, at = (i: number) => Math.round(X + ((r.W - X) / m) * (i + 0.5)), sit = (cx: number, dy: number, low = 0) => { put("beanbag", cx - 13, dy + 5); spot(cx, dy, { sit: true, z: 1, low }); };
           for (const i of phone ? [0, 1] : [1, 3, 0, 4, 2]) { sit(at(i), 65); spot(at(m - 1 - i), 25, { mug: true, up: true }); } // few people are not all in one corner
@@ -82,8 +82,8 @@ export function build(kind: Kind, staffed = false): Building {
 }
 /** The board of the meeting room: empty here, the stage pins the queue on it. */
 export const boardOf = ({ X, Y, W }: Pick<Room, "X" | "Y" | "W">) => ({ x: X + W / 2 - 32, y: Y + 9, w: 72, h: 17 });
-/** The screen in Business: off here, the stage draws the last days on it. Clear of the door and of the globe. */
-export const chartOf = ({ X, Y, W }: Pick<Room, "X" | "Y" | "W">) => ({ x: X + (W > 200 ? 96 : W > 150 ? 42 : 10), y: Y + 9, w: 48, h: 17 });
+/** The screen in Business: off here, the stage draws the last days on it. Clear of the door and of the globe; on a phone right of the room's sign, or it covers what failed. */
+export const chartOf = ({ X, Y, W }: Pick<Room, "X" | "Y" | "W">) => ({ x: X + (W > 200 ? 96 : W > 150 ? 42 : 46), y: Y + 9, w: 48, h: 17 });
 /** Where a cat can lie, sit or play: the floor along the front of the rooms, clear of furniture, people and their names, and of the ways through. */
 export function nooks(map: Building): Place[] {
   const { gate } = map.lot, list: Place[] = [];
