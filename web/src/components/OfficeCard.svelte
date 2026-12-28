@@ -65,6 +65,7 @@
       case "#quota": return ["Open today's usage", () => move("view", () => store.openUsage())];
       case "#system": return health.data?.system ? ["Open System", () => store.openSettings("system")] : null;
       case "#backup": return store.password ? ["Open Backup", () => store.openSettings("backup")] : null;
+      case "#jobs": return store.password ? ["Open Statistics", () => store.openSettings("stats")] : null;
       case "#cats": return store.password ? ["Open Settings", () => store.openSettings("general")] : null;
       case "#update": return ["Open Updates", () => store.openSettings("updates")];
       case "#you": return ["Open the Bridge", () => move("view", () => store.bridge("pending"))];
@@ -376,7 +377,7 @@
         <div class="todo" onclickcapture={(e) => { if (hold.on && !(e.target as Element).closest("dialog")) { e.preventDefault(); e.stopPropagation(); } }}><PendingList few={5} items={store.pending?.items ?? []} grants={[]} other={0} now={d.t} say={(t) => (said = t)} showAll={() => {}} /></div>
         {@render bridge()}
         {#if cast}<OfficeLook bot={store.officeMe} save={(look) => store.setOfficeLook(look)} />{/if}
-      {:else if thing.rows.length}<ul class="rows">{#each thing.rows as r, i (r.key)}<li>{#if r.task}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(r.task!))}>{r.what}</button>{:else}<b>{r.what}</b>{/if}<span class="dim">{r.more}</span>{#if r.thread != null}<button type="button" class="lnk dim" onclick={() => store.openCard(cardOf(r.thread!))}>Follow the request<span class="sr-only"> of {r.what}</span></button>{/if}
+      {:else if thing.rows.length}<ul class="rows">{#each thing.rows as r, i (r.key)}<li>{#if r.task}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(r.task!))}>{r.what}</button>{:else}<b>{r.what}</b>{/if}<span class="dim">{r.more}</span>{#if r.bar}<span class="bar" aria-hidden="true"><i style:width="{r.bar[0]}%"></i><i style:width="{r.bar[1]}%"></i></span>{/if}{#if r.thread != null}<button type="button" class="lnk dim" onclick={() => store.openCard(cardOf(r.thread!))}>Follow the request<span class="sr-only"> of {r.what}</span></button>{/if}
         {#if thing.id === "#queue" && !gone && store.password}{@const n = behind(r.task!)}<div class="btns">
           {#if i}<button type="button" class="btn" aria-disabled={hold.on || (!!moving && !moving.error)} disabled={offline} onclick={() => reorder(r, true)}><Icon name="up" /><span>Move to top</span><span class="sr-only">: {r.what}</span></button>{/if}
           <button type="button" class="btn-ghost" title={n ? "What waits for it is cancelled too" : undefined} aria-disabled={hold.on || (!!moving && !moving.error)} disabled={offline} onclick={() => reorder(r, false)}><Icon name="close" /><span>Cancel{n ? ` with ${n} after it` : ""}</span><span class="sr-only">: {r.what}</span></button></div>
@@ -503,6 +504,7 @@
   dl + dl, .body > :global(.see + dl), .nick, .past { padding-top: 14px; border-top: 1px solid var(--line); }
   h3 { margin: 0 0 6px; font-size: var(--t-sm); font-weight: var(--w-semi); } :is(ul, ol) { list-style: none; margin: 0; padding: 0; } .dim { margin: 0; font-size: var(--t-sm); } .acts :global(.dim) { margin: 0; font-size: var(--t-sm); color: var(--fg-dim); }
   .past ul { display: grid; gap: 6px; font-size: var(--t-sm); } .past li { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 8px; overflow-wrap: anywhere; } .past .fell { align-items: start; } .fell > div:not(.btns) { grid-column: 2 / -1; color: var(--fail-ink); } .btns { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 4px 8px; } .btns .btn-ghost:first-child { margin-left: -10px; } .fell p { margin: 0; } .past :is(.btn, .btn-ghost):disabled, .body > div > .btn:disabled { opacity: .45; cursor: default; } .bad { margin: 0; }
+  .bar { display: flex; gap: 2px; height: 8px; } .bar i { min-width: 0; border-radius: 2px; background: var(--fg-dim); } .bar i + i { background: var(--fail-ink); }
   .week dl { margin: 0; } .week dd .dim { display: block; }
   .judge { display: flex; flex-wrap: wrap; gap: 0 8px; } .past.rules ul { gap: 12px; } .past.rules li { grid-template-columns: minmax(0, 1fr); gap: 4px; border-radius: var(--r-sm); } .rules p { margin: 0; } .rules b { font-weight: var(--w-semi); } .rules .btns { grid-column: 1; } .rules .num { font-weight: var(--w-reg); }
   .lnk { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-strong); text-align: left; }

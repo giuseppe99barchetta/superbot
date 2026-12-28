@@ -2009,6 +2009,24 @@ fn the_week_of_one_bot_is_its_own_and_only_for_the_user() {
 }
 
 #[test]
+fn the_days_count_what_was_finished_and_failed_and_only_for_the_user() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let (a, b) = (s.bot("Ann"), s.bot("Ben"));
+    let ends = [(&a, "done", 999), (&a, "done", 1000), (&b, "done", 1999), (&a, "failed", 1500), (&a, "interrupted", 1500), (&b, "cancelled", 1500), (&b, "failed", 2000), (&b, "done", 9_000_000)];
+    let sql: String = ends.iter().enumerate().map(|(i, (bot, status, end))| format!("INSERT INTO tasks (id, asker_id, bot_id, title, status, created_at, finished_at) VALUES ({}, '{a}', '{bot}', 'SECRET', '{status}', 1, {end});", 9000 + i)).collect();
+    s.db_write(&(sql + &format!("INSERT INTO tasks (id, asker_id, bot_id, status, created_at) VALUES (9100, '{a}', '{b}', 'queued', 1500);")));
+    let day = |from: i64, done: i64, failed: i64| json!({ "from": from, "done": done, "failed": failed });
+    // A day has its first moment and not the next one's, and one without jobs is there with zeros. Days needn't be as long as each other.
+    assert_eq!(s.json("GET", "/api/ended?from=1000,2000,2500,5000", Value::Null), json!([day(1000, 2, 2), day(2000, 0, 1), day(2500, 0, 0), day(5000, 1, 0)]));
+    let many = |n: i64| format!("?from={}", (0..n).map(|i| i.to_string()).collect::<Vec<_>>().join(","));
+    assert_eq!(s.http("GET", &format!("/api/ended{}", many(31)), Value::Null).0, 200);
+    for q in ["", "?from=", "?from=x", "?from=1,,2", "?from=2,1", "?from=1,1", &many(32)] {
+        assert_eq!(s.http("GET", &format!("/api/ended{q}"), Value::Null).0, 400, "{q}");
+    }
+    assert_eq!(s.http_as("GET", "/api/ended?from=1000", &bot_auth(&s), Value::Null).0, 403);
+}
+
+#[test]
 fn milestones_are_counted_from_the_tasks_and_only_for_the_user() {
     let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
     let (a, _b) = (s.bot("Ann"), s.bot("Ben"));

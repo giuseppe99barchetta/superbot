@@ -289,6 +289,7 @@ async fn main() {
         .route("/tasks/{id}/retry", post(retry_task))
         .route("/failed/dismiss", post(dismiss_failed))
         .route("/milestones", get(milestones))
+        .route("/ended", get(ended))
         .route("/tasks/{id}/changes", get(changes::show))
         .route("/tasks/{id}/changes/file", get(changes::file))
         .route("/tasks/{id}/fix", post(changes::fix))
@@ -1584,6 +1585,23 @@ async fn milestones(State(app): State<AppState>, Extension(user): Extension<User
     let (jobs, reviews) = app.db.ended_well().map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't read the milestones: {e}")))?;
     let of = |ends: Vec<i64>, marks: &[usize]| json!({ "count": ends.len(), "marks": marks.iter().map(|n| json!({ "n": n, "at": ends.get(n - 1) })).collect::<Vec<_>>() });
     Ok(Json(json!({ "jobs": of(jobs, &[100, 500, 1000, 5000]), "reviews": of(reviews, &[10, 50, 100]) })))
+}
+
+/// The screen in the Office's Business room (ADR 0030): how many tasks were finished and failed in each day, `[{from, done, failed}]`.
+/// `?from=<ms>,<ms>,…`: when each day begins, the oldest first, 31 at most. The page says it, as its midnight isn't the server's.
+/// The last one has no end. Numbers only, and only for the user.
+async fn ended(State(app): State<AppState>, Extension(user): Extension<User>, Query(q): Query<HashMap<String, String>>) -> Res {
+    user_only(user)?;
+    let days: Vec<i64> = q.get("from").and_then(|v| v.split(',').take(32).map(|x| x.parse().ok()).collect()).unwrap_or_default();
+    if days.is_empty() || days.len() > 31 || !days.is_sorted_by(|a, b| a < b) {
+        return Err(bad("from must be 1 to 31 times in milliseconds, the oldest first"));
+    }
+    let mut sums = vec![(0, 0); days.len()];
+    for (at, done) in app.db.ends_since(days[0]).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't read the days: {e}")))? {
+        let day = &mut sums[days.partition_point(|from| *from <= at) - 1];
+        *(if done { &mut day.0 } else { &mut day.1 }) += 1;
+    }
+    Ok(Json(json!(days.iter().zip(sums).map(|(from, (done, failed))| json!({ "from": from, "done": done, "failed": failed })).collect::<Vec<_>>())))
 }
 
 /// The Bot running a routed task asks for a stronger model: `botctl escalate`. Once per task; the task goes on one

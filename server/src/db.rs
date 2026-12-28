@@ -2352,6 +2352,13 @@ impl Db {
         )
     }
 
+    /// When each task ended since `since` (ms), and whether it was done or failed: the same rule, for all the Bots.
+    pub fn ends_since(&self, since: i64) -> rusqlite::Result<Vec<(i64, bool)>> {
+        let c = self.c();
+        let mut s = c.prepare("SELECT finished_at, status = 'done' FROM tasks WHERE finished_at >= ? AND status IN ('done', 'failed', 'interrupted')")?;
+        s.query_map([since], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+    }
+
     /// Every open task, the oldest first, then the finished ones, the newest first: the last 50, or
     /// with `since` (ms) those finished since then, at most 1000.
     pub fn all_tasks(&self, since: Option<i64>) -> Vec<Task> {

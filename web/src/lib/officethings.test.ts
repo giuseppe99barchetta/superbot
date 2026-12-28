@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { at, jobs } from "./bridge.ts";
 import { hhmm } from "./format.ts";
-import { absence, due, eats, MEAL, milestones, morning, newDay, system, things, tightest, trophy, type Around } from "./officethings.ts";
+import { absence, bars, days, due, eats, MEAL, milestones, morning, newDay, system, things, tightest, trophy, type Around } from "./officethings.ts";
 import { byProject, type View } from "./office.ts";
 import { past } from "./replay.ts";
 import type { Bot, Health, Limits, Routine, Task } from "./types.ts";
@@ -18,8 +18,8 @@ const window = (used: number, o = {}) => ({ used_percent: used, resets_at: T + H
 
 test("nothing known: each says so, and none raises its voice", () => {
   const x = all(view(), { board: false, health: null, limits: {}, plans: null });
-  assert.deepEqual(Object.values(x).map((t) => t.label), ["Queue: unknown", "Usage: unknown", "System: unknown", "Routines: unknown", "Backup: unknown", "Finished: unknown", "Meeting: unknown"]);
-  assert.ok(Object.values(x).every((t) => !t.alert && !t.rows.length && t.none)); assert.equal(Object.keys(x).length, 7);
+  assert.deepEqual(Object.values(x).map((t) => t.label), ["Queue: unknown", "Usage: unknown", "System: unknown", "Routines: unknown", "Jobs by day: unknown", "Backup: unknown", "Finished: unknown", "Meeting: unknown"]);
+  assert.ok(Object.values(x).every((t) => !t.alert && !t.rows.length && t.none)); assert.equal(Object.keys(x).length, 8);
 });
 test("your desk says your name and how many questions wait, never which; not looking back", () => {
   const x = (asks: number, v = view()) => all(v, { you: { name: "Ann", asks } })["#you"];
@@ -68,6 +68,22 @@ test("the system and the backup speak up only for their own warnings", () => {
   assert.deepEqual(x({ warnings: ["disk_low", "mem_low", "backup_old"], backup: { lastAt: new Date(2026, 11, 10, 4, 0).getTime() } }), ["Disk low +1", "full", "Last backup: Thu 10 Dec, 04:00", "high"]);
   assert.deepEqual(x({ warnings: ["share_down"], backup: { lastAt: null } }), ["SHARE_DIR down", "high", "No backup yet", ""]);
   assert.deepEqual(system(health()).rows.map((r) => r.more), ["3.0 GB free of 8.0 GB", "60.0 GB free of 100.0 GB"]);
+});
+test("the screen: each day in words, today first, and not looking back", () => {
+  const l = [[4, 0], [0, 0], [100, 0], [0, 3], [7, 1], [11, 0], [0, 2]].map(([done, failed], i) => ({ from: days(T)[i], done, failed })), x = all(view(), { jobs: l })["#jobs"];
+  assert.deepEqual([x.label, x.alert, x.rows.length], ["Today: 0 done, 2 failed", "", 7]);
+  assert.deepEqual([0, 1, 2, 5].map((i) => [x.rows[i].what, x.rows[i].more]), [["Today", "0 done, 2 failed"], ["Yesterday", "11 done"], ["Monday 21 December", "7 done, 1 failed"], ["Friday 18 December", "0 done"]]);
+  assert.deepEqual([x.rows[4].bar, x.rows[2].bar], [[100, 0], [7, 1]]);
+  assert.equal(all(view([], { past: {} } as Partial<View>), { jobs: l })["#jobs"], undefined);
+});
+test("the screen's bars: as high as it is at most, and one alone is seen next to a hundred", () => {
+  const b = (...l: [number, number][]) => bars(l.map(([done, failed], from) => ({ from, done, failed })));
+  assert.deepEqual(b([100, 0], [1, 0], [0, 1], [1, 1], [0, 0], [99, 1], [1, 99], [0, 100]), [[13, 0], [1, 0], [0, 1], [1, 1], [0, 0], [12, 1], [1, 12], [0, 13]]);
+  assert.deepEqual(b([0, 0]), [[0, 0]]);
+});
+test("a day begins at its own midnight, also where the clock changes", () => {
+  const l = days(T); assert.equal(l.length, 7); assert.deepEqual([l[6], l[0]], [new Date(2026, 11, 23).getTime(), new Date(2026, 11, 17).getTime()]); assert.deepEqual(days(new Date(2026, 2, 2).getTime()).map((x) => new Date(x).getDate()), [24, 25, 26, 27, 28, 1, 2]);
+  const was = process.env.TZ; process.env.TZ = "Europe/Rome"; try { const m = days(new Date(2026, 9, 27, 12).getTime()); assert.deepEqual(m.slice(1).map((x, i) => (x - m[i]) / H), [24, 24, 24, 24, 25, 24]); } finally { if (was === undefined) delete process.env.TZ; else process.env.TZ = was; }
 });
 test("the calendar: the next routine that is on, and one that failed today", () => {
   const n = (...l: Routine[]) => all(view(), { plans: { a: l, gone: [routine({ next_run_at: T + 1 })] } })["#next"];

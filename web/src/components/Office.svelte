@@ -7,7 +7,7 @@
   import { at, jobs, merge, type Job } from "../lib/bridge.ts";
   import { bubble, byProject, type AtWork, chatRuns, deptOf, failures, lasting, links, named, news, noteRun, passage, resting, staff, turned, urgent, wake, whose, type Body, type Crew, type Data, type Marks, type Status, type Talk, type View, STATES, unnamed } from "../lib/office.ts";
   import { season } from "../lib/officeseason.ts";
-  import { absence, due, eats, MEAL, morning, newDay, things, tightest, trophy, type Update } from "../lib/officethings.ts";
+  import { absence, bars, days, due, eats, MEAL, morning, newDay, things, tightest, trophy, type Update } from "../lib/officethings.ts";
   import { flow, threadOf } from "../lib/officeflow.ts";
 import { past, periods, type Past, type Period } from "../lib/replay.ts";
   import { groups, TODO } from "../lib/pending.ts";
@@ -18,8 +18,8 @@ import { past, periods, type Past, type Period } from "../lib/replay.ts";
   import { Chime } from "../lib/officesound.ts";
   import { hhmm, shortly } from "../lib/format.ts";
   import { clock as dated } from "../lib/limits.ts";
-  import { getMeeting, getMeetings, getMilestones, getPast, getUpdate, getVersion } from "../lib/api.ts";
-  import type { Bot, MeetingRow, Milestones } from "../lib/types.ts";
+  import { getEnded, getMeeting, getMeetings, getMilestones, getPast, getUpdate, getVersion } from "../lib/api.ts";
+  import type { Bot, Ended, MeetingRow, Milestones } from "../lib/types.ts";
   import Icon from "./Icon.svelte";
   import OfficeCard from "./OfficeCard.svelte";
   import OfficePostcard from "./OfficePostcard.svelte";
@@ -96,8 +96,15 @@ import { past, periods, type Past, type Period } from "../lib/replay.ts";
   $effect(() => { if (cats !== "eat") return; const timer = setTimeout(refresh, Math.max(0, store.feeder!.at! + MEAL - Date.now()) + 50); return () => clearTimeout(timer); });
   // You at your desk: what waits for your answer, and what is to do. Not looking back, nor on a wall: then nobody sits there.
   const you = $derived(view && !view.past && !wall ? { look: store.officeMe, asks: store.oldest.map((c) => store.bot(c.botId)?.color ?? "#6a6577"), todo: groups(store.pending?.items ?? [], view.d.t).todo.length } : null);
+  // The screen in Business: what was finished and failed in each of the last days. Read when the Office opens, after each full load, when a job ends and when a day begins; what couldn't be read, a minute later.
+  let ends = $state.raw<Ended[] | null>(null), counted = 0, counts = 0;
+  const today = $derived(seen ? days(seen.d.t).at(-1)! : 0), ended = $derived(seen?.d.now.ended.find((j) => j.task !== null)), lastEnd = $derived(ended && `${ended.key} ${ended.end}`);
+  const count = () => { const n = ++counts; counted = Date.now(); getEnded(days(counted)).catch(() => null).then((r) => { if (n === counts) ends = r; }); };
+  $effect(() => { void store.syncedAt; void today; void lastEnd; if (!frozen) untrack(count); });
+  $effect(() => { void clock; if (!frozen && !untrack(() => ends) && Date.now() - counted > 60_000) untrack(count); });
+  const daily = $derived(view && !view.past && ends?.at(-1)?.from === days(view.d.t).at(-1) ? ends : null); // never yesterday's as today's
   // The things that say something true (ADR 0030): from what the app reads anyway, and the routines, read again when one is due.
-  const about = $derived(view ? things(view, { board: !!store.board, health: offline ? null : health.data, limits: store.limits, plans: store.plans, meeting: met?.m, update, cats: cats ? { feeder: store.feeder, eat: cats === "eat" } : undefined, you: { name: store.me.name.trim().split(/\s+/)[0] || "You", asks: store.cards.length } }) : []);
+  const about = $derived(view ? things(view, { board: !!store.board, health: offline ? null : health.data, limits: store.limits, plans: store.plans, jobs: daily, meeting: met?.m, update, cats: cats ? { feeder: store.feeder, eat: cats === "eat" } : undefined, you: { name: store.me.name.trim().split(/\s+/)[0] || "You", asks: store.cards.length } }) : []);
   const pinned = $derived(about.find((x) => x.id === "#queue")?.rows.map((r) => view!.d.bots.find((b) => b.id === view!.d.tasks.find((k) => k.id === r.task)?.bot)?.color ?? "#6a6577") ?? []);
   const mail = $derived(view && !view.past && !wall ? view.bots.filter((b) => b.unread).map((b) => b.id) : []); // looking back: what was unread then isn't kept
   // The request you follow: its people stay lit, the others fade, and the lines are its own.
@@ -241,7 +248,7 @@ import { past, periods, type Past, type Period } from "../lib/replay.ts";
     Object.assign(stage, { still: held, calm: rests, links: lines || !!request, pick: request ? null : store.peek });
     if (!view) return;
     if (stage.cast !== store.cast) { stage.cast = store.cast; fresh = true; } // a change of characters is there at once
-    stage.set({ people: view.people, st: view.st, wires, team: glow, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past || wall ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, mail, you, season: store.officeTree ? season(view.d.t)?.look ?? null : null, trophy: trophy(miles, view.d.t), parcel: !wall && about.some((x) => x.id === "#update"), cats: view.past ? null : cats, past: !!view.past }, !fresh && (!view.past || view.past.walk));
+    stage.set({ people: view.people, st: view.st, wires, team: glow, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past || wall ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, jobs: daily && bars(daily), mail, you, season: store.officeTree ? season(view.d.t)?.look ?? null : null, trophy: trophy(miles, view.d.t), parcel: !wall && about.some((x) => x.id === "#update"), cats: view.past ? null : cats, past: !!view.past }, !fresh && (!view.past || view.past.walk));
     // A passage is shown once, and only if it happened while you were looking.
     if (view.past) { if (view.past.walk && !fresh && view.d.t !== flown) for (const m of view.past.moves) { const way = passage(m, view.d.tasks, whose(view)); if (way) stage.fly(...way); } flown = view.d.t; }
     if (frozen || view.past) store.moved = [];
@@ -455,7 +462,7 @@ import { past, periods, type Past, type Period } from "../lib/replay.ts";
       {:else if !view.bots.length}<p class="of-note">No Bots here yet.</p>{/if}
     </div>
     {#if wall}
-      <p class="of-clock"><time>{time}</time></p>
+      <p class="of-clock"><time>{time}</time>{#if daily}<span>{about.find((x) => x.id === "#jobs")!.label}</span>{/if}</p>
       <button type="button" class="btn of-leave" id="of-leave">Leave wall mode<span>Esc, or a tap anywhere</span></button>
     {:else if map?.kind === "tall"}{@render tools()}{/if}
     {#if store.peek && view && shown && !wall}{#key store.peek}<OfficeCard id={store.peek} {view} thing={about.find((x) => x.id === store.peek)} {request} away={store.peek === AWAY ? absent : store.peek === MORNING ? stand : null} morning={{ state: taking, open: () => void take(true) }} replay={() => { begin = store.peek === MORNING ? report?.of : undefined; store.closeSide(); replay = true; }} last={met?.m} miles={unread ? null : miles} />{/key}{/if}
@@ -476,8 +483,10 @@ import { past, periods, type Past, type Period } from "../lib/replay.ts";
   :global(body:has(.office.is-beside .of-card) .toast-home > .toasts), .office.is-beside:has(:global(.of-card)) > :global(.toasts:popover-open) { right: 374px; }
   :global(body:has(.is-wall) .side) { visibility: hidden; content-visibility: hidden; } /* it is covered: no Tab gets there, and its faces don't move for nobody */
   .of-clock { position: absolute; z-index: 5; right: max(20px, env(safe-area-inset-right)); bottom: max(14px, env(safe-area-inset-bottom)); margin: 0; padding: 4px 14px; border-radius: var(--r-sm); color: var(--paper); background: color-mix(in srgb, var(--ink) 85%, transparent); font-size: clamp(26px, 3cqi, 56px); font-weight: var(--w-bold); font-variant-numeric: tabular-nums; line-height: 1.2; pointer-events: none; }
+  .of-clock span { display: block; font-size: max(var(--t-sm), .42em); font-weight: var(--w-med); }
   .of-leave { position: absolute; z-index: 5; left: max(20px, env(safe-area-inset-left)); bottom: max(14px, env(safe-area-inset-bottom)); min-height: var(--tap); height: auto; padding-block: 8px; display: grid; justify-items: start; line-height: 1.3; box-shadow: var(--float); transition: opacity var(--motion-enter); } .of-leave span { font-size: var(--t-xs); font-weight: var(--w-reg); }
   .is-idle .of-leave { opacity: 0; }
+  @container stage (max-width: 480px) { .of-leave { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 76px); } } /* no room for both side by side */
   /* Read from further away: the words grow with the drawing. */
   .is-wall :is(.nm, .bub) { scale: clamp(1, calc(var(--s, 1) / 2.4), 2); transform-origin: 50% 0; } .is-wall :is(.bub, li:global([data-up]) .nm) { transform-origin: 50% 100%; }
   .of-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; min-height: 60px; padding: 8px 12px 8px 24px; }
@@ -544,6 +553,7 @@ import { past, periods, type Past, type Period } from "../lib/replay.ts";
   .mute .thing:not([aria-expanded="true"], [data-alert]) .tag { opacity: 0; pointer-events: none; }
   .thing[data-alert="high"] .tag { background: var(--amber); } .thing[data-alert="full"] .tag { color: var(--paper); background: var(--red); }
   /* Your desk: your name is always there, over your head, and goes with the other names. */
+  li[data-thing="#jobs"] .tag { top: auto; bottom: 100%; } /* not on what it tells, and with no gap for the pointer */
   li[data-thing="#you"] .tag { top: auto; bottom: calc(100% + 2px); padding-inline: 7px; max-width: 32ch; } .of-stage:not([data-nameless]) li[data-thing="#you"] .thing .tag { opacity: 1; }
   /* On a phone it ends at the wall of its room and is as short as can be, clear of the bubble next door. With all the rooms in sight there is no room for that: over your head. */
   li[data-thing="#you"] .thing[data-edge] .tag :global(.ic) { display: none; } .of-stage:global([data-tiny]) li[data-thing="#you"] .thing .tag { left: 50%; right: auto; translate: -50% 0; }

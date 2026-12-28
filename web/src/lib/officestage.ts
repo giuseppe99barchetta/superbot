@@ -1,7 +1,7 @@
 // The only file of the Office (ADR 0030) that touches the canvas and time. It draws the whole office at 1:1; pan and zoom are CSS, so moving the view draws nothing.
 // Frames per second: 30 while somebody walks or a drone flies, 16 while a cat runs, 8 while one only walks or somebody works, 4 while a cat eats, plays or the like, 2 with everybody idle, 0 when hidden, asleep, offline or saving power.
 import { cached, canvas, car, cat, cup, drone, envelope, FEET, folder, furn, game, grid, heart, mix, NAPS, person, robot, screen, solid, sprite, toy, TOYS, type Arms, type Eyes, type Face, type Look as Wears, type Nap, type Paint, type Pic, type Pose } from "./officeart.ts";
-import { boardOf, build, EDGE, nooks, paintBuilding, paintWindow, route, sag, sizeOf, sofaBed, strung, trees, windowsOf, type Building, type Kind, type Light, type Place, type Seat } from "./officemap.ts";
+import { boardOf, build, chartOf, EDGE, nooks, paintBuilding, paintWindow, route, sag, sizeOf, sofaBed, strung, trees, windowsOf, type Building, type Kind, type Light, type Place, type Seat } from "./officemap.ts";
 import { bulb, BULB, DECOR, outside, type Look, type Shine } from "./officeseason.ts";
 import { deptOf, places, resting, seating, type Link, type Body, type State, type Status } from "./office.ts";
 
@@ -54,7 +54,7 @@ const far = (c: { x: number; y: number }, p: { x: number; y: number }) => Math.h
 const some = <T>(l: readonly T[]): T => l[Math.floor(Math.random() * l.length)];
 const PETS = new Set(["cushion", "feeder", "tree"]);
 interface Flight { a: Walker; b: Walker; color: string; t: number }
-export interface Scene { people: Body[]; st: Record<string, Status>; wires: Link[]; /** Who has the request you follow, or will: the others fade. */ team?: Set<string>; /** The Bot on Night Shift. */ night: string | null; light: Light; t: number; /** What the battery and the board show: the part left (null: not known), and the colour of who each waiting job is for. */ quota: number | null; queue: string[]; /** You at your desk: how you look, the colour of who asks each question, how many things are to do. null, or left out: nobody sits there. */ you?: { look: Wears; asks: string[]; todo: number } | null; /** Who wrote to you, and you haven't read it. */ mail: string[]; /** What the office is decorated for. */ season: Look | null; /** One stands on the bookcase. */ trophy?: boolean; /** The cats, if they are on: they eat only while a real feeder's meal is just given. */ cats?: "rest" | "eat" | null; /** An update waits to be installed: its parcel is there. */ parcel?: boolean; /** Looking back: a moment lasts less than the way from the car to a desk, so nobody comes or goes on foot. */ past?: boolean }
+export interface Scene { people: Body[]; st: Record<string, Status>; wires: Link[]; /** Who has the request you follow, or will: the others fade. */ team?: Set<string>; /** The Bot on Night Shift. */ night: string | null; light: Light; t: number; /** What the battery and the board show: the part left (null: not known), and the colour of who each waiting job is for. */ quota: number | null; queue: string[]; /** What the screen in Business shows, see `bars`. null, or left out: not known, and it is off. */ jobs?: [done: number, failed: number][] | null; /** You at your desk: how you look, the colour of who asks each question, how many things are to do. null, or left out: nobody sits there. */ you?: { look: Wears; asks: string[]; todo: number } | null; /** Who wrote to you, and you haven't read it. */ mail: string[]; /** What the office is decorated for. */ season: Look | null; /** One stands on the bookcase. */ trophy?: boolean; /** The cats, if they are on: they eat only while a real feeder's meal is just given. */ cats?: "rest" | "eat" | null; /** An update waits to be installed: its parcel is there. */ parcel?: boolean; /** Looking back: a moment lasts less than the way from the car to a desk, so nobody comes or goes on foot. */ past?: boolean }
 
 export class Stage {
   map!: Building;
@@ -103,7 +103,7 @@ export class Stage {
       Object.assign(w, feet ? { path: route(this.map, w.path ? { x: w.x, y: w.y, band: w.band } : w.at, to) } : { x: to.x, y: to.y }, { at: to, band: to.band });
     });
     this.#pets(walk);
-    const key = JSON.stringify([this.cast, s.light, s.night, Math.ceil((s.quota ?? 0) * 8), s.queue, s.mail, s.you, s.season, s.trophy, s.parcel, s.cats, s.wires, [...s.team ?? "*"], this.calm, this.links, this.pick, s.people.map((b) => [b.id, b.name, b.color, b.shape, b.look, b.primary, s.st[b.id].st, s.st[b.id].on, this.#at[b.id].x, this.#at[b.id].y])]);
+    const key = JSON.stringify([this.cast, s.light, s.night, Math.ceil((s.quota ?? 0) * 8), s.queue, s.jobs, s.mail, s.you, s.season, s.trophy, s.parcel, s.cats, s.wires, [...s.team ?? "*"], this.calm, this.links, this.pick, s.people.map((b) => [b.id, b.name, b.color, b.shape, b.look, b.primary, s.st[b.id].st, s.st[b.id].on, this.#at[b.id].x, this.#at[b.id].y])]);
     if (key !== this.#key) { this.#key = key; this.kick(); }
     this.#onmove();
   }
@@ -270,6 +270,7 @@ export class Stage {
     if (dark) for (const c of this.cars.values()) if (c.path) { const k = c.out ? 1 : -1; for (const [d, w, v] of [[18, 3, "#fff1c9"], [26, 13, "#fff1c955"], [36, 9, "#fff1c922"]] as const) r(c.x + k * d - w / 2, c.y - 11 + (w > 3 ? 1 : 0), w, w > 3 ? 4 : 2, v); } // its lights
     if (s.season) this.#shine(stands, walkers, step, r);
     if (s.light === "night") this.#moon(r);
+    if (s.jobs) { const { x, y } = chartOf(map.rooms.find((q) => q.id === "business")!); r(x + 3, y + 15, 42, 1, "#8e95ad"); s.jobs.forEach(([done, failed], i) => { r(x + 4 + i * 6, y + 15 - done, 4, done, "#5fd4e6"); r(x + 4 + i * 6, y + 15 - done - failed, 4, failed, "#ff6b6b"); }); } // it shines, and nobody is ever in front of it
     for (const [seat, w, st] of lit) put(screen(st, beat + w.i), seat.desk + 23, seat.top - 13);
     const arcade = this.player && this.cast !== "none" && map.things.find((t) => t.name === "arcade"); // no frame more for it: it moves on when the office is drawn
     if (arcade) { const x = arcade.x + 4, y = arcade.y - arcade.h + 9; put(this.#under(game(beat >> 1), x, y, walkers), x, y); }

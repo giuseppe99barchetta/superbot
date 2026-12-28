@@ -11,7 +11,7 @@ export type Seat = Place & { desk: number; top: number };
 interface Room { id: RoomId; band: number; X: number; Y: number; W: number; H: number; /** Where its floor begins. */ F: number; name: string; floor: string; paint: string }
 interface Thing { name: string; x: number; y: number; w: number; h: number; seat?: Seat; is?: ThingId; /** The big piece of the season stands here. */ corner?: boolean }
 /** The things that tell something (lib/officethings.ts). As a card's id they can't be taken for a Bot. */
-export type ThingId = "#queue" | "#quota" | "#system" | "#next" | "#backup" | "#done" | "#meeting" | "#update" | "#cats" | "#you";
+export type ThingId = "#queue" | "#quota" | "#system" | "#next" | "#jobs" | "#backup" | "#done" | "#meeting" | "#update" | "#cats" | "#you";
 export interface Spot { id: ThingId; x: number; y: number; w: number; h: number }
 /** The parking place: beside the building, or under it on a phone. Each stall is where its driver stands; `at`: where the car does, [x, the ground under it], and `way`: from the street to there. */
 export interface Lot { x: number; y: number; w: number; h: number; gate: [x: number, y: number]; stalls: (Place & { way: [number, number][] })[] }
@@ -61,7 +61,7 @@ export function build(kind: Kind, staffed = false): Building {
         if (id === "server") { put("rack", 2, 17); put("rack", mid - 23, 17, "#system"); put("rack", mid - 1, 17, "#system"); put("rack", r.W - 25, 17); put("battery", -26, low, "#quota"); put("parcel", 6, low, "#update"); }
         if (id === "homelab") { put("house", mid - 21, 12, "#backup"); put("lamp", 4, 12); put("cactus", -20, low); put("cushion", 6, low); put("cushion", 32, low); put("feeder", mid - 17, low, "#cats"); }
         if (id === "creative") { put("plotter", gap(1) - 20, 10); put("easel", 6, 10); if (r.W > 150) put("plant", -28, 11); if (n > 2) put("tree", Math.round(gap(2)) - 23, 10); }
-        if (id === "business") { tells.push({ id: "#next", x: r.X + r.W / 2 + 25, y: r.Y + 8, w: 22, h: 16 }); put("globe", gap(1) - 9, 10); if (n > 2) put("cabinet", gap(n - 1) - 9, 10); }
+        if (id === "business") { tells.push({ id: "#next", x: r.X + r.W / 2 + 25, y: r.Y + 8, w: 22, h: 16 }); { const b = chartOf(r); tells.push({ id: "#jobs", x: b.x - 1, y: b.y - 1, w: b.w + 2, h: b.h + 2 }); } put("globe", gap(1) - 9, 10); if (n > 2) put("cabinet", gap(n - 1) - 9, 10); }
         if (rests) { // places to rest, far enough from each other for a name: a row that sits, one that stands behind it, and on a phone one more in front
           const X = phone ? 134 : 180, m = phone ? 2 : 5, at = (i: number) => Math.round(X + ((r.W - X) / m) * (i + 0.5)), sit = (cx: number, dy: number, low = 0) => { put("beanbag", cx - 13, dy + 5); spot(cx, dy, { sit: true, z: 1, low }); };
           for (const i of phone ? [0, 1] : [1, 3, 0, 4, 2]) { sit(at(i), 65); spot(at(m - 1 - i), 25, { mug: true, up: true }); } // few people are not all in one corner
@@ -82,6 +82,8 @@ export function build(kind: Kind, staffed = false): Building {
 }
 /** The board of the meeting room: empty here, the stage pins the queue on it. */
 export const boardOf = ({ X, Y, W }: Pick<Room, "X" | "Y" | "W">) => ({ x: X + W / 2 - 32, y: Y + 9, w: 72, h: 17 });
+/** The screen in Business: off here, the stage draws the last days on it. Clear of the door and of the globe. */
+export const chartOf = ({ X, Y, W }: Pick<Room, "X" | "Y" | "W">) => ({ x: X + (W > 200 ? 96 : W > 150 ? 42 : 10), y: Y + 9, w: 48, h: 17 });
 /** Where a cat can lie, sit or play: the floor along the front of the rooms, clear of furniture, people and their names, and of the ways through. */
 export function nooks(map: Building): Place[] {
   const { gate } = map.lot, list: Place[] = [];
@@ -175,6 +177,6 @@ function hang(r: Paint, { id, X, Y, W }: Room) {
   if (id === "lounge") { for (let i = 0; i < Math.floor((W - 24) / 16); i++) { const x = X + 14 + i * 16, d = [0, 2, 3, 2][i % 4]; r(x, Y + 8 + d, 16, 1, "#5d576c"); r(x + 7, Y + 9 + d, 3, 3, ["#ffc55c", "#ff9a8a", "#7fe3f2"][i % 3]); } }
   if (id === "homelab") { frame(X + 26, 16, 14, "#f7f2ea"); r(X + 30, y + 3, 8, 8, "#e0785a"); r(X + 33, y + 5, 2, 4, "#fff3dc"); frame(X + W - 48, 34, 14, "#22354a"); r(X + W - 45, y + 3, 7, 4, "#7fe3f2"); r(X + W - 36, y + 3, 7, 4, "#5b8296"); r(X + W - 27, y + 3, 9, 4, "#ffc55c"); r(X + W - 45, y + 9, 18, 2, "#5b8296"); }
   if (id === "creative") { ["#8b5cf6", "#e9b44c", "#5f8fa8", "#d9745c", "#f7f2ea"].forEach((v, i) => { r(X + 40 + i * 13, y + (i % 2) * 3, 10, 12, "#46414f"); r(X + 41 + i * 13, y + 1 + (i % 2) * 3, 8, 10, v); r(X + 43 + i * 13, y + 4 + (i % 2) * 3, 4, 3, mix(v, "#ffffff", 0.45)); }); }
-  if (id === "business") { frame(m - 26, 38, 16, "#fbf8f2"); [4, 6, 5, 8, 11].forEach((h, i) => r(m - 21 + i * 6, y + 14 - h, 4, h, i === 4 ? "#d9745c" : "#8d97a8")); frame(m + 26, 20, 14, "#fbf8f2"); r(m + 26, y, 20, 4, "#d9745c"); for (let i = 0; i < 8; i++) r(m + 28 + (i % 4) * 4, y + 6 + (i >> 2) * 4, 2, 2, "#8d97a8"); }
+  if (id === "business") { const b = chartOf({ X, Y, W }); frame(b.x, b.w, b.h, "#14121c"); frame(m + 26, 20, 14, "#fbf8f2"); r(m + 26, y, 20, 4, "#d9745c"); for (let i = 0; i < 8; i++) r(m + 28 + (i % 4) * 4, y + 6 + (i >> 2) * 4, 2, 2, "#8d97a8"); }
   if (id === "open") { frame(X + 44, 26, 14, "#e8c26a"); r(X + 49, y + 4, 16, 2, "#46414f"); r(X + 49, y + 8, 10, 2, "#46414f"); }
 }
