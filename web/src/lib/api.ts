@@ -184,6 +184,8 @@ export const getScreen = (bot: string) => api<{ url: string }>("GET", `/api/bots
 /** The server may fetch origin/main first (at most once an hour): no short timeout. */
 /** The token of the cats' feeder, shown once; again: a new one in place of the old. */
 export const newFeeder = () => api<{ path: string; token: string }>("POST", "/api/office/feeder");
+/** The company on the Office's sign. An empty name: the first one again. */
+export const putCompany = (body: { name: string; symbol: string }) => api("PUT", "/api/office/company", body, AbortSignal.timeout(15000));
 export const deleteFeeder = () => api("DELETE", "/api/office/feeder");
 export const getVersion = () => api<VersionView>("GET", "/api/version");
 export const getUpdate = () => get<UpdateState>("/api/update");

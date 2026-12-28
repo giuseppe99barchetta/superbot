@@ -1,8 +1,9 @@
 // The only file of the Office (ADR 0030) that touches the canvas and time. It draws the whole office at 1:1; pan and zoom are CSS, so moving the view draws nothing.
 // Frames per second: 30 while somebody walks or a drone flies, 16 while a cat runs, 8 while one only walks or somebody works, 4 while a cat eats, plays or the like, 2 with everybody idle, 0 when hidden, asleep, offline or saving power.
-import { cached, canvas, car, cat, cup, drone, envelope, FEET, folder, furn, game, grid, heart, mix, NAPS, person, robot, screen, solid, sprite, toy, TOYS, type Arms, type Eyes, type Face, type Look as Wears, type Nap, type Paint, type Pic, type Pose } from "./officeart.ts";
-import { boardOf, build, chartOf, EDGE, nooks, paintBuilding, paintWindow, route, sag, sizeOf, sofaBed, strung, trees, windowsOf, type Building, type Kind, type Light, type Place, type Seat } from "./officemap.ts";
+import { bell, cached, canvas, car, cat, cup, drone, emblem, envelope, FEET, folder, furn, game, grid, heart, mix, NAPS, person, robot, screen, solid, sprite, toy, TOYS, type Arms, type Eyes, type Face, type Look as Wears, type Nap, type Paint, type Pic, type Pose } from "./officeart.ts";
+import { bellOf, boardOf, build, chartOf, EDGE, nooks, paintBuilding, paintWindow, route, sag, sizeOf, sofaBed, strung, trees, windowsOf, type Building, type Kind, type Light, type Place, type Seat } from "./officemap.ts";
 import { bulb, BULB, DECOR, outside, type Look, type Shine } from "./officeseason.ts";
+import { GROWTH } from "./officethings.ts";
 import { deptOf, places, resting, seating, type Link, type Body, type State, type Status } from "./office.ts";
 
 export const POSE: Record<State, [Arms, Eyes]> = {
@@ -10,6 +11,7 @@ export const POSE: Record<State, [Arms, Eyes]> = {
   limited: ["slump", "sleep"], error: ["slump", "err"], completed: ["up", "joy"], offline: ["slump", ""], working: ["type", ""], terminal: ["type", ""], tool: ["hold", ""], idle: ["rest", "sleep"],
 };
 const LAMP: Record<Light, string> = { day: "", dusk: "#6d6796", night: "#3a4478" }; // "": no lamp needed
+const LAST = GROWTH.at(-1)![0];
 const SPEED = 84, DRIVE = 60; // px a second, on foot and by car
 type Put = (img: Pic, x: number, y: number) => void;
 
@@ -54,7 +56,7 @@ const far = (c: { x: number; y: number }, p: { x: number; y: number }) => Math.h
 const some = <T>(l: readonly T[]): T => l[Math.floor(Math.random() * l.length)];
 const PETS = new Set(["cushion", "feeder", "tree"]);
 interface Flight { a: Walker; b: Walker; color: string; t: number }
-export interface Scene { people: Body[]; st: Record<string, Status>; wires: Link[]; /** Who has the request you follow, or will: the others fade. */ team?: Set<string>; /** The Bot on Night Shift. */ night: string | null; light: Light; t: number; /** What the battery and the board show: the part left (null: not known), and the colour of who each waiting job is for. */ quota: number | null; queue: string[]; /** What the screen in Business shows, see `bars`. null, or left out: not known, and it is off. */ jobs?: [done: number, failed: number][] | null; /** You at your desk: how you look, the colour of who asks each question, how many things are to do. null, or left out: nobody sits there. */ you?: { look: Wears; asks: string[]; todo: number } | null; /** Who wrote to you, and you haven't read it. */ mail: string[]; /** What the office is decorated for. */ season: Look | null; /** One stands on the bookcase. */ trophy?: boolean; /** The cats, if they are on: they eat only while a real feeder's meal is just given. */ cats?: "rest" | "eat" | null; /** An update waits to be installed: its parcel is there. */ parcel?: boolean; /** Looking back: a moment lasts less than the way from the car to a desk, so nobody comes or goes on foot. */ past?: boolean }
+export interface Scene { people: Body[]; st: Record<string, Status>; wires: Link[]; /** Who has the request you follow, or will: the others fade. */ team?: Set<string>; /** The Bot on Night Shift. */ night: string | null; light: Light; t: number; /** What the battery and the board show: the part left (null: not known), and the colour of who each waiting job is for. */ quota: number | null; queue: string[]; /** What the screen in Business shows, see `bars`. null, or left out: not known, and it is off. */ jobs?: [done: number, failed: number][] | null; /** You at your desk: how you look, the colour of who asks each question, how many things are to do. null, or left out: nobody sits there. */ you?: { look: Wears; asks: string[]; todo: number } | null; /** Who wrote to you, and you haven't read it. */ mail: string[]; /** What the office is decorated for. */ season: Look | null; /** One stands on the bookcase. */ trophy?: boolean; /** The highest milestone of jobs that was reached: what came with it is there. */ grown?: number; /** The symbol on the company's sign. Left out: no sign. */ company?: string; /** The cats, if they are on: they eat only while a real feeder's meal is just given. */ cats?: "rest" | "eat" | null; /** An update waits to be installed: its parcel is there. */ parcel?: boolean; /** Looking back: a moment lasts less than the way from the car to a desk, so nobody comes or goes on foot. */ past?: boolean }
 
 export class Stage {
   map!: Building;
@@ -63,6 +65,7 @@ export class Stage {
   frames = 0;
   #g: CanvasRenderingContext2D; #s: Scene | null = null; #seat: Record<string, Seat> = {}; #at: Record<string, Place> = {}; #flights: Flight[] = []; cats: Cat[] = []; #toys: Toy[] = []; #nooks: Place[] = []; #trees: ReturnType<typeof trees> = []; #sofaBed!: Place; /** Whose cup is on the floor, and since when. */ #spilt = new Map<Seat, number>(); /** When a cat next runs about. */ #wild = 0;
   #shade!: Pic; #shaded = ""; #back = { key: "", img: null as Pic | null }; #t0 = performance.now(); #last = 0; #timer: ReturnType<typeof setTimeout> | undefined; #raf = 0; #key = "";
+  /** The bell swings until then. */ #rings = 0;
   /** Only when something changes: no loop, nobody walks. */ calm = false;
   /** Not live: it stays as it is. */ still = false;
   /** Nobody can see it. */ #asleep = false;
@@ -103,7 +106,7 @@ export class Stage {
       Object.assign(w, feet ? { path: route(this.map, w.path ? { x: w.x, y: w.y, band: w.band } : w.at, to) } : { x: to.x, y: to.y }, { at: to, band: to.band });
     });
     this.#pets(walk);
-    const key = JSON.stringify([this.cast, s.light, s.night, Math.ceil((s.quota ?? 0) * 8), s.queue, s.jobs, s.mail, s.you, s.season, s.trophy, s.parcel, s.cats, s.wires, [...s.team ?? "*"], this.calm, this.links, this.pick, s.people.map((b) => [b.id, b.name, b.color, b.shape, b.look, b.primary, s.st[b.id].st, s.st[b.id].on, this.#at[b.id].x, this.#at[b.id].y])]);
+    const key = JSON.stringify([this.cast, s.light, s.night, Math.ceil((s.quota ?? 0) * 8), s.queue, s.jobs, s.mail, s.you, s.season, s.trophy, s.grown, s.company, s.parcel, s.cats, s.wires, [...s.team ?? "*"], this.calm, this.links, this.pick, s.people.map((b) => [b.id, b.name, b.color, b.shape, b.look, b.primary, s.st[b.id].st, s.st[b.id].on, this.#at[b.id].x, this.#at[b.id].y])]);
     if (key !== this.#key) { this.#key = key; this.kick(); }
     this.#onmove();
   }
@@ -184,11 +187,13 @@ export class Stage {
     if (this.calm || this.still || this.#asleep || document.hidden || !a || !b) return;
     this.#flights.push({ a, b, color: a.b.color, t: 0 }); this.kick();
   }
+  /** SuperBot was updated: the bell swings for a moment. Where nothing moves by itself it hangs still. */
+  ring() { this.#rings = performance.now() + 5000; this.kick(); }
   get fps() {
     if (document.hidden || this.#asleep || this.still || this.calm || !this.#s) return 0;
     if (this.#flights.length || [...this.who.values(), ...this.cars.values()].some((w) => w.path)) return 30;
     if (this.cats.some((c) => c.path && c.pace === RUN)) return 16;
-    return this.cats.some((c) => c.path) /* small and slow */ || [...this.#spilt.values()].some((t) => performance.now() - t < 1000) || this.#s.people.some((b) => !resting(this.#s!.st[b.id].st)) ? 8 : this.cats.some((c) => !(NAPS as readonly Nap[]).includes(c.does)) ? 4 /* as often as its two pictures change */ : 2;
+    return this.cats.some((c) => c.path) /* small and slow */ || [...this.#spilt.values()].some((t) => performance.now() - t < 1000) || performance.now() < this.#rings || this.#s.people.some((b) => !resting(this.#s!.st[b.id].st)) ? 8 : this.cats.some((c) => !(NAPS as readonly Nap[]).includes(c.does)) ? 4 /* as often as its two pictures change */ : 2;
   }
   #stop() { clearTimeout(this.#timer); cancelAnimationFrame(this.#raf); }
   /** Draws now, then goes on only as long as something moves. */
@@ -247,10 +252,11 @@ export class Stage {
     const r: Paint = (x, y, w, h, c) => { g.fillStyle = c; g.fillRect(Math.round(x), Math.round(y), w, h); }, put: Put = (img, x, y) => g.drawImage(img, Math.round(x), Math.round(y));
     g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, this.el.width, this.el.height); g.drawImage(this.#back.img!, 0, 0); g.translate(EDGE, EDGE);
     const owner = new Map(Object.entries(this.#seat).map(([id, seat]) => [seat, this.who.get(id)!])), lit: [Seat, Walker, State][] = [], all: { y: number; f: () => void }[] = [];
-    const stands = map.things.filter((t) => (t.is !== "#update" || s.parcel) && (s.cats || !PETS.has(t.name)) && (!t.seat || owner.has(t.seat))).map((t) => this.#stand(t)), step = this.calm ? 12 : beat >> 2; // calm: a moment with something in every window
+    const stands = map.things.filter((t) => (t.is !== "#update" || s.parcel) && (t.is !== "#company" || s.company) && (!t.since || (s.grown ?? 0) >= t.since) && (s.cats || !PETS.has(t.name)) && (!t.seat || owner.has(t.seat))).map((t) => this.#stand(t)), step = this.calm ? 12 : beat >> 2; // calm: a moment with something in every window
     const board = boardOf(map.rooms.find((q) => q.id === "meeting")!), left = Math.ceil((s.quota ?? 0) * 8);
     s.queue.slice(0, 10).forEach((c, i) => { const x = board.x + 5 + (i % 5) * 13, y = board.y + (i > 4 ? 2 : 9); r(x, y, 10, 6, "#b9b4c2"); r(x, y, 10, 5, c); }); // the lower row first: on a phone the room's sign covers the other
-    for (const { t, img, x, y } of stands) all.push({ y, f: () => { r(x + 2, y - 1, img.width - 4, 2, "#1b182430"); put(img, x, y - img.height); if (t.is === "#quota") r(t.x + 5, t.y - 4 - left, 8, left, left > 2 ? "#7fe3f2" : left > 1 ? "#ffc55c" : "#ff6b6b"); if (t.name === "feeder" && s.cats === "eat") for (const b of [2, 24]) { r(x + b, y - 6, 8, 2, "#b9773f"); r(x + b + 2, y - 6, 2, 1, "#e0a066"); } if (t.is === "#you") this.#yours(t, put, r); if (t.seat) this.#desk(t.seat, owner.get(t.seat)!, lit, beat, put, r); } });
+    { const { x, y } = bellOf(map.rooms.find((q) => q.id === "business")!); put(bell(!this.calm && performance.now() < this.#rings ? [-1, 0, 1, 0][(beat >> 1) % 4] : 0), x, y); }
+    for (const { t, img, x, y } of stands) all.push({ y, f: () => { r(x + 2, y - 1, img.width - 4, 2, "#1b182430"); put(img, x, y - img.height); if (t.is === "#quota") r(t.x + 5, t.y - 4 - left, 8, left, left > 2 ? "#7fe3f2" : left > 1 ? "#ffc55c" : "#ff6b6b"); if (t.name === "feeder" && s.cats === "eat") for (const b of [2, 24]) { r(x + b, y - 6, 8, 2, "#b9773f"); r(x + b + 2, y - 6, 2, 1, "#e0a066"); } if (t.is === "#company") put(emblem(s.company!), x + (img.width - 14) / 2, y - img.height + (t.name === "sign" ? 3 : 2)); if (t.is === "#you") this.#yours(t, put, r); if (t.seat) this.#desk(t.seat, owner.get(t.seat)!, lit, beat, put, r); } });
     for (const seat of map.seats) { const w = owner.get(seat); if (w && this.cast !== "none" && (w.at !== seat || w.path)) all.push({ y: seat.y - 1, f: () => put(furn("chair"), seat.x - 9, seat.y - 19) }); }
     if (s.you && this.cast !== "none") { const { x, y } = this.#you, me = this.cast === "people" ? person(s.you.look, { eyes: s.you.asks.length ? "" : "happy" }) : null; all.push({ y: y - 1, f: () => { put(furn("chair"), x - 9, y - 19); if (me) put(me, x - 16, y - FEET); } }); }
     for (const c of this.cars.values()) all.push({ y: c.y, f: () => { r(c.x - 18, c.y - 2, 36, 3, "#1b182455"); put(car(c.color, c.out && !!c.path), c.x - 20, c.y - 19); } });
@@ -297,8 +303,8 @@ export class Stage {
   }
   /** The big piece of a season is wider than the plant it stands for, and comes forward. */
   #stand(t: Building["things"][number]): Stand {
-    const { season, trophy } = this.#s!, d = season && DECOR[season], slot = t.corner && d?.corner ? "corner" : t.name === "plant" || t.name === "box" ? t.name : null, p = slot && d?.[slot];
-    if (!p) { const name = t.is === "#done" && trophy ? "won" : t.name; return { t, key: name, img: furn(name), x: t.x, y: t.y, on: [], dressed: false }; }
+    const { season, trophy, grown } = this.#s!, d = season && DECOR[season], slot = t.corner && d?.corner ? "corner" : t.name === "plant" || t.name === "box" ? t.name : null, p = slot && d?.[slot];
+    if (!p) { const name = t.is === "#done" && trophy ? "won" : t.is === "#company" && (grown ?? 0) >= LAST ? `${t.name}-gold` : t.name; return { t, key: name, img: furn(name), x: t.x, y: t.y, on: [], dressed: false }; }
     const key = `${season}-${slot}`, img = cached(key, () => sprite(p.w, p.h, p.paint, p.line));
     return { t, key, img, ...(slot === "corner" ? { x: t.x - 2, y: t.y + 14 } : { x: t.x + ((t.w - p.w) >> 1), y: t.y }), on: p.on ?? [], dressed: true };
   }

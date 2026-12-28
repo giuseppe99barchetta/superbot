@@ -258,6 +258,21 @@ export const game = (step: number) => { const n = step % (SPARKS.length * GAP); 
   r(2, y, 3, 2, "#ffc55c"); r(5, y, 1, 1, "#fffaf0"); r(3, y - (n % 2 ? 1 : 0), 1, 1, "#dff6fb");
 }, "")); };
 
+// ---------- The company: the symbol on its sign, the bell, and what it got as it grew ----------
+/** 12 x 12, ours. The robot is the first one: SuperBot's own face. The server has the same list (EMBLEMS in main.rs): new ones go in both. */
+export const EMBLEMS: Record<string, { says: string; pal: Record<string, string>; rows: string[] }> = {
+  robot: { says: "Robot", pal: { b: "#3f7ff0", l: "#8fb6ff", k: "#14121c", w: "#eaf3ff" }, rows: [".....ll.....", ".....bb.....", ".bbbbbbbbbb.", "bllbbbbbbbbb", "bbkkkkkkkkbb", "bkkwwkkwwkkb", "bkkwwkkwwkkb", "bbkkkkkkkkbb", "bbbbbbbbbbbb", ".bbbbbbbbbb.", "...bb..bb...", "..bbb..bbb.."] },
+  rocket: { says: "Rocket", pal: { w: "#f4f1f7", g: "#b9b4c2", r: "#e5604d", c: "#5fd4e6", o: "#ffc55c" }, rows: [".....rr.....", "....rrrr....", "....wwwg....", "...wwwwgg...", "...wccwgg...", "...wccwgg...", "...wwwwgg...", "..rwwwwggr..", ".rrwwwwggrr.", ".rr.wwgg.rr.", "....oooo....", ".....oo....."] },
+  leaf: { says: "Leaf", pal: { g: "#5a9b72", l: "#8fd09a", d: "#3f7a5c" }, rows: ["..........gg", "......ggggg.", "....ggglggg.", "...gglgglgg.", "..gglgglggg.", "..glggllgg..", ".ggggllggg..", ".gglllgggg..", ".gdllgggg...", ".dgggggg....", ".d..........", "d..........."] },
+  star: { says: "Star", pal: { y: "#ffc55c", l: "#fff1c9", d: "#d9943a" }, rows: [".....yy.....", ".....ly.....", "....llyy....", "....lyyy....", "llllyyyyyyyy", ".lyyyyyyyyd.", "..yyyyyyyd..", "...yyyyyy...", "...yyyyyd...", "..yyyddyyd..", "..yyd..dyd..", ".yd......dy."] },
+  mug: { says: "Mug", pal: { w: "#fffaf0", g: "#d3c9ba", b: "#8c5a3c", s: "#cfc6d6" }, rows: ["...s...s....", "....s...s...", "...s...s....", "............", ".wwwwwwww...", ".wbbbbbbwww.", ".wwwwwwwg.w.", ".wwwwwwwg.w.", ".wwwwwwwgww.", ".wwwwwwwg...", "..wwwwwg....", ".gggggggg..."] },
+  peak: { says: "Mountain", pal: { w: "#fffaf0", b: "#6f8fc4", d: "#4d6796", y: "#ffc55c" }, rows: [".........yy.", "....w....yy.", "....ww......", "...wwwd.....", "...wbwdd....", "..bbbbdd.w..", "..bbbbddwwd.", ".bbbbbdbbwdd", ".bbbbbdbbbdd", "bbbbbdbbbbdd", "bbbbbdbbbbdd", "bbbbdbbbbbdd"] },
+};
+/** One the page doesn't know is the first one. */
+export const emblem = (symbol: string) => cached(`emblem-${symbol}`, () => { const { rows, pal } = EMBLEMS[symbol] ?? EMBLEMS.robot; return sprite(14, 14, (r) => grid(r, rows, 1, 1, pal)); });
+/** `way`: it swings to the left (-1) or to the right (1). */
+export const bell = (way: number) => cached(`bell-${way}`, () => sprite(14, 15, (r) => { r(3, 1, 8, 1, "#8c6a52"); r(6, 2, 2, 2, "#8c6a52"); [[5, 4], [4, 6], [4, 6], [3, 8], [3, 8], [2, 10]].forEach(([x, w], i) => { const dx = Math.round((way * i) / 3); r(x + dx, 4 + i, w, 1, i === 5 ? "#c98f1f" : "#f0b93a"); r(x + dx + 1, 4 + i, 1, 1, "#ffe9a8"); }); r(6 + way * 3, 10, 2, 2, "#8c5a1c"); }));
+
 // ---------- Furniture ----------
 export const LEAF = ["#3f7a5c", "#5a9b72", "#82bd8a"];
 /** The leaves of a plant: the seasons put flowers on them. */
@@ -290,6 +305,17 @@ const FURN: Record<string, () => Pic> = {
   tree: () => sprite(28, 36, (r) => { r(1, 5, 26, 7, "#8f7ab8"); r(1, 5, 26, 1, "#b7a5d8"); r(4, 6, 20, 2, "#6b5894"); r(1, 11, 26, 1, "#6b5894"); r(11, 12, 6, 20, "#e0c08e"); for (let y = 13; y < 32; y += 2) r(11, y, 6, 1, "#b58c56"); r(16, 12, 1, 20, "#a37a48"); r(4, 12, 1, 8, "#4a4658"); r(3, 19, 3, 3, "#ffc55c"); r(3, 31, 22, 4, "#8c6a52"); r(3, 31, 22, 1, "#b08a6c"); }), // to scratch, with a bed on top
   feeder: () => sprite(34, 24, (r) => { r(10, 1, 14, 21, "#f4f1f7"); r(10, 1, 14, 2, "#ffffff"); r(21, 3, 3, 19, "#cbc5d4"); r(12, 5, 8, 8, "#3b3540"); r(12, 8, 8, 5, "#b9773f"); r(16, 16, 2, 2, "#7fe3f2"); r(1, 18, 32, 5, "#8d97a8"); r(1, 18, 32, 1, "#b9c1cd"); r(2, 19, 8, 2, "#3b3540"); r(24, 19, 8, 2, "#3b3540"); }), // its two bowls are empty: the stage fills them
   parcel: () => sprite(22, 20, (r) => { r(1, 5, 20, 14, "#d9a978"); r(1, 5, 20, 3, "#efcb9d"); r(1, 17, 20, 2, "#b98657"); r(9, 5, 4, 14, "#3fa9c4"); r(9, 5, 4, 3, "#7fe3f2"); r(6, 1, 4, 4, "#3fa9c4"); r(12, 1, 4, 4, "#3fa9c4"); r(7, 2, 2, 2, "#7fe3f2"); r(13, 2, 2, 2, "#7fe3f2"); r(10, 3, 2, 2, "#2c7f96"); r(15, 11, 4, 4, "#fffdf8"); r(16, 12, 2, 1, "#8d8899"); }), // an update that isn't installed: with a ribbon, the box of the open space has none
+  // The company's sign, on the wall of the open space or on a phone by the way in: the stage puts its symbol on the board. In gold from the last milestone.
+  plaque: () => sprite(20, 18, (r) => { r(1, 1, 18, 16, "#d9d5df"); r(2, 2, 16, 14, "#2b3350"); }),
+  "plaque-gold": () => sprite(20, 18, (r) => { r(1, 1, 18, 16, "#f0b93a"); r(1, 1, 18, 1, "#ffe9a8"); r(2, 2, 16, 14, "#2b3350"); }),
+  sign: () => sprite(24, 26, (r) => { r(5, 18, 2, 7, "#6a6577"); r(17, 18, 2, 7, "#6a6577"); r(2, 1, 20, 18, "#d9d5df"); r(3, 2, 18, 16, "#2b3350"); }),
+  "sign-gold": () => sprite(24, 26, (r) => { r(5, 18, 2, 7, "#c98f1f"); r(17, 18, 2, 7, "#c98f1f"); r(2, 1, 20, 18, "#f0b93a"); r(2, 1, 20, 1, "#ffe9a8"); r(3, 2, 18, 16, "#2b3350"); }),
+  // What the company got as it grew (GROWTH in officethings.ts), all low: they stand in front, under the names.
+  bonsai: () => sprite(24, 22, (r) => { r(4, 4, 9, 4, LEAF[1]); r(6, 2, 6, 2, LEAF[2]); r(12, 1, 8, 4, LEAF[0]); r(13, 1, 5, 1, LEAF[2]); r(14, 8, 8, 3, LEAF[1]); r(10, 8, 2, 4, "#8c6a52"); r(12, 6, 2, 9, "#8c6a52"); r(11, 13, 3, 3, "#6e503c"); r(4, 16, 17, 4, "#3f5d8a"); r(4, 16, 17, 1, "#7b9bd0"); r(6, 20, 3, 1, "#2c4163"); r(16, 20, 3, 1, "#2c4163"); }, "#25332e"),
+  aquarium: () => sprite(38, 22, (r) => { r(1, 1, 36, 2, "#4a4658"); r(1, 3, 36, 13, "#3f8fb0"); r(1, 3, 36, 2, "#8fd3e6"); r(1, 14, 36, 2, "#e0c08e"); r(5, 8, 1, 6, LEAF[1]); r(7, 6, 1, 8, LEAF[2]); r(30, 7, 1, 7, LEAF[1]); r(32, 10, 1, 4, LEAF[2]); r(12, 7, 5, 3, "#ff9a4d"); r(17, 6, 1, 5, "#ff9a4d"); r(13, 8, 1, 1, INK); r(22, 10, 4, 2, "#ffdc86"); r(21, 9, 1, 4, "#ffdc86"); r(25, 10, 1, 1, INK); r(20, 5, 1, 1, "#dff6fb"); r(1, 16, 36, 5, "#6d5a60"); r(1, 16, 36, 1, "#8c757b"); }),
+  jukebox: () => sprite(18, 24, (r) => { r(3, 1, 12, 2, "#ffc55c"); r(1, 3, 16, 20, "#a8433f"); r(1, 3, 2, 20, "#ffc55c"); r(15, 3, 2, 20, "#e0785a"); r(4, 4, 10, 7, "#2b2445"); r(6, 5, 6, 5, "#14121c"); r(8, 7, 2, 1, "#ff8fb4"); r(4, 12, 10, 2, "#fff1c9"); for (let i = 0; i < 4; i++) r(5 + i * 2, 16, 1, 5, "#5c1c22"); }),
+  telescope: () => sprite(26, 24, (r) => { for (let i = 0; i < 5; i++) r(3 + i * 4, 8 - i, 5, 4, i > 3 ? "#e9e2d6" : "#5b7fb8"); for (let i = 0; i < 4; i++) r(4 + i * 4, 8 - i, 4, 1, "#9dbce8"); r(1, 9, 3, 3, "#2c3a56"); r(12, 10, 3, 3, "#f0b93a"); r(12, 13, 2, 10, "#8c6a52"); for (let i = 0; i < 9; i++) { r(11 - (i >> 1), 14 + i, 2, 1, "#8c6a52"); r(14 + (i >> 1), 14 + i, 2, 1, "#6e503c"); } }),
+  fountain: () => sprite(36, 22, (r) => { r(17, 1, 2, 7, "#bfe6f0"); r(13, 2, 4, 1, "#bfe6f0"); r(19, 2, 4, 1, "#bfe6f0"); r(12, 3, 1, 5, "#8fd3e6"); r(23, 3, 1, 5, "#8fd3e6"); r(10, 8, 16, 2, "#d3cddb"); r(10, 8, 16, 1, "#5fb8d4"); r(16, 10, 4, 4, "#a9a3b5"); r(9, 9, 1, 5, "#8fd3e6"); r(26, 9, 1, 5, "#8fd3e6"); r(2, 13, 32, 3, "#5fb8d4"); r(6, 14, 5, 1, "#dff6fb"); r(24, 14, 5, 1, "#dff6fb"); r(1, 15, 34, 5, "#d3cddb"); r(1, 15, 34, 1, "#f4f1f7"); r(3, 20, 30, 1, "#8d8899"); }),
   box: () => sprite(20, 18, (r) => { r(1, 3, 18, 14, "#c99d6c"); r(1, 3, 18, 3, "#e2bb8c"); r(8, 3, 4, 14, "#efe0c4"); }),
 };
 /** The car of who comes from outside, in the colour of its Bot. `flip`: it goes to the right. */

@@ -335,6 +335,7 @@ async fn main() {
         .route("/approve", post(approve))
         .route("/approved", get(approved))
         .route("/office/feeder", post(new_feeder).delete(delete_feeder))
+        .route("/office/company", axum::routing::put(set_company))
         .route("/version", get(version))
         .route("/update", get(update_state).post(update_start))
         .route("/update/ask", post(update_ask))
@@ -649,6 +650,7 @@ async fn state(State(app): State<AppState>, Extension(User(user)): Extension<Use
         "staff": settings::staff(&app.db),
         "livePages": settings::get(&app.db, "live_pages") == 1,
         "feeder": app.db.feeder().filter(|_| user),
+        "company": app.db.company().filter(|_| user),
         "voice": user && stt::command().is_some(),
     }))
 }
@@ -1584,7 +1586,7 @@ async fn milestones(State(app): State<AppState>, Extension(user): Extension<User
     user_only(user)?;
     let (jobs, reviews) = app.db.ended_well().map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't read the milestones: {e}")))?;
     let of = |ends: Vec<i64>, marks: &[usize]| json!({ "count": ends.len(), "marks": marks.iter().map(|n| json!({ "n": n, "at": ends.get(n - 1) })).collect::<Vec<_>>() });
-    Ok(Json(json!({ "jobs": of(jobs, &[100, 500, 1000, 5000]), "reviews": of(reviews, &[10, 50, 100]) })))
+    Ok(Json(json!({ "jobs": of(jobs, &[100, 500, 1000, 2500, 5000, 10_000]), "reviews": of(reviews, &[10, 50, 100]) })))
 }
 
 /// The screen in the Office's Business room (ADR 0030): how many tasks were finished and failed in each day, `[{from, done, failed}]`.
@@ -2080,6 +2082,25 @@ async fn delete_feeder(State(app): State<AppState>, Extension(user): Extension<U
     app.db.delete_feeder().map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't save: {e}")))?;
     app.send(json!({ "type": "settings" }));
     Ok(Json(json!({ "ok": true })))
+}
+
+/// The symbols the Office's sign can have: EMBLEMS in officeart.ts has the pictures. New ones go in both.
+const EMBLEMS: [&str; 6] = ["robot", "rocket", "leaf", "star", "mug", "peak"];
+
+/// `{name, symbol}`: the company on the Office's sign. Only the user: a Bot can't rename the company. An empty name is the first one again.
+async fn set_company(State(app): State<AppState>, Extension(user): Extension<User>, Json(v): Json<Value>) -> Res {
+    user_only(user)?;
+    let name = v["name"].as_str().ok_or_else(|| bad("name must be text"))?.trim();
+    if name.chars().count() > 40 || name.chars().any(pending::odd) {
+        return Err(bad("The name is one line of at most 40 characters"));
+    }
+    if threads::sensitive(name, &recall::secret_values(&app)) {
+        return Err(bad("That may hold a secret: choose another name"));
+    }
+    let symbol = v["symbol"].as_str().filter(|s| EMBLEMS.contains(s)).ok_or_else(|| bad(format!("symbol must be one of {}", EMBLEMS.join(", "))))?;
+    app.db.set_company(name, symbol).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't save: {e}")))?;
+    app.send(json!({ "type": "settings" }));
+    Ok(Json(json!({ "name": name, "symbol": symbol })))
 }
 
 /// Runs the routine as a webhook would, with this payload, without a token.

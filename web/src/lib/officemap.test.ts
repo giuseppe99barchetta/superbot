@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { build, nooks, trees, windowsOf } from "./officemap.ts";
+import { GROWTH } from "./officethings.ts";
+import { bellOf, build, nooks, trees, windowsOf } from "./officemap.ts";
 
 // Only the sizes of the drawings count here.
 (globalThis as any).document = { createElement: () => ({ getContext: () => ({ fillRect() {} }) }) };
@@ -30,4 +31,19 @@ for (const [kind, staffed] of [["wide", false], ["tall", false], ["wide", true],
     for (const s of [...map.seats, ...map.spots]) { assert.ok(Math.abs(s.x - t.x - 14) > 20 || s.y - 33 > t.y || s.y - 14 < t.y - t.h, `${q.id}: a face`); const name = s.y + (s.desk ? 16 : 3); assert.ok(Math.abs(s.x - t.x - 14) > 36 || name > t.y || name + 12 < t.y - t.h || s.up, `${q.id}: a name`); }
     assert.ok(![...(map.doors[q.band] ?? []), ...(map.doors[q.band - 1] ?? [])].some((d) => d + 8 > t.x && d - 8 < t.x + t.w), "a door");
   }
+});
+for (const [kind, staffed] of [["wide", false], ["tall", false], ["wide", true], ["tall", true]] as const) test(`${kind}${staffed ? ", the full staff" : ""}: what came with a milestone, the sign and the bell cover nobody, no door and nothing else`, () => {
+  const map = build(kind, staffed), got = map.things.filter((t) => t.since), hits = (t: { x: number; y: number; w: number; h: number }, x: number, y: number, w: number, h: number) => t.x < x + w && t.x + t.w > x && t.y - t.h < y && t.y > y - h;
+  assert.deepEqual([...got.map((t) => t.since!), 10_000].sort((a, b) => a - b), GROWTH.map(([n]) => n));
+  for (const t of got) {
+    const q = map.rooms.find((q) => t.x >= q.X && t.x < q.X + q.W && t.y >= q.Y && t.y < q.Y + q.H)!; assert.ok(t.x + t.w <= q.X + q.W - 3 && t.y <= q.Y + q.H, `${t.name}: in its room`);
+    for (const o of map.things) if (o !== t) assert.ok(!hits(t, o.x, o.y, o.w, o.h), `${t.name} and ${o.name}`);
+    for (const s of [...map.seats, ...map.spots]) assert.ok(!hits(t, s.x - 9, s.y, 18, 30), `${t.name}: who is at ${s.x}`);
+    assert.ok(!(map.doors[q.band] ?? []).some((d) => d + 14 > t.x && d - 14 < t.x + t.w), `${t.name}: a door`);
+  }
+  const sign = map.things.find((t) => t.is === "#company")!; for (const s of map.lot.stalls) { assert.ok(!hits(sign, s.x - 9, s.y, 18, 30), "who gets out of a car"); const [x, y] = s.way.at(-1)!; assert.ok(!hits(sign, x - 20, y, 40, 19), "a parked car"); }
+  if (kind === "wide") { for (const s of [...map.seats, ...map.spots]) assert.ok(!hits(sign, s.x - 9, s.y, 18, 36), `the sign: who is at ${s.x}`); for (const t of map.things) assert.ok(t === sign || !hits(sign, t.x, t.y, t.w, t.h), `the sign and ${t.name}`); assert.ok(!map.doors[map.aisles.length - 2].some((d) => d + 16 > sign.x && d - 16 < sign.x + sign.w), "the sign and a door"); }
+  assert.ok(![map.lot.gate[0]].some((x) => kind === "tall" && x + 16 > sign.x && x - 16 < sign.x + sign.w), "the way in");
+  const q = map.rooms.find((q) => q.id === "business")!, b = bellOf(q); assert.ok(b.x + 14 <= q.X + q.W - 3); for (const t of map.things) assert.ok(!hits({ ...b, y: b.y + 15, w: 14, h: 15 }, t.x, t.y, t.w, t.h), `the bell and ${t.name}`);
+  for (const s of map.tells) assert.ok(s.id === "#company" || !hits({ ...b, y: b.y + 15, w: 14, h: 15 }, s.x, s.y + s.h, s.w, s.h), `the bell and ${s.id}`);
 });

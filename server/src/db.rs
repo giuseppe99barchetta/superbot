@@ -1549,6 +1549,8 @@ impl Db {
         )?;
         // The feeder of the Office's cats (ADR 0030): one row at most, with the token's SHA-256 and when it last told a meal (ms). Its own table: a rollback ignores it.
         c.execute_batch("CREATE TABLE IF NOT EXISTS feeder (id INTEGER PRIMARY KEY CHECK (id = 1), token_hash TEXT NOT NULL, fed_at INTEGER);")?;
+        // The company on the Office's sign (ADR 0030): one row at most, once the user changed it; an empty name is the first one. Its own table: a rollback ignores it.
+        c.execute_batch("CREATE TABLE IF NOT EXISTS company (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL, symbol TEXT NOT NULL);")?;
         // Login sessions: the key is a hash of the cookie's token, never the token. A version before it ignores the table.
         c.execute_batch(
             "CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, created_at INTEGER NOT NULL, used_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);",
@@ -3870,6 +3872,15 @@ impl Db {
     /// A meal at `at`, if `token` is the feeder's.
     pub fn fed(&self, token: &str, at: i64) -> rusqlite::Result<bool> {
         Ok(self.c().execute("UPDATE feeder SET fed_at = ? WHERE token_hash = ?", params![at, token_hash(token)])? == 1)
+    }
+
+    /// The company on the Office's sign, `{name, symbol}`. None: the user never changed it.
+    pub fn company(&self) -> Option<Value> {
+        self.c().query_row("SELECT name, symbol FROM company", [], |r| Ok(json!({ "name": r.get::<_, String>(0)?, "symbol": r.get::<_, String>(1)? }))).optional().unwrap()
+    }
+
+    pub fn set_company(&self, name: &str, symbol: &str) -> rusqlite::Result<usize> {
+        self.c().execute("INSERT INTO company (id, name, symbol) VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE SET name = excluded.name, symbol = excluded.symbol", [name, symbol])
     }
 
     // Prompts

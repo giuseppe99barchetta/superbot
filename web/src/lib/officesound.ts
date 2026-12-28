@@ -1,17 +1,17 @@
-// The Office's two sounds (ADR 0030): one needs you, a job is done. Two short notes made by the browser: no file, no request.
+// The Office's three sounds (ADR 0030): one needs you, a job is done, SuperBot was updated. Short notes made by the browser: no file, no request.
 // The audio system is made only once they are on and the user has touched the page, and it sleeps between two sounds.
-export type Ring = "need" | "done";
-const NOTES: Record<Ring, number[]> = { need: [659, 880], done: [784, 523] }, GAP = 5000;
+export type Ring = "need" | "done" | "bell";
+const NOTES: Record<Ring, number[]> = { need: [659, 880], done: [784, 523], bell: [1047, 1319, 1568] }, GAP = 5000;
 
 export class Chime {
   #may: (r: Ring) => boolean; #ctx: AudioContext | undefined; #last = -GAP; #timer: ReturnType<typeof setTimeout> | undefined; #busy = false; #asked = 0;
   /** The browser let it play once: from then on it needs no gesture. */ #open = false;
   /** `may`: is it still worth a sound? Asked right before each one. */
   constructor(may: (r: Ring) => boolean) { this.#may = may; }
-  /** One every 5 s at most. Who needs you waits for its turn; a job that is done just isn't heard. */
+  /** One every 5 s at most. Who needs you waits for its turn; the others just aren't heard. */
   ring(r: Ring) {
     if (!this.#may(r)) return;
-    if (r === "done" && this.#timer) return; // a question is waiting for its turn: it comes first
+    if (r !== "need" && this.#timer) return; // a question is waiting for its turn: it comes first
     const left = this.#last + GAP - performance.now();
     if (left <= 0) return this.play(r);
     if (r === "need") { clearTimeout(this.#timer); this.#timer = setTimeout(() => { this.#timer = undefined; this.ring(r); }, left); }

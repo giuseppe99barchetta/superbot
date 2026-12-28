@@ -14,7 +14,7 @@ import { meters } from "./system.ts";
 
 export type Alert = "" | "high" | "full";
 export interface Thing { id: ThingId; name: string; label: string; alert: Alert; /** In its card. `task`: it opens it. */ rows: { key: string | number; what: string; more: string; task?: number; /** The request it belongs to. */ thread?: number | null; /** Drawn under it: parts of the whole width, in percent. */ bar?: [done: number, failed: number] }[]; /** With no rows. */ none: string }
-export interface Around { board: boolean; health: Health | null; limits: Limits; plans: Record<string, Routine[]> | null; /** The last days, today at the end. null: not known. */ jobs?: Ended[] | null; /** The one at work or the last one; null: there was none, undefined: not known. */ meeting?: Pick<MeetingRow, "bots" | "state" | "endedAt"> | null; update?: Update | null; /** Left out: they are off. `feeder` null: none is connected. */ cats?: { feeder: { at: number | null } | null; eat: boolean }; /** Your desk: your first name, and how many questions wait for your answer. */ you?: { name: string; asks: number } }
+export interface Around { board: boolean; health: Health | null; limits: Limits; plans: Record<string, Routine[]> | null; /** The last days, today at the end. null: not known. */ jobs?: Ended[] | null; /** The one at work or the last one; null: there was none, undefined: not known. */ meeting?: Pick<MeetingRow, "bots" | "state" | "endedAt"> | null; update?: Update | null; /** Left out: they are off. `feeder` null: none is connected. */ cats?: { feeder: { at: number | null } | null; eat: boolean }; /** Your desk: your first name, and how many questions wait for your answer. */ you?: { name: string; asks: number }; /** Its name, on the sign. */ company?: string }
 /** What /api/version and /api/update say of an update. */
 export interface Update { fresh: VersionView["update"]; state: UpdateState }
 
@@ -62,6 +62,18 @@ function reached({ count, marks }: Milestone, what: string, t: number): string {
 export const milestones = ({ jobs, reviews }: Milestones, t: number) => [{ what: "Jobs", more: reached(jobs, "jobs finished", t) }, { what: "Reviews, since lines began", more: reached(reviews, "reviews approved", t) }];
 /** Was the first one reached by then? Then there is a trophy on the bookcase. */
 export const trophy = (m: Milestones | undefined, t: number) => !!m && [m.jobs, m.reviews].some(({ marks: [first] }) => first.at !== null && first.at <= t);
+
+/** What came with each milestone of the jobs: the drawing has it from that day on (`since` in officemap.ts). */
+export const GROWTH: [jobs: number, what: string][] = [[100, "A bonsai in Development"], [500, "An aquarium in the meeting room"], [1000, "A jukebox in Creative"], [2500, "A telescope in Business"], [5000, "A fountain in Development"], [10_000, "The sign in gold"]];
+/** The highest milestone of the jobs reached by then, 0 before the first. */
+export const grown = (m: Milestones | undefined, t: number) => Math.max(0, ...(m?.jobs.marks ?? []).filter((x) => x.at !== null && x.at <= t).map((x) => x.n));
+/** The same in words, in the card of the sign. */
+export const growth = ({ jobs }: Milestones, t: number) => GROWTH.map(([n, what]) => { const at = jobs.marks.find((x) => x.n === n)?.at; return { what, more: at ? `${num(n)} jobs finished, on ${dated(at, t)}` : `At ${num(n)} jobs finished: ${num(n - jobs.count)} to go` }; });
+
+/** The company, until you name it yours. */
+export const COMPANY = { name: "SuperBot Inc.", symbol: "robot" };
+/** The update that is installed for good: run.json says so and the server that answers is that one. null: none. */
+export const fitted = (commit: string, state: UpdateState) => (state.phase === "done" && state.commit && commit.startsWith(state.commit) ? state.commit : null);
 
 /** Percent left of a window; null once it began again after the last reading. */
 const left = (w: LimitWindow, t: number) => ((resetAt(w, t) ?? Infinity) <= t ? null : Math.max(0, 100 - Math.round(w.used_percent)));
@@ -158,7 +170,7 @@ function cats({ t }: Data, c: Around["cats"]): Thing[] {
 const desk = ({ name, asks }: NonNullable<Around["you"]>): Thing => ({ id: "#you", name: "Your desk", label: asks ? `${name}: ${asks} to decide` : name, alert: asks ? "high" : "", rows: [], none: "" });
 
 /** At most eleven: the feeder only with the cats on, the parcel only when there is one. Looking back only what is kept is there: the queue and what was finished. */
-export const things = (v: View, a: Around): Thing[] => (v.past ? [queue(v.d, true), done(v, true)] : [...(a.you ? [desk(a.you)] : []), queue(v.d, a.board), quota(v.d, a.limits), system(a.health), next(v.d, a.plans), daily(v.d, a.jobs), backup(a.health, v.d.t), done(v, a.board), meeting(v.d, a.meeting), ...parcel(a.update), ...cats(v.d, a.cats)]);
+export const things = (v: View, a: Around): Thing[] => (v.past ? [queue(v.d, true), done(v, true)] : [...(a.you ? [desk(a.you)] : []), queue(v.d, a.board), quota(v.d, a.limits), system(a.health), next(v.d, a.plans), daily(v.d, a.jobs), backup(a.health, v.d.t), done(v, a.board), meeting(v.d, a.meeting), ...parcel(a.update), ...cats(v.d, a.cats), ...(a.company ? [{ id: "#company" as const, name: a.company, label: a.company, alert: "" as const, rows: [], none: "" }] : [])]);
 
 export interface Absence { from: number; groups: { name: string; /** `task`: it opens it, else its Bot's card. */ rows: { key: string | number; bot: string; what: string; more: string; /** Why it stands still. */ why?: string; task: number | null }[] }[] }
 type Row = Absence["groups"][number]["rows"][number];

@@ -46,11 +46,14 @@ fn day(s: &str) -> Result<i64, &'static str> {
     at.map(|t| t.timestamp_millis()).ok_or("Give the day as YYYY-MM-DD")
 }
 
+/// Line breaks, and marks that change the direction of the text or don't show.
+pub(crate) fn odd(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{ad}' | '\u{180e}' | '\u{2800}' | '\u{3164}' | '\u{e0000}'..='\u{e007f}')
+}
+
 /// The title as it is kept. "Do" sends it as the user's words, so it must be all there to see.
 pub(crate) fn title<'a>(text: &'a str, secrets: &[String]) -> Result<&'a str, &'static str> {
     let text = text.trim();
-    // Line breaks, and marks that change the direction of the text or don't show.
-    let odd = |c: char| c.is_control() || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{ad}' | '\u{180e}' | '\u{2800}' | '\u{3164}' | '\u{e0000}'..='\u{e007f}');
     if text.is_empty() || text.chars().count() > TITLE || text.chars().any(odd) {
         return Err("Say it in one line of 1 to 300 characters");
     }

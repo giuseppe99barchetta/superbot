@@ -41,7 +41,7 @@
   {@render item("battery", "power", "Low power", still ? "Animations are off on this device" : "Moves only when something changes", still || saving, (on) => (saving = on), still)}
   {@render item("star", "tree", "Seasonal decorations", about(t), store.officeTree, (on) => store.setOfficeTree(on))}
   {@render item("cat", "cats", "Cats", "They wander, sleep and play, and eat only when a real feeder gives a meal", store.officeCats, (on) => store.setOfficeCats(on))}
-  {@render item("bell", "sounds", "Sounds", "Only in the Office: when one needs you, and when a job is done", store.officeSounds, sounds)}
+  {@render item("bell", "sounds", "Sounds", "Only in the Office: when one needs you, when a job is done, and when SuperBot is updated", store.officeSounds, sounds)}
   <hr />
   <button type="button" onclick={() => go(postcard)}><Icon name="download" /><span>Today's postcard</span></button>
   <button type="button" onclick={() => go(fullscreen)}><Icon name="full" /><span>{full ? "Leave full screen" : "Full screen"}</span></button>

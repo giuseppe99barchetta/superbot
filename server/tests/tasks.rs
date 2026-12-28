@@ -2031,7 +2031,7 @@ fn milestones_are_counted_from_the_tasks_and_only_for_the_user() {
     let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
     let (a, _b) = (s.bot("Ann"), s.bot("Ben"));
     let none = s.json("GET", "/api/milestones", Value::Null);
-    assert_eq!(none["jobs"], json!({ "count": 0, "marks": [{ "n": 100, "at": null }, { "n": 500, "at": null }, { "n": 1000, "at": null }, { "n": 5000, "at": null }] }));
+    assert_eq!(none["jobs"], json!({ "count": 0, "marks": [{ "n": 100, "at": null }, { "n": 500, "at": null }, { "n": 1000, "at": null }, { "n": 2500, "at": null }, { "n": 5000, "at": null }, { "n": 10_000, "at": null }] }));
     // 105 done, the last to be made the first to end; 12 of them reviews, 11 of which approved, one but for small fixes; and some that don't count.
     let add = |i: i64, status: &str, end: &str, review: i64, verdict: &str| {
         format!("INSERT INTO tasks (id, asker_id, bot_id, status, created_at, finished_at, review, verdict) VALUES ({i}, '{a}', '{a}', '{status}', 1, {end}, {review}, {verdict});")
@@ -2046,6 +2046,29 @@ fn milestones_are_counted_from_the_tasks_and_only_for_the_user() {
     assert_eq!((&v["jobs"]["count"], &v["jobs"]["marks"][0], &v["jobs"]["marks"][1]["at"]), (&json!(106), &json!({ "n": 100, "at": 4994 }), &Value::Null), "{v}");
     assert_eq!(v["reviews"], json!({ "count": 11, "marks": [{ "n": 10, "at": 4999 }, { "n": 50, "at": null }, { "n": 100, "at": null }] }));
     assert_eq!(s.http_as("GET", "/api/milestones", &bot_auth(&s), Value::Null).0, 403);
+}
+
+#[test]
+fn only_the_user_names_the_company_and_in_one_clean_line() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    let (bot, seen) = (bot_auth(&s), updates(&s));
+    let now = || s.json("GET", "/api/state", Value::Null)["company"].clone();
+    let put = |name: Value, symbol: &str| s.http("PUT", "/api/office/company", json!({ "name": name, "symbol": symbol })).0;
+    assert_eq!(now(), Value::Null, "nobody changed it");
+    assert_eq!(s.http_as("PUT", "/api/office/company", &bot, json!({ "name": "Mine", "symbol": "star" })).0, 403);
+    for name in [json!("a\nb"), json!("x".repeat(41)), json!("left\u{202e}right"), json!("no\u{200b}show"), json!("the password is hunter2"), json!(5), Value::Null] {
+        assert_eq!(put(name.clone(), "star"), 400, "{name}");
+    }
+    assert_eq!((put(json!("Acorn"), "logo"), put(json!("Acorn"), "")), (400, 400), "only a symbol of the list");
+    assert_eq!(now(), Value::Null, "a refused one leaves nothing");
+    assert_eq!(put(json!(format!("  {}  ", "è".repeat(40))), "leaf"), 200, "40 characters, not bytes");
+    assert_eq!(put(json!("Acorn & Sons"), "rocket"), 200);
+    assert_eq!(now(), json!({ "name": "Acorn & Sons", "symbol": "rocket" }));
+    until("the news", || seen.lock().unwrap().iter().any(|e| e["type"] == "settings"));
+    assert!(!format!("{:?}", seen.lock().unwrap()).contains("Acorn"), "the news has no name in it");
+    let told: Value = serde_json::from_str(&s.http_as("GET", "/api/state", &bot, Value::Null).1).unwrap();
+    assert_eq!(told["company"], Value::Null, "not for a Bot's token");
+    assert_eq!((put(json!(""), "robot"), now()), (200, json!({ "name": "", "symbol": "robot" })), "empty: the first name again");
 }
 
 // Subscription limits. The texts are real: Claude Code 2.1.351 (a session of 17/12/2026, time zone changed) and Codex 0.178 (its binary).

@@ -26,7 +26,7 @@ import { navlog } from "./navlog.ts";
 import { target as refTarget } from "./recall.ts";
 import type { NightView } from "./night.ts";
 import { heard, type Doing, type Moved } from "./office.ts";
-import { startsFirst } from "./officethings.ts";
+import { COMPANY, startsFirst } from "./officethings.ts";
 
 export type View = "chat" | "bridge" | "office" | "search" | "workspace";
 /** The Bridge's part on show. Wide: map, tasks or pending; the decisions and the day are always there. Narrow: one of the
@@ -135,6 +135,7 @@ export class Store {
   meetingRev = $state(0); // +1 when one may have changed: the window reads again
   office = $state(false); // the Office is on: a setting of the server
   livePages = $state(false); // live pages start when they open: a setting of the server
+  company = $state.raw(COMPANY); // on the Office's sign: the user's words
   feeder = $state.raw<{ at: number | null } | null>(null); // the cats' feeder and its last meal; null: none is connected
   staff = $state(0); // how many people of each Bot are always in it; 0: only who works
   doing = $state<Record<number, Doing>>({}); // run (message or task) -> what it does now
@@ -454,6 +455,10 @@ export class Store {
   setOfficeLook(look: string | null) { this.officeLook = look; ls.set("officeLook", look); }
   /** Who sits there. The colour is of no Bot by default, and no Bot has that id. */
   get officeMe() { return { id: "#you", color: "#3f5d8a", shape: "square", look: this.officeLook }; }
+  /** The update this device's Office last rang the bell for; null: it never looked. Read each time: another tab may have rung. */
+  get officeBell() { return ls.get("officeBell") ?? this.#bell; }
+  set officeBell(commit: string | null) { this.#bell = commit; ls.set("officeBell", commit); }
+  #bell: string | null = null; // where nothing can be kept, for as long as the page is open
   officeSounds = $state(ls.get("officeSounds") === "on");
   setOfficeSounds(on: boolean) { this.officeSounds = on; ls.set("officeSounds", on ? "on" : null); }
   setTaskAlerts(on:boolean) { this.taskAlerts=on; ls.set("taskAlerts",on?"on":null); }
@@ -1679,11 +1684,12 @@ export class Store {
   };
   loadNight = () => this.read(this.fetchNight);
   fetchOffice = async () => { this.#setOffice(await api.getState()); };
-  #setOffice({ office, staff, feeder, livePages }: { office?: boolean; livePages?: boolean; staff?: number; feeder?: { at: number | null } | null }) {
+  #setOffice({ office, staff, feeder, livePages, company }: { office?: boolean; company?: { name: string; symbol: string } | null; livePages?: boolean; staff?: number; feeder?: { at: number | null } | null }) {
     const on = (this.office = !!office);
     this.staff = staff ?? 0;
     this.livePages = !!livePages;
     this.feeder = feeder ?? null;
+    this.company = { name: company?.name || COMPANY.name, symbol: company?.symbol ?? COMPANY.symbol };
     if (!on && this.view === "office") this.go("bridge"); // turned off elsewhere while it was on show
   }
   /** When this browser last had SuperBot on show, if it was half an hour ago or more: "While you were away" starts there. */

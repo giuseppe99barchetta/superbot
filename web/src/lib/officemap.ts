@@ -9,9 +9,9 @@ export type Light = "day" | "dusk" | "night";
 export interface Place { room: RoomId; band: number; x: number; y: number; via: number; desk?: number; top?: number; spot?: boolean; face?: Face; sit?: boolean; up?: boolean; mug?: boolean; z?: number; low?: number; /** In front of your desk: who asks you something. */ ask?: boolean; /** Its name this much higher, clear of what it looks at. */ lift?: number }
 export type Seat = Place & { desk: number; top: number };
 interface Room { id: RoomId; band: number; X: number; Y: number; W: number; H: number; /** Where its floor begins. */ F: number; name: string; floor: string; paint: string }
-interface Thing { name: string; x: number; y: number; w: number; h: number; seat?: Seat; is?: ThingId; /** The big piece of the season stands here. */ corner?: boolean }
+interface Thing { name: string; x: number; y: number; w: number; h: number; seat?: Seat; is?: ThingId; /** The big piece of the season stands here. */ corner?: boolean; /** There only from this many jobs finished on (GROWTH in officethings.ts). */ since?: number }
 /** The things that tell something (lib/officethings.ts). As a card's id they can't be taken for a Bot. */
-export type ThingId = "#queue" | "#quota" | "#system" | "#next" | "#jobs" | "#backup" | "#done" | "#meeting" | "#update" | "#cats" | "#you";
+export type ThingId = "#queue" | "#quota" | "#system" | "#next" | "#jobs" | "#backup" | "#done" | "#meeting" | "#update" | "#cats" | "#you" | "#company";
 export interface Spot { id: ThingId; x: number; y: number; w: number; h: number }
 /** The parking place: beside the building, or under it on a phone. Each stall is where its driver stands; `at`: where the car does, [x, the ground under it], and `way`: from the street to there. */
 export interface Lot { x: number; y: number; w: number; h: number; gate: [x: number, y: number]; stalls: (Place & { way: [number, number][] })[] }
@@ -40,6 +40,7 @@ export function build(kind: Kind, staffed = false): Building {
     for (const [id, w, left = 0, right = 0] of list) {
       const r = { id, band, X: x * CELL, Y: y * CELL, W: w * CELL, H: tall * CELL, F: y * CELL + WALL, ...ROOMS[id] }; rooms.push(r); x += w;
       const put = (name: string, dx: number, dy: number, is?: ThingId) => things.push({ name, x: Math.round(dx < 0 ? r.X + r.W + dx : r.X + dx), y: r.F + dy, w: 0, h: 0, is }); // on a whole pixel: `solid` knows no others
+      const grew = (since: number, name: string, dx: number) => { put(name, dx, h === 8 ? 92 : 77); things.at(-1)!.since = since; };
       const spot = (dx: number, dy: number, o: Partial<Place>) => spots.push({ room: id, spot: true, band, x: r.X + dx, y: r.F + dy, ...o, via: r.X + (o.via ?? dx) });
       if (id === "lounge") { const m = r.W / 2 - 4;
         put("bar", m - 64, 10); put("arcade", m + 12, 14); put("plant", m + 40, 12); things.at(-1)!.corner = true; put("sofa", m - 62, 57); put("beanbag", m + 14, 58); put("beanbag", m + 46, 56);
@@ -48,6 +49,7 @@ export function build(kind: Kind, staffed = false): Building {
       } else if (id === "meeting") { const m = r.W / 2 + 4, d = h === 8 ? 12 : 0;
         const b = boardOf(r); tells.push({ id: "#queue", x: b.x - 1, y: b.y - 1, w: b.w + 2, h: b.h + 2 });
         put("seat", m - 26, 24 + d); put("seat", m + 8, 24 + d); put("table", m - 32, 54 + d, "#meeting"); put("seat", m - 54, 48 + d); put("seat", m + 36, 48 + d); put("plant", -24, 12); if (kind === "wide") put("tree", 2, 38); // on a phone it is in the lounge: here is a door
+        grew(500, "aquarium", m - 20);
         spot(m - 17, 27 + d, { via: m - 44 }); spot(m + 17, 27 + d, { via: m + 44 }); spot(m - 45, 48 + d, { face: "right", z: 1 }); spot(m + 45, 48 + d, { face: "left", z: 1 }); spot(m, 27 + d, { via: m - 44 }); // the last one only for a meeting: see places()
       } else {
         const room = r.W - 12 - left - (rests && phone ? 154 : right), n = Math.floor(room / 46), pitch = room / n, top = r.F + (h === 8 ? 37 : 28), x0 = r.X + 6 + left, gap = (i: number) => 6 + left + pitch * i;
@@ -58,10 +60,11 @@ export function build(kind: Kind, staffed = false): Building {
         if (id === "direction") { put("shelf", mid - 18, 14, "#done"); }
         if (id === "development" && !band) { put("plant", Math.round(pane - 16), 10); put("cabinet", Math.round(2 * pane - 3.6), 10); } // between its windows
         else if (id === "development") { for (let i = 1; i < n; i++) if (i % 2) put("plant", gap(i) - 9, 10); else put("cabinet", gap(i) - 9, 10); }
+        if (id === "development") { grew(100, "bonsai", mid - 44); grew(5000, "fountain", mid + 12); }
         if (id === "server") { put("rack", 2, 17); put("rack", mid - 23, 17, "#system"); put("rack", mid - 1, 17, "#system"); put("rack", r.W - 25, 17); put("battery", -26, low, "#quota"); put("parcel", 6, low, "#update"); }
         if (id === "homelab") { put("house", mid - 21, 12, "#backup"); put("lamp", 4, 12); put("cactus", -20, low); put("cushion", 6, low); put("cushion", 32, low); put("feeder", mid - 17, low, "#cats"); }
-        if (id === "creative") { put("plotter", gap(1) - 20, 10); put("easel", 6, 10); if (r.W > 150) put("plant", -28, 11); if (n > 2) put("tree", Math.round(gap(2)) - 23, 10); }
-        if (id === "business") { tells.push({ id: "#next", x: r.X + r.W / 2 + 25, y: r.Y + 8, w: 22, h: 16 }); { const b = chartOf(r); tells.push({ id: "#jobs", x: b.x - 1, y: b.y - 1, w: b.w + 2, h: b.h + 2 }); } put("globe", r.W > 150 ? gap(1) - 9 : 6, 10); if (n > 2) put("cabinet", gap(n - 1) - 9, 10); }
+        if (id === "creative") { put("plotter", gap(1) - 20, 10); put("easel", 6, 10); if (r.W > 150) put("plant", -28, 11); if (n > 2) put("tree", Math.round(gap(2)) - 23, 10); grew(1000, "jukebox", -24); }
+        if (id === "business") { tells.push({ id: "#next", x: r.X + r.W / 2 + 25, y: r.Y + 8, w: 22, h: 16 }); { const b = chartOf(r); tells.push({ id: "#jobs", x: b.x - 1, y: b.y - 1, w: b.w + 2, h: b.h + 2 }); } put("globe", r.W > 150 ? gap(1) - 9 : 6, 10); if (n > 2) put("cabinet", gap(n - 1) - 9, 10); grew(2500, "telescope", -34); }
         if (rests) { // places to rest, far enough from each other for a name: a row that sits, one that stands behind it, and on a phone one more in front
           const X = phone ? 134 : 180, m = phone ? 2 : 5, at = (i: number) => Math.round(X + ((r.W - X) / m) * (i + 0.5)), sit = (cx: number, dy: number, low = 0) => { put("beanbag", cx - 13, dy + 5); spot(cx, dy, { sit: true, z: 1, low }); };
           for (const i of phone ? [0, 1] : [1, 3, 0, 4, 2]) { sit(at(i), 65); spot(at(m - 1 - i), 25, { mug: true, up: true }); } // few people are not all in one corner
@@ -74,6 +77,7 @@ export function build(kind: Kind, staffed = false): Building {
     y += tall;
   });
   if (staffed) { const part = new Map(["lounge", "open"].flatMap((id) => { const l = spots.filter((s) => s.room === id); return l.map((s, i) => [s, (i + 0.5) / l.length] as const); })); spots.sort((a, b) => (part.get(a) ?? 0) - (part.get(b) ?? 0)); } // both places to rest fill up together
+  { const q = rooms.find((q) => q.id === "open")!; things.push({ ...(kind === "wide" ? { name: "plaque", x: q.X + (staffed ? 180 : 105), y: q.Y + 27 } /* on the wall: outside is cut in a small window */ : { name: "sign", x: q.W / 2 - 40, y: y * CELL + 21 } /* outside, by the way in */), w: 0, h: 0, is: "#company" }); }
   for (const t of things) { const f = furn(t.name); t.w = f.width; t.h = f.height; const on = tells.find((o) => o.id === t.is); if (on) on.w = t.x + t.w - on.x; /* two racks are one thing */ else if (t.is) { const h = t.is === "#you" ? 47 : t.h; tells.push({ id: t.is, x: t.x, y: t.y - h, w: t.w, h }); } /* you are part of your desk */ }
   const w = L.cols * CELL, h = y * CELL, wide = kind === "wide", band = wide ? 1 : L.bands.length - 1, gate = (wide ? [w, aisles[1]] : [w / 2, h]) as [number, number]; // on wide screens there is room to spare at the sides, on a phone below
   const lot: Lot = wide ? { x: w + 8, y: -6, w: 58, h: h + 16, gate, stalls: Array.from({ length: 10 }, (_, i) => { const y = 44 + i * 32; return { room: "open" as const, band, x: w + 12, y, via: w + 12, way: [[w + 90, y], [w + 37, y]] as [number, number][] }; }).sort((a, b) => Math.abs(a.y - gate[1]) - Math.abs(b.y - gate[1])) }
@@ -84,6 +88,8 @@ export function build(kind: Kind, staffed = false): Building {
 export const boardOf = ({ X, Y, W }: Pick<Room, "X" | "Y" | "W">) => ({ x: X + W / 2 - 32, y: Y + 9, w: 72, h: 17 });
 /** The screen in Business: off here, the stage draws the last days on it. Clear of the door and of the globe; on a phone right of the room's sign, or it covers what failed. */
 export const chartOf = ({ X, Y, W }: Pick<Room, "X" | "Y" | "W">) => ({ x: X + (W > 200 ? 96 : W > 150 ? 42 : 46), y: Y + 9, w: 48, h: 17 });
+/** The bell in Business, on the wall right of the calendar and clear of the cabinet. */
+export const bellOf = ({ X, Y, W }: Pick<Room, "X" | "Y" | "W">) => ({ x: X + W / 2 + (W > 200 ? 62 : 50), y: Y + 8 });
 /** Where a cat can lie, sit or play: the floor along the front of the rooms, clear of furniture, people and their names, and of the ways through. */
 export function nooks(map: Building): Place[] {
   const { gate } = map.lot, list: Place[] = [];

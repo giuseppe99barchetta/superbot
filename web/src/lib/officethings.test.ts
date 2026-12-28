@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { at, jobs } from "./bridge.ts";
 import { hhmm } from "./format.ts";
-import { absence, bars, days, due, eats, MEAL, milestones, morning, newDay, system, things, tightest, trophy, type Around } from "./officethings.ts";
+import { absence, bars, days, due, eats, fitted, grown, growth, GROWTH, MEAL, milestones, morning, newDay, system, things, tightest, trophy, type Around } from "./officethings.ts";
 import { byProject, type View } from "./office.ts";
 import { past } from "./replay.ts";
 import type { Bot, Health, Limits, Routine, Task } from "./types.ts";
@@ -158,4 +158,17 @@ test("this morning: what waits for you, what stands still and why, what was fini
 test("a new day begins at 5: who works late is still in the old one", () => {
   const h = (d: number, h: number) => new Date(2026, 11, d, h).getTime();
   assert.deepEqual([newDay(undefined, T), newDay(h(22, 23), h(23, 1)), newDay(h(22, 23), h(23, 5)), newDay(h(23, 5), h(23, 23)), newDay(h(20, 9), T)], [true, false, true, false, true]);
+});
+
+test("the company grows with the jobs finished, and only from the day of each milestone", () => {
+  const at = (l: (number | null)[], count: number) => ({ jobs: { count, marks: GROWTH.map(([n], i) => ({ n, at: l[i] ?? null })) }, reviews: { count: 0, marks: [] } });
+  const now = at([T - 9e8, T - 5e8, T - 1000], 1075);
+  assert.deepEqual([grown(undefined, T), grown(at([], 37), T), grown(now, T), grown(now, T - 2000), grown(at([1, 2, 3, 4, 5, 6], 10_001), T)], [0, 0, 1000, 500, 10_000]);
+  const say = growth(now, T); assert.match(say[2].more, /^1,000 jobs finished, on /); assert.equal(say[3].more, "At 2,500 jobs finished: 1,425 to go");
+});
+test("the bell is only for an update that is installed for good", () => {
+  const s = (phase: any, commit: string | null = "abcdef1") => fitted("abcdef1234", { phase, commit });
+  assert.equal(s("done"), "abcdef1");
+  for (const p of ["idle", "preparing", "failed", "up_to_date", "armed", "installing", "rolling_back", "rolled_back"]) assert.equal(s(p), null, p);
+  assert.deepEqual([s("done", "1234567"), s("done", null), fitted("dev", { phase: "done", commit: "abcdef1" })], [null, null, null], "another server answers");
 });

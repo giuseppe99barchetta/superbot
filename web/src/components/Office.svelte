@@ -7,7 +7,7 @@
   import { at, jobs, merge, type Job } from "../lib/bridge.ts";
   import { bubble, byProject, type AtWork, chatRuns, deptOf, failures, lasting, links, named, news, noteRun, passage, resting, staff, turned, urgent, wake, whose, type Body, type Crew, type Data, type Marks, type Status, type Talk, type View, STATES, unnamed } from "../lib/office.ts";
   import { season } from "../lib/officeseason.ts";
-  import { absence, bars, days, due, eats, MEAL, morning, newDay, things, tightest, trophy, type Update } from "../lib/officethings.ts";
+  import { absence, bars, days, due, eats, fitted, grown, MEAL, morning, newDay, things, tightest, trophy, type Update } from "../lib/officethings.ts";
   import { flow, threadOf } from "../lib/officeflow.ts";
 import { past, periods, type Past, type Period } from "../lib/replay.ts";
   import { groups, TODO } from "../lib/pending.ts";
@@ -83,14 +83,23 @@ import { past, periods, type Past, type Period } from "../lib/replay.ts";
   async function look() {
     looked = Date.now();
     try {
-      const state = await getUpdate().catch((e) => { if (e.status === 503) update = null; /* updates are off */ throw e; }), { update: fresh } = await getVersion(); // the phase first: if the update ends in between, what is left to install is read after it
+      const state = await getUpdate().catch((e) => { if (e.status === 503) update = null; /* updates are off */ throw e; }), { update: fresh, commit } = await getVersion(); // the phase first: if the update ends in between, what is left to install is read after it
       update = fresh ? { fresh, state } : null;
+      done = fitted(commit, state);
+      store.officeBell ??= done ?? "none"; // the first time here: what was installed before is no news
     } catch { /* else what was read stays */ }
   }
   $effect(() => { void store.syncedAt; if (!frozen) untrack(look); });
   $effect(() => { if (unpack) untrack(look); });
   $effect(() => { void clock; if (!frozen && Date.now() - looked > 600_000) untrack(look); });
   $effect(() => { if (frozen || update?.state.phase !== "installing") return; const timer = setTimeout(look, 10_000); return () => clearTimeout(timer); }); // the new server answers a little before the update is written down as installed
+  // The bell in Business: once on each device for each update of SuperBot that is installed for good, as soon as you are here to see it.
+  let done = $state<string | null>(null), rung = $state(false);
+  $effect(() => {
+    if (!done || frozen || replay || (store.phone && store.pane !== "main") || !view || document.hidden || done === store.officeBell) return;
+    store.officeBell = done; rung = true; stage?.ring(); chime.ring("bell");
+  });
+  $effect(() => { if (!rung) return; const timer = setTimeout(() => (rung = false), 20_000); return () => clearTimeout(timer); });
   // The cats, if they are on. They eat for a while after the feeder told a meal, and for no other reason.
   const cats = $derived.by(() => { void clock; return !store.officeCats ? null : eats(store.feeder, Date.now()) ? "eat" : "rest"; });
   $effect(() => { if (cats !== "eat") return; const timer = setTimeout(refresh, Math.max(0, store.feeder!.at! + MEAL - Date.now()) + 50); return () => clearTimeout(timer); });
@@ -104,7 +113,7 @@ import { past, periods, type Past, type Period } from "../lib/replay.ts";
   $effect(() => { void clock; if (!frozen && !untrack(() => ends) && Date.now() - counted > 60_000) untrack(count); });
   const daily = $derived(view && !view.past && ends?.at(-1)?.from === days(view.d.t).at(-1) ? ends : null); // never yesterday's as today's
   // The things that say something true (ADR 0030): from what the app reads anyway, and the routines, read again when one is due.
-  const about = $derived(view ? things(view, { board: !!store.board, health: offline ? null : health.data, limits: store.limits, plans: store.plans, jobs: daily, meeting: met?.m, update, cats: cats ? { feeder: store.feeder, eat: cats === "eat" } : undefined, you: { name: store.me.name.trim().split(/\s+/)[0] || "You", asks: store.cards.length } }) : []);
+  const about = $derived(view ? things(view, { board: !!store.board, health: offline ? null : health.data, limits: store.limits, plans: store.plans, jobs: daily, meeting: met?.m, update, cats: cats ? { feeder: store.feeder, eat: cats === "eat" } : undefined, you: { name: store.me.name.trim().split(/\s+/)[0] || "You", asks: store.cards.length }, company: store.company.name }) : []);
   const pinned = $derived(about.find((x) => x.id === "#queue")?.rows.map((r) => view!.d.bots.find((b) => b.id === view!.d.tasks.find((k) => k.id === r.task)?.bot)?.color ?? "#6a6577") ?? []);
   const mail = $derived(view && !view.past && !wall ? view.bots.filter((b) => b.unread).map((b) => b.id) : []); // looking back: what was unread then isn't kept
   // The request you follow: its people stay lit, the others fade, and the lines are its own.
@@ -173,9 +182,9 @@ import { past, periods, type Past, type Period } from "../lib/replay.ts";
   const shown = $derived(!!view && !!store.peek && (store.peek === EVERYONE || (store.peek === AWAY && !!absent) || (store.peek === MORNING && !replay) || !!view.st[store.peek] || !!request || about.some((x) => x.id === store.peek)));
   let asked = Date.now(); // at most once a minute: the server's clock may be behind this one, and would give the same time again
   $effect(() => { void clock; const t = Date.now(); if (!frozen && t - asked > 60_000 && (!store.plans || due(store.plans) < t - 5000)) { asked = t; void store.fetchPlans(); } });
-  // The milestones: read when the Office opens, for the trophy, and each time the card of the bookcase does.
+  // The milestones: read when the Office opens, for the trophy and what the company got as it grew, and each time the card of the bookcase or of the sign does.
   let miles = $state.raw<Milestones>(), unread = $state(false);
-  const books = $derived(store.peek === "#done");
+  const books = $derived(store.peek === "#done" || store.peek === "#company");
   $effect(() => { if (books || !untrack(() => miles)) getMilestones().then((m) => { miles = m; unread = false; }, () => (unread = true)); });
   let mute = $state(false); // Esc hides the label under the pointer or the focus, until either leaves (WCAG 1.4.13)
   $effect(() => { const timer = setTimeout(refresh, seen ? wake(seen.d, seen.st) : 15_000); return () => clearTimeout(timer); });
@@ -232,7 +241,8 @@ import { past, periods, type Past, type Period } from "../lib/replay.ts";
     return () => { off.abort(); size.disconnect(); s.destroy(); stage = cam = undefined; };
   });
   /** Where its label must end: on a phone yours stays in its room, or it would touch the bubble of the next one. */
-  const wallOf = (id: string) => { const r = id === "#you" && map!.kind === "tall" && map!.rooms.find((r) => r.id === "direction"); return r ? r.X + r.W : map!.w; };
+  const wallOf = (id: string) => { if (id === "#company" && map!.kind === "tall") return map!.w / 2 - 40; // left of the sign, outside
+    const r = id === "#you" && map!.kind === "tall" && map!.rooms.find((r) => r.id === "direction"); return r ? r.X + r.W : map!.w; };
   const plan = $derived(store.fullStaff > 0);
   let laid: boolean | undefined;
   function lay(kind: Building["kind"]) { laid = plan; stage!.layout(kind, plan); fresh = true; map = stage!.map; cam!.fit(wall); if (store.peek && store.peek !== EVERYONE) cam!.look(holder ?? store.peek); }
@@ -248,7 +258,7 @@ import { past, periods, type Past, type Period } from "../lib/replay.ts";
     Object.assign(stage, { still: held, calm: rests, links: lines || !!request, pick: request ? null : store.peek });
     if (!view) return;
     if (stage.cast !== store.cast) { stage.cast = store.cast; fresh = true; } // a change of characters is there at once
-    stage.set({ people: view.people, st: view.st, wires, team: glow, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past || wall ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, jobs: daily && bars(daily), mail, you, season: store.officeTree ? season(view.d.t)?.look ?? null : null, trophy: trophy(miles, view.d.t), parcel: !wall && about.some((x) => x.id === "#update"), cats: view.past ? null : cats, past: !!view.past }, !fresh && (!view.past || view.past.walk));
+    stage.set({ people: view.people, st: view.st, wires, team: glow, night: view.night?.bot ?? null, light, t: view.d.t, quota: view.past || wall ? null : (tightest(store.limits, view.d.paused, view.d.t)?.left ?? 0) / 100, queue: pinned, jobs: daily && bars(daily), mail, you, season: store.officeTree ? season(view.d.t)?.look ?? null : null, trophy: trophy(miles, view.d.t), grown: grown(miles, view.d.t), company: store.company.symbol, parcel: !wall && about.some((x) => x.id === "#update"), cats: view.past ? null : cats, past: !!view.past }, !fresh && (!view.past || view.past.walk));
     // A passage is shown once, and only if it happened while you were looking.
     if (view.past) { if (view.past.walk && !fresh && view.d.t !== flown) for (const m of view.past.moves) { const way = passage(m, view.d.tasks, whose(view)); if (way) stage.fly(...way); } flown = view.d.t; }
     if (frozen || view.past) store.moved = [];
@@ -431,7 +441,7 @@ import { past, periods, type Past, type Period } from "../lib/replay.ts";
       {#each chips as x (x.id)}<button type="button" class="btn" aria-pressed={project?.id === x.id} onclick={() => pick(x)}><span class="pj">{x.name}</span><span class="num">{x.who.size}<span class="sr-only"> at work</span></span></button>{:else}<p>No project has work now.</p>{/each}
     </div>{/if}
   </header>{/if}
-  <div class="of-stage" data-light={light} class:is-lost={offline && !then} class:is-past={!!then} data-nameless={store.officeNames ? undefined : ""} data-cast={store.cast} bind:this={box}>
+  <div class="of-stage" data-light={light} class:is-lost={offline && !then} class:is-past={!!then} data-nameless={store.officeNames ? undefined : ""} data-cast={store.cast} data-kind={map?.kind === "wide" && map.staffed ? "staffed" : map?.kind} bind:this={box}>
     <div class="of-world" bind:this={world}>
       <canvas bind:this={cv} aria-hidden="true"></canvas>
       <div aria-hidden="true">{#each map?.rooms ?? [] as r (r.id)}<span class="of-sign" data-room={r.id} style:--x={r.X + EDGE + (r.X ? 3 : 0)} style:--y={r.Y + EDGE}>{r.name}</span>{/each}</div>
@@ -459,6 +469,7 @@ import { past, periods, type Past, type Period } from "../lib/replay.ts";
       {:else if ready && store.boardFailed}<p class="of-note">The tasks couldn't be read.{#if !wall}<button type="button" class="btn" onclick={load}>Try again</button>{/if}</p>
       {:else if !view && late}<p class="of-note">The server didn't answer.{#if !wall}<button type="button" class="btn" onclick={again}>Try again</button>{/if}</p>
       {:else if !view}<p class="of-note">Opening the office</p>
+      {:else if rung && !then}<p class="of-note"><Icon name="bell" />SuperBot is updated.</p>
       {:else if !view.bots.length}<p class="of-note">No Bots here yet.</p>{/if}
     </div>
     {#if wall}
@@ -555,6 +566,10 @@ import { past, periods, type Past, type Period } from "../lib/replay.ts";
   /* Your desk: your name is always there, over your head, and goes with the other names. */
   li[data-thing="#jobs"] .tag { top: auto; bottom: 100%; } /* not on what it tells, and with no gap for the pointer */
   li[data-thing="#you"] .tag { top: auto; bottom: calc(100% + 2px); padding-inline: 7px; max-width: 32ch; } .of-stage:not([data-nameless]) li[data-thing="#you"] .thing .tag { opacity: 1; }
+  /* The company's sign: its name is always there too, over it, on a phone beside it, and goes with the others. */
+  .of-stage:not([data-nameless]) li[data-thing="#company"] .thing .tag { opacity: 1; } li[data-thing="#company"] .tag { top: auto; bottom: calc(50% + var(--s, 1) * 9px); max-width: calc(var(--s, 1) * 80px); }
+  [data-kind="staffed"] li[data-thing="#company"] .tag { left: 0; translate: none; } /* on its left are the names of the room above */
+  [data-kind="tall"] li[data-thing="#company"] .tag { top: 50%; bottom: auto; translate: 0 -50%; max-width: calc(var(--s, 1) * 100px); }
   /* On a phone it ends at the wall of its room and is as short as can be, clear of the bubble next door. With all the rooms in sight there is no room for that: over your head. */
   li[data-thing="#you"] .thing[data-edge] .tag :global(.ic) { display: none; } .of-stage:global([data-tiny]) li[data-thing="#you"] .thing .tag { left: 50%; right: auto; translate: -50% 0; }
   @media (pointer: coarse) { .thing { min-width: 44px; min-height: 44px; } }

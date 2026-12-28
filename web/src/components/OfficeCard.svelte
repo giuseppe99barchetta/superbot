@@ -22,7 +22,7 @@
   import { person, sign } from "../lib/officeart.ts";
   import { ROOMS } from "../lib/officemap.ts";
   import { POSE } from "../lib/officestage.ts";
-  import { milestones, morningName, system, type Absence, type Thing } from "../lib/officethings.ts";
+  import { growth, milestones, morningName, system, type Absence, type Thing } from "../lib/officethings.ts";
   import { cardOf, flow, threadOf, type Flow, type Step } from "../lib/officeflow.ts";
   import { clock } from "../lib/limits.ts";
   import { groups } from "../lib/pending.ts";
@@ -34,6 +34,7 @@
   import Deliveries from "./Deliveries.svelte";
   import Icon from "./Icon.svelte";
   import Notes from "./Notes.svelte";
+  import OfficeCompany from "./OfficeCompany.svelte";
   import OfficeLook from "./OfficeLook.svelte";
   import OfficeSay from "./OfficeSay.svelte";
   import Avatar from "./Avatar.svelte";
@@ -377,6 +378,9 @@
         <div class="todo" onclickcapture={(e) => { if (hold.on && !(e.target as Element).closest("dialog")) { e.preventDefault(); e.stopPropagation(); } }}><PendingList few={5} items={store.pending?.items ?? []} grants={[]} other={0} now={d.t} say={(t) => (said = t)} showAll={() => {}} /></div>
         {@render bridge()}
         {#if cast}<OfficeLook bot={store.officeMe} save={(look) => store.setOfficeLook(look)} />{/if}
+      {:else if thing.id === "#company"}
+        <div><h3>As it grew</h3>{#if miles}<ul class="rows">{#each growth(miles, d.t) as g (g.what)}<li><b>{g.what}</b><span class="dim">{g.more}</span></li>{/each}</ul>{:else}<p class="dim" role="status">{miles === null ? "The milestones couldn't be read." : "Reading the milestones…"}</p>{/if}</div>
+        {#if store.password}<OfficeCompany />{/if}
       {:else if thing.rows.length}<ul class="rows">{#each thing.rows as r, i (r.key)}<li>{#if r.task}<button type="button" class="lnk" onclick={() => move("view", () => store.openTask(r.task!))}>{r.what}</button>{:else}<b>{r.what}</b>{/if}<span class="dim">{r.more}</span>{#if r.bar}<span class="bar" aria-hidden="true"><i style:width="{r.bar[0]}%"></i><i style:width="{r.bar[1]}%"></i></span>{/if}{#if r.thread != null}<button type="button" class="lnk dim" onclick={() => store.openCard(cardOf(r.thread!))}>Follow the request<span class="sr-only"> of {r.what}</span></button>{/if}
         {#if thing.id === "#queue" && !gone && store.password}{@const n = behind(r.task!)}<div class="btns">
           {#if i}<button type="button" class="btn" aria-disabled={hold.on || (!!moving && !moving.error)} disabled={offline} onclick={() => reorder(r, true)}><Icon name="up" /><span>Move to top</span><span class="sr-only">: {r.what}</span></button>{/if}
