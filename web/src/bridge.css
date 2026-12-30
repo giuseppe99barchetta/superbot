@@ -200,7 +200,7 @@
 .nums [data-k="wait"], .nums [data-k="wait"] b { color: var(--attn-ink); } .nums [data-k="fail"], .nums [data-k="fail"] b { color: var(--fail-ink); }
 .nums [aria-pressed="true"]:is(*, :hover) { background: var(--signal); color: var(--on-signal); } .nums [aria-pressed="true"] b { color: inherit; }
 .nums [data-k="now"] { display: inline-flex; align-items: center; gap: 6px; color: var(--fg); font-weight: var(--w-med); } .now-s { display: none; } .nums [data-k="now"] .ic { width: 15px; height: 15px; } .nums [data-k="now"][aria-pressed="true"] { color: var(--on-signal); }
-.nums [data-k="cost"] { position: relative; margin-left: 8px; } .nums [data-k="cost"]::before { content: ""; position: absolute; left: -5px; top: 8px; bottom: 8px; width: 1px; background: var(--line-strong); }
+.nums [data-k="cost"] { position: relative; margin-left: 8px; min-width: 44px; } .nums [data-k="cost"]::before { content: ""; position: absolute; left: -5px; top: 8px; bottom: 8px; width: 1px; background: var(--line-strong); }
 .br-paused { flex: none; margin: 0 28px 10px; }
 .nav-item .nav-meta + .count { margin-left: 4px; }
 
