@@ -7,7 +7,7 @@ use crate::runner::App;
 use crate::{bad, ApiError};
 use axum::http::StatusCode;
 use chrono::{Datelike, Local, LocalResult, NaiveDateTime, TimeZone, Timelike};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::sync::Arc;
 
 const RANGES: [(u32, u32); 5] = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 7)];
@@ -99,6 +99,37 @@ fn at_in(text: &str, now: i64, local: impl Fn(&NaiveDateTime) -> LocalResult<i64
 
 /// The routine `r` as the request `v` makes it, if what comes out makes sense as a whole. The command of its check still has to
 /// be approved: see `create_routine` and `update_routine`.
+/// Three-way, field by field. `was`: the routine as the editor opened it. What the user left as it was stays as it is
+/// now; what both changed, each another way, is a conflict. Without `was` (botctl, older pages) the body is as it came.
+pub fn unchanged_kept(cur: &Routine, v: &Value) -> Result<Value, ApiError> {
+    let (mut v, was) = (v.clone(), v["was"].clone());
+    let trim = |x: &Value| x.as_str().map_or_else(|| x.clone(), |s| s.trim().into());
+    let now = [
+        ("name", "name", json!(cur.name)), ("instruction", "instruction", json!(cur.instruction)), ("cron", "cron", json!(cur.cron)),
+        ("once", "once", json!(cur.once)), ("quiet", "quiet", json!(cur.quiet)), ("clean", "clean", json!(cur.clean)),
+        ("catch_up", "catch_up", json!(cur.catch_up)), ("condition", "condition", json!(cur.condition)), ("check", "check_cmd", json!(cur.check_cmd)),
+    ];
+    let Some(body) = v.as_object_mut().filter(|_| was.is_object()) else { return Ok(v) };
+    let mut lost = Vec::new();
+    // A new time has no old value of its own: it replaces the schedule.
+    if body.contains_key("at") && was["cron"] != json!(cur.cron) {
+        lost.push("time");
+    }
+    for (key, field, cur) in now {
+        let Some(new) = body.get(key).map(trim) else { continue };
+        let was = trim(&was[field]);
+        if new == was {
+            body.remove(key);
+        } else if trim(&cur) != was && trim(&cur) != new {
+            lost.push(key);
+        }
+    }
+    match lost.is_empty() {
+        true => Ok(v),
+        false => Err(ApiError(StatusCode::CONFLICT, format!("Changed elsewhere while you were editing: {}. Nothing was saved.", lost.join(", ")))),
+    }
+}
+
 pub fn edit(r: &Routine, v: &Value, now: i64) -> Result<Routine, ApiError> {
     let text = |k: &str| match v.get(k) {
         None | Some(Value::Null) => Ok(None),
@@ -321,6 +352,22 @@ pub fn run(app: &Arc<App>, r: &Routine, start: Start, at: Option<i64>) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_save_over_a_change_made_meanwhile_is_a_conflict() {
+        let was = json!({ "name": "n", "cron": "0 9 * * *", "instruction": "i", "once": false, "quiet": false, "clean": false, "catch_up": false, "condition": "always", "check_cmd": null });
+        let form = |name: &str, instruction: &str| json!({ "name": name, "instruction": instruction, "cron": "0 9 * * *", "once": false, "condition": "always", "was": was });
+        let base = Routine { name: "n".into(), cron: "0 9 * * *".into(), instruction: "i".into(), condition: "always".into(), ..Routine::new("b") };
+        let theirs = Routine { instruction: "theirs".into(), ..base.clone() };
+        // The user changed the name only: their instruction stays.
+        let kept = unchanged_kept(&theirs, &form("mine", "i")).ok().unwrap();
+        assert_eq!((kept.get("instruction"), kept.get("cron"), &kept["name"]), (None, None, &json!("mine")));
+        let e = unchanged_kept(&theirs, &form("n", "mine")).err().unwrap();
+        assert!(e.0 == StatusCode::CONFLICT && e.1.contains("instruction"), "{}", e.1);
+        assert!(unchanged_kept(&theirs, &form("n", "theirs")).is_ok(), "both wrote the same");
+        assert!(unchanged_kept(&Routine { cron: "0 8 * * *".into(), ..base.clone() }, &json!({ "at": "2027-01-01 09:00", "was": was })).is_err());
+        assert!(unchanged_kept(&theirs, &json!({ "instruction": "mine" })).is_ok(), "no `was`: as before");
+    }
 
     #[test]
     fn next_runs_gives_as_many_as_asked() {

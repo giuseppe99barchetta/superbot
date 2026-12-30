@@ -50,12 +50,20 @@
     });
   });
 
+  let nameWas = ""; // as the user saw it when they began: renamed elsewhere since, they are told before theirs goes over it
   async function rename(e: SubmitEvent) {
     e.preventDefault();
-    const { id, name } = p!, v = String(new FormData(e.currentTarget as HTMLFormElement).get("name")).trim();
+    const { id } = p!, v = String(new FormData(e.currentTarget as HTMLFormElement).get("name")).trim();
     if (busy) return;
     busy = true; nameErr = "";
-    try { if (v !== name) await store.editProject(id, () => ({ name: v })); if (p?.id === id) naming = false; }
+    try {
+      if (v !== nameWas) await store.editProject(id, (now) => {
+        if (now.name === nameWas || now.name === v) return { name: v };
+        nameWas = now.name;
+        throw new Error(`Renamed elsewhere to “${now.name}” meanwhile. Save again to use yours.`);
+      });
+      if (p?.id === id) naming = false;
+    }
     catch (err) { nameErr = err instanceof Error ? err.message : String(err); }
     busy = false;
   }
@@ -163,7 +171,7 @@
       <h3>Files</h3>
       {#if p.files.length}<ul class="fl" role="list">{#each p.files as f (JSON.stringify(f))}<li><button type="button" class="link" onclick={() => onfile(f)}>{f.path}</button><button type="button" class="btn-icon" aria-label="Remove {f.path}" onclick={() => drop(p.id, f)}><Icon name="close" /></button></li>{/each}</ul>{/if}
       <button type="button" class="btn" onclick={onbrowse}><Icon name="folder" /> Browse files</button>
-      <p class="ends"><button type="button" class="btn-ghost sm" onclick={() => { nameErr = ""; naming = true; }}>Rename</button><button type="button" class="btn-ghost sm" onclick={() => store.archiveProject(p, true)}>Archive</button></p>
+      <p class="ends"><button type="button" class="btn-ghost sm" onclick={() => { nameErr = ""; nameWas = p.name; naming = true; }}>Rename</button><button type="button" class="btn-ghost sm" onclick={() => store.archiveProject(p, true)}>Archive</button></p>
     </aside>
   </div>
 {/if}

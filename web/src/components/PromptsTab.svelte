@@ -20,7 +20,7 @@
   async function rename(p: Prompt, el: HTMLInputElement) {
     const name = el.value.trim();
     if (name === p.name) { delete err[p.id]; return; }
-    try { await editPrompt(bot.id, p.id, { name }); delete err[p.id]; }
+    try { await editPrompt(bot.id, p.id, { name }, p); delete err[p.id]; }
     catch (e) { err[p.id] = msg(e); el.value = p.name; }
   }
   async function del(p: Prompt) {
@@ -55,7 +55,11 @@
   {/if}
 </section>
 <TextDialog bind:this={dlg} title={editing ? `Edit /${editing.name}` : "Edit prompt"} submit="Save" textLabel="Prompt"
-  onsubmit={async ({ text }) => { if (editing) await editPrompt(bot.id, editing.id, { text }); }} />
+  onsubmit={async ({ text }) => {
+    if (!editing) return;
+    try { await editPrompt(bot.id, editing.id, { text }, editing); }
+    catch (e) { editing = (e as { theirs?: Prompt }).theirs ?? editing; throw e; } // the next Save is over what was just shown
+  }} />
 
 <style>
   .p-line { display: flex; align-items: center; gap: 2px; font-weight: var(--w-semi); }

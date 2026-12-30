@@ -141,7 +141,8 @@ export const getModels = (harness: string) => api<Model[]>("GET", `/api/harnesse
 export const getRoutines = (bot: string) => get<Routine[]>(`/api/bots/${q(bot)}/routines`);
 /** `at`: the only time it runs, on the server's clock ("2026-12-29T18:06"), instead of `cron`. */
 export type RoutineDraft = Pick<Routine, "name" | "instruction" | "condition" | "catch_up" | "once" | "quiet" | "clean"> & { cron?: string; at?: string; check?: string };
-export const patchRoutine = (id: string, body: Partial<RoutineDraft & { enabled: boolean }>) => api("PATCH", `/api/routines/${q(id)}`, body);
+/** 409: what `was` says the user started from changed meanwhile, in a field they changed too. */
+export const patchRoutine = (id: string, body: Partial<RoutineDraft & { enabled: boolean }> & { was?: Routine }) => api("PATCH", `/api/routines/${q(id)}`, body);
 export const createRoutine = (bot: string, body: RoutineDraft) => api<Routine>("POST", `/api/bots/${q(bot)}/routines`, body);
 /** "Run now" on a skipped run. */
 export const runSkipped = (id: string) => api("POST", `/api/routines/${q(id)}/run`);
@@ -219,7 +220,7 @@ export const getLoad = (hours: number) => api<LoadView>("GET", `/api/load?hours=
 export const explainLoad = () => api<{ text: string | null }>("GET", "/api/load/explain", undefined, AbortSignal.timeout(45000));
 export const getPrompts = (bot: string) => get<Prompt[]>(`/api/bots/${q(bot)}/prompts`);
 export const createPrompt = (bot: string, name: string, text: string) => api<Prompt>("POST", `/api/bots/${q(bot)}/prompts`, { name, text });
-export const patchPrompt = (id: number, body: { name?: string; text?: string }) => api<Prompt>("PATCH", `/api/prompts/${id}`, body);
+export const patchPrompt = (id: number, body: { name?: string; text?: string; was?: { name: string; text: string } }) => api<Prompt>("PATCH", `/api/prompts/${id}`, body);
 export const deletePrompt = (id: number) => api("DELETE", `/api/prompts/${id}`);
 
 // Web Push (user only, from this page): the public key, this device's subscription, the test, and whether a page is in view.

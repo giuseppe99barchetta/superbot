@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import { createRoutine, patchRoutine, previewRoutine, deleteRoutine } from "../lib/api.ts";
+  import { createRoutine, patchRoutine, previewRoutine, deleteRoutine, getRoutines } from "../lib/api.ts";
   import { serverAt, simpleCron } from "../lib/cron.ts";
   import { store } from "../lib/store.svelte.ts";
   import type { Routine } from "../lib/types.ts";
@@ -50,16 +50,25 @@
     return () => { active = false; clearTimeout(timer); };
   });
 
-  export async function open(id: string, routine?: Routine, usageReport=false) {
+  // The routine and the fields as the user started from them: a save over a change made meanwhile is refused (409).
+  let base: Routine | undefined, start: ReturnType<typeof fields>;
+  const fields = () => ({ name, instruction, frequency, time, weekday, cron, at, condition, command, stopAfter, catchUp, quiet, clean });
+  function fill(routine?: Routine) {
+    base = routine && $state.snapshot(routine);
     condition = routine?.condition ?? "always"; catchUp = routine?.catch_up ?? false; quiet = routine?.quiet ?? false; clean = routine?.clean ?? false;
     command = routine?.check_cmd ?? ""; checkError = routine?.check_error ?? "";
     at = was = routine?.once_at != null ? serverAt(routine) : ""; stopAfter = !was && !!routine?.once;
-    botId = id; editing = routine?.id; name = routine?.name ?? ""; instruction = routine?.instruction ?? "";
-    report = usageReport || instruction===reportCommand;
-    if (report) { instruction=reportCommand; name ||= "Daily usage report"; }
+    name = routine?.name ?? ""; instruction = routine?.instruction ?? "";
     cron = was ? "0 9 * * *" : routine?.cron ?? "0 9 * * *";
     const simple = simpleCron(cron);
     frequency = was ? "once" : simple?.frequency ?? "custom"; time = simple?.time ?? "09:00"; weekday = simple?.weekday ?? "1";
+  }
+  export async function open(id: string, routine?: Routine, usageReport=false) {
+    botId = id; editing = routine?.id;
+    fill(routine);
+    report = usageReport || instruction===reportCommand;
+    if (report) { instruction=reportCommand; name ||= "Daily usage report"; }
+    start = fields();
     error = ""; busy = false; shown = true;
     await tick(); dialog?.showModal();
   }
@@ -73,11 +82,27 @@
         ...(!once ? { cron: expression, once: checks && stopAfter } : at === was ? {} : { at }),
         ...(checks ? { check: command.trim() } : {}), ...(report ? {} : { quiet, clean }),
       };
-      if (editing) await patchRoutine(editing, body);
+      if (editing) await patchRoutine(editing, { ...body, was: base });
       else await createRoutine(botId, body);
       onchanged(); dialog?.close();
-    } catch (e) { error = e instanceof Error ? e.message : String(e); }
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+      if (editing && (e as { status?: number }).status === 409) await rebase();
+    }
     finally { busy = false; }
+  }
+  // After a conflict the form shows their changes where the user made none, and says what theirs are where both did.
+  async function rebase() {
+    const theirs = await getRoutines(botId).then((l) => l.find((r) => r.id === editing), () => undefined);
+    if (!theirs || JSON.stringify(theirs) === JSON.stringify(base)) return;
+    const mine = fields(), from = start;
+    fill(theirs);
+    start = fields();
+    const changed = (k: keyof typeof mine) => mine[k] !== from[k];
+    const lost = (["name", "instruction", "cron", "time", "command"] as const).filter((k) => changed(k) && start[k] !== from[k] && start[k] !== mine[k]).map((k) => `${k}: “${String(start[k]).slice(0, 300)}”`);
+    ({ name, instruction, frequency, time, weekday, cron, at, condition, command, stopAfter, catchUp, quiet, clean } =
+      Object.fromEntries(Object.entries(mine).map(([k, v]) => [k, changed(k as keyof typeof mine) ? v : start[k as keyof typeof mine]])) as typeof mine);
+    error += ` ${lost.length ? `Theirs now — ${lost.join("; ")}. ` : ""}Their other changes are in the form. Save again to keep what you see.`;
   }
   async function remove() {
     const id = editing;

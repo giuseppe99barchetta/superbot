@@ -3917,9 +3917,12 @@ impl Db {
     }
 
     /// Renames it or changes its text. None if it doesn't exist.
-    pub fn update_prompt(&self, id: i64, name: Option<&str>, text: Option<&str>) -> rusqlite::Result<Option<Value>> {
-        let sql = "UPDATE prompts SET name = coalesce(?2, name), text = coalesce(?3, text), updated_at = ?4 WHERE id = ?1";
-        if self.c().execute(sql, params![id, name, text, now()])? == 0 {
+    /// `was_*`: what the editor started from. A field it changes that is no longer so (and not already as wanted) stops
+    /// the save: None, as for a prompt that isn't there.
+    pub fn update_prompt(&self, id: i64, name: Option<&str>, text: Option<&str>, was_name: Option<&str>, was_text: Option<&str>) -> rusqlite::Result<Option<Value>> {
+        let sql = "UPDATE prompts SET name = coalesce(?2, name), text = coalesce(?3, text), updated_at = ?4 WHERE id = ?1
+            AND (?2 IS NULL OR ?5 IS NULL OR name IN (?5, ?2)) AND (?3 IS NULL OR ?6 IS NULL OR text IN (?6, ?3))";
+        if self.c().execute(sql, params![id, name, text, now(), was_name, was_text])? == 0 {
             return Ok(None);
         }
         Ok(self.prompt(id))
@@ -4338,6 +4341,22 @@ mod tests {
         assert_eq!(open(), [old]);
         say(&a, None);
         assert_eq!(open(), Vec::<i64>::new());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_prompt_changed_meanwhile_is_not_overwritten() {
+        let path = file("prompt-conflict");
+        let db = Db::open(&path).unwrap();
+        let (a, _) = two_bots(&db);
+        let id = db.add_prompt(&a, "one", "first", 10).unwrap().unwrap()["id"].as_i64().unwrap();
+        let save = |name: Option<&str>, text: Option<&str>, was_name: Option<&str>, was_text: Option<&str>| db.update_prompt(id, name, text, was_name, was_text).unwrap().is_some();
+        assert!(save(None, Some("theirs"), None, Some("first")));
+        assert!(!save(None, Some("mine"), None, Some("first")));
+        assert!(save(Some("two"), None, Some("one"), None), "another field");
+        assert!(save(None, Some("theirs"), None, Some("first")), "already as wanted");
+        assert_eq!(db.prompt(id).unwrap()["text"], "theirs");
+        assert!(save(None, Some("old client"), None, None));
         let _ = std::fs::remove_file(&path);
     }
 

@@ -1995,10 +1995,10 @@ async fn create_routine(State(app): State<AppState>, Path(id): Path<String>, Ext
 async fn update_routine(State(app): State<AppState>, Path(id): Path<String>, Extension(user): Extension<User>, headers: header::HeaderMap, Json(v): Json<Value>) -> Res {
     let old = app.db.routine(&id).ok_or_else(|| not_found("Routine"))?;
     let who = may_change_routines(&app, user, &headers, &v, &old.bot_id)?;
-    let approved = approve_check(&app, user, &who, &old, &cron::edit(&old, &v, db::now())?).await?;
+    let approved = approve_check(&app, user, &who, &old, &cron::edit(&old, &cron::unchanged_kept(&old, &v)?, db::now())?).await?;
     // Read again, with what changed while the user thought about it.
     let saved = app.db.edit_routine(&id, |cur| {
-        let new = cron::edit(cur, &v, db::now())?;
+        let new = cron::edit(cur, &cron::unchanged_kept(cur, &v)?, db::now())?;
         if new.check_cmd.is_some() && new.check_cmd != cur.check_cmd && new.check_cmd != approved {
             return Err(ApiError(StatusCode::CONFLICT, "The routine changed meanwhile. Try again".into()));
         }
@@ -2182,7 +2182,13 @@ async fn create_prompt(State(app): State<AppState>, Path(id): Path<String>, Exte
 async fn update_prompt(State(app): State<AppState>, Path(id): Path<i64>, Extension(user): Extension<User>, Json(v): Json<Value>) -> Res {
     user_only(user)?;
     let (name, text) = (prompt_field(&v, "name")?, prompt_field(&v, "text")?);
-    prompt_saved(app.db.update_prompt(id, name.as_deref(), text.as_deref()), not_found("Prompt"))
+    let (was_name, was_text) = (prompt_field(&v["was"], "name")?, prompt_field(&v["was"], "text")?);
+    let saved = app.db.update_prompt(id, name.as_deref(), text.as_deref(), was_name.as_deref(), was_text.as_deref());
+    let none = match app.db.prompt(id) {
+        Some(_) => ApiError(StatusCode::CONFLICT, "This prompt was changed elsewhere while you were editing. Nothing was saved.".into()),
+        None => not_found("Prompt"),
+    };
+    prompt_saved(saved, none)
 }
 
 async fn delete_prompt(State(app): State<AppState>, Path(id): Path<i64>, Extension(user): Extension<User>) -> Res {

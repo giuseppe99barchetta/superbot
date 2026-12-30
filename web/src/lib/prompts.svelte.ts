@@ -41,9 +41,18 @@ export async function savePrompt(botId: string, name: string, text: string) {
   prompts[botId] = [...l.filter((x) => x.id !== p.id), p].sort(byName);
   return p;
 }
-export async function editPrompt(botId: string, id: number, patch: { name?: string; text?: string }) {
+/** `was`: the prompt as the user started from it. Changed since: the list is read again and this throws, with theirs. */
+export async function editPrompt(botId: string, id: number, patch: { name?: string; text?: string }, was?: Prompt) {
   check(patch.name, patch.text);
-  const p = await api.patchPrompt(id, patch);
+  let p: Prompt;
+  try { p = await api.patchPrompt(id, was ? { ...patch, was: { name: was.name, text: was.text } } : patch); }
+  catch (err) {
+    if (!was || (err as { status?: number }).status !== 409) throw err;
+    const list = await api.getPrompts(botId), theirs = list.find((x) => x.id === id);
+    if (!theirs || (theirs.name === was.name && theirs.text === was.text)) throw err; // another reason, such as a taken name
+    prompts[botId] = list;
+    throw Object.assign(new Error(`${msg(err)} Theirs is now /${theirs.name}: “${theirs.text.slice(0, 300)}”. Save again to replace it with yours.`), { theirs });
+  }
   prompts[botId] = promptsOf(botId).map((x) => (x.id === id ? p : x)).sort(byName);
   return p;
 }
