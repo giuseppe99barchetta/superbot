@@ -24,7 +24,8 @@
   const shownProblem = $derived(problem ?? (!dirty && view && !view.valid ? { text: view.error ?? "The saved policy can't be used.", line: view.line } : null));
 
   async function load() {
-    try { view = await api.getRouter(); text = view.text; loadError = null; } catch (e) { loadError = msg(e); return; }
+    // Read again when the section is opened again: an edit not saved yet stays.
+    try { const r = await api.getRouter(); const keep = dirty; view = r; if (!keep) text = r.text; loadError = null; } catch (e) { loadError = msg(e); return; }
     api.getStats(7).then((s) => (stats = s.router ?? null)).catch(() => (stats = null));
     if (store.board === null) store.loadBoard();
   }
