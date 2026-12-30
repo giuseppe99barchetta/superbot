@@ -280,6 +280,17 @@ export async function downloadBackup(name: string, passphrase: string): Promise<
   return res.blob();
 }
 
+// Local voices (TTS_CMD, ADR 0049).
+export type Voices = { voices: { id: string; name: string }[]; selected: string | null };
+export const getVoices = () => get<Voices>("/api/voices");
+export const putVoice = (id: string) => api<Voices>("PUT", "/api/voices", { id });
+export async function voiceSample(id: string): Promise<Blob> {
+  const res = await fetch(`/api/voices/${q(id)}/sample`, { headers: ours() });
+  if (res.status === 401) loggedOut();
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
+  return res.blob();
+}
+
 // Recall (spec 24). `as` is a Bot id: the user sees what that Bot could (the user's own view when absent).
 export const recall = (text: string, o: { as?: string; kind?: string; k?: number } = {}, signal?: AbortSignal) =>
   api<RecallResult>("GET", `/api/recall?q=${q(text)}&k=${o.k ?? 5}${o.kind ? `&kind=${q(o.kind)}` : ""}${o.as ? `&as=${q(o.as)}` : ""}`, undefined, signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000));

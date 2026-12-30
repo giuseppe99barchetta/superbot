@@ -180,6 +180,8 @@ The [desktop app](desktop.md) opens the same address in its own window.
 
 Only that private chat is heard. Use one token for one server: two that read the same token block each other. Some of Telegram's command names and replies are in Italian (`/oggi`, `/stato`); `/help` lists them. Voice transcripts need a program of your own, `TELEGRAM_STT_CMD`. With it you can also speak instead of typing in the web app, over HTTPS: browsers give no microphone to a plain `http://` address. Details: [Backend, Telegram](backend.md#telegram).
 
+Local voices to hear and choose in Settings need a program of your own too, `TTS_CMD`: [Backend, Local voices](backend.md#local-voices).
+
 ## Optional: Bot screens
 
 Gives each Bot a real browser you can watch and take over. As root, on Ubuntu 24.04+ x86_64, from the repo folder:

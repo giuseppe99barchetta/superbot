@@ -34,6 +34,7 @@ mod settings;
 mod stt;
 mod telegram;
 mod threads;
+mod tts;
 mod update;
 mod webhook;
 
@@ -256,6 +257,8 @@ async fn main() {
         .route("/workflows/run", post(frontend::workflow::run))
         .route("/bots/{id}/attachments", post(frontend::upload).layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024)))
         .route("/transcribe", post(stt::hear).layer(axum::extract::DefaultBodyLimit::max(stt::MAX_AUDIO)))
+        .route("/voices", get(tts::list).put(tts::choose))
+        .route("/voices/{id}/sample", get(tts::sample))
         .route("/bots/{id}/memory", post(remember).get(frontend::memory).put(frontend::edit_memory))
         .route("/bots/{id}/rules", get(frontend::rules::list).post(frontend::rules::add_one))
         .route("/bots/{id}/rules/{rule}", axum::routing::delete(frontend::rules::delete))
@@ -657,6 +660,7 @@ async fn state(State(app): State<AppState>, Extension(User(user)): Extension<Use
         "feeder": app.db.feeder().filter(|_| user),
         "company": app.db.company().filter(|_| user),
         "voice": user && stt::command().is_some(),
+        "tts": user && tts::command().is_some(),
     }))
 }
 

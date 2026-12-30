@@ -794,6 +794,7 @@ export class Store {
         this.meetingRev++;
         this.#setOffice(state);
         this.voice = !!state.voice;
+        this.tts = !!state.tts;
         for (const b of state.bots) for (const r of [b, ...(b.aside ?? [])]) if (r.run && r.does) this.doing[r.run] = heard(undefined, { does: r.does, since: r.doesSince ?? 0 }, 0);
         ids.forEach((id, i) => { this.#show(id, lists[i]); delete this.stops[`chat-${id}`]; });
         for (const m of lists.flat()) if (m.question?.picked != null) delete this.answering[m.id];
@@ -1135,6 +1136,7 @@ export class Store {
 
   // ---- Speaking instead of typing: the words go in the draft it began in, wherever you are by then, and only you send them ----
   voice = $state(false); // the server can write down what you say
+  tts = $state(false); // it has voices to choose from
   talk = new Talk({
     put: (t, words) => {
       const { text: old, atts } = splitDraft((t.run === undefined ? this.draftOf(t.bot) : this.noteDrafts[t.run]?.text) ?? ""); // the words go after the words, not after a file's path

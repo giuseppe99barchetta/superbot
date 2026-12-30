@@ -43,10 +43,18 @@ impl Drop for Group {
 /// The text of a voice file from `cmd <file>`: exit 0 within `limit`, at most MAX_TEXT bytes, on one line.
 /// Run in a group of its own, killed whole at the end; no shell, no secrets in its environment.
 pub async fn transcribe(cmd: &Path, file: &Path, limit: Duration) -> Result<String, Fail> {
+    let mut command = tokio::process::Command::new(cmd);
+    command.arg(file);
+    let buf = output(command, limit).await?;
+    let text = String::from_utf8_lossy(&buf).split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() { Err(Fail::Failed) } else { Ok(text) }
+}
+
+/// What a program of the user's prints: exit 0 within `limit`, at most MAX_TEXT bytes. Also for TTS_CMD (tts.rs).
+pub(crate) async fn output(mut command: tokio::process::Command, limit: Duration) -> Result<Vec<u8>, Fail> {
     use tokio::io::AsyncReadExt;
-    let mut child = tokio::process::Command::new(cmd)
+    let mut child = command
         .no_secrets()
-        .arg(file)
         .process_group(0)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -67,16 +75,14 @@ pub async fn transcribe(cmd: &Path, file: &Path, limit: Duration) -> Result<Stri
     let got = tokio::time::timeout(limit, run).await;
     drop(group);
     let _ = child.wait().await;
-    let buf = got.map_err(|_| Fail::Slow)?.ok_or(Fail::Failed)?;
-    let text = String::from_utf8_lossy(&buf).split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.is_empty() { Err(Fail::Failed) } else { Ok(text) }
+    got.map_err(|_| Fail::Slow)?.ok_or(Fail::Failed)
 }
 
 /// The page's audio on disk, only for the program: gone with this value, however the request ends.
-struct Audio(PathBuf);
+pub(crate) struct Audio(pub(crate) PathBuf);
 
 impl Audio {
-    fn save(tmp: &Path, data: &[u8]) -> std::io::Result<Audio> {
+    pub(crate) fn save(tmp: &Path, data: &[u8]) -> std::io::Result<Audio> {
         std::fs::create_dir_all(tmp)?;
         let path = tmp.join(format!("{PREFIX}{}", crate::random_hex(16)));
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;

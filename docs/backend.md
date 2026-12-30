@@ -219,6 +219,30 @@ Speak instead of typing (ADR 0037), with `TELEGRAM_STT_CMD` set (`.env`; Telegra
 - `/api/state` says `voice: true` to the user when the program is set.
 - Measured on a 4-vCPU VM with AVX2 (faster-whisper `base`, int8, beam 1), with a synthetic voice: 4-5 s for 4 s of speech (8 s with two cores busy), 2-3 s for 10 s, 6 s for 70 s. An unclear voice takes longer than a clear one. Without AVX2 it was about 25 s for a short message: use a CPU type that exposes it (for example `host` on Proxmox).
 
+## Local voices
+
+With `TTS_CMD` set (`.env`, the path of a program), Settings → Voices lists the installed voices, plays a trial phrase of each and saves the one to use (ADR 0049). botd speaks nothing by itself.
+
+The program:
+
+- `<program> voices`: one `id<TAB>name` per line, 8 KB at most. An id is 1 to 64 of `[A-Za-z0-9._-]`, not starting with `-` or `.`; other lines are skipped.
+- `<program> say <id> <file> [text]`: writes a WAV (8 MB at most) into `<file>`, which has no extension; without a text it says a trial phrase of its own. botd never passes a text.
+
+Each run has 90 s, no shell and no secrets in its environment, and is killed with its children.
+
+**For a script that speaks**, the choice is one line in `DATA_DIR/tts-voice` (no file: nothing chosen, use your default):
+
+```sh
+"$TTS_CMD" say "$(cat "$DATA_DIR/tts-voice")" out.wav "Hello"
+```
+
+Endpoints, only for the user logged in (a Bot's token gets 403):
+
+- `GET /api/voices` → `{voices: [{id, name}], selected}` (`selected` null: none, or no longer installed).
+- `PUT /api/voices` `{id}` → the same; 404 unknown voice.
+- `GET /api/voices/:id/sample` → `audio/wav`. One at a time (429); 404 unknown voice or not set up, 502 the program failed or wrote no WAV, 504 over 90 s.
+- `/api/state` says `tts: true` to the user when the program is set.
+
 ## Telegram
 
 Optional. Set `TELEGRAM_ENV_FILE` to a file with `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` (the user's private chat). The token stays in botd: it never goes in the environment that harnesses inherit, nor in process arguments (`curl -K -` reads it from stdin). botd long-polls `getUpdates` through the system `curl`: no open port, no webhook.

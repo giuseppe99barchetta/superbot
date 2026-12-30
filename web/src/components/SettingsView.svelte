@@ -30,6 +30,7 @@
   import Night from "./Night.svelte";
   import Actions from "./Actions.svelte";
   import RecallStatus from "./RecallStatus.svelte";
+  import Voices from "./Voices.svelte";
   import { debug } from "../lib/debug.svelte.ts";
   import { hist } from "../lib/nav.ts";
   import { navlog } from "../lib/navlog.ts";
@@ -57,6 +58,7 @@
     ["general", "Appearance", "sliders", "Theme, accent, animations", "App"],
     ["bots", "Bots & models", "star", "Model, effort, context", "Bots"],
     ["secrets", "Secrets", "key", "Keys saved for your Bots", "Bots"],
+    ["voices", "Voices", "speak", "Hear and choose the spoken voice", "Bots"],
     ["night", "Night work", "clock", "Jobs for while you are away", "Bots"],
     ["actions", "Actions", "command", "What Bots publish, change or delete", "Bots"],
     ["meetings", "Meetings", "chat", "When Bots may start one by themselves", "Bots"],
@@ -70,7 +72,8 @@
     ["updates", "Updates", "down", "This server's version", "Advanced & info"],
     ["diagnostics", "Diagnostics", "sliders", "Layout numbers and navigation log for a bug report", "Advanced & info"],
   ];
-  const SECTIONS = $derived(ALL_SECTIONS.filter(([k]) => (k !== "account" && k !== "stats" && k !== "backup" && k !== "router" && k !== "secrets" && k !== "night" && k !== "actions" && k !== "meetings") || store.password) // no password, no login to end
+  const SECTIONS = $derived(ALL_SECTIONS.filter(([k]) => (k !== "account" && k !== "stats" && k !== "backup" && k !== "router" && k !== "secrets" && k !== "night" && k !== "actions" && k !== "meetings" && k !== "voices") || store.password) // no password, no login to end
+    .filter(([k]) => k !== "voices" || store.tts)
     .filter(([k]) => k !== "system" || health.data?.system || store.settingsSection === "system")); // open already: a failed read of the health doesn't close it
   const GROUPS = $derived([...new Set(SECTIONS.map((x) => x[4]))].map((g) => [g, SECTIONS.filter((x) => x[4] === g)] as const));
   const shown = (s: string) => store.settingsSection === s;
@@ -329,6 +332,11 @@
     <section id="set-secrets" class="set-sec" hidden={!store.password || !shown("secrets")} aria-label="Secrets">
       {@render head("Secrets", "Keys your Bots use by name, kept in files on the server, not in the chat")}
       {#if store.password}<Secrets active={store.settingsOpen && shown("secrets")} />{/if}
+    </section>
+
+    <section id="set-voices" class="set-sec" hidden={!store.password || !store.tts || !shown("voices")} aria-label="Voices">
+      {@render head("Voices", "Voices installed on this server, for whatever speaks here, like phone calls. Saved on the server")}
+      {#if store.password && store.tts}<Voices active={store.settingsOpen && shown("voices")} />{/if}
     </section>
 
     <section id="set-night" class="set-sec" hidden={!store.password || !shown("night")} aria-label="Night work">
