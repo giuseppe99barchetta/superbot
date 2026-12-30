@@ -1599,14 +1599,18 @@ impl App {
                 _ if !errors.is_empty() => {
                     if limit_hit(&errors) {
                         self.pause(&bot.harness, resume_at(&errors, full, Local::now(), self.cfg.quota_pause));
-                        let again = |resume| may_repeat && dir.is_some() && self.db.requeue(msg.id, MAX_ATTEMPTS, resume).unwrap_or_else(|e| {
-                            eprintln!("runner: task #{}: not queued again: {e}", msg.id);
-                            false
-                        });
+                        let again = |resume| may_repeat && dir.is_some() && self.requeue_unless_stopped(&abort, msg.id, resume);
                         // Only plain text came, so running the task again repeats nothing.
                         let idle = replies == 0 && acted == 0;
                         if idle && again(false) {
                             return ("queued", None);
+                        }
+                        // Stopped since `why` was read: nothing goes on, here or elsewhere.
+                        let why = *abort.borrow(); // a copy: fail() waits for the state, so the lock must not be held
+                        match why {
+                            Some("stopped") => return self.fail(&id, msg.id, "cancelled", "Stopped.".into()),
+                            Some("deleted") => return ("failed", Some(DELETED.into())),
+                            _ => {}
                         }
                         if let Some(line) = dir.and_then(|_| self.go_on_elsewhere(&bot, msg.id)) {
                             errors.push(line);
@@ -3466,6 +3470,19 @@ impl App {
         }
     }
 
+    /// Queues a running task again, unless it was stopped while its run was ending. Under the lock a stop is given
+    /// under: after this one finds it queued.
+    fn requeue_unless_stopped(&self, abort: &watch::Receiver<AbortReason>, id: i64, resume: bool) -> bool {
+        let _st = self.state();
+        if matches!(*abort.borrow(), Some("stopped" | "deleted")) {
+            return false;
+        }
+        self.db.requeue(id, MAX_ATTEMPTS, resume).unwrap_or_else(|e| {
+            eprintln!("runner: task #{id}: not queued again: {e}");
+            false
+        })
+    }
+
     /// Cancels an open task. If it's running, its outcome is delivered once the harness has exited.
     pub fn cancel(self: &Arc<Self>, id: i64) -> Result<(), String> {
         self.end_task(id, "stopped", self.cancelled(id))
@@ -3498,8 +3515,9 @@ impl App {
         for _ in 0..2 {
             {
                 let st = self.state();
-                let open = self.db.task(id).is_some_and(|t| t.finished_at.is_none());
-                if let Some(w) = st.workers.get(&id).filter(|_| open) {
+                // Only a task at work has a run to stop: one queued again keeps its worker until that run has wound down.
+                let running = self.db.task(id).is_some_and(|t| t.status == "running");
+                if let Some(w) = st.workers.get(&id).filter(|_| running) {
                     w.run.stop(reason);
                     return Ok(());
                 }
@@ -4210,6 +4228,28 @@ mod settings_race {
         app.pause("claude", far);
         app.pause("claude", now() + 1_800_000);
         assert_eq!((app.state().paused.get("claude").copied(), app.db.kv("pause:claude")), (Some(far), Some(far)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A task queued again after a limit keeps its worker until its run has wound down.
+    #[tokio::test]
+    async fn a_cancel_reaches_a_task_queued_again_before_its_worker_is_gone() {
+        let (app, dir) = app("requeued");
+        app.closing.store(true, Ordering::SeqCst); // nothing starts: there is no harness here
+        let bot = |name| app.db.create_bot(name, "#000", "drop", "pi", None, false).id;
+        let (a, b) = (bot("Ann"), bot("Ben"));
+        let id = app.db.add_task(&b, &a, "one", None, &dir.join("ws/tasks"), &crate::db::Options::default()).unwrap().0.id;
+        assert!(app.db.start_task(id, "pi", "/t").unwrap());
+        let run = Run::new(id, false, false);
+        let abort = run.abort.clone();
+        app.state().workers.insert(id, Worker { bot: b, harness: "pi".into(), dir: "/t".into(), lock: None, nested: false, run, answers: HashMap::new() });
+        // A stop that came while the run was ending: it isn't queued again.
+        abort.send_replace(Some("stopped"));
+        assert!(!app.requeue_unless_stopped(&abort.subscribe(), id, false));
+        abort.send_replace(None);
+        assert!(app.requeue_unless_stopped(&abort.subscribe(), id, false));
+        app.cancel(id).unwrap();
+        assert_eq!(app.db.task(id).unwrap().status, "cancelled");
         let _ = std::fs::remove_dir_all(dir);
     }
 
