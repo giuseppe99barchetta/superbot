@@ -194,7 +194,7 @@ pub async fn put(State(app): State<AppState>, Path(name): Path<String>, Extensio
     eprintln!("secrets: {name} saved");
     // The Bots that asked for it and may now use it hear it. One the user unticked keeps its card.
     for bot in &bots {
-        for card in asked(&app, bot, &name) {
+        for card in app.db.open_secret_cards(bot, &name, db::now()) {
             let _ = crate::answer_card(&app, bot, card, 0, None); // answered meanwhile: nothing to say
         }
     }
@@ -233,12 +233,6 @@ pub async fn give(State(app): State<AppState>, Path(name): Path<String>, data: B
     Ok(private(s.value))
 }
 
-/// The cards of this Bot that still wait for this secret.
-/// shortcut: only among its 20 oldest open cards, as `open_cards` gives them; a query of its own if Bots ever leave more.
-fn asked(app: &AppState, bot: &str, name: &str) -> Vec<i64> {
-    app.db.open_cards(bot, db::now()).iter().filter(|c| c["secret"] == name).filter_map(|c| c["id"].as_i64()).collect()
-}
-
 /// `{from, run, key, text}` from `botctl secret ask`: a card in the chat, whose button opens the field, and the wait for it.
 /// Only a run at work may, with its key: the card offers to give the secret to the Bot it names.
 pub async fn ask(State(app): State<AppState>, Path(name): Path<String>, data: Bytes) -> Result<String, ApiError> {
@@ -255,7 +249,7 @@ pub async fn ask(State(app): State<AppState>, Path(name): Path<String>, data: By
     let text: String = text.chars().take(300).collect();
     let caller = app.caller(&bot.id, Some(run)).map_err(bad)?;
     // Asked again after a wait that ran out: this card takes the place of the one before, so one save gives one answer.
-    for card in asked(&app, &bot.id, &name) {
+    for card in app.db.open_secret_cards(&bot.id, &name, db::now()) {
         if !app.waited_on(card) && matches!(app.db.dismiss_question(&bot.id, card, db::now()), db::Settle::Done(_)) {
             app.push_card(card);
         }

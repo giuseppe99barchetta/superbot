@@ -2016,6 +2016,12 @@ impl Db {
         self.cards(bot_id, at, "AND json_extract(m.question, '$.approval') = 1", -1)
     }
 
+    /// The cards that wait for this secret, however many older ones are open.
+    pub fn open_secret_cards(&self, bot_id: &str, name: &str, at: i64) -> Vec<i64> {
+        let cards = self.cards(bot_id, at, "AND json_extract(m.question, '$.secret') IS NOT NULL", -1);
+        cards.iter().filter(|c| c["secret"] == name).filter_map(|c| c["id"].as_i64()).collect()
+    }
+
     fn cards(&self, bot_id: &str, at: i64, only: &str, limit: i64) -> Vec<Value> {
         let c = self.c();
         let mut s = c
@@ -4332,6 +4338,21 @@ mod tests {
         assert_eq!(open(), [old]);
         say(&a, None);
         assert_eq!(open(), Vec::<i64>::new());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_secret_request_is_found_behind_more_cards_than_the_chat_lists() {
+        let path = file("secret-cards");
+        let db = Db::open(&path).unwrap();
+        let (a, b) = two_bots(&db);
+        let ask = |q: Value| db.add_bubble(&a, None, "", Some(&q), false).unwrap().id;
+        for _ in 0..20 {
+            ask(json!({ "title": "Which?", "options": ["A", "B"] }));
+        }
+        let card = ask(json!({ "title": "For the API", "options": ["Saved KEY_A", "Not now"], "secret": "KEY_A" }));
+        assert_eq!(db.open_secret_cards(&a, "KEY_A", 0), [card]);
+        assert!(db.open_secret_cards(&a, "KEY_B", 0).is_empty() && db.open_secret_cards(&b, "KEY_A", 0).is_empty());
         let _ = std::fs::remove_file(&path);
     }
 
