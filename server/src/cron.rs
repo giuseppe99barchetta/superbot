@@ -57,7 +57,13 @@ fn matches_schedule([min, hour, dom, mon, dow]: &[Vec<bool>; 5], unrestricted_da
     let (d, w) = (dom[t.day() as usize], dow[t.weekday().num_days_from_sunday() as usize]);
     // Classic cron: if both day fields are restricted, either one may match.
     let day_ok = if unrestricted_day { d && w } else { d || w };
-    min[t.minute() as usize] && hour[t.hour() as usize] && mon[t.month() as usize] && day_ok
+    min[t.minute() as usize] && hour[t.hour() as usize] && mon[t.month() as usize] && day_ok && !(hour.contains(&false) && repeated(t))
+}
+
+/// The second time the clock shows this minute, after it went back: a routine of certain hours ran at the first.
+fn repeated(t: &chrono::DateTime<Local>) -> bool {
+    // The later of the two, in whatever order the library gives them.
+    matches!(Local.from_local_datetime(&t.naive_local()), LocalResult::Ambiguous(a, b) if *t == a.max(b))
 }
 
 /// The next `n` matching minutes within a year, using the scheduler's own local timezone.
@@ -352,6 +358,23 @@ pub fn run(app: &Arc<App>, r: &Routine, start: Start, at: Option<i64>) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_time_the_clock_shows_twice_runs_once() {
+        // In a process of its own: the zone is read from TZ, and other tests read the clock.
+        if std::env::var_os("BOTD_DST").is_none() {
+            let me = "cron::tests::a_time_the_clock_shows_twice_runs_once";
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            let status = child.args(["--exact", me]).env("TZ", "Europe/Rome").env("BOTD_DST", "1").output().unwrap();
+            assert!(status.status.success() && String::from_utf8_lossy(&status.stdout).contains("1 passed"), "{}", String::from_utf8_lossy(&status.stdout));
+            return;
+        }
+        // 2026-10-25, 02:30 in Rome: at 00:30 and again at 01:30 UTC.
+        let at = |h| chrono::DateTime::parse_from_rfc3339(&format!("2026-10-25T0{h}:30:00Z")).unwrap().with_timezone(&Local);
+        assert_eq!((at(0).hour(), at(1).hour()), (2, 2), "the zone isn't there");
+        assert!(matches("30 2 * * *", &at(0)) && !matches("30 2 * * *", &at(1)));
+        assert!(matches("30 * * * *", &at(0)) && matches("30 * * * *", &at(1)), "every hour is every hour");
+    }
 
     #[test]
     fn a_save_over_a_change_made_meanwhile_is_a_conflict() {
