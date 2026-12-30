@@ -21,7 +21,11 @@
     const name = el.value.trim();
     if (name === p.name) { delete err[p.id]; return; }
     try { await editPrompt(bot.id, p.id, { name }, p); delete err[p.id]; }
-    catch (e) { err[p.id] = msg(e); el.value = p.name; }
+    catch (e) {
+      const theirs = (e as { theirs?: Prompt }).theirs; // the field shows theirs now: nothing is left there to save again
+      err[p.id] = theirs ? `Changed elsewhere meanwhile: it is now /${theirs.name}. Nothing was saved. Type your name again to replace it.` : msg(e);
+      el.value = theirs?.name ?? p.name;
+    }
   }
   async function del(p: Prompt) {
     if (!await ask({ title: `Delete the prompt /${p.name}?`, ok: "Delete prompt", danger: true })) return;
