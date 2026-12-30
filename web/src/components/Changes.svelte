@@ -81,8 +81,8 @@
   async function fix() {
     if (sending || !comments.length) return;
     sending = true; error = "";
-    const of = id;
-    try { const { id: n } = await api.fixTask(of, text); delete lineComments[of]; if (store.view !== "office") store.toast(`Task #${n} started.`); onfix(n); } // it would stay on the Office's card: there the line under the button says it
+    const of = id, sent = new Set(comments); // one written while it is on its way wasn't sent, and stays
+    try { const { id: n } = await api.fixTask(of, text); lineComments[of] = (lineComments[of] ?? []).filter((c) => !sent.has(c)); if (store.view !== "office") store.toast(`Task #${n} started.`); onfix(n); } // it would stay on the Office's card: there the line under the button says it
     catch (e) { error = e instanceof Error ? (e.name === "TimeoutError" ? "No answer. It may have started: look at the tasks before you send it again." : e.message) : String(e); }
     sending = false;
   }
