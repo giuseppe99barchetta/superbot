@@ -765,13 +765,22 @@ fn step(data: &Path, (t, n, p): &(String, Option<String>, String)) -> std::io::R
 /// Puts back what the moves took, last first. A move is complete if counted as done, or if its
 /// new file is gone; then what is at its target is new and goes. True if all went back.
 fn roll_back(data: &Path, plan: &Plan) -> bool {
+    // The database is put back last: none in prev means nothing is left to put back, and what is in place is all we have.
+    if plan.moves.first().is_some_and(|(_, _, p)| !exists(&data.join(p))) {
+        return true;
+    }
     let mut ok = true;
     for (i, (t, n, p)) in plan.moves.iter().enumerate().take(plan.done + 1).rev() {
         let (t, p) = (data.join(t), data.join(p));
-        let complete = i < plan.done || n.as_ref().is_some_and(|n| !exists(&data.join(n)));
+        // shortcut: a WAL already put back is removed by a rollback killed before the database's turn, two renames later.
+        let complete = n.as_ref().map_or(i < plan.done, |n| !exists(&data.join(n)));
         let r = (|| {
             if complete && exists(&t) {
-                remove(&t)?;
+                // Back where it came from, not deleted: a rollback that is done again then leaves the old one alone.
+                match n {
+                    Some(n) => fs::rename(&t, data.join(n))?,
+                    None => remove(&t)?,
+                }
             }
             if exists(&p) {
                 fs::rename(&p, &t)?;
@@ -821,25 +830,24 @@ pub fn apply_pending(data: &Path) -> bool {
     match error {
         None => {
             plan.phase = "done".into();
-            for d in ["new", "prev"] {
-                let _ = fs::remove_dir_all(data.join("restore").join(d));
-            }
             eprintln!("backup: restored {}", plan.source);
         }
         Some(e) => {
             let ok = roll_back(data, &plan);
-            if ok {
-                for d in ["new", "prev"] {
-                    let _ = fs::remove_dir_all(data.join("restore").join(d));
-                }
-            }
             plan.phase = if ok { "rolled_back" } else { "rollback_failed" }.into();
             plan.error = Some(e.into());
             eprintln!("backup: restore of {} failed ({e}), {}", plan.source, if ok { "previous data back" } else { "ROLLBACK INCOMPLETE: see DATA_DIR/restore/prev" });
         }
     }
-    if let Err(e) = save_plan(data, &plan) {
-        eprintln!("backup: can't save the restore journal: {e}");
+    // The journal first: cleared under one that still says "swapped", a failed next start would roll back onto nothing.
+    match save_plan(data, &plan) {
+        Ok(()) if plan.phase != "rollback_failed" => {
+            for d in ["new", "prev"] {
+                let _ = fs::remove_dir_all(data.join("restore").join(d));
+            }
+        }
+        Ok(()) => {}
+        Err(e) => eprintln!("backup: can't save the restore journal: {e}"),
     }
     plan.phase == "done"
 }
@@ -1632,6 +1640,31 @@ pub(crate) mod tests {
             assert!(!apply_pending(&d));
             fs::remove_dir_all(&d).unwrap();
         }
+    }
+
+    /// Killed around the end of a restore: a start that finds the journal not yet closed deletes nothing.
+    #[test]
+    fn an_unclosed_journal_loses_no_data() {
+        // What was put back by a rollback stays when the rollback runs again.
+        let (d, bot, sbk) = with_backup("again");
+        fs::write(d.join(format!("bots/{bot}/MEMORY.md")), "after the backup").unwrap();
+        prepare(&staged(&sbk), &d, "x.sbk").unwrap();
+        let before = hashes(&d, &["restore", "backups"]);
+        let mut plan = read_plan(&d).unwrap();
+        for m in &plan.moves {
+            step(&d, m).unwrap();
+        }
+        (plan.phase, plan.done, plan.tries) = ("swapped".into(), plan.moves.len(), 2);
+        assert!(roll_back(&d, &plan));
+        save_plan(&d, &plan).unwrap();
+        assert!(!apply_pending(&d));
+        assert_eq!(hashes(&d, &["restore", "backups"]), before);
+        // Nothing left in prev: what is in place stays.
+        save_plan(&d, &plan).unwrap();
+        let _ = fs::remove_dir_all(d.join("restore/prev"));
+        assert!(!apply_pending(&d));
+        assert_eq!(hashes(&d, &["restore", "backups"]), before);
+        fs::remove_dir_all(&d).unwrap();
     }
 
     /// AC1 (when), AC4 (a failure is kept for the app and /api/health).
