@@ -412,7 +412,9 @@ fn run(args: &[String]) -> Result<String, String> {
         }
         ["update", "--check"] => api("GET", "/api/version", None),
         ["update"] => api("POST", "/api/update/ask", Some(format!("{{{}}}", proof()))),
-        _ => Ok(HELP.into()),
+        [] | ["help" | "--help" | "-h"] => Ok(HELP.into()),
+        // A mistyped command must not look done: the help, as an error.
+        _ => Err(HELP.into()),
     }
 }
 
@@ -683,7 +685,7 @@ fn main() {
     }
     let args: Vec<String> = args.drain(1..).collect();
     match run(&args) {
-        Ok(out) if args[0] == "page" && args.get(1).is_some_and(|a| a == "get") => print!("{out}"), // as it is: put back, it is the same
+        Ok(out) if args.first().is_some_and(|a| a == "page") && args.get(1).is_some_and(|a| a == "get") => print!("{out}"), // as it is: put back, it is the same
         Ok(out) => println!("{out}"),
         Err(e) => {
             eprintln!("Error: {e}");
@@ -695,6 +697,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn help_is_asked_or_it_is_an_error() {
+        let run = |a: &[&str]| super::run(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(run(&[]).is_ok() && run(&["help"]).is_ok() && run(&["--help"]).is_ok());
+        assert_eq!(run(&["handoff", "please", "log", "in"]), Err(HELP.into()));
+    }
 
     #[test]
     fn one_line_per_task() {
