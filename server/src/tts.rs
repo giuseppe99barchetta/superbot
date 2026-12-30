@@ -81,13 +81,17 @@ pub async fn choose(State(app): State<AppState>, Extension(user): Extension<User
 
 async fn save(app: &AppState, cmd: Option<PathBuf>, id: &str) -> Res {
     let all = known(cmd, id).await?;
-    let file = app.cfg.data_dir.join(CHOICE);
-    let new = app.cfg.data_dir.join(format!("{CHOICE}.new"));
-    std::fs::write(&new, format!("{id}\n"))
-        .and_then(|_| std::fs::rename(&new, &file))
-        .map_err(|_| no(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't save the voice"))?;
+    keep(&app.cfg.data_dir, id).map_err(|_| no(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't save the voice"))?;
     app.send(json!({ "type": "settings" }));
     Ok(view(app, &all))
+}
+
+fn keep(dir: &std::path::Path, id: &str) -> std::io::Result<()> {
+    // One writer at a time: they share the temporary file.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let new = dir.join(format!("{CHOICE}.new"));
+    std::fs::write(&new, format!("{id}\n")).and_then(|_| std::fs::rename(&new, dir.join(CHOICE)))
 }
 
 pub async fn sample(State(app): State<AppState>, Extension(user): Extension<User>, Path(id): Path<String>) -> Res<Response> {
@@ -115,6 +119,24 @@ async fn wav(app: &AppState, cmd: Option<PathBuf>, id: &str) -> Res<Response> {
 mod tests {
     use super::*;
     use crate::telegram::tests::{app, script};
+
+    /// Two pages choosing at once: every save works and the file is always one whole id.
+    #[test]
+    fn choices_at_once_never_mix() {
+        let app = app("tts-race");
+        let dir = &app.cfg.data_dir;
+        std::thread::scope(|s| {
+            for id in ["supertonic-f1", "piper-paola", "kokoro-nicola", "a"] {
+                s.spawn(move || {
+                    for _ in 0..500 {
+                        keep(dir, id).unwrap();
+                        let now = std::fs::read_to_string(dir.join(CHOICE)).unwrap();
+                        assert!(["supertonic-f1\n", "piper-paola\n", "kokoro-nicola\n", "a\n"].contains(&now.as_str()), "{now:?}");
+                    }
+                });
+            }
+        });
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn voices_are_listed_heard_and_chosen() {

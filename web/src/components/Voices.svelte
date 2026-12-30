@@ -19,9 +19,12 @@
   $effect(() => { if (!active) heard = null; }); // left the page: nothing goes on playing
   onDestroy(() => made.forEach((url) => URL.revokeObjectURL(url)));
 
-  async function choose(id: string) {
-    note = "";
-    try { list = await api.putVoice(id); note = "Saved"; } catch (e) { note = msg(e); await load(); }
+  let saving = Promise.resolve(); // one save after the other: the last tap is the one that stays
+  function choose(id: string) {
+    saving = saving.then(async () => {
+      note = "";
+      try { list = await api.putVoice(id); note = "Saved"; } catch (e) { note = msg(e); await load(); }
+    });
   }
   async function hear(id: string) {
     note = ""; heard = null;
