@@ -1899,6 +1899,8 @@ impl App {
 
     /// The harness is at its limit: its tasks wait until `until`, then start again on their own.
     fn pause(self: &Arc<Self>, harness: &str, until: i64) {
+        // Never shorter than the pause already on: a later error may name no time, and the guess would cut a long one.
+        let until = self.state().paused.get(harness).map_or(until, |&on| on.max(until));
         self.state().paused.insert(harness.to_string(), until);
         self.db.set_kv(&format!("pause:{harness}"), until); // a restart takes it back up, see `recover`
         self.send(json!({ "type": "harness_paused", "harness": harness, "until": until }));
@@ -4187,8 +4189,8 @@ mod tests {
 mod settings_race {
     use super::*;
 
-    fn app() -> (Arc<App>, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("sb-settings-race-{}", std::process::id()));
+    fn app(tag: &str) -> (Arc<App>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("sb-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("ws/tasks")).unwrap();
         let db = Db::open(&dir.join("app.sqlite")).unwrap();
@@ -4201,11 +4203,21 @@ mod settings_race {
         (App::new(db, cfg, None), dir)
     }
 
+    #[tokio::test]
+    async fn a_shorter_pause_does_not_cut_a_longer_one() {
+        let (app, dir) = app("pause");
+        let far = now() + 3 * 86_400_000;
+        app.pause("claude", far);
+        app.pause("claude", now() + 1_800_000);
+        assert_eq!((app.state().paused.get("claude").copied(), app.db.kv("pause:claude")), (Some(far), Some(far)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Reviewer's race: a change is read and put in force under the state lock, so the scheduler,
     /// which admits under that lock, never sees it half done or older than the database.
     #[test]
     fn limits_change_only_under_the_state_lock() {
-        let (app, dir) = app();
+        let (app, dir) = app("settings-race");
         let workers = || app.cfg.limits.workers.load(Ordering::Relaxed);
         let start = settings::get(&app.db, "max_workers") as usize; // 0, or MAX_WORKERS when the shell sets it
         assert_eq!(workers(), start);
