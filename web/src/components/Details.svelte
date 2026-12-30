@@ -67,7 +67,9 @@
   }
 
   let nameInput = $state("");
-  $effect(() => { nameInput = b?.name ?? ""; });
+  // By the name alone: each event of a working Bot brings a new object, which must not undo what is being typed.
+  const botName = $derived(b?.name);
+  $effect(() => { nameInput = botName ?? ""; });
   function rename() {
     const name = nameInput.trim();
     if (b && name && name !== b.name) store.patchBot({ name }, b.id);
