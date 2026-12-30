@@ -24,10 +24,10 @@ agent-browser install --with-deps >/dev/null   # Chrome's system libraries
 su - "$BOT_USER" -c "agent-browser install" >/dev/null  # Chrome for Testing, for the Bot user
 rm -rf /root/.agent-browser
 # The release binary ships without its skills; agent-browser reads them from AGENT_BROWSER_SKILLS_DIR.
-mkdir -p "$SHARE" && rm -rf /tmp/ab-src "$SHARE/agent-browser-skills"
-git -c advice.detachedHead=false clone -q --depth 1 --branch "$AB_VERSION" --filter=blob:none --sparse https://github.com/vercel-labs/agent-browser.git /tmp/ab-src
-git -C /tmp/ab-src sparse-checkout set skill-data
-cp -r /tmp/ab-src/skill-data "$SHARE/agent-browser-skills" && rm -rf /tmp/ab-src
+mkdir -p "$SHARE" && rm -rf "$SHARE/agent-browser-skills" && ab=$(mktemp -d)
+git -c advice.detachedHead=false clone -q --depth 1 --branch "$AB_VERSION" --filter=blob:none --sparse https://github.com/vercel-labs/agent-browser.git "$ab"
+git -C "$ab" sparse-checkout set skill-data
+cp -r "$ab/skill-data" "$SHARE/agent-browser-skills" && rm -rf "$ab"
 
 # Ubuntu 23.10+ blocks Chrome's sandbox for unprivileged users. Allow it for this Chrome only.
 cat > /etc/apparmor.d/agent-browser-chrome <<'AA'
@@ -41,8 +41,9 @@ AA
 apparmor_parser -r /etc/apparmor.d/agent-browser-chrome
 
 echo "== agent-desktop $AD_VERSION"
-mkdir -p /tmp/ad && curl -fsSL "https://github.com/vercel-labs/agent-desktop/releases/download/$AD_VERSION/agent-desktop-$AD_VERSION-x86_64-unknown-linux-gnu.tar.gz" | tar -xz -C /tmp/ad
-mv -f /tmp/ad/agent-desktop /tmp/ad/agent-desktop-linux-clipboard-owner /usr/local/bin/ && rm -rf /tmp/ad
+ad=$(mktemp -d) # not a name of /tmp anyone can make first: what root installs from there goes to /usr/local/bin
+curl -fsSL "https://github.com/vercel-labs/agent-desktop/releases/download/$AD_VERSION/agent-desktop-$AD_VERSION-x86_64-unknown-linux-gnu.tar.gz" | tar -xz -C "$ad"
+mv -f "$ad/agent-desktop" "$ad/agent-desktop-linux-clipboard-owner" /usr/local/bin/ && rm -rf "$ad"
 
 echo "== voxl $VOXL_VERSION (builds from source, a few minutes)"
 if ! voxl --version 2>/dev/null | grep -q "$VOXL_VERSION"; then
