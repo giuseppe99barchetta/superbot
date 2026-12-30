@@ -103,8 +103,6 @@ fn at_in(text: &str, now: i64, local: impl Fn(&NaiveDateTime) -> LocalResult<i64
     }
 }
 
-/// The routine `r` as the request `v` makes it, if what comes out makes sense as a whole. The command of its check still has to
-/// be approved: see `create_routine` and `update_routine`.
 /// Three-way, field by field. `was`: the routine as the editor opened it. What the user left as it was stays as it is
 /// now; what both changed, each another way, is a conflict. Without `was` (botctl, older pages) the body is as it came.
 pub fn unchanged_kept(cur: &Routine, v: &Value) -> Result<Value, ApiError> {
@@ -125,7 +123,11 @@ pub fn unchanged_kept(cur: &Routine, v: &Value) -> Result<Value, ApiError> {
         let Some(new) = body.get(key).map(trim) else { continue };
         let was = trim(&was[field]);
         if new == was {
-            body.remove(key);
+            // `edit` gives a switch that isn't sent a value of its own when the time changes: send it as it is now.
+            match cur.is_boolean() {
+                true => body.insert(key.into(), cur),
+                false => body.remove(key),
+            };
         } else if trim(&cur) != was && trim(&cur) != new {
             lost.push(key);
         }
@@ -136,6 +138,8 @@ pub fn unchanged_kept(cur: &Routine, v: &Value) -> Result<Value, ApiError> {
     }
 }
 
+/// The routine `r` as the request `v` makes it, if what comes out makes sense as a whole. The command of its check still has to
+/// be approved: see `create_routine` and `update_routine`.
 pub fn edit(r: &Routine, v: &Value, now: i64) -> Result<Routine, ApiError> {
     let text = |k: &str| match v.get(k) {
         None | Some(Value::Null) => Ok(None),
@@ -358,6 +362,22 @@ pub fn run(app: &Arc<App>, r: &Routine, start: Start, at: Option<i64>) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// `edit` gives `once` and `catch_up` a value of its own when the time changes: what the form sends, changed or not, wins.
+    #[test]
+    fn a_save_keeps_the_switches_the_form_sends() {
+        let now = Local.with_ymd_and_hms(2026, 12, 30, 12, 0, 0).unwrap().timestamp_millis();
+        let save = |cur: &Routine, body: Value| edit(cur, &unchanged_kept(cur, &body).ok().unwrap(), now).ok().unwrap();
+        let was = |cron: &str, once: bool| json!({ "name": "n", "cron": cron, "instruction": "i", "once": once, "quiet": false, "clean": false, "catch_up": false, "condition": "always", "check_cmd": null });
+        let base = Routine { name: "n".into(), cron: "0 9 * * *".into(), instruction: "i".into(), condition: "always".into(), ..Routine::new("b") };
+        // Once, at a time, to a command that stops after the first change: `once` was on and stays on.
+        let timed = Routine { once: true, once_at: Some(now + 86_400_000), cron: "0 12 31 12 *".into(), ..base.clone() };
+        let n = save(&timed, json!({ "cron": "0 9 * * *", "once": true, "condition": "check", "check": "true", "catch_up": false, "was": was("0 12 31 12 *", true) }));
+        assert!(n.once && n.once_at.is_none());
+        // Daily to once, with catch up off: it stays off.
+        let n = save(&base, json!({ "at": "2027-01-01 09:00", "condition": "always", "catch_up": false, "was": was("0 9 * * *", false) }));
+        assert!(n.once && !n.catch_up);
+    }
 
     #[test]
     fn a_time_the_clock_shows_twice_runs_once() {
