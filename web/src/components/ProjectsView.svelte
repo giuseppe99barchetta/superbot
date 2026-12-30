@@ -50,10 +50,11 @@
     });
   });
 
+  let typed = $state(""); // the field's own: a new read of the project must not write over it
   let nameWas = ""; // as the user saw it when they began: renamed elsewhere since, they are told before theirs goes over it
   async function rename(e: SubmitEvent) {
     e.preventDefault();
-    const { id } = p!, v = String(new FormData(e.currentTarget as HTMLFormElement).get("name")).trim();
+    const { id } = p!, v = typed.trim();
     if (busy) return;
     busy = true; nameErr = "";
     try {
@@ -123,7 +124,7 @@
   <button type="button" class="btn-ghost up" onclick={() => move("view", () => store.openProject(null))}><Icon name="back" /> All projects</button>
   <header class="ph">
     {#if naming}
-      <form onsubmit={rename}><!-- svelte-ignore a11y_autofocus --><input class="input" name="name" value={p.name} required maxlength="60" autocomplete="off" enterkeyhint="done" aria-label="Project name" aria-invalid={!!nameErr} autofocus onkeydown={(e) => { if (e.key === "Escape") naming = false; }} />
+      <form onsubmit={rename}><!-- svelte-ignore a11y_autofocus --><input class="input" name="name" bind:value={typed} required maxlength="60" autocomplete="off" enterkeyhint="done" aria-label="Project name" aria-invalid={!!nameErr} autofocus onkeydown={(e) => { if (e.key === "Escape") naming = false; }} />
         <button class="btn" disabled={busy}>Save</button><button type="button" class="btn-ghost" onclick={() => (naming = false)}>Cancel</button>
         {#if nameErr}<p class="t-error" role="alert">{nameErr}</p>{/if}</form>
     {:else}<h2 tabindex="-1" bind:this={title}>{p.name}</h2>{/if}
@@ -171,7 +172,7 @@
       <h3>Files</h3>
       {#if p.files.length}<ul class="fl" role="list">{#each p.files as f (JSON.stringify(f))}<li><button type="button" class="link" onclick={() => onfile(f)}>{f.path}</button><button type="button" class="btn-icon" aria-label="Remove {f.path}" onclick={() => drop(p.id, f)}><Icon name="close" /></button></li>{/each}</ul>{/if}
       <button type="button" class="btn" onclick={onbrowse}><Icon name="folder" /> Browse files</button>
-      <p class="ends"><button type="button" class="btn-ghost sm" onclick={() => { nameErr = ""; nameWas = p.name; naming = true; }}>Rename</button><button type="button" class="btn-ghost sm" onclick={() => store.archiveProject(p, true)}>Archive</button></p>
+      <p class="ends"><button type="button" class="btn-ghost sm" onclick={() => { nameErr = ""; nameWas = typed = p.name; naming = true; }}>Rename</button><button type="button" class="btn-ghost sm" onclick={() => store.archiveProject(p, true)}>Archive</button></p>
     </aside>
   </div>
 {/if}
