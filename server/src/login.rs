@@ -202,6 +202,19 @@ pub fn same_origin(method: &Method, headers: &HeaderMap) -> bool {
     ours && !host.is_empty() && origin.is_some_and(|o| o.eq_ignore_ascii_case(host))
 }
 
+/// Without a password no cookie protects anything: a browser says when another site's page sends a request, and
+/// that one may change nothing, nor open a socket. botctl and scripts send neither header and pass.
+pub fn foreign(method: &Method, headers: &HeaderMap) -> bool {
+    if matches!(*method, Method::GET | Method::HEAD) && !headers.contains_key(header::UPGRADE) {
+        return false;
+    }
+    let text = |k: header::HeaderName| headers.get(k).map(|v| v.to_str().unwrap_or("?"));
+    match headers.get("sec-fetch-site") {
+        Some(site) => site != "same-origin" && site != "none",
+        None => text(header::ORIGIN).is_some_and(|o| o.split_once("://").map(|(_, o)| o) != text(header::HOST)),
+    }
+}
+
 /// Days from the settings, in ms: (most a session lasts, most it stays unused).
 pub fn limits(db: &db::Db) -> (i64, i64) {
     (settings::get(db, "session_days") * DAY, settings::get(db, "session_idle_days") * DAY)
@@ -331,6 +344,19 @@ mod tests {
             h.append(*k, HeaderValue::from_str(v).unwrap());
         }
         h
+    }
+
+    #[test]
+    fn without_a_password_another_site_changes_nothing() {
+        let h = |pairs: &[(&'static str, &str)]| pairs.iter().map(|&(k, v)| (header::HeaderName::from_static(k), v.parse().unwrap())).collect::<HeaderMap>();
+        for no in [&[("sec-fetch-site", "cross-site")][..], &[("sec-fetch-site", "same-site")], &[("origin", "http://evil.test"), ("host", "localhost:3000")], &[("origin", "null"), ("host", "localhost:3000")]] {
+            assert!(foreign(&Method::POST, &h(no)), "{no:?}");
+            assert!(!foreign(&Method::GET, &h(no)), "reading is kept apart by the browser: {no:?}");
+        }
+        assert!(foreign(&Method::GET, &h(&[("upgrade", "websocket"), ("sec-fetch-site", "cross-site")])));
+        for ok in [&[][..], &[("sec-fetch-site", "same-origin")], &[("sec-fetch-site", "none")], &[("origin", "http://localhost:3000"), ("host", "localhost:3000")]] {
+            assert!(!foreign(&Method::POST, &h(ok)), "{ok:?}");
+        }
     }
 
     #[test]

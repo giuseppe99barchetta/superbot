@@ -515,6 +515,9 @@ async fn auth(State(app): State<AppState>, mut req: Request, next: Next) -> Resp
     }
     let password = PASSWORD.get().unwrap();
     if password.is_empty() {
+        if login::foreign(req.method(), req.headers()) {
+            return ApiError(StatusCode::FORBIDDEN, "Cross-site request refused.".into()).into_response();
+        }
         req.extensions_mut().insert(User(false));
         return next.run(req).await;
     }
