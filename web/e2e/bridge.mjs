@@ -118,8 +118,8 @@ const asked = (p, t) => p.locator(".dlg-confirm").evaluate((d, t) => d.open && d
 const yes = (p) => p.locator(".dlg-go:visible").click();
 /** Waits for what a check is about to read: a busy machine takes longer than any fixed pause. It gives up as a locator does, and the check says why. */
 const until = async (f) => { for (let i = 0; i < 300 && !(await f()); i++) await wait(50); };
-/** The n-th answer has arrived and its card has left the pile. */
-const sent = async (p, w, n) => { await until(() => w.posts.length >= n); await p.locator(".ask.leaving").waitFor({ state: "detached" }); };
+/** The n-th answer has arrived, its card has left the pile and the next one takes keys and taps: it ignores them for 400 ms (DecisionPile's `ready`), by the page's clock. */
+const sent = async (p, w, n) => { await until(() => w.posts.length >= n); await p.locator(".ask.leaving").waitFor({ state: "detached" }); await p.evaluate(() => new Promise((r) => setTimeout(r, 450))); };
 /** What is cut or off the screen, clipped or not: every text and button of the card and the confirm. */
 const cut = (p) => p.evaluate(() => [...document.querySelectorAll(".ask:not(.leaving) :is(.ask-q, button), .dlg-confirm[open], .dlg-confirm[open] :is(h2, p, button)")].filter((e) => e.checkVisibility()).filter((e) => { const g = document.createRange(); g.selectNodeContents(e);
   return [e.getBoundingClientRect(), g.getBoundingClientRect()].some((b) => b.left < 0 || b.right > innerWidth + .5); }).map((e) => `${e.className || e.tagName} ${Math.round(e.getBoundingClientRect().right)}`));
