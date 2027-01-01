@@ -21,6 +21,7 @@
   import { tick } from "svelte";
   import { on } from "svelte/events";
   import { move } from "../lib/motion.ts";
+  import { ask } from "../lib/confirm.svelte.ts";
   import ModelPicker from "./ModelPicker.svelte";
   import Updates from "./Updates.svelte";
   import Backup from "./Backup.svelte";
@@ -62,7 +63,7 @@
     ["night", "Night work", "clock", "Jobs for while you are away", "Bots"],
     ["actions", "Actions", "command", "What Bots publish, change or delete", "Bots"],
     ["meetings", "Meetings", "chat", "When Bots may start one by themselves", "Bots"],
-    ["limits", "Limits", "users", "Parallel work, daily budget", "Bots"],
+    ["limits", "Limits", "users", "Stop everything, reviews, parallel work, budget", "Bots"],
     ["router", "Model router", "bolt", "Pick the model for each task", "Bots"],
     ["system", "System", "monitor", "Memory, CPU and who uses them", "Advanced & info"],
     ["recall", "Memory and files", "search", "What search can find, rebuild the index", "Advanced & info"],
@@ -114,6 +115,16 @@
       status[s.key] = { text: err instanceof Error ? err.message : String(err) };
       if (input) input.type === "checkbox" ? (input.checked = !!s.value) : (input.value = shownValue(s));
     }
+  }
+  // "Stop everything" asks before it goes on, not before it goes off.
+  async function halt(s: Setting, el: HTMLInputElement) {
+    const on = el.checked;
+    if (on) {
+      el.checked = false; // it isn't on until the answer
+      if (!(await ask({ title: "Stop everything?", text: "This cancels every open task, stops running chats and meetings, and pauses routines. Nothing starts until you turn it off. Your own chat messages still get answered.", ok: "Stop everything", danger: true }))) return;
+      el.checked = true;
+    }
+    await save(s, on, el);
   }
   const WORKERS: [string, string, string][] = [
     ["max_workers", "At the same time", "A cap on tasks, all Bots together. 0 = automatic: as many as memory and CPU allow. Recommended 0."],
@@ -364,6 +375,7 @@
     </section>
 
     <section id="set-limits" class="set-sec" hidden={!shown("limits")} aria-label="Limits">
+      {#if server}{@render stops()}{/if}
       <h4>Parallel work <span>All Bots, saved on the server</span></h4>
       {@render serverPart(workers)}
 
@@ -545,6 +557,19 @@
       <input type="checkbox" role="switch" id="set-{k}" checked={!!s.value} onchange={(e) => save(s, e.currentTarget.checked, e.currentTarget)} />
     </div>
   {/if}{/each}
+{/snippet}
+
+{#snippet stops()}
+  {@const h = setting("halted")}
+  {#if h}<div class="field-switch">
+    <label for="set-halted"><b>Stop everything</b><span>Nothing new starts until you turn it off. Routines stay paused afterwards.</span>{@render note(h)}</label>
+    <input type="checkbox" role="switch" id="set-halted" checked={!!h.value} onchange={(e) => halt(h, e.currentTarget)} />
+  </div>{/if}
+  {@const r = setting("require_review")}
+  {#if r}<div class="field-switch">
+    <label for="set-require_review"><b>Require a review</b><span>Work a Bot gives another in a project folder or repository must name a second Bot that reviews it. The server refuses it otherwise.</span>{@render note(r)}</label>
+    <input type="checkbox" role="switch" id="set-require_review" checked={!!r.value} onchange={(e) => save(r, e.currentTarget.checked, e.currentTarget)} />
+  </div>{/if}
 {/snippet}
 
 {#snippet workers()}

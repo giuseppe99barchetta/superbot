@@ -330,6 +330,9 @@ fn catch_up(app: &Arc<App>, routines: &[Routine], from: i64, now: &chrono::DateT
 
 /// Runs a routine, unless its condition says to skip this one. True if it started.
 fn fire(app: &Arc<App>, r: &Routine, now: &chrono::DateTime<Local>, start: Start) -> bool {
+    if app.halted() {
+        return false;
+    }
     let ready = match r.condition.as_str() {
         "always" => true,
         "idle" => app.bot_idle(&r.bot_id),

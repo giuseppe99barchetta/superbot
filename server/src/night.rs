@@ -511,6 +511,9 @@ fn job_why(app: &AppState, j: &Job, harness: &str) -> rusqlite::Result<Option<Wh
 
 /// Why nothing starts by itself on `harness`, whatever the usage limits.
 fn harness_why(app: &AppState, harness: &str) -> Option<Why> {
+    if app.halted() {
+        return why("paused", "Everything is stopped");
+    }
     if let Some(until) = app.paused().get(harness).filter(|t| **t > now()) {
         return why("paused", format!("{harness} is at its limit")).map(|w| Why { until: Some(*until), ..w });
     }

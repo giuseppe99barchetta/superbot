@@ -29,7 +29,7 @@ const fn saved(key: &'static str, default: i64, min: i64, max: i64) -> Setting {
     Setting { key, env: None, default, min, max, bool: false }
 }
 
-pub const ALL: [Setting; 39] = [
+pub const ALL: [Setting; 41] = [
     // 0 = automatic: only the machine's room counts (load.rs). A number is a cap on top of it.
     int0("max_workers", "MAX_WORKERS", 0, 6),
     int0("max_workers_per_bot", "MAX_WORKERS_PER_BOT", 0, 4),
@@ -90,6 +90,10 @@ pub const ALL: [Setting; 39] = [
     saved("meeting_auto_gap", 4, 1, 24),
     // How long a work waits for its meeting, in minutes: then it starts without.
     saved("meeting_wait", 15, 10, 60),
+    // The global stop: nothing new starts but the user's own messages. Only the user lifts it; it survives a restart.
+    flag("halted", 0),
+    // A Bot's work on a repository or folder must name a reviewer (ADR 0033).
+    flag("require_review", 0),
 ];
 
 fn find(key: &str) -> Option<&'static Setting> {

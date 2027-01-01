@@ -133,6 +133,7 @@ export class Store {
   meeting = $state<MeetingAt | null>(null); // the one at work
   #metAuto = 0; // the last one told to have started by itself: its turns, or a reconnection, don't tell it again
   meetingRev = $state(0); // +1 when one may have changed: the window reads again
+  halted = $state(false); // "Stop everything" is on: nothing new starts
   office = $state(false); // the Office is on: a setting of the server
   livePages = $state(false); // live pages start when they open: a setting of the server
   company = $state.raw(COMPANY); // on the Office's sign: the user's words
@@ -1685,8 +1686,14 @@ export class Store {
     } catch (err) { this.nightFailed = message(err); }
   };
   loadNight = () => this.read(this.fetchNight);
+  /** Ends "Stop everything"; routines stay paused. */
+  unhalt = async () => {
+    try { await api.putSettings({ halted: false }); this.halted = false; }
+    catch (err) { this.toast(`Couldn't resume: ${message(err)}`); }
+  };
   fetchOffice = async () => { this.#setOffice(await api.getState()); };
-  #setOffice({ office, staff, feeder, livePages, company }: { office?: boolean; company?: { name: string; symbol: string } | null; livePages?: boolean; staff?: number; feeder?: { at: number | null } | null }) {
+  #setOffice({ halted, office, staff, feeder, livePages, company }: { halted?: boolean; office?: boolean; company?: { name: string; symbol: string } | null; livePages?: boolean; staff?: number; feeder?: { at: number | null } | null }) {
+    this.halted = !!halted;
     const on = (this.office = !!office);
     this.staff = staff ?? 0;
     this.livePages = !!livePages;

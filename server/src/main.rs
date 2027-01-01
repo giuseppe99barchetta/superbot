@@ -656,6 +656,7 @@ async fn state(State(app): State<AppState>, Extension(User(user)): Extension<Use
         "defaultHarness": app.cfg.default_harness,
         "bots": bots,
         "paused": app.paused(),
+        "halted": app.halted(),
         "meeting": app.meeting().filter(|_| user).map(|m| json!({ "id": m.id, "turn": m.turn, "turns": m.turns, "auto": m.auto })),
         "office": settings::get(&app.db, "office") == 1,
         "staff": settings::staff(&app.db),
@@ -1215,7 +1216,8 @@ async fn ask(State(app): State<AppState>, Json(v): Json<Value>) -> Result<String
         if caller.worker {
             return Err(bad("You're working on a task for another Bot, and your answer goes out when you finish. Use botctl ask --wait."));
         }
-        return app.delegate(&from, caller, to, text, options).map_err(bad);
+        let said = app.delegate(&from, caller, to, text, options).map_err(bad)?;
+        return Ok(if app.halted() { format!("{said} The user has stopped everything: it starts only when they lift the stop.") } else { said });
     }
     if OPTIONS.iter().any(|o| v.get(*o).is_some()) {
         return Err(bad("Task options only work with botctl delegate"));
@@ -1519,10 +1521,16 @@ async fn get_settings(State(app): State<AppState>, Extension(user): Extension<Us
 async fn put_settings(State(app): State<AppState>, Extension(user): Extension<User>, Json(v): Json<Value>) -> Res {
     user_only(user)?;
     let list = settings::parse(&v).map_err(bad)?;
+    // A stop and what it cancels are one step: no lift comes between them.
+    let _turn = app.stops.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let before: Vec<i64> = list.iter().map(|(k, _)| settings::get(&app.db, k)).collect();
     app.save_settings(&list).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Couldn't save: {e}")))?;
-    for ((key, _), old) in list.iter().zip(before) {
+    for ((key, _), old) in list.iter().zip(&before) {
         eprintln!("settings: {key} {old} -> {}", settings::get(&app.db, key));
+    }
+    // Turned on, the stop also ends what is open, as Telegram's /stop does.
+    if list.iter().zip(&before).any(|((k, _), old)| *k == "halted" && *old == 0) && app.halted() {
+        telegram::stop_all(&app);
     }
     if list.iter().any(|(k, _)| k.starts_with("night_")) {
         night::WAKE.notify_one();

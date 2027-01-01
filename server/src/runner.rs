@@ -350,6 +350,11 @@ fn harness_down(h: &str) -> bool {
     adapters::get(h).is_none() || listing(|| adapters::models(h).is_empty() && adapters::limits(h).is_none())
 }
 
+/// What the global stop holds: all but the user's own messages.
+fn held_back(m: &Message) -> bool {
+    m.role != "user" || m.from_bot.is_some()
+}
+
 /// Listing models runs the harness's own command (cached 10 minutes): off the async workers.
 fn listing<T>(work: impl FnOnce() -> T) -> T {
     let multi = tokio::runtime::Handle::try_current().is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
@@ -445,6 +450,8 @@ pub struct App {
     /// One transcription at a time, the page's and Telegram's (stt.rs).
     pub stt: tokio::sync::Mutex<()>,
     closing: AtomicBool,
+    /// Held while a change of the stop is saved and carried out. Taken before `state`.
+    pub stops: Mutex<()>,
     /// Who uses the machine, and the history of it.
     pub meter: Meter,
 }
@@ -459,7 +466,7 @@ pub fn today() -> (i64, i64) {
 impl App {
     pub fn new(db: Db, cfg: Config, screens: Option<Screens>) -> Arc<App> {
         let meter = Meter::new(&cfg.data_dir);
-        Arc::new(App { db, cfg, tx: broadcast::channel(1024).0, screens, state: Mutex::default(), waiters: Mutex::default(), git: Default::default(), stt: Default::default(), closing: AtomicBool::new(false), meter })
+        Arc::new(App { db, cfg, tx: broadcast::channel(1024).0, screens, state: Mutex::default(), waiters: Mutex::default(), git: Default::default(), stt: Default::default(), closing: AtomicBool::new(false), stops: Mutex::default(), meter })
     }
 
     /// Is something this Bot does using its screen?
@@ -791,10 +798,11 @@ impl App {
                     return; // left as is: the next start picks it up
                 }
                 // A note left for the end of a run that stepped aside waits for that; `leave` starts the queue again.
-                let next = s.queue.iter().position(|m| !self.is_for_later(s, m));
+                let held = self.halted();
+                let next = s.queue.iter().position(|m| !self.is_for_later(s, m) && !(held && held_back(m)));
                 let Some(msg) = next.and_then(|i| s.queue.remove(i)) else {
                     s.draining = false;
-                    if s.asides.is_empty() {
+                    if s.asides.is_empty() && s.queue.is_empty() {
                         st.chats.remove(&bot_id);
                     }
                     self.send(json!({ "type": "status", "botId": bot_id, "working": false, "active": st.active(&bot_id) }));
@@ -858,10 +866,11 @@ impl App {
 
     /// Lets the conversation go on without the run at work, if that holds up the next message (ADR 0032).
     fn step_aside(&self, bot_id: &str) -> bool {
+        let held = self.halted();
         let mut st = self.state();
         let Some(s) = st.chats.get_mut(bot_id) else { return false };
         // A note left for the end of this run holds up nobody else: `drain` too passes over it.
-        let (Some(run), Some(next)) = (&s.run, s.queue.iter().find(|m| !self.is_for_later(s, m))) else { return false };
+        let (Some(run), Some(next)) = (&s.run, s.queue.iter().find(|m| !self.is_for_later(s, m) && !(held && held_back(m)))) else { return false };
         let forks = self.db.bot(bot_id).and_then(|b| adapters::get(&b.harness)).is_some_and(|a| a.forks());
         let after = settings::get(&self.db, "parallel_after");
         if self.closing.load(Ordering::SeqCst) || !makes_room(run, s.asides.len(), forks, next, after, now()) {
@@ -976,8 +985,25 @@ impl App {
                 cur.store(new.into_inner(), Ordering::Relaxed);
             }
         }
+        // A lifted stop: the messages it held back go on.
+        if !self.halted() {
+            let mut st = self.state();
+            for (bot, s) in st.chats.iter_mut().filter(|(_, s)| !s.queue.is_empty()) {
+                self.start_drain(s, bot.clone());
+            }
+        }
         self.schedule();
         Ok(())
+    }
+
+    /// Is the global stop on?
+    pub fn halted(&self) -> bool {
+        settings::get(&self.db, "halted") != 0
+    }
+
+    /// Stops every conversation's run at work, asides too; queued messages stay.
+    pub fn stop_chats(&self) {
+        self.state().chats.values().flat_map(Chat::runs).for_each(|r| r.stop("stopped"));
     }
 
     /// Starts the queued tasks that have room. One that doesn't never holds up the others.
@@ -999,7 +1025,7 @@ impl App {
     fn start_ready(self: &Arc<Self>) -> Vec<i64> {
         let mut changed = Vec::new();
         let mut st = self.state();
-        if self.closing.load(Ordering::SeqCst) {
+        if self.closing.load(Ordering::SeqCst) || self.halted() {
             return changed;
         }
         let primary = self.db.bots().into_iter().find(|b| b.primary).map(|b| b.id).unwrap_or_default();
@@ -1683,6 +1709,9 @@ impl App {
             if self.closing.load(Ordering::SeqCst) {
                 return no("SuperBot is restarting".into());
             }
+            if self.halted() {
+                return no("Everything is stopped: turn it off in Settings".into());
+            }
             if st.meeting.is_some() {
                 return no("Another meeting is going on".into());
             }
@@ -2239,7 +2268,22 @@ impl App {
             let folder = o.repo.as_ref().or(o.dir.as_ref()).and_then(|p| Path::new(p).file_name());
             o.project = folder.map(|n| n.to_string_lossy().into());
         }
+        // The user's rule (off by default): a Bot's work on files is reviewed, whatever it was told to write. Night jobs are the
+        // user's own list, and end as "to check".
+        if o.review.is_none() && o.night.is_none() && settings::get(&self.db, "require_review") != 0 && self.on_files(&o) {
+            return Err("The user requires a review of work on a repository or folder: add --review \"<Bot>\", one that neither does the work nor asked for it. If its line already had its reviews, ask the user".into());
+        }
         Ok(o)
+    }
+
+    /// Does this new work touch a repository or a folder other than a task's own? A follow-up does if its first task did.
+    fn on_files(&self, o: &Options) -> bool {
+        let Some(id) = o.continues else { return o.repo.is_some() || o.dir.is_some() };
+        let Some(mut t) = self.db.task(id).filter(|t| !t.review) else { return false };
+        while let Some(before) = t.continues.and_then(|id| self.db.task(id)) {
+            t = before;
+        }
+        t.repo.is_some() || t.dir.is_some_and(|d| Path::new(&d) != self.task_dirs().join(t.id.to_string()))
     }
 
     /// How a task's model is picked: once, before its first run; every later run (a limit, a restart) keeps it.

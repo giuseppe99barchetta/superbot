@@ -1839,3 +1839,23 @@ test("the bell of an update: kept on this device, and with a full storage it sti
   const s = new Store(), set = localStorage.setItem; s.officeBell = "aaaaaaa"; assert.equal(new Store().officeBell, "aaaaaaa");
   try { localStorage.setItem = () => { throw new Error("full"); }; s.officeBell = "bbbbbbb"; assert.equal(s.officeBell, "bbbbbbb"); } finally { localStorage.setItem = set; }
 });
+
+test("halted: told by the state, follows a \"settings\" update, and Resume turns it off", async () => {
+  const s = fresh(), on = { ...(routes["/api/state"] as object), halted: true };
+  routes["/api/state"] = on;
+  await s.load();
+  assert.equal(s.halted, true);
+  routes["/api/state"] = { ...on, halted: false };
+  s.apply({ type: "settings" });
+  await tick();
+  assert.equal(s.halted, false);
+  routes["/api/state"] = on;
+  s.apply({ type: "settings" });
+  await tick();
+  assert.equal(s.halted, true);
+  await s.unhalt(); // refused: still on, and said
+  assert.deepEqual([s.halted, s.toasts.length], [true, 1]);
+  routes["/api/settings"] = { settings: [], telegram: { on: false } };
+  await s.unhalt();
+  assert.equal(s.halted, false);
+});

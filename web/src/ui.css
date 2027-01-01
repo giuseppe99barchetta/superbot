@@ -466,6 +466,7 @@ select { min-height: 36px; padding: 0 32px 0 12px; border-radius: var(--r-sm); b
 .conn .ic { width: 18px; height: 18px; } .conn b { font-weight: var(--w-bold); }
 .conn .btn-ghost { color: inherit; box-shadow: inset 0 0 0 1px color-mix(in oklch, currentColor 45%, transparent); }
 .conn .btn-ghost:hover { background: color-mix(in oklch, currentColor 12%, transparent); }
+@media (max-width: 720px), (pointer: coarse) { .conn .btn-ghost.sm { min-height: 44px; } }
 .is-stale .side .av, .is-stale .chat-who .av { filter: grayscale(.85); opacity: .75; } /* decorative: the banner carries the meaning */
 .is-stale .bot-row[data-st] .bot-sub { color: var(--fg-dim); }
 .is-stale .live-dot, .is-stale .av * { animation: none !important; }

@@ -3484,7 +3484,7 @@ fn settings_are_for_the_logged_in_user_only() {
 fn a_saved_setting_wins_over_the_env_until_removed() {
     let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("MAX_WORKERS", "5")]);
     let v = s.json("GET", "/api/settings", Value::Null);
-    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("context_profiles"), json!("prompt_updates"), json!("live_notes"), json!("parallel_after"), json!("push_approval"), json!("push_reply"), json!("push_failed"), json!("push_done"), json!("backup_hours"), json!("backup_keep"), json!("backup_attachments"), json!("compact_tokens"), json!("night_mode"), json!("night_from"), json!("night_to"), json!("night_reserve_5h"), json!("night_reserve_week"), json!("night_jobs"), json!("night_minutes"), json!("night_budget"), json!("night_commit"), json!("night_report"), json!("guard_mode"), json!("office"), json!("office_staff"), json!("live_pages"), json!("meeting_auto"), json!("meeting_before"), json!("meeting_stuck"), json!("meeting_auto_day"), json!("meeting_auto_gap"), json!("meeting_wait")]);
+    assert_eq!(v["settings"].as_array().unwrap().iter().map(|x| x["key"].clone()).collect::<Vec<_>>(), [json!("max_workers"), json!("max_workers_per_bot"), json!("max_workers_per_harness"), json!("telegram_approvals"), json!("session_days"), json!("session_idle_days"), json!("usage_turn_days"), json!("context_profiles"), json!("prompt_updates"), json!("live_notes"), json!("parallel_after"), json!("push_approval"), json!("push_reply"), json!("push_failed"), json!("push_done"), json!("backup_hours"), json!("backup_keep"), json!("backup_attachments"), json!("compact_tokens"), json!("night_mode"), json!("night_from"), json!("night_to"), json!("night_reserve_5h"), json!("night_reserve_week"), json!("night_jobs"), json!("night_minutes"), json!("night_budget"), json!("night_commit"), json!("night_report"), json!("guard_mode"), json!("office"), json!("office_staff"), json!("live_pages"), json!("meeting_auto"), json!("meeting_before"), json!("meeting_stuck"), json!("meeting_auto_day"), json!("meeting_auto_gap"), json!("meeting_wait"), json!("halted"), json!("require_review")]);
     assert_eq!(setting(&s, "session_days"), json!({ "key": "session_days", "value": 30, "source": "default", "default": 30, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "session_idle_days"), json!({ "key": "session_idle_days", "value": 7, "source": "default", "default": 7, "min": 1, "max": 365, "type": "int" }));
     assert_eq!(setting(&s, "max_workers"), json!({ "key": "max_workers", "value": 5, "source": "env", "default": 5, "min": 0, "max": 6, "type": "int" }));
@@ -5866,7 +5866,7 @@ fn a_context_profile_limits_what_claude_loads_and_tells_the_bot() {
     assert!(chat.contains("--tools Bash,Read,WebFetch,WebSearch --strict-mcp-config --disable-slash-commands"), "{chat}");
     // The Bot's session already has its first instructions: the limit reaches it as an update, like any rule.
     assert!(s.raw_runs(&b)[1].contains("Your tools are limited to: Bash, Read, WebFetch, WebSearch"), "{}", s.raw_runs(&b)[1]);
-    assert_eq!(s.json("PUT", "/api/settings", json!({ "context_profiles": false }))["settings"].as_array().unwrap().len(), 39);
+    assert_eq!(s.json("PUT", "/api/settings", json!({ "context_profiles": false }))["settings"].as_array().unwrap().len(), 41);
     assert!(!run("three").contains("--tools"));
     assert_eq!(s.json("PATCH", &format!("/api/bots/{b}"), json!({ "profile": "full" }))["profile"], Value::Null);
 }
@@ -13773,4 +13773,60 @@ fn a_bot_keeps_pages_and_only_its_own() {
     open.user(&p, "go");
     open.idle();
     assert!(open.read("said").contains("only on a server with a password") && open.count("SELECT count(*) FROM pages") == 0);
+}
+
+#[test]
+fn a_required_review_is_refused_by_the_server_and_off_by_default() {
+    let s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw")]);
+    bot_auth(&s);
+    let a = s.primary();
+    s.bot("Ben");
+    s.bot("Rev");
+    let (repo, dir) = (s.repo("repo"), s.folder("plain"));
+    // Off: as before.
+    let before = s.delegate(&a, &["--dir", &dir, "Ben", "unreviewed"]);
+    s.idle();
+    s.json("PUT", "/api/settings", json!({ "require_review": true }));
+    for args in [&["--dir", &dir, "Ben", "x"][..], &["--repo", &repo, "Ben", "x"], &["--continue", &before.to_string(), "Ben", "x"]] {
+        let e = refused(&s, &a, &[&["delegate"], args].concat());
+        assert!(e.contains("requires a review"), "{args:?}: {e}");
+    }
+    // Named, it goes; work in no folder, and its follow-ups, need none.
+    s.delegate(&a, &["--repo", &repo, "--review", "Rev", "Ben", "build"]);
+    let plain = s.delegate(&a, &["Ben", "a question"]);
+    s.idle();
+    s.delegate(&a, &["--continue", &plain.to_string(), "Ben", "and more"]);
+    s.idle();
+}
+
+#[test]
+fn a_stop_holds_every_new_start_across_a_restart_until_the_user_lifts_it() {
+    let mut s = Server::with(new_dir(), &[("AUTH_PASSWORD", "pw"), ("MAX_WORKERS", "1")]);
+    let bearer = bot_auth(&s);
+    let (a, b) = (s.primary(), s.bot("Ben"));
+    s.script(&b, "mark started; await go; say ok");
+    let running = s.delegate(&a, &["Ben", "running"]);
+    let waiting = s.delegate(&a, &["Ben", "waiting"]);
+    s.await_mark("started");
+    assert_eq!(s.http_as("PUT", "/api/settings", &bearer, json!({ "halted": true })).0, 403);
+    s.json("PUT", "/api/settings", json!({ "halted": true }));
+    // What was open ends, as on /stop.
+    until("both cancelled", || [running, waiting].iter().all(|id| s.task(*id).0 == "cancelled"));
+    assert_eq!(s.json("GET", "/api/state", Value::Null)["halted"], true);
+
+    s.script(&b, "say ok");
+    s.script(&a, "say ok");
+    let out = s.ok(&a, &["delegate", "Ben", "later"]);
+    assert!(out.contains("has stopped everything"), "{out}");
+    let later = task_id(&out);
+    // The user's own message is still answered.
+    let mine = s.user(&a, "why?");
+    until("the user's message", || s.status(mine) == "done");
+    let starts = s.starts(&b).len();
+    s.restart("TERM");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!((s.task(later).0.as_str(), s.starts(&b).len()), ("queued", starts));
+
+    s.json("PUT", "/api/settings", json!({ "halted": false }));
+    until("the held task", || s.task(later).0 == "done");
 }

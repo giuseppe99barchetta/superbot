@@ -841,20 +841,23 @@ fn approvals(app: &App) -> Reply {
 
 /// /stop: only asks. The button carries the time, so an old one does nothing.
 fn stop_card() -> Reply {
-    let data = format!("stop:{}", now());
+    let at = now();
     Reply::Cards(vec![(
-        html::escape("Fermare tutto? Cancello i task aperti e sospendo le routine (si riattivano dall'app)."),
-        Some(json!({ "inline_keyboard": [[{ "text": "Sì, ferma tutto", "callback_data": data }]] })),
+        html::escape("Fermare tutto? Cancello i task aperti e sospendo le routine (si riattivano dall'app). Con il blocco, niente di nuovo parte finché non lo togli dalle Impostazioni; i tuoi messaggi ricevono comunque risposta."),
+        Some(json!({ "inline_keyboard": [[{ "text": "Sì, ferma tutto", "callback_data": format!("stop:{at}") }], [{ "text": "Ferma e blocca", "callback_data": format!("halt:{at}") }]] })),
     )])
 }
 
 /// The confirmed /stop: cancels every open task, as `botctl cancel` does, stops the meeting at work without its minutes, and switches the routines, night work and the meetings that start by themselves off.
-fn stop_all(app: &Arc<App>) -> String {
+pub(crate) fn stop_all(app: &Arc<App>) -> String {
     let off = |key| {
         if crate::settings::get(&app.db, key) != 0 && app.save_settings(&[(key, Some(0))]).is_ok() {
             app.send(json!({ "type": "settings" }));
         }
     };
+    if app.halted() {
+        app.stop_chats();
+    }
     off("night_mode");
     crate::night::WAKE.notify_one(); // or it would start the next job
     let open: Vec<_> = app.db.all_tasks(None).into_iter().filter(|t| t.finished_at.is_none()).collect();
@@ -927,8 +930,19 @@ fn answer_button(app: &Arc<App>, tg: &Tg, update: i64, q: &Value) -> Option<Stri
         return None;
     }
     let data = q["data"].as_str().unwrap_or("");
-    if let Some(at) = data.strip_prefix("stop:") {
-        return Some(if at.parse::<i64>().is_ok_and(|at| (0..STOP_MS).contains(&(now() - at))) { stop_all(app) } else { "Expired: send /stop again".into() });
+    if let Some((kind @ ("stop" | "halt"), at)) = data.split_once(':') {
+        if !at.parse::<i64>().is_ok_and(|at| (0..STOP_MS).contains(&(now() - at))) {
+            return Some("Expired: send /stop again".into());
+        }
+        if kind == "halt" {
+            let _turn = app.stops.lock().unwrap_or_else(std::sync::PoisonError::into_inner); // as put_settings does
+            if app.save_settings(&[("halted", Some(1))]).is_err() {
+                return Some("Non ho potuto salvare il blocco: riprova".into());
+            }
+            app.send(json!({ "type": "settings" }));
+            return Some(format!("{} Blocco attivo: si toglie dalle Impostazioni.", stop_all(app)));
+        }
+        return Some(stop_all(app));
     }
     let card = |kind: &str| data.strip_prefix(kind).and_then(|d| d.split_once(':')).and_then(|(m, o)| Some((app.db.message(m.parse().ok()?)?, o.parse::<u64>().ok()?)));
     if let Some((m, opt)) = card("answer:") {
@@ -1632,6 +1646,37 @@ pub(crate) mod tests {
         assert!(app.db.routine(&r.id).unwrap().enabled, "nothing happened yet");
         assert!(press(42, format!("stop:{}", now())).unwrap().starts_with("Fermato"));
         assert!(!app.db.routine(&r.id).unwrap().enabled);
+        // The plain button leaves no block behind; the other one does.
+        assert!(!app.halted());
+        assert!(press(42, format!("halt:{}", now() - STOP_MS - 1)).unwrap().starts_with("Expired") && !app.halted());
+        assert!(press(42, format!("halt:{}", now())).unwrap().contains("Blocco attivo") && app.halted());
+    }
+
+    /// A lift that arrives while a stop is still cancelling waits for it, or what it restarts would be cancelled.
+    #[test]
+    fn a_stop_and_a_lift_take_turns() {
+        let app = app("turns");
+        let tg = || Tg { token: String::new(), chat: 42, base: String::new(), stt: None };
+        let lift = |app: Arc<App>| {
+            let body = axum::Json(json!({ "halted": false }));
+            let put = crate::put_settings(axum::extract::State(app), axum::Extension(crate::User(true)), body);
+            assert!(tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(put).is_ok());
+        };
+        let halt = move |app: Arc<App>| {
+            let q = json!({ "from": { "id": 42 }, "message": { "chat": { "id": 42 } }, "data": format!("halt:{}", now()) });
+            assert!(answer_button(&app, &tg(), 0, &q).unwrap().contains("Blocco attivo"));
+        };
+        // Each must wait for whoever holds the turn.
+        for (call, after) in [(Box::new(halt) as Box<dyn FnOnce(Arc<App>) + Send>, true), (Box::new(lift), false)] {
+            let turn = app.stops.lock().unwrap();
+            let other = app.clone();
+            let t = std::thread::spawn(move || call(other));
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert_eq!(app.halted(), !after, "it didn't wait");
+            drop(turn);
+            t.join().unwrap();
+            assert_eq!(app.halted(), after);
+        }
     }
 
     #[test]
